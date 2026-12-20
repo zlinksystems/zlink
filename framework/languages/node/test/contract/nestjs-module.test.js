@@ -18,6 +18,7 @@ const detachedTaskRunner = new ZLinkRuntimeTaskRunner(
   new ZLinkRuntimeTaskErrorSink(),
   new AbortController().signal
 );
+const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const channelProtocol = require('../../packages/framework/dist/runtime/channels/channel-envelope');
 const {
   holdTcpEndpoint,
@@ -1424,7 +1425,8 @@ test('ZLinkModule.forRoot preserves Spot factories in the formal MeshNode regist
   }
   Inject(SpotDependency)(StageSpot, undefined, 0);
 
-  const options = nestjs.zlinkFramework();
+  const options = nestjs.zlinkFramework()
+    .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
   const mesh = options.addRouteMesh('game')
     .listen(spotEndpoint)
     .routingId('game-node');
@@ -1463,7 +1465,8 @@ test('ZLinkModule.forRoot preserves Entry Spot type in the formal MeshNode regis
   }
   Inject(EntryDependency)(StageEntrySpot, undefined, 0);
 
-  const options = nestjs.zlinkFramework();
+  const options = nestjs.zlinkFramework()
+    .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
   const mesh = options.addRouteMesh('game')
     .listen(spotEndpoint)
     .routingId('game-node');
@@ -1498,7 +1501,8 @@ test('ZLinkModule.forRoot preserves Actor factories in the formal MeshNode regis
   }
   Inject(ActorDependency)(PlayerActorFactory, undefined, 0);
 
-  const options = nestjs.zlinkFramework();
+  const options = nestjs.zlinkFramework()
+    .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
   const mesh = options.addRouteMesh('game')
     .listen(spotEndpoint)
     .routingId('game-node');
@@ -1578,7 +1582,8 @@ test('ZLinkModule.forRoot discovers SPOT actor request handler decorators from N
   })(RoomSubscriptionHandler);
 
   class TestModule {}
-  const options = nestjs.zlinkFramework();
+  const options = nestjs.zlinkFramework()
+    .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
   const mesh = options.addRouteMesh('game')
     .listen(spotEndpoint)
     .routingId('game-node');
@@ -1675,7 +1680,9 @@ test('ZLinkModule.forRoot attaches discovered packet handlers to Instance Spot f
     spot: () => MatchmakerSpot
   })(ReserveMatchHandler);
 
-  const options = nestjs.zlinkFramework();
+  const options = nestjs.zlinkFramework()
+    .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore())
+    .addRelocationStore(new MemoryRelocationStore());
   options.addRouteMesh('matchmaking')
     .listen(spotEndpoint)
     .routingId('matchmaking-node')
@@ -1939,7 +1946,8 @@ test('zlinkFramework preserves actor relocation adapters in the factory registra
   class PlayerActorFactory {}
   class PlayerActorRelocationAdapter {}
   const builder = nestjs.zlinkFramework()
-    .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+    .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore())
+    .addRelocationStore(new MemoryRelocationStore());
   const mesh = builder.addRouteMesh('game')
     .listen('inproc://actor-transfer')
     .routingId('game-node');
@@ -2041,6 +2049,7 @@ test('framework options builder maps the formal RouteMesh registration flow into
 
   const options = framework.createFrameworkOptions((builder) => {
     builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+    builder.addRelocationStore(new MemoryRelocationStore());
     builder.configureStreamCompression().use(streamCompressionCodec);
     const events = builder.addFanoutChannel('events');
     events
@@ -2231,6 +2240,7 @@ test('zlinkFramework builder maps stream node registration without raw server co
   class StageEntrySpot {}
 
   const options = nestjs.zlinkFramework()
+    .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore())
     .options({ spotPublisherClients: ['game.spot'] });
   options.addRouteMesh('api')
         .listen('tcp://127.0.0.1:9113')
@@ -2238,6 +2248,7 @@ test('zlinkFramework builder maps stream node registration without raw server co
         .channel('api').server()
         .addRequestHandler('NoopRequest', NoopRequestHandler);
   options.addFanoutChannel('game.events')
+        .routingId('game-events-node')
         .enablePublisher('tcp://127.0.0.1:9114');
   options.addRouteMesh('route')
         .listen('tcp://127.0.0.1:9115')

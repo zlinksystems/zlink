@@ -68,15 +68,12 @@ sessionContext.client().send(new ServerTick(tickNumber)).submit();
 | --- | --- | --- |
 | `.metadata(key, value)` | None | Key-value to pass to the client |
 | `.compress()` | Uncompressed | Compresses the payload with the registered stream compression codec |
-| `.timeout(duration)` | STREAM socket send timeout | Shortens this send's admission wait |
-| `.submit()` | Required terminal | Waits only until source-local admission |
+| `.submit()` | Required terminal | Waits only until source-local admission, with no time limit or caller cancellation |
 
 **Completion result.** The same one-way completion kinds as the messaging-execution category —
-waits until the socket send timeout and, if still not admitted, completes as a
-`ZLinkFrameworkException` with `DEADLINE_EXCEEDED`; a connection disconnect is `UNAVAILABLE`. The
-per-call timeout never extends the socket timeout; the earlier deadline wins. Its value, rounded up
-to milliseconds, must be in `1..INT_MAX`, and there is no late admission or replay after the deadline.
-This modifier does not apply to a reply.
+waits for capacity with no time limit or caller cancellation; a connection disconnect while waiting
+completes with `UNAVAILABLE`, and socket close or runtime shutdown completes with `SHUTTING_DOWN`,
+as a `ZLinkFrameworkException`.
 
 **When to use.** Use this for a server-initiated push message, not a client-sent request. Use
 `reply` to answer a client's request.
@@ -97,7 +94,9 @@ required terminal `.submit()`. Unlike `send`, there is no metadata modifier.
 **Completion result.** Atomically claims this request's one-shot reply token and then sends. A
 second `reply` call made with the same token fails to claim it, does not attempt the transport,
 and ends as an exceptional completion. The caller's request timeout is not carried over the wire,
-so this reply's admission deadline uses only the STREAM socket send timeout.
+so this reply waits for admission with no time limit or caller cancellation. A connection disconnect
+while waiting completes with `UNAVAILABLE`, and socket close or runtime shutdown completes with
+`SHUTTING_DOWN`, as a `ZLinkFrameworkException`.
 
 **When to use.** Use this only for a packet (request) whose
 `ZLinkSessionDispatchContext.canReply()` is `true`. Use `send` to send a new message that was not

@@ -7,6 +7,9 @@
 #include "core/io_thread.hpp"
 #include "core/mailbox.hpp"
 #include "sockets/common/socket_base.hpp"
+#ifdef ZLINK_BUILD_TESTS
+#include "sockets/common/socket_public_handle.hpp"
+#endif
 #include "utils/err.hpp"
 #include "utils/macros.hpp"
 
@@ -209,6 +212,9 @@ bool zlink::socket_lifecycle_coordinator_t::enter_public_send (
             }
             if (sync_locked_out_)
                 *sync_locked_out_ = needs_sync_;
+#ifdef ZLINK_BUILD_TESTS
+            socket_public_handle_t::test_point (5);
+#endif
             return true;
         }
     }
@@ -217,6 +223,9 @@ bool zlink::socket_lifecycle_coordinator_t::enter_public_send (
 void zlink::socket_lifecycle_coordinator_t::leave_public_send (
   bool sync_locked_, bool multipart_sequence_)
 {
+#ifdef ZLINK_BUILD_TESTS
+    socket_public_handle_t::test_point (6);
+#endif
     uint64_t delta = 1;
     delta += multipart_sequence_ ? public_api_multipart_bit
                                  : public_api_complete_unit;
@@ -235,6 +244,9 @@ void zlink::socket_lifecycle_coordinator_t::leave_public_send (
         zlink_assert ((old & public_api_complete_mask) != 0);
     if (sync_locked_)
         zlink_assert ((old & public_api_sync_bit) != 0);
+#ifdef ZLINK_BUILD_TESTS
+    socket_public_handle_t::test_point (7);
+#endif
 }
 
 void zlink::socket_lifecycle_coordinator_t::suspend_public_multipart_send (

@@ -548,7 +548,10 @@ test('channel terminal metrics normalize all five outcomes including caller canc
 
 
 test('host capacity metrics use the repository observation rather than the publication descriptor', () => {
-  const registration = framework.createFrameworkRegistrationWithBuilder(builder => builder.addRouteMesh('metric-mesh').objects().server());
+  const registration = framework.createFrameworkRegistrationWithBuilder(builder =>
+    builder
+      .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore())
+      .addRouteMesh('metric-mesh').objects().server());
   const { host, meshRuntime: hostMesh } = createMeshHost({ registration });
   host.routeMeshCoordinator.snapshot = () => ({ peers: [], channels: [], readyPeerCount: 0 });
   const zero = { active: 0, reserved: 0, limit: 12 };

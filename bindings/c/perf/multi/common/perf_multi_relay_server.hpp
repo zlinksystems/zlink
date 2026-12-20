@@ -363,7 +363,8 @@ inline bool drain_recv_and_relay (void *server,
         return false;
     }
 
-    while (true) {
+    for (size_t received = 0;
+         received < perf_multi_measurement::max_burst_per_sender; ++received) {
         if (perf_stop_requested ().load (std::memory_order_acquire))
             return true;
         zlink_routing_id_t source_rid;
@@ -413,6 +414,7 @@ inline bool drain_recv_and_relay (void *server,
         if (*reservation_full)
             return true;
     }
+    return true;
 }
 
 inline bool run_server_loop (void *server)

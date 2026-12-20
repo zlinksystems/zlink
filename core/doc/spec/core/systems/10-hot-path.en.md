@@ -93,6 +93,7 @@ point where it changes, and once the target is selected the message path reads o
 | Is this pipe the Application lane of a ready transport pair | `pipe_t::transport_pair_application_ready_cached()` | set at pair admission, cleared at the first physical detach |
 | Is this pipe lifecycle-active | `pipe_t::is_lifecycle_active()` (mirror of `_state`) | every transition that leaves `active` |
 | Is a public whole-message receive delivery hold published | `_public_part_receive_delivery_hold_active` (atomic) | hold begin/end |
+| Can this DEALER's inbound FIFO carry a private head (REPLY, error reply, network control frame)? | `socket_base_t::private_inbound_possible()` (an atomic that stays set once set) | Inside the socket turn when the socket first admits a REQUEST, or when it attaches a network pipe or a pipe without a peer. While unset, public receive takes no delivery hold and does no head reclassification |
 
 Only when the cache cannot answer (the selected pipe detached meanwhile, or backpressure requires a
 retry wait) does the code fall back to the general path. The fallback keeps these rules:

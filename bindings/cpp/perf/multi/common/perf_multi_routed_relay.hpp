@@ -1,6 +1,7 @@
 #pragma once
 
 #include "perf_common.hpp"
+#include "perf_multi_measurement.hpp"
 
 #include <atomic>
 #include <cerrno>
@@ -100,6 +101,44 @@ inline bool submit_reply (zlink::router_socket_t &server,
 
 } // namespace detail
 
+inline bool drain_recv_burst (zlink::router_socket_t &server,
+                              const std::shared_ptr<detail::routed_reply_state_t> &replies,
+                              std::optional<zlink::received_t> &reserved,
+                              zlink::received_t &received,
+                              std::atomic<bool> &stop_requested,
+                              bool *recv_drained)
+{
+    if (recv_drained)
+        *recv_drained = false;
+    for (size_t burst = 0;
+         burst < perf_multi_measurement::max_burst_per_sender
+         && !stop_requested.load (std::memory_order_acquire)
+         && !replies->error;
+         ++burst) {
+        const int rc = server.recv (received, zlink::recv_flags_t::dontwait);
+        if (rc != 0) {
+            if (rc == static_cast<int> (zlink::recv_result_t::no_data)
+                || errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+                if (recv_drained)
+                    *recv_drained = true;
+                return true;
+            }
+            return false;
+        }
+        const close_receive_record_t close_record{received};
+        if (!received.routing_id () || received.routing_id ()->size () == 0
+            || received.reply_token () || !measurement_parts_valid (received.parts ())) {
+            replies->error = EPROTO;
+            return true;
+        }
+        if (!detail::submit_reply (server, replies, received)) {
+            reserved.emplace (std::exchange (received, zlink::received_t ()));
+            return true;
+        }
+    }
+    return true;
+}
+
 inline bool run_routed_echo_relay (zlink::router_socket_t &server,
                                    std::atomic<bool> &stop_requested,
                                    const char *debug_label,
@@ -150,25 +189,8 @@ inline bool run_routed_echo_relay (zlink::router_socket_t &server,
                 continue;
             throw;
         }
-        while (!stop_requested.load (std::memory_order_acquire) && !replies->error) {
-            const int rc = server.recv (received, zlink::recv_flags_t::dontwait);
-            if (rc != 0) {
-                if (rc == static_cast<int> (zlink::recv_result_t::no_data)
-                    || errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
-                    break;
-                return false;
-            }
-            const close_receive_record_t close_record{received};
-            if (!received.routing_id () || received.routing_id ()->size () == 0
-                || received.reply_token () || !measurement_parts_valid (received.parts ())) {
-                replies->error = EPROTO;
-                break;
-            }
-            if (!detail::submit_reply (server, replies, received)) {
-                reserved.emplace (std::exchange (received, zlink::received_t ()));
-                break;
-            }
-        }
+        if (!drain_recv_burst (server, replies, reserved, received, stop_requested, nullptr))
+            return false;
     }
     errno = replies->error;
     detail::debug_relay_error (debug_label, "async send", errno);

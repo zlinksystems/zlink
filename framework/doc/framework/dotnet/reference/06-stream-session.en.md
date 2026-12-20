@@ -49,7 +49,7 @@ Sends a one-way message to the connected client. Call it through `Context.Client
 ```csharp
 await Context.Client
     .Send(new ServerTick(tickNumber))
-    .Async(ct);
+    .Async();
 ```
 
 **Options.** The following modifiers attach to this call.
@@ -58,11 +58,11 @@ await Context.Client
 | --- | --- | --- |
 | `.Metadata(...)` | none | key-value passed to the client |
 | `.Compress()` | uncompressed | compresses the payload with the registered stream compression codec |
-| `.Async(ct)` | required terminal | waits only until source-local admission |
+| `.Async()` | required terminal | waits only until source-local admission, with no time limit or caller cancellation |
 
 **Completion.** Uses the same one-way completion kinds as the messaging-execution category —
-waits until the socket send timeout, then `DeadlineExceeded` if still unsent; a broken
-connection is `Unavailable`.
+waits for capacity with no time limit or caller cancellation; a broken connection while waiting
+completes with `Unavailable`, and socket close or runtime shutdown completes with `ShuttingDown`.
 
 **When to use it.** Use it for a server-initiated push message, not a reply to a client's
 request. To answer a client's request, use `Reply`.
@@ -77,17 +77,18 @@ Responds to the request packet currently being processed. Call it through
 ```csharp
 await Context.Client
     .Reply(new GetPlayerStateResult(state))
-    .Async(ct);
+    .Async();
 ```
 
-**Options.** This call has only `.Compress()` and the `.Async(ct)` terminal — `Reply` has no
-metadata modifier.
+**Options.** This call has only `.Compress()` and the `.Async()` terminal — `Reply` has no
+metadata modifier, time limit, or caller cancellation.
 
 **Completion.** It atomically claims this request's one-shot reply token before sending. A
 second `Reply` call built from the same token fails to claim it, does not attempt transport, and
 ends as an exceptional completion. Because the caller's request timeout is not carried over the
-wire, this reply's admission deadline uses only the STREAM socket send timeout. It does not send
-a late reply after timeout or cancellation.
+wire, this reply waits for admission with no time limit or caller cancellation. A broken
+connection while waiting completes with `Unavailable`, and socket close or runtime shutdown
+completes with `ShuttingDown`.
 
 **When to use it.** Use it only for a packet (request) where `ZLinkSessionDispatchContext.CanReply`
 is true. To send a new message that is not a client's own request, use `Send`.

@@ -200,10 +200,12 @@ options.AddStreamNode("public-gateway")
 
 | Modifier | 기본값 | 의미 |
 | --- | --- | --- |
-| `.Bind(endpoint)` / `.Bind(port)` | port 생략 시 `0`(automatic discovery에서는 port 생략·`0` 모두 자동 bind) | 이 STREAM listener의 수신 port. `Bind(string endpoint)` overload도 있다 |
+| `.Bind(endpoint)` / `.Bind(port)` | port 생략 시 `0`(automatic discovery에서는 port 생략·`0` 모두 자동 bind) | 이 STREAM listener의 수신 port 또는 endpoint. `ws://`·`wss://`의 path는 끝의 `/` 하나만 지우고 그대로 보존하며, Core가 `host:port/path`(생략 시 `/`)로 파싱해 bind endpoint에 표시한다. 서버 WebSocket handshake(`async_accept`)는 요청 path를 검사하거나 거부하지 않는다 |
 | `.SetBindHost(string)` / `.SetAdvertiseHost(string)` | root `ConfigureNetwork()` 기본값을 따름 | 이 listener에만 적용하는 bind·advertise host |
+| `.SetHeartbeat(interval, timeout)` | `interval` 1초, `timeout` 5초 | heartbeat ping 주기와 무수신 timeout(`timeout > interval > 0`). 초과 시 `heartbeat_timeout`으로 session 종료 |
+| `.SetIdleTimeout(timeout)` | `0`(비활성) | 마지막 application packet 뒤 유휴 종료 시간(`0`이면 끔). 초과 시 `idle_timeout`으로 session 종료 |
 | `.MaxMessageSize(bytes)` | `64 KiB` | Client에서 Server로 들어오는 complete STREAM message 상한. `0`은 Framework 상한 없음 |
-| `.ConfigureSocket()` | socket 기본값 | HWM·buffer·timeout 등 이 listener 소켓의 나머지 세부 조정(`IZLinkStreamSocketConfig`) |
+| `.ConfigureSocket()` | socket 기본값 | HWM·buffer·receive timeout 등 이 listener 소켓의 세부 조정(`IZLinkStreamSocketConfig`) |
 | `.EnableActorDispatch()` | 비활성 | 수신 message를 Session에 연결된 Actor로 dispatch |
 | `.SetTlsServer(certPath, keyPath, requireClientCertificate?)` | TLS 없음 | TLS 서버 인증서·키, 상호 인증 여부 |
 | `.AddSession<TSession>()` | 없음 | 연결마다 생성할 Session 타입 등록 |

@@ -115,7 +115,7 @@ callback으로 받으려면 `submitCallback(Pong, callback)`을 사용한다. �
 ```bash
 cd framework/languages/node/tutorial/StreamClient
 npm ci
-# 수정 배포 전: 로컬 connector와 codec 소스를 빌드한다.
+# 로컬 connector와 codec 소스를 빌드한다.
 npm run prepare:local
 npm run protobuf:check
 # protobuf: Ping=hello, Pong.rank=3, reply.rank=7

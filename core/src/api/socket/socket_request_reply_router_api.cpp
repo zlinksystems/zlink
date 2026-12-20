@@ -206,27 +206,34 @@ zlink_recv_result_t zlink_router_recv (
         zlink::pipe_t *source_pipe_pin_raw = NULL;
         // The local slot preserves failure outputs and accepts uninitialized
         // caller slots without exporting a single part through TLS storage.
+        // Multipart records that fit in parts_out_ are adopted directly into
+        // caller slots as well, falling back to TLS/staging only on ENOBUFS.
         zlink::scoped_msg_t terminal_part;
         bool terminal_part_returned = false;
+        bool direct_parts_adopted = false;
         if (reqrep::recv_router_record (
               handle, &source_node_rid, &reply_token, &parts, &part_count,
               static_cast<int> (flags_),
               parts_capacity_ > 0 ? terminal_part.get () : NULL,
               &terminal_part_returned, &transport_pair_id,
               &transport_pair_generation, &route_generation,
-              &source_pipe_pin_raw)
+              &source_pipe_pin_raw,
+              parts_out_, parts_capacity_, &direct_parts_adopted)
             != 0)
             return zlink::recv_result_internal::from_errno (errno);
         route_source_pipe_pin_t source_pipe_pin (source_pipe_pin_raw);
 
-        if (terminal_part_returned) {
-            const int adopt_rc =
-              zlink_msg_adopt (&parts_out_[0], terminal_part.get ());
-            errno_assert (adopt_rc == 0);
+        if (terminal_part_returned || direct_parts_adopted) {
+            if (terminal_part_returned) {
+                const int adopt_rc =
+                  zlink_msg_adopt (&parts_out_[0], terminal_part.get ());
+                errno_assert (adopt_rc == 0);
+                part_count = 1;
+            }
             // recv_router_record already published the socket-owned RID view.
             *source_node_rid_out_ = source_node_rid;
             *reply_token_out_ = reply_token;
-            *part_count_out_ = 1;
+            *part_count_out_ = part_count;
             router->set_last_recv_route_generation (route_generation);
             errno = 0;
             return ZLINK_RECV_OK;
