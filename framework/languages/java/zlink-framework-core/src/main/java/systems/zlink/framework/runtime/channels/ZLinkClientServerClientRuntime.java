@@ -1078,8 +1078,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         if (event == null || event.eventType() == null) {
             return false;
         }
-        String endpoint = ZLinkEndpointNotation.normalize(event.remoteAddress());
-        if (endpoint == null || endpoint.isBlank() || !connectedEndpoints.contains(endpoint)) {
+        String endpoint = resolveConnectedMonitorEndpointCore(event.remoteAddress());
+        if (endpoint == null) {
             return false;
         }
         return switch (event.eventType()) {
@@ -1163,13 +1163,50 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         }
     }
 
+    // Core 31723f7418이 배포되면 지운다.
+    // Core 1.32.0 reports resolved numeric loopback (127.x.x.x / ::1) on reconnect monitor events
+    // for a socket connected to localhost:<port>. Map numeric loopback back to an active localhost
+    // connection on the same scheme/port/tail while continuing to ignore removed endpoints and
+    // unrelated addresses.
+    private String resolveConnectedMonitorEndpointCore(String rawAddress) {
+        String endpoint = ZLinkEndpointNotation.normalize(rawAddress);
+        if (endpoint == null || endpoint.isBlank()) {
+            return null;
+        }
+        if (connectedEndpoints.contains(endpoint)) {
+            return endpoint;
+        }
+        ParsedAuthority parsed = ParsedAuthority.parse(endpoint);
+        if (parsed == null) {
+            return null;
+        }
+        HostKind hostKind = classifyHost(parsed.host());
+        if (hostKind != HostKind.IPV4_LOOPBACK && hostKind != HostKind.IPV6_LOOPBACK) {
+            return null;
+        }
+        for (String connected : connectedEndpoints) {
+            ParsedAuthority candidate = ParsedAuthority.parse(connected);
+            if (candidate != null
+                    && classifyHost(candidate.host()) == HostKind.LOCALHOST_NAME
+                    && candidate.scheme().equals(parsed.scheme())
+                    && candidate.port().equals(parsed.port())
+                    && candidate.tail().equals(parsed.tail())) {
+                return connected;
+            }
+        }
+        return null;
+    }
+
     private boolean applyAttemptsCore(List<ConnectionAttempt> snapshot) {
         Map<String, ConnectionAttemptState> next = new LinkedHashMap<>();
         if (snapshot != null) {
             for (ConnectionAttempt attempt : snapshot) {
-                String endpoint = ZLinkEndpointNotation.normalize(attempt.endpoint());
-                if (endpoint == null || endpoint.isBlank()) {
-                    continue;
+                String endpoint = resolveConnectedMonitorEndpointCore(attempt.endpoint());
+                if (endpoint == null) {
+                    endpoint = ZLinkEndpointNotation.normalize(attempt.endpoint());
+                    if (endpoint == null || endpoint.isBlank()) {
+                        continue;
+                    }
                 }
                 ConnectionAttemptState prev = next.get(endpoint);
                 if (prev == ConnectionAttemptState.CONNECTED) {

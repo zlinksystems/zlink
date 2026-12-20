@@ -1026,6 +1026,174 @@ final class ZLinkClientServerReviewFixesTest {
         }
     }
 
+    @Test
+    void clientServerFailureMappingMapsEMsgSizeToRejectedAndPreservesInvalidArgument() {
+        var oversized =
+                new systems.zlink.contracts.errors.ZlinkSubmitException(
+                        SubmitResult.INVALID_ARGUMENT,
+                        systems.zlink.internal.NativeErrorCodes.EMSGSIZE);
+        var mappedOversized =
+                org.junit.jupiter.api.Assertions.assertInstanceOf(
+                        ZLinkFrameworkException.class,
+                        ZLinkClientServerClientRuntime.mapClientServerFailure(oversized));
+        assertEquals(ZLinkFrameworkErrorKind.REJECTED, mappedOversized.kind());
+
+        var invalidArg =
+                new systems.zlink.contracts.errors.ZlinkSubmitException(
+                        SubmitResult.INVALID_ARGUMENT, 0);
+        var mappedInvalidArg =
+                org.junit.jupiter.api.Assertions.assertInstanceOf(
+                        ZLinkFrameworkException.class,
+                        ZLinkClientServerClientRuntime.mapClientServerFailure(invalidArg));
+        assertEquals(ZLinkFrameworkErrorKind.INVALID_OPERATION, mappedInvalidArg.kind());
+    }
+
+    @Test
+    void numericLoopbackMonitorAndAttemptEventsMapToActiveLocalhostAndIgnoreRemovedEndpoints()
+            throws Exception {
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events =
+                new ConcurrentLinkedQueue<>();
+        ConnectionFailure noFailure =
+                new ConnectionFailure(
+                        ConnectionFailureKind.NONE, ConnectionFailureStage.NONE, 0, 0L);
+        AtomicReference<List<ConnectionAttempt>> attemptsRef =
+                new AtomicReference<>(
+                        List.of(
+                                new ConnectionAttempt(
+                                        "tcp://localhost:45800",
+                                        1L,
+                                        0L,
+                                        0L,
+                                        ConnectionAttemptState.CONNECTED,
+                                        noFailure)));
+        PollerControlledDealer dealer = new PollerControlledDealer(events, attemptsRef);
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime(
+                        "lh-fallback", dealer, null, null, System::nanoTime)) {
+            client.addManualEndpoint("tcp://localhost:45800");
+
+            // Initial ready reported with original localhost URI.
+            events.add(
+                    new ZLinkBackendSocketMonitorEvent(
+                            MonitorEventType.CONNECTION_READY,
+                            Optional.of(RoutingId.from("srv-v1")),
+                            "",
+                            "tcp://localhost:45800",
+                            0,
+                            0L,
+                            1L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitProcessedTurns(1);
+            assertEquals(1, client.targetSnapshots().size());
+            assertTrue(client.targetSnapshots().getFirst().ready());
+            assertEquals(RoutingId.from("srv-v1"), client.targetSnapshots().getFirst().nodeRid());
+
+            // Core 1.32.0 disconnect + reconnect reported with resolved numeric IPv4 loopback.
+            attemptsRef.set(
+                    List.of(
+                            new ConnectionAttempt(
+                                    "tcp://127.0.0.1:45800",
+                                    2L,
+                                    0L,
+                                    0L,
+                                    ConnectionAttemptState.CONNECTING,
+                                    noFailure)));
+            events.add(
+                    new ZLinkBackendSocketMonitorEvent(
+                            MonitorEventType.DISCONNECTED,
+                            Optional.of(RoutingId.from("srv-v1")),
+                            "",
+                            "tcp://127.0.0.1:45800",
+                            0,
+                            0L,
+                            1L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitProcessedTurns(2);
+            assertEquals(1, client.targetSnapshots().size());
+            assertFalse(client.targetSnapshots().getFirst().ready());
+            assertTrue(client.targetSnapshots().getFirst().connecting());
+
+            // Reconnect on numeric IPv6 loopback + weight change on numeric IPv4 loopback.
+            attemptsRef.set(
+                    List.of(
+                            new ConnectionAttempt(
+                                    "tcp://[::1]:45800",
+                                    2L,
+                                    0L,
+                                    0L,
+                                    ConnectionAttemptState.CONNECTED,
+                                    noFailure)));
+            events.add(
+                    new ZLinkBackendSocketMonitorEvent(
+                            MonitorEventType.CONNECTION_READY,
+                            Optional.of(RoutingId.from("srv-v2")),
+                            "",
+                            "tcp://[::1]:45800",
+                            0,
+                            0L,
+                            2L));
+            events.add(
+                    new ZLinkBackendSocketMonitorEvent(
+                            MonitorEventType.PEER_WEIGHT_CHANGED,
+                            Optional.of(RoutingId.from("srv-v2")),
+                            "",
+                            "tcp://127.0.0.1:45800",
+                            0,
+                            50L,
+                            2L));
+            // Mismatched port, scheme, and non-loopback must be ignored.
+            events.add(
+                    new ZLinkBackendSocketMonitorEvent(
+                            MonitorEventType.PEER_WEIGHT_CHANGED,
+                            Optional.of(RoutingId.from("wrong-port")),
+                            "",
+                            "tcp://127.0.0.1:45801",
+                            0,
+                            999L,
+                            2L));
+            events.add(
+                    new ZLinkBackendSocketMonitorEvent(
+                            MonitorEventType.PEER_WEIGHT_CHANGED,
+                            Optional.of(RoutingId.from("wrong-scheme")),
+                            "",
+                            "tls://127.0.0.1:45800",
+                            0,
+                            888L,
+                            2L));
+            events.add(
+                    new ZLinkBackendSocketMonitorEvent(
+                            MonitorEventType.PEER_WEIGHT_CHANGED,
+                            Optional.of(RoutingId.from("non-loopback")),
+                            "",
+                            "tcp://10.0.0.1:45800",
+                            0,
+                            777L,
+                            2L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitProcessedTurns(3);
+
+            var reconnected = client.targetSnapshots().getFirst();
+            assertTrue(reconnected.ready());
+            assertEquals(RoutingId.from("srv-v2"), reconnected.nodeRid());
+            assertEquals(50, reconnected.weight());
+
+            // Removing localhost endpoint ensures late numeric loopback events are ignored.
+            client.removeManualEndpoint("tcp://localhost:45800");
+            events.add(
+                    new ZLinkBackendSocketMonitorEvent(
+                            MonitorEventType.CONNECTION_READY,
+                            Optional.of(RoutingId.from("ghost")),
+                            "",
+                            "tcp://127.0.0.1:45800",
+                            0,
+                            0L,
+                            3L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitProcessedTurns(4);
+            assertTrue(client.targetSnapshots().isEmpty());
+        }
+    }
+
     private static class StubRouterSocket implements ZLinkBackendRouterSocket {
         @Override
         public String name() {
