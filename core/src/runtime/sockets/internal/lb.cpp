@@ -284,6 +284,23 @@ zlink::pipe_t *zlink::lb_t::find_pipe_by_endpoint (
     return NULL;
 }
 
+bool zlink::lb_t::try_send_record_to (pipe_t *pipe_,
+                                      msg_t *parts_,
+                                      size_t part_count_)
+{
+    if (!pipe_ || !parts_ || part_count_ < 2 || _more || _dropping
+        || !_pipes.contains (pipe_)
+        || _entries[_pipes.index (pipe_)].weight == 0
+        || !pipe_->try_write_complete_record_and_flush (parts_, part_count_))
+        return false;
+
+    for (size_t i = 0; i != part_count_; ++i) {
+        const int rc = parts_[i].init ();
+        errno_assert (rc == 0);
+    }
+    return true;
+}
+
 int zlink::lb_t::sendpipe_to (
   pipe_t *pipe_, msg_t *msg_, pipe_message_admission_t *admission_out_,
   pipe_write_observer_fn observer_, void *observer_userdata_,
@@ -498,21 +515,21 @@ bool zlink::lb_t::try_write_complete_record (pipe_t *pipe_,
                                              void *observer_userdata_,
                                              pipe_write_mode_t write_mode_)
 {
+    // Request complete-record submission always carries an observer to commit correlation on FINAL.
+    zlink_assert (observer_ != NULL);
+
     if (part_count_ == 1) {
         msg_t *const msg = &parts_[0];
         msg->reset_flags (msg_t::more);
-        const bool ok =
-          observer_
-            ? pipe_->write_message_observed (msg, observer_, observer_userdata_, admission_out_,
-                                             write_mode_)
-            : pipe_->write_single_message_and_flush_no_recursive_hwm_check (msg, admission_out_);
-        if (!ok)
+        if (!pipe_->write_message_observed (
+              msg, observer_, observer_userdata_, admission_out_, write_mode_))
             return false;
         const int rc = msg->init ();
         errno_assert (rc == 0);
         return true;
     }
 
+    // Observed request commits keep per-part copies so caller sources stay intact across bypass retries and post-scope cleanup.
     for (size_t i = 0; i != part_count_; ++i) {
         msg_t attempt;
         if (attempt.init_copy (parts_[i]) != 0) {
@@ -529,11 +546,9 @@ bool zlink::lb_t::try_write_complete_record (pipe_t *pipe_,
         if (more)
             attempt.set_flags (msg_t::more);
         const bool ok = more ? pipe_->write (&attempt, admission_out_, write_mode_)
-                        : observer_
-                          ? pipe_->write_message_observed (&attempt, observer_, observer_userdata_,
-                                                           admission_out_, write_mode_)
-                          : pipe_->write_single_message_and_flush_no_recursive_hwm_check (
-                              &attempt, admission_out_);
+                             : pipe_->write_message_observed (
+                                 &attempt, observer_, observer_userdata_,
+                                 admission_out_, write_mode_);
         if (!ok) {
             const int saved_errno = errno;
             if (attempt.check ()) {
@@ -680,6 +695,8 @@ int zlink::lb_t::sendpipe_record (msg_t *parts_,
                                   void *observer_userdata_,
                                   pipe_write_mode_t write_mode_)
 {
+    // Request complete-record submission always carries an observer to commit correlation on FINAL.
+    zlink_assert (observer_ != NULL);
     if (admission_out_)
         *admission_out_ = pipe_message_admission_ready;
     if (!parts_ || part_count_ == 0) {
