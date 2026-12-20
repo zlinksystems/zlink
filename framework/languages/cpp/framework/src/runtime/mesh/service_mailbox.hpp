@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <list>
 #include <unordered_map>
@@ -400,6 +401,171 @@ class service_mailbox_reply_view_t
     const std::optional<zlink::reply_token_t> &_token;
 };
 
+// Intrusive doubly-linked list node and list for queued mailbox records.
+// Owning the node directly avoids per-list heap sentinel allocations on every
+// STL, allows off-lock node allocation via std::unique_ptr without extra locks,
+// and lets independent claims hold their retired node directly in a unique_ptr.
+struct service_mailbox_record_node_t
+{
+    service_mailbox_record_t value;
+    service_mailbox_record_node_t *prev = nullptr;
+    service_mailbox_record_node_t *next = nullptr;
+};
+
+class service_mailbox_record_list_t
+{
+  public:
+    using node_t = service_mailbox_record_node_t;
+
+    class iterator
+    {
+      public:
+        using value_type = service_mailbox_record_t;
+        using difference_type = std::ptrdiff_t;
+        using pointer = service_mailbox_record_t *;
+        using reference = service_mailbox_record_t &;
+        using iterator_category = std::forward_iterator_tag;
+
+        iterator () noexcept = default;
+        explicit iterator (node_t *node) noexcept : _node (node) {}
+
+        reference operator* () const noexcept { return _node->value; }
+        pointer operator-> () const noexcept { return &_node->value; }
+        iterator &operator++ () noexcept
+        {
+            _node = _node->next;
+            return *this;
+        }
+        iterator operator++ (int) noexcept
+        {
+            iterator copy (*this);
+            ++(*this);
+            return copy;
+        }
+        bool operator== (const iterator &other) const noexcept = default;
+
+      private:
+        friend class service_mailbox_record_list_t;
+        friend class service_mailbox_t;
+        node_t *_node = nullptr;
+    };
+
+    class const_iterator
+    {
+      public:
+        using value_type = const service_mailbox_record_t;
+        using difference_type = std::ptrdiff_t;
+        using pointer = const service_mailbox_record_t *;
+        using reference = const service_mailbox_record_t &;
+        using iterator_category = std::forward_iterator_tag;
+
+        const_iterator () noexcept = default;
+        explicit const_iterator (const node_t *node) noexcept : _node (node) {}
+        const_iterator (iterator it) noexcept : _node (it._node) {}
+
+        reference operator* () const noexcept { return _node->value; }
+        pointer operator-> () const noexcept { return &_node->value; }
+        const_iterator &operator++ () noexcept
+        {
+            _node = _node->next;
+            return *this;
+        }
+        const_iterator operator++ (int) noexcept
+        {
+            const_iterator copy (*this);
+            ++(*this);
+            return copy;
+        }
+        bool operator== (const const_iterator &other) const noexcept = default;
+
+      private:
+        const node_t *_node = nullptr;
+    };
+
+    service_mailbox_record_list_t () noexcept = default;
+    service_mailbox_record_list_t (const service_mailbox_record_list_t &) = delete;
+    service_mailbox_record_list_t &operator= (const service_mailbox_record_list_t &) = delete;
+    service_mailbox_record_list_t (service_mailbox_record_list_t &&other) noexcept :
+        _head (std::exchange (other._head, nullptr)),
+        _tail (std::exchange (other._tail, nullptr)),
+        _size (std::exchange (other._size, 0))
+    {
+    }
+    service_mailbox_record_list_t &operator= (service_mailbox_record_list_t &&other) noexcept
+    {
+        if (this != &other) {
+            clear ();
+            _head = std::exchange (other._head, nullptr);
+            _tail = std::exchange (other._tail, nullptr);
+            _size = std::exchange (other._size, 0);
+        }
+        return *this;
+    }
+    ~service_mailbox_record_list_t () noexcept { clear (); }
+
+    bool empty () const noexcept { return _size == 0; }
+    std::size_t size () const noexcept { return _size; }
+    iterator begin () noexcept { return iterator (_head); }
+    iterator end () noexcept { return iterator (nullptr); }
+    const_iterator begin () const noexcept { return const_iterator (_head); }
+    const_iterator end () const noexcept { return const_iterator (nullptr); }
+
+    iterator push_back (std::unique_ptr<node_t> node) noexcept
+    {
+        node_t *raw = node.release ();
+        raw->prev = _tail;
+        raw->next = nullptr;
+        if (_tail)
+            _tail->next = raw;
+        else
+            _head = raw;
+        _tail = raw;
+        ++_size;
+        return iterator (raw);
+    }
+
+    iterator push_back (service_mailbox_record_t &&record)
+    {
+        auto node = std::make_unique<node_t> ();
+        node->value = std::move (record);
+        return push_back (std::move (node));
+    }
+
+    std::unique_ptr<node_t> unlink (iterator pos) noexcept
+    {
+        node_t *raw = pos._node;
+        if (raw->prev)
+            raw->prev->next = raw->next;
+        else
+            _head = raw->next;
+        if (raw->next)
+            raw->next->prev = raw->prev;
+        else
+            _tail = raw->prev;
+        raw->prev = nullptr;
+        raw->next = nullptr;
+        --_size;
+        return std::unique_ptr<node_t> (raw);
+    }
+
+    void erase (iterator pos) noexcept { (void) unlink (pos); }
+
+    void erase (iterator first, iterator last) noexcept
+    {
+        while (first != last) {
+            const auto current = first++;
+            erase (current);
+        }
+    }
+
+    void clear () noexcept { erase (begin (), end ()); }
+
+  private:
+    node_t *_head = nullptr;
+    node_t *_tail = nullptr;
+    std::size_t _size = 0;
+};
+
 // A claimed slot: the claim and the slot's position in the claimed prefix.
 struct service_mailbox_slot_t
 {
@@ -548,7 +714,7 @@ class service_mailbox_t
         retained
     };
 
-    using records_t = std::list<service_mailbox_record_t>;
+    using records_t = service_mailbox_record_list_t;
     struct owner_queue_t
     {
         explicit owner_queue_t (std::optional<host::owner_kind_t> kind) : kind (kind) {}
@@ -630,7 +796,7 @@ struct service_mailbox_claim_t
     class slot_t
     {
       public:
-        slot_t (std::list<service_mailbox_record_t>::iterator position, std::size_t bytes) noexcept
+        slot_t (service_mailbox_record_list_t::iterator position, std::size_t bytes) noexcept
             :
             byte_cost (bytes), _position (position)
         {
@@ -656,7 +822,7 @@ struct service_mailbox_claim_t
 
       private:
         friend class service_mailbox_t;
-        std::list<service_mailbox_record_t>::iterator _position;
+        service_mailbox_record_list_t::iterator _position;
         std::atomic_bool _settled{false};
     };
 
@@ -676,9 +842,10 @@ struct service_mailbox_claim_t
     friend class service_mailbox_t;
     std::weak_ptr<service_mailbox_t::state_t> _mailbox;
     std::atomic_size_t _remaining{0};
-    // Independent claims splice their already-transferred slot node here under the claim lock
-    // so iterators remain valid while node deallocation and settlement need no mailbox lock.
-    std::list<service_mailbox_record_t> _retired;
+    // Independent claims unlink their already-transferred slot node directly into this
+    // unique_ptr under the mailbox lock so slot pointers stay valid while settlement and
+    // node deallocation run off-lock with zero extra locks or STL sentinel allocations.
+    std::unique_ptr<service_mailbox_record_node_t> _retired;
 };
 
 inline std::string service_mailbox_t::application_owner (const host::ready_record_t &owner)
