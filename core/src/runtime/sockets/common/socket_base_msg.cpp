@@ -42,10 +42,11 @@ bool submit_retry_enabled (const zlink::options_t &options_, int flags_)
 
 int effective_submit_retry_timeout (const zlink::options_t &options_)
 {
-    if (options_.sndtimeo <= 0)
+    const int sndtimeo = options_.sndtimeo.load ();
+    if (sndtimeo <= 0)
         return options_.submit_retry_timeout;
-    return options_.submit_retry_timeout < options_.sndtimeo ? options_.submit_retry_timeout
-                                                             : options_.sndtimeo;
+    return options_.submit_retry_timeout < sndtimeo ? options_.submit_retry_timeout
+                                                    : sndtimeo;
 }
 
 int submit_retry_wait_ms (int remaining_ms_)
@@ -344,7 +345,7 @@ int zlink::socket_base_t::send_direct_with_retry (const zlink_routing_id_t *targ
         if (manage_public_send_recovery_)
             dispatch_runtime ().clear_send_recovery_pending ();
         if (report_multipart_abort_ || (flags_ & ZLINK_DONTWAIT)
-            || options.sndtimeo == 0)
+            || options.sndtimeo.load () == 0)
             return -1;
 
         // Legacy internal callers that do not request an abort report keep
@@ -462,7 +463,7 @@ int zlink::socket_base_t::send_direct_with_retry (const zlink_routing_id_t *targ
             errno = EAGAIN;
     }
     if (errno != EAGAIN && (flags_ & ZLINK_DONTWAIT) == 0
-        && options.sndtimeo != 0 && !submit_retry_enabled (options, flags_)
+        && options.sndtimeo.load () != 0 && !submit_retry_enabled (options, flags_)
         && is_submit_retry_errno (errno)
         && socket_has_manual_connect_endpoints ()
         && xsubmit_retry_allowed (target_rid_, errno)) {
@@ -544,7 +545,7 @@ int zlink::socket_base_t::send_direct_with_retry (const zlink_routing_id_t *targ
     if (unlikely (errno != EAGAIN)) {
         const int failure_errno = errno;
         const bool async_retryable =
-          ((flags_ & ZLINK_DONTWAIT) || options.sndtimeo == 0)
+          ((flags_ & ZLINK_DONTWAIT) || options.sndtimeo.load () == 0)
           && is_submit_retry_errno (failure_errno)
           && xsubmit_retry_allowed (target_rid_, failure_errno);
         if (async_retryable) {
@@ -562,13 +563,14 @@ int zlink::socket_base_t::send_direct_with_retry (const zlink_routing_id_t *targ
         errno = failure_errno;
         return -1;
     }
-    if ((flags_ & ZLINK_DONTWAIT) || options.sndtimeo == 0) {
+    const int sndtimeo = options.sndtimeo.load ();
+    if ((flags_ & ZLINK_DONTWAIT) || sndtimeo == 0) {
         if (manage_public_send_recovery_)
             arm_send_recovery_after_backpressure ();
         return -1;
     }
 
-    int timeout = options.sndtimeo;
+    int timeout = sndtimeo;
     const uint64_t end = timeout < 0 ? 0 : (_clock.now_ms () + timeout);
     // A mailbox-owned command path re-enters this socket to release byte
     // credit, so a blocking public send must let that command make progress.

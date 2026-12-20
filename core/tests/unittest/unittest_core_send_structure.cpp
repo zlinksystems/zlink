@@ -11,6 +11,7 @@
 #include "sockets/internal/lb.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -1038,6 +1039,214 @@ void test_s3_router_dontwait_multipart_mid_hwm_rollback_and_writable_token ()
     test_context_socket_close (dealer);
     test_context_socket_close (router);
 }
+
+// 4.6a: send_timeout_ms() reads atomic options.sndtimeo without taking a
+// socket turn. Reverting send_timeout_ms() to take socket_receive_entry_scope_t
+// causes the sync-acquisition assertions below to fail.
+void test_4_6a_sndtimeo_read_takes_no_socket_turn ()
+{
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    void *peer = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (dealer);
+    configure_basic_socket (peer);
+
+    const char *endpoint = "inproc://test_4_6a_sndtimeo_no_turn";
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_bind (peer, endpoint));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_connect (dealer, endpoint));
+
+    // Warm up the connection so pipe admission is ready.
+    zlink_msg_t warm;
+    init_msg_str (&warm, "warm");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send (dealer, &warm, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    zlink_msg_t rparts[2];
+    size_t rcount = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_recv (peer, NULL, rparts, 2, &rcount, ZLINK_RECV_FLAGS_NONE));
+    zlink_multipart_close (rparts, rcount);
+
+    const int new_timeout = 345;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_SNDTIMEO, &new_timeout,
+                        sizeof (new_timeout)));
+
+    {
+        socket_handle_t handle = as_socket_handle (dealer);
+        TEST_ASSERT_NOT_NULL (handle.socket);
+        const uint64_t before =
+          zlink::socket_lifecycle_coordinator_t::
+            test_current_thread_sync_acquisitions ();
+        const int observed = handle.socket->send_timeout_ms ();
+        const uint64_t after =
+          zlink::socket_lifecycle_coordinator_t::
+            test_current_thread_sync_acquisitions ();
+        TEST_ASSERT_EQUAL_INT (new_timeout, observed);
+        TEST_ASSERT_EQUAL_UINT64 (0, after - before);
+    }
+
+    // Blocking DEALER send fast path must acquire only the single send turn,
+    // not an extra turn for send_timeout_ms().
+    zlink_msg_t msg;
+    init_msg_str (&msg, "fast");
+    const uint64_t send_sync_before =
+      zlink::socket_lifecycle_coordinator_t::
+        test_current_thread_sync_acquisitions ();
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send (dealer, &msg, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    const uint64_t send_sync_after =
+      zlink::socket_lifecycle_coordinator_t::
+        test_current_thread_sync_acquisitions ();
+    TEST_ASSERT_EQUAL_UINT64 (1, send_sync_after - send_sync_before);
+
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_recv (peer, NULL, rparts, 2, &rcount, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (1, rcount);
+    TEST_ASSERT_TRUE (msg_equals (&rparts[0], "fast"));
+    zlink_multipart_close (rparts, rcount);
+
+    test_context_socket_close (dealer);
+    test_context_socket_close (peer);
+}
+
+// 4.6a: A send started after changing ZLINK_OPT_SNDTIMEO observes the new
+// timeout (README.ko.md:1119), both on the same thread and across threads
+// synchronized via happens-before, and concurrent option updates are race-free.
+void test_4_6a_sndtimeo_option_change_ordering ()
+{
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    const int linger = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_LINGER, &linger, sizeof (linger)));
+
+    // 1. Same-thread ordering: 0ms returns immediately; 80ms waits; 0ms again.
+    int timeout = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_SNDTIMEO, &timeout, sizeof (timeout)));
+    {
+        zlink_msg_t msg;
+        init_msg_str (&msg, "t0");
+        const auto t0 = std::chrono::steady_clock::now ();
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_BACKPRESSURED,
+          zlink_send (dealer, &msg, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+        const auto elapsed_ms =
+          std::chrono::duration_cast<std::chrono::milliseconds> (
+            std::chrono::steady_clock::now () - t0)
+            .count ();
+        TEST_ASSERT_TRUE (elapsed_ms < 50);
+    }
+
+    timeout = 80;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_SNDTIMEO, &timeout, sizeof (timeout)));
+    {
+        zlink_msg_t msg;
+        init_msg_str (&msg, "t80");
+        const auto t0 = std::chrono::steady_clock::now ();
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_BACKPRESSURED,
+          zlink_send (dealer, &msg, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+        const auto elapsed_ms =
+          std::chrono::duration_cast<std::chrono::milliseconds> (
+            std::chrono::steady_clock::now () - t0)
+            .count ();
+        TEST_ASSERT_TRUE (elapsed_ms >= 50);
+    }
+
+    timeout = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_SNDTIMEO, &timeout, sizeof (timeout)));
+    {
+        zlink_msg_t msg;
+        init_msg_str (&msg, "t0_again");
+        const auto t0 = std::chrono::steady_clock::now ();
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_BACKPRESSURED,
+          zlink_send (dealer, &msg, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+        const auto elapsed_ms =
+          std::chrono::duration_cast<std::chrono::milliseconds> (
+            std::chrono::steady_clock::now () - t0)
+            .count ();
+        TEST_ASSERT_TRUE (elapsed_ms < 50);
+    }
+
+    // 2. Cross-thread happens-before ordering: setter writes SNDTIMEO=70,
+    // publishes ready flag; sender observes 70ms timeout.
+    std::atomic<bool> option_published (false);
+    std::thread setter ([dealer, &option_published] () {
+        const int next_timeout = 70;
+        const zlink_config_result_t rc = zlink_set_option (
+          dealer, ZLINK_OPT_SNDTIMEO, &next_timeout, sizeof (next_timeout));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, rc);
+        option_published.store (true, std::memory_order_release);
+    });
+    while (!option_published.load (std::memory_order_acquire))
+        std::this_thread::yield ();
+    setter.join ();
+
+    {
+        socket_handle_t handle = as_socket_handle (dealer);
+        TEST_ASSERT_NOT_NULL (handle.socket);
+        TEST_ASSERT_EQUAL_INT (70, handle.socket->send_timeout_ms ());
+    }
+    {
+        zlink_msg_t msg;
+        init_msg_str (&msg, "t70");
+        const auto t0 = std::chrono::steady_clock::now ();
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_BACKPRESSURED,
+          zlink_send (dealer, &msg, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+        const auto elapsed_ms =
+          std::chrono::duration_cast<std::chrono::milliseconds> (
+            std::chrono::steady_clock::now () - t0)
+            .count ();
+        TEST_ASSERT_TRUE (elapsed_ms >= 45);
+    }
+
+    // 3. Concurrent setsockopt(SNDTIMEO) + send on a connected socket must be
+    // race-free under TSan.
+    void *peer = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (peer);
+    const char *endpoint = "inproc://test_4_6a_sndtimeo_concurrent";
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_bind (peer, endpoint));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_connect (dealer, endpoint));
+
+    std::atomic<bool> stop (false);
+    std::thread opt_writer ([dealer, &stop] () {
+        for (int i = 0; !stop.load (std::memory_order_acquire); ++i) {
+            const int val = (i & 1) ? 500 : 1000;
+            (void) zlink_set_option (dealer, ZLINK_OPT_SNDTIMEO, &val,
+                                     sizeof (val));
+        }
+    });
+    for (int i = 0; i != 64; ++i) {
+        zlink_msg_t msg;
+        init_msg_str (&msg, "c");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send (dealer, &msg, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+        zlink_msg_t rparts[2];
+        size_t rcount = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_recv (peer, NULL, rparts, 2, &rcount, ZLINK_RECV_FLAGS_NONE));
+        zlink_multipart_close (rparts, rcount);
+    }
+    stop.store (true, std::memory_order_release);
+    opt_writer.join ();
+
+    test_context_socket_close (dealer);
+    test_context_socket_close (peer);
+}
 } // namespace
 
 int main ()
@@ -1057,5 +1266,7 @@ int main ()
       test_s3_router_dontwait_multipart_no_route_mandatory_and_non_mandatory);
     RUN_TEST (
       test_s3_router_dontwait_multipart_mid_hwm_rollback_and_writable_token);
+    RUN_TEST (test_4_6a_sndtimeo_read_takes_no_socket_turn);
+    RUN_TEST (test_4_6a_sndtimeo_option_change_ordering);
     return UNITY_END ();
 }

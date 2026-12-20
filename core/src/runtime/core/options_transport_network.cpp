@@ -90,7 +90,7 @@ int zlink::options_setsockopt_transport_network (
 
         case ZLINK_INTERNAL_OPT_SNDTIMEO:
             if (is_int_ && value_ >= -1) {
-                self_->sndtimeo = value_;
+                self_->sndtimeo.store (value_);
                 return 0;
             }
             break;
@@ -213,7 +213,7 @@ int zlink::options_getsockopt_transport_network (
             break;
         case ZLINK_INTERNAL_OPT_SNDTIMEO:
             if (is_int_) {
-                *value_ = self_->sndtimeo;
+                *value_ = self_->sndtimeo.load ();
                 return 0;
             }
             break;
