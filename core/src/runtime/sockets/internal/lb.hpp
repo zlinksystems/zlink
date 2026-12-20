@@ -32,6 +32,10 @@ class lb_t
     bool contains (pipe_t *pipe_) const;
 #ifdef ZLINK_BUILD_TESTS
     size_t test_weight_count (uint32_t weight_) const;
+    uint64_t test_complete_record_part_copy_count () const
+    {
+        return _test_complete_record_part_copy_count;
+    }
 #endif
 
     //  Commits one weighted choice across every connected positive-weight
@@ -85,6 +89,10 @@ class lb_t
     //  Sends one complete record (single-part or multipart) through the same
     //  weighted selection, writability/request-limit bypass and commit-on-write
     //  procedure as sendpipe(), restricted to peers accepted by filter_.
+    //  Without an observer, multipart writes share
+    //  try_write_unobserved_multipart_record() directly (no per-part copies);
+    //  with an observer, parts are copied so caller sources stay intact across
+    //  retries and post-scope cleanup.
     int sendpipe_record (msg_t *parts_,
                          size_t part_count_,
                          pipe_t **pipe_,
@@ -150,6 +158,9 @@ class lb_t
     //  first-frame selection restores them before returning.
     std::vector<pipe_t *> _request_limited_scratch;
     pipe_t *_weighted_multipart_pipe;
+#ifdef ZLINK_BUILD_TESTS
+    uint64_t _test_complete_record_part_copy_count;
+#endif
 
     bool candidate_less (pipes_t::size_type lhs_,
                          pipes_t::size_type rhs_) const;

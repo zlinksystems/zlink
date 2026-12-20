@@ -50,6 +50,10 @@ zlink::lb_t::lb_t () :
     _attach_seq (0),
     _order_dirty (true),
     _weighted_multipart_pipe (NULL)
+#ifdef ZLINK_BUILD_TESTS
+    ,
+    _test_complete_record_part_copy_count (0)
+#endif
 {
 }
 
@@ -552,7 +556,15 @@ bool zlink::lb_t::try_write_complete_record (pipe_t *pipe_,
         return true;
     }
 
+    if (!observer_)
+        return try_write_unobserved_multipart_record (
+          pipe_, parts_, part_count_, true, admission_out_);
+
+    // Observed request commits keep per-part copies so caller sources stay intact across bypass retries and post-scope cleanup.
     for (size_t i = 0; i != part_count_; ++i) {
+#ifdef ZLINK_BUILD_TESTS
+        ++_test_complete_record_part_copy_count;
+#endif
         msg_t attempt;
         if (attempt.init_copy (parts_[i]) != 0) {
             const int saved_errno = errno;
@@ -568,11 +580,9 @@ bool zlink::lb_t::try_write_complete_record (pipe_t *pipe_,
         if (more)
             attempt.set_flags (msg_t::more);
         const bool ok = more ? pipe_->write (&attempt, admission_out_, write_mode_)
-                        : observer_
-                          ? pipe_->write_message_observed (&attempt, observer_, observer_userdata_,
-                                                           admission_out_, write_mode_)
-                          : pipe_->write_single_message_and_flush_no_recursive_hwm_check (
-                              &attempt, admission_out_);
+                             : pipe_->write_message_observed (
+                                 &attempt, observer_, observer_userdata_,
+                                 admission_out_, write_mode_);
         if (!ok) {
             const int saved_errno = errno;
             if (attempt.check ()) {
@@ -659,7 +669,7 @@ int zlink::lb_t::sendpipe_weighted_impl (msg_t *msg_,
         }
 
         if constexpr (CompleteRecord) {
-            if (errno == ENOMEM && write_admission == pipe_message_admission_invalid) {
+            if (observer_ && errno == ENOMEM && write_admission == pipe_message_admission_invalid) {
                 restore_request_limited_pipes ();
                 if (admission_out_)
                     *admission_out_ = write_admission;
