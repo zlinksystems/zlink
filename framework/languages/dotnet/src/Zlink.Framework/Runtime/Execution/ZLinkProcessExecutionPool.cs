@@ -190,7 +190,7 @@ internal sealed class ZLinkProcessExecutionPool
             source.Closing = true;
             source.Failure = _failure;
             source.Removed.TrySetException(_failure);
-            source.FailRegistrationWaiterUnderLock(_failure);
+            source.ResolveRegistrationWaiterUnderLock();
             if (source.Continuation is { } callback)
                 continuations.Add((callback, source.ContinuationState));
             source.Continuation = null;
@@ -284,15 +284,41 @@ internal sealed class ZLinkProcessExecutionPool
         }
     }
 
+    internal static Task StopCurrentAsync()
+    {
+        ZLinkProcessExecutionPool? pool;
+        lock (ProcessGate)
+            pool = _current;
+        if (pool is null)
+            return Task.CompletedTask;
+        lock (pool._gate)
+        {
+            pool.BeginStopUnderLock();
+            return pool._joined.Task;
+        }
+    }
+
+    private void BeginStopUnderLock()
+    {
+        if (_stopping)
+            return;
+        _stopping = true;
+        ResolveAllRegistrationWaitersUnderLock();
+        WakeUnderLock();
+        NotifyAllUnderLock();
+    }
+
+    private void ResolveAllRegistrationWaitersUnderLock()
+    {
+        foreach (var source in _sources)
+            source.ResolveRegistrationWaiterUnderLock();
+    }
+
     private Task ReleaseUnderLock()
     {
         if (--_references != 0)
             return Task.CompletedTask;
-        if (_stopping)
-            return _joined.Task;
-        _stopping = true;
-        WakeUnderLock();
-        NotifyAllUnderLock();
+        BeginStopUnderLock();
         return _joined.Task;
     }
 
@@ -485,6 +511,12 @@ internal sealed class ZLinkProcessExecutionPool
                         failedContinuations = FailReceiveUnderLock(failure);
                     else
                     {
+                        foreach (var source in _sources)
+                        {
+                            source.ResolveRegistrationWaiterUnderLock();
+                            source.Removed.TrySetResult();
+                        }
+                        _sources.Clear();
                         _poller.Remove(_wake!);
                         _wake!.Dispose();
                         _wake = null;
@@ -676,6 +708,8 @@ internal sealed class ZLinkProcessExecutionPool
                 }
                 continue;
             }
+            if (_stopping)
+                continue;
             var mask =
                 source.Waiting && source.Continuation is not null && source.Destination!.Length != 0
                     ? registration.Events
@@ -705,14 +739,12 @@ internal sealed class ZLinkProcessExecutionPool
             RemoveDeadlineUnderLock(source);
             _resuming.Remove(source);
             source.Failure ??= new ObjectDisposedException(nameof(ReceiveSource));
-            source.FailRegistrationWaiterUnderLock(source.Failure);
             if (source.Waiting && source.Continuation is not null)
                 _receiveReady.Add(source);
             else
                 source.Removed.TrySetResult();
         }
-        else if (source.AllRegisteredUnderLock())
-            source.CompleteRegistrationWaiterUnderLock();
+        source.ResolveRegistrationWaiterUnderLock();
     }
 
     private sealed class Worker
@@ -803,25 +835,17 @@ internal sealed class ZLinkProcessExecutionPool
             Task waitTask;
             lock (pool._gate)
             {
-                if (Failure is { } failure)
-                    return ValueTask.FromException(failure);
-                if (Closing)
-                    return ValueTask.FromException(
-                        new ObjectDisposedException(nameof(ReceiveSource))
-                    );
+                if (GetRegistrationStopFailureUnderLock() is { } stopFailure)
+                    return ValueTask.FromException(stopFailure);
                 if (AllRegisteredUnderLock())
                     return ValueTask.CompletedTask;
-                if (ReferenceEquals(_receiving, pool) && !pool._stopping)
+                if (ReferenceEquals(_receiving, pool))
                 {
                     pool.ApplySourceUnderLock(this);
-                    return Failure is { } applyFailure
+                    return GetRegistrationStopFailureUnderLock() is { } applyFailure
                         ? ValueTask.FromException(applyFailure)
                         : ValueTask.CompletedTask;
                 }
-                if (pool._stopping)
-                    return ValueTask.FromException(
-                        Failure ?? new ObjectDisposedException(nameof(ReceiveSource))
-                    );
                 _registrationWaiter ??= new TaskCompletionSource(
                     TaskCreationOptions.RunContinuationsAsynchronously
                 );
@@ -843,6 +867,14 @@ internal sealed class ZLinkProcessExecutionPool
                 pending.GetAwaiter().GetResult();
         }
 
+        private Exception? GetRegistrationStopFailureUnderLock() =>
+            Failure
+            ?? (
+                Closing || pool._stopping
+                    ? new ObjectDisposedException(nameof(ReceiveSource))
+                    : null
+            );
+
         internal bool AllRegisteredUnderLock()
         {
             foreach (var item in Registrations)
@@ -851,18 +883,25 @@ internal sealed class ZLinkProcessExecutionPool
             return true;
         }
 
-        internal void CompleteRegistrationWaiterUnderLock()
+        // Single decider for settling _registrationWaiter across failure,
+        // source close, normal pool stop, and completed registration.
+        internal void ResolveRegistrationWaiterUnderLock()
         {
-            var waiter = _registrationWaiter;
-            _registrationWaiter = null;
-            waiter?.TrySetResult();
-        }
-
-        internal void FailRegistrationWaiterUnderLock(Exception failure)
-        {
-            var waiter = _registrationWaiter;
-            _registrationWaiter = null;
-            waiter?.TrySetException(failure);
+            if (_registrationWaiter is null)
+                return;
+            if (GetRegistrationStopFailureUnderLock() is { } stopFailure)
+            {
+                var waiter = _registrationWaiter;
+                _registrationWaiter = null;
+                waiter.TrySetException(stopFailure);
+                return;
+            }
+            if (AllRegisteredUnderLock())
+            {
+                var waiter = _registrationWaiter;
+                _registrationWaiter = null;
+                waiter.TrySetResult();
+            }
         }
 
         private void AddCore(object target, PollEventFlags events, nuint slot)
@@ -1021,11 +1060,14 @@ internal sealed class ZLinkProcessExecutionPool
             lock (pool._gate)
             {
                 Closing = true;
-                FailRegistrationWaiterUnderLock(
-                    Failure ?? new ObjectDisposedException(nameof(ReceiveSource))
-                );
-                pool._dirty.Add(this);
-                pool.WakeUnderLock();
+                ResolveRegistrationWaiterUnderLock();
+                if (pool._stopping && pool._poller is null)
+                    Removed.TrySetResult();
+                else
+                {
+                    pool._dirty.Add(this);
+                    pool.WakeUnderLock();
+                }
             }
             try
             {

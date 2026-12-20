@@ -68,4 +68,45 @@ public sealed class ReceiveSourceDeadlineTests
         Assert.Equal(0, await infinite.WaitAsync(Guard));
         Assert.Equal(0, await source.WaitAsync([], TimeSpan.Zero).AsTask().WaitAsync(Guard));
     }
+
+    [Fact]
+    public async Task NormalPoolStop_BeforeRegistrationCompletes_FailsWaitRegisteredAsyncWithObjectDisposedException()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(ReceiveSourceDeadlineTests),
+                nameof(
+                    NormalPoolStop_BeforeRegistrationCompletes_FailsWaitRegisteredAsyncWithObjectDisposedException
+                )
+            )
+        )
+            return;
+
+        var poller = new MeshReceiveWakeTests.ControlledReceivePoller();
+        var source = ZLinkProcessExecutionPool.CreateReceiveSource(() => poller);
+        try
+        {
+            await poller.FirstWait.Task.WaitAsync(Guard);
+
+            using var context = Systems.Zlink.Zlink.CreateContext();
+            using var dealer = context.CreateDealerSocket();
+            source.Add(dealer, PollEventFlags.PollIn | PollEventFlags.PollCompletion, 1);
+
+            var waitTask = source.WaitRegisteredAsync().AsTask();
+            Assert.False(waitTask.IsCompleted);
+
+            var stopTask = ZLinkProcessExecutionPool.StopCurrentAsync();
+            poller.AllowWait();
+            await stopTask.WaitAsync(Guard);
+
+            await Assert.ThrowsAsync<ObjectDisposedException>(() =>
+                waitTask.WaitAsync(TimeSpan.FromSeconds(1))
+            );
+        }
+        finally
+        {
+            poller.ReleaseWait();
+            await source.DisposeAsync();
+        }
+    }
 }
