@@ -255,9 +255,11 @@ raw_dealer_port_t::raw_dealer_port_t (std::shared_ptr<zlink::dealer_socket_t> so
                                        : std::make_shared<std::mutex> ()),
     _deadline_index (std::make_shared<dealer_deadline_index_t> ())
 {
+    // Async sends and requests use Core POLLCOMPLETION (WRITABLE wait tokens) rather
+    // than POLLOUT; subscribing to POLLOUT on a shared poller can leave a DEALER socket
+    // level-ready after send-recovery and spin/starve other sockets on the same poller.
     _poller->add (*_lifetime,
-                  zlink::poll_event_flag_t::pollin | zlink::poll_event_flag_t::pollout
-                    | zlink::poll_event_flag_t::pollcompletion,
+                  zlink::poll_event_flag_t::pollin | zlink::poll_event_flag_t::pollcompletion,
                   _poller_slot);
 }
 

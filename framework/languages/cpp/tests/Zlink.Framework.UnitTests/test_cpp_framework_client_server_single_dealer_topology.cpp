@@ -1180,4 +1180,85 @@ TEST (ClientServerSingleDealer, NumericLoopbackMonitorEndpointMapsToActiveLocalh
                resolve_connected_monitor_endpoint (both, "tcp://127.0.0.1:9977"));
 }
 
+// Regression for shared _transport_poller starvation (CI 50583137207):
+// When an earlier channel ("poller-chan-a") arms Core send_recovery via BACKPRESSURED
+// and then connects (without retrying on poller-chan-a), its DEALER socket must neither
+// spin on unused POLLOUT nor starve completions of later channels ("poller-chan-b")
+// registered on the same _transport_poller.
+TEST (ClientServerSingleDealer,
+      BackpressureRecoveryOnFirstChannelDoesNotStarveSecondChannelOnSharedPoller)
+{
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto state_a = std::make_shared<tagged_server_state_t> ();
+    state_a->tag = "PA";
+    auto state_b = std::make_shared<tagged_server_state_t> ();
+    state_b->tag = "PB";
+
+    auto srv_b = fw::app_t::create ();
+    srv_b.add_zlink_framework ([store, state_b] (fw::zlink_framework_options_t &options) {
+        options.add_location_store (store);
+        options.services ().add_factory<tagged_server_state_t> (
+          [state_b] (fw::service_provider_t &) { return state_b; },
+          fw::service_lifetime_t::singleton);
+        options.add_client_server_channel ("poller-chan-b")
+          .server ()
+          .listen ()
+          .add_request_handler<tagged_request_handler_t, cs_echo_request_t, cs_echo_reply_t> ();
+    });
+    running_app_t run_b (srv_b);
+    ASSERT_TRUE (run_b.wait_ready ());
+
+    auto client = fw::app_t::create ();
+    client.add_zlink_framework ([store] (fw::zlink_framework_options_t &options) {
+        options.configure_locations ().polling_interval = 50ms;
+        options.add_location_store (store);
+        options.add_client_server_channel ("poller-chan-a").client ();
+        options.add_client_server_channel ("poller-chan-b").client ();
+    });
+    auto prov_c = client.advanced ().services ().build_provider ();
+    running_app_t run_c (client);
+    ASSERT_TRUE (run_c.wait_ready ());
+
+    auto &cs_runtime = prov_c.get_required<fw::client_server_runtime_t> ();
+    ASSERT_TRUE (wait_until ([&] { return cs_runtime.is_ready ("poller-chan-b"); }, 5s));
+
+    // Park a request on poller-chan-a before any server exists (arms Core send_recovery_pending),
+    // and let it expire via Framework deadline so no retry clears send_recovery on poller-chan-a.
+    auto &channels = prov_c.get_required<fw::channel_client_t> ();
+    const auto expired = channels.request ("poller-chan-a", cs_echo_request_t{1, "no-srv"})
+                           .timeout (80ms)
+                           .async<cs_echo_reply_t> ()
+                           .result_for (2s);
+    ASSERT_TRUE (expired.has_value ());
+    ASSERT_FALSE (*expired);
+    EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, expired->error_kind ());
+
+    // Now start srv_a so poller-chan-a connects and flips send_recovery_ready = true.
+    auto srv_a = fw::app_t::create ();
+    srv_a.add_zlink_framework ([store, state_a] (fw::zlink_framework_options_t &options) {
+        options.add_location_store (store);
+        options.services ().add_factory<tagged_server_state_t> (
+          [state_a] (fw::service_provider_t &) { return state_a; },
+          fw::service_lifetime_t::singleton);
+        options.add_client_server_channel ("poller-chan-a")
+          .server ()
+          .listen ()
+          .add_request_handler<tagged_request_handler_t, cs_echo_request_t, cs_echo_reply_t> ();
+    });
+    running_app_t run_a (srv_a);
+    ASSERT_TRUE (run_a.wait_ready ());
+    ASSERT_TRUE (wait_until ([&] { return cs_runtime.is_ready ("poller-chan-a"); }, 5s));
+
+    // Request on poller-chan-b (registered AFTER poller-chan-a on _transport_poller) must
+    // complete promptly instead of hanging past its timeout due to poller starvation.
+    const auto rb = channels.request ("poller-chan-b", cs_echo_request_t{2, "b-after-a-recovery"})
+                      .timeout (1s)
+                      .async<cs_echo_reply_t> ()
+                      .result_for (2s);
+    ASSERT_TRUE (rb.has_value ())
+      << "poller-chan-b request hung (starved by poller-chan-a on shared _transport_poller)";
+    ASSERT_TRUE (*rb) << (rb->error () ? rb->error ()->what () : "poller-chan-b failed");
+    EXPECT_EQ ("PB", rb->value ().server_tag);
+}
+
 } // namespace

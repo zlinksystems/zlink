@@ -180,6 +180,7 @@ struct client_server_location_runtime_t::transport_role_t final : offload_execut
     std::vector<std::shared_ptr<worker_request_t>> serving;
     std::optional<std::chrono::steady_clock::time_point> next_worker_deadline;
     std::optional<bool> last_lease_usable;
+    std::vector<zlink::poll_event_t> poll_events;
 };
 
 void client_server_location_runtime_t::start_transport ()
@@ -334,6 +335,10 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
         const bool pending = pending_maintenance || pending_reconcile || pending_worker_snapshot;
         if (_stopping.load (std::memory_order_acquire) && !pending)
             return false;
+        if ((pending_maintenance && pending_maintenance->await_ready ())
+            || (pending_reconcile && pending_reconcile->await_ready ())
+            || (pending_worker_snapshot && pending_worker_snapshot->await_ready ()))
+            continue;
 
         const auto after_pump = std::chrono::steady_clock::now ();
         // In-flight work owns expired deadlines and signals when it completes.
@@ -362,25 +367,38 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
         try {
             transport_completion_scope_t collect (role.turns);
             detail::backend::received_activity_t activity;
-            zlink::poll_event_t readiness;
-            auto count =
-              _transport_poller->wait (&readiness, 1, std::chrono::milliseconds::zero ());
+            const auto capacity =
+              std::max<std::size_t> (1, static_cast<std::size_t> (_transport_poller->size ()));
+            if (role.poll_events.size () < capacity)
+                role.poll_events.resize (capacity);
+            auto count = _transport_poller->wait (role.poll_events.data (), capacity,
+                                                  std::chrono::milliseconds::zero ());
             if (count == 0) {
+                const auto wait_timeout =
+                  wake_at == std::chrono::steady_clock::time_point::max ()
+                    ? std::chrono::milliseconds (-1)
+                    : std::chrono::ceil<std::chrono::milliseconds> (wake_at - after_pump);
                 const offload_executor_t::receive_pause_t pause (*_transport_workers, role);
-                count = _transport_poller->wait (
-                  &readiness, 1,
-                  std::chrono::ceil<std::chrono::milliseconds> (wake_at - after_pump));
+                count =
+                  _transport_poller->wait (role.poll_events.data (), capacity, wait_timeout);
             }
-            if (count == 1 && _wake_timer->is_event (readiness)) {
-                _wake_timer->consume ();
+            bool woke_by_timer = false;
+            for (std::size_t i = 0; i < count; ++i) {
+                if (_wake_timer->is_event (role.poll_events[i])) {
+                    _wake_timer->consume ();
+                    woke_by_timer = true;
+                    break;
+                }
+            }
+            if (woke_by_timer && pending_worker_snapshot
+                && !pending_worker_snapshot->await_ready ()) {
                 // Input received during a turn still needs a subsequent turn.
                 // Register on the existing task so its terminal cannot absorb that input.
-                if (pending_worker_snapshot && !pending_worker_snapshot->await_ready ())
-                    detail::observe_task_terminal (
-                      *pending_worker_snapshot,
-                      [wake = _wake_timer] (const result_t<worker_lane_snapshot_t> &) {
-                          wake->signal ();
-                      });
+                detail::observe_task_terminal (
+                  *pending_worker_snapshot,
+                  [wake = _wake_timer] (const result_t<worker_lane_snapshot_t> &) {
+                      wake->signal ();
+                  });
             }
         }
         catch (...) {
@@ -752,14 +770,8 @@ client_server_location_runtime_t::run_worker_turn ()
         (void) apply_pending_manual_updates_locked ();
         worker_lane_snapshot_t result;
         result.client_channels.reserve (_clients.size ());
-        result.client_desired.reserve (_clients.size ());
-        for (auto &[_, channel] : _clients) {
+        for (auto &[_, channel] : _clients)
             result.client_channels.push_back (channel.get ());
-            if (channel->client) {
-                result.client_desired.push_back (
-                  {channel->client, compute_desired_endpoints_locked (*channel)});
-            }
-        }
         result.servers.reserve (_servers.size ());
         for (auto &[channel_name, server] : _servers)
             if (auto owner = server->owner.lock ())
@@ -780,33 +792,7 @@ client_server_location_runtime_t::run_worker_turn ()
         if (usable)
             snapshot.fencing_deadline = _locations->owner_lease_observation ();
     }
-    // Connect any desired endpoint (including a same-process local server started after
-    // initial reconcile) using the single lane-computed desired endpoint set.
-    for (const auto &entry : snapshot.client_desired) {
-        if (entry.desired_endpoints.empty ())
-            continue;
-        const auto connected = co_await entry.client->connected_endpoints_task ();
-        for (const auto &ep : entry.desired_endpoints) {
-            if (connected.contains (ep))
-                continue;
-            try {
-                (void) co_await entry.client->connect_endpoint_task (ep);
-            }
-            catch (const std::exception &error) {
-                _channel_runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
-                trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
-                                                     "worker-local-connect-error", error.what ());
-            }
-            catch (...) {
-                _channel_runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
-                trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
-                                                     "worker-local-connect-error",
-                                                     "unknown exception");
-            }
-        }
-    }
     _client_pump_snapshot = std::move (snapshot.client_channels);
-    snapshot.client_desired.clear ();
     snapshot.servers.clear ();
     co_await pump ();
     co_await publish_snapshot_changes ();
