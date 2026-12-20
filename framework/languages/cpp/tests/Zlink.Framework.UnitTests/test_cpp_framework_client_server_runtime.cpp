@@ -317,7 +317,11 @@ struct same_owner_probe_handler_t
 
     int handle (const same_owner_probe_request_t &request)
     {
-        auto current = state;
+        std::shared_ptr<same_owner_probe_state_t> current;
+        {
+            std::lock_guard lock (state_mutex);
+            current = state;
+        }
         if (request.id == 1) {
             std::unique_lock lock (current->mutex);
             current->first_entered = true;
@@ -331,6 +335,14 @@ struct same_owner_probe_handler_t
         return request.id;
     }
 
+    static void set_state (std::shared_ptr<same_owner_probe_state_t> next)
+    {
+        std::lock_guard lock (state_mutex);
+        state = std::move (next);
+    }
+
+  private:
+    inline static std::mutex state_mutex;
     inline static std::shared_ptr<same_owner_probe_state_t> state;
 };
 
@@ -408,7 +420,7 @@ bool run_same_owner_probe_case (zlink::framework::channel_client_t &channels,
                                 std::string second_channel)
 {
     auto state = std::make_shared<same_owner_probe_state_t> ();
-    same_owner_probe_handler_t::state = state;
+    same_owner_probe_handler_t::set_state (state);
     auto first =
       channels.request_to_channel (std::move (first_channel), same_owner_probe_request_t{1})
         .async<int> ();
@@ -559,7 +571,7 @@ bool verify_gated_owner_control ()
     int second_started_while_first_blocked = 0;
     for (int i = 0; i < 20; ++i) {
         auto state = std::make_shared<same_owner_probe_state_t> ();
-        same_owner_probe_handler_t::state = state;
+        same_owner_probe_handler_t::set_state (state);
         const auto actor_id_text = "same-owner-gated-" + std::to_string (i);
         const auto created = actors
                                .get_or_create (zlink::framework::actor_id_t (actor_id_text),
