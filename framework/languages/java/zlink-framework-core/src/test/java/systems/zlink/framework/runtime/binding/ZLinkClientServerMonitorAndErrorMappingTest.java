@@ -29,9 +29,23 @@ import java.util.concurrent.CompletionException;
 class ZLinkClientServerMonitorAndErrorMappingTest {
 
     @Test
-    void oneWayAndRequestFailureMapEMsgSizeToRejectedAndPreserveInvalidArgument() {
+    void sharedOneWayAndStreamProjectionPreservesInvalidOperationForEMsgSize() {
         ZlinkSubmitException oversized = captureNativeOversizedSubmitFailure();
         assertTrue(oversized.isMessageTooLarge());
+
+        // Spec 06-wire-protocol §4: EMSGSIZE -> REJECTED is scoped strictly to ClientServer.
+        // Shared one-way / STREAM projections must keep INVALID_OPERATION.
+        CompletionException streamFailure =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                ZLinkOneWayCalls.adaptBoundSession(
+                                                CompletableFuture.failedFuture(oversized), 0)
+                                        .toCompletableFuture()
+                                        .join());
+        ZLinkFrameworkException streamFramework =
+                assertInstanceOf(ZLinkFrameworkException.class, streamFailure.getCause());
+        assertEquals(ZLinkFrameworkErrorKind.INVALID_OPERATION, streamFramework.kind());
 
         CompletionException oneWayFailure =
                 assertThrows(
@@ -43,13 +57,13 @@ class ZLinkClientServerMonitorAndErrorMappingTest {
                                         .join());
         ZLinkFrameworkException oneWayFramework =
                 assertInstanceOf(ZLinkFrameworkException.class, oneWayFailure.getCause());
-        assertEquals(ZLinkFrameworkErrorKind.REJECTED, oneWayFramework.kind());
+        assertEquals(ZLinkFrameworkErrorKind.INVALID_OPERATION, oneWayFramework.kind());
 
         ZLinkFrameworkException requestFramework =
                 assertInstanceOf(
                         ZLinkFrameworkException.class,
                         ZLinkJavaRawMeshNode.requestFailure(oversized));
-        assertEquals(ZLinkFrameworkErrorKind.REJECTED, requestFramework.kind());
+        assertEquals(ZLinkFrameworkErrorKind.INVALID_OPERATION, requestFramework.kind());
 
         ZlinkSubmitException invalidArg =
                 new ZlinkSubmitException(SubmitResult.INVALID_ARGUMENT, 0);

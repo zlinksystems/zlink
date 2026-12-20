@@ -178,11 +178,8 @@ final class ZLinkJavaDealerSocket implements ZLinkBackendDealerSocket, ZLinkJava
         if (submission.result() == SubmitResult.BACKPRESSURED) {
             return submission.admitted();
         }
-        return ZLinkOneWayCalls.adaptOneWay(
-                CompletableFuture.failedFuture(
-                        new systems.zlink.contracts.errors.ZlinkSubmitException(
-                                submission.result())),
-                true);
+        return CompletableFuture.failedFuture(
+                new systems.zlink.contracts.errors.ZlinkSubmitException(submission.result()));
     }
 
     @Override
