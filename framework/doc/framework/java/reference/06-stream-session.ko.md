@@ -66,14 +66,11 @@ sessionContext.client().send(new ServerTick(tickNumber)).submit();
 | --- | --- | --- |
 | `.metadata(key, value)` | 없음 | client에 전달할 key-value |
 | `.compress()` | 비압축 | 등록된 stream compression codec으로 payload를 압축 |
-| `.timeout(duration)` | STREAM socket send timeout | 이 send의 admission 대기를 더 짧게 제한 |
-| `.submit()` | 필수 terminal | source-local admission까지만 기다린다 |
+| `.submit()` | 필수 terminal | source-local admission까지만 기다린다. 시간 상한과 caller cancellation이 없다 |
 
-**완료 결과.** messaging-execution category의 one-way 완료 kind와 같다 — socket send timeout까지
-기다린 뒤 없으면 `DEADLINE_EXCEEDED`, connection 단절은 `UNAVAILABLE`인 `ZLinkFrameworkException`으로
-완료한다. 호출별 timeout은 socket timeout을 연장하지 않으며 둘 중 먼저 도달하는 deadline을 사용한다.
-값은 millisecond 올림 뒤 `1..INT_MAX`여야 하고 deadline 뒤 late admission이나 replay는 없다. Reply에는
-이 modifier를 적용하지 않는다.
+**완료 결과.** messaging-execution category의 one-way 완료 kind와 같다 — 시간 상한과 caller
+cancellation 없이 capacity 회복을 기다리고, 대기 중 connection 단절은 `UNAVAILABLE`, socket close나
+runtime shutdown은 `SHUTTING_DOWN`인 `ZLinkFrameworkException`으로 완료한다.
 
 **선택 기준.** Client가 보낸 request가 아닌, server가 먼저 보내는 push 메시지에 사용한다. Client의
 request에 답할 때는 `reply`를 사용한다.
@@ -93,8 +90,9 @@ sessionContext.client().reply(new GetPlayerStateResult(state)).submit();
 
 **완료 결과.** 이 request의 one-shot reply token을 원자적으로 claim한 뒤 전송한다. 같은 token으로
 만든 두 번째 `reply` 호출은 claim에 실패해 transport를 시도하지 않고 exceptional completion으로
-끝난다. Caller의 request timeout은 wire로 전달되지 않으므로 이 reply의 admission deadline은
-STREAM socket send timeout만 사용한다.
+끝난다. Caller의 request timeout은 wire로 전달되지 않으며, 이 reply는 시간 상한과 caller
+cancellation 없이 admission을 기다린다. 대기 중 connection 단절은 `UNAVAILABLE`, socket close나
+runtime shutdown은 `SHUTTING_DOWN`인 `ZLinkFrameworkException`으로 완료한다.
 
 **선택 기준.** `ZLinkSessionDispatchContext.canReply()`가 `true`인 packet(request)에만 사용한다.
 Client가 보낸 것이 아닌 새 메시지를 보내려면 `send`를 사용한다.
