@@ -100,7 +100,7 @@ function Get-ExcludedPortRanges([ValidateSet('udp', 'tcp')] [string] $Protocol) 
     if ($LASTEXITCODE -ne 0) {
         throw "netsh show excludedportrange ($Protocol) failed (exit $LASTEXITCODE): $raw"
     }
-    $ranges = New-Object System.Collections.Generic.List[object]
+    $ranges = [System.Collections.Generic.List[object]]::new()
     foreach ($line in ($raw -split "`r?`n")) {
         if ($line -match '^\s*(\d+)\s+(\d+)(?:\s+\*)?\s*$') {
             $ranges.Add([pscustomobject]@{
@@ -241,7 +241,7 @@ function Test-TierCapacity {
         }
     }
 
-    $reasons = New-Object System.Collections.Generic.List[string]
+    $reasons = [System.Collections.Generic.List[string]]::new()
     $portOk = ($requiredUdpPorts -le $usableDynPorts) -and (-not $Prior4266Observed)
     if ($requiredUdpPorts -gt $usableDynPorts) {
         $reasons.Add("UDP ports insufficient: required=$requiredUdpPorts > usable=$usableDynPorts (dynamic=$($DynUdp.Count), excluded=$excludedInDyn, current=$currentUdp)")
@@ -284,14 +284,14 @@ function Test-TierCapacity {
 
 function Parse-BenchCsv([string] $Path) {
     $data = [ordered]@{
-        TrafficRows      = New-Object System.Collections.Generic.List[object]
-        FillRows         = New-Object System.Collections.Generic.List[object]
-        FillUnblocked    = New-Object System.Collections.Generic.List[object]
-        DrainTimeoutRows = New-Object System.Collections.Generic.List[object]
-        DrainRouteRows   = New-Object System.Collections.Generic.List[object]
-        SampleRows       = New-Object System.Collections.Generic.List[object]
-        LifetimeRows     = New-Object System.Collections.Generic.List[object]
-        MonitorRows      = New-Object System.Collections.Generic.List[object]
+        TrafficRows      = [System.Collections.Generic.List[object]]::new()
+        FillRows         = [System.Collections.Generic.List[object]]::new()
+        FillUnblocked    = [System.Collections.Generic.List[object]]::new()
+        DrainTimeoutRows = [System.Collections.Generic.List[object]]::new()
+        DrainRouteRows   = [System.Collections.Generic.List[object]]::new()
+        SampleRows       = [System.Collections.Generic.List[object]]::new()
+        LifetimeRows     = [System.Collections.Generic.List[object]]::new()
+        MonitorRows      = [System.Collections.Generic.List[object]]::new()
     }
     if (-not (Test-Path -LiteralPath $Path)) {
         return $data
@@ -828,7 +828,7 @@ Write-SeriesLog "baseline sha=$($baselineInfo.BuildSha) dirty=$($baselineInfo.Bu
 Write-SeriesLog "patched  sha=$($patchedInfo.BuildSha) dirty=$($patchedInfo.BuildDirty) zlinkquic=$($patchedInfo.Sha256['zlinkquic.dll'])"
 
 # --- Execute Tiers ---
-$tierSummaries = New-Object System.Collections.Generic.List[object]
+$tierSummaries = [System.Collections.Generic.List[object]]::new()
 $nextPort = $BasePort
 $maxCombinedWs4k = $null
 $maxUdpDelta4k = $null
@@ -869,7 +869,7 @@ foreach ($connCount in $Connections) {
     $tierDir = Join-Path $ArtifactDir "conn-$connCount"
     New-Item -ItemType Directory -Force -Path $tierDir | Out-Null
     $udpAbortLimit = $preflight.UsableDynamicUdpPorts - 1000
-    $runs = New-Object System.Collections.Generic.List[object]
+    $runs = [System.Collections.Generic.List[object]]::new()
 
     Write-SeriesLog "RUN tier=$connCount pairs=$Pairs free_ram=$(Format-GiB $preflight.FreeMemoryBytes) required_ram=$(Format-GiB $preflight.RequiredMemoryBytes) usable_udp=$($preflight.UsableDynamicUdpPorts) required_udp=$($preflight.RequiredUdpPorts) abort_udp=$udpAbortLimit"
 
@@ -931,7 +931,7 @@ foreach ($connCount in $Connections) {
 }
 
 # --- Build Summary Report (Markdown + JSON) ---
-$md = New-Object System.Collections.Generic.List[string]
+$md = [System.Collections.Generic.List[string]]::new()
 $md.Add("# Windows Loopback V9 (``$Scenario``) Baseline vs 0004")
 $md.Add('')
 $md.Add("- Runner: ``$($osInfo.Caption)`` | Logical CPUs: ``$logicalProcessors`` | Total RAM: ``$(Format-GiB $runnerEnv.TotalMemoryBytes)`` | Free RAM at start: ``$(Format-GiB $runnerEnv.FreeMemoryBytes)``")
