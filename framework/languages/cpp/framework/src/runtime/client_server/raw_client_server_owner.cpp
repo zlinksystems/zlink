@@ -606,8 +606,8 @@ raw_client_server_server_t::validate_inbound_record (zlink::received_t &received
         return result;
     }
     std::optional<messaging::envelope_header_t> rejection_context;
-    auto decoded = messaging::envelope_codec_t{}.decode_header_view (
-      result.wire.head, capture_flow, &rejection_context);
+    auto decoded = messaging::envelope_codec_t{}.decode_header_view (result.wire.head, capture_flow,
+                                                                     &rejection_context);
     if (!decoded) {
         const bool can_reply = has_reply_token && received.routing_id () && rejection_context
                                && rejection_context->can_correlate_reply ();
