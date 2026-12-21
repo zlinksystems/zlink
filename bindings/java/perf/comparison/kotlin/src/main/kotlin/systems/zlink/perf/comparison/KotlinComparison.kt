@@ -8,8 +8,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
@@ -43,11 +41,7 @@ internal data class PendingOperation(
     val reply: CompletionStage<List<Message>>?,
 )
 
-internal data class WindowResult(
-    val completed: Long,
-    val peak: Int,
-    val metrics: Map<String, Any>,
-)
+internal data class WindowResult(val completed: Long, val peak: Int, val metrics: Map<String, Any>)
 
 fun main(args: Array<String>) {
     require(
@@ -138,7 +132,6 @@ private suspend fun runSource(
                                 val appliedHwm =
                                     context.coreHwmBudgetSnapshot().totalAppliedHwmBytes()
                                 val isRequest = mode == "request"
-                                val issuer = if (isRequest) dispatcher else Dispatchers.IO
                                 val result =
                                     withTimeout(span * 1000L + timeoutMs) {
                                         runWindow(
@@ -150,7 +143,6 @@ private suspend fun runSource(
                                             streamRequests,
                                             sequences,
                                             submitted,
-                                            issuer,
                                             { body, limit ->
                                                 Message.from(body).use { part ->
                                                     if (isRequest) {
@@ -225,7 +217,6 @@ internal suspend fun runWindow(
     streamRequests: Array<StreamRequest>,
     sequences: LongArray,
     submitted: AtomicLong,
-    issuerDispatcher: CoroutineDispatcher,
     submit: (ByteArray, Duration) -> PendingOperation,
     clock: () -> Long = System::nanoTime,
 ): WindowResult {
@@ -242,13 +233,12 @@ internal suspend fun runWindow(
     }
     coroutineScope {
         repeat(streamRequests.size) { stream ->
-            launch(issuerDispatcher) {
+            launch {
                 while (clock() < end && firstFailure.get() == null) {
                     val issued = clock()
                     val dto = streamRequests[stream]
                     val serial = java.lang.Long.toUnsignedString(++sequences[stream])
-                    val body =
-                        Comparison.encodeOperation(dto, cell, phase, stream, serial, issued)
+                    val body = Comparison.encodeOperation(dto, cell, phase, stream, serial, issued)
                     // Capture per-operation identity before admission can release the reused DTO.
                     val expectedCorrelation = dto.correlationId
                     val pending =
