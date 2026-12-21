@@ -872,7 +872,7 @@ void stream_session_registry_t::start_held_relay_drain (std::string actor_id)
     if (!lifetime)
         return;
     auto pending =
-      std::make_shared<task_t<void>> (runtime::borrow_handler_coroutine_executor ()->submit<void> (
+      std::make_shared<task_t<void>> (runtime::handler_coroutine_executor ().submit<void> (
         [this, lifetime, actor_id, barrier_token] () -> boost::asio::awaitable<result_t<void>> {
             co_return co_await runtime::await_task_result (
               drain_held_relays (actor_id, barrier_token));

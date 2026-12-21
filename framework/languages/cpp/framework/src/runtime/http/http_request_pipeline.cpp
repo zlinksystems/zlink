@@ -44,7 +44,7 @@ class http_route_invoker_access_t
     {
         (void) handler_executor;
         const auto wait_owner = detail::current_wait_owner ();
-        return borrow_handler_coroutine_executor ()->submit<http_response_t> (
+        return handler_coroutine_executor ().submit<http_response_t> (
           [&route, &services, &context, wait_owner, owned_request = request,
            owned_body = body] () mutable -> boost::asio::awaitable<result_t<http_response_t>> {
               try {

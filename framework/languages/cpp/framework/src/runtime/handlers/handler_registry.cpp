@@ -477,7 +477,7 @@ handler_registry_t::invoke_async (std::string_view channel_name,
                                   const detail::inbound_message_context_t &inbound) const
 {
     try {
-        return runtime::borrow_handler_coroutine_executor ()->submit<zlink::message_t> (
+        return runtime::handler_coroutine_executor ().submit<zlink::message_t> (
           [this, channel_name = std::string (channel_name), topic = std::string (topic),
            packet_name = std::string (packet_name), &services, &serializers, message,
            inbound] () mutable -> boost::asio::awaitable<result_t<zlink::message_t>> {

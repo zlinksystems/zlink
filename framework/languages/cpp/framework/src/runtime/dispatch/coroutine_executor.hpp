@@ -4,10 +4,9 @@
 #include <zlink/framework/contracts/errors/result.hpp>
 #include <zlink/framework/contracts/dispatch/task.hpp>
 
-#include <condition_variable>
+#include <atomic>
 #include <cstddef>
 #include <functional>
-#include <memory>
 #include <mutex>
 #include <utility>
 
@@ -57,25 +56,11 @@ class coroutine_executor_t
     template <typename TResult>
     task_t<TResult> submit (std::function<boost::asio::awaitable<result_t<TResult>> ()> work)
     {
-        {
-            std::lock_guard lock (_mutex);
-            if (_drained) {
-                return task_t<TResult> (result_t<TResult>::failure (
-                  framework_error_kind_t::shutting_down, "handler coroutine executor is drained"));
-            }
-            ++_in_flight_submits;
+        submit_guard_t guard (_submit_state);
+        if (!guard.acquired ()) {
+            return task_t<TResult> (result_t<TResult>::failure (
+              framework_error_kind_t::shutting_down, "handler coroutine executor is drained"));
         }
-        struct submit_guard_t
-        {
-            coroutine_executor_t *self;
-            ~submit_guard_t ()
-            {
-                std::lock_guard lock (self->_mutex);
-                if (--self->_in_flight_submits == 0 && self->_drained) {
-                    self->_drained_cv.notify_all ();
-                }
-            }
-        } guard{this};
         task_completion_source_t<TResult> completion;
         auto task = completion.task ();
         boost::asio::co_spawn (_pool, execute<TResult> (std::move (work), std::move (completion)),
@@ -123,15 +108,49 @@ class coroutine_executor_t
         completion.complete (std::move (result));
     }
 
+    static constexpr std::size_t drained_bit = std::size_t{1} << (sizeof (std::size_t) * 8 - 1);
+    static constexpr std::size_t submit_count_mask = drained_bit - 1;
+
+    struct submit_guard_t
+    {
+        std::atomic<std::size_t> &state;
+        bool active;
+
+        explicit submit_guard_t (std::atomic<std::size_t> &submit_state) noexcept :
+            state (submit_state),
+            active ((state.fetch_add (1, std::memory_order_acq_rel) & drained_bit) == 0)
+        {
+            if (!active) {
+                release ();
+            }
+        }
+
+        ~submit_guard_t () noexcept
+        {
+            if (active) {
+                release ();
+            }
+        }
+
+        bool acquired () const noexcept { return active; }
+
+      private:
+        void release () noexcept
+        {
+            const auto prev = state.fetch_sub (1, std::memory_order_acq_rel);
+            if ((prev & drained_bit) != 0 && (prev & submit_count_mask) == 1) {
+                state.notify_all ();
+            }
+        }
+    };
+
     detail::completion_dispatcher_borrow_t _completion_dispatcher{};
-    std::mutex _mutex;
-    std::condition_variable _drained_cv;
-    std::size_t _in_flight_submits = 0;
-    bool _drained = false;
+    std::atomic<std::size_t> _submit_state{0};
+    std::mutex _drain_mutex;
+    bool _joined = false;
     boost::asio::thread_pool _pool;
 };
 
-std::shared_ptr<coroutine_executor_t> borrow_handler_coroutine_executor ();
 coroutine_executor_t &handler_coroutine_executor ();
 // Installs the Framework runtime's execution and ambient context hooks. The
 // host calls it when its runtime starts; without it Framework tasks behave as
