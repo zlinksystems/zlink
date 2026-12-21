@@ -607,7 +607,7 @@ Seal 뒤 source ingress hold는 commit된 Message Follow route로 relay한다.
 | `ActorRef`·`SpotRef`로 지정한 control의 generation이 current generation과 다르다(direct message는 [08-routing §2.6](08-routing.ko.md#26-objectgeneration을-어디에-사용하고-어디에-사용하지-않는가)대로 generation을 비교하지 않는다) | `InvalidOperation`이다. |
 | [owner fence](../00-foundation/02-glossary.ko.md#owner-fence)가 다르다 | Instance intent가 있는 Spot direct request는 아래 authority 추종 절차를 따른다. 그 밖의 작업은 `Unavailable`이다. |
 | `Closing` owner에 작업이 도착했거나 resolver가 `Closing` authority를 확인했다 | User Spot `GetOrCreate`는 §3.2를 따른다. Instance intent가 있는 작업은 그 owner node로 보내며 §7 3단계에 따라 새 generation에서 실행된다. 그 밖의 작업은 `Missing`과 같은 `NotFound`다. |
-| `Draining`·`Stopping` owner 또는 bound execution이 닫힌 owner에 신규 admission을 요청했다 | 신규 request는 답 없이 버리지 않고 즉시 `ShuttingDown` 오류 reply로 끝낸다(앞선 authority 조회 실패와 owner fence 불일치는 위 행대로 `Unavailable`). |
+| `Draining`·`Stopped`·`Error` 상태거나 admission이 닫힌 owner에 신규 admission을 요청했다 | 신규 request는 답 없이 버리지 않고 즉시 `ShuttingDown` 오류 reply로 끝낸다(owner fence 불일치는 위 행대로 `Unavailable`). |
 | Relocation seal 이후 source route로 ingress가 도착했다 | 거부하지 않고 relocation hold에 보관한다. |
 | `Relocating`이지만 아직 seal하지 않은 unit에 message가 도착했다 | 기존 owner admission을 유지해 수락한다. |
 | Request가 실패했다 | 다른 Spot ID, MeshName이나 owner로 우회하지 않는다. |
