@@ -188,7 +188,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     private final ZLinkSpotLifecycle spotLifecycle;
     private final ZLinkActorSessionCoordinator actorSessions = new ZLinkActorSessionCoordinator();
     private final ZLinkActorSpotAdmission actorAdmissions = new ZLinkActorSpotAdmission();
-    private final ZLinkInternalSpotNode primaryNode;
+    private ZLinkInternalSpotNode primaryNode;
     private final String primaryNodeSourceName;
     private final ZLinkMessageSerializer serializer;
     private final ZLinkSpotRouteMessages routeMessages;
@@ -2496,6 +2496,14 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     public ZLinkInternalSpotNode primaryNode() {
         return primaryNode;
+    }
+
+    void setPrimaryNodeForTest(ZLinkInternalSpotNode node) {
+        primaryNode = node;
+    }
+
+    void setClosingForTest(boolean value) {
+        closing = value;
     }
 
     public ZLinkInternalSpotNode node(String nodeName) {

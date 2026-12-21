@@ -139,7 +139,7 @@ final class ZLinkJavaActorAuthorityFailureTest {
     void logicalCloseRepliesShuttingDownAndClosesInboundWhileRouterIsOpen() throws Exception {
         try (var fixture = new Fixture()) {
             var inbound = fixture.dispatch(1);
-            setLogicalClose(fixture.node);
+            fixture.node.markLogicalCloseForTest();
             fixture.authority.complete(Optional.empty());
             int[] pair = ZLinkRequestFailureMapping.outgoing(ZLinkFrameworkErrorKind.SHUTTING_DOWN);
             assertEquals(
@@ -154,7 +154,7 @@ final class ZLinkJavaActorAuthorityFailureTest {
         try (var fixture = new Fixture()) {
             fixture.replyFailure = new IllegalStateException("router is closed");
             var inbound = fixture.dispatch(1);
-            setLogicalClose(fixture.node);
+            fixture.node.markLogicalCloseForTest();
             fixture.authority.complete(Optional.empty());
             assertTrue(fixture.replies.isEmpty());
             assertTrue(ReceivedTesting.isClosed(inbound.received()));
@@ -165,26 +165,11 @@ final class ZLinkJavaActorAuthorityFailureTest {
     void logicalCloseDropsOneWayWithoutReplyAndClosesInbound() throws Exception {
         try (var fixture = new Fixture()) {
             var inbound = fixture.dispatch(1, false);
-            setLogicalClose(fixture.node);
+            fixture.node.markLogicalCloseForTest();
             fixture.authority.complete(Optional.empty());
             assertTrue(fixture.replies.isEmpty());
             assertTrue(ReceivedTesting.isClosed(inbound.received()));
         }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void setLogicalClose(ZLinkJavaRawMeshNode node) throws Exception {
-        var field = ZLinkJavaRawMeshNode.class.getDeclaredField("logicalClose");
-        field.setAccessible(true);
-        var ref =
-                (java.util.concurrent.atomic.AtomicReference<Object>) field.get(node);
-        var ctor =
-                Class.forName(
-                                ZLinkJavaRawMeshNode.class.getName()
-                                        + "$LogicalCloseOperation")
-                        .getDeclaredConstructor();
-        ctor.setAccessible(true);
-        ref.set(ctor.newInstance());
     }
 
     private static void verifyOneWay(Throwable failure) throws Exception {

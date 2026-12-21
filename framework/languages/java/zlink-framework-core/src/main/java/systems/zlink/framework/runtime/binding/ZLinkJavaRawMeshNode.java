@@ -5907,7 +5907,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         }
     }
 
-    private static final class LogicalCloseOperation {
+    static final class LogicalCloseOperation {
         private volatile Thread owner = Thread.currentThread();
         private final CompletableFuture<Void> completed = new CompletableFuture<>();
 
@@ -5924,6 +5924,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             owner = null;
             completed.completeExceptionally(failure);
         }
+    }
+
+    void markLogicalCloseForTest() {
+        logicalClose.set(new LogicalCloseOperation());
     }
 
     void pumpTurnForTest(RouterSocket pumpSocket) {

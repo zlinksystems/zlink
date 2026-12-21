@@ -597,12 +597,8 @@ final class ZLinkActorDisconnectIngressTest {
                                         }
                                         return method.invoke(originalNode, args);
                                     });
-            var primaryNodeField = ZLinkSpotRuntime.class.getDeclaredField("primaryNode");
-            primaryNodeField.setAccessible(true);
-            primaryNodeField.set(spots, captureNode);
-            var closingField = ZLinkSpotRuntime.class.getDeclaredField("closing");
-            closingField.setAccessible(true);
-            closingField.setBoolean(spots, true);
+            spots.setPrimaryNodeForTest(captureNode);
+            spots.setClosingForTest(true);
 
             var requestHeader =
                     new ZLinkStreamHeader(
@@ -673,8 +669,8 @@ final class ZLinkActorDisconnectIngressTest {
                 assertEquals(1, headerClosed.get());
                 assertEquals(1, bodyClosed.get());
             } finally {
-                closingField.setBoolean(spots, false);
-                primaryNodeField.set(spots, originalNode);
+                spots.setClosingForTest(false);
+                spots.setPrimaryNodeForTest(originalNode);
             }
         }
     }
