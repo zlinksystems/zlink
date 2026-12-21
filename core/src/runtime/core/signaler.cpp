@@ -480,8 +480,6 @@ int zlink::signaler_t::recv_failable ()
     //  If we accidentally grabbed the next signal(s) along with the current
     //  one, return it back to the eventfd object.
     if (unlikely (dummy > 1)) {
-        if (_coalescing)
-            return 0;
         const uint64_t inc = dummy - 1;
         ssize_t sz2 = write (_w, &inc, sizeof (inc));
         errno_assert (sz2 == sizeof (inc));

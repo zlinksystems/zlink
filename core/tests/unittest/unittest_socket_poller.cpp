@@ -179,6 +179,48 @@ void test_coalescing_signaler_drains_multi_send_without_writeback ()
     TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
 }
 
+zlink::signaler_t *reentrant_send_signaler = NULL;
+bool reentrant_send_fired = false;
+
+void inject_concurrent_send_before_eventfd_read (zlink::fd_t fd_)
+{
+    if (reentrant_send_signaler && !reentrant_send_fired
+        && fd_ == reentrant_send_signaler->get_fd ()) {
+        reentrant_send_fired = true;
+        reentrant_send_signaler->send ();
+    }
+}
+
+void test_coalescing_signaler_concurrent_send_during_recv_preserves_wakeup ()
+{
+    zlink::signaler_t signaler (true);
+    TEST_ASSERT_TRUE (signaler.valid ());
+
+    // 1. Signal 1 is pending (_signaled=true, eventfd=1).
+    signaler.send ();
+
+    // 2-3. Inject sender 2 right between _signaled.exchange(false) and read():
+    //      sender 2 sets _signaled=true and increments eventfd to 2, then
+    //      recv_failable() reads dummy=2.
+    reentrant_send_signaler = &signaler;
+    reentrant_send_fired = false;
+    zlink::signaler_t::test_set_eventfd_read_hook (
+      &inject_concurrent_send_before_eventfd_read);
+    TEST_ASSERT_SUCCESS_ERRNO (signaler.recv_failable ());
+    zlink::signaler_t::test_set_eventfd_read_hook (NULL);
+    reentrant_send_signaler = NULL;
+    TEST_ASSERT_TRUE (reentrant_send_fired);
+
+    // 4-6. Sender 3 arrives next: without dummy > 1 write-back (or clearing
+    //      _signaled), _signaled would remain true while eventfd is 0, so
+    //      sender 3 would skip write() and wait(0) would fail with EAGAIN.
+    signaler.send ();
+    TEST_ASSERT_SUCCESS_ERRNO (signaler.wait (0));
+    TEST_ASSERT_SUCCESS_ERRNO (signaler.recv_failable ());
+    TEST_ASSERT_EQUAL_INT (-1, signaler.wait (0));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
+}
+
 void test_socket_notification_registration_transitions_and_shared_owner ()
 {
     void *ctx = zlink_ctx_new ();
@@ -497,6 +539,8 @@ int main ()
     RUN_TEST (test_many_fd_registrations_survive_remove_and_rebuild);
 #if defined ZLINK_HAVE_EVENTFD
     RUN_TEST (test_coalescing_signaler_drains_multi_send_without_writeback);
+    RUN_TEST (
+      test_coalescing_signaler_concurrent_send_during_recv_preserves_wakeup);
     RUN_TEST (test_socket_notification_registration_transitions_and_shared_owner);
     RUN_TEST (test_shared_poller_burst_drains_all_sockets_with_single_event_wait);
     RUN_TEST (test_shared_only_poller_preserves_primary_edge_and_transitions);
