@@ -13,6 +13,7 @@ import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalLong;
+import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -26,10 +27,49 @@ final class ZLinkClientServerBatchEnqueueTest {
     private static final int BATCH_SIZE = 32;
     private static final CompletableFuture<Void> DONE = CompletableFuture.completedFuture(null);
 
+    private static final class RecordingExecutor extends AbstractExecutorService {
+        final ArrayList<Runnable> submitted = new ArrayList<>();
+        private boolean shutdown;
+
+        @Override
+        public void execute(Runnable command) {
+            submitted.add(command);
+        }
+
+        @Override
+        public void shutdown() {
+            shutdown = true;
+        }
+
+        @Override
+        public List<Runnable> shutdownNow() {
+            shutdown = true;
+            var remaining = List.copyOf(submitted);
+            submitted.clear();
+            return remaining;
+        }
+
+        @Override
+        public boolean isShutdown() {
+            return shutdown;
+        }
+
+        @Override
+        public boolean isTerminated() {
+            return shutdown && submitted.isEmpty();
+        }
+
+        @Override
+        public boolean awaitTermination(long timeout, TimeUnit unit) {
+            return isTerminated();
+        }
+    }
+
     @Test
     void offerClientServerBatchEnqueuesAllRecordsBeforeWakingAndPreservesFifo() throws Exception {
-        var submitted = new ArrayList<Runnable>();
-        var scheduler = new ZLinkApplicationExecutionScheduler(submitted::add, 2);
+        var executor = new RecordingExecutor();
+        var submitted = executor.submitted;
+        var scheduler = new ZLinkApplicationExecutionScheduler(executor, 2);
         var owner = scheduler.register();
         try (var queue =
                 new ZLinkApplicationJobQueue(
@@ -47,7 +87,7 @@ final class ZLinkClientServerBatchEnqueueTest {
                                 permit,
                                 null,
                                 null,
-                                submitted::add,
+                                executor,
                                 r -> {
                                     order.add(id);
                                     return DONE;
@@ -79,8 +119,9 @@ final class ZLinkClientServerBatchEnqueueTest {
 
     @Test
     void sealedBatchRejectionReleasesAllPermitsAndDrainClaims() throws Exception {
-        var submitted = new ArrayList<Runnable>();
-        var scheduler = new ZLinkApplicationExecutionScheduler(submitted::add, 2);
+        var executor = new RecordingExecutor();
+        var submitted = executor.submitted;
+        var scheduler = new ZLinkApplicationExecutionScheduler(executor, 2);
         var owner = scheduler.register();
         var drains = new ZLinkMeshDrainCoordinator(List.of("channels"));
         var rejectedCount = new AtomicInteger();
@@ -100,7 +141,7 @@ final class ZLinkClientServerBatchEnqueueTest {
                                 permit,
                                 drains,
                                 "channels",
-                                submitted::add,
+                                executor,
                                 r -> DONE,
                                 null));
             }
