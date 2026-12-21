@@ -384,6 +384,19 @@ int zlink::socket_base_t::try_admit_send_parts_scoped (
 #endif
 
     const size_t count = part_count_;
+    // Ordinary single-part non-routed sends bypass PAIR multipart checks,
+    // routing-id setup, loop bookkeeping, and copy/rollback branches.
+    if (likely (count == 1 && !has_target_ && !transient_target_rid_
+                && !transient_selected_pipe_
+                && target_.logical_endpoint.empty () && !observer_
+                && !request_admission_)) {
+        return send_direct_with_retry (
+          NULL, reinterpret_cast<msg_t *> (&parts_[0]), ZLINK_DONTWAIT, scope,
+          false, NULL, 0, 0, record_context_admission_,
+          commands_already_processed_, NULL, NULL, 0,
+          manage_public_send_recovery_);
+    }
+
     bool submit_commands_processed = commands_already_processed_;
     const bool complete_record_pair =
       options.type == ZLINK_CORE_SOCKET_PAIR && !has_target_
