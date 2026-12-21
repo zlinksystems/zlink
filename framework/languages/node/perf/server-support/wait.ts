@@ -16,50 +16,94 @@ export async function until(
   }
 }
 
-// §11.4 comparison requests advance after admission (§4.3) and observe replies independently.
+export type ComparisonLaneOptions = {
+  streams: number;
+  endTicks: bigint;
+  isSealed: () => boolean;
+  now: () => bigint;
+  onError: (error: unknown) => void;
+} & (
+  | {
+      kind: 'send';
+      submit: (stream: number, issued: bigint) => Promise<void> | undefined;
+      complete: (issued: bigint, error?: unknown) => void;
+    }
+  | {
+      kind: 'request';
+      submit: (stream: number, issued: bigint) => Promise<void> | undefined;
+    }
+);
+
+// §11.4 comparison lanes match bindings/node/perf/comparison/window.js: one async loop per stream,
+// one clock read at the head of each iteration, and no wrapper async layers.
+export function runComparisonStreams(options: ComparisonLaneOptions): Promise<void> {
+  const { streams, endTicks, isSealed, now, onError } = options;
+  if (streams <= 0) return Promise.resolve();
+  let completedInRound = 0;
+  let yieldTurn: Promise<void> | undefined;
+  // Yield once per round of admissions so immediate completions cannot starve reply handling.
+  const yieldAfterRound = (): Promise<void> | undefined => {
+    if (isSealed() || now() >= endTicks) return undefined;
+    if (yieldTurn !== undefined) return yieldTurn;
+    if (++completedInRound < streams) return undefined;
+    completedInRound = 0;
+    yieldTurn = new Promise<void>((resolve) =>
+      setImmediate(() => {
+        yieldTurn = undefined;
+        resolve();
+      })
+    );
+    return yieldTurn;
+  };
+  return Promise.all(
+    Array.from({ length: streams }, async (_, stream) => {
+      for (let issued = now(); issued < endTicks && !isSealed(); issued = now()) {
+        if (options.kind === 'request') {
+          let admitted: Promise<void> | undefined;
+          try {
+            admitted = options.submit(stream, issued);
+          } catch (error) {
+            onError(error);
+            continue;
+          }
+          if (admitted === undefined) return;
+          try {
+            await admitted;
+          } catch {
+            // The reply handler owns the outcome when admission and reply both fail.
+          }
+          const pause = yieldAfterRound();
+          if (pause !== undefined) await pause;
+        } else {
+          let pending: Promise<void> | undefined;
+          try {
+            pending = options.submit(stream, issued);
+          } catch (error) {
+            onError(error);
+            continue;
+          }
+          if (pending === undefined) return;
+          let error: unknown;
+          try {
+            await pending;
+          } catch (caught) {
+            error = caught;
+          }
+          options.complete(issued, error);
+        }
+      }
+    })
+  ).then(() => undefined);
+}
+
+// Non-comparison request scenarios: one call at a time across the streams, each after the previous
+// admission (§4.3); replies are observed independently. Comparison cells use runComparisonStreams.
 export async function runRequestStreams(
   streams: number,
   canIssue: () => boolean,
   issue: (stream: number) => Promise<void> | { admitted: Promise<void>; completed: Promise<void> },
-  onError: (error: unknown) => void,
-  perStream = false
+  onError: (error: unknown) => void
 ): Promise<void> {
-  if (perStream) {
-    if (streams <= 0) return;
-    let completedInRound = 0;
-    let yieldTurn: Promise<void> | undefined;
-    // Yield once per round of admissions so immediate completions cannot starve reply handling.
-    const yieldAfterRound = (): Promise<void> | undefined => {
-      if (!canIssue()) return undefined;
-      if (yieldTurn !== undefined) return yieldTurn;
-      if (++completedInRound < streams) return undefined;
-      completedInRound = 0;
-      yieldTurn = new Promise<void>((resolve) =>
-        setImmediate(() => {
-          yieldTurn = undefined;
-          resolve();
-        })
-      );
-      return yieldTurn;
-    };
-    return runTerminalStreams(streams, canIssue, async (stream) => {
-      try {
-        const operation = issue(stream);
-        if ('admitted' in operation) {
-          // The reply terminal owns the outcome when admission and reply both fail; the measurement
-          // drains every started operation before the next phase.
-          operation.completed.catch(onError);
-          await operation.admitted.catch(() => undefined);
-          const pause = yieldAfterRound();
-          if (pause !== undefined) await pause;
-        } else {
-          await operation;
-        }
-      } catch (error) {
-        onError(error);
-      }
-    });
-  }
   if (streams <= 0) return;
   let stream = 0;
   while (canIssue()) {
