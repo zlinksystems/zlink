@@ -599,9 +599,10 @@ final class ZLinkActorDisconnectIngressTest {
                                                                 try {
                                                                     return method.invoke(
                                                                             originalSpotNode, args);
-                                                                } catch (java.lang.reflect
-                                                                                .InvocationTargetException
-                                                                        failure) {
+                                                                } catch (
+                                                                        java.lang.reflect
+                                                                                        .InvocationTargetException
+                                                                                failure) {
                                                                     throw failure.getCause();
                                                                 }
                                                             });
@@ -616,9 +617,10 @@ final class ZLinkActorDisconnectIngressTest {
                                                         try {
                                                             return method.invoke(
                                                                     originalMeshNode, args);
-                                                        } catch (java.lang.reflect
-                                                                        .InvocationTargetException
-                                                                failure) {
+                                                        } catch (
+                                                                java.lang.reflect
+                                                                                .InvocationTargetException
+                                                                        failure) {
                                                             throw failure.getCause();
                                                         }
                                                     });
@@ -698,8 +700,8 @@ final class ZLinkActorDisconnectIngressTest {
                             systems.zlink.framework.streams.ZLinkStreamMessageKind.ERROR,
                             replyHeader.kind());
                     var error =
-                            systems.zlink.framework.runtime.internal.streams
-                                    .ZLinkStreamErrorPayload.decode(decoded.body());
+                            systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload
+                                    .decode(decoded.body());
                     assertEquals(
                             systems.zlink.framework.errors.ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                             error.frameworkKind());
