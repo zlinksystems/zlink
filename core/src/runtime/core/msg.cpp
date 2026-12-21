@@ -8,6 +8,9 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stddef.h>
+#if defined(_WIN32)
+#include <malloc.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <limits>
@@ -26,12 +29,13 @@ typedef char zlink_msg_size_check[2 * ((sizeof (zlink::msg_t) == sizeof (zlink_m
 namespace
 {
 const size_t large_content_reuse_bytes_per_thread = 4 * 1024 * 1024;
-const size_t large_content_small_buckets = 16;   // 256..4096 B, step 256 B
-const size_t large_content_medium_buckets = 12;  // 5120..16384 B, step 1024 B
-const size_t large_content_large_buckets = 8;    // 32 KB..4 MB, power of 2
-const size_t large_content_bucket_count =
-  large_content_small_buckets + large_content_medium_buckets
-  + large_content_large_buckets;
+const size_t large_content_tiny_buckets = 4;    // 64..256 B, step 64 B
+const size_t large_content_small_buckets = 15;  // 512..4096 B, step 256 B
+const size_t large_content_medium_buckets = 12; // 5120..16384 B, step 1024 B
+const size_t large_content_large_buckets = 8;   // 32 KB..4 MB, power of 2
+const size_t large_content_bucket_count = large_content_tiny_buckets + large_content_small_buckets
+                                          + large_content_medium_buckets
+                                          + large_content_large_buckets;
 const uintptr_t large_content_closed_sentinel = static_cast<uintptr_t> (1);
 
 thread_local bool large_content_shard_closed = false;
@@ -49,19 +53,20 @@ struct large_content_block_t
 
 struct large_content_shard_t
 {
+    //  Owner-only fields.
     large_content_block_t *local_heads[large_content_bucket_count] = {};
     size_t local_bytes = 0;
-
-    std::atomic<uintptr_t> remote_heads[large_content_bucket_count];
-    std::atomic<size_t> remote_bytes{0};
-
-    //  1 for the owning thread's holder, plus 1 for each live block owned here.
-    std::atomic<size_t> refcount{1};
 
 #ifdef ZLINK_BUILD_TESTS
     size_t reuse_hits = 0;
     size_t max_search = 0;
 #endif
+
+    //  Remote shared fields on separate 64 B cache lines to avoid false sharing.
+    alignas (64) std::atomic<uintptr_t> remote_heads[large_content_bucket_count];
+
+    //  1 for the owning thread's holder, plus 1 for each live block owned here.
+    alignas (64) std::atomic<size_t> refcount{1};
 
     large_content_shard_t ()
     {
@@ -77,7 +82,8 @@ struct large_content_bucket_info_t
 };
 
 //  Maps a requested payload size to a reusable bucket.
-//  - size_ <= 4096: 256 B step (16 buckets: 256..4096)
+//  - size_ <= 256: 64 B step (4 buckets: 64..256)
+//  - 256 < size_ <= 4096: 256 B step (15 buckets: 512..4096)
 //  - 4096 < size_ <= 16384: 1024 B step (12 buckets: 5120..16384)
 //  - 16384 < size_ <= 4 MB: power-of-two (8 buckets: 32 KB..4 MB)
 //  Returns false when sizeof(large_content_block_t) + capacity > 4 MB
@@ -86,13 +92,17 @@ bool large_content_bucket (size_t size_, large_content_bucket_info_t *out_)
 {
     size_t bucket = 0;
     size_t capacity = 0;
-    if (size_ <= 4096) {
-        const size_t idx = size_ == 0 ? 0 : (size_ - 1) >> 8;
+    if (size_ <= 256) {
+        const size_t idx = size_ == 0 ? 0 : (size_ - 1) >> 6;
         bucket = idx;
-        capacity = (idx + 1) << 8;
+        capacity = (idx + 1) << 6;
+    } else if (size_ <= 4096) {
+        const size_t idx = (size_ - 256 - 1) >> 8;
+        bucket = large_content_tiny_buckets + idx;
+        capacity = 256 + ((idx + 1) << 8);
     } else if (size_ <= 16384) {
         const size_t idx = (size_ - 4096 - 1) >> 10;
-        bucket = large_content_small_buckets + idx;
+        bucket = large_content_tiny_buckets + large_content_small_buckets + idx;
         capacity = 4096 + ((idx + 1) << 10);
     } else if (size_ <= large_content_reuse_bytes_per_thread) {
         const size_t shifted = size_ - 1;
@@ -109,8 +119,8 @@ bool large_content_bucket (size_t size_, large_content_bucket_info_t *out_)
         }
 #endif
         const size_t exp = log2_floor + 1;  // 15..22 for (16 KB, 4 MB]
-        bucket = large_content_small_buckets + large_content_medium_buckets
-                 + (exp - 15);
+        bucket = large_content_tiny_buckets + large_content_small_buckets
+                 + large_content_medium_buckets + (exp - 15);
         capacity = static_cast<size_t> (1) << exp;
     } else {
         return false;
@@ -141,7 +151,11 @@ void destroy_large_content_shard (large_content_shard_t *shard_)
     if (!shard_)
         return;
     shard_->~large_content_shard_t ();
+#if defined(_WIN32)
+    _aligned_free (shard_);
+#else
     std::free (shard_);
+#endif
 }
 
 void free_large_content_block (large_content_block_t *block_)
@@ -204,7 +218,15 @@ large_content_shard_t *current_large_content_shard (bool create_ = false)
         return NULL;
     static thread_local shard_holder_t holder;
     if (!holder.shard && create_) {
-        void *mem = std::malloc (sizeof (large_content_shard_t));
+        void *mem = NULL;
+#if defined(_WIN32)
+        mem = _aligned_malloc (sizeof (large_content_shard_t), 64);
+#elif defined HAVE_POSIX_MEMALIGN
+        if (posix_memalign (&mem, 64, sizeof (large_content_shard_t)) != 0)
+            mem = NULL;
+#else
+        mem = std::malloc (sizeof (large_content_shard_t));
+#endif
         if (mem)
             holder.shard = new (mem) large_content_shard_t ();
     }
@@ -223,12 +245,10 @@ void reclaim_remote_bucket (large_content_shard_t *shard_, size_t bucket_)
 
     large_content_block_t *node =
       reinterpret_cast<large_content_block_t *> (raw);
-    size_t reclaimed_bytes = 0;
     while (node) {
         large_content_block_t *const next = node->next;
         const size_t node_size =
           sizeof (large_content_block_t) + node->capacity;
-        reclaimed_bytes += node_size;
         if (shard_->local_bytes <= large_content_reuse_bytes_per_thread
             && node_size <= large_content_reuse_bytes_per_thread
                               - shard_->local_bytes) {
@@ -240,9 +260,6 @@ void reclaim_remote_bucket (large_content_shard_t *shard_, size_t bucket_)
         }
         node = next;
     }
-    if (reclaimed_bytes)
-        shard_->remote_bytes.fetch_sub (reclaimed_bytes,
-                                        std::memory_order_relaxed);
 }
 
 zlink::msg_t::content_t *acquire_large_content (size_t size_)
@@ -324,23 +341,7 @@ void release_large_content (zlink::msg_t::content_t *content_)
         return;
     }
 
-    //  Remote return path: bound queued bytes, then lock-free CAS push.
-    size_t prev_bytes = owner->remote_bytes.load (std::memory_order_relaxed);
-    bool reserved = false;
-    while (prev_bytes <= large_content_reuse_bytes_per_thread
-           && block_size <= large_content_reuse_bytes_per_thread - prev_bytes) {
-        if (owner->remote_bytes.compare_exchange_weak (
-              prev_bytes, prev_bytes + block_size, std::memory_order_relaxed,
-              std::memory_order_relaxed)) {
-            reserved = true;
-            break;
-        }
-    }
-    if (!reserved) {
-        free_large_content_block (block);
-        return;
-    }
-
+    //  Remote return path: single lock-free CAS push; owner enforces budget on reclaim.
     std::atomic<uintptr_t> &remote_head = owner->remote_heads[block->bucket];
     uintptr_t expected = remote_head.load (std::memory_order_relaxed);
     while (expected != large_content_closed_sentinel) {
@@ -352,8 +353,7 @@ void release_large_content (zlink::msg_t::content_t *content_)
         }
     }
 
-    //  Owner exited before push completed: restore reservation and free.
-    owner->remote_bytes.fetch_sub (block_size, std::memory_order_relaxed);
+    //  Owner exited before push completed.
     free_large_content_block (block);
 }
 
@@ -440,7 +440,20 @@ size_t test_large_content_reuse_bytes ()
 size_t test_large_content_remote_bytes ()
 {
     const large_content_shard_t *shard = current_large_content_shard (false);
-    return shard ? shard->remote_bytes.load (std::memory_order_relaxed) : 0;
+    if (!shard)
+        return 0;
+    size_t total = 0;
+    for (size_t i = 0; i < large_content_bucket_count; ++i) {
+        const uintptr_t raw = shard->remote_heads[i].load (std::memory_order_acquire);
+        if (raw == 0 || raw == large_content_closed_sentinel)
+            continue;
+        const large_content_block_t *node = reinterpret_cast<const large_content_block_t *> (raw);
+        while (node) {
+            total += sizeof (large_content_block_t) + node->capacity;
+            node = node->next;
+        }
+    }
+    return total;
 }
 
 size_t test_large_content_reuse_max_search ()
