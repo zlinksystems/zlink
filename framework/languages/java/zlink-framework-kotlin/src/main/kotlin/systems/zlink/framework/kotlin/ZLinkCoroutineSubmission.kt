@@ -1,6 +1,7 @@
 package systems.zlink.framework.kotlin
 
 import java.util.concurrent.CompletionStage
+import java.util.function.Supplier
 import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls
 
 /**
@@ -9,5 +10,5 @@ import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls
  */
 internal suspend fun <T> awaitFrameworkSubmission(
     cancelOperation: Boolean = true,
-    submit: () -> CompletionStage<T>,
-): T = awaitFrameworkStage(ZLinkBlockingCalls.submitSuspending { submit() }, cancelOperation)
+    submit: Supplier<CompletionStage<T>>,
+): T = awaitFrameworkStage(ZLinkBlockingCalls.submitSuspending(submit), cancelOperation)

@@ -41,17 +41,14 @@ import systems.zlink.framework.streams.ZLinkSessionDispatchContext
 import systems.zlink.framework.streams.ZLinkSessionReplyCall
 import systems.zlink.framework.streams.ZLinkSessionSendCall
 
-private class JavaMessageSendCall(
-    private val call: ZLinkSendCall,
-    private val terminal: KotlinSingleUse = KotlinSingleUse(),
-) : ZLinkKotlinMessageSendCall {
+private class JavaMessageSendCall(private var call: ZLinkSendCall) : ZLinkKotlinMessageSendCall {
     override fun submit_sync() = call.submit_sync()
 
-    override fun metadata(key: String, value: String): ZLinkKotlinMessageSendCall =
-        JavaMessageSendCall(call.metadata(key, value), terminal)
+    override fun metadata(key: String, value: String): ZLinkKotlinMessageSendCall = apply {
+        call = call.metadata(key, value)
+    }
 
     override suspend fun await() {
-        terminal.enter()
         awaitFrameworkSubmission(cancelOperation = false) { call.submit() }
     }
 }
@@ -131,16 +128,18 @@ private class KotlinSingleUse {
 }
 
 private class JavaRequestCall<TReply : Any>(
-    private val call: ZLinkRequestCall,
+    private var call: ZLinkRequestCall,
     private val replyType: Class<TReply>,
 ) : ZLinkKotlinRequestCall<TReply> {
     override fun submit_sync(): TReply = call.submit_sync(replyType)
 
-    override fun metadata(key: String, value: String): ZLinkKotlinRequestCall<TReply> =
-        JavaRequestCall(call.metadata(key, value), replyType)
+    override fun metadata(key: String, value: String): ZLinkKotlinRequestCall<TReply> = apply {
+        call = call.metadata(key, value)
+    }
 
-    override fun timeout(timeout: Duration): ZLinkKotlinRequestCall<TReply> =
-        JavaRequestCall(call.timeout(timeout), replyType)
+    override fun timeout(timeout: Duration): ZLinkKotlinRequestCall<TReply> = apply {
+        call = call.timeout(timeout)
+    }
 
     override fun submit(): systems.zlink.framework.channels.ZLinkRequestStage<TReply> {
         return call.submit(replyType)

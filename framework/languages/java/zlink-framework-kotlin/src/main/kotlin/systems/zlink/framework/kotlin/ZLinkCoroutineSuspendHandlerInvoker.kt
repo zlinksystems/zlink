@@ -10,9 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import kotlin.coroutines.suspendCoroutine
+import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineDispatcher
@@ -75,15 +73,25 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
         return try {
             val result = invokeMethod(handler, method, logicalArguments, continuation)
             if (result !== COROUTINE_SUSPENDED) {
-                continuation.completeSynchronously(result)
+                if (job.isCancelled) {
+                    CompletableFuture.failedFuture(
+                        CancellationException("Coroutine job was cancelled")
+                    )
+                } else {
+                    job.complete()
+                    CompletableFuture.completedFuture(if (result === Unit) null else result)
+                        as CompletionStage<Any>
+                }
+            } else {
+                continuation as CompletionStage<Any>
             }
-            continuation as CompletionStage<Any>
         } catch (ex: InvocationTargetException) {
-            continuation.failSynchronously(ex.targetException ?: ex)
-            continuation as CompletionStage<Any>
+            val error = ex.targetException ?: ex
+            job.completeExceptionally(error)
+            CompletableFuture.failedFuture(error)
         } catch (ex: Throwable) {
-            continuation.failSynchronously(ex)
-            continuation as CompletionStage<Any>
+            job.completeExceptionally(ex)
+            CompletableFuture.failedFuture(ex)
         }
     }
 
@@ -91,18 +99,14 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
         handler: Any,
         method: Method,
         logicalArguments: Array<Any>,
-    ): Any? = suspendCoroutine { continuation ->
-        try {
-            val result =
+    ): Any? = suspendCoroutineUninterceptedOrReturn { continuation ->
+        val result =
+            try {
                 invokeMethod(handler, method, logicalArguments, continuation)
-            if (result !== COROUTINE_SUSPENDED) {
-                continuation.resume(if (result === Unit) null else result)
+            } catch (ex: InvocationTargetException) {
+                throw ex.targetException ?: ex
             }
-        } catch (ex: InvocationTargetException) {
-            continuation.resumeWithException(ex.targetException ?: ex)
-        } catch (ex: Throwable) {
-            continuation.resumeWithException(ex)
-        }
+        if (result === Unit) null else result
     }
 
     private fun invokeMethod(

@@ -166,25 +166,38 @@ class KotlinInvocationContextElementTest {
         val syncHandler = UnconfinedProbeHandler()
         val replyMethod =
             UnconfinedProbeHandler::class.java.methods.single { it.name == "syncReply" }
-        val unitMethod =
-            UnconfinedProbeHandler::class.java.methods.single { it.name == "syncUnit" }
-        val failMethod =
-            UnconfinedProbeHandler::class.java.methods.single { it.name == "syncFail" }
+        val unitMethod = UnconfinedProbeHandler::class.java.methods.single { it.name == "syncUnit" }
+        val failMethod = UnconfinedProbeHandler::class.java.methods.single { it.name == "syncFail" }
         val suspendMethod =
             UnconfinedProbeHandler::class.java.methods.single { it.name == "asyncReply" }
 
-        val replyFuture =
-            invoker.invoke(syncHandler, replyMethod, arrayOf("hello")).toCompletableFuture()
+        val replyStage = invoker.invoke(syncHandler, replyMethod, arrayOf("hello"))
+        assertSame(
+            java.util.concurrent.CompletableFuture::class.java,
+            replyStage.javaClass,
+            "sync unconfined reply must return exact CompletableFuture.class",
+        )
+        val replyFuture = replyStage.toCompletableFuture()
         assertEquals(true, replyFuture.isDone)
         assertEquals("echo:hello", replyFuture.get(1, TimeUnit.SECONDS))
 
-        val unitFuture =
-            invoker.invoke(syncHandler, unitMethod, arrayOf("hello")).toCompletableFuture()
+        val unitStage = invoker.invoke(syncHandler, unitMethod, arrayOf("hello"))
+        assertSame(
+            java.util.concurrent.CompletableFuture::class.java,
+            unitStage.javaClass,
+            "sync unconfined Unit handler must return exact CompletableFuture.class",
+        )
+        val unitFuture = unitStage.toCompletableFuture()
         assertEquals(true, unitFuture.isDone)
         assertNull(unitFuture.get(1, TimeUnit.SECONDS))
 
-        val failFuture =
-            invoker.invoke(syncHandler, failMethod, arrayOf("boom")).toCompletableFuture()
+        val failStage = invoker.invoke(syncHandler, failMethod, arrayOf("boom"))
+        assertSame(
+            java.util.concurrent.CompletableFuture::class.java,
+            failStage.javaClass,
+            "sync unconfined failing handler must return exact CompletableFuture.class",
+        )
+        val failFuture = failStage.toCompletableFuture()
         assertEquals(true, failFuture.isDone)
         assertEquals(true, failFuture.isCompletedExceptionally)
 
@@ -201,10 +214,10 @@ class KotlinInvocationContextElementTest {
         val observedFlowId =
             try {
                 val flowMethod =
-                    UnconfinedProbeHandler::class.java.methods.single {
-                        it.name == "asyncFlowId"
-                    }
-                invoker.invoke(syncHandler, flowMethod, emptyArray()).toCompletableFuture()
+                    UnconfinedProbeHandler::class.java.methods.single { it.name == "asyncFlowId" }
+                invoker
+                    .invoke(syncHandler, flowMethod, emptyArray())
+                    .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS) as String?
             } finally {
                 flow.close()
@@ -222,10 +235,14 @@ class KotlinInvocationContextElementTest {
             UnconfinedProbeHandler::class.java.methods.single { it.name == "asyncJobActive" }
 
         val syncActive =
-            invoker.invoke(probe, syncActiveMethod, emptyArray()).toCompletableFuture()
+            invoker
+                .invoke(probe, syncActiveMethod, emptyArray())
+                .toCompletableFuture()
                 .get(2, TimeUnit.SECONDS) as Boolean
         val asyncActive =
-            invoker.invoke(probe, asyncActiveMethod, emptyArray()).toCompletableFuture()
+            invoker
+                .invoke(probe, asyncActiveMethod, emptyArray())
+                .toCompletableFuture()
                 .get(2, TimeUnit.SECONDS) as Boolean
 
         assertTrue(syncActive, "sync Unconfined handler must have an active Job")
@@ -292,7 +309,8 @@ class KotlinInvocationContextElementTest {
 
         suspend fun asyncFlowId(): String? {
             kotlinx.coroutines.delay(5)
-            return systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext.current()?.flowId()
+            return systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext.current()
+                ?.flowId()
         }
     }
 }

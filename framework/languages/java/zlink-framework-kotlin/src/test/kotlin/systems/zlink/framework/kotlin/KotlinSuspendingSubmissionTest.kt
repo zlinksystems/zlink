@@ -123,6 +123,43 @@ final class KotlinSuspendingSubmissionTest {
     }
 
     @Test
+    fun completedRequestStageAwaitReturnsSynchronouslyWithoutSuspending() {
+        val intercepts = AtomicInteger()
+        val interceptor =
+            object :
+                AbstractCoroutineContextElement(ContinuationInterceptor), ContinuationInterceptor {
+                override fun <T> interceptContinuation(
+                    continuation: Continuation<T>
+                ): Continuation<T> {
+                    intercepts.incrementAndGet()
+                    return continuation
+                }
+            }
+        val stage = requestStage("fast-reply")
+        val block: suspend () -> Unit = { assertEquals("fast-reply", awaitFrameworkStage(stage)) }
+        val outcome =
+            block.startCoroutineUninterceptedOrReturn(
+                object : Continuation<Unit> {
+                    override val context: CoroutineContext = interceptor
+
+                    override fun resumeWith(result: Result<Unit>) {
+                        result.getOrThrow()
+                    }
+                }
+            )
+        assertNotSame(
+            COROUTINE_SUSPENDED,
+            outcome,
+            "already-completed ZLinkRequestStage must return synchronously without suspending",
+        )
+        assertEquals(
+            0,
+            intercepts.get(),
+            "already-completed ZLinkRequestStage must not enter suspendCancellableCoroutine",
+        )
+    }
+
+    @Test
     fun blockingCallbackOnFirstRequestDoesNotStallKotlinSuspendSecondRequestOnSameChannel() {
         val factory = ZLinkJavaBackendAdapterFactory()
         val adapterOpts = ZLinkBackendAdapterOptions(Duration.ofSeconds(5))
