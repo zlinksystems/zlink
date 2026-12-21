@@ -427,7 +427,10 @@ void release_large_content (zlink::msg_t::content_t *content_)
     remote_batch_slot_t *slot = cache ? cache->find (owner) : NULL;
 
     //  Read-only budget check first (0 RMW) so an idle owner cannot accumulate
-    //  unbounded remote blocks.
+    //  unbounded remote blocks. When an owner reclaims sub-batch blocks before a
+    //  returning thread flushes its slot, remote_bytes may temporarily go negative;
+    //  the resulting cap slack is bounded by < 64 KB per returning thread for this
+    //  owner (and <= 8 * 64 KB total pending across all owners per returning thread).
     const int64_t current_remote = owner->remote_bytes.load (std::memory_order_relaxed);
     const int64_t pending_total =
       current_remote
