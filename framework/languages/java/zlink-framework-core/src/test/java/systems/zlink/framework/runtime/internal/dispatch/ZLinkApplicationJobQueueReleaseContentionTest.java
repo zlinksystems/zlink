@@ -260,4 +260,112 @@ final class ZLinkApplicationJobQueueReleaseContentionTest {
             }
         }
     }
+
+    @Test
+    void pausedPressureReleaseTransitionIsNeverLostUnderConcurrentAcquire() throws Exception {
+        final int rounds = 500;
+        for (int r = 0; r < rounds; r++) {
+            try (var queue =
+                    new ZLinkApplicationJobQueue(
+                            ZLinkApplicationJobQueueProfile.BALANCED,
+                            OptionalLong.of(10),
+                            new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                    THREADS, null, null, null),
+                            80,
+                            60)) {
+                int reserved = queue.reserveRotationBudget(8);
+                assertEquals(8, reserved);
+                ZLinkApplicationJobQueue.Permit[] held = new ZLinkApplicationJobQueue.Permit[8];
+                for (int i = 0; i < 8; i++) {
+                    held[i] = queue.takeRotationPermit();
+                    held[i].queued();
+                }
+                assertEquals(
+                        systems.zlink.framework.monitoring.ZLinkApplicationJobQueuePressureState
+                                .PAUSED,
+                        queue.snapshot().pressureState());
+
+                // Drop from 8 -> 7 (still PAUSED; resume threshold is 6).
+                held[7].close();
+                assertEquals(7L, queue.snapshot().permitsInUse());
+                assertEquals(
+                        systems.zlink.framework.monitoring.ZLinkApplicationJobQueuePressureState
+                                .PAUSED,
+                        queue.snapshot().pressureState());
+
+                // Race releasing held[6] (7 -> 6) against acquiring a permit (6 -> 7 or 7 -> 8).
+                // Because release() must subtract under lock while PAUSED, snapshot must never
+                // observe 6+PAUSED and PAUSED -> RUNNING must never be lost once usage <= 6.
+                CyclicBarrier barrier = new CyclicBarrier(2);
+                AtomicReference<Throwable> failure = new AtomicReference<>();
+                AtomicReference<ZLinkApplicationJobQueue.Permit> reacquired =
+                        new AtomicReference<>();
+                Thread releaser =
+                        new Thread(
+                                () -> {
+                                    try {
+                                        barrier.await();
+                                        held[6].close();
+                                    } catch (Throwable ex) {
+                                        failure.compareAndSet(null, ex);
+                                    }
+                                },
+                                "pressure-releaser");
+                Thread acquirer =
+                        new Thread(
+                                () -> {
+                                    try {
+                                        barrier.await();
+                                        var p =
+                                                queue.acquire(
+                                                                ZLinkApplicationJobQueue.Origin
+                                                                        .REMOTE)
+                                                        .toCompletableFuture()
+                                                        .get(5, TimeUnit.SECONDS);
+                                        reacquired.set(p);
+                                        var snap = queue.snapshot();
+                                        assertTrue(
+                                                !(snap.permitsInUse() <= 6L
+                                                        && snap.pressureState()
+                                                                == systems.zlink.framework
+                                                                        .monitoring
+                                                                        .ZLinkApplicationJobQueuePressureState
+                                                                        .PAUSED),
+                                                "observed impossible 6+PAUSED in round "
+                                                        + r
+                                                        + ": "
+                                                        + snap);
+                                    } catch (Throwable ex) {
+                                        failure.compareAndSet(null, ex);
+                                    }
+                                },
+                                "pressure-acquirer");
+                releaser.start();
+                acquirer.start();
+                releaser.join();
+                acquirer.join();
+                if (failure.get() != null) {
+                    throw new AssertionError("pressure round " + r + " failed", failure.get());
+                }
+
+                // Return the reacquired permit so usage is exactly 6 (resume threshold).
+                reacquired.get().close();
+                var atResume = queue.snapshot();
+                assertEquals(6L, atResume.permitsInUse());
+                assertEquals(
+                        systems.zlink.framework.monitoring.ZLinkApplicationJobQueuePressureState
+                                .RUNNING,
+                        atResume.pressureState(),
+                        "PAUSED -> RUNNING transition lost at permitsInUse=6 in round " + r);
+                assertTrue(
+                        queue.pressureMetrics().runningTransitionCount() >= 1L,
+                        "runningTransitionCount must record PAUSED -> RUNNING in round " + r);
+
+                for (int i = 0; i < 6; i++) {
+                    held[i].close();
+                }
+                assertEquals(0L, queue.snapshot().permitsInUse());
+            }
+        }
+    }
 }

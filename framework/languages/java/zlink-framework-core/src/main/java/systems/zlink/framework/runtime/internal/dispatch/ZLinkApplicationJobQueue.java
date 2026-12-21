@@ -798,14 +798,22 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         if (previous == PermitState.RELEASED) {
             return;
         }
-        permitSplit.addAndGet(previous == PermitState.RESERVED ? -RESERVED_UNIT : -1L);
+        long delta = previous == PermitState.RESERVED ? -RESERVED_UNIT : -1L;
+        boolean alreadySubtracted = false;
         if (!slowReleaseRequired) {
-            return;
+            permitSplit.addAndGet(delta);
+            if (!slowReleaseRequired) {
+                return;
+            }
+            alreadySubtracted = true;
         }
         Grant firstGrant = null;
         ArrayList<Grant> extraGrants = null;
         PressureSnapshot transition;
         synchronized (lock) {
+            if (!alreadySubtracted) {
+                permitSplit.addAndGet(delta);
+            }
             Grant grant;
             while (!closed
                     && permitsInUse(permitSplit.get()) < effectiveLimit
