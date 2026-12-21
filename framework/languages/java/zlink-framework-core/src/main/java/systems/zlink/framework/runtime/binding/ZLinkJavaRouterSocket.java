@@ -144,6 +144,16 @@ final class ZLinkJavaRouterSocket implements ZLinkBackendRouterSocket, ZLinkJava
     }
 
     @Override
+    public Duration sendTimeout() {
+        return socket.options().sendTimeout();
+    }
+
+    @Override
+    public void setSendTimeout(Duration timeout) {
+        socket.options().sendTimeout(timeout);
+    }
+
+    @Override
     public synchronized String lastEndpoint() {
         return socket.options().lastEndpoint();
     }
