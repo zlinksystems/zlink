@@ -70,17 +70,22 @@ slot registry에 등록되어 command routing에 쓰인다.
 각 I/O thread는 Boost.Asio 기반 poller(`asio_poller.cpp`)를 소유한다. `asio_poller_t::loop()`는
 다음 순서로 실행한다.
 
-1. Core poller timer 중 만료 시각이 가장 이른 항목이 만료됐으면, 저장소에서 꺼내 실행한다.
-2. `io_context.poll_one()`으로 준비된 Asio handler를 최대 하나 실행한다. I/O 완료와 mailbox
-   command를 처리하는 handler가 같은 `io_context`에서 실행된다.
+1. mailbox에 대기 중인 command가 있으면(`try_consume_io_pending()`) I/O thread에서 바로 수거해
+   처리한다. 이어서 Core poller timer 중 만료 시각이 가장 이른 항목이 만료됐으면 저장소에서 꺼내
+   실행한다.
+2. `io_context.poll_one()`으로 준비된 Asio handler를 최대 하나 실행한다. 완료 직후
+   `try_consume_io_pending()`을 다시 확인해, I/O thread가 깨어 있는 동안 도착한 mailbox command가
+   있으면 ASIO handler를 post하지 않고 바로 수거한 뒤 다음 회전으로 넘어간다.
 3. 준비된 handler가 없으면 timer 저장소의 첫 항목을 다시 확인한다. 이미 만료된 항목이 있으면
-   대기 없이 다음 회전을 시작한다. 그 외에는 `io_context.run_one_for()`로 다음 timer가 만료될
-   때까지 최대 100 ms 대기한다. 등록된 timer가 없으면 최대 100 ms 대기한다. Handler 하나가
-   실행되면 대기를 마친다.
+   대기 없이 다음 회전을 시작한다. 그 외에는 `begin_io_sleep()`으로 대기 진입을 표시한 뒤(command
+   송신 측과 Dekker `seq_cst` 쌍), 이미 도착한 command가 있으면 대기를 취소하고 바로 수거한다.
+   없을 때만 `io_context.run_one_for()`로 다음 timer가 만료될 때까지 최대 100 ms 대기하며(등록된
+   timer가 없으면 최대 100 ms), 깨어나면 `end_io_sleep()`을 호출한다.
 4. 진행 중인 callback이 없는 폐기된 poll entry를 정리하고 1로 돌아간다.
 
 Core timer 또는 Asio handler에서 poller를 중지하면 새 회전을 시작하지 않는다. 회전을 마친 뒤
-`io_context.restart()`와 `io_context.poll()`로 남은 Asio handler를 실행한다.
+`io_context.restart()`, `io_context.poll()`, 그리고 마지막 `try_consume_io_pending()` 수거로 남은
+Asio handler와 mailbox command를 실행한다.
 
 ### 3.2 Socket I/O 처리
 
@@ -109,8 +114,8 @@ sequenceDiagram
   비동기 write operation(`async_write_some()` 또는 `async_writev()`)을 건다.
 
 네트워크 data는 위의 비동기 read·write 완료로 처리한다. `asio_poller`의 fd 등록(`add_fd`)과 `async_wait`
-readiness 경로는 지금 운영 코드가 쓰지 않으며, mailbox command도 이 경로가 아니라 §3.3의 post된 handler로
-처리한다.
+readiness 경로는 지금 운영 코드가 쓰지 않으며, mailbox command도 이 경로가 아니라 §3.3의 I/O 루프 직접
+수거(깨어 있을 때)와 sleep 깨우기용 post handler(잠들었을 때)로 처리한다.
 
 ### 3.3 Command 처리
 
@@ -142,8 +147,11 @@ command는 application thread에서 `ctx_t::send_command()`로 도착하며, 다
 | `activate_write` | pipe 쓰기 재개 |
 | `stop` | I/O thread 종료 |
 
-mailbox는 I/O thread의 `io_context`에 연결되어(`set_io_context()`), command를 send하면
-ASIO handler가 post되어 blocking 대기 중인 이벤트 루프가 깨어나 command를 처리한다.
+I/O thread의 mailbox는 `attach_io_loop()`로 이벤트 루프와 `io_context`에 영구 결합된다.
+command를 send하면 `_io_pending`을 표시하며, 이벤트 루프가 깨어 있을 때는 별도의 ASIO handler를
+post하지 않고 다음 루프 회전에서 직접 수거(`try_consume_io_pending()`)한다. 이벤트 루프가
+`begin_io_sleep()`을 거쳐 blocking 대기(`run_one_for()`)에 들어간 상태일 때만(Dekker `seq_cst`
+쌍으로 확인) ASIO handler를 post해 이벤트 루프를 깨운다.
 
 ### 3.4 Thread 할당
 

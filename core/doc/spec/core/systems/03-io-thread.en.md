@@ -71,17 +71,23 @@ the context's slot registry for command routing.
 Each I/O thread owns a Boost.Asio-based poller (`asio_poller.cpp`).
 `asio_poller_t::loop()` repeats the following cycle.
 
-1. If the earliest Core poller timer is due, remove it from the timer store and execute it.
-2. Use `io_context.poll_one()` to run at most one ready Asio handler. I/O completions and
-   handlers that dispatch mailbox commands run on the same `io_context`.
+1. If the mailbox has pending commands (`try_consume_io_pending()`), drain them directly on the
+   I/O thread. Then, if the earliest Core poller timer is due, remove it from the timer store and
+   execute it.
+2. Use `io_context.poll_one()` to run at most one ready Asio handler. Immediately after
+   `poll_one()`, check `try_consume_io_pending()` again; if commands arrived while the I/O thread
+   was awake, drain them directly without posting an Asio handler and start the next iteration.
 3. If no handler is ready, check the first entry in the timer store again. If a timer is due,
-   start the next iteration without waiting. Otherwise, use `io_context.run_one_for()` to wait
-   until the earlier of the next timer deadline or 100 ms from now, returning after one handler
-   runs. If the timer store is empty, wait for up to 100 ms.
+   start the next iteration without waiting. Otherwise, mark sleep entry with `begin_io_sleep()`
+   (paired with `mailbox_t::send()` via a Dekker `seq_cst` fence). If a command is already pending,
+   cancel sleep and drain immediately; otherwise wait with `io_context.run_one_for()` until the
+   earlier of the next timer deadline or 100 ms from now (up to 100 ms if the timer store is
+   empty), returning after one handler runs, and then call `end_io_sleep()`.
 4. Reclaim retired poll entries with no pending callbacks and return to step 1.
 
-If a Core timer or Asio handler stops the poller, the current iteration ends. The poller
-calls `io_context.restart()` and `io_context.poll()` to run the remaining Asio handlers.
+If a Core timer or Asio handler stops the poller, the current iteration ends. The poller calls
+`io_context.restart()`, `io_context.poll()`, and a final `try_consume_io_pending()` drain to run
+the remaining Asio handlers and mailbox commands.
 
 ### 3.2 Socket I/O handling
 
@@ -113,7 +119,8 @@ sequenceDiagram
 
 Network data is handled by the asynchronous read and write completions above. Production code does not
 use the `asio_poller` fd registration (`add_fd`) and `async_wait` readiness path today; mailbox commands are
-also handled by the posted handler in §3.3, not by that path.
+also handled by §3.3's direct I/O-loop drain (when awake) and sleep-wakeup posted handler (when sleeping),
+not by that path.
 
 ### 3.3 Command processing
 
@@ -145,8 +152,12 @@ following kinds:
 | `activate_write` | Resume writing to a pipe |
 | `stop` | Shut down the I/O thread |
 
-The mailbox is connected to the I/O thread's `io_context` through `set_io_context()`. Sending a
-command posts an ASIO handler, which wakes the blocking event loop and processes the command.
+The I/O thread's mailbox is permanently bound to the event loop and `io_context` via
+`attach_io_loop()`. Sending a command marks `_io_pending`; while the event loop is awake, no ASIO
+handler is posted and the loop drains the mailbox directly on the next iteration via
+`try_consume_io_pending()`. Only when the event loop enters blocking wait (`run_one_for()`) after
+`begin_io_sleep()` (coordinated via a Dekker `seq_cst` pair) does `send()` post an ASIO handler to
+wake the loop.
 
 ### 3.4 Thread assignment
 
