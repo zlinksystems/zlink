@@ -106,6 +106,8 @@ zlink::session_base_t::session_base_t (class io_thread_t *io_thread_,
     _pending_peer_routing_id_valid (false),
     _pending_peer_socket_type (0),
       _peer_max_message_bytes (0),
+      _pending_peer_initial_weight (100),
+      _pending_peer_initial_weight_valid (false),
       _transport_lane (options_.transport_lane),
       _transport_pair_id (options_.transport_pair_id),
       _transport_pair_generation (options_.transport_pair_generation),
@@ -177,6 +179,14 @@ void zlink::session_base_t::set_peer_max_message_bytes (uint64_t max_message_byt
     _peer_max_message_bytes = max_message_bytes_;
     if (_socket_pipe)
         _socket_pipe->set_max_message_bytes (max_message_bytes_);
+}
+
+void zlink::session_base_t::set_peer_initial_weight (uint32_t weight_)
+{
+    if (weight_ > max_peer_weight)
+        return;
+    _pending_peer_initial_weight = weight_;
+    _pending_peer_initial_weight_valid = true;
 }
 
 void zlink::session_base_t::snapshot_peer_routing_id (blob_t *routing_id_) const
@@ -657,6 +667,12 @@ void zlink::session_base_t::engine_ready ()
     if (_socket_pipe)
         _socket_pipe->set_transport_connection_id (
           _engine->get_endpoint ().connection_id);
+    if (_socket_pipe && _pending_peer_initial_weight_valid) {
+        _socket_pipe->set_initial_peer_weight (
+          _pending_peer_initial_weight,
+          _engine->get_endpoint ().connection_id);
+        _pending_peer_initial_weight_valid = false;
+    }
     if (_pipe && !_socket_pipe_bound && _socket_pipe) {
         send_bind (_socket, _socket_pipe);
         _socket_pipe_bound = true;
