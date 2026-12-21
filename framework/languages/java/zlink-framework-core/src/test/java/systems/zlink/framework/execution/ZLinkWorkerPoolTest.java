@@ -17,19 +17,28 @@ final class ZLinkWorkerPoolTest {
         int completion = ZLinkWorkerPool.defaultCompletionThreads();
         int application = ZLinkWorkerPool.defaultMaxThreads();
 
+        int minSplit = ZLinkWorkerPool.MIN_DEFAULT_SPLIT_POOL_THREADS;
+        int expectedCompletion = Math.max(minSplit, Math.min(budget - minSplit, budget / 4));
+        int expectedApplication = Math.max(minSplit, budget - expectedCompletion);
+
         assertEquals(Math.max(2, cpus - ZLinkWorkerPool.DEFAULT_CORE_IO_THREADS), budget);
-        assertEquals(Math.max(1, Math.min(budget - 1, budget / 4)), completion);
-        assertEquals(budget - completion, application);
-        assertTrue(completion >= 1);
-        assertTrue(application >= 1);
-        assertTrue(
-                completion + application <= budget,
-                "completion + application default workers must not exceed S1 budget");
+        assertEquals(expectedCompletion, completion);
+        assertEquals(expectedApplication, application);
+        assertTrue(completion >= minSplit);
+        assertTrue(application >= minSplit);
+        if (budget >= minSplit * 2) {
+            assertEquals(
+                    budget,
+                    completion + application,
+                    "completion + application default workers must match S1 budget when budget >="
+                            + " 4");
+        }
     }
 
     @Test
     void s1BudgetFormulaAcrossCoreCounts() {
-        int[] coreCounts = {1, 2, 3, 4, 8, 16};
+        int minSplit = ZLinkWorkerPool.MIN_DEFAULT_SPLIT_POOL_THREADS;
+        int[] coreCounts = {1, 2, 3, 4, 6, 8, 16};
         for (int cpus : coreCounts) {
             for (int coreIo : new int[] {0, 1, 2}) {
                 int budget = ZLinkWorkerPool.defaultTotalWorkerBudget(cpus, coreIo);
@@ -42,16 +51,26 @@ final class ZLinkWorkerPoolTest {
                 int completion = ZLinkWorkerPool.defaultCompletionThreads(cpus, coreIo);
                 int application = ZLinkWorkerPool.defaultMaxThreads(cpus, coreIo);
                 int expectedCompletion =
-                        Math.max(1, Math.min(expectedBudget - 1, expectedBudget / 4));
-                int expectedApplication = expectedBudget - expectedCompletion;
+                        Math.max(minSplit, Math.min(expectedBudget - minSplit, expectedBudget / 4));
+                int expectedApplication = Math.max(minSplit, expectedBudget - expectedCompletion);
 
                 assertEquals(expectedCompletion, completion);
                 assertEquals(expectedApplication, application);
-                assertTrue(completion >= 1, "completion must be >= 1 for cpus=" + cpus);
-                assertTrue(application >= 1, "application must be >= 1 for cpus=" + cpus);
                 assertTrue(
-                        completion + application <= expectedBudget,
-                        "sum must not exceed S1 budget for cpus=" + cpus + " coreIo=" + coreIo);
+                        completion >= minSplit,
+                        "completion must be >= 2 for cpus=" + cpus + " coreIo=" + coreIo);
+                assertTrue(
+                        application >= minSplit,
+                        "application must be >= 2 for cpus=" + cpus + " coreIo=" + coreIo);
+                if (budget >= minSplit * 2) {
+                    assertEquals(
+                            expectedBudget,
+                            completion + application,
+                            "sum must match S1 budget when budget >= 4 for cpus="
+                                    + cpus
+                                    + " coreIo="
+                                    + coreIo);
+                }
             }
         }
     }

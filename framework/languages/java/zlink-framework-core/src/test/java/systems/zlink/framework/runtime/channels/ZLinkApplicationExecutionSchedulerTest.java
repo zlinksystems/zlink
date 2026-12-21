@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.execution.ZLinkWorkerPool;
 import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
@@ -673,6 +674,37 @@ final class ZLinkApplicationExecutionSchedulerTest {
         executor.drain();
         assertEquals(4, scheduler.idle.size());
         assertTrue(scheduler.ready.isEmpty());
+    }
+
+    @Test
+    void twoIndependentGatesRunConcurrentlyAtTwoCpuDefaultBudget() throws Exception {
+        int workers = ZLinkWorkerPool.defaultMaxThreads(2, ZLinkWorkerPool.DEFAULT_CORE_IO_THREADS);
+        try (var executor = Executors.newFixedThreadPool(workers)) {
+            var scheduler = new ZLinkApplicationExecutionScheduler(executor, workers);
+            var firstOwner = scheduler.register();
+            var secondOwner = scheduler.register();
+            var bothEntered = new CountDownLatch(2);
+            Supplier<CompletionStage<Void>> waitForPeer =
+                    () -> {
+                        bothEntered.countDown();
+                        try {
+                            assertTrue(
+                                    bothEntered.await(2, TimeUnit.SECONDS),
+                                    "two independent gates must run concurrently at 2-CPU default"
+                                            + " budget (workers="
+                                            + workers
+                                            + ")");
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            fail(e);
+                        }
+                        return DONE;
+                    };
+            var firstDone = firstOwner.enqueue(waitForPeer, null).toCompletableFuture();
+            var secondDone = secondOwner.enqueue(waitForPeer, null).toCompletableFuture();
+            firstDone.get(5, TimeUnit.SECONDS);
+            secondDone.get(5, TimeUnit.SECONDS);
+        }
     }
 
     private static ZLinkApplicationJobQueue jobs() {

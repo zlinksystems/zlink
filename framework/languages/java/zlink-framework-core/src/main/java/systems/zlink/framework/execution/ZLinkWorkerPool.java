@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class ZLinkWorkerPool implements AutoCloseable {
     public static final int DEFAULT_CORE_IO_THREADS = 1;
     public static final int MIN_DEFAULT_TOTAL_WORKERS = 2;
+    public static final int MIN_DEFAULT_SPLIT_POOL_THREADS = 2;
     private static final AtomicInteger POOL_SEQUENCE = new AtomicInteger();
 
     private final ThreadPoolExecutor executor;
@@ -75,7 +76,9 @@ public final class ZLinkWorkerPool implements AutoCloseable {
 
     public static int defaultCompletionThreads(int availableCpus, int coreIoThreads) {
         int budget = defaultTotalWorkerBudget(availableCpus, coreIoThreads);
-        return Math.max(1, Math.min(budget - 1, budget / 4));
+        return Math.max(
+                MIN_DEFAULT_SPLIT_POOL_THREADS,
+                Math.min(budget - MIN_DEFAULT_SPLIT_POOL_THREADS, budget / 4));
     }
 
     public static int defaultCompletionThreads() {
@@ -85,7 +88,9 @@ public final class ZLinkWorkerPool implements AutoCloseable {
 
     public static int defaultMaxThreads(int availableCpus, int coreIoThreads) {
         int budget = defaultTotalWorkerBudget(availableCpus, coreIoThreads);
-        return budget - defaultCompletionThreads(availableCpus, coreIoThreads);
+        return Math.max(
+                MIN_DEFAULT_SPLIT_POOL_THREADS,
+                budget - defaultCompletionThreads(availableCpus, coreIoThreads));
     }
 
     public static int defaultMaxThreads() {
