@@ -4,12 +4,18 @@ import java.net.URI
 import java.util.Optional
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLongArray
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import systems.zlink.framework.channels.ZLinkRouteClient
 import systems.zlink.framework.kotlin.kotlin
@@ -21,6 +27,7 @@ import systems.zlink.framework.perf.Evidence
 import systems.zlink.framework.perf.Measurement
 import systems.zlink.framework.perf.ObjectsReadiness
 import systems.zlink.framework.perf.PayloadPattern
+import systems.zlink.framework.perf.PerfClock
 import systems.zlink.framework.perf.PerfEchoReply
 import systems.zlink.framework.perf.PerfEchoRequest
 import systems.zlink.framework.perf.Polling
@@ -191,22 +198,20 @@ internal class KotlinChannelEchoOnlyScenario(
         val phase = measurement.phase()
         val resetSeq = measurement.resetSeq()
         comparisonRequests.forEach { it.updatePhase(phase, resetSeq) }
-        return if (comparison && config.mode() == "send") runSends()
-        else Streams.launchRequests(config, measurement, this::issue)
+        return when {
+            comparison && config.mode() == "send" -> runSends()
+            comparison -> runRequests()
+            else -> Streams.launchRequests(config, measurement, this::issue)
+        }
     }
 
     private fun issue(stream: Int): Optional<CompletionLoop.Iteration<PerfEchoReply>> {
         if (!measurement.canIssue()) return Optional.empty()
         val sequence = sequences.incrementAndGet(stream)
-        val request =
-            if (comparison) comparisonRequests[stream]
-            else measurement.request(stream, sequence, false)
+        val request = measurement.request(stream, sequence, false)
         val started = measurement.beginOperation("request")
         if (started < 0) return Optional.empty()
-        val sent =
-            if (comparison) request.also { it.updateOperation(sequence, started) }
-            else request.withSentTicks(started)
-        // Capture per-operation identity before admission can release the reused request DTO.
+        val sent = request.withSentTicks(started)
         val expectedSequence = sent.sequence()
         val expectedCorrelationId = sent.correlationId()
         val call: CompletionStage<PerfEchoReply> =
@@ -239,21 +244,133 @@ internal class KotlinChannelEchoOnlyScenario(
         )
     }
 
+    // Matches binding KotlinComparison.kt request path: single-thread executor coroutine
+    // dispatcher, reply.whenComplete validates/accounts, submit coroutine awaits admitted + yields.
+    private fun runRequests(): CompletionStage<Void> = completionStage {
+        val executor =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "perf-kotlin-request").apply { isDaemon = true }
+            }
+        val dispatcher = executor.asCoroutineDispatcher()
+        val remaining = AtomicInteger(1)
+        val done = CompletableDeferred<Unit>()
+        val firstFailure = AtomicReference<Throwable?>(null)
+        val endTicks = measurement.endTicks()
+        fun recordFailure(error: Throwable) {
+            if (firstFailure.compareAndSet(null, error)) {
+                done.completeExceptionally(error)
+            }
+        }
+        try {
+            withContext(dispatcher) {
+                coroutineScope {
+                    repeat(config.workload().logicalStreams()) { stream ->
+                        launch(dispatcher) {
+                            while (PerfClock.now() < endTicks && firstFailure.get() == null) {
+                                val issued = PerfClock.now()
+                                val sequence = sequences.incrementAndGet(stream)
+                                val request = comparisonRequests[stream]
+                                val started = measurement.beginOperation("request", issued)
+                                if (started < 0) break
+                                request.updateOperation(sequence, started)
+                                // Capture per-operation identity before admission can release the
+                                // reused request DTO.
+                                val expectedSequence = request.sequence()
+                                val expectedCorrelationId = request.correlationId()
+                                val stage =
+                                    try {
+                                        client
+                                            .kotlin()
+                                            .requestToChannel<PerfEchoReply>(
+                                                config.channelName(),
+                                                request,
+                                            )
+                                            .timeout(measurement.callTimeoutFrom(started))
+                                            .submit()
+                                    } catch (error: RuntimeException) {
+                                        measurement.completeOperation(
+                                            started,
+                                            error,
+                                            PerfClock.now(),
+                                        )
+                                        yield()
+                                        continue
+                                    }
+                                remaining.incrementAndGet()
+                                stage.whenComplete { reply, error ->
+                                    try {
+                                        if (error == null) {
+                                            try {
+                                                PayloadPattern.validateIdentity(
+                                                    request,
+                                                    reply,
+                                                    expectedSequence,
+                                                    expectedCorrelationId,
+                                                )
+                                                measurement.pattern().validate(reply.payload())
+                                                measurement.completeOperation(
+                                                    started,
+                                                    null,
+                                                    PerfClock.now(),
+                                                )
+                                            } catch (invalid: RuntimeException) {
+                                                measurement.completeOperation(
+                                                    started,
+                                                    invalid,
+                                                    PerfClock.now(),
+                                                )
+                                            }
+                                        } else {
+                                            measurement.completeOperation(
+                                                started,
+                                                error,
+                                                PerfClock.now(),
+                                            )
+                                        }
+                                    } catch (failure: Throwable) {
+                                        recordFailure(failure)
+                                    } finally {
+                                        if (remaining.decrementAndGet() == 0) {
+                                            done.complete(Unit)
+                                        }
+                                    }
+                                }
+                                stage.admitted().handle { _, _ -> null }.await()
+                                // Release the single-thread dispatcher when admission finishes
+                                // inline.
+                                yield()
+                            }
+                        }
+                    }
+                }
+            }
+            if (remaining.decrementAndGet() > 0) {
+                done.await()
+            }
+            firstFailure.get()?.let { throw it }
+            measurement.operationsDrained().await()
+        } finally {
+            dispatcher.close()
+        }
+    }
+
     private fun runSends(): CompletionStage<Void> = completionStage {
+        val endTicks = measurement.endTicks()
         coroutineScope {
             repeat(config.workload().logicalStreams()) { stream ->
                 launch(Dispatchers.IO) {
-                    while (measurement.canIssue()) {
+                    while (PerfClock.now() < endTicks) {
+                        val issued = PerfClock.now()
                         val sequence = sequences.incrementAndGet(stream)
                         val request = comparisonRequests[stream]
-                        val started = measurement.beginOperation("send")
+                        val started = measurement.beginOperation("send", issued)
                         if (started < 0) break
                         try {
                             request.updateOperation(sequence, started)
                             client.kotlin().sendToChannel(config.channelName(), request).await()
-                            measurement.completeOperation(started)
+                            measurement.completeOperation(started, null, PerfClock.now())
                         } catch (error: Exception) {
-                            measurement.completeOperation(started, error)
+                            measurement.completeOperation(started, error, PerfClock.now())
                             if (error is CancellationException) throw error
                         }
                         // Release the IO worker when admission finishes inline so other streams run.

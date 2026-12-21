@@ -129,21 +129,22 @@ class HarnessContractTest {
 
     @Test
     void comparisonSendSubmitsEveryStreamWhileAdmissionsArePending() throws Exception {
-        var config = config("java", 0, null, 1, 1, "stream-clientserver-comparison", "send");
         var issued = new java.util.concurrent.CountDownLatch(2);
         var admission = new CompletableFuture<Void>();
         var done = new CompletableFuture<Void>();
         var streams = java.util.concurrent.ConcurrentHashMap.<Integer>newKeySet();
-        CompletionLoop.runRequests(
+        CompletionLoop.runComparison(
                 done,
                 2,
-                stream -> {
-                    if (!streams.add(stream)) return java.util.Optional.empty();
+                Long.MAX_VALUE,
+                PerfClock::now,
+                (slot, issuedTicks, sink) -> {
+                    if (!streams.add(slot)) return false;
                     issued.countDown();
-                    return java.util.Optional.of(
-                            new CompletionLoop.Iteration<>(admission, (value, error) -> {}));
-                },
-                config.useComparisonSlots());
+                    admission.whenComplete(
+                            (value, error) -> sink.enqueueAndRelease(slot, () -> {}));
+                    return true;
+                });
         try {
             assertTrue(issued.await(2, java.util.concurrent.TimeUnit.SECONDS));
         } finally {
@@ -742,6 +743,27 @@ class HarnessContractTest {
         assertFalse(measurement.windowContainsTicks(end));
 
         measurement.phaseTask().get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void histogramFirstBucketFastPathMatchesBounds() {
+        long[] boundsNs = Histogram.boundsNsCopy();
+        assertTrue(boundsNs.length > 1);
+        long b0 = boundsNs[0];
+        long[] samples = {0L, b0 - 1, b0, b0 + 1};
+        Histogram histogram = new Histogram();
+        long[] expected = new long[boundsNs.length];
+        for (long sample : samples) {
+            histogram.record(sample);
+            int bucket = sample <= b0 ? 0 : 1;
+            expected[bucket]++;
+        }
+        Map<String, Object> snap = histogram.snapshot();
+        @SuppressWarnings("unchecked")
+        List<String> counts = (List<String>) snap.get("counts");
+        assertEquals(Long.toString(samples.length), snap.get("count"));
+        assertEquals(Long.toString(expected[0]), counts.get(0));
+        assertEquals(Long.toString(expected[1]), counts.get(1));
     }
 
     @Test
