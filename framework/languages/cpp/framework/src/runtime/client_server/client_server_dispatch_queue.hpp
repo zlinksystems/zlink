@@ -108,8 +108,11 @@ class client_server_dispatch_queue_t
     bool wait_until_drained (std::chrono::steady_clock::time_point deadline) noexcept;
 
   private:
+    using dispatch_ref_t = std::shared_ptr<const std::function<void ()>>;
+
+    dispatch_ref_t take_ready_locked () noexcept;
     static void finish_active (state_t &state) noexcept;
-    void invoke_ready (std::function<void ()> &notify);
+    void invoke_ready (const dispatch_ref_t &notify);
 
     std::shared_ptr<state_t> _state;
 };

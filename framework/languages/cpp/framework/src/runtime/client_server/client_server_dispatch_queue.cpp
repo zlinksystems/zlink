@@ -19,7 +19,7 @@ struct client_server_dispatch_queue_t::state_t
     mutable std::mutex mutex;
     std::condition_variable settled;
     std::deque<client_server_record_t> pending;
-    std::function<void ()> on_ready;
+    dispatch_ref_t on_ready;
     bool closed = false;
     bool drain_scheduled = false;
     std::size_t receive_turns = 0;
@@ -65,8 +65,11 @@ client_server_dispatch_queue_t::client_server_dispatch_queue_t (utc_clock_t utc_
 
 void client_server_dispatch_queue_t::bind_dispatch (std::function<void ()> on_ready)
 {
+    dispatch_ref_t callback;
+    if (on_ready)
+        callback = std::make_shared<const std::function<void ()>> (std::move (on_ready));
     std::lock_guard lock (_state->mutex);
-    _state->on_ready = std::move (on_ready);
+    _state->on_ready = std::move (callback);
     if (!_state->on_ready)
         _state->drain_scheduled = false;
 }
@@ -79,16 +82,13 @@ void client_server_dispatch_queue_t::begin_receive_turn () noexcept
 
 void client_server_dispatch_queue_t::end_receive_turn ()
 {
-    std::function<void ()> notify;
+    dispatch_ref_t notify;
     {
         std::lock_guard lock (_state->mutex);
         if (_state->receive_turns != 0)
             --_state->receive_turns;
         if (_state->receive_turns == 0) {
-            if (!_state->pending.empty () && !_state->drain_scheduled && _state->on_ready) {
-                _state->drain_scheduled = true;
-                notify = _state->on_ready;
-            }
+            notify = take_ready_locked ();
             if (_state->pending.empty () && _state->in_flight == 0)
                 _state->settled.notify_all ();
         }
@@ -99,7 +99,7 @@ void client_server_dispatch_queue_t::end_receive_turn ()
 bool client_server_dispatch_queue_t::try_enqueue (
   client_server_record_t &record, const std::function<void (client_server_record_t &)> &on_admitted)
 {
-    std::function<void ()> notify;
+    dispatch_ref_t notify;
     {
         std::lock_guard lock (_state->mutex);
         if (_state->closed)
@@ -110,10 +110,7 @@ bool client_server_dispatch_queue_t::try_enqueue (
         if (on_admitted)
             on_admitted (record);
         _state->pending.push_back (std::move (record));
-        if (_state->receive_turns == 0 && !_state->drain_scheduled && _state->on_ready) {
-            _state->drain_scheduled = true;
-            notify = _state->on_ready;
-        }
+        notify = take_ready_locked ();
     }
     invoke_ready (notify);
     return true;
@@ -123,7 +120,7 @@ std::optional<client_server_dispatch_queue_t::active_record_t>
 client_server_dispatch_queue_t::try_pop (bool entering_drain)
 {
     std::optional<active_record_t> result;
-    std::function<void ()> notify;
+    dispatch_ref_t notify;
     {
         std::lock_guard lock (_state->mutex);
         if (entering_drain)
@@ -134,11 +131,7 @@ client_server_dispatch_queue_t::try_pop (bool entering_drain)
         _state->pending.pop_front ();
         ++_state->in_flight;
         result.emplace (active_record_t{std::move (front), active_guard_t (_state)});
-        if (!_state->pending.empty () && _state->receive_turns == 0 && !_state->drain_scheduled
-            && _state->on_ready) {
-            _state->drain_scheduled = true;
-            notify = _state->on_ready;
-        }
+        notify = take_ready_locked ();
     }
     invoke_ready (notify);
     return result;
@@ -159,14 +152,10 @@ client_server_dispatch_queue_t::try_pop_for_rejection () noexcept
 
 void client_server_dispatch_queue_t::notify_if_pending ()
 {
-    std::function<void ()> notify;
+    dispatch_ref_t notify;
     {
         std::lock_guard lock (_state->mutex);
-        if (!_state->pending.empty () && _state->receive_turns == 0 && !_state->drain_scheduled
-            && _state->on_ready) {
-            _state->drain_scheduled = true;
-            notify = _state->on_ready;
-        }
+        notify = take_ready_locked ();
     }
     invoke_ready (notify);
 }
@@ -213,12 +202,23 @@ void client_server_dispatch_queue_t::finish_active (state_t &state) noexcept
         state.settled.notify_all ();
 }
 
-void client_server_dispatch_queue_t::invoke_ready (std::function<void ()> &notify)
+client_server_dispatch_queue_t::dispatch_ref_t
+client_server_dispatch_queue_t::take_ready_locked () noexcept
+{
+    if (_state->pending.empty () || _state->receive_turns != 0 || _state->drain_scheduled
+        || !_state->on_ready)
+        return {};
+    auto notify = _state->on_ready;
+    _state->drain_scheduled = true;
+    return notify;
+}
+
+void client_server_dispatch_queue_t::invoke_ready (const dispatch_ref_t &notify)
 {
     if (!notify)
         return;
     try {
-        notify ();
+        (*notify) ();
     }
     catch (...) {
         std::lock_guard lock (_state->mutex);

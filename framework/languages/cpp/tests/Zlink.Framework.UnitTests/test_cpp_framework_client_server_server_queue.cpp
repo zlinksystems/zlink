@@ -3,6 +3,8 @@
 #include "client_server_single_dealer_test_support.hpp"
 #include "runtime/channels/channel_host_service_test_access.hpp"
 
+#include <array>
+
 namespace
 {
 
@@ -1000,6 +1002,71 @@ TEST (ClientServerServerQueue, DispatchQueueConcurrentCloseAndEnqueueIsAtomic)
         }
     }
     executor.drain ();
+}
+
+// 9. Defect 2 regression: copying the dispatch callback must never strand drain_scheduled = true.
+TEST (ClientServerServerQueue, DispatchQueueThrowingCallbackCopyDoesNotStrandScheduledFlag)
+{
+    struct throwing_copy_callback_t
+    {
+        std::shared_ptr<std::atomic_int> calls;
+        std::shared_ptr<std::atomic_bool> throw_on_copy;
+        // Larger than std::function SBO so copying std::function copies this object.
+        std::array<std::uint64_t, 8> pad{};
+
+        throwing_copy_callback_t (std::shared_ptr<std::atomic_int> c,
+                                  std::shared_ptr<std::atomic_bool> t) :
+            calls (std::move (c)), throw_on_copy (std::move (t))
+        {
+        }
+        throwing_copy_callback_t (throwing_copy_callback_t &&) noexcept = default;
+        throwing_copy_callback_t &operator= (throwing_copy_callback_t &&) noexcept = default;
+        throwing_copy_callback_t (const throwing_copy_callback_t &other) :
+            calls (other.calls), throw_on_copy (other.throw_on_copy), pad (other.pad)
+        {
+            if (throw_on_copy && throw_on_copy->exchange (false, std::memory_order_acq_rel))
+                throw std::runtime_error ("injected callback copy failure");
+        }
+        throwing_copy_callback_t &operator= (const throwing_copy_callback_t &) = default;
+
+        void operator() () const { calls->fetch_add (1, std::memory_order_acq_rel); }
+    };
+
+    auto jobs = std::make_shared<fw::runtime::application_job_queue_t> (
+      fw::runtime::application_job_queue_configuration_t{
+        fw::application_job_queue_profile_t::balanced, std::nullopt, 1, 8});
+    cs::client_server_dispatch_queue_t queue;
+    auto calls = std::make_shared<std::atomic_int> (0);
+    auto throw_on_copy = std::make_shared<std::atomic_bool> (true);
+    queue.bind_dispatch (throwing_copy_callback_t (calls, throw_on_copy));
+
+    auto make_record = [&] (const char *id) {
+        cs::client_server_record_t record{};
+        record.header.correlation_id = id;
+        auto permit = jobs->try_reserve_supply ();
+        EXPECT_TRUE (permit.has_value ());
+        record.permit = std::move (*permit);
+        return record;
+    };
+
+    auto r1 = make_record ("copy-1");
+    try {
+        EXPECT_TRUE (queue.try_enqueue (r1));
+    }
+    catch (const std::runtime_error &) {
+        // Expected only if the implementation copies std::function on enqueue.
+    }
+
+    auto r2 = make_record ("copy-2");
+    EXPECT_TRUE (queue.try_enqueue (r2));
+    queue.notify_if_pending ();
+    EXPECT_GE (calls->load (std::memory_order_acquire), 1)
+      << "drain_scheduled must not stay stranded after callback copy";
+
+    while (auto claimed = queue.try_pop (true))
+        claimed->record.permit.release_for_handler_entry ();
+    EXPECT_EQ (0u, queue.pending_count ());
+    EXPECT_EQ (0u, jobs->snapshot ().permits_in_use);
 }
 
 } // namespace
