@@ -543,9 +543,18 @@ void check_native_fifo (bool held_worker, bool async_filter, bool reject = false
             ASSERT_EQ (1u, fixture.diagnostics->errors.size ());
             EXPECT_EQ (fw::dispatch_error_reason_t::shutdown,
                        fixture.diagnostics->errors.front ().reason);
-            EXPECT_EQ (fw::dispatch_error_action_t::drop,
+            EXPECT_EQ (fw::dispatch_error_action_t::reply_error,
                        fixture.diagnostics->errors.front ().action);
         }
+        const auto reply = replies[0].result_for (2s);
+        ASSERT_TRUE (reply && *reply)
+          << "accepted request rejected during scheduling failure must receive error reply";
+        const auto wire = fw::runtime::protocol::decode_record (
+          reply->value (), fw::runtime::protocol::record_kind_t::channel);
+        const auto header = messaging::envelope_codec_t{}.decode_header (wire.head, false);
+        ASSERT_TRUE (header);
+        EXPECT_EQ (messaging::message_kind_t::error, header.value ().kind);
+        EXPECT_EQ ("shutting_down", header.value ().error_code.value_or (""));
         const auto watchdog = std::chrono::steady_clock::now () + 2s;
         while (jobs->snapshot ().queued_application_jobs != 0
                && std::chrono::steady_clock::now () < watchdog)

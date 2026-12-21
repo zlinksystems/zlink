@@ -372,7 +372,7 @@ class channel_host_service_t::server_loop_t
             }
         };
         if (!_source->queue ().try_enqueue (record, on_admitted))
-            report_dispatch_rejection (record, true);
+            report_dispatch_rejection (record);
     }
 
     void drain_queue ()
@@ -452,14 +452,13 @@ class channel_host_service_t::server_loop_t
         }
     }
 
-    void report_dispatch_rejection (client_server::client_server_record_t &record,
-                                    bool reply_to_rejected_request = false)
+    void report_dispatch_rejection (client_server::client_server_record_t &record)
     {
         const auto &header = record.header;
         const auto token = record.received.reply_token ();
         const auto &routing_id = record.received.routing_id ();
-        const bool can_reply = reply_to_rejected_request && token && routing_id
-                               && header.kind == messaging::message_kind_t::request;
+        const bool can_reply =
+          token && routing_id && header.kind == messaging::message_kind_t::request;
         if (can_reply) {
             detail::channel_reply_writer_t writer;
             framework_exception_t error (
