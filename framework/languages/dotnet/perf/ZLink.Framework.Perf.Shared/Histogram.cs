@@ -19,9 +19,20 @@ public sealed class Histogram
         checked
         {
             count++;
-            var found = Array.BinarySearch(BoundsNs, elapsedNs);
-            var bucket = found >= 0 ? found : ~found;
-            if (bucket == BoundsNs.Length) overflow++; else counts[bucket]++;
+            // Buckets are [0, b[0]] then (b[i-1], b[i]]; most comparison calls land in bucket 0.
+            if (BoundsNs.Length > 0 && elapsedNs <= BoundsNs[0])
+                counts[0]++;
+            else
+            {
+                var found = Array.BinarySearch(
+                    BoundsNs,
+                    BoundsNs.Length > 0 ? 1 : 0,
+                    BoundsNs.Length > 0 ? BoundsNs.Length - 1 : 0,
+                    elapsedNs
+                );
+                var bucket = found >= 0 ? found : ~found;
+                if (bucket == BoundsNs.Length) overflow++; else counts[bucket]++;
+            }
         }
         sum += (ulong)elapsedNs;
         max = Math.Max(max, (ulong)elapsedNs);

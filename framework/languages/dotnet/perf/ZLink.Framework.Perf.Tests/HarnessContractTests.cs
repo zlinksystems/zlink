@@ -163,31 +163,39 @@ public sealed class HarnessContractTests
     [Fact]
     public async Task ComparisonSendUsesEachStreamWhileAdmissionsArePending()
     {
-        using var measurement = new Measurement(
-            Config(.5) with
-            {
-                scenario = "stream-clientserver-comparison",
-                mode = "send",
-            },
-            true
-        );
+        var config = Config(.5) with
+        {
+            scenario = "stream-clientserver-comparison",
+            topology = "clientserver",
+            mode = "send",
+            channelName = "channel",
+            workload = TestWorkload.Create(.5, .5, connections: null, logicalStreams: 2),
+        };
+        using var measurement = new Measurement(config, true);
         var admissions = new[] { new TaskCompletionSource(), new TaskCompletionSource() };
         var issued = new[] { new TaskCompletionSource(), new TaskCompletionSource() };
-
-        (ValueTask, Task) Issue(int stream)
-        {
-            issued[stream].TrySetResult();
-            return (new ValueTask(admissions[stream].Task), admissions[stream].Task);
-        }
-
-        Assert.True(
-            measurement
-                .Start(
-                    Trigger(measurement, "warmup", "0"),
-                    () => ServerDrivenStreams.RunRequestsAsync(measurement, 2, Issue)
-                )
-                .accepted
+        var client = new FakeRouteClient(
+            _ => throw new NotSupportedException(),
+            request =>
+            {
+                if (measurement.Phase == "setup")
+                    return ValueTask.CompletedTask;
+                issued[request.clientId].TrySetResult();
+                return new ValueTask(admissions[request.clientId].Task);
+            }
         );
+        var readiness = new ObjectsReadiness(false, "");
+        var scenario = new ChannelEchoOnlyScenario(
+            client,
+            measurement,
+            null!,
+            new FakeClientServerRuntime(),
+            readiness
+        );
+        await scenario.PrepareAsync(CancellationToken.None);
+        Assert.True(readiness.Ready);
+
+        Assert.True(measurement.Start(Trigger(measurement, "warmup", "0"), scenario.RunAsync).accepted);
         try
         {
             await Task.WhenAll(issued.Select(signal => signal.Task))
@@ -209,29 +217,44 @@ public sealed class HarnessContractTests
     {
         const int streams = 1_000;
         var counts = new long[streams];
-        using var measurement = new Measurement(
-            Config(.5) with
-            {
-                scenario = "stream-clientserver-comparison",
-                mode = mode,
-            },
-            true
-        );
-
-        (ValueTask, Task) Issue(int stream)
+        var config = Config(.5) with
         {
-            Interlocked.Increment(ref counts[stream]);
-            return (ValueTask.CompletedTask, Task.CompletedTask);
-        }
-
-        Assert.True(
-            measurement
-                .Start(
-                    Trigger(measurement, "warmup", "0"),
-                    () => ServerDrivenStreams.RunRequestsAsync(measurement, streams, Issue)
-                )
-                .accepted
+            scenario = "stream-clientserver-comparison",
+            topology = "clientserver",
+            mode = mode,
+            channelName = "channel",
+            workload = TestWorkload.Create(.5, .5, connections: null, logicalStreams: streams),
+        };
+        using var measurement = new Measurement(config, true);
+        var client = new FakeRouteClient(
+            request =>
+            {
+                if (measurement.Phase != "setup")
+                    Interlocked.Increment(ref counts[request.clientId]);
+                return new(
+                    ValueTask.CompletedTask,
+                    ValueTask.FromResult(PayloadPattern.Reply(request, 1))
+                );
+            },
+            request =>
+            {
+                if (measurement.Phase != "setup")
+                    Interlocked.Increment(ref counts[request.clientId]);
+                return ValueTask.CompletedTask;
+            }
         );
+        var readiness = new ObjectsReadiness(false, "");
+        var scenario = new ChannelEchoOnlyScenario(
+            client,
+            measurement,
+            null!,
+            new FakeClientServerRuntime(),
+            readiness
+        );
+        await scenario.PrepareAsync(CancellationToken.None);
+        Assert.True(readiness.Ready);
+
+        Assert.True(measurement.Start(Trigger(measurement, "warmup", "0"), scenario.RunAsync).accepted);
         await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(5));
 
         var zeroStreams = counts.Count(count => count == 0);
@@ -241,19 +264,25 @@ public sealed class HarnessContractTests
     [Fact]
     public async Task ComparisonRequestAdvancesAtAdmissionWithoutWaitingForReply()
     {
-        using var measurement = new Measurement(
-            Config(.5) with { scenario = "stream-clientserver-comparison" }, true);
+        var config = Config(.5) with
+        {
+            scenario = "stream-clientserver-comparison",
+            topology = "clientserver",
+            channelName = "channel",
+            workload = TestWorkload.Create(.5, .5, connections: null, logicalStreams: 1),
+        };
+        using var measurement = new Measurement(config, true);
         var firstIssued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondIssued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var outstanding = 0;
         var peak = 0;
         var issued = 0;
-
-        (ValueTask, Task) Issue(int stream)
+        var client = new FakeRouteClient(request =>
         {
-            if (!measurement.BeginOperation(out var started))
-                return (ValueTask.CompletedTask, Task.CompletedTask);
+            var reply = PayloadPattern.Reply(request, 1);
+            if (measurement.Phase == "setup")
+                return new(ValueTask.CompletedTask, ValueTask.FromResult(reply));
             var depth = Interlocked.Increment(ref outstanding);
             for (var seen = Volatile.Read(ref peak); depth > seen; seen = Volatile.Read(ref peak))
             {
@@ -265,20 +294,28 @@ public sealed class HarnessContractTests
                 firstIssued.TrySetResult();
             else if (count == 2)
                 secondIssued.TrySetResult();
-            return (ValueTask.CompletedTask, Complete());
+            return new(ValueTask.CompletedTask, new ValueTask<PerfEchoReply>(WaitReplyAsync(reply)));
+        });
 
-            async Task Complete()
-            {
-                await release.Task;
-                Interlocked.Decrement(ref outstanding);
-                measurement.CompleteOperation(started);
-            }
+        async Task<PerfEchoReply> WaitReplyAsync(PerfEchoReply reply)
+        {
+            await release.Task.ConfigureAwait(false);
+            Interlocked.Decrement(ref outstanding);
+            return reply;
         }
 
-        Assert.True(
-            measurement.Start(Trigger(measurement, "warmup", "0"),
-                () => ServerDrivenStreams.RunRequestsAsync(measurement, 1, Issue)).accepted
+        var readiness = new ObjectsReadiness(false, "");
+        var scenario = new ChannelEchoOnlyScenario(
+            client,
+            measurement,
+            null!,
+            new FakeClientServerRuntime(),
+            readiness
         );
+        await scenario.PrepareAsync(CancellationToken.None);
+        Assert.True(readiness.Ready);
+
+        Assert.True(measurement.Start(Trigger(measurement, "warmup", "0"), scenario.RunAsync).accepted);
         await firstIssued.Task.WaitAsync(TimeSpan.FromSeconds(2));
         var advanced =
             await Task.WhenAny(secondIssued.Task, Task.Delay(200)) == secondIssued.Task;
@@ -300,34 +337,45 @@ public sealed class HarnessContractTests
     [Fact]
     public async Task ComparisonRequestWaitsForAdmissionBeforeStartingNextCall()
     {
-        using var measurement = new Measurement(
-            Config(.5) with { scenario = "stream-clientserver-comparison" }, true);
+        var config = Config(.5) with
+        {
+            scenario = "stream-clientserver-comparison",
+            topology = "clientserver",
+            channelName = "channel",
+            workload = TestWorkload.Create(.5, .5, connections: null, logicalStreams: 1),
+        };
+        using var measurement = new Measurement(config, true);
         var admission = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstIssued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondIssued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var issued = 0;
-
-        (ValueTask, Task) Issue(int stream)
+        var client = new FakeRouteClient(request =>
         {
-            if (!measurement.BeginOperation(out var started))
-                return (ValueTask.CompletedTask, Task.CompletedTask);
+            var reply = PayloadPattern.Reply(request, 1);
+            if (measurement.Phase == "setup")
+                return new(ValueTask.CompletedTask, ValueTask.FromResult(reply));
             var call = Interlocked.Increment(ref issued);
             if (call == 1)
             {
                 firstIssued.TrySetResult();
-                measurement.CompleteOperation(started);
-                return (new ValueTask(admission.Task), Task.CompletedTask);
+                return new(new ValueTask(admission.Task), ValueTask.FromResult(reply));
             }
             if (call == 2)
                 secondIssued.TrySetResult();
-            measurement.CompleteOperation(started);
-            return (ValueTask.CompletedTask, Task.CompletedTask);
-        }
-
-        Assert.True(
-            measurement.Start(Trigger(measurement, "warmup", "0"),
-                () => ServerDrivenStreams.RunRequestsAsync(measurement, 1, Issue)).accepted
+            return new(ValueTask.CompletedTask, ValueTask.FromResult(reply));
+        });
+        var readiness = new ObjectsReadiness(false, "");
+        var scenario = new ChannelEchoOnlyScenario(
+            client,
+            measurement,
+            null!,
+            new FakeClientServerRuntime(),
+            readiness
         );
+        await scenario.PrepareAsync(CancellationToken.None);
+        Assert.True(readiness.Ready);
+
+        Assert.True(measurement.Start(Trigger(measurement, "warmup", "0"), scenario.RunAsync).accepted);
         await firstIssued.Task.WaitAsync(TimeSpan.FromSeconds(2));
         var advancedBeforeAdmission =
             await Task.WhenAny(secondIssued.Task, Task.Delay(50)) == secondIssued.Task;
@@ -346,8 +394,14 @@ public sealed class HarnessContractTests
     [Fact]
     public async Task ComparisonRequestAdmissionAndReplyFailuresCountOnce()
     {
-        using var measurement = new Measurement(
-            Config(.05) with { scenario = "stream-clientserver-comparison" }, true);
+        var config = Config(.05) with
+        {
+            scenario = "stream-clientserver-comparison",
+            topology = "clientserver",
+            channelName = "channel",
+            workload = TestWorkload.Create(.05, .05, connections: null, logicalStreams: 1),
+        };
+        using var measurement = new Measurement(config, true);
         var unobserved = 0;
         EventHandler<UnobservedTaskExceptionEventArgs> handler = (_, args) =>
         {
@@ -358,39 +412,41 @@ public sealed class HarnessContractTests
         var once = 0;
         try
         {
-            (ValueTask, Task) Issue(int stream)
+            var client = new FakeRouteClient(request =>
             {
+                if (measurement.Phase == "setup")
+                    return new(
+                        ValueTask.CompletedTask,
+                        ValueTask.FromResult(PayloadPattern.Reply(request, 1))
+                    );
                 if (Interlocked.CompareExchange(ref once, 1, 0) != 0)
-                    return (ValueTask.CompletedTask, Task.CompletedTask);
-                if (!measurement.BeginOperation(out var started))
-                    return (ValueTask.CompletedTask, Task.CompletedTask);
+                    return new(
+                        ValueTask.CompletedTask,
+                        ValueTask.FromResult(PayloadPattern.Reply(request, 2))
+                    );
                 var admission = new TaskCompletionSource(
                     TaskCreationOptions.RunContinuationsAsynchronously
                 );
-                var reply = new TaskCompletionSource(
+                var reply = new TaskCompletionSource<PerfEchoReply>(
                     TaskCreationOptions.RunContinuationsAsynchronously
                 );
                 admission.SetException(new InvalidOperationException("admission failed"));
                 reply.SetException(new InvalidOperationException("reply failed"));
-                return (new ValueTask(admission.Task), Complete(started, reply.Task));
-            }
-
-            async Task Complete(long started, Task reply)
-            {
-                try
-                {
-                    await reply.ConfigureAwait(false);
-                    measurement.CompleteOperation(started);
-                }
-                catch (Exception error)
-                {
-                    measurement.CompleteOperation(started, error);
-                }
-            }
+                return new(new ValueTask(admission.Task), new ValueTask<PerfEchoReply>(reply.Task));
+            });
+            var readiness = new ObjectsReadiness(false, "");
+            var scenario = new ChannelEchoOnlyScenario(
+                client,
+                measurement,
+                null!,
+                new FakeClientServerRuntime(),
+                readiness
+            );
+            await scenario.PrepareAsync(CancellationToken.None);
+            Assert.True(readiness.Ready);
 
             Assert.True(
-                measurement.Start(Trigger(measurement, "warmup", "0"),
-                    () => ServerDrivenStreams.RunRequestsAsync(measurement, 1, Issue)).accepted
+                measurement.Start(Trigger(measurement, "warmup", "0"), scenario.RunAsync).accepted
             );
             await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(2));
             var snapshot = measurement.Snapshot(null);
@@ -411,32 +467,43 @@ public sealed class HarnessContractTests
     [Fact]
     public async Task ComparisonRequestWarmupWaitsForPendingReply()
     {
-        using var measurement = new Measurement(
-            Config(.03) with { scenario = "stream-clientserver-comparison" }, true);
+        var config = Config(.03) with
+        {
+            scenario = "stream-clientserver-comparison",
+            topology = "clientserver",
+            channelName = "channel",
+            workload = TestWorkload.Create(.03, .03, connections: null, logicalStreams: 1),
+        };
+        using var measurement = new Measurement(config, true);
         var issued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var once = 0;
-
-        (ValueTask, Task) Issue(int stream)
-        {
-            if (Interlocked.CompareExchange(ref once, 1, 0) != 0)
-                return (ValueTask.CompletedTask, Task.CompletedTask);
-            if (!measurement.BeginOperation(out var started))
-                return (ValueTask.CompletedTask, Task.CompletedTask);
-            issued.TrySetResult();
-            return (ValueTask.CompletedTask, Complete(started));
-        }
-
-        async Task Complete(long started)
-        {
-            await release.Task;
-            measurement.CompleteOperation(started);
-        }
-
-        Assert.True(
-            measurement.Start(Trigger(measurement, "warmup", "0"),
-                () => ServerDrivenStreams.RunRequestsAsync(measurement, 1, Issue)).accepted
+        var release = new TaskCompletionSource<PerfEchoReply>(
+            TaskCreationOptions.RunContinuationsAsynchronously
         );
+        var once = 0;
+        PerfEchoReply? withheld = null;
+        var client = new FakeRouteClient(request =>
+        {
+            var reply = PayloadPattern.Reply(request, 1);
+            if (measurement.Phase == "setup")
+                return new(ValueTask.CompletedTask, ValueTask.FromResult(reply));
+            if (Interlocked.CompareExchange(ref once, 1, 0) != 0)
+                return new(ValueTask.CompletedTask, ValueTask.FromResult(reply));
+            withheld = reply;
+            issued.TrySetResult();
+            return new(ValueTask.CompletedTask, new ValueTask<PerfEchoReply>(release.Task));
+        });
+        var readiness = new ObjectsReadiness(false, "");
+        var scenario = new ChannelEchoOnlyScenario(
+            client,
+            measurement,
+            null!,
+            new FakeClientServerRuntime(),
+            readiness
+        );
+        await scenario.PrepareAsync(CancellationToken.None);
+        Assert.True(readiness.Ready);
+
+        Assert.True(measurement.Start(Trigger(measurement, "warmup", "0"), scenario.RunAsync).accepted);
         await issued.Task.WaitAsync(TimeSpan.FromSeconds(2));
         var finishedEarly =
             await Task.WhenAny(measurement.PhaseTask, Task.Delay(80)) == measurement.PhaseTask;
@@ -447,7 +514,7 @@ public sealed class HarnessContractTests
         }
         finally
         {
-            release.TrySetResult();
+            release.TrySetResult(withheld!);
             await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(2));
         }
     }
@@ -596,8 +663,11 @@ public sealed class HarnessContractTests
         ) => throw new NotSupportedException();
     }
 
-    private sealed class FakeRouteClient(Func<PerfEchoRequest, ZLinkRequest<PerfEchoReply>> send)
-        : IZLinkRouteClient
+    private sealed class FakeRouteClient(
+        Func<PerfEchoRequest, ZLinkRequest<PerfEchoReply>> send,
+        Func<PerfEchoRequest, ValueTask>? sendMessage = null,
+        Action<TimeSpan, PerfEchoRequest>? onRequestTimeout = null
+    ) : IZLinkRouteClient
     {
         public IZLinkSendCall SendToNode<TMessage>(
             string meshName,
@@ -612,20 +682,45 @@ public sealed class HarnessContractTests
         ) => throw new NotSupportedException();
 
         public IZLinkSendCall SendToChannel<TMessage>(string channelName, TMessage message) =>
-            throw new NotSupportedException();
+            new FakeRouteSendCall(() =>
+                (sendMessage ?? (_ => throw new NotSupportedException()))(
+                    (PerfEchoRequest)(object)message!
+                )
+            );
 
-        public IZLinkRequestCall RequestToChannel<TRequest>(string channelName, TRequest request) =>
-            new FakeRouteRequestCall(() => send((PerfEchoRequest)(object)request!));
+        public IZLinkRequestCall RequestToChannel<TRequest>(string channelName, TRequest request)
+        {
+            var typed = (PerfEchoRequest)(object)request!;
+            return new FakeRouteRequestCall(
+                () => send(typed),
+                onRequestTimeout is null ? null : timeout => onRequestTimeout(timeout, typed)
+            );
+        }
     }
 
-    private sealed class FakeRouteRequestCall(Func<ZLinkRequest<PerfEchoReply>> send)
-        : IZLinkRequestCall
+    private sealed class FakeRouteSendCall(Func<ValueTask> send) : IZLinkSendCall
+    {
+        public IZLinkSendCall Metadata(string key, string value) => this;
+
+        public IZLinkSendCall Metadata(ZLinkMessageMetadata metadata) => this;
+
+        public ValueTask Async() => send();
+    }
+
+    private sealed class FakeRouteRequestCall(
+        Func<ZLinkRequest<PerfEchoReply>> send,
+        Action<TimeSpan>? onTimeout = null
+    ) : IZLinkRequestCall
     {
         public IZLinkRequestCall Metadata(string key, string value) => this;
 
         public IZLinkRequestCall Metadata(ZLinkMessageMetadata metadata) => this;
 
-        public IZLinkRequestCall Timeout(TimeSpan timeout) => this;
+        public IZLinkRequestCall Timeout(TimeSpan timeout)
+        {
+            onTimeout?.Invoke(timeout);
+            return this;
+        }
 
         public ZLinkRequest<TReply> Async<TReply>(CancellationToken cancellationToken = default)
         {
@@ -640,6 +735,214 @@ public sealed class HarnessContractTests
 
         public ValueTask<TReply> Yield<TReply>(CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task CallTimeoutFromUsesPhaseEndPlusDrainMinusIssuedWithoutClockDrift()
+    {
+        const int drainTimeoutMs = 70;
+        var config = Config(.5) with
+        {
+            scenario = "stream-clientserver-comparison",
+            topology = "clientserver",
+            channelName = "channel",
+            workload = TestWorkload.Create(
+                .5,
+                .5,
+                connections: null,
+                logicalStreams: 1,
+                drainTimeoutMs: drainTimeoutMs,
+                setupTimeoutMs: 90
+            ),
+        };
+        using var measurement = new Measurement(config, true);
+        var observed = new List<(TimeSpan Timeout, long Issued)>();
+        var firstSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pauseAfterFirst = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var count = 0;
+        var client = new FakeRouteClient(
+            request =>
+            {
+                var reply = PayloadPattern.Reply(request, 1);
+                if (measurement.Phase == "setup")
+                    return new(ValueTask.CompletedTask, ValueTask.FromResult(reply));
+                if (Interlocked.Increment(ref count) == 1)
+                {
+                    firstSeen.TrySetResult();
+                    return new(new ValueTask(pauseAfterFirst.Task), ValueTask.FromResult(reply));
+                }
+                return new(ValueTask.CompletedTask, ValueTask.FromResult(reply));
+            },
+            onRequestTimeout: (timeout, request) =>
+            {
+                if (measurement.Phase != "setup")
+                    observed.Add((timeout, DecimalText.I64(request.sentTicks)));
+            }
+        );
+        var readiness = new ObjectsReadiness(false, "");
+        var scenario = new ChannelEchoOnlyScenario(
+            client,
+            measurement,
+            null!,
+            new FakeClientServerRuntime(),
+            readiness
+        );
+        await scenario.PrepareAsync(CancellationToken.None);
+        Assert.True(measurement.Start(Trigger(measurement, "warmup", "0"), scenario.RunAsync).accepted);
+        try
+        {
+            await firstSeen.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally
+        {
+            pauseAfterFirst.TrySetResult();
+            await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+
+        Assert.NotEmpty(observed);
+        var drainNs = drainTimeoutMs * PerfClock.NanosecondsPerMillisecond;
+        foreach (var (timeout, issued) in observed)
+        {
+            // started (used by CallTimeoutFrom) is read immediately before request.sentTicks,
+            // so expected timeout from sentTicks is <= actual timeout (by at most 1ms if straddling a boundary).
+            var remaining = Math.Max(1L, measurement.EndTicks + drainNs - issued);
+            var expectedMs = (remaining + PerfClock.NanosecondsPerMillisecond - 1)
+                / PerfClock.NanosecondsPerMillisecond;
+            Assert.InRange(
+                timeout,
+                TimeSpan.FromMilliseconds(expectedMs),
+                TimeSpan.FromMilliseconds(expectedMs + 1)
+            );
+        }
+
+        var deadline = measurement.EndTicks + drainNs;
+        Assert.Equal(
+            TimeSpan.FromMilliseconds(1),
+            measurement.CallTimeoutFrom(deadline - 1)
+        );
+        Assert.Equal(
+            TimeSpan.FromMilliseconds(1),
+            measurement.CallTimeoutFrom(deadline)
+        );
+        Assert.Equal(
+            TimeSpan.FromMilliseconds(2),
+            measurement.CallTimeoutFrom(deadline - PerfClock.NanosecondsPerMillisecond - 1)
+        );
+    }
+
+    [Fact]
+    public async Task ComparisonSendInlineCompletionKeepsOutcomeAccounting()
+    {
+        var config = Config(.05) with
+        {
+            scenario = "stream-clientserver-comparison",
+            topology = "clientserver",
+            mode = "send",
+            channelName = "channel",
+            workload = TestWorkload.Create(.05, .05, connections: null, logicalStreams: 1),
+        };
+        using var measurement = new Measurement(config, true);
+        var submitted = 0L;
+        var client = new FakeRouteClient(
+            _ => throw new NotSupportedException(),
+            request =>
+            {
+                if (measurement.Phase != "setup")
+                    Interlocked.Increment(ref submitted);
+                return ValueTask.CompletedTask;
+            }
+        );
+        var readiness = new ObjectsReadiness(false, "");
+        var scenario = new ChannelEchoOnlyScenario(
+            client,
+            measurement,
+            null!,
+            new FakeClientServerRuntime(),
+            readiness
+        );
+        await scenario.PrepareAsync(CancellationToken.None);
+        Assert.True(measurement.Start(Trigger(measurement, "warmup", "0"), scenario.RunAsync).accepted);
+        await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(2));
+
+        var snapshot = measurement.Snapshot(null);
+        Assert.True(Volatile.Read(ref submitted) >= 2);
+        var sent = DecimalText.U64((string)snapshot.metrics["messages.sent"]!);
+        var completed = DecimalText.U64((string)snapshot.metrics["messages.completed"]!);
+        var inflightAtEnd = DecimalText.U64((string)snapshot.metrics["messages.inflightAtEnd"]!);
+        Assert.Equal("0", snapshot.metrics["messages.failed"]);
+        Assert.True(completed >= 2);
+        Assert.Equal(sent, completed + inflightAtEnd);
+        Assert.Equal(
+            snapshot.metrics["messages.sent"],
+            snapshot.metrics["applicationMessages.send"]
+        );
+    }
+
+    [Fact]
+    public async Task RecordReplyUsesCallerReceivedTicksAtWindowEnd()
+    {
+        using var measurement = new Measurement(Config(.2), true);
+        Assert.True(measurement.Start(Trigger(measurement, "warmup", "0"), null).accepted);
+        var request = measurement.Request(0, 1);
+
+        // Before window.End, passing received == window.End must NOT count.
+        measurement.RecordReply(request, measurement.EndTicks);
+        var beforeEnd = measurement.Snapshot(null);
+        Assert.Equal("0", beforeEnd.metrics["applicationMessages.reply"]);
+
+        await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(2));
+
+        // After window.End, passing received == window.End - 1 MUST count.
+        measurement.RecordReply(request, measurement.EndTicks - 1);
+        var afterEnd = measurement.Snapshot(null);
+        Assert.Equal("1", afterEnd.metrics["applicationMessages.reply"]);
+    }
+
+    [Fact]
+    public async Task DirectionalArrayMatchesSnapshotKeysAndClearsOnReset()
+    {
+        var config = Config(.5);
+        using var measurement = new Measurement(config, true);
+        Assert.True(measurement.Start(Trigger(measurement, "warmup", "0"), null).accepted);
+        var started = measurement.EndTicks - 1;
+        var request = measurement.Request(0, 1);
+
+        Assert.True(measurement.BeginOperation(started, "request"));
+        Assert.True(measurement.CompleteOperation(started, completedTicks: started));
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.True(measurement.BeginOperation(started, "send"));
+            Assert.True(measurement.CompleteOperation(started, completedTicks: started));
+        }
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.True(measurement.BeginOperation(started, "event"));
+            Assert.True(measurement.CompleteOperation(started, completedTicks: started));
+        }
+        for (var i = 0; i < 4; i++)
+            measurement.RecordReply(request, started);
+
+        var snapshot = measurement.Snapshot(null);
+        var payloadSize = (ulong)config.workload.payloadSize;
+        Assert.Equal("1", snapshot.metrics["applicationMessages.request"]);
+        Assert.Equal("2", snapshot.metrics["applicationMessages.send"]);
+        Assert.Equal("4", snapshot.metrics["applicationMessages.reply"]);
+        Assert.Equal("3", snapshot.metrics["applicationMessages.event"]);
+        Assert.Equal(DecimalText.Of(1UL * payloadSize), snapshot.metrics["applicationPayloadBytes.request"]);
+        Assert.Equal(DecimalText.Of(2UL * payloadSize), snapshot.metrics["applicationPayloadBytes.send"]);
+        Assert.Equal(DecimalText.Of(4UL * payloadSize), snapshot.metrics["applicationPayloadBytes.reply"]);
+        Assert.Equal(DecimalText.Of(3UL * payloadSize), snapshot.metrics["applicationPayloadBytes.event"]);
+
+        await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(measurement.Reset(Reset(measurement), null).ok);
+        var cleared = measurement.Snapshot(null);
+        foreach (var direction in new[] { "request", "send", "reply", "event" })
+        {
+            Assert.Equal("0", cleared.metrics["applicationMessages." + direction]);
+            Assert.Equal("0", cleared.metrics["applicationPayloadBytes." + direction]);
+        }
     }
 
     [Fact]
