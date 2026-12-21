@@ -32,6 +32,71 @@ public final class ZLinkChannelRecordContextAllocationTest {
         ChildJvm.runInAllocationJvm(getClass());
     }
 
+    @Test
+    void synchronousExceptionRestoresOuterTurnAndJobBeforeOnFailure() throws Exception {
+        try (var queue =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(8L),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null))) {
+            var outerTurn = new Object();
+            var outerPermit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+            var innerPermit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+            var failureSeen = new java.util.concurrent.atomic.AtomicBoolean();
+            var turnInFailure = new java.util.concurrent.atomic.AtomicReference<>();
+            var permitInFailure =
+                    new java.util.concurrent.atomic.AtomicReference<
+                            ZLinkApplicationJobQueue.Permit>();
+
+            var record =
+                    new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                            null,
+                            innerPermit,
+                            null,
+                            null,
+                            Runnable::run,
+                            r -> {
+                                assertEquals(
+                                        r,
+                                        ZLinkSuspendInvocationContext
+                                                .currentSerialExecutionTurn());
+                                assertEquals(
+                                        innerPermit,
+                                        ZLinkApplicationJobContext.current().orElseThrow());
+                                throw new IllegalStateException("sync-boom");
+                            },
+                            (r, current, failure) -> {
+                                failureSeen.set(true);
+                                turnInFailure.set(
+                                        ZLinkSuspendInvocationContext.currentSerialExecutionTurn());
+                                permitInFailure.set(
+                                        ZLinkApplicationJobContext.current().orElse(null));
+                            });
+
+            try (var outerTurnScope =
+                            ZLinkSuspendInvocationContext.enterSerialExecutionTurn(outerTurn);
+                    var outerJobScope = ZLinkApplicationJobContext.enter(outerPermit)) {
+                record.run();
+                assertEquals(true, failureSeen.get());
+                assertEquals(
+                        outerTurn,
+                        turnInFailure.get(),
+                        "onFailure must see outer turn after synchronous throw");
+                assertEquals(
+                        outerPermit,
+                        permitInFailure.get(),
+                        "onFailure must see outer job permit after synchronous throw");
+                assertEquals(
+                        outerTurn, ZLinkSuspendInvocationContext.currentSerialExecutionTurn());
+                assertEquals(
+                        outerPermit, ZLinkApplicationJobContext.current().orElse(null));
+            } finally {
+                outerPermit.close();
+            }
+            assertEquals(0L, queue.snapshot().permitsInUse());
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         try (var queue =
                 new ZLinkApplicationJobQueue(
