@@ -1328,6 +1328,103 @@ void test_tcp_dealer_single_part_releases_hold_in_turn_and_keeps_reply_private (
     test_context_socket_close (dealer);
     test_context_socket_close (router);
 }
+
+//  C-2a: when a 2-part TCP DEALER DATA record hits ENOBUFS staging, the hold
+//  is bound to source_pipe and transferred outward; once the staged record is
+//  drained, end_public_part_receive_delivery_hold() reclassifies source_pipe
+//  so a REPLY queued immediately behind the staged DATA still delivers via
+//  zlink_completion_recv.
+void test_tcp_dealer_enobufs_staged_multipart_releases_bound_hold_and_keeps_reply_private ()
+{
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (router);
+    configure_basic_socket (dealer);
+
+    char endpoint[MAX_SOCKET_STRING];
+    test_bind (router, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, endpoint));
+
+    zlink::socket_base_t *const dealer_core = as_socket_handle (dealer).socket;
+    TEST_ASSERT_NOT_NULL (dealer_core);
+
+    zlink_msg_t req;
+    init_msg_str (&req, "TCP-STAGE-REQ");
+    zlink_completion_id_t cid = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_request (dealer, NULL, &req, 1, ZLINK_SEND_FLAGS_NONE, 2000, NULL,
+                     &cid));
+    (void) zlink_msg_close (&req);
+
+    const zlink_routing_id_t *src = NULL;
+    zlink_reply_token_t tok = 0;
+    zlink_msg_t rparts[4];
+    size_t rcount = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_TRUE (tok != 0);
+    zlink_routing_id_t dealer_rid = *src;
+    zlink_multipart_close (rparts, rcount);
+
+    // Send 2-part DATA followed immediately by REPLY on the same pipe.
+    zlink_msg_t data_parts[2];
+    init_msg_str (&data_parts[0], "TCP-STAGE-PART-1");
+    init_msg_str (&data_parts[1], "TCP-STAGE-PART-2");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send_rid (router, &dealer_rid, data_parts, 2,
+                      ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    zlink_multipart_close (data_parts, 2);
+
+    zlink_msg_t rep;
+    init_msg_str (&rep, "TCP-STAGE-REPLY");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK, zlink_reply (router, &dealer_rid, tok, &rep, 1));
+    (void) zlink_msg_close (&rep);
+
+    // Receive with capacity 1 to force ENOBUFS staging and outward hold bind.
+    zlink_msg_t one_part[1];
+    size_t got_count = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_BUFFER_TOO_SMALL,
+      zlink_recv (dealer, NULL, one_part, 1, &got_count,
+                  ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (2, got_count);
+    TEST_ASSERT_TRUE (dealer_core->public_part_receive_delivery_hold_active ());
+
+    // Drain staged 2-part DATA with sufficient capacity; hold must clear and
+    // reclassify source_pipe so the trailing REPLY delivers via completion_recv.
+    zlink_msg_t two_parts[2];
+    got_count = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_recv (dealer, NULL, two_parts, 2, &got_count,
+                  ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (2, got_count);
+    TEST_ASSERT_TRUE (msg_equals (&two_parts[0], "TCP-STAGE-PART-1"));
+    TEST_ASSERT_TRUE (msg_equals (&two_parts[1], "TCP-STAGE-PART-2"));
+    zlink_multipart_close (two_parts, got_count);
+    TEST_ASSERT_FALSE (dealer_core->public_part_receive_delivery_hold_active ());
+
+    zlink_completion_t completion;
+    memset (&completion, 0, sizeof (completion));
+    completion.struct_size = sizeof (completion);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_completion_recv (dealer, &completion, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_REQUEST, completion.kind);
+    TEST_ASSERT_EQUAL_UINT64 (cid, completion.completion_id);
+    TEST_ASSERT_EQUAL_INT (ZLINK_REQUEST_OK, completion.request_result);
+    TEST_ASSERT_EQUAL_UINT (1, completion.reply_part_count);
+    TEST_ASSERT_TRUE (msg_equals (&completion.reply_parts[0], "TCP-STAGE-REPLY"));
+    zlink_completion_close (&completion);
+
+    test_context_socket_close (dealer);
+    test_context_socket_close (router);
+}
 } // namespace
 
 int main ()
@@ -1349,5 +1446,6 @@ int main ()
     RUN_TEST (test_router_peerless_pipe_marks_private_inbound);
     RUN_TEST (test_received_rid_clears_trailing_bytes_when_shrinking);
     RUN_TEST (test_tcp_dealer_single_part_releases_hold_in_turn_and_keeps_reply_private);
+    RUN_TEST (test_tcp_dealer_enobufs_staged_multipart_releases_bound_hold_and_keeps_reply_private);
     return UNITY_END ();
 }
