@@ -1,6 +1,9 @@
 package systems.zlink.framework.perf.servers.channel
 
+import java.util.concurrent.Executors
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.future.await
 import systems.zlink.framework.ZLinkMessageContext
 import systems.zlink.framework.channels.ZLinkRouteClient
@@ -27,9 +30,17 @@ internal const val COMPARISON_SEND_GROUP = "perf-kotlin-channel-comparison-send"
 internal const val RETURN_GROUP = "perf-kotlin-channel-return"
 internal const val SPOT_RETURN_GROUP = "perf-kotlin-channel-spot-return"
 
-internal fun ZLinkFrameworkOptions.enableKotlinPerfHandlers() {
+internal fun ZLinkFrameworkOptions.enableKotlinPerfHandlers(comparison: Boolean = false) {
     addHandlersFromPackageOf<ChannelHandlerMarker>()
-    useCoroutineHandlers(Dispatchers.IO)
+    useCoroutineHandlers(kotlinPerfHandlerDispatcher(comparison))
+}
+
+internal fun kotlinPerfHandlerDispatcher(comparison: Boolean): CoroutineDispatcher {
+    if (!comparison) return Dispatchers.IO
+    // This perf server process is the dispatcher's lifetime, like Dispatchers.IO; it ends after one measurement cell.
+    return Executors.newSingleThreadExecutor { task ->
+        Thread(task, "perf-kotlin-comparison-target").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
 }
 
 internal class ChannelHandlerMarker
