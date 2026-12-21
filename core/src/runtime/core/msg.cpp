@@ -551,14 +551,8 @@ int zlink::msg_t::init_cancel (const size_t size_, const unsigned char *topic_)
     return rc;
 }
 
-int zlink::msg_t::close ()
+int zlink::msg_t::close_slow ()
 {
-    //  Check the validity of the message.
-    if (unlikely (!check ())) {
-        errno = EFAULT;
-        return -1;
-    }
-
     if (is_lmsg () || is_zcmsg ()) {
         content_t *content = is_lmsg () ? _u.lmsg.content : _u.zclmsg.content;
         if (is_zcmsg ())
