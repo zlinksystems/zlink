@@ -413,13 +413,47 @@ internal sealed class ZLinkClientServerDispatcher(
             ZLinkEnvelopeProtocolException? Error,
             ZLinkMultipartPayloadView Payload
         )? decodedEnvelope = null,
-        string? serverRid = null
+        string? serverRid = null,
+        Func<RoutingId, string?>? resolvePeerAddress = null
     )
     {
         var envelope = decodedEnvelope ?? ReadHeader(received);
         var request = envelope.Header;
         if (request is null)
+        {
+            if (dispatchErrors is { Enabled: true })
+            {
+                dispatchErrors.Report(
+                    new ZLinkDispatchFailure(
+                        ZLinkDispatchErrorSurface.Channel,
+                        received.ReplyToken is not null
+                            ? ZLinkDispatchMessageKind.Request
+                            : ZLinkDispatchMessageKind.Send,
+                        ZLinkDispatchErrorReason.InvalidFrame,
+                        ZLinkDispatchErrorAction.Drop,
+                        string.Empty,
+                        channelName,
+                        ServerRid: serverRid
+                    )
+                );
+            }
             return;
+        }
+        if (!StringComparer.Ordinal.Equals(request.ChannelName, channelName))
+        {
+            LogWrongChannel(channelName, request.ChannelName, received, resolvePeerAddress);
+            ReplyProtocolError(
+                channelName,
+                router,
+                received,
+                replyGate,
+                request,
+                $"ClientServer channel '{channelName}' received an envelope for "
+                    + $"'{request.ChannelName}'.",
+                serverRid
+            );
+            return;
+        }
 
         // Spec 03-client-server-channel §6: once the host has started to stop and
         // closed the queue accepting new work, arriving requests complete with ShuttingDown.

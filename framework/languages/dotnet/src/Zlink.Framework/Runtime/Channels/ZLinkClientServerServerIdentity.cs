@@ -67,11 +67,16 @@ internal sealed class ZLinkClientServerServerIdentity(
 
     internal Task WaitForAcceptedWorkAsync()
     {
-        if ((Volatile.Read(ref _workState) & ActiveCountMask) == 0)
+        var before = Volatile.Read(ref _workState);
+        if ((before & DrainingBit) == 0 || (before & ActiveCountMask) == 0)
             return Task.CompletedTask;
         var drained = EnsureWorkDrainedSource();
-        if ((Volatile.Read(ref _workState) & ActiveCountMask) == 0)
+        var after = Volatile.Read(ref _workState);
+        if ((after & DrainingBit) == 0 || (after & ActiveCountMask) == 0)
+        {
             drained.TrySetResult();
+            return Task.CompletedTask;
+        }
         return drained.Task;
     }
 
@@ -92,7 +97,7 @@ internal sealed class ZLinkClientServerServerIdentity(
         // ZLinkLocationRuntime's state lane; dispatch to this identity's lane without
         // nesting two state lanes synchronously. Reading the live admission predicate
         // both here and inside SyncFencedOnLane prevents a stale initial false from
-        // overwriting a newer open=true notification (PM review S9).
+        // overwriting a newer open=true notification.
         using (ExecutionContext.SuppressFlow())
         {
             ThreadPool.UnsafeQueueUserWorkItem(
@@ -183,7 +188,7 @@ internal sealed class ZLinkClientServerServerIdentity(
     {
         if (state == ZLinkFrameworkRuntimeState.Serving)
         {
-            // PM review S10: complete any prior WaitForAcceptedWorkAsync waiter before
+            // Complete any prior WaitForAcceptedWorkAsync waiter before
             // clearing _workDrained so rolling back from Draining/Relocating to Serving
             // never strands an awaiting caller.
             var previousDrained = Interlocked.Exchange(ref _workDrained, null);
