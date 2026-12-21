@@ -498,11 +498,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                         ZLinkServiceCompletionDispatcher.execute(
                                 () ->
                                         deliverImmediateReply(
-                                                caller,
-                                                replyParts,
-                                                error,
-                                                decoder,
-                                                ambientFlow)));
+                                                caller, replyParts, error, decoder, ambientFlow)));
         return ZLinkRequestStages.observeImmediatelyAdmitted(
                 ZLinkSerialExecutionQueue.manageCurrent(caller));
     }

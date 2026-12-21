@@ -271,8 +271,7 @@ public final class ZLinkClientServerHotPathCostTest {
     }
 
     private static long countStateLaneTurns(List<JfrAllocations.Event> events) {
-        String prefix =
-                "systems.zlink.framework.runtime.internal.execution.ZLinkStateLane$";
+        String prefix = "systems.zlink.framework.runtime.internal.execution.ZLinkStateLane$";
         return countType(events, prefix + "ResultWork")
                 + countType(events, prefix + "SubmittedTurn")
                 + countType(events, prefix + "WaitingTurn");

@@ -1147,7 +1147,8 @@ final class ZLinkChannelMessageDispatcherTest {
                     "orders", ZLinkTestReceived.fromBackend(received), null);
 
             String line = dispatchError.get(2, TimeUnit.SECONDS);
-            assertTrue(line.contains("surface=channel"), "expected surface=channel but got: " + line);
+            assertTrue(
+                    line.contains("surface=channel"), "expected surface=channel but got: " + line);
             assertFalse(
                     line.contains("surface=classic_fanout"),
                     "must not report surface=classic_fanout: " + line);

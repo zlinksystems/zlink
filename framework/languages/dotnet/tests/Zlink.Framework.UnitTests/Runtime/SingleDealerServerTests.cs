@@ -1516,6 +1516,20 @@ public sealed class SingleDealerServerTests
                 throw;
             }
 
+            var logDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (
+                (
+                    !logger.Messages.Any(m => m.Contains("wrong_channel", StringComparison.Ordinal))
+                    || !logger.Messages.Any(m =>
+                        m.Contains("invalid_frame", StringComparison.Ordinal)
+                    )
+                )
+                && DateTime.UtcNow < logDeadline
+            )
+            {
+                await Task.Delay(10);
+            }
+
             Assert.Contains(
                 logger.Messages,
                 m => m.Contains("wrong_channel", StringComparison.Ordinal)
