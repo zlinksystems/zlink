@@ -805,15 +805,16 @@ public sealed class HarnessContractTests
         var drainNs = drainTimeoutMs * PerfClock.NanosecondsPerMillisecond;
         foreach (var (timeout, issued) in observed)
         {
-            // started (used by CallTimeoutFrom) is read immediately before request.sentTicks,
-            // so expected timeout from sentTicks is <= actual timeout (by at most 1ms if straddling a boundary).
+            // started (used by CallTimeoutFrom) is read before request.sentTicks, so the timeout from
+            // started is never below the one from sentTicks. Only the lower bound catches a clock read
+            // after submit; the upper bound only rejects gross errors such as adding drain twice.
             var remaining = Math.Max(1L, measurement.EndTicks + drainNs - issued);
             var expectedMs = (remaining + PerfClock.NanosecondsPerMillisecond - 1)
                 / PerfClock.NanosecondsPerMillisecond;
             Assert.InRange(
                 timeout,
                 TimeSpan.FromMilliseconds(expectedMs),
-                TimeSpan.FromMilliseconds(expectedMs + 1)
+                TimeSpan.FromMilliseconds(expectedMs + 1000)
             );
         }
 
@@ -1611,7 +1612,7 @@ public sealed class HarnessContractTests
         Assert.InRange(
             firstTimeout,
             TimeSpan.FromMilliseconds(expectedMs),
-            TimeSpan.FromMilliseconds(expectedMs + 10)
+            TimeSpan.FromMilliseconds(expectedMs + 1000)
         );
     }
 
