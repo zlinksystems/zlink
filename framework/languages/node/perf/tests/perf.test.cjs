@@ -1761,6 +1761,56 @@ test('comparison send, request, and target handler match binding clock read coun
   }
 });
 
+test('comparison request deadline is the phase end plus drainTimeoutMs from the lane-head tick (§5.2)', async (t) => {
+  const roleConfig = config({
+    role: 'channel',
+    scenario: 'stream-clientserver-comparison',
+    mode: 'request',
+    topology: 'clientserver',
+    channelName: 'echo',
+    workload: { ...config().workload, logicalStreams: 1 }
+  });
+  const drainMs = roleConfig.workload.drainTimeoutMs;
+  let now = 1_000_000_000n;
+  t.mock.method(PerfClock, 'now', () => now);
+  const measurement = openMeasurement(roleConfig);
+  measurement.end = now + 5_000_000n;
+  const timeouts = [];
+  const client = {
+    requestToChannel(_channel, request) {
+      let timeoutMs;
+      return {
+        timeout(value) {
+          timeoutMs = value;
+          return this;
+        },
+        submit() {
+          const echo = PayloadPattern.reply(Object.assign({}, request), now);
+          if (request.phase === 'measured') {
+            timeouts.push(timeoutMs);
+            now += 1_000_000n;
+            if (timeouts.length === 3) now = measurement.end;
+          }
+          return Object.assign(Promise.resolve(echo), { admitted: Promise.resolve() });
+        }
+      };
+    }
+  };
+  const scenario = new ChannelEchoOnlyScenario(
+    client,
+    measurement,
+    roleConfig,
+    undefined,
+    { snapshot: () => ({ isReady: true, readyTargetCount: 1 }) },
+    new ObjectsReadiness(false, '')
+  );
+  await scenario.prepare();
+  await scenario.run();
+  // Calls issued 5, 4 and 3 ms before the phase end: deadline = end + drain (perf README §5.2).
+  assert.deepEqual(timeouts, [drainMs + 5, drainMs + 4, drainMs + 3]);
+  measurement.dispose();
+});
+
 test('Measurement success path performs no Map get or set calls', () => {
   const measurement = openMeasurement(config({ role: 'channel' }));
   const request = measurement.request(0, 1);

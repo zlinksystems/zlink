@@ -169,8 +169,10 @@ export class Measurement {
       : this.end + BigInt(this.config.workload.drainTimeoutMs) * 1_000_000n;
   }
 
-  callTimeout(driver = false): number {
-    const remaining = this.callDeadlineTicks() - PerfClock.now();
+  // nowTicks: a tick the caller already read for this call (the comparison lane head), so the
+  // §5.2 deadline costs no extra clock read.
+  callTimeout(driver = false, nowTicks?: bigint): number {
+    const remaining = this.callDeadlineTicks() - (nowTicks ?? PerfClock.now());
     const timeoutMs = Number(remaining > 0n ? (remaining + 999_999n) / 1_000_000n : 1n);
     return timeoutMs + (driver ? this.config.workload.drainTimeoutMs : 0);
   }
