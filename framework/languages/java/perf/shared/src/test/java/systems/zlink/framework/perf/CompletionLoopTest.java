@@ -177,6 +177,11 @@ final class CompletionLoopTest {
         try {
             firstAdmission.complete(null);
             assertTrue(stopped.await(2, TimeUnit.SECONDS), "issuer did not reach empty iteration");
+            // In runComparison (matching B JavaComparison.runWindow), the loop thread drains active
+            // replies before exiting. Settle both replies while leaving secondAdmission pending to
+            // prove the late slot return does not keep the issuer alive.
+            firstReply.complete(null);
+            secondReply.complete(null);
             Thread issuer = issuerThread.get();
             issuer.join(2_000);
             assertFalse(issuer.isAlive(), "issuer thread stayed alive waiting for late slot");

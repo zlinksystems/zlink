@@ -500,6 +500,7 @@ final class ChannelEchoOnlyScenarioTest {
     }
 
     private static final class ThreadProbeException extends RuntimeException {
+        private static final StackWalker WALKER = StackWalker.getInstance();
         private final Set<Long> threads;
         private final AtomicInteger calls;
 
@@ -511,8 +512,23 @@ final class ChannelEchoOnlyScenarioTest {
 
         @Override
         public String getMessage() {
-            calls.incrementAndGet();
-            threads.add(Thread.currentThread().threadId());
+            // CompletableFuture.wrapInCompletionException calls toString()->getMessage() on the
+            // completing thread; only record the thread that actually classifies the error.
+            boolean inRecordError =
+                    WALKER.walk(
+                            frames ->
+                                    frames.anyMatch(
+                                            frame ->
+                                                    frame.getClassName()
+                                                                    .equals(
+                                                                            Measurement.class
+                                                                                    .getName())
+                                                            && frame.getMethodName()
+                                                                    .equals("recordError")));
+            if (inRecordError) {
+                calls.incrementAndGet();
+                threads.add(Thread.currentThread().threadId());
+            }
             return "thread-probe";
         }
     }
