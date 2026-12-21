@@ -48,6 +48,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -449,82 +450,113 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             ZLinkFlowContext.State ambientFlow,
             BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
         CompletionStage<List<Message>> bindingReply = submission.reply();
-        AtomicBoolean terminalRecorded = new AtomicBoolean();
-        CompletableFuture<TReply> caller =
-                ZLinkCompletionBridge.newCancellationFuture(
-                        (future, failure) -> {
-                            if (failure instanceof java.util.concurrent.CancellationException
-                                    && terminalRecorded.compareAndSet(false, true)) {
-                                recordRequestMetric(metric, startedNanos, failure);
-                                if (terminalHook != null) {
-                                    try (var ignored =
-                                            ambientFlow == null
-                                                    ? ZLinkFlowContext.suppress()
-                                                    : ZLinkFlowContext.enter(ambientFlow)) {
-                                        terminalHook.accept(future, failure);
-                                    }
-                                }
-                            }
-                        });
-        ZLinkCompletionBridge.forwardCancellation(caller, bindingReply);
-        bindingReply.whenComplete(
-                (replyParts, error) ->
-                        ZLinkServiceCompletionDispatcher.execute(
-                                () ->
-                                        deliverImmediateReply(
-                                                caller,
-                                                terminalRecorded,
-                                                replyParts,
-                                                error,
-                                                decoder,
-                                                metric,
-                                                startedNanos,
-                                                ambientFlow,
-                                                terminalHook)));
+        ImmediateRequestState<TReply> caller =
+                new ImmediateRequestState<>(
+                        this, bindingReply, decoder, metric, startedNanos, ambientFlow, terminalHook);
+        bindingReply.whenComplete(caller);
         return ZLinkRequestStages.observeImmediatelyAdmitted(
                 ZLinkSerialExecutionQueue.manageCurrent(caller));
     }
 
-    private <TReply> void deliverImmediateReply(
-            CompletableFuture<TReply> caller,
-            AtomicBoolean terminalRecorded,
-            List<Message> replyParts,
-            Throwable error,
-            Function<List<Message>, TReply> decoder,
-            ZLinkRequestMetrics.Series metric,
-            long startedNanos,
-            ZLinkFlowContext.State ambientFlow,
-            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
-        if (!terminalRecorded.compareAndSet(false, true)) {
-            if (replyParts != null) {
-                ZLinkFrameworkMultipartView.closeAll(replyParts);
-            }
-            return;
-        }
-        if (error != null) {
-            if (replyParts != null) {
-                ZLinkFrameworkMultipartView.closeAll(replyParts);
-            }
-            Throwable mapped = mapClientServerFailure(error);
-            recordRequestMetric(metric, startedNanos, mapped);
-            completeImmediateTerminal(caller, null, mapped, ambientFlow, terminalHook);
-            return;
-        }
-        TReply decoded;
-        try {
-            decoded = decoder.apply(replyParts);
-        } catch (Throwable decodeFailure) {
-            Throwable mapped = mapClientServerFailure(decodeFailure);
-            recordRequestMetric(metric, startedNanos, mapped);
-            completeImmediateTerminal(caller, null, mapped, ambientFlow, terminalHook);
-            return;
-        } finally {
-            if (replyParts != null) {
-                ZLinkFrameworkMultipartView.closeAll(replyParts);
+    private static final class ImmediateRequestState<TReply> extends CompletableFuture<TReply>
+            implements BiConsumer<List<Message>, Throwable> {
+        private static final VarHandle TERMINAL_RECORDED;
+
+        static {
+            try {
+                TERMINAL_RECORDED =
+                        MethodHandles.lookup()
+                                .findVarHandle(
+                                        ImmediateRequestState.class, "terminalRecorded", int.class);
+            } catch (ReflectiveOperationException failure) {
+                throw new ExceptionInInitializerError(failure);
             }
         }
-        recordRequestMetric(metric, startedNanos, null);
-        completeImmediateTerminal(caller, decoded, null, ambientFlow, terminalHook);
+
+        private final ZLinkClientServerClientRuntime owner;
+        private final CompletionStage<List<Message>> bindingReply;
+        private final Function<List<Message>, TReply> decoder;
+        private final ZLinkRequestMetrics.Series metric;
+        private final long startedNanos;
+        private final ZLinkFlowContext.State ambientFlow;
+        private final BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook;
+        private volatile int terminalRecorded;
+
+        private ImmediateRequestState(
+                ZLinkClientServerClientRuntime owner,
+                CompletionStage<List<Message>> bindingReply,
+                Function<List<Message>, TReply> decoder,
+                ZLinkRequestMetrics.Series metric,
+                long startedNanos,
+                ZLinkFlowContext.State ambientFlow,
+                BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
+            this.owner = owner;
+            this.bindingReply = bindingReply;
+            this.decoder = decoder;
+            this.metric = metric;
+            this.startedNanos = startedNanos;
+            this.ambientFlow = ambientFlow;
+            this.terminalHook = terminalHook;
+        }
+
+        @Override
+        public boolean cancel(boolean mayInterruptIfRunning) {
+            boolean cancelled = super.cancel(mayInterruptIfRunning);
+            if (cancelled) {
+                bindingReply.toCompletableFuture().cancel(false);
+                if (TERMINAL_RECORDED.compareAndSet(this, 0, 1)) {
+                    CancellationException failure = new CancellationException();
+                    owner.recordRequestMetric(metric, startedNanos, failure);
+                    if (terminalHook != null) {
+                        try (var ignored =
+                                ambientFlow == null
+                                        ? ZLinkFlowContext.suppress()
+                                        : ZLinkFlowContext.enter(ambientFlow)) {
+                            terminalHook.accept(this, failure);
+                        }
+                    }
+                }
+            }
+            return cancelled;
+        }
+
+        @Override
+        public void accept(List<Message> replyParts, Throwable error) {
+            ZLinkServiceCompletionDispatcher.execute(() -> deliver(replyParts, error));
+        }
+
+        private void deliver(List<Message> replyParts, Throwable error) {
+            if (!TERMINAL_RECORDED.compareAndSet(this, 0, 1)) {
+                if (replyParts != null) {
+                    ZLinkFrameworkMultipartView.closeAll(replyParts);
+                }
+                return;
+            }
+            if (error != null) {
+                if (replyParts != null) {
+                    ZLinkFrameworkMultipartView.closeAll(replyParts);
+                }
+                Throwable mapped = mapClientServerFailure(error);
+                owner.recordRequestMetric(metric, startedNanos, mapped);
+                completeImmediateTerminal(this, null, mapped, ambientFlow, terminalHook);
+                return;
+            }
+            TReply decoded;
+            try {
+                decoded = decoder.apply(replyParts);
+            } catch (Throwable decodeFailure) {
+                Throwable mapped = mapClientServerFailure(decodeFailure);
+                owner.recordRequestMetric(metric, startedNanos, mapped);
+                completeImmediateTerminal(this, null, mapped, ambientFlow, terminalHook);
+                return;
+            } finally {
+                if (replyParts != null) {
+                    ZLinkFrameworkMultipartView.closeAll(replyParts);
+                }
+            }
+            owner.recordRequestMetric(metric, startedNanos, null);
+            completeImmediateTerminal(this, decoded, null, ambientFlow, terminalHook);
+        }
     }
 
     private static <TReply> void completeImmediateTerminal(
