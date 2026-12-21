@@ -167,6 +167,11 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
             using var baselineDealer = context.CreateDealerSocket();
             baselineDealer.SetRoutingId(RoutingId.From(Guid.NewGuid()));
             baselineDealer.Connect(endpoint);
+            // Blocking Submit waits until Core admits the record, so the dealer is writable
+            // before the measured Async sends; the router then confirms it received the record.
+            using (var primeMsg = Message.From([1]))
+                baselineDealer.Send().Message(primeMsg).Submit();
+            using (var warmupRecord = await WaitForRecordAsync(router, TimeSpan.FromSeconds(5))) { }
 
             var pool = new ZLinkReceivedStoragePool();
             const int warmup = 16;
