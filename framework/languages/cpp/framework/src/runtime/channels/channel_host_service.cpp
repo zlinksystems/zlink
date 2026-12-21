@@ -412,6 +412,30 @@ class channel_host_service_t::server_loop_t
         }
     }
 
+    static void complete_application_dispatch (
+      void *context,
+      std::optional<zlink::routing_id_t> &&routing_id,
+      std::optional<zlink::reply_token_t> &&reply_token,
+      const result_t<messaging::message_parts_t> &result,
+      const messaging::envelope_header_t &request_header)
+    {
+        auto *self = static_cast<server_loop_t *> (context);
+        std::exception_ptr failure;
+        try {
+            if (result) {
+                if (result.value ().size () != 0 && routing_id && reply_token)
+                    self->reply (*routing_id, *reply_token, result.value (), &request_header);
+            } else {
+                failure = result.exception ();
+            }
+        }
+        catch (...) {
+            failure = std::current_exception ();
+        }
+        if (!result || failure)
+            report_dispatch_failure (self->_runtime, self->_channel_name, request_header, failure);
+    }
+
     void
     dispatch_application (client_server::client_server_dispatch_queue_t::active_record_t claimed)
     {
@@ -420,41 +444,17 @@ class channel_host_service_t::server_loop_t
         auto body = std::move (claimed.record.received.first_part ());
         auto header = std::move (claimed.record.header);
         const auto received_at = claimed.record.received_at;
-        std::function<void ()> before_handler;
-        if (claimed.record.permit) {
-            before_handler = [job = std::make_shared<application_job_queue_t::permit_t> (std::move (
-                                claimed.record.permit))] { job->release_for_handler_entry (); };
-        }
-        auto active =
-          std::make_shared<client_server::client_server_dispatch_queue_t::active_guard_t> (
-            std::move (claimed.active));
         try {
             auto scope = detail::service_scope_t::create (
               *_services, detail::service_scope_kind_t::handler_invocation);
-            auto finish = [this, routing_id = std::move (routing_id), reply_token,
-                           active = std::move (active)] (
-                            const result_t<messaging::message_parts_t> &result,
-                            const messaging::envelope_header_t &request_header) mutable {
-                std::exception_ptr failure;
-                try {
-                    if (result) {
-                        if (result.value ().size () != 0 && routing_id && reply_token)
-                            reply (*routing_id, *reply_token, result.value (), &request_header);
-                    } else {
-                        failure = result.exception ();
-                    }
-                }
-                catch (...) {
-                    failure = std::current_exception ();
-                }
-                if (!result || failure)
-                    report_dispatch_failure (_runtime, _channel_name, request_header, failure);
-                active.reset ();
-            };
-            auto pending = _dispatcher.dispatch_client_server_message_in_handler (
+            _dispatcher.dispatch_client_server_message_in_handler (
               _channel_name, std::move (header), std::move (body), *_services, *_serializers,
-              *_handlers, std::move (before_handler), std::move (scope), _handler_executor.get (),
-              std::move (finish), received_at);
+              *_handlers, std::move (claimed.record.permit), std::move (claimed.active),
+              std::move (routing_id), std::move (reply_token), std::move (scope),
+              _handler_executor.get (),
+              detail::channel_packet_dispatcher_t::client_server_dispatch_sink_t{
+                this, &server_loop_t::complete_application_dispatch},
+              received_at);
         }
         catch (...) {
             report_dispatch_failure (_runtime, _channel_name, header, std::current_exception ());

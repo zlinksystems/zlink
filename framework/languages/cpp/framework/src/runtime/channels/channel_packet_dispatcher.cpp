@@ -5,6 +5,7 @@
 #include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
+#include "runtime/handlers/handler_registry_runtime.hpp"
 
 #include <exception>
 #include <optional>
@@ -382,25 +383,235 @@ task_t<runtime::messaging::message_parts_t> dispatch_decoded_channel_message (
 }
 } // namespace
 
-task_t<runtime::messaging::message_parts_t>
-channel_packet_dispatcher_t::dispatch_client_server_message_in_handler (
+task_t<void> await_pending_cs_request (
+  const channel_runtime_t &runtime,
   std::string channel_name,
   runtime::messaging::envelope_header_t header,
-  zlink::message_t body,
+  std::optional<service_scope_t> scope,
+  runtime::offload_executor_t::retained_work_t physical_work,
+  runtime::client_server::client_server_dispatch_queue_t::active_guard_t active,
+  std::optional<zlink::routing_id_t> routing_id,
+  std::optional<zlink::reply_token_t> reply_token,
+  channel_packet_dispatcher_t::client_server_dispatch_sink_t sink,
+  task_t<zlink::message_t> pending)
+{
+    auto finish_result = [&] (const result_t<runtime::messaging::message_parts_t> &result) {
+        auto finished_scope = std::exchange (scope, std::nullopt);
+        if (sink.complete)
+            sink.complete (sink.context, std::move (routing_id), std::move (reply_token), result,
+                           header);
+        active.reset ();
+    };
+    try {
+        message_flow_tracer_t flow (runtime.dispatch_options_ref ());
+        auto flow_scope = runtime::flow_context_t::enter (
+          header.flow_id, header.flow_origin, flow.mode (), flow_origin_t::inbound, std::nullopt);
+        std::optional<result_t<zlink::message_t>> reply;
+        try {
+            reply.emplace (result_t<zlink::message_t>::success (co_await pending));
+        }
+        catch (const framework_exception_t &error) {
+            reply.emplace (detail::result_access_t::failure<zlink::message_t> (error));
+        }
+        finish_result (
+          complete_channel_request (runtime, std::move (channel_name), header, *reply));
+    }
+    catch (...) {
+        finish_result (current_exception_result<runtime::messaging::message_parts_t> ());
+    }
+    co_return;
+}
+
+task_t<void> await_pending_cs_send (
+  const channel_runtime_t &runtime,
+  std::string channel_name,
+  runtime::messaging::envelope_header_t header,
+  dispatch_message_kind_t inbound_kind,
+  std::optional<service_scope_t> scope,
+  runtime::offload_executor_t::retained_work_t physical_work,
+  runtime::client_server::client_server_dispatch_queue_t::active_guard_t active,
+  std::optional<zlink::routing_id_t> routing_id,
+  std::optional<zlink::reply_token_t> reply_token,
+  channel_packet_dispatcher_t::client_server_dispatch_sink_t sink,
+  task_t<zlink::message_t> pending)
+{
+    auto finish_result = [&] (const result_t<runtime::messaging::message_parts_t> &result) {
+        auto finished_scope = std::exchange (scope, std::nullopt);
+        if (sink.complete)
+            sink.complete (sink.context, std::move (routing_id), std::move (reply_token), result,
+                           header);
+        active.reset ();
+    };
+    try {
+        message_flow_tracer_t flow (runtime.dispatch_options_ref ());
+        auto flow_scope = runtime::flow_context_t::enter (
+          header.flow_id, header.flow_origin, flow.mode (), flow_origin_t::inbound, std::nullopt);
+        auto result = result_t<void>::success ();
+        try {
+            static_cast<void> (co_await pending);
+        }
+        catch (const framework_exception_t &error) {
+            result = detail::result_access_t::failure<void> (error);
+        }
+        finish_result (complete_channel_send (runtime, channel_name, header, inbound_kind, result));
+    }
+    catch (...) {
+        finish_result (current_exception_result<runtime::messaging::message_parts_t> ());
+    }
+    co_return;
+}
+
+void channel_packet_dispatcher_t::dispatch_client_server_message_in_handler (
+  const std::string &channel_name,
+  runtime::messaging::envelope_header_t &&header,
+  zlink::message_t &&body,
   service_provider_t &services,
   serializer_registry_t &serializers,
   const handler_registry_t &handlers,
-  std::function<void ()> before_application_handler,
-  std::optional<service_scope_t> scope,
+  runtime::application_job_queue_t::permit_t &&permit,
+  runtime::client_server::client_server_dispatch_queue_t::active_guard_t &&active,
+  std::optional<zlink::routing_id_t> &&routing_id,
+  std::optional<zlink::reply_token_t> &&reply_token,
+  std::optional<service_scope_t> &&scope,
   runtime::offload_executor_t *executor,
-  std::function<void (const result_t<runtime::messaging::message_parts_t> &,
-                      const runtime::messaging::envelope_header_t &)> complete,
+  client_server_dispatch_sink_t sink,
   std::chrono::system_clock::time_point received_at) const
 {
-    return dispatch_decoded_channel_message (
-      _runtime, std::move (channel_name), std::move (header), std::move (body), services,
-      serializers, handlers, std::move (before_application_handler), std::move (scope), executor,
-      std::move (complete), received_at);
+    auto &invocation_services = scope ? scope->provider () : services;
+    auto finish_sync = [&] (const result_t<runtime::messaging::message_parts_t> &result) {
+        auto finished_scope = std::exchange (scope, std::nullopt);
+        if (sink.complete)
+            sink.complete (sink.context, std::move (routing_id), std::move (reply_token), result,
+                           header);
+        active.reset ();
+    };
+    try {
+        message_flow_tracer_t flow (_runtime.dispatch_options_ref ());
+        const auto inbound_kind = [&] {
+            switch (header.kind) {
+                case runtime::messaging::message_kind_t::request:
+                    return dispatch_message_kind_t::request;
+                case runtime::messaging::message_kind_t::publish:
+                    return dispatch_message_kind_t::publish;
+                default:
+                    return dispatch_message_kind_t::send;
+            }
+        }();
+        auto flow_scope = runtime::flow_context_t::enter (
+          header.flow_id, header.flow_origin, flow.mode (), flow_origin_t::inbound, std::nullopt);
+
+        const bool trace_dispatched = inbound_kind != dispatch_message_kind_t::publish
+                                      && flow.enabled_for (message_flow_outcome_t::dispatched);
+        std::function<void ()> before_application_handler;
+        pending_permit_scope_t permit_scope (trace_dispatched ? nullptr : &permit);
+        if (trace_dispatched) {
+            std::function<void ()> release_before;
+            if (permit) {
+                release_before = [job =
+                                    std::make_shared<runtime::application_job_queue_t::permit_t> (
+                                      std::move (permit))] { job->release_for_handler_entry (); };
+            }
+            before_application_handler = [before = std::move (release_before),
+                                          &options = _runtime.dispatch_options_ref (),
+                                          header_copy = header, channel_name, inbound_kind] {
+                if (before)
+                    before ();
+                message_flow_tracer_t active_flow (options);
+                if (active_flow.enabled_for (message_flow_outcome_t::dispatched)) {
+                    active_flow.trace (message_flow_outcome_t::dispatched,
+                                       header_copy.flow_id ? std::string_view (*header_copy.flow_id)
+                                                           : std::string_view{},
+                                       [&] {
+                                           message_flow_event_t event{
+                                             message_flow_outcome_t::dispatched,
+                                             dispatch_error_surface_t::channel,
+                                             inbound_kind,
+                                             header_copy.message_name,
+                                             channel_name,
+                                             header_copy.topic,
+                                             header_copy.correlation_id,
+                                             std::nullopt,
+                                             std::nullopt,
+                                             std::nullopt,
+                                             std::nullopt};
+                                           event.flow_id = header_copy.flow_id;
+                                           event.flow_origin = header_copy.flow_origin;
+                                           return event;
+                                       });
+                }
+            };
+        } else if (permit) {
+            // Raw pointer fits inside std::function SBO (zero heap allocation).
+            // handler_registry_t invokes this synchronously on the no-filter fast path
+            // and promotes permit via pending_permit_scope_t if filters are registered.
+            before_application_handler = [p = &permit] {
+                if (*p)
+                    p->release_for_handler_entry ();
+            };
+        }
+
+        if (header.kind == runtime::messaging::message_kind_t::request) {
+            std::optional<result_t<zlink::message_t>> reply;
+            try {
+                auto pending = _runtime.dispatch_request_in_handler (
+                  channel_name, header.topic.value_or (""), header.message_name,
+                  invocation_services, serializers, handlers, std::move (body),
+                  make_inbound_context (channel_name, header, std::move (before_application_handler),
+                                        received_at));
+                if (!pending.await_ready ()) {
+                    auto physical_work = executor ? executor->retain_internal_work ()
+                                                  : runtime::offload_executor_t::retained_work_t{};
+                    static_cast<void> (await_pending_cs_request (
+                      _runtime, channel_name, std::move (header), std::move (scope),
+                      std::move (physical_work), std::move (active), std::move (routing_id),
+                      std::move (reply_token), sink, std::move (pending)));
+                    return;
+                }
+                reply.emplace (std::move (pending).result ());
+            }
+            catch (const framework_exception_t &error) {
+                reply.emplace (detail::result_access_t::failure<zlink::message_t> (error));
+            }
+            finish_sync (complete_channel_request (_runtime, channel_name, header, *reply));
+            return;
+        }
+
+        if (header.kind == runtime::messaging::message_kind_t::command
+            || header.kind == runtime::messaging::message_kind_t::publish) {
+            auto result = result_t<void>::success ();
+            try {
+                auto pending = _runtime.dispatch_send_in_handler (
+                  channel_name, header.topic.value_or (""), header.message_name,
+                  invocation_services, serializers, handlers, std::move (body),
+                  make_inbound_context (channel_name, header, std::move (before_application_handler),
+                                        received_at));
+                if (!pending.await_ready ()) {
+                    auto physical_work = executor ? executor->retain_internal_work ()
+                                                  : runtime::offload_executor_t::retained_work_t{};
+                    static_cast<void> (await_pending_cs_send (
+                      _runtime, channel_name, std::move (header), inbound_kind, std::move (scope),
+                      std::move (physical_work), std::move (active), std::move (routing_id),
+                      std::move (reply_token), sink, std::move (pending)));
+                    return;
+                }
+                auto completed = std::move (pending).result ();
+                if (!completed)
+                    result = detail::result_access_t::failure<void> (completed.exception ());
+            }
+            catch (const framework_exception_t &error) {
+                result = detail::result_access_t::failure<void> (error);
+            }
+            finish_sync (complete_channel_send (_runtime, channel_name, header, inbound_kind,
+                                                result));
+            return;
+        }
+
+        finish_sync (result_t<runtime::messaging::message_parts_t>::failure (
+          framework_error_kind_t::protocol_error, "unsupported channel message kind"));
+    }
+    catch (...) {
+        finish_sync (current_exception_result<runtime::messaging::message_parts_t> ());
+    }
 }
 
 task_t<runtime::messaging::message_parts_t>

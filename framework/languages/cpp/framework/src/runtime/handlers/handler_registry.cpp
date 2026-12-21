@@ -23,6 +23,15 @@
 #include <utility>
 #include <vector>
 
+namespace zlink::framework::detail
+{
+runtime::application_job_queue_t::permit_t *&current_pending_permit_slot () noexcept
+{
+    thread_local runtime::application_job_queue_t::permit_t *slot = nullptr;
+    return slot;
+}
+} // namespace zlink::framework::detail
+
 namespace zlink::framework
 {
 
@@ -595,6 +604,15 @@ handler_registry_t::invoke_on_handler_executor (std::string channel_name,
     detail::resolve_inbound_context_in_place (inbound, entry->descriptor, channel_name,
                                               packet_name);
     if (!_state->filters->empty ()) {
+        // Promote a stack-owned fast-path permit to heap storage before entering
+        // filters that may suspend prior to invoking next().
+        if (auto *slot = detail::current_pending_permit_slot (); slot && *slot) {
+            auto promoted =
+              std::make_shared<runtime::application_job_queue_t::permit_t> (std::move (*slot));
+            inbound.before_application_handler = [job = std::move (promoted)] {
+                job->release_for_handler_entry ();
+            };
+        }
         auto keep_services = std::make_shared<service_provider_t> (services);
         auto keep_message = std::make_shared<zlink::message_t> (std::move (message));
         auto keep_inbound =
