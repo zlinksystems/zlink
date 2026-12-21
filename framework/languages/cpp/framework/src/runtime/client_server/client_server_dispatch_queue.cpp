@@ -236,8 +236,7 @@ bool client_server_dispatch_queue_t::wait_until_drained (
         ~waiter_guard_t () noexcept { count.fetch_sub (1, std::memory_order_relaxed); }
     } guard{_state->drain_waiters};
     return _state->settled.wait_until (lock, deadline, [this] {
-        return _state->pending.empty ()
-               && _state->in_flight.load (std::memory_order_seq_cst) == 0
+        return _state->pending.empty () && _state->in_flight.load (std::memory_order_seq_cst) == 0
                && _state->receive_turns == 0;
     });
 }

@@ -556,8 +556,8 @@ void channel_packet_dispatcher_t::dispatch_client_server_message_in_handler (
                 auto pending = _runtime.dispatch_request_in_handler (
                   channel_name, header.topic.value_or (""), header.message_name,
                   invocation_services, serializers, handlers, std::move (body),
-                  make_inbound_context (channel_name, header, std::move (before_application_handler),
-                                        received_at));
+                  make_inbound_context (channel_name, header,
+                                        std::move (before_application_handler), received_at));
                 if (!pending.await_ready ()) {
                     auto physical_work = executor ? executor->retain_internal_work ()
                                                   : runtime::offload_executor_t::retained_work_t{};
@@ -583,8 +583,8 @@ void channel_packet_dispatcher_t::dispatch_client_server_message_in_handler (
                 auto pending = _runtime.dispatch_send_in_handler (
                   channel_name, header.topic.value_or (""), header.message_name,
                   invocation_services, serializers, handlers, std::move (body),
-                  make_inbound_context (channel_name, header, std::move (before_application_handler),
-                                        received_at));
+                  make_inbound_context (channel_name, header,
+                                        std::move (before_application_handler), received_at));
                 if (!pending.await_ready ()) {
                     auto physical_work = executor ? executor->retain_internal_work ()
                                                   : runtime::offload_executor_t::retained_work_t{};
@@ -601,8 +601,8 @@ void channel_packet_dispatcher_t::dispatch_client_server_message_in_handler (
             catch (const framework_exception_t &error) {
                 result = detail::result_access_t::failure<void> (error);
             }
-            finish_sync (complete_channel_send (_runtime, channel_name, header, inbound_kind,
-                                                result));
+            finish_sync (
+              complete_channel_send (_runtime, channel_name, header, inbound_kind, result));
             return;
         }
 
