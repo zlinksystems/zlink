@@ -1,8 +1,17 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #define PY_SSIZE_T_CLEAN
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include <Python.h>
 #include <structmember.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 
 #include <errno.h>
 #include <stdint.h>
@@ -1673,7 +1682,48 @@ static PyTypeObject word_type = {
 
 #include "hotpath.h"
 
+static PyObject *py_core_library_path (PyObject *self, PyObject *Py_UNUSED (ignored))
+{
+    (void) self;
+#ifdef _WIN32
+    HMODULE module = NULL;
+    if (!GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                               | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                             (LPCWSTR) (uintptr_t) &zlink_errno, &module)
+        || !module)
+        Py_RETURN_NONE;
+    DWORD capacity = MAX_PATH;
+    for (;;) {
+        wchar_t *buffer = PyMem_Malloc ((size_t) capacity * sizeof (wchar_t));
+        if (!buffer)
+            return PyErr_NoMemory ();
+        DWORD length = GetModuleFileNameW (module, buffer, capacity);
+        if (length == 0) {
+            PyMem_Free (buffer);
+            Py_RETURN_NONE;
+        }
+        if (length < capacity) {
+            PyObject *result = PyUnicode_FromWideChar (buffer, (Py_ssize_t) length);
+            PyMem_Free (buffer);
+            return result;
+        }
+        PyMem_Free (buffer);
+        if (capacity >= 32768)
+            Py_RETURN_NONE;
+        capacity *= 2;
+    }
+#else
+    Dl_info info;
+    if (dladdr ((const void *) (uintptr_t) &zlink_errno, &info) == 0
+        || !info.dli_fname || !info.dli_fname[0])
+        Py_RETURN_NONE;
+    return PyUnicode_DecodeFSDefault (info.dli_fname);
+#endif
+}
+
 static PyMethodDef zlink_native_methods[] = {
+  {"core_library_path", py_core_library_path, METH_NOARGS,
+   "Return the path of the Core library linked by _zlink_native."},
   {"message_data", py_message_data, METH_O, "Build the writable Message payload view."},
   {"msg_size", py_msg_size, METH_O, "Read the size of one native message."},
   {"msg_close", py_msg_close, METH_O, "Close one native message."},

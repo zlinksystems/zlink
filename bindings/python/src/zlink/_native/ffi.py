@@ -234,15 +234,24 @@ class _Lib:
     """Declare the Core ABI symbols and layouts used by Python."""
 
     def __init__(self):
-        self.lib = load_native_library(self._bind_loaded)
+        core_path = getattr(_native_extension, "core_library_path", None)
+        preferred_path = core_path() if callable(core_path) else None
+        self.lib = load_native_library(
+            self._bind_loaded, preferred_path=preferred_path
+        )
 
     def _bind_loaded(self, loaded):
         self.lib = loaded
         self._bind()
         if _native_extension is not None:
-            loaded._direct_completion_io = _native_extension.bind_completion_io(
+            bound = _native_extension.bind_completion_io(
                 ctypes, loaded.zlink_completion_recv, loaded.zlink_completion_close
             )
+            if bound is None:
+                raise OSError(
+                    "zlink ctypes library does not match the Core library loaded by _zlink_native"
+                )
+            loaded._direct_completion_io = bound
 
     def _require(self, name, argtypes, restype):
         function = getattr(self.lib, name)
