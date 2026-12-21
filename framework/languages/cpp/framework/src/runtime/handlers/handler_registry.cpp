@@ -290,7 +290,8 @@ std::shared_ptr<runtime::offload_executor_t> handler_invocation_executor ()
               0,
               ::zlink::framework::runtime::default_channel_handler_worker_count (),
               ::zlink::framework::runtime::default_worker_idle_timeout, "zlink-handler",
-              ::zlink::framework::runtime::default_channel_handler_worker_count ()};
+              ::zlink::framework::runtime::default_channel_handler_worker_count (),
+              ::zlink::framework::runtime::default_application_worker_budget ()};
         };
         auto resources = std::make_shared<execution_resources_t> ();
         handler_invocation_executor_ref () =

@@ -222,6 +222,7 @@ void production_pools_respect_s1_s2_s3_defaults ()
     assert (handler_executor->idle_timeout () == rt::default_worker_idle_timeout);
     assert (handler_executor->idle_timeout () >= 1s);
     assert (handler_executor->max_batch_parallelism () == expected_workers);
+    assert (handler_executor->shared_budget () == rt::default_application_worker_budget ());
 
     zlink::framework::detail::configure_stream_dispatch_executor ();
     const auto stream_executor = zlink::framework::detail::stream_dispatch_executor_for_batch ();
@@ -230,7 +231,50 @@ void production_pools_respect_s1_s2_s3_defaults ()
     assert (stream_executor->idle_timeout () == rt::default_worker_idle_timeout);
     assert (stream_executor->idle_timeout () >= 1s);
     assert (stream_executor->max_batch_parallelism () == expected_workers);
+    assert (stream_executor->shared_budget () == rt::default_application_worker_budget ());
     zlink::framework::detail::shutdown_stream_dispatch_executor ();
+}
+
+void shared_budget_coordinates_multiple_pools_with_floor_two ()
+{
+    auto budget = std::make_shared<rt::shared_worker_budget_t> (4);
+    rt::offload_executor_t pool_a (0, 6, 30s, "zlink-test-a", 6, budget);
+    rt::offload_executor_t pool_b (0, 6, 30s, "zlink-test-b", 6, budget);
+
+    std::promise<void> release_a, release_b;
+    auto wait_a = release_a.get_future ().share ();
+    auto wait_b = release_b.get_future ().share ();
+    std::atomic_int entered_a{0}, entered_b{0};
+
+    for (int i = 0; i < 4; ++i) {
+        assert (pool_a.try_submit_internal ([&] {
+            ++entered_a;
+            wait_a.wait ();
+        }));
+    }
+    await ([&] { return entered_a.load () == 4; });
+    assert (pool_a.live_worker_count () == 4);
+    assert (budget->claimed () == 4);
+
+    // Budget is saturated by pool_a; pool_b still gets its S1 floor of 2 workers
+    // and must not spawn workers 3..4 while pool_a holds the shared budget.
+    for (int i = 0; i < 4; ++i) {
+        assert (pool_b.try_submit_internal ([&] {
+            ++entered_b;
+            wait_b.wait ();
+        }));
+    }
+    await ([&] { return entered_b.load () == 2; });
+    assert (pool_b.live_worker_count () == 2);
+    assert (budget->claimed () == 6);
+
+    release_a.set_value ();
+    pool_a.drain ();
+    assert (budget->claimed () == 2);
+
+    release_b.set_value ();
+    pool_b.drain ();
+    assert (budget->claimed () == 0);
 }
 
 void internal_submission_does_not_allocate_a_callable_wrapper ()
@@ -576,6 +620,7 @@ int main ()
     deferred_batch_wakes_at_most_max_batch_parallelism_workers ();
 #endif
     production_pools_respect_s1_s2_s3_defaults ();
+    shared_budget_coordinates_multiple_pools_with_floor_two ();
     internal_submission_does_not_allocate_a_callable_wrapper ();
     cancellable_work_preserves_stop_and_exception_isolation ();
     application_drain_waits_for_work_capture_destruction ();

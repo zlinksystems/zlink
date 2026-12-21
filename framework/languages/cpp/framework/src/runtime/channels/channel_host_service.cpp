@@ -112,7 +112,8 @@ class channel_host_service_t::server_loop_t
         return std::make_unique<offload_executor_t> (
           0, std::min<std::size_t> (workers, channel_handler_worker_limit),
           ::zlink::framework::runtime::default_worker_idle_timeout, "zlink-channel-server",
-          std::min<std::size_t> (workers, channel_handler_worker_limit));
+          std::min<std::size_t> (workers, channel_handler_worker_limit),
+          ::zlink::framework::runtime::default_application_worker_budget ());
     }
 
     server_loop_t (message_bus_t bus,
@@ -699,7 +700,8 @@ class channel_host_service_t::subscriber_loop_t
           1, std::min<std::size_t> (hardware_workers, channel_handler_worker_limit));
         _handler_executor = std::make_unique<offload_executor_t> (
           0, max_handler_workers, ::zlink::framework::runtime::default_worker_idle_timeout,
-          "zlink-channel-subscriber", max_handler_workers);
+          "zlink-channel-subscriber", max_handler_workers,
+          ::zlink::framework::runtime::default_application_worker_budget ());
         _poller.add (*_subscriber, zlink::poll_event_flag_t::pollin, 1);
     }
 

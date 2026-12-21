@@ -155,7 +155,8 @@ void ensure_stream_dispatch_executor ()
         stream_dispatch_executor_ref () = std::make_shared<runtime::offload_executor_t> (
           0, ::zlink::framework::runtime::default_channel_handler_worker_count (),
           ::zlink::framework::runtime::default_worker_idle_timeout, "zlink-stream-ex",
-          ::zlink::framework::runtime::default_channel_handler_worker_count ());
+          ::zlink::framework::runtime::default_channel_handler_worker_count (),
+          ::zlink::framework::runtime::default_application_worker_budget ());
     }
 }
 

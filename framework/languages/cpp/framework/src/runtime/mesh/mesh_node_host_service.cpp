@@ -164,7 +164,7 @@ mesh_node_host_service_t::mesh_node_host_service_t (
         return std::make_shared<offload_executor_t> (
           _registrations.size () + 1, _registrations.size () + app_workers,
           ::zlink::framework::runtime::default_worker_idle_timeout, "zlink-mesh-app",
-          app_workers);
+          app_workers, ::zlink::framework::runtime::default_application_worker_budget ());
     }()),
     _application_jobs (
       application_jobs
