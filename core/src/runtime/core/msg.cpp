@@ -40,6 +40,7 @@ const size_t large_content_bucket_count = large_content_tiny_buckets + large_con
 const uintptr_t large_content_closed_sentinel = static_cast<uintptr_t> (1);
 
 thread_local bool large_content_shard_closed = false;
+thread_local bool remote_batch_cache_closed = false;
 
 struct large_content_shard_t;
 
@@ -167,6 +168,75 @@ void free_large_content_block (large_content_block_t *block_)
     std::free (block_);
     if (owner && owner->refcount.fetch_sub (1, std::memory_order_acq_rel) == 1)
         destroy_large_content_shard (owner);
+}
+
+struct remote_batch_slot_t
+{
+    large_content_shard_t *owner = NULL;
+    size_t pending_bytes = 0;
+};
+
+struct remote_batch_cache_t
+{
+    static const size_t slot_count = 8;
+    remote_batch_slot_t slots[slot_count];
+    size_t evict_cursor = 0;
+
+    remote_batch_slot_t *find (large_content_shard_t *owner_)
+    {
+        for (size_t i = 0; i < slot_count; ++i) {
+            if (slots[i].owner == owner_)
+                return &slots[i];
+        }
+        return NULL;
+    }
+
+    void flush_and_release_slot (remote_batch_slot_t &slot_)
+    {
+        large_content_shard_t *const owner = slot_.owner;
+        if (!owner)
+            return;
+        const size_t pending = slot_.pending_bytes;
+        slot_.owner = NULL;
+        slot_.pending_bytes = 0;
+        if (pending > 0)
+            owner->remote_bytes.fetch_add (pending, std::memory_order_relaxed);
+        if (owner->refcount.fetch_sub (1, std::memory_order_acq_rel) == 1)
+            destroy_large_content_shard (owner);
+    }
+
+    remote_batch_slot_t &acquire_slot (large_content_shard_t *owner_)
+    {
+        for (size_t i = 0; i < slot_count; ++i) {
+            if (!slots[i].owner) {
+                owner_->refcount.fetch_add (1, std::memory_order_relaxed);
+                slots[i].owner = owner_;
+                slots[i].pending_bytes = 0;
+                return slots[i];
+            }
+        }
+        remote_batch_slot_t &slot = slots[evict_cursor++ % slot_count];
+        flush_and_release_slot (slot);
+        owner_->refcount.fetch_add (1, std::memory_order_relaxed);
+        slot.owner = owner_;
+        slot.pending_bytes = 0;
+        return slot;
+    }
+
+    ~remote_batch_cache_t ()
+    {
+        remote_batch_cache_closed = true;
+        for (size_t i = 0; i < slot_count; ++i)
+            flush_and_release_slot (slots[i]);
+    }
+};
+
+remote_batch_cache_t *remote_batch_cache ()
+{
+    if (unlikely (remote_batch_cache_closed))
+        return NULL;
+    static thread_local remote_batch_cache_t cache;
+    return &cache;
 }
 
 struct shard_holder_t
@@ -357,22 +427,34 @@ void release_large_content (zlink::msg_t::content_t *content_)
         return;
     }
 
+    //  Per-owner 8-slot refcounted batch cache so one owner's large blocks
+    //  cannot flush or consume another owner's pending byte accounting.
+    remote_batch_cache_t *cache = remote_batch_cache ();
+    remote_batch_slot_t *slot = cache ? cache->find (owner) : NULL;
+
     //  Read-only budget check first (0 RMW) so an idle owner cannot accumulate
     //  unbounded remote blocks.
-    const size_t remote_bytes = owner->remote_bytes.load (std::memory_order_relaxed);
-    if (remote_bytes > large_content_reuse_bytes_per_thread
-        || block_size > large_content_reuse_bytes_per_thread - remote_bytes) {
+    const size_t current_remote = owner->remote_bytes.load (std::memory_order_relaxed);
+    const size_t slot_pending = slot ? slot->pending_bytes : 0;
+    if (current_remote > large_content_reuse_bytes_per_thread
+        || slot_pending > large_content_reuse_bytes_per_thread - current_remote
+        || block_size > large_content_reuse_bytes_per_thread - current_remote - slot_pending) {
         free_large_content_block (block);
         return;
     }
 
-    //  64 KB batched accounting (never store shard pointer in thread_local).
-    thread_local size_t tl_remote_pending_bytes = 0;
-    tl_remote_pending_bytes += block_size;
-    if (tl_remote_pending_bytes >= large_content_remote_batch_bytes) {
-        const size_t charge = tl_remote_pending_bytes;
-        tl_remote_pending_bytes = 0;
-        owner->remote_bytes.fetch_add (charge, std::memory_order_relaxed);
+    if (slot) {
+        slot->pending_bytes += block_size;
+        if (slot->pending_bytes >= large_content_remote_batch_bytes) {
+            const size_t charge = slot->pending_bytes;
+            slot->pending_bytes = 0;
+            owner->remote_bytes.fetch_add (charge, std::memory_order_relaxed);
+        }
+    } else if (!cache || block_size >= large_content_remote_batch_bytes) {
+        owner->remote_bytes.fetch_add (block_size, std::memory_order_relaxed);
+    } else {
+        slot = &cache->acquire_slot (owner);
+        slot->pending_bytes = block_size;
     }
 
     //  Remote return path: single lock-free CAS push; owner enforces budget on reclaim.
@@ -388,6 +470,8 @@ void release_large_content (zlink::msg_t::content_t *content_)
     }
 
     //  Owner exited before push completed.
+    if (cache && slot)
+        cache->flush_and_release_slot (*slot);
     free_large_content_block (block);
 }
 

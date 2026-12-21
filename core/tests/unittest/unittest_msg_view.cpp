@@ -355,6 +355,75 @@ void test_large_content_remote_return_bounded_while_owner_idle ()
     }
 }
 
+void test_large_content_remote_return_bounded_per_owner_alternating ()
+{
+    const size_t remote_cap = large_reuse_budget + 64 * 1024;
+    const size_t count_a = 128;
+    const size_t payload_a = 64 * 1024;
+    const size_t count_b = 2048;
+    const size_t payload_b = 4096;
+
+    std::vector<zlink::msg_t> msgs_a (count_a);
+    std::vector<zlink::msg_t> msgs_b (count_b);
+
+    std::promise<void> ready_a;
+    std::promise<void> ready_b;
+    std::promise<void> done;
+    std::future<void> ready_a_fut = ready_a.get_future ();
+    std::future<void> ready_b_fut = ready_b.get_future ();
+    std::shared_future<void> done_fut = done.get_future ().share ();
+
+    size_t remote_bytes_a = 0;
+    size_t remote_bytes_b = 0;
+
+    std::thread owner_a ([&] {
+        for (size_t i = 0; i < count_a; ++i)
+            TEST_ASSERT_EQUAL_INT (0, msgs_a[i].init_size (payload_a));
+        ready_a.set_value ();
+        done_fut.wait ();
+        remote_bytes_a = zlink::test_large_content_remote_bytes ();
+        zlink::msg_t reclaim;
+        TEST_ASSERT_EQUAL_INT (0, reclaim.init_size (payload_a));
+        TEST_ASSERT_EQUAL_INT (0, reclaim.close ());
+    });
+
+    std::thread owner_b ([&] {
+        for (size_t i = 0; i < count_b; ++i)
+            TEST_ASSERT_EQUAL_INT (0, msgs_b[i].init_size (payload_b));
+        ready_b.set_value ();
+        done_fut.wait ();
+        remote_bytes_b = zlink::test_large_content_remote_bytes ();
+        zlink::msg_t reclaim;
+        TEST_ASSERT_EQUAL_INT (0, reclaim.init_size (payload_b));
+        TEST_ASSERT_EQUAL_INT (0, reclaim.close ());
+    });
+
+    ready_a_fut.wait ();
+    ready_b_fut.wait ();
+
+    //  Single worker alternates closing owner A's 64 KB block and owner B's
+    //  4 KB block while both owners stay idle.
+    std::thread worker ([&] {
+        const size_t max_count = std::max (count_a, count_b);
+        for (size_t i = 0; i < max_count; ++i) {
+            if (i < count_a)
+                TEST_ASSERT_EQUAL_INT (0, msgs_a[i].close ());
+            if (i < count_b)
+                TEST_ASSERT_EQUAL_INT (0, msgs_b[i].close ());
+        }
+    });
+    worker.join ();
+
+    done.set_value ();
+    owner_a.join ();
+    owner_b.join ();
+
+    TEST_ASSERT_TRUE_MESSAGE (remote_bytes_a <= remote_cap,
+                              "owner A remote return bytes exceeded 4 MB + 64 KB");
+    TEST_ASSERT_TRUE_MESSAGE (remote_bytes_b <= remote_cap,
+                              "owner B remote return bytes exceeded 4 MB + 64 KB");
+}
+
 void test_large_content_cross_thread_stress ()
 {
     const int num_producers = 4;
@@ -744,6 +813,9 @@ int main (void)
     std::thread ([] { RUN_TEST (test_large_content_remote_list_freed_on_owner_exit); }).join ();
     std::thread ([] {
         RUN_TEST (test_large_content_remote_return_bounded_while_owner_idle);
+    }).join ();
+    std::thread ([] {
+        RUN_TEST (test_large_content_remote_return_bounded_per_owner_alternating);
     }).join ();
     std::thread ([] { RUN_TEST (test_large_content_cross_thread_stress); }).join ();
     std::thread ([] { RUN_TEST (test_large_content_bucket_reuses_near_sizes); }).join ();
