@@ -13,9 +13,12 @@ import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.future.future
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerMethodInvoker
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationAdapter
@@ -60,24 +63,27 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
             as CompletionStage<Any>)
     }
 
+    @Suppress("UNCHECKED_CAST")
     private fun invokeUnconfined(
         handler: Any,
         method: Method,
         logicalArguments: Array<Any>,
         invocationContext: CoroutineContext,
     ): CompletionStage<Any> {
-        val continuation = UnconfinedContinuation(invocationContext)
+        val job = Job()
+        val continuation = UnconfinedContinuation(invocationContext + job, job)
         return try {
             val result = invokeMethod(handler, method, logicalArguments, continuation)
-            if (result === COROUTINE_SUSPENDED) {
-                continuation
-            } else {
-                completedStage(result)
+            if (result !== COROUTINE_SUSPENDED) {
+                continuation.completeSynchronously(result)
             }
+            continuation as CompletionStage<Any>
         } catch (ex: InvocationTargetException) {
-            CompletableFuture.failedFuture(ex.targetException ?: ex)
+            continuation.failSynchronously(ex.targetException ?: ex)
+            continuation as CompletionStage<Any>
         } catch (ex: Throwable) {
-            CompletableFuture.failedFuture(ex)
+            continuation.failSynchronously(ex)
+            continuation as CompletionStage<Any>
         }
     }
 
@@ -149,24 +155,46 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
             }
             .takeUnless { it === UNREFLECTABLE }
 
-    private class UnconfinedContinuation(override val context: CoroutineContext) :
-        CompletableFuture<Any>(), Continuation<Any?> {
+    private class UnconfinedContinuation(
+        override val context: CoroutineContext,
+        private val job: CompletableJob,
+    ) : CompletableFuture<Any?>(), Continuation<Any?> {
+        override fun cancel(mayInterruptIfRunning: Boolean): Boolean {
+            val cancelled = super.cancel(mayInterruptIfRunning)
+            if (cancelled) {
+                job.cancel()
+            }
+            return cancelled
+        }
+
         @Suppress("UNCHECKED_CAST")
+        fun completeSynchronously(value: Any?): Boolean {
+            if (job.isCancelled) {
+                completeExceptionally(CancellationException("Coroutine job was cancelled"))
+                return false
+            }
+            val completed = complete(if (value === Unit) null else value)
+            if (completed) {
+                job.complete()
+            }
+            return completed
+        }
+
+        fun failSynchronously(error: Throwable): Boolean {
+            val completed = completeExceptionally(error)
+            job.completeExceptionally(error)
+            return completed
+        }
+
         override fun resumeWith(result: Result<Any?>) {
             result.fold(
-                onSuccess = { value -> complete((if (value === Unit) null else value) as Any) },
-                onFailure = { error -> completeExceptionally(error) },
+                onSuccess = { value -> completeSynchronously(value) },
+                onFailure = { error -> failSynchronously(error) },
             )
         }
     }
 
     private companion object {
         val UNREFLECTABLE: MethodHandle = MethodHandles.constant(Any::class.java, Any())
-        val COMPLETED_UNIT: CompletableFuture<Any> = CompletableFuture.completedFuture(null)
-
-        @Suppress("UNCHECKED_CAST")
-        fun completedStage(result: Any?): CompletionStage<Any> =
-            if (result == null || result === Unit) COMPLETED_UNIT
-            else CompletableFuture.completedFuture(result)
     }
 }

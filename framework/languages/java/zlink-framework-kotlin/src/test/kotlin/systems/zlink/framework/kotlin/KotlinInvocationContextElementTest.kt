@@ -1,15 +1,21 @@
 package systems.zlink.framework.kotlin
 
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext
 
@@ -206,6 +212,51 @@ class KotlinInvocationContextElementTest {
         assertNotNull(observedFlowId)
     }
 
+    @Test
+    fun `unconfined suspend handler has active job in coroutineContext`() {
+        val invoker = ZLinkCoroutineSuspendHandlerInvoker(Dispatchers.Unconfined)
+        val probe = UnconfinedProbeHandler()
+        val syncActiveMethod =
+            UnconfinedProbeHandler::class.java.methods.single { it.name == "syncJobActive" }
+        val asyncActiveMethod =
+            UnconfinedProbeHandler::class.java.methods.single { it.name == "asyncJobActive" }
+
+        val syncActive =
+            invoker.invoke(probe, syncActiveMethod, emptyArray()).toCompletableFuture()
+                .get(2, TimeUnit.SECONDS) as Boolean
+        val asyncActive =
+            invoker.invoke(probe, asyncActiveMethod, emptyArray()).toCompletableFuture()
+                .get(2, TimeUnit.SECONDS) as Boolean
+
+        assertTrue(syncActive, "sync Unconfined handler must have an active Job")
+        assertTrue(asyncActive, "suspending Unconfined handler must have an active Job")
+    }
+
+    @Test
+    fun `unconfined suspend handler propagates future cancellation to handler job`() {
+        val invoker = ZLinkCoroutineSuspendHandlerInvoker(Dispatchers.Unconfined)
+        val probe = UnconfinedProbeHandler()
+        val method =
+            UnconfinedProbeHandler::class.java.methods.single { it.name == "awaitCancellation" }
+        val started = CountDownLatch(1)
+        val cancelled = AtomicBoolean(false)
+        val cancelledLatch = CountDownLatch(1)
+
+        val future =
+            invoker
+                .invoke(probe, method, arrayOf(started, cancelled, cancelledLatch))
+                .toCompletableFuture()
+
+        assertTrue(started.await(2, TimeUnit.SECONDS), "handler did not start")
+        assertTrue(future.cancel(false), "future.cancel(false) must return true")
+        assertTrue(future.isCancelled, "future must be cancelled")
+        assertTrue(
+            cancelledLatch.await(2, TimeUnit.SECONDS),
+            "cancellation must propagate to handler coroutine Job",
+        )
+        assertTrue(cancelled.get(), "invokeOnCancellation must run")
+    }
+
     class UnconfinedProbeHandler {
         suspend fun syncReply(value: String): String = "echo:$value"
 
@@ -214,6 +265,25 @@ class KotlinInvocationContextElementTest {
         }
 
         suspend fun syncFail(message: String): String = throw IllegalStateException(message)
+
+        suspend fun syncJobActive(): Boolean = coroutineContext.job.isActive
+
+        suspend fun asyncJobActive(): Boolean {
+            kotlinx.coroutines.delay(5)
+            return coroutineContext.job.isActive
+        }
+
+        suspend fun awaitCancellation(
+            started: CountDownLatch,
+            cancelled: AtomicBoolean,
+            cancelledLatch: CountDownLatch,
+        ): String = suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation {
+                cancelled.set(true)
+                cancelledLatch.countDown()
+            }
+            started.countDown()
+        }
 
         suspend fun asyncReply(value: String): String {
             kotlinx.coroutines.delay(5)
