@@ -1491,6 +1491,24 @@ class socket_base_t : public own_t,
         return _test_received_source_pipe_pin_count.load (
           std::memory_order_acquire);
     }
+    uint64_t test_send_fc_enqueued_count () const
+    {
+        return _test_send_fc_enqueued_count.load (std::memory_order_acquire);
+    }
+    uint64_t test_send_fc_combined_count () const
+    {
+        return _test_send_fc_combined_count.load (std::memory_order_acquire);
+    }
+    uint64_t test_send_fc_batch_count () const
+    {
+        return _test_send_fc_batch_count.load (std::memory_order_acquire);
+    }
+    uint64_t test_send_fc_max_batch_size () const
+    {
+        return _test_send_fc_max_batch_size.load (std::memory_order_acquire);
+    }
+    void test_lock_public_api_sync () { lifecycle_coordinator ().lock_public_api_sync (); }
+    void test_unlock_public_api_sync () { lifecycle_coordinator ().unlock_public_api_sync (); }
   private:
 #endif
     void fail_all_blocking_send_waits (int terminal_errno_);
@@ -1651,11 +1669,41 @@ class socket_base_t : public own_t,
     accepted_transport_pairs_t _accepted_transport_pairs;
     std::deque<transport_pair_key_t> _ready_completion_pairs;
     std::set<transport_pair_key_t> _ready_completion_pair_set;
+    //  Contention-only Flat Combining queue for single-part complete sends.
+    enum send_fc_kind_t
+    {
+        send_fc_kind_plain = 0,
+        send_fc_kind_routed = 1,
+        send_fc_kind_selected_pipe = 2
+    };
+    struct send_fc_node_t
+    {
+        send_fc_node_t *next;
+        send_fc_kind_t kind;
+        const zlink_routing_id_t *target_rid;
+        msg_t *msg;
+        int flags;
+        bool manage_public_send_recovery;
+        std::atomic<uint8_t> done;
+        bool fallback;
+        int rc;
+        int err;
+    };
+    void submit_via_send_fc (send_fc_kind_t kind_,
+                             const zlink_routing_id_t *target_rid_,
+                             msg_t *msg_,
+                             int flags_,
+                             bool manage_public_send_recovery_,
+                             send_fc_node_t *node_);
+    void drain_send_fc_queue ();
+    void finish_send_fc_unlock (bool leave_complete_);
+
     //  Lock-free producer head for count-1 shared Application pipes. The
     //  completion owner atomically detaches one finite batch and reverses it to
     //  preserve FIFO publication order; requeues therefore belong to the next
     //  bounded owner turn.
     std::atomic<pipe_t *> _ready_count1_completion_pipes;
+    alignas (64) std::atomic<send_fc_node_t *> _send_fc_head{NULL};
     std::atomic<bool> _public_part_receive_delivery_hold_active;
     std::atomic<bool> _private_inbound_possible;
 #ifdef ZLINK_BUILD_TESTS
@@ -1665,6 +1713,10 @@ class socket_base_t : public own_t,
     std::atomic<uint64_t> _test_send_attempt_part_copy_count;
     std::atomic<uint64_t> _test_complete_record_fast_count;
     mutable std::atomic<uint64_t> _test_received_source_pipe_pin_count;
+    std::atomic<uint64_t> _test_send_fc_enqueued_count{0};
+    std::atomic<uint64_t> _test_send_fc_combined_count{0};
+    std::atomic<uint64_t> _test_send_fc_batch_count{0};
+    std::atomic<uint64_t> _test_send_fc_max_batch_size{0};
 #endif
     pipe_t *_public_part_receive_delivery_hold_pipe;
     transport_pair_key_t _public_part_receive_delivery_hold_key;

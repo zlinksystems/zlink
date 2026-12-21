@@ -325,6 +325,91 @@ zlink::socket_base_t::try_completion_submit_selected_pipe_fast (
   zlink_msg_t *parts_, size_t part_count_,
   std::optional<routed_send_target_key_t> *target_out_)
 {
+    if (part_count_ == 1) {
+        socket_lifecycle_coordinator_t &lifecycle = lifecycle_coordinator ();
+        const socket_lifecycle_coordinator_t::public_send_fast_enter_result_t
+          enter = lifecycle.try_enter_public_send_fast ();
+        if (enter == socket_lifecycle_coordinator_t::public_send_fast_closed)
+            return completion_submit_fast_failed;
+
+        if (enter
+            == socket_lifecycle_coordinator_t::public_send_fast_contended) {
+            send_fc_node_t node;
+            submit_via_send_fc (send_fc_kind_selected_pipe, NULL,
+                                reinterpret_cast<msg_t *> (parts_),
+                                ZLINK_DONTWAIT, false, &node);
+            if (!node.fallback) {
+                if (node.rc == 0)
+                    return completion_submit_fast_admitted;
+                errno = node.err;
+                return completion_submit_fast_failed;
+            }
+        } else if (enter
+                   == socket_lifecycle_coordinator_t::
+                     public_send_fast_entered) {
+            socket_public_send_scope_t fast_scope (
+              lifecycle, socket_public_send_fast_adopt_tag_t ());
+            if (process_submit_commands () != 0) {
+                const int saved_errno = errno;
+                fast_scope.detach_for_fc_unlock ();
+                finish_send_fc_unlock (true);
+                errno = saved_errno;
+                return completion_submit_fast_failed;
+            }
+
+            pipe_t *selected = NULL;
+            if (xselect_routed_submit_pipe (&selected, false) != 0
+                || !selected) {
+                fast_scope.detach_for_fc_unlock ();
+                finish_send_fc_unlock (true);
+                return completion_submit_fast_select_required;
+            }
+
+            const int rc = xsend_selected_pipe (
+              selected, reinterpret_cast<msg_t *> (parts_), ZLINK_DONTWAIT,
+              false, NULL, NULL, NULL, pipe_write_complete_record);
+            if (rc == 0) {
+                fast_scope.detach_for_fc_unlock ();
+                finish_send_fc_unlock (true);
+                return completion_submit_fast_admitted;
+            }
+
+            const int fast_errno = errno;
+            if (!retryable_logical_send_errno (fast_errno)) {
+                fast_scope.detach_for_fc_unlock ();
+                finish_send_fc_unlock (true);
+                errno = fast_errno;
+                return completion_submit_fast_failed;
+            }
+
+            if (!target_out_) {
+                fast_scope.detach_for_fc_unlock ();
+                finish_send_fc_unlock (true);
+                return completion_submit_fast_select_required;
+            }
+
+            bool target_committed = false;
+            try {
+                const std::string logical_endpoint =
+                  selected->get_endpoint_pair ().identifier ();
+                const blob_t &rid = selected->get_routing_id ();
+                target_out_->emplace (rid.data (), rid.size (), 0, 0, 0,
+                                      logical_endpoint);
+                target_committed = !logical_endpoint.empty ();
+            } catch (...) {
+                fast_scope.detach_for_fc_unlock ();
+                finish_send_fc_unlock (true);
+                errno = ENOMEM;
+                return completion_submit_fast_failed;
+            }
+
+            fast_scope.detach_for_fc_unlock ();
+            finish_send_fc_unlock (true);
+            return target_committed ? completion_submit_fast_target_committed
+                                    : completion_submit_fast_select_required;
+        }
+    }
+
     socket_public_send_scope_t fast_scope (
       lifecycle_coordinator (), true, socket_send_admission_complete);
     if (!fast_scope.acquired ())

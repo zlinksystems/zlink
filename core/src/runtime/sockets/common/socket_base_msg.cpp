@@ -208,6 +208,246 @@ int zlink::socket_base_t::send (msg_t *msg_, int flags_)
     return send_scoped (msg_, flags_, send_scope);
 }
 
+void zlink::socket_base_t::drain_send_fc_queue ()
+{
+    static const size_t send_fc_max_per_turn = 64;
+    size_t total_processed = 0;
+
+    while (total_processed < send_fc_max_per_turn) {
+        send_fc_node_t *head =
+          _send_fc_head.exchange (NULL, std::memory_order_acq_rel);
+        if (!head)
+            break;
+
+        // Reverse LIFO Treiber stack into FIFO submission order.
+        send_fc_node_t *fifo = NULL;
+        size_t batch_size = 0;
+        while (head) {
+            send_fc_node_t *const next = head->next;
+            head->next = fifo;
+            fifo = head;
+            head = next;
+            ++batch_size;
+        }
+
+#ifdef ZLINK_BUILD_TESTS
+        _test_send_fc_batch_count.fetch_add (1, std::memory_order_relaxed);
+        _test_send_fc_combined_count.fetch_add (batch_size,
+                                                std::memory_order_relaxed);
+        uint64_t prev_max =
+          _test_send_fc_max_batch_size.load (std::memory_order_relaxed);
+        while (batch_size > prev_max
+               && !_test_send_fc_max_batch_size.compare_exchange_weak (
+                 prev_max, batch_size, std::memory_order_relaxed,
+                 std::memory_order_relaxed)) {
+        }
+#endif
+
+        if (unlikely (_ctx_terminated)) {
+            while (fifo) {
+                send_fc_node_t *const next = fifo->next;
+                fifo->rc = -1;
+                fifo->err = ETERM;
+                fifo->fallback = false;
+                fifo->done.store (1, std::memory_order_release);
+                fifo = next;
+            }
+            total_processed += batch_size;
+            continue;
+        }
+
+        // One throttled command drain per combined batch.
+        const int cmd_rc = process_commands (0, true);
+        if (unlikely (cmd_rc != 0)) {
+            const int cmd_err = errno;
+            while (fifo) {
+                send_fc_node_t *const next = fifo->next;
+                if (fifo->manage_public_send_recovery)
+                    dispatch_runtime ().clear_send_recovery_pending ();
+                fifo->rc = -1;
+                fifo->err = cmd_err;
+                fifo->fallback = false;
+                fifo->done.store (1, std::memory_order_release);
+                fifo = next;
+            }
+            total_processed += batch_size;
+            continue;
+        }
+
+        while (fifo) {
+            send_fc_node_t *const node = fifo;
+            send_fc_node_t *const next = node->next;
+            int rc = -1;
+            int err = 0;
+            bool fallback = false;
+
+            if (unlikely (!node->msg || !node->msg->check ())) {
+                err = EFAULT;
+            } else if (node->kind == send_fc_kind_selected_pipe) {
+                pipe_t *selected = NULL;
+                if (xselect_routed_submit_pipe (&selected, false) != 0
+                    || !selected) {
+                    fallback = true;
+                } else {
+                    rc = xsend_selected_pipe (
+                      selected, node->msg, ZLINK_DONTWAIT, false, NULL, NULL,
+                      NULL, pipe_write_complete_record);
+                    err = rc == 0 ? 0 : errno;
+                    if (rc != 0
+                        && (err == EAGAIN || err == ENOTCONN
+                            || err == EHOSTUNREACH))
+                        fallback = true;
+                }
+            } else if (unlikely (node->kind == send_fc_kind_routed
+                                 && !node->target_rid)) {
+                err = EFAULT;
+            } else if (unlikely (options.type != ZLINK_CORE_SOCKET_STREAM
+                                 && node->msg->size ()
+                                      > static_cast<size_t> (
+                                        std::numeric_limits<
+                                          uint32_t>::max ()))) {
+                err = EMSGSIZE;
+            } else {
+                prepare_direct_send_message (node->msg, node->flags);
+                _auto_hwm_send_attempts.fetch_add (1,
+                                                   std::memory_order_relaxed);
+                pipe_message_admission_t first_admission =
+                  pipe_message_admission_invalid;
+                rc = node->kind == send_fc_kind_routed
+                       ? xsend_routed (node->target_rid, node->msg, NULL, 0,
+                                       NULL, 0, 0, &first_admission, NULL,
+                                       NULL, NULL, 0, false,
+                                       pipe_write_complete_record)
+                       : xsend_pipe (node->msg, NULL, &first_admission, NULL,
+                                     NULL, pipe_write_complete_record);
+                err = rc == 0 ? 0 : errno;
+                if (rc == 0) {
+                    if (node->manage_public_send_recovery)
+                        clear_public_send_recovery_state ();
+                } else if (unlikely (rc == -2)) {
+                    fallback = true;
+                } else {
+                    if (first_admission == pipe_message_admission_hwm_full)
+                        _auto_hwm_send_blocked_attempts.fetch_add (
+                          1, std::memory_order_relaxed);
+                    if (unlikely (first_admission
+                                  == pipe_message_admission_request_full)) {
+                        if (node->manage_public_send_recovery) {
+                            const bool was_pending =
+                              dispatch_runtime ().send_recovery_pending ();
+                            dispatch_runtime ().mark_send_recovery_pending ();
+                            if (!was_pending)
+                                static_cast<mailbox_t *> (_mailbox)->signal ();
+                        }
+                        rc = -1;
+                        err = EAGAIN;
+                    } else if ((node->flags & ZLINK_DONTWAIT) == 0
+                               && (err == EAGAIN || err == ENOTCONN
+                                   || err == EHOSTUNREACH
+                                   || err == ECONNREFUSED)) {
+                        // Never block the combiner on a single waiter's retry.
+                        fallback = true;
+                    } else {
+                        const bool retryable =
+                          err == EAGAIN || is_submit_retry_errno (err);
+                        if (node->manage_public_send_recovery) {
+                            if (retryable)
+                                arm_send_recovery_after_backpressure ();
+                            else
+                                dispatch_runtime ()
+                                  .clear_send_recovery_pending ();
+                        }
+                        rc = -1;
+                    }
+                }
+            }
+
+            node->rc = rc;
+            node->err = err;
+            node->fallback = fallback;
+            // Release-store done last: waiter may destroy stack node right after.
+            node->done.store (1, std::memory_order_release);
+            fifo = next;
+        }
+
+        total_processed += batch_size;
+    }
+}
+
+void zlink::socket_base_t::finish_send_fc_unlock (bool leave_complete_)
+{
+    socket_lifecycle_coordinator_t &lifecycle = lifecycle_coordinator ();
+    if (_send_fc_head.load (std::memory_order_relaxed) != NULL)
+        drain_send_fc_queue ();
+
+    // Do not touch `this` after releasing `public_api_inflight`: a concurrent
+    // zlink_close() may destroy the socket once inflight reaches zero. Any
+    // waiter that pushed concurrently holds its own enter_public_api() and
+    // self-promotes via try_lock_public_api_sync() in submit_via_send_fc().
+    if (leave_complete_)
+        lifecycle.leave_public_send (true, false);
+    else
+        lifecycle.unlock_public_api_sync ();
+}
+
+void zlink::socket_base_t::submit_via_send_fc (
+  send_fc_kind_t kind_,
+  const zlink_routing_id_t *target_rid_,
+  msg_t *msg_,
+  int flags_,
+  bool manage_public_send_recovery_,
+  send_fc_node_t *node_)
+{
+    socket_lifecycle_coordinator_t &lifecycle = lifecycle_coordinator ();
+    if (!lifecycle.enter_public_api ()) {
+        node_->rc = -1;
+        node_->err = errno;
+        node_->fallback = false;
+        return;
+    }
+
+    node_->next = NULL;
+    node_->kind = kind_;
+    node_->target_rid = target_rid_;
+    node_->msg = msg_;
+    node_->flags = flags_;
+    node_->manage_public_send_recovery = manage_public_send_recovery_;
+    node_->done.store (0, std::memory_order_relaxed);
+    node_->fallback = false;
+    node_->rc = -1;
+    node_->err = 0;
+
+    // Push onto lock-free MPSC Treiber stack.
+    send_fc_node_t *old_head = _send_fc_head.load (std::memory_order_relaxed);
+    do {
+        node_->next = old_head;
+    } while (!_send_fc_head.compare_exchange_weak (
+      old_head, node_, std::memory_order_seq_cst, std::memory_order_relaxed));
+
+#ifdef ZLINK_BUILD_TESTS
+    _test_send_fc_enqueued_count.fetch_add (1, std::memory_order_relaxed);
+#endif
+
+    // Lost-wakeup prevention: paired with seq_cst unlock + seq_cst head load
+    // in finish_send_fc_unlock(). Also re-check on each backoff iteration so a
+    // non-FC holder of public_api_sync_bit (e.g. setsockopt, recv, multipart
+    // send) can never strand a queued waiter.
+    unsigned int attempt = 0;
+    while (node_->done.load (std::memory_order_acquire) == 0) {
+        if (!lifecycle.public_api_sync_held ()
+            && lifecycle.try_lock_public_api_sync ()) {
+            drain_send_fc_queue ();
+            lifecycle.unlock_public_api_sync ();
+            continue;
+        }
+        socket_lifecycle_coordinator_t::sync_backoff (attempt);
+        if (attempt < socket_lifecycle_coordinator_t::sync_yield_limit ())
+            ++attempt;
+    }
+
+    lifecycle.leave_public_api ();
+}
+
 int zlink::socket_base_t::send_complete_record (
   msg_t *msg_, int flags_, bool manage_public_send_recovery_,
   std::optional<socket_public_send_scope_t> *hold_scope_)
@@ -218,9 +458,37 @@ int zlink::socket_base_t::send_complete_record (
                                 NULL, manage_public_send_recovery_)
                  : -1;
 
+    socket_lifecycle_coordinator_t &lifecycle = lifecycle_coordinator ();
+    const socket_lifecycle_coordinator_t::public_send_fast_enter_result_t
+      enter = lifecycle.try_enter_public_send_fast ();
+    if (enter == socket_lifecycle_coordinator_t::public_send_fast_closed)
+        return -1;
+
+    if (enter == socket_lifecycle_coordinator_t::public_send_fast_contended) {
+        send_fc_node_t node;
+        submit_via_send_fc (send_fc_kind_plain, NULL, msg_, flags_,
+                            manage_public_send_recovery_, &node);
+        if (!node.fallback) {
+            errno = node.err;
+            return node.rc;
+        }
+    } else if (enter
+               == socket_lifecycle_coordinator_t::public_send_fast_entered) {
+        socket_public_send_scope_t send_scope (
+          lifecycle, socket_public_send_fast_adopt_tag_t ());
+        const int rc = send_scoped (msg_, flags_, send_scope, NULL, false, NULL,
+                                    NULL, manage_public_send_recovery_);
+        const int saved_errno = errno;
+        if (send_scope.sync_locked ()) {
+            send_scope.detach_for_fc_unlock ();
+            finish_send_fc_unlock (true);
+        }
+        errno = saved_errno;
+        return rc;
+    }
+
     socket_public_send_scope_t send_scope (
-      lifecycle_coordinator (), true,
-      socket_send_admission_complete);
+      lifecycle, true, socket_send_admission_complete);
     if (!send_scope.acquired ())
         return -1;
 
@@ -266,8 +534,43 @@ int zlink::socket_base_t::send_routed_complete_record (
                                        manage_public_send_recovery_)
                  : -1;
 
+    if (unlikely (!target_rid_)) {
+        errno = EFAULT;
+        return -1;
+    }
+
+    socket_lifecycle_coordinator_t &lifecycle = lifecycle_coordinator ();
+    const socket_lifecycle_coordinator_t::public_send_fast_enter_result_t
+      enter = lifecycle.try_enter_public_send_fast ();
+    if (enter == socket_lifecycle_coordinator_t::public_send_fast_closed)
+        return -1;
+
+    if (enter == socket_lifecycle_coordinator_t::public_send_fast_contended) {
+        send_fc_node_t node;
+        submit_via_send_fc (send_fc_kind_routed, target_rid_, msg_, flags_,
+                            manage_public_send_recovery_, &node);
+        if (!node.fallback) {
+            errno = node.err;
+            return node.rc;
+        }
+    } else if (enter
+               == socket_lifecycle_coordinator_t::public_send_fast_entered) {
+        socket_public_send_scope_t send_scope (
+          lifecycle, socket_public_send_fast_adopt_tag_t ());
+        const int rc =
+          send_routed_scoped (target_rid_, msg_, flags_, send_scope,
+                              manage_public_send_recovery_);
+        const int saved_errno = errno;
+        if (send_scope.sync_locked ()) {
+            send_scope.detach_for_fc_unlock ();
+            finish_send_fc_unlock (true);
+        }
+        errno = saved_errno;
+        return rc;
+    }
+
     socket_public_send_scope_t send_scope (
-      lifecycle_coordinator (), true, socket_send_admission_complete);
+      lifecycle, true, socket_send_admission_complete);
     if (!send_scope.acquired ())
         return -1;
 

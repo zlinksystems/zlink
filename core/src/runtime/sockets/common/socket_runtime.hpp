@@ -754,6 +754,14 @@ class socket_lifecycle_coordinator_t
                             bool multipart_sequence_,
                             bool *sync_locked_out_,
                             bool *multipart_active_out_);
+    enum public_send_fast_enter_result_t
+    {
+        public_send_fast_entered = 0,
+        public_send_fast_contended = 1,
+        public_send_fast_closed = 2,
+        public_send_fast_fallback = 3
+    };
+    public_send_fast_enter_result_t try_enter_public_send_fast ();
     void leave_public_send (bool sync_locked_, bool multipart_sequence_);
     void suspend_public_multipart_send (bool sync_locked_);
     bool resume_public_multipart_send (bool needs_sync_,
@@ -772,8 +780,11 @@ class socket_lifecycle_coordinator_t
     bool public_api_sync_held () const;
     bool public_api_sync_owned_by_current_thread () const;
     void lock_public_api_sync ();
+    bool try_lock_public_api_sync ();
     void unlock_public_api_sync ();
     void unlock_public_api_sync_and_leave ();
+    static void sync_backoff (unsigned int attempt_);
+    static unsigned int sync_yield_limit ();
 
     int start_async_mailbox_processing (mailbox_t *mailbox_,
                                         io_thread_t *io_thread_,
@@ -882,6 +893,10 @@ enum socket_send_admission_mode_t
     socket_send_admission_multipart
 };
 
+struct socket_public_send_fast_adopt_tag_t
+{
+};
+
 class socket_public_send_scope_t
 {
   public:
@@ -889,6 +904,8 @@ class socket_public_send_scope_t
                                 bool needs_sync_,
                                 socket_send_admission_mode_t admission_mode_ =
                                   socket_send_admission_none);
+    socket_public_send_scope_t (socket_lifecycle_coordinator_t &coordinator_,
+                                socket_public_send_fast_adopt_tag_t);
     socket_public_send_scope_t (const socket_public_send_scope_t &) = delete;
     socket_public_send_scope_t &operator= (const socket_public_send_scope_t &) = delete;
     socket_public_send_scope_t (socket_public_send_scope_t &&other_) noexcept;
@@ -913,6 +930,7 @@ class socket_public_send_scope_t
     void release_sync_for_retry ();
     void reacquire_sync_after_retry ();
     void unlock_sync ();
+    void detach_for_fc_unlock ();
     void relock_sync ();
     void suspend_multipart_call ();
     bool resume_multipart_call ();

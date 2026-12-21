@@ -220,6 +220,40 @@ bool zlink::socket_lifecycle_coordinator_t::enter_public_send (
     }
 }
 
+zlink::socket_lifecycle_coordinator_t::public_send_fast_enter_result_t
+zlink::socket_lifecycle_coordinator_t::try_enter_public_send_fast ()
+{
+    uint64_t old = public_api_state.load (std::memory_order_acquire);
+    while (true) {
+        if ((old & public_api_closing_bit) != 0) {
+            errno = ESHUTDOWN;
+            return public_send_fast_closed;
+        }
+        if ((old & public_api_multipart_bit) != 0)
+            return public_send_fast_fallback;
+        if ((old & public_api_inflight_mask) == public_api_inflight_mask
+            || (old & public_api_complete_mask) == public_api_complete_mask)
+            return public_send_fast_fallback;
+        if ((old & public_api_sync_bit) != 0) {
+            if (public_api_sync_owned_by_current_thread ())
+                return public_send_fast_fallback;
+            return public_send_fast_contended;
+        }
+
+        const uint64_t desired =
+          (old + 1 + public_api_complete_unit) | public_api_sync_bit;
+        if (public_api_state.compare_exchange_weak (
+              old, desired, std::memory_order_acq_rel,
+              std::memory_order_acquire)) {
+            mark_public_api_sync_owned ();
+#ifdef ZLINK_BUILD_TESTS
+            socket_public_handle_t::test_point (5);
+#endif
+            return public_send_fast_entered;
+        }
+    }
+}
+
 void zlink::socket_lifecycle_coordinator_t::leave_public_send (
   bool sync_locked_, bool multipart_sequence_)
 {
@@ -459,12 +493,37 @@ void zlink::socket_lifecycle_coordinator_t::lock_public_api_sync ()
     }
 }
 
+bool zlink::socket_lifecycle_coordinator_t::try_lock_public_api_sync ()
+{
+    uint64_t old = public_api_state.load (std::memory_order_acquire);
+    while ((old & public_api_sync_bit) == 0) {
+        const uint64_t desired = old | public_api_sync_bit;
+        if (public_api_state.compare_exchange_weak (
+              old, desired, std::memory_order_acq_rel,
+              std::memory_order_acquire)) {
+            mark_public_api_sync_owned ();
+            return true;
+        }
+    }
+    return false;
+}
+
 void zlink::socket_lifecycle_coordinator_t::unlock_public_api_sync ()
 {
     unmark_public_api_sync_owned ();
     const uint64_t old =
       public_api_state.fetch_and (~public_api_sync_bit, std::memory_order_release);
     zlink_assert ((old & public_api_sync_bit) != 0);
+}
+
+void zlink::socket_lifecycle_coordinator_t::sync_backoff (unsigned int attempt_)
+{
+    public_api_sync_backoff (attempt_);
+}
+
+unsigned int zlink::socket_lifecycle_coordinator_t::sync_yield_limit ()
+{
+    return public_api_sync_yield_limit;
 }
 
 void zlink::socket_lifecycle_coordinator_t::unlock_public_api_sync_and_leave ()
@@ -504,6 +563,19 @@ zlink::socket_public_send_scope_t::socket_public_send_scope_t (
     }
 
     _entered = _coordinator->enter_public_api ();
+}
+
+zlink::socket_public_send_scope_t::socket_public_send_scope_t (
+  socket_lifecycle_coordinator_t &coordinator_,
+  socket_public_send_fast_adopt_tag_t) :
+    _coordinator (&coordinator_),
+    _entered (true),
+    _needs_sync (true),
+    _sync_locked (true),
+    _admission_mode (socket_send_admission_complete),
+    _multipart_active (false),
+    _multipart_marker_owned (false)
+{
 }
 
 zlink::socket_public_send_scope_t::socket_public_send_scope_t (
@@ -576,6 +648,14 @@ void zlink::socket_public_send_scope_t::unlock_sync ()
         return;
 
     _coordinator->unlock_public_api_sync ();
+    _sync_locked = false;
+}
+
+void zlink::socket_public_send_scope_t::detach_for_fc_unlock ()
+{
+    zlink_assert (_entered && _sync_locked
+                  && _admission_mode == socket_send_admission_complete);
+    _entered = false;
     _sync_locked = false;
 }
 
