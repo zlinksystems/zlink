@@ -4,10 +4,14 @@ import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.Flow
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicLongArray
 import java.util.concurrent.locks.LockSupport
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -245,6 +249,102 @@ class KotlinChannelEchoOnlyScenarioTest {
         assertEquals(0, zeroStreams) { "$zeroStreams of $streams streams never submitted" }
     }
 
+    @Test
+    fun comparisonRequestCountsInReplyWhenCompleteOnSingleThreadDispatcher() {
+        val config = comparisonConfig(0.05, mode = "request", streams = 4)
+        val measurement = Measurement(config, true)
+        val client = FakeRouteClient()
+        val scenario = createScenario(config, measurement, client)
+        scenario.prepare().toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        val submitThreads = ConcurrentHashMap.newKeySet<Long>()
+        val submitThreadNames = ConcurrentHashMap.newKeySet<String>()
+        val accountingThreads = ConcurrentHashMap.newKeySet<Long>()
+        val probeCalls = AtomicInteger()
+        val completionWorker = Executors.newSingleThreadExecutor()
+        val completionThreadId = AtomicLong(-1L)
+        completionWorker
+            .submit { completionThreadId.set(Thread.currentThread().threadId()) }
+            .get(2, TimeUnit.SECONDS)
+        val probe = ThreadProbeException(accountingThreads, probeCalls)
+        val firstIssued = CountDownLatch(1)
+        client.onSubmit = { _, _ ->
+            submitThreads.add(Thread.currentThread().threadId())
+            submitThreadNames.add(Thread.currentThread().name)
+            val admitted = CompletableFuture<Void>()
+            val reply = CompletableFuture<PerfEchoReply>()
+            firstIssued.countDown()
+            completionWorker.execute {
+                reply.completeExceptionally(probe)
+                admitted.complete(null)
+            }
+            TestRequestStage(admitted, reply)
+        }
+
+        try {
+            assertTrue(measurement.start(trigger(measurement, "warmup", "0"), scenario::run).accepted())
+            assertTrue(firstIssued.await(2, TimeUnit.SECONDS), "request was not issued")
+            measurement.phaseTask().get(5, TimeUnit.SECONDS)
+        } finally {
+            completionWorker.shutdownNow()
+        }
+
+        assertTrue(probeCalls.get() > 0, "probe error was never classified")
+        assertEquals(
+            1,
+            submitThreads.size,
+            "requests submitted on multiple threads: $submitThreads",
+        )
+        assertFalse(
+            submitThreadNames.any { it.startsWith("perf-request-slots") },
+            "Kotlin comparison request reused Java CompletionLoop.runSlots: $submitThreadNames",
+        )
+        assertEquals(
+            setOf(completionThreadId.get()),
+            accountingThreads,
+            "Kotlin request accounting did not run in reply.whenComplete on completion thread: $accountingThreads",
+        )
+    }
+
+    @Test
+    fun comparisonRequestTimeoutMatchesSection52Deadline() {
+        val config = comparisonConfig(0.05)
+        val measurement = Measurement(config, true)
+        val client = FakeRouteClient()
+        val scenario = createScenario(config, measurement, client)
+        scenario.prepare().toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        val admitted = CompletableFuture<Void>()
+        val reply = CompletableFuture<PerfEchoReply>()
+        val issued = CountDownLatch(1)
+        client.onSubmit = { _, _ ->
+            issued.countDown()
+            TestRequestStage(admitted, reply)
+        }
+
+        assertTrue(measurement.start(trigger(measurement, "warmup", "0"), scenario::run).accepted())
+        try {
+            assertTrue(issued.await(2, TimeUnit.SECONDS), "request was not issued")
+            waitUntilPast(measurement.endTicks())
+        } finally {
+            admitted.complete(null)
+            if (client.captured.size > 1) {
+                val first = client.captured[1]
+                reply.complete(replyFor(first, first.sequence, first.correlationId))
+            }
+            measurement.phaseTask().get(5, TimeUnit.SECONDS)
+        }
+
+        assertTrue(client.capturedTimeouts.isNotEmpty(), "request timeout was not recorded")
+        val first = client.captured[1]
+        val issuedTicks = first.sentTicks.toLong()
+        val deadlineTicks =
+            measurement.endTicks() +
+                TimeUnit.MILLISECONDS.toNanos(config.workload().drainTimeoutMs().toLong())
+        val expectedNs = maxOf(1L, deadlineTicks - issuedTicks)
+        assertEquals(Duration.ofNanos(expectedNs), client.capturedTimeouts.first())
+    }
+
     private fun waitUntilPast(endTicks: Long) {
         while (true) {
             val remaining = endTicks - PerfClock.now()
@@ -358,6 +458,7 @@ class KotlinChannelEchoOnlyScenarioTest {
         val clientId: Int,
         val sequence: String,
         val correlationId: String,
+        val sentTicks: String,
         val payload: String,
     ) {
         companion object {
@@ -370,9 +471,22 @@ class KotlinChannelEchoOnlyScenarioTest {
                     request.clientId(),
                     request.sequence(),
                     request.correlationId(),
+                    request.sentTicks(),
                     request.payload(),
                 )
         }
+    }
+
+    private class ThreadProbeException(
+        private val threads: MutableSet<Long>,
+        private val calls: AtomicInteger,
+    ) : RuntimeException("thread-probe") {
+        override val message: String
+            get() {
+                calls.incrementAndGet()
+                threads.add(Thread.currentThread().threadId())
+                return "thread-probe"
+            }
     }
 
     private class TestRequestStage<T>(
@@ -390,6 +504,7 @@ class KotlinChannelEchoOnlyScenarioTest {
 
     private class FakeRouteClient : ZLinkRouteClient {
         val captured = CopyOnWriteArrayList<CapturedRequest>()
+        val capturedTimeouts = CopyOnWriteArrayList<Duration>()
         @Volatile var recordCaptured: Boolean = true
         @Volatile var onSend: ((CapturedRequest) -> CompletionStage<Void>)? = null
         @Volatile var onSubmit: ((Int, CapturedRequest) -> TestRequestStage<PerfEchoReply>)? = null
@@ -417,7 +532,12 @@ class KotlinChannelEchoOnlyScenarioTest {
                     -1
                 }
             return object : ZLinkRequestCall {
-                override fun timeout(timeout: Duration): ZLinkRequestCall = this
+                override fun timeout(timeout: Duration): ZLinkRequestCall {
+                    if (index > 0) {
+                        capturedTimeouts.add(timeout)
+                    }
+                    return this
+                }
 
                 @Suppress("UNCHECKED_CAST")
                 override fun <TReply : Any> submit(
