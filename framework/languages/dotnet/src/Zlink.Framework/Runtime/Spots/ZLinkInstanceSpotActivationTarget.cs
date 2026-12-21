@@ -538,8 +538,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         Task<Task<InstanceSpotActivationTerminal>> ActivateEntryAsync() =>
             operation.IsRequest
                 ? RunBeforeDeadlineAsync(
-                    deadlineToken =>
-                        ActivateCoreAsync(operation, metadata, payload, deadlineToken),
+                    deadlineToken => ActivateCoreAsync(operation, metadata, payload, deadlineToken),
                     operation.DeadlineUnixMs,
                     cancellationToken
                 )
