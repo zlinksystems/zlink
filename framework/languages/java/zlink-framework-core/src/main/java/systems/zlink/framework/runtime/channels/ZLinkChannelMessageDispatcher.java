@@ -235,7 +235,7 @@ final class ZLinkChannelMessageDispatcher {
                 failure);
     }
 
-    private CompletionStage<Void> executeClientServerRaw(
+    CompletionStage<Void> executeClientServerRaw(
             String channelName, ZLinkApplicationExecutionScheduler.ChannelRecord record) {
         Received received = record.received();
         boolean captureFlow = flow.captureEnabled();
@@ -466,8 +466,12 @@ final class ZLinkChannelMessageDispatcher {
                                 case CANCELLED -> new CancellationException();
                                 default -> throw new AssertionError("unexpected state: " + cf.state());
                             };
-                    finishClientServerSend(packetName, channelName, error);
-                    return COMPLETED;
+                    try {
+                        finishClientServerSend(packetName, channelName, error);
+                        return COMPLETED;
+                    } catch (Throwable failure) {
+                        return CompletableFuture.failedFuture(failure);
+                    }
                 }
                 return stage.handle(
                         (ignored, error) -> {
@@ -544,17 +548,21 @@ final class ZLinkChannelMessageDispatcher {
                     case CANCELLED -> error = new CancellationException();
                     default -> throw new AssertionError("unexpected state: " + cf.state());
                 }
-                finishClientServerRequest(
-                        record,
-                        received,
-                        packet,
-                        registration,
-                        senderRidObj,
-                        packetName,
-                        channelName,
-                        reply,
-                        error);
-                return COMPLETED;
+                try {
+                    finishClientServerRequest(
+                            record,
+                            received,
+                            packet,
+                            registration,
+                            senderRidObj,
+                            packetName,
+                            channelName,
+                            reply,
+                            error);
+                    return COMPLETED;
+                } catch (Throwable failure) {
+                    return CompletableFuture.failedFuture(failure);
+                }
             }
             return stage.handle(
                     (reply, error) -> {

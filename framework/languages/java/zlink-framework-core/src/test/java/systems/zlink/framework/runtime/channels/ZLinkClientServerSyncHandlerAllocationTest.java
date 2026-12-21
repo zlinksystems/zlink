@@ -446,6 +446,109 @@ public final class ZLinkClientServerSyncHandlerAllocationTest {
     }
 
     @Test
+    void fastPathReporterFailureReturnsFailedStageInsteadOfThrowing() throws Exception {
+        var options = new ZLinkDispatchOptionsRegistration();
+        options.messageFlow(ZLinkMessageFlowLogMode.OFF);
+        var errors =
+                new ZLinkDispatchErrorReporter(
+                        options, ZLinkHandlerActivator.reflection(), Runnable::run);
+        var registry = new ZLinkChannelDispatchRegistry(new ZLinkManualDispatchExecutor());
+        registry.registerClientServer(
+                "repfail",
+                Map.of(
+                        "ThrowSend",
+                        new ChannelSendHandlerRegistration(
+                                ThrowingSendHandler.class, String.class, "ThrowSend", List.of())),
+                Map.of(
+                        "ThrowReq",
+                        new ChannelRequestHandlerRegistration(
+                                ThrowingRequestHandler.class,
+                                String.class,
+                                String.class,
+                                "ThrowReq",
+                                List.of())));
+        var invoker =
+                new ZLinkChannelHandlerInvoker(
+                        new ZLinkStringMessageSerializer(),
+                        new ZLinkCodecRegistration(),
+                        ZLinkHandlerActivator.reflection(),
+                        Runnable::run,
+                        List.of());
+        // Null inner reporter causes errors.report/replyError to throw NullPointerException on the
+        // fast path.
+        var dispatcher =
+                new ZLinkChannelMessageDispatcher(
+                        registry,
+                        invoker,
+                        new ZLinkChannelDispatchReporter(null, null),
+                        errors.flow());
+
+        try (var queue =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(16),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null))) {
+            var p1 =
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join();
+            var sendRecord =
+                    new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                            newReceived(
+                                    ZLinkChannelEnvelope.KIND_COMMAND,
+                                    "repfail",
+                                    "ThrowSend",
+                                    "s",
+                                    Optional.empty(),
+                                    null),
+                            p1,
+                            null,
+                            null,
+                            Runnable::run,
+                            r -> CompletableFuture.completedFuture(null),
+                            null);
+            try {
+                CompletionStage<Void> sendStage =
+                        dispatcher.executeClientServerRaw("repfail", sendRecord);
+                assertTrue(
+                        sendStage.toCompletableFuture().isCompletedExceptionally(),
+                        "send fast path must return failed stage when reporter throws");
+            } finally {
+                sendRecord.finish(null);
+            }
+
+            var p2 =
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join();
+            var reqRecord =
+                    new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                            newReceived(
+                                    ZLinkChannelEnvelope.KIND_REQUEST,
+                                    "repfail",
+                                    "ThrowReq",
+                                    "r",
+                                    Optional.of(5L),
+                                    parts -> parts.forEach(Message::close)),
+                            p2,
+                            null,
+                            null,
+                            Runnable::run,
+                            r -> CompletableFuture.completedFuture(null),
+                            null);
+            try {
+                CompletionStage<Void> reqStage =
+                        dispatcher.executeClientServerRaw("repfail", reqRecord);
+                assertTrue(
+                        reqStage.toCompletableFuture().isCompletedExceptionally(),
+                        "request fast path must return failed stage when reporter throws");
+            } finally {
+                reqRecord.finish(null);
+            }
+        }
+    }
+
+    @Test
     void nestedCompletionExceptionMatchesSyncAndAsyncErrorClassification() throws Exception {
         AsyncNestedRejectedRequestHandler.pending = null;
         var options = new ZLinkDispatchOptionsRegistration();
