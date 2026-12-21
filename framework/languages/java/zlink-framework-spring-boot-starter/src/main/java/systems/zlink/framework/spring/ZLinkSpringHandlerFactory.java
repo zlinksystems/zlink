@@ -1,9 +1,11 @@
 package systems.zlink.framework.spring;
 
 import org.springframework.beans.BeansException;
+import org.springframework.beans.factory.Aware;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.BeanFactoryUtils;
 import org.springframework.beans.factory.DisposableBean;
+import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 import org.springframework.beans.factory.NoUniqueBeanDefinitionException;
 import org.springframework.beans.factory.ObjectFactory;
@@ -11,9 +13,11 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import org.springframework.beans.factory.config.BeanDefinition;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.beans.factory.config.DependencyDescriptor;
 import org.springframework.beans.factory.support.AbstractBeanDefinition;
+import org.springframework.beans.factory.support.AbstractBeanFactory;
 import org.springframework.beans.factory.support.AutowireCandidateResolver;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.core.DefaultParameterNameDiscoverer;
@@ -55,6 +59,7 @@ import systems.zlink.framework.streams.ZLinkTypedSessionPacketHandler;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
@@ -74,6 +79,25 @@ final class ZLinkSpringHandlerFactory
     private static final String CLOSE_METHOD_NAME = "close";
     private static final String PRE_DESTROY_ANNOTATION_CLASS_NAME = "jakarta.annotation.PreDestroy";
     private static final String ACTIVATION_BEAN_NAME_SUFFIX = "#zlinkActivation";
+    private static final Set<String> MEMBER_INJECTION_ANNOTATION_CLASS_NAMES =
+            Set.of(
+                    "org.springframework.beans.factory.annotation.Autowired",
+                    "org.springframework.beans.factory.annotation.Value",
+                    "jakarta.inject.Inject",
+                    "javax.inject.Inject",
+                    "jakarta.annotation.Resource",
+                    "javax.annotation.Resource");
+    private static final Set<String> POST_CONSTRUCT_ANNOTATION_CLASS_NAMES =
+            Set.of("jakarta.annotation.PostConstruct", "javax.annotation.PostConstruct");
+    private static final Set<String> STANDARD_BEAN_POST_PROCESSORS =
+            Set.of(
+                    "org.springframework.context.support.ApplicationContextAwareProcessor",
+                    "org.springframework.context.support.ApplicationListenerDetector",
+                    "org.springframework.context.support.PostProcessorRegistrationDelegate$BeanPostProcessorChecker",
+                    "org.springframework.context.annotation.CommonAnnotationBeanPostProcessor",
+                    "org.springframework.beans.factory.annotation.AutowiredAnnotationBeanPostProcessor",
+                    "org.springframework.context.annotation.ConfigurationClassPostProcessor$ImportAwareBeanPostProcessor",
+                    "org.springframework.beans.factory.annotation.InitDestroyAnnotationBeanPostProcessor");
     private static final ClassValue<HandlerMetadata> HANDLER_METADATA =
             new ClassValue<>() {
                 @Override
@@ -89,7 +113,8 @@ final class ZLinkSpringHandlerFactory
                                                     .reversed())
                                     .toList(),
                             type.getName() + ACTIVATION_BEAN_NAME_SUFFIX,
-                            springInvokesClose(type));
+                            springInvokesClose(type),
+                            isDirectConstructionEligible(type));
                 }
             };
     private final AutowireCapableBeanFactory beanFactory;
@@ -489,6 +514,9 @@ final class ZLinkSpringHandlerFactory
         Class<?> handlerType = construction.registration().handlerType;
         try {
             Object instance = construction.constructor().constructor().newInstance(arguments);
+            if (construction.directConstruction()) {
+                return instance;
+            }
             beanFactory.autowireBean(instance);
             return beanFactory.initializeBean(
                     instance, construction.registration().metadata.beanName());
@@ -560,9 +588,16 @@ final class ZLinkSpringHandlerFactory
                                     shortcut);
                 }
                 var constructorPlan = new ConstructorPlan(constructor, plans);
-                var construction = new HandlerConstruction(constructorPlan, registration);
+                boolean onlySingletonDependencies =
+                        hasOnlySingletonConstructorDependencies(constructorPlan);
+                boolean directConstruction =
+                        metadata.directConstructionEligible()
+                                && onlySingletonDependencies
+                                && hasOnlyStandardBeanPostProcessors();
+                var construction =
+                        new HandlerConstruction(constructorPlan, registration, directConstruction);
                 if (isZLinkManagedType(registration.handlerType)
-                        && hasOnlySingletonConstructorDependencies(constructorPlan)
+                        && onlySingletonDependencies
                         && registration.reusableActivation == null) {
                     registration.reusableActivation = new SharedSpringActivation(construction);
                 }
@@ -621,8 +656,57 @@ final class ZLinkSpringHandlerFactory
         return candidateType != null && dependencyType.isAssignableFrom(candidateType);
     }
 
+    private boolean hasOnlyStandardBeanPostProcessors() {
+        if (!(beanFactory instanceof ConfigurableListableBeanFactory)
+                || !(beanFactory instanceof AbstractBeanFactory abstractBeanFactory)) {
+            return false;
+        }
+        for (BeanPostProcessor processor : abstractBeanFactory.getBeanPostProcessors()) {
+            if (!STANDARD_BEAN_POST_PROCESSORS.contains(processor.getClass().getName())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isDirectConstructionEligible(Class<?> type) {
+        if (InitializingBean.class.isAssignableFrom(type) || Aware.class.isAssignableFrom(type)) {
+            return false;
+        }
+        for (Class<?> current = type;
+                current != null && current != Object.class;
+                current = current.getSuperclass()) {
+            for (Field field : current.getDeclaredFields()) {
+                if (hasAnyAnnotation(
+                        field.getDeclaredAnnotations(), MEMBER_INJECTION_ANNOTATION_CLASS_NAMES)) {
+                    return false;
+                }
+            }
+            for (Method method : current.getDeclaredMethods()) {
+                Annotation[] annotations = method.getDeclaredAnnotations();
+                if (hasAnyAnnotation(annotations, MEMBER_INJECTION_ANNOTATION_CLASS_NAMES)
+                        || hasAnyAnnotation(annotations, POST_CONSTRUCT_ANNOTATION_CLASS_NAMES)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean hasAnyAnnotation(Annotation[] annotations, Set<String> names) {
+        for (Annotation annotation : annotations) {
+            if (names.contains(annotation.annotationType().getName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private record HandlerMetadata(
-            List<Constructor<?>> constructors, String beanName, boolean springInvokesClose) {}
+            List<Constructor<?>> constructors,
+            String beanName,
+            boolean springInvokesClose,
+            boolean directConstructionEligible) {}
 
     private static final class HandlerPlan {
         private final Class<?> handlerType;
@@ -641,7 +725,8 @@ final class ZLinkSpringHandlerFactory
         }
     }
 
-    private record HandlerConstruction(ConstructorPlan constructor, HandlerPlan registration) {}
+    private record HandlerConstruction(
+            ConstructorPlan constructor, HandlerPlan registration, boolean directConstruction) {}
 
     private record ConstructorPlan(Constructor<?> constructor, ParameterPlan[] parameters) {}
 
