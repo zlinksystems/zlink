@@ -18,9 +18,11 @@ from zlink._native import _native_loader, ffi
 def test_bind_loaded_rejects_mismatched_core_library():
     fake_extension = SimpleNamespace(
         core_library_path=lambda: None,
-        bind_completion_io=lambda _ctypes, _recv, _close: None,
+        core_errno_address=lambda: 0x1000,
+        bind_completion_io=lambda _ctypes, _recv, _close: (object(), object()),
     )
     fake_loaded = SimpleNamespace(
+        zlink_errno=object(),
         zlink_completion_recv=object(),
         zlink_completion_close=object(),
     )
@@ -28,6 +30,7 @@ def test_bind_loaded_rejects_mismatched_core_library():
     with (
         patch.object(ffi, "_native_extension", fake_extension),
         patch.object(ffi._Lib, "_bind", lambda self: None),
+        patch.object(ffi.ctypes, "cast", return_value=SimpleNamespace(value=0x2000)),
     ):
         with pytest.raises(OSError, match="does not match"):
             wrapper._bind_loaded(fake_loaded)
@@ -38,9 +41,11 @@ def test_bind_loaded_records_matching_direct_completion_io():
     marker = (object(), object())
     fake_extension = SimpleNamespace(
         core_library_path=lambda: None,
+        core_errno_address=lambda: 0x1000,
         bind_completion_io=lambda _ctypes, _recv, _close: marker,
     )
     fake_loaded = SimpleNamespace(
+        zlink_errno=object(),
         zlink_completion_recv=marker[0],
         zlink_completion_close=marker[1],
     )
@@ -48,6 +53,7 @@ def test_bind_loaded_records_matching_direct_completion_io():
     with (
         patch.object(ffi, "_native_extension", fake_extension),
         patch.object(ffi._Lib, "_bind", lambda self: None),
+        patch.object(ffi.ctypes, "cast", return_value=SimpleNamespace(value=0x1000)),
     ):
         wrapper._bind_loaded(fake_loaded)
     assert fake_loaded._direct_completion_io is marker

@@ -1682,6 +1682,12 @@ static PyTypeObject word_type = {
 
 #include "hotpath.h"
 
+static PyObject *py_core_errno_address (PyObject *self, PyObject *Py_UNUSED (ignored))
+{
+    (void) self;
+    return PyLong_FromVoidPtr ((void *) (uintptr_t) &zlink_errno);
+}
+
 static PyObject *py_core_library_path (PyObject *self, PyObject *Py_UNUSED (ignored))
 {
     (void) self;
@@ -1722,6 +1728,8 @@ static PyObject *py_core_library_path (PyObject *self, PyObject *Py_UNUSED (igno
 }
 
 static PyMethodDef zlink_native_methods[] = {
+  {"core_errno_address", py_core_errno_address, METH_NOARGS,
+   "Return the address of zlink_errno linked by _zlink_native."},
   {"core_library_path", py_core_library_path, METH_NOARGS,
    "Return the path of the Core library linked by _zlink_native."},
   {"message_data", py_message_data, METH_O, "Build the writable Message payload view."},
