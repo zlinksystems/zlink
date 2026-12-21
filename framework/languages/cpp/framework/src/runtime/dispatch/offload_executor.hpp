@@ -221,6 +221,11 @@ class offload_executor_t
         worker_t *previous_idle = nullptr;
         worker_t *next_idle = nullptr;
     };
+    struct retired_worker_joiner_t
+    {
+        std::vector<std::shared_ptr<worker_t>> workers;
+        ~retired_worker_joiner_t ();
+    };
     static thread_local offload_executor_t *_publishing_executor;
     bool try_submit_application (work_t work);
     bool publishing_role () const noexcept;
@@ -234,6 +239,7 @@ class offload_executor_t
     void begin_batch_locked (worker_t &worker) noexcept;
     role_t::receive_state_t pause_receiving (role_t &role);
     void push_batch_locked (turns_t &work,
+                            std::vector<std::shared_ptr<worker_t>> &retired_workers,
                             std::shared_ptr<const role_t::receive_state_t> receive_state = {});
     void dispatch_pending ();
     void wake_workers ();
@@ -241,9 +247,10 @@ class offload_executor_t
     void worker_loop (worker_t &worker);
     bool application_queue_empty_locked () const noexcept;
     void complete_work_locked ();
-    void start_worker_locked (std::shared_ptr<role_t> role = {});
+    void start_worker_locked (std::vector<std::shared_ptr<worker_t>> &retired_workers,
+                              std::shared_ptr<role_t> role = {});
     void retire_current_worker_locked ();
-    void join_retired_workers_locked ();
+    void take_retired_workers_locked (std::vector<std::shared_ptr<worker_t>> &out);
 
     mutable std::mutex _mutex;
     std::condition_variable _empty;

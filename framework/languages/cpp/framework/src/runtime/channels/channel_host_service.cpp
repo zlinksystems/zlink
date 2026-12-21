@@ -54,7 +54,7 @@ namespace
 {
 constexpr std::size_t channel_handler_worker_limit = 8;
 constexpr std::chrono::milliseconds channel_poll_interval{50};
-constexpr std::chrono::milliseconds channel_worker_idle_timeout{100};
+constexpr std::chrono::milliseconds channel_worker_idle_timeout{std::chrono::seconds (30)};
 void report_dispatch_failure (const detail::channel_runtime_t &runtime,
                               const std::string &channel_name,
                               const messaging::envelope_header_t &header,

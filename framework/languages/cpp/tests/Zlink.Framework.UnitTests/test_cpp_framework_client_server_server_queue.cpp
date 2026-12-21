@@ -4,6 +4,8 @@
 #include "runtime/channels/channel_host_service_test_access.hpp"
 
 #include <array>
+#include <filesystem>
+#include <fstream>
 
 namespace
 {
@@ -1233,6 +1235,79 @@ TEST (ClientServerServerQueue, StorePathHandlesDrainSubmitFailureWithoutStrandin
     EXPECT_EQ (0u, owner->queue ().in_flight_count ());
 
     const auto stopped = srv.shutdown (5s).result_for (5s);
+    ASSERT_TRUE (stopped && *stopped);
+}
+#endif
+
+#if defined(__linux__)
+namespace
+{
+std::size_t count_channel_server_threads ()
+{
+    std::size_t count = 0;
+    std::error_code ec;
+    for (const auto &entry : std::filesystem::directory_iterator ("/proc/self/task", ec)) {
+        std::ifstream comm (entry.path () / "comm");
+        std::string name;
+        if (std::getline (comm, name) && name == "zlink-channel-s")
+            ++count;
+    }
+    return count;
+}
+} // namespace
+
+TEST (ClientServerServerQueue, ChannelServerWorkersSurviveShortIdleWindow)
+{
+    auto state = std::make_shared<queue_behavior_state_t> ();
+    state->block_first_request = true;
+
+    auto app = fw::app_t::create ();
+    app.add_zlink_framework ([state] (fw::zlink_framework_options_t &options) {
+        options.services ().add_factory<queue_behavior_state_t> (
+          [state] (fw::service_provider_t &) { return state; }, fw::service_lifetime_t::singleton);
+        auto ch = options.add_client_server_channel ("worker-idle-retention");
+        ch.server ()
+          .listen ()
+          .add_request_handler<queue_behavior_request_handler_t, cs_echo_request_t,
+                               cs_echo_reply_t> ();
+        ch.client ();
+    });
+    struct release_guard_t
+    {
+        std::shared_ptr<queue_behavior_state_t> state;
+        ~release_guard_t () { state->release (); }
+    } release_guard{state};
+
+    auto prov = app.advanced ().services ().build_provider ();
+    running_app_t run (app);
+    ASSERT_TRUE (run.wait_ready ());
+    auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
+    ASSERT_TRUE (wait_until ([&] { return cs_runtime.is_ready ("worker-idle-retention"); }));
+
+    auto &channels = prov.get_required<fw::channel_client_t> ();
+    auto r1 = channels.request ("worker-idle-retention", cs_echo_request_t{1, "one"})
+                .timeout (5s)
+                .async<cs_echo_reply_t> ();
+    auto r2 = channels.request ("worker-idle-retention", cs_echo_request_t{2, "two"})
+                .timeout (5s)
+                .async<cs_echo_reply_t> ();
+
+    state->wait_first_entered (5s);
+    const auto peak_threads = count_channel_server_threads ();
+    state->release ();
+    const auto rep1 = r1.result_for (5s);
+    const auto rep2 = r2.result_for (5s);
+    ASSERT_TRUE (rep1 && *rep1);
+    ASSERT_TRUE (rep2 && *rep2);
+    ASSERT_GE (peak_threads, 2u);
+
+    std::this_thread::sleep_for (150ms);
+    const auto after_idle_threads = count_channel_server_threads ();
+    EXPECT_GE (after_idle_threads, peak_threads)
+      << "zlink-channel-server workers retired during 150ms idle window (peak=" << peak_threads
+      << ", after_idle=" << after_idle_threads << ")";
+
+    const auto stopped = app.shutdown (5s).result_for (5s);
     ASSERT_TRUE (stopped && *stopped);
 }
 #endif

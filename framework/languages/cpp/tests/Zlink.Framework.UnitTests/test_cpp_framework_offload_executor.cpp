@@ -763,6 +763,97 @@ void receive_role_exception_terminates ()
     assert (WIFEXITED (status) && WEXITSTATUS (status) == 73);
 #endif
 }
+
+struct retired_thread_dtor_state_t
+{
+    std::atomic_bool armed{false};
+    std::atomic_bool entered_once{false};
+    std::promise<void> dtor_entered;
+    std::shared_future<void> release_dtor;
+};
+
+struct retired_thread_dtor_guard_t
+{
+    retired_thread_dtor_state_t *state = nullptr;
+    ~retired_thread_dtor_guard_t ()
+    {
+        if (state && state->armed.load (std::memory_order_acquire)
+            && !state->entered_once.exchange (true, std::memory_order_acq_rel)) {
+            state->dtor_entered.set_value ();
+            state->release_dtor.wait ();
+        }
+    }
+};
+
+void retired_worker_join_does_not_block_mutex ()
+{
+    rt::offload_executor_t executor (1, 2, 20ms);
+    std::promise<void> release_dtor_promise;
+    retired_thread_dtor_state_t dtor_state;
+    dtor_state.release_dtor = release_dtor_promise.get_future ().share ();
+    auto dtor_entered = dtor_state.dtor_entered.get_future ();
+    dtor_state.armed.store (true, std::memory_order_release);
+
+    std::atomic_int entered_both{0};
+    std::promise<void> both_entered;
+    auto both_entered_future = both_entered.get_future ();
+    std::promise<void> release_both;
+    auto release_both_future = release_both.get_future ().share ();
+
+    for (int i = 0; i < 2; ++i) {
+        assert (executor.try_submit ([&] {
+            thread_local retired_thread_dtor_guard_t guard;
+            guard.state = &dtor_state;
+            if (entered_both.fetch_add (1, std::memory_order_acq_rel) == 1)
+                both_entered.set_value ();
+            release_both_future.wait ();
+        }));
+    }
+    await (both_entered_future);
+    assert (executor.live_worker_count () == 2);
+    release_both.set_value ();
+
+    // Wait for one worker to time out after 20ms idle, retire, and block in thread_local dtor.
+    await (dtor_entered);
+    await ([&] { return executor.live_worker_count () == 1; });
+
+    // Occupy the remaining live worker so try_submit must call start_worker_locked().
+    std::promise<void> blocker_entered;
+    auto blocker_entered_future = blocker_entered.get_future ();
+    std::promise<void> release_blocker;
+    auto release_blocker_future = release_blocker.get_future ().share ();
+    assert (executor.try_submit ([&] {
+        blocker_entered.set_value ();
+        release_blocker_future.wait ();
+    }));
+    await (blocker_entered_future);
+
+    // T1 enters try_submit -> start_worker_locked -> joins the blocked retired worker.
+    std::atomic_bool t1_started{false};
+    std::thread t1 ([&] {
+        t1_started.store (true, std::memory_order_release);
+        assert (executor.try_submit ([] {}));
+    });
+    await ([&] { return t1_started.load (std::memory_order_acquire); });
+    std::this_thread::sleep_for (20ms);
+
+    // T2 must acquire _mutex and return live_worker_count() promptly while T1 is blocked in join().
+    std::promise<std::size_t> t2_done;
+    auto t2_future = t2_done.get_future ();
+    std::thread t2 ([&] { t2_done.set_value (executor.live_worker_count ()); });
+    const bool t2_returned = t2_future.wait_for (500ms) == std::future_status::ready;
+
+    dtor_state.armed.store (false, std::memory_order_release);
+    release_dtor_promise.set_value ();
+    release_blocker.set_value ();
+    t2.join ();
+    t1.join ();
+    executor.drain ();
+
+    std::fprintf (stderr, "retired_worker_join_does_not_block_mutex t2_returned=%d\n",
+                  t2_returned ? 1 : 0);
+    assert (t2_returned && "live_worker_count() blocked while retired worker join() waited");
+}
 } // namespace
 
 int main ()
@@ -790,4 +881,5 @@ int main ()
     receive_role_exception_terminates ();
     roles_precede_application_queue ();
     empty_role_list_preserves_retirement_and_internal_drain ();
+    retired_worker_join_does_not_block_mutex ();
 }
