@@ -454,6 +454,34 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         return ZLinkRequestStages.observeImmediatelyAdmitted(failed);
     }
 
+    static <TReply> CompletableFuture<TReply> newImmediateCaller(
+            ZLinkRequestMetrics.Series metric,
+            long startedNanos,
+            LongSupplier nanoTime,
+            ZLinkFlowContext.State ambientFlow,
+            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
+        return new ZLinkCompletionBridge.CancellationFuture<>(null) {
+            @Override
+            protected void beforeCompletion(Throwable failure) {
+                recordRequestMetric(metric, startedNanos, nanoTime, failure);
+                if (terminalHook == null) {
+                    return;
+                }
+                try (var ignored =
+                        ambientFlow == null
+                                ? ZLinkFlowContext.suppress()
+                                : ZLinkFlowContext.enter(ambientFlow)) {
+                    terminalHook.accept(this, failure);
+                } catch (RuntimeException hookFailure) {
+                    LOGGER.log(
+                            Level.WARNING,
+                            "ClientServer immediate terminal hook failed",
+                            hookFailure);
+                }
+            }
+        };
+    }
+
     private <TReply> ZLinkRequestStage<TReply> observeImmediateRequest(
             RequestSubmission submission,
             Function<List<Message>, TReply> decoder,
@@ -462,23 +490,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             ZLinkFlowContext.State ambientFlow,
             BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
         CompletionStage<List<Message>> bindingReply = submission.reply();
-        AtomicBoolean terminalRecorded = new AtomicBoolean();
         CompletableFuture<TReply> caller =
-                ZLinkCompletionBridge.newCancellationFuture(
-                        (future, failure) -> {
-                            if (failure instanceof java.util.concurrent.CancellationException
-                                    && terminalRecorded.compareAndSet(false, true)) {
-                                recordRequestMetric(metric, startedNanos, failure);
-                                if (terminalHook != null) {
-                                    try (var ignored =
-                                            ambientFlow == null
-                                                    ? ZLinkFlowContext.suppress()
-                                                    : ZLinkFlowContext.enter(ambientFlow)) {
-                                        terminalHook.accept(future, failure);
-                                    }
-                                }
-                            }
-                        });
+                newImmediateCaller(metric, startedNanos, nanoTime, ambientFlow, terminalHook);
         ZLinkCompletionBridge.forwardCancellation(caller, bindingReply);
         bindingReply.whenComplete(
                 (replyParts, error) ->
@@ -486,30 +499,20 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                                 () ->
                                         deliverImmediateReply(
                                                 caller,
-                                                terminalRecorded,
                                                 replyParts,
                                                 error,
                                                 decoder,
-                                                metric,
-                                                startedNanos,
-                                                nanoTime,
-                                                ambientFlow,
-                                                terminalHook)));
+                                                ambientFlow)));
         return ZLinkRequestStages.observeImmediatelyAdmitted(
                 ZLinkSerialExecutionQueue.manageCurrent(caller));
     }
 
     static <TReply> void deliverImmediateReply(
             CompletableFuture<TReply> caller,
-            AtomicBoolean terminalRecorded,
             List<Message> replyParts,
             Throwable error,
             Function<List<Message>, TReply> decoder,
-            ZLinkRequestMetrics.Series metric,
-            long startedNanos,
-            LongSupplier nanoTime,
-            ZLinkFlowContext.State ambientFlow,
-            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
+            ZLinkFlowContext.State ambientFlow) {
         if (caller.isDone()) {
             if (replyParts != null) {
                 ZLinkFrameworkMultipartView.closeAll(replyParts);
@@ -521,16 +524,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                 ZLinkFrameworkMultipartView.closeAll(replyParts);
             }
             Throwable mapped = mapClientServerFailure(error);
-            completeImmediateTerminal(
-                    caller,
-                    terminalRecorded,
-                    null,
-                    mapped,
-                    metric,
-                    startedNanos,
-                    nanoTime,
-                    ambientFlow,
-                    terminalHook);
+            completeImmediateTerminal(caller, null, mapped, ambientFlow);
             return;
         }
         TReply decoded;
@@ -538,62 +532,30 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             decoded = decoder.apply(replyParts);
         } catch (Throwable decodeFailure) {
             Throwable mapped = mapClientServerFailure(decodeFailure);
-            completeImmediateTerminal(
-                    caller,
-                    terminalRecorded,
-                    null,
-                    mapped,
-                    metric,
-                    startedNanos,
-                    nanoTime,
-                    ambientFlow,
-                    terminalHook);
+            completeImmediateTerminal(caller, null, mapped, ambientFlow);
             return;
         } finally {
             if (replyParts != null) {
                 ZLinkFrameworkMultipartView.closeAll(replyParts);
             }
         }
-        completeImmediateTerminal(
-                caller,
-                terminalRecorded,
-                decoded,
-                null,
-                metric,
-                startedNanos,
-                nanoTime,
-                ambientFlow,
-                terminalHook);
+        completeImmediateTerminal(caller, decoded, null, ambientFlow);
     }
 
     private static <TReply> void completeImmediateTerminal(
             CompletableFuture<TReply> caller,
-            AtomicBoolean terminalRecorded,
             TReply value,
             Throwable error,
-            ZLinkRequestMetrics.Series metric,
-            long startedNanos,
-            LongSupplier nanoTime,
-            ZLinkFlowContext.State ambientFlow,
-            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
-        // Resolve the CompletableFuture first so only the actual winner records metrics and
-        // invokes terminalHook, keeping them consistent with caller cancellation.
-        boolean won =
-                error == null ? caller.complete(value) : caller.completeExceptionally(error);
-        if (!won || !terminalRecorded.compareAndSet(false, true)) {
-            return;
-        }
-        recordRequestMetric(metric, startedNanos, nanoTime, error);
-        if (terminalHook == null) {
-            return;
-        }
+            ZLinkFlowContext.State ambientFlow) {
         try (var ignored =
                 ambientFlow == null
                         ? ZLinkFlowContext.suppress()
                         : ZLinkFlowContext.enter(ambientFlow)) {
-            terminalHook.accept(caller, error);
-        } catch (RuntimeException failure) {
-            LOGGER.log(Level.WARNING, "ClientServer immediate terminal hook failed", failure);
+            if (error == null) {
+                caller.complete(value);
+            } else {
+                caller.completeExceptionally(error);
+            }
         }
     }
 
