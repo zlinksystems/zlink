@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include <zlink/framework.hpp>
+#include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 
 #include <memory>
@@ -86,18 +87,27 @@ int main ()
         return 3;
 
     // A captured handoff remains late-bound across stop/start, even before
-    // the replacement host has captured its first continuation.
+    // the replacement host has captured its first continuation, and retiring
+    // drained executors must not keep the completion dispatcher alive past
+    // ~completion_owner_t().
     namespace runtime = zlink::framework::runtime;
-    zlink::framework::completion_owner_t owner;
-    runtime::configure_handler_coroutine_executor (2);
-    auto scheduler = zlink::framework::detail::capture_runtime_native_continuation_scheduler ();
-    assert (scheduler);
-    runtime::shutdown_handler_coroutine_executor ();
-    runtime::configure_handler_coroutine_executor (2);
-    std::promise<void> resumed;
-    auto result = resumed.get_future ();
-    scheduler ([&] { resumed.set_value (); });
-    result.get ();
-    runtime::shutdown_handler_coroutine_executor ();
+    std::weak_ptr<zlink::framework::detail::completion_dispatcher_t> observed_dispatcher;
+    {
+        zlink::framework::completion_owner_t owner;
+        observed_dispatcher = zlink::framework::detail::observe_completion_dispatcher ();
+        assert (!observed_dispatcher.expired ());
+        runtime::configure_handler_coroutine_executor (2);
+        auto scheduler = zlink::framework::detail::capture_runtime_native_continuation_scheduler ();
+        assert (scheduler);
+        runtime::shutdown_handler_coroutine_executor ();
+        runtime::configure_handler_coroutine_executor (2);
+        std::promise<void> resumed;
+        auto result = resumed.get_future ();
+        scheduler ([&] { resumed.set_value (); });
+        result.get ();
+        runtime::shutdown_handler_coroutine_executor ();
+    }
+    if (!observed_dispatcher.expired ())
+        return 6;
     return 0;
 }

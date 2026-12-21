@@ -154,23 +154,27 @@ void configure_handler_coroutine_executor (std::size_t worker_count,
         worker_count = default_worker_count ();
     }
     coroutine_executor_t *stopped_executor = nullptr;
+    detail::completion_dispatcher_borrow_t retired_dispatcher{};
     {
         std::lock_guard lock (executor_mutex ());
-        ++executor_owner_count ();
         auto &executor = executor_instance ();
         if (executor_shutdown_requested () && executor) {
             executor_fast_path ().store (nullptr, std::memory_order_release);
             stopped_executor = executor.get ();
+            retired_dispatcher = executor->completion_dispatcher ();
+            executor->bind_completion_dispatcher ({});
             retired_executors ().push_back (std::move (executor));
         }
         if (executor) {
             executor->bind_completion_dispatcher (std::move (dispatcher));
+            ++executor_owner_count ();
             return;
         }
         executor_shutdown_requested () = false;
         configured_worker_count () = worker_count;
         auto &configured = ensure_executor_locked ();
         configured.bind_completion_dispatcher (std::move (dispatcher));
+        ++executor_owner_count ();
     }
     if (stopped_executor != nullptr) {
         stopped_executor->drain ();
@@ -180,6 +184,7 @@ void configure_handler_coroutine_executor (std::size_t worker_count,
 void shutdown_handler_coroutine_executor () noexcept
 {
     coroutine_executor_t *executor = nullptr;
+    detail::completion_dispatcher_borrow_t retired_dispatcher{};
     {
         std::lock_guard lock (executor_mutex ());
         auto &owners = executor_owner_count ();
@@ -193,6 +198,8 @@ void shutdown_handler_coroutine_executor () noexcept
         executor_fast_path ().store (nullptr, std::memory_order_release);
         if (auto &instance = executor_instance ()) {
             executor = instance.get ();
+            retired_dispatcher = instance->completion_dispatcher ();
+            instance->bind_completion_dispatcher ({});
             retired_executors ().push_back (std::move (instance));
         }
     }
