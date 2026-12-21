@@ -74,7 +74,8 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     // Upper 32 bits: reservedSupplyPermits; lower 32 bits: queuedApplicationJobs.
     private final java.util.concurrent.atomic.AtomicLong permitSplit =
             new java.util.concurrent.atomic.AtomicLong();
-    private long permitsInUse;
+    // Dekker flag: true whenever close, waiters, or PAUSED pressure requires release() slow path.
+    private volatile boolean slowReleaseRequired;
     private long peakPermitsInUse;
     private long localWaiters;
     private boolean localBacklogLogged;
@@ -175,6 +176,7 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         Objects.requireNonNull(origin, "origin");
         PressureSnapshot transition = null;
         Permit permit = null;
+        Grant grant = null;
         CompletionStage<Permit> result = null;
         long warning = 0;
         synchronized (lock) {
@@ -190,10 +192,18 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                 waiters.addLast(waiter);
                 capacityWaitCount = saturatingIncrement(capacityWaitCount);
                 warning = updateLocalWaitersUnderLock(origin, 1);
+                slowReleaseRequired = true;
+                VarHandle.fullFence();
+                if (permitsInUse(permitSplit.get()) < effectiveLimit) {
+                    grant = grantOldestUnderLock();
+                    transition = evaluatePressureUnderLock();
+                }
+                updateSlowReleaseFlagUnderLock();
                 result = waiter.future;
             }
         }
         notifyPressureTransition(transition);
+        finishGrant(grant);
         if (warning != 0) logLocalBacklog(warning);
         return result != null ? result : CompletableFuture.completedFuture(permit);
     }
@@ -276,9 +286,18 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
             if (waiting) {
                 capacityWaitCount = saturatingIncrement(capacityWaitCount);
                 warning = updateLocalWaitersUnderLock(origin, 1);
-            } else waiter.durationRecorded = true;
-            grant = waiting ? null : grantOldestUnderLock();
+                slowReleaseRequired = true;
+                VarHandle.fullFence();
+                grant =
+                        permitsInUse(permitSplit.get()) < effectiveLimit
+                                ? grantOldestUnderLock()
+                                : null;
+            } else {
+                waiter.durationRecorded = true;
+                grant = grantOldestUnderLock();
+            }
             transition = evaluatePressureUnderLock();
+            updateSlowReleaseFlagUnderLock();
         }
         notifyPressureTransition(transition);
         finishGrant(grant);
@@ -388,13 +407,12 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         PressureSnapshot transition;
         synchronized (lock) {
             permitSplit.addAndGet(-((long) unused << 32));
-            permitsInUse -= unused;
             // As many grants as releases, the same as one release per unused permit.
             Grant grant;
             for (int granted = 0;
                     granted < unused
                             && !closed
-                            && permitsInUse < effectiveLimit
+                            && permitsInUse(permitSplit.get()) < effectiveLimit
                             && (grant = grantOldestUnderLock()) != null;
                     granted++) {
                 if (grants == null) grants = new ArrayList<>();
@@ -471,6 +489,8 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     public Snapshot snapshot() {
         synchronized (lock) {
             long split = permitSplit.get();
+            long reserved = split >>> 32;
+            long queued = split & QUEUED_MASK;
             return new Snapshot(
                     configuredProfile,
                     configuredManualMax,
@@ -480,9 +500,9 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                     effectiveLimit,
                     pausePermitCount,
                     resumePermitCount,
-                    split >>> 32,
-                    split & QUEUED_MASK,
-                    permitsInUse,
+                    reserved,
+                    queued,
+                    reserved + queued,
                     peakPermitsInUse,
                     pressureState,
                     currentPauseDurationUnderLock(),
@@ -495,7 +515,7 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     public void resetMetrics() {
         synchronized (lock) {
             metricsEpoch = saturatingIncrement(metricsEpoch);
-            peakPermitsInUse = permitsInUse;
+            peakPermitsInUse = permitsInUse(permitSplit.get());
             capacityWaitCount = 0;
             capacityWaitDurationNanos = 0;
             pausedTransitionCount = 0;
@@ -517,6 +537,8 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                 return;
             }
             closed = true;
+            slowReleaseRequired = true;
+            VarHandle.fullFence();
             // Fence registration and detach current targets at the same
             // linearization point as queue close. This only sets close flags;
             // each socket owner joins its registration before native close.
@@ -600,17 +622,38 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         publishPressureMetrics();
     }
 
+    private static long permitsInUse(long split) {
+        return (split >>> 32) + (split & QUEUED_MASK);
+    }
+
+    private void updateSlowReleaseFlagUnderLock() {
+        slowReleaseRequired =
+                closed
+                        || !waiters.isEmpty()
+                        || pressureState != ZLinkApplicationJobQueuePressureState.RUNNING;
+    }
+
     private PressureSnapshot evaluatePressureUnderLock() {
+        long inUse = permitsInUse(permitSplit.get());
         ZLinkApplicationJobQueuePressureState next = pressureState;
         if (pressureState == ZLinkApplicationJobQueuePressureState.RUNNING
-                && permitsInUse >= pausePermitCount) {
+                && inUse >= pausePermitCount) {
             next = ZLinkApplicationJobQueuePressureState.PAUSED;
         } else if (pressureState == ZLinkApplicationJobQueuePressureState.PAUSED
-                && permitsInUse <= resumePermitCount) {
+                && inUse <= resumePermitCount) {
             next = ZLinkApplicationJobQueuePressureState.RUNNING;
         }
         if (next == pressureState) {
+            updateSlowReleaseFlagUnderLock();
             return null;
+        }
+        if (next == ZLinkApplicationJobQueuePressureState.PAUSED) {
+            slowReleaseRequired = true;
+            VarHandle.fullFence();
+            if (permitsInUse(permitSplit.get()) <= resumePermitCount) {
+                updateSlowReleaseFlagUnderLock();
+                return null;
+            }
         }
         long now = nanoTime.getAsLong();
         pressureState = next;
@@ -628,6 +671,7 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
             pausedAtNanos = -1;
             cumulativePauseStartedAtNanos = -1;
         }
+        updateSlowReleaseFlagUnderLock();
         return pressureSnapshotUnderLock();
     }
 
@@ -715,7 +759,7 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
      * rotation budget, batch claim) and the FIFO join's wait decision use it.
      */
     private boolean admitsNowUnderLock() {
-        return !closed && waiters.isEmpty() && permitsInUse < effectiveLimit;
+        return !closed && waiters.isEmpty() && permitsInUse(permitSplit.get()) < effectiveLimit;
     }
 
     /** Counts one reservation when {@link #admitsNowUnderLock()} admits it. */
@@ -729,7 +773,7 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
 
     /** Reserves one permit for a waiter the FIFO already chose. */
     private Permit reserveUnderLock() {
-        if (permitsInUse >= effectiveLimit) {
+        if (permitsInUse(permitSplit.get()) >= effectiveLimit) {
             throw new IllegalStateException("Application Job Queue oversubscribed");
         }
         countReservationUnderLock();
@@ -737,9 +781,8 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     }
 
     private void countReservationUnderLock() {
-        permitSplit.addAndGet(RESERVED_UNIT);
-        permitsInUse++;
-        peakPermitsInUse = Math.max(peakPermitsInUse, permitsInUse);
+        long afterSplit = permitSplit.addAndGet(RESERVED_UNIT);
+        peakPermitsInUse = Math.max(peakPermitsInUse, permitsInUse(afterSplit));
     }
 
     private void queued(Permit permit) {
@@ -755,14 +798,33 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         if (previous == PermitState.RELEASED) {
             return;
         }
-        Grant grant;
+        permitSplit.addAndGet(previous == PermitState.RESERVED ? -RESERVED_UNIT : -1L);
+        if (!slowReleaseRequired) {
+            return;
+        }
+        Grant firstGrant = null;
+        ArrayList<Grant> extraGrants = null;
         PressureSnapshot transition;
         synchronized (lock) {
-            grant = releaseUnderLock(previous);
+            Grant grant;
+            while (!closed
+                    && permitsInUse(permitSplit.get()) < effectiveLimit
+                    && (grant = grantOldestUnderLock()) != null) {
+                if (firstGrant == null) {
+                    firstGrant = grant;
+                } else {
+                    if (extraGrants == null) extraGrants = new ArrayList<>();
+                    extraGrants.add(grant);
+                }
+            }
             transition = evaluatePressureUnderLock();
+            updateSlowReleaseFlagUnderLock();
         }
         notifyPressureTransition(transition);
-        finishGrant(grant);
+        finishGrant(firstGrant);
+        if (extraGrants != null) {
+            extraGrants.forEach(ZLinkApplicationJobQueue::finishGrant);
+        }
     }
 
     private void abandonReservation(Permit permit) {
@@ -776,17 +838,12 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
             if (!permit.claimAbandon()) {
                 return;
             }
-            grant = releaseUnderLock(PermitState.RESERVED);
+            permitSplit.addAndGet(-RESERVED_UNIT);
+            grant = closed ? null : grantOldestUnderLock();
             transition = evaluatePressureUnderLock();
         }
         notifyPressureTransition(transition);
         finishGrant(grant);
-    }
-
-    private Grant releaseUnderLock(PermitState previous) {
-        permitSplit.addAndGet(previous == PermitState.RESERVED ? -RESERVED_UNIT : -1L);
-        permitsInUse--;
-        return closed ? null : grantOldestUnderLock();
     }
 
     private Grant grantOldestUnderLock() {
@@ -846,6 +903,7 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                 waiter.state = WaiterState.CANCELLED;
                 granted = waiter.permit;
             }
+            updateSlowReleaseFlagUnderLock();
         }
         if (granted != null) {
             granted.close();
