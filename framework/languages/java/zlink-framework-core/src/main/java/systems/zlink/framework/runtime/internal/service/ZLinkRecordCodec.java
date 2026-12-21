@@ -58,17 +58,33 @@ public final class ZLinkRecordCodec {
     }
 
     public static Ranges decode(ByteBuffer record) {
-        ByteBuffer input = record.slice().order(ByteOrder.BIG_ENDIAN);
-        if (input.remaining() < PREFIX_BYTES) throw invalid("record prefix is truncated");
-        int kind = Byte.toUnsignedInt(input.get());
+        int base = record.position();
+        int remaining = record.remaining();
+        if (remaining < PREFIX_BYTES) throw invalid("record prefix is truncated");
+        int kind = Byte.toUnsignedInt(record.get(base));
         if (kind != SERVICE && kind != CHANNEL) throw invalid("unknown record kind " + kind);
-        int headBytes = input.getInt();
-        if (headBytes < 0 || headBytes > input.remaining()) {
+        int headBytes = readBigEndianInt(record, base + 1);
+        if (headBytes < 0 || headBytes > remaining - PREFIX_BYTES) {
             throw invalid("record head length exceeds the part");
         }
-        ByteBuffer head = input.slice(input.position(), headBytes).asReadOnlyBuffer();
-        input.position(input.position() + headBytes);
-        return new Ranges(kind, head, input.slice().asReadOnlyBuffer());
+        int headOffset = base + PREFIX_BYTES;
+        int payloadOffset = headOffset + headBytes;
+        int payloadBytes = remaining - PREFIX_BYTES - headBytes;
+        boolean readOnly = record.isReadOnly();
+        ByteBuffer head = record.slice(headOffset, headBytes);
+        ByteBuffer payload = record.slice(payloadOffset, payloadBytes);
+        if (!readOnly) {
+            head = head.asReadOnlyBuffer();
+            payload = payload.asReadOnlyBuffer();
+        }
+        return new Ranges(kind, head, payload);
+    }
+
+    private static int readBigEndianInt(ByteBuffer buffer, int offset) {
+        return ((buffer.get(offset) & 0xFF) << 24)
+                | ((buffer.get(offset + 1) & 0xFF) << 16)
+                | ((buffer.get(offset + 2) & 0xFF) << 8)
+                | (buffer.get(offset + 3) & 0xFF);
     }
 
     public static byte[] serviceBytes(MessageLite head, ByteBuffer payload) {
