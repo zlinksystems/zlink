@@ -66,12 +66,17 @@ void zlink::dealer_t::xattach_pipe (pipe_t *pipe_, bool subscribe_to_all_, bool 
         errno_assert (rc == 0);
     }
 
+    uint32_t initial_weight = 100;
+    const bool has_initial_weight =
+      pipe_->initial_peer_weight (&initial_weight);
     _fq.attach (pipe_);
-    _lb.attach (pipe_);
+    _lb.attach (pipe_, initial_weight);
     pipe_t *const peer = pipe_->get_peer ();
     if (!peer || peer->is_session_pipe ())
         mark_private_inbound_possible ();
     remember_request_route (pipe_, _lb.weight (pipe_));
+    if (has_initial_weight && initial_weight != 100)
+        emit_peer_weight_changed (pipe_, initial_weight);
     apply_recorded_peer_weight (pipe_);
     // Paired pipes remain held here and publish from the one pair-ready resync;
     // unpaired network/inproc pipes publish at their normal attach boundary.
