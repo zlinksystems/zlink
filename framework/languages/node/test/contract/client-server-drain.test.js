@@ -496,7 +496,7 @@ test('Arriving request during drain receives Rejected, and after server queue st
   await sockets.dispose();
 });
 
-test('M1: requests already queued before drain/fencing complete normally while post-drain/fencing/stopped arrivals are rejected', async () => {
+test('requests already queued before drain/fencing complete normally while post-drain/fencing/stopped arrivals are rejected', async () => {
   const {
     ZLinkChannelReceiveLoop,
     ChannelDispatchQueue
