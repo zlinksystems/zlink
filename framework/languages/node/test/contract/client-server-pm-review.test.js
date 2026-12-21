@@ -1133,20 +1133,75 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       { serverRoutingId: 'srv-lh-2', weight: 400, state: 'serving' }
     ]);
 
+    // Stale ConnectionReady and Disconnected from closed connection 1 must not clobber connection 2.
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.ConnectionReady,
+      readyEdge: true,
+      routingId: 'srv-lh-1',
+      remoteAddr: 'tcp://localhost:9977',
+      localAddr: '',
+      value: 1n,
+      connectionId: 1n
+    });
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.Disconnected,
+      readyEdge: false,
+      routingId: 'srv-lh-1',
+      remoteAddr: 'tcp://localhost:9977',
+      localAddr: '',
+      value: 0n,
+      connectionId: 1n
+    });
+    assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
+      { serverRoutingId: 'srv-lh-2', weight: 400, state: 'serving' }
+    ]);
+
+    // Reconnect race (a): PeerAdmissionChanged(C3, 50) arrives BEFORE Disconnected(C2), then ConnectionReady(C3).
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.PeerAdmissionChanged,
+      readyEdge: false,
+      routingId: 'srv-lh-2b',
+      remoteAddr: 'tcp://localhost:9977',
+      localAddr: '',
+      value: 50n,
+      connectionId: 3n
+    });
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.Disconnected,
+      readyEdge: false,
+      routingId: 'srv-lh-2',
+      remoteAddr: 'tcp://localhost:9977',
+      localAddr: '',
+      value: 0n,
+      connectionId: 2n
+    });
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.ConnectionReady,
+      readyEdge: true,
+      routingId: 'srv-lh-2b',
+      remoteAddr: 'tcp://localhost:9977',
+      localAddr: '',
+      value: 1n,
+      connectionId: 3n
+    });
+    assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
+      { serverRoutingId: 'srv-lh-2b', weight: 50, state: 'serving' }
+    ]);
+
     // CI2-2: Core v1.32.0 (before 31723f7418) reports resolved numeric loopback IP
     // (tcp://127.0.0.1:<port> or tcp://[::1]:<port>) in reconnect monitor events
     // for a manual connect intent registered as tcp://localhost:<port>.
     emitMonitor({
       nativeEvent: ZLinkSocketNativeEventType.Disconnected,
       readyEdge: false,
-      routingId: 'srv-lh-2',
+      routingId: 'srv-lh-2b',
       remoteAddr: 'tcp://127.0.0.1:9977',
       localAddr: '',
       value: 0n,
-      connectionId: 2n
+      connectionId: 3n
     });
     assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
-      { serverRoutingId: 'srv-lh-2', weight: 100, state: 'disconnected' }
+      { serverRoutingId: 'srv-lh-2b', weight: 100, state: 'disconnected' }
     ]);
 
     emitMonitor({
@@ -1156,7 +1211,7 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       remoteAddr: 'tcp://127.0.0.1:9977',
       localAddr: '',
       value: 500n,
-      connectionId: 3n
+      connectionId: 4n
     });
     emitMonitor({
       nativeEvent: ZLinkSocketNativeEventType.ConnectionReady,
@@ -1165,7 +1220,7 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       remoteAddr: 'tcp://127.0.0.1:9977',
       localAddr: '',
       value: 1n,
-      connectionId: 3n
+      connectionId: 4n
     });
     assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
       { serverRoutingId: 'srv-lh-3', weight: 500, state: 'serving' }
@@ -1179,7 +1234,7 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       remoteAddr: 'tcp://[::1]:9977',
       localAddr: '',
       value: 0n,
-      connectionId: 3n
+      connectionId: 4n
     });
     emitMonitor({
       nativeEvent: ZLinkSocketNativeEventType.ConnectionReady,
@@ -1188,7 +1243,7 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       remoteAddr: 'tcp://[::1]:9977',
       localAddr: '',
       value: 1n,
-      connectionId: 4n
+      connectionId: 5n
     });
     emitMonitor({
       nativeEvent: ZLinkSocketNativeEventType.PeerAdmissionChanged,
@@ -1197,7 +1252,7 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       remoteAddr: 'tcp://[::1]:9977',
       localAddr: '',
       value: 600n,
-      connectionId: 4n
+      connectionId: 5n
     });
     assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
       { serverRoutingId: 'srv-lh-4', weight: 600, state: 'serving' }
@@ -1212,7 +1267,7 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       remoteAddr: 'tcp://127.0.0.1:9977',
       localAddr: '',
       value: 1n,
-      connectionId: 5n
+      connectionId: 6n
     });
     assert.deepEqual(sockets.clientServerActiveTargets('orders'), []);
   } finally {
