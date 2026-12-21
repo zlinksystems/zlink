@@ -4053,7 +4053,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_zlink_framework_test(
     test_cpp_framework_channel_shutdown_reply_timeout
     tests/Zlink.Framework.UnitTests/test_cpp_framework_channel_shutdown_reply_timeout.cpp
-    "framework-unit;framework-regression;channel;reply;shutdown")
+    "framework-unit;framework-regression;channel;reply;termination")
   target_compile_definitions(test_cpp_framework_channel_shutdown_reply_timeout PRIVATE
     ZLINK_FRAMEWORK_CPP_SOURCE_DIR="${ZLINK_FRAMEWORK_CPP_DIR}")
   target_include_directories(test_cpp_framework_channel_shutdown_reply_timeout PRIVATE

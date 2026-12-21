@@ -10,6 +10,7 @@
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/channels/channel_socket_options.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/protocol/record_envelope.hpp"
 
 #include <zlink/Contracts/Core/context.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>
@@ -291,9 +292,9 @@ TEST (ChannelShutdownReplyTimeout, DrainWithPositiveDeadlineDeliversLiveClientRe
     ASSERT_TRUE (wait_for_monitor_event (monitor, zlink::monitor_event::connection_ready, 2s));
 
     auto parts = encode_request (serializers, channel_name, 41, "live-drain-reply");
-    zlink::message_t header = parts[0];
-    zlink::message_t body = parts[1];
-    auto pending = client.request ().message (header).message (body).timeout (5s).async ().reply;
+    auto record = zlink::framework::runtime::protocol::encode_record_parts (
+      zlink::framework::runtime::protocol::record_kind_t::channel, parts.items ());
+    auto pending = client.request ().message (record).timeout (5s).async ().reply;
 
     ASSERT_TRUE (state.wait_until_entered (1, 2s));
 
@@ -303,14 +304,17 @@ TEST (ChannelShutdownReplyTimeout, DrainWithPositiveDeadlineDeliversLiveClientRe
     state.release ();
 
     const auto response = await_reply_parts (std::move (pending)).result ();
-    ASSERT_TRUE (response && response.value ().size () == 2);
+    ASSERT_TRUE (response && response.value ().size () == 1);
+    const auto record_view = zlink::framework::runtime::protocol::decode_record (
+      response.value (), zlink::framework::runtime::protocol::record_kind_t::channel);
     const auto reply_header =
       zlink::framework::runtime::messaging::envelope_codec_t{}.decode_header (
-        response.value ().front (), false);
+        record_view.head, false);
     ASSERT_TRUE (reply_header);
     EXPECT_EQ (zlink::framework::runtime::messaging::message_kind_t::response,
                reply_header.value ().kind);
-    EXPECT_EQ ("42", response.value ()[1].to_string ());
+    EXPECT_EQ ("42", std::string (reinterpret_cast<const char *> (record_view.payload.data ()),
+                                  record_view.payload.size ()));
 
     EXPECT_TRUE (host.wait_for_accepted_callbacks_until (drain_deadline));
     host.request_stop ();
@@ -368,10 +372,9 @@ TEST (ChannelShutdownReplyTimeout, DisconnectedClientHeldRequestsShutdownWithinS
         for (std::size_t index = 0; index < request_count; ++index) {
             auto parts = encode_request (serializers, channel_name, static_cast<int> (index),
                                          "disc-reply-" + std::to_string (index));
-            zlink::message_t header = parts[0];
-            zlink::message_t body = parts[1];
-            pending.push_back (
-              client.request ().message (header).message (body).timeout (5s).async ().reply);
+            auto record = zlink::framework::runtime::protocol::encode_record_parts (
+              zlink::framework::runtime::protocol::record_kind_t::channel, parts.items ());
+            pending.push_back (client.request ().message (record).timeout (5s).async ().reply);
         }
 
         // Ensure at least one request has entered the held handler before
