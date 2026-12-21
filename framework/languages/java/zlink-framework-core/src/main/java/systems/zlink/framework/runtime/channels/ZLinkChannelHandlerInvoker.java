@@ -66,11 +66,15 @@ final class ZLinkChannelHandlerInvoker {
 
     <T> CompletionStage<T> executeHandler(Supplier<CompletionStage<T>> operation) {
         try {
-            return ZLinkFlowContext.propagate(
-                    Objects.requireNonNull(operation.get(), "handler stage"));
+            return finishExecuteHandler(Objects.requireNonNull(operation.get(), "handler stage"));
         } catch (RuntimeException error) {
             return CompletableFuture.failedFuture(error);
         }
+    }
+
+    <T> CompletionStage<T> finishExecuteHandler(CompletionStage<T> stage) {
+        CompletionStage<T> nonNull = Objects.requireNonNull(stage, "handler stage");
+        return ZLinkFlowContext.current() == null ? nonNull : ZLinkFlowContext.propagate(nonNull);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -453,15 +457,28 @@ final class ZLinkChannelHandlerInvoker {
         if (filterTypes.isEmpty()) {
             var activation = ZLinkHandlerInstanceOwner.openActivation(handlerFactory, handlerType);
             Object handler = ZLinkHandlerInstanceOwner.createSingle(activation, handlerType);
+            CompletionStage<T> stage;
             try {
-                return invokeHandlerCore(
-                                handler, invocation, message, context, beforeHandler, mapper)
-                        .whenComplete(
-                                (ignored, failure) ->
-                                        ZLinkHandlerInstanceOwner.closeSingle(activation, handler));
-            } catch (RuntimeException failure) {
+                stage =
+                        invokeHandlerCore(
+                                handler, invocation, message, context, beforeHandler, mapper);
+                if (!(stage instanceof CompletableFuture<T> cf && cf.isDone())) {
+                    return stage.whenComplete(
+                            (ignored, failure) ->
+                                    ZLinkHandlerInstanceOwner.closeSingle(activation, handler));
+                }
+            } catch (RuntimeException | Error failure) {
                 ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
                 throw failure;
+            }
+            try {
+                ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
+                return stage;
+            } catch (Throwable closeFailure) {
+                if (stage instanceof CompletableFuture<T> cf && cf.isCompletedExceptionally()) {
+                    return cf;
+                }
+                return CompletableFuture.failedFuture(closeFailure);
             }
         }
         return withDispatchHandlers(
