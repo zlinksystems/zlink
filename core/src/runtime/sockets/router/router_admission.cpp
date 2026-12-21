@@ -345,9 +345,11 @@ bool router_t::adopt_peer_routing_id (pipe_t *pipe_, blob_t routing_id_,
             zlink_assert (!is_selected_pipe (pipe_));
             pipe_->set_router_socket_routing_id (
               standby_routing_id);
+            uint32_t initial_weight = 100;
+            (void) pipe_->initial_peer_weight (&initial_weight);
             add_out_pipe (
               ZLINK_MOVE (standby_routing_id), pipe_,
-              locally_initiated_);
+              locally_initiated_, initial_weight);
             _standby_pipes.ZLINK_MAP_INSERT_OR_EMPLACE (
               pipe_, ZLINK_MOVE (original_routing_id));
             return true;
@@ -398,7 +400,10 @@ bool router_t::adopt_peer_routing_id (pipe_t *pipe_, blob_t routing_id_,
 
     zlink_assert (!is_selected_pipe (pipe_));
     pipe_->set_router_socket_routing_id (routing_id_);
-    add_out_pipe (ZLINK_MOVE (routing_id_), pipe_, locally_initiated_);
+    uint32_t initial_weight = 100;
+    (void) pipe_->initial_peer_weight (&initial_weight);
+    add_out_pipe (ZLINK_MOVE (routing_id_), pipe_, locally_initiated_,
+                  initial_weight);
     pipe_->publish_router_route_binding (next_route_generation ());
     zlink_assert (is_selected_pipe (pipe_));
     zlink_assert (lookup_out_pipe (pipe_->get_routing_id ())->pipe == pipe_);
