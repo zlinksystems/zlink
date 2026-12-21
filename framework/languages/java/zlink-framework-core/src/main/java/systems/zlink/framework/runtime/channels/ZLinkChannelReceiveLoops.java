@@ -47,13 +47,15 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                 java.util.Objects.requireNonNull(applicationJobQueue, "applicationJobQueue");
     }
 
-    @FunctionalInterface
     interface RequestHandler {
         /**
          * Handles one received record with its reserved permit. Returns {@code true} when ownership
          * of both {@code received} and {@code permit} transferred to a queued record.
          */
         boolean handle(Received received, ZLinkApplicationJobQueue.Permit permit);
+
+        /** Flushes any records staged during the current receive batch. */
+        default void flushBatch() {}
     }
 
     void startRequest(
@@ -95,7 +97,13 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
 
                     @Override
                     void batchBoundary() {
+                        dispatch.flushBatch();
                         drainMonitor();
+                    }
+
+                    @Override
+                    void flushPending() {
+                        dispatch.flushBatch();
                     }
 
                     @Override
@@ -394,6 +402,7 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                 batchBoundary();
                 return true;
             } finally {
+                flushPending();
                 if (first != null) {
                     first.abandonReservation();
                 }
@@ -424,6 +433,8 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
         abstract long receiveOne();
 
         void batchBoundary() {}
+
+        void flushPending() {}
     }
 
     private ZLinkApplicationJobQueue.Permit reserveBeforeReceive(ReceiveLoop loop) {

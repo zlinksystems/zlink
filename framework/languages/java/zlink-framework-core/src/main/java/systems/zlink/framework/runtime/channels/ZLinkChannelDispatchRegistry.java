@@ -133,6 +133,59 @@ final class ZLinkChannelDispatchRegistry {
         return internalQueues.get(channelName);
     }
 
+    ZLinkApplicationExecutionScheduler.ChannelRecord stageClientServer(
+            ZLinkClientServerServerState serverState,
+            Received received,
+            ZLinkApplicationJobQueue.Permit permit,
+            java.util.function.Function<
+                            ZLinkApplicationExecutionScheduler.ChannelRecord, CompletionStage<Void>>
+                    operation,
+            ZLinkApplicationExecutionScheduler.FailureHandler onFailure) {
+        if (!handlerDrains.tryAcquire("channels")) {
+            return null;
+        }
+        if (serverState != null && !serverState.isAcceptingWork()) {
+            handlerDrains.release("channels");
+            return null;
+        }
+        return new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                received,
+                permit,
+                handlerDrains,
+                "channels",
+                scheduler.executor(),
+                operation,
+                onFailure);
+    }
+
+    int flushClientServerBatch(
+            ZLinkApplicationExecutionScheduler.Owner owner,
+            List<ZLinkApplicationExecutionScheduler.ChannelRecord> batch,
+            java.util.function.Consumer<ZLinkApplicationExecutionScheduler.ChannelRecord>
+                    onRejected) {
+        int count = batch.size();
+        if (count == 0) {
+            return 0;
+        }
+        int accepted;
+        try {
+            accepted = owner.offerClientServerBatch(batch);
+        } catch (RuntimeException | Error failure) {
+            for (int i = 0; i < count; i++) {
+                onRejected.accept(batch.get(i));
+            }
+            batch.clear();
+            throw failure;
+        }
+        if (accepted == 0) {
+            for (int i = 0; i < count; i++) {
+                onRejected.accept(batch.get(i));
+            }
+        }
+        batch.clear();
+        return accepted;
+    }
+
     boolean enqueueClientServer(
             ZLinkApplicationExecutionScheduler.Owner owner,
             ZLinkClientServerServerState serverState,

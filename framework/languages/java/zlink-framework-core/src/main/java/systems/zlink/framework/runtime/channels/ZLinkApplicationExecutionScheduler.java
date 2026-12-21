@@ -94,6 +94,44 @@ final class ZLinkApplicationExecutionScheduler {
             return true;
         }
 
+        int offerClientServerBatch(java.util.List<ChannelRecord> records) {
+            int count = records.size();
+            if (count == 0) return 0;
+            Slot firstWake = null;
+            java.util.ArrayList<Slot> extraWakes = null;
+            synchronized (ZLinkApplicationExecutionScheduler.this) {
+                if (closingAdmissionSealed) return 0;
+                if (pending.isEmpty()) ready.addLast(this);
+                for (int i = 0; i < count; i++) {
+                    pending.addLast(records.get(i));
+                }
+                int toWake = Math.min(count, idle.size());
+                for (int i = 0; i < toWake; i++) {
+                    Slot slot = reserveOneLocked();
+                    if (slot == null) break;
+                    if (firstWake == null) {
+                        firstWake = slot;
+                    } else {
+                        if (extraWakes == null) {
+                            extraWakes = new java.util.ArrayList<>(toWake - 1);
+                        }
+                        extraWakes.add(slot);
+                    }
+                }
+            }
+            for (int i = 0; i < count; i++) {
+                ZLinkApplicationJobQueue.Permit permit = records.get(i).currentPermit();
+                if (permit != null) permit.queued();
+            }
+            if (firstWake != null) firstWake.submit();
+            if (extraWakes != null) {
+                for (int i = 0; i < extraWakes.size(); i++) {
+                    extraWakes.get(i).submit();
+                }
+            }
+            return count;
+        }
+
         private Record offer(
                 Supplier<CompletionStage<Void>> operation, CompletableFuture<Void> admission) {
             Record record;

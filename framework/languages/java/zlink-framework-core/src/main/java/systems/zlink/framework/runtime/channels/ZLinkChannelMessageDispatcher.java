@@ -78,6 +78,59 @@ final class ZLinkChannelMessageDispatcher {
      * rejected/closed (in which case {@code received} is already closed and the caller abandons
      * {@code permit}).
      */
+    ZLinkApplicationExecutionScheduler.ChannelRecord stageClientServerRaw(
+            String channelName, Received received, ZLinkApplicationJobQueue.Permit permit) {
+        ZLinkApplicationExecutionScheduler.Owner owner = registry.clientServerQueue(channelName);
+        ZLinkClientServerServerState serverState = serverStates.apply(channelName);
+        if (owner != null) {
+            var record =
+                    registry.stageClientServer(
+                            serverState,
+                            received,
+                            permit,
+                            r -> executeClientServerRaw(channelName, r),
+                            (r, current, failure) ->
+                                    handleClientServerFailure(channelName, r, current, failure));
+            if (record != null) {
+                return record;
+            }
+        }
+        try (received) {
+            replyClientServerShutdownIfReplyable(channelName, received);
+        }
+        return null;
+    }
+
+    int flushClientServerBatch(
+            String channelName,
+            java.util.List<ZLinkApplicationExecutionScheduler.ChannelRecord> batch) {
+        if (batch.isEmpty()) {
+            return 0;
+        }
+        ZLinkApplicationExecutionScheduler.Owner owner = registry.clientServerQueue(channelName);
+        if (owner == null) {
+            for (int i = 0; i < batch.size(); i++) {
+                rejectStagedClientServer(channelName, batch.get(i));
+            }
+            batch.clear();
+            return 0;
+        }
+        return registry.flushClientServerBatch(
+                owner, batch, record -> rejectStagedClientServer(channelName, record));
+    }
+
+    private void rejectStagedClientServer(
+            String channelName, ZLinkApplicationExecutionScheduler.ChannelRecord record) {
+        try {
+            Received current = record.received();
+            if (current != null) {
+                replyClientServerShutdownIfReplyable(channelName, current);
+            }
+        } finally {
+            record.finish(null);
+        }
+    }
+
     boolean dispatchClientServerRaw(
             String channelName, Received received, ZLinkApplicationJobQueue.Permit permit) {
         ZLinkApplicationExecutionScheduler.Owner owner = registry.clientServerQueue(channelName);

@@ -1,0 +1,129 @@
+package systems.zlink.framework.runtime.channels;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.Test;
+
+import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.OptionalLong;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Verifies batch enqueue behavior for ClientServer records in {@link
+ * ZLinkApplicationExecutionScheduler.Owner#offerClientServerBatch(List)} and leak-free rejection
+ * when admission is sealed.
+ */
+final class ZLinkClientServerBatchEnqueueTest {
+    private static final int BATCH_SIZE = 32;
+    private static final CompletableFuture<Void> DONE = CompletableFuture.completedFuture(null);
+
+    @Test
+    void offerClientServerBatchEnqueuesAllRecordsBeforeWakingAndPreservesFifo() throws Exception {
+        var submitted = new ArrayList<Runnable>();
+        var scheduler = new ZLinkApplicationExecutionScheduler(submitted::add, 2);
+        var owner = scheduler.register();
+        try (var queue =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(BATCH_SIZE * 2L),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(2, null, null, 2))) {
+            var order = new ArrayList<Integer>(BATCH_SIZE);
+            var batch = new ArrayList<ZLinkApplicationExecutionScheduler.ChannelRecord>(BATCH_SIZE);
+            for (int i = 0; i < BATCH_SIZE; i++) {
+                final int id = i;
+                var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+                batch.add(
+                        new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                                null,
+                                permit,
+                                null,
+                                null,
+                                submitted::add,
+                                r -> {
+                                    order.add(id);
+                                    return DONE;
+                                },
+                                null));
+            }
+
+            assertEquals(BATCH_SIZE, owner.offerClientServerBatch(batch));
+            // Both idle slots should be woken exactly once (2 submissions for 32 records).
+            assertEquals(2, submitted.size());
+            assertEquals(0, scheduler.idle.size());
+
+            // All permits must now be marked queued (0 reserved, 32 queued).
+            var snap = queue.snapshot();
+            assertEquals(0L, snap.reservedSupplyPermits());
+            assertEquals(BATCH_SIZE, snap.queuedApplicationJobs());
+            assertEquals(BATCH_SIZE, snap.permitsInUse());
+
+            for (int i = 0; i < submitted.size(); i++) {
+                submitted.get(i).run();
+            }
+
+            assertEquals(BATCH_SIZE, order.size());
+            assertEquals(2, scheduler.idle.size());
+            assertTrue(scheduler.ready.isEmpty());
+            assertEquals(0L, queue.snapshot().permitsInUse());
+        }
+    }
+
+    @Test
+    void sealedBatchRejectionReleasesAllPermitsAndDrainClaims() throws Exception {
+        var submitted = new ArrayList<Runnable>();
+        var scheduler = new ZLinkApplicationExecutionScheduler(submitted::add, 2);
+        var owner = scheduler.register();
+        var drains = new ZLinkMeshDrainCoordinator(List.of("channels"));
+        var rejectedCount = new AtomicInteger();
+
+        try (var queue =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(BATCH_SIZE),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(2, null, null, 2))) {
+            var batch = new ArrayList<ZLinkApplicationExecutionScheduler.ChannelRecord>(BATCH_SIZE);
+            for (int i = 0; i < BATCH_SIZE; i++) {
+                assertTrue(drains.tryAcquire("channels"));
+                var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+                batch.add(
+                        new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                                null,
+                                permit,
+                                drains,
+                                "channels",
+                                submitted::add,
+                                r -> DONE,
+                                null));
+            }
+
+            owner.sealClosingAdmission();
+            var barrier = drains.sealAndAwaitZero("channels").toCompletableFuture();
+            assertFalse(barrier.isDone());
+
+            assertEquals(0, owner.offerClientServerBatch(batch));
+            assertEquals(0, submitted.size());
+
+            for (var record : batch) {
+                rejectedCount.incrementAndGet();
+                record.finish(null);
+            }
+            batch.clear();
+
+            assertEquals(BATCH_SIZE, rejectedCount.get());
+            assertEquals(0L, queue.snapshot().permitsInUse());
+            assertEquals(0L, queue.snapshot().reservedSupplyPermits());
+            assertEquals(0L, queue.snapshot().queuedApplicationJobs());
+            barrier.get(2, TimeUnit.SECONDS);
+            assertTrue(barrier.isDone());
+        }
+    }
+}
