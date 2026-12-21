@@ -404,7 +404,7 @@ export class ZLinkSpotActorPacketDispatch {
             this.options.admission?.ownerAdmissionOpen()) === false
         )
           throw createInternalFrameworkException(
-            ZLinkFrameworkInternalErrorKind.RequestRejected,
+            ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
             'Actor handler was rejected because Location owner admission is closed.'
           );
         // A transferred backlog is returned to the Actor queue as one FIFO
