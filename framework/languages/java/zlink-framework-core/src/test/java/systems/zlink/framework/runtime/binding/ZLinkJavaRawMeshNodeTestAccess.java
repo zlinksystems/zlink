@@ -123,6 +123,12 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
             java.util.function.Consumer<Throwable> failure) {
         return ((ZLinkJavaRawSpotNode) node.spotNode())
                 .enqueueRemoteInstanceSpot(
-                        sourceNodeRid, header, metadata, parts, contentType, reply::accept, failure);
+                        sourceNodeRid,
+                        header,
+                        metadata,
+                        parts,
+                        contentType,
+                        reply::accept,
+                        failure);
     }
 }

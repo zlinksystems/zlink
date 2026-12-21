@@ -401,7 +401,8 @@ final class InstanceSpotColdActivationDeadlineTest {
         }
     }
 
-    public static final class PingHandler implements ZLinkSpotPacketHandler<DeadlineInstance, Ping> {
+    public static final class PingHandler
+            implements ZLinkSpotPacketHandler<DeadlineInstance, Ping> {
         @Override
         public CompletionStage<Void> handle(DeadlineInstance spot, Ping message) {
             pingCount.incrementAndGet();
