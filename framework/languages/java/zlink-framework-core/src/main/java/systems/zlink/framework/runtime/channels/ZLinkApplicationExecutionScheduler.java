@@ -337,8 +337,9 @@ final class ZLinkApplicationExecutionScheduler {
 
         @Override
         public void run() {
-            try (var context = ZLinkSuspendInvocationContext.enterSerialExecutionTurn(this);
-                    var job = enterApplicationJob()) {
+            Object previousTurn = ZLinkSuspendInvocationContext.swapSerialExecutionTurn(this);
+            Object previousJob = ZLinkApplicationJobContext.swapDirectPermit(this);
+            try {
                 CompletionStage<Void> completion = operation.apply(this);
                 if (completion instanceof CompletableFuture<Void> completed
                         && completed.state() == java.util.concurrent.Future.State.SUCCESS) {
@@ -348,6 +349,9 @@ final class ZLinkApplicationExecutionScheduler {
                 }
             } catch (RuntimeException | Error failure) {
                 finish(failure);
+            } finally {
+                ZLinkApplicationJobContext.restore(previousJob);
+                ZLinkSuspendInvocationContext.restoreSerialExecutionTurn(previousTurn);
             }
         }
 
