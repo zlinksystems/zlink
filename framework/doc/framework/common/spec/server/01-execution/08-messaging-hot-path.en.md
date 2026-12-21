@@ -390,8 +390,8 @@ completion dispatcher and application worker pools) follow three shared rules.
   ([Handler Turn "13"](02-handler-turn-and-execution-gate.en.md#13-separating-application-progress-from-infrastructure-progress))
   and independent completion progress
   ([Submit And Completion "11"](01-submit-and-completion.en.md#11-the-execution-turn-of-the-completion-callback-implementation)),
-  it allocates at least 1 dedicated worker to each pool while keeping the combined default active
-  worker sum within the cap above.
+  it allocates at least 2 dedicated workers to each split pool; while meeting this per-pool
+  minimum of 2, the combined default active worker sum may exceed the cap above.
 - **S2 — Bounded batch and completion wake-up**: When publishing a batch or delivering completions,
   do not cascade-wake additional idle workers while already-awake workers are sufficient. The number
   of additional workers woken by one publication must not exceed the number of pending independent
