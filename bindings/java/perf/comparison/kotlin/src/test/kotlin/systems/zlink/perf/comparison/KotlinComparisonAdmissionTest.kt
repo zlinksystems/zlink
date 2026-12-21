@@ -3,15 +3,16 @@ package systems.zlink.perf.comparison
 
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -40,38 +41,42 @@ class KotlinComparisonAdmissionTest {
         val stream0SecondIssued = CountDownLatch(1)
 
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
-            // The latches below block this thread, so the window must not run on its event loop.
-            val job = async(Dispatchers.Default) {
-                withTimeout(5000) {
-                    runWindow(
-                        cell,
-                        "measured",
-                        100L,
-                        200L,
-                        Duration.ofSeconds(1),
-                        requests,
-                        sequences,
-                        submitted,
-                        dispatcher,
-                        { body, _ ->
-                            val decoded = Comparison.JSON.readValue(body, EchoRequest::class.java)
-                            val sub = FakePending(decoded)
-                            submissions.add(sub)
-                            bothIssued.countDown()
-                            if (decoded.clientId() == 1 && decoded.sequence() == "2") {
-                                stream1SecondIssued.countDown()
-                            }
-                            if (decoded.clientId() == 0 && decoded.sequence() == "2") {
-                                stream0SecondIssued.countDown()
-                            }
-                            PendingOperation(sub.admitted, sub.reply)
-                        },
-                        now::get,
-                    )
+            // The latches below block this thread, so the window must run on a separate thread.
+            val job =
+                async(dispatcher) {
+                    withTimeout(5000) {
+                        runWindow(
+                            cell,
+                            "measured",
+                            100L,
+                            200L,
+                            Duration.ofSeconds(1),
+                            requests,
+                            sequences,
+                            submitted,
+                            { body, _ ->
+                                val decoded =
+                                    Comparison.JSON.readValue(body, EchoRequest::class.java)
+                                val sub = FakePending(decoded)
+                                submissions.add(sub)
+                                bothIssued.countDown()
+                                if (decoded.clientId() == 1 && decoded.sequence() == "2") {
+                                    stream1SecondIssued.countDown()
+                                }
+                                if (decoded.clientId() == 0 && decoded.sequence() == "2") {
+                                    stream0SecondIssued.countDown()
+                                }
+                                PendingOperation(sub.admitted, sub.reply)
+                            },
+                            now::get,
+                        )
+                    }
                 }
-            }
             try {
-                assertTrue(bothIssued.await(2, TimeUnit.SECONDS), "both streams should submit first")
+                assertTrue(
+                    bothIssued.await(2, TimeUnit.SECONDS),
+                    "both streams should submit first",
+                )
                 val first0 = submissions.first { it.request.clientId() == 0 }
                 val first1 = submissions.first { it.request.clientId() == 1 }
                 assertFalse(
@@ -127,29 +132,25 @@ class KotlinComparisonAdmissionTest {
         val thrown =
             assertThrows(IllegalStateException::class.java) {
                 runBlocking {
-                    Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
-                        runWindow(
-                            cell,
-                            "measured",
-                            100L,
-                            200L,
-                            Duration.ofSeconds(1),
-                            requests,
-                            sequences,
-                            submitted,
-                            dispatcher,
-                            { body, _ ->
-                                val decoded =
-                                    Comparison.JSON.readValue(body, EchoRequest::class.java)
-                                FakePending(decoded).run {
-                                    admitted.completeExceptionally(admissionError)
-                                    reply.completeExceptionally(replyError)
-                                    PendingOperation(admitted, reply)
-                                }
-                            },
-                            { 110L },
-                        )
-                    }
+                    runWindow(
+                        cell,
+                        "measured",
+                        100L,
+                        200L,
+                        Duration.ofSeconds(1),
+                        requests,
+                        sequences,
+                        submitted,
+                        { body, _ ->
+                            val decoded = Comparison.JSON.readValue(body, EchoRequest::class.java)
+                            FakePending(decoded).run {
+                                admitted.completeExceptionally(admissionError)
+                                reply.completeExceptionally(replyError)
+                                PendingOperation(admitted, reply)
+                            }
+                        },
+                        { 110L },
+                    )
                 }
             }
         assertSame(replyError, thrown)
@@ -173,19 +174,56 @@ class KotlinComparisonAdmissionTest {
                 cell,
                 "measured",
                 start,
-                // 64 IO threads share a few cores: a fresh JVM gave a stream its first turn after 0.9 s.
                 start + Duration.ofSeconds(3).toNanos(),
                 Duration.ofSeconds(5),
                 requests,
                 sequences,
                 submitted,
-                Dispatchers.IO,
                 { _, _ -> PendingOperation(admitted, null) },
                 System::nanoTime,
             )
         }
         val zeroStreams = sequences.count { it == 0L }
         assertEquals(0, zeroStreams) { "$zeroStreams of $streams streams never submitted" }
+    }
+
+    @Test
+    fun sendSubmitsAllStreamsOnSingleCallerThread() = runBlocking {
+        val cell = "stream-clientserver-comparison/1024/send-single-thread"
+        val streams = 1_000
+        val requests =
+            Array(streams) { stream ->
+                Comparison.streamRequest("run", cell, stream, "clock", "AQID")
+            }
+        val sequences = LongArray(streams)
+        val submitted = AtomicLong()
+        val admitted = CompletableFuture.completedFuture<Void>(null)
+        val threads = ConcurrentHashMap.newKeySet<Thread>()
+        val start = System.nanoTime()
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
+            val callerThread = withContext(dispatcher) { Thread.currentThread() }
+            withContext(dispatcher) {
+                withTimeout(10_000) {
+                    runWindow(
+                        cell,
+                        "measured",
+                        start,
+                        start + Duration.ofMillis(500).toNanos(),
+                        Duration.ofSeconds(5),
+                        requests,
+                        sequences,
+                        submitted,
+                        { _, _ ->
+                            threads.add(Thread.currentThread())
+                            PendingOperation(admitted, null)
+                        },
+                        System::nanoTime,
+                    )
+                }
+            }
+            assertTrue(submitted.get() > 0L, "expected at least one submission")
+            assertEquals(setOf(callerThread), threads)
+        }
     }
 
     @Test
@@ -201,26 +239,29 @@ class KotlinComparisonAdmissionTest {
         val admitted = CompletableFuture.completedFuture<Void>(null)
         val start = System.nanoTime()
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
-            withTimeout(5000) {
-                runWindow(
-                    cell,
-                    "measured",
-                    start,
-                    start + Duration.ofMillis(500).toNanos(),
-                    Duration.ofSeconds(5),
-                    requests,
-                    sequences,
-                    submitted,
-                    dispatcher,
-                    { body, _ ->
-                        val decoded = Comparison.JSON.readValue(body, EchoRequest::class.java)
-                        PendingOperation(
-                            admitted,
-                            CompletableFuture.completedFuture(listOf(encodeReply(decoded, "123"))),
-                        )
-                    },
-                    System::nanoTime,
-                )
+            withContext(dispatcher) {
+                withTimeout(5000) {
+                    runWindow(
+                        cell,
+                        "measured",
+                        start,
+                        start + Duration.ofMillis(500).toNanos(),
+                        Duration.ofSeconds(5),
+                        requests,
+                        sequences,
+                        submitted,
+                        { body, _ ->
+                            val decoded = Comparison.JSON.readValue(body, EchoRequest::class.java)
+                            PendingOperation(
+                                admitted,
+                                CompletableFuture.completedFuture(
+                                    listOf(encodeReply(decoded, "123"))
+                                ),
+                            )
+                        },
+                        System::nanoTime,
+                    )
+                }
             }
         }
         val zeroStreams = sequences.count { it == 0L }
