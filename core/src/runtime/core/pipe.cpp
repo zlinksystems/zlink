@@ -130,21 +130,19 @@ int zlink::pipepair (object_t *parents_[2],
       std::make_shared<transport_lifetime_t> (
         initial_connection_id, route_incarnation_id);
 
-    pipes_[0] = new (std::nothrow)
-      pipe_t (parents_[0], upipe1, upipe2, hwms_[1], hwms_[0], conflate_[0],
-              options_.session_pipe, transport_lifetime, physical_queues[0],
-              physical_queues[1],
-              resolved_queue_class != physical_queue_class_application,
-              resolved_queue_class == physical_queue_class_application
-                && options_.session_owner_index == 0);
+    pipes_[0] =
+      new (std::nothrow) pipe_t (parents_[0], upipe1, upipe2, conflate_[0], options_.session_pipe,
+                                 transport_lifetime, physical_queues[0], physical_queues[1],
+                                 resolved_queue_class != physical_queue_class_application,
+                                 resolved_queue_class == physical_queue_class_application
+                                   && options_.session_owner_index == 0);
     alloc_assert (pipes_[0]);
-    pipes_[1] = new (std::nothrow)
-      pipe_t (parents_[1], upipe2, upipe1, hwms_[0], hwms_[1], conflate_[1],
-              options_.session_pipe, transport_lifetime, physical_queues[1],
-              physical_queues[0],
-              resolved_queue_class != physical_queue_class_application,
-              resolved_queue_class == physical_queue_class_application
-                && options_.session_owner_index == 1);
+    pipes_[1] =
+      new (std::nothrow) pipe_t (parents_[1], upipe2, upipe1, conflate_[1], options_.session_pipe,
+                                 transport_lifetime, physical_queues[1], physical_queues[0],
+                                 resolved_queue_class != physical_queue_class_application,
+                                 resolved_queue_class == physical_queue_class_application
+                                   && options_.session_owner_index == 1);
     alloc_assert (pipes_[1]);
 
     pipes_[0]->set_peer (pipes_[1]);
@@ -236,8 +234,6 @@ bool zlink::test_consume_stream_packet_allocation_failpoint (
 zlink::pipe_t::pipe_t (object_t *parent_,
                        upipe_t *inpipe_,
                        upipe_t *outpipe_,
-                       uint64_t inhwm_,
-                       uint64_t outhwm_,
                        bool conflate_,
                        bool session_pipe_,
                        const std::shared_ptr<transport_lifetime_t> &transport_lifetime_,
@@ -266,13 +262,11 @@ zlink::pipe_t::pipe_t (object_t *parent_,
     _remote_flow_pause_started_ms (0),
     _request_correlation_recovery (false),
     _waiting_for_flow_resume (false),
-    _hwm (outhwm_),
+    _out_planned_hwm (ctx_physical_queue_registry_t::planned_hwm_atomic (out_physical_queue_)),
+    _in_planned_lwm (ctx_physical_queue_registry_t::planned_lwm_atomic (in_physical_queue_)),
     _request_correlation_bytes (0),
     _request_correlation_work (0),
     _request_correlation_count (0),
-    _lwm (compute_lwm (inhwm_)),
-    _inhwm (inhwm_),
-    _lwm_hint (0),
     _msgs_read (0),
     _msgs_written (0),
     _bytes_read (0),
@@ -1028,28 +1022,6 @@ uint64_t zlink::pipe_t::applied_in_hwm () const
 {
     return get_ctx ()->_physical_queue_registry.applied_hwm (
       _in_physical_queue);
-}
-
-void zlink::pipe_t::apply_physical_queue_hwm_plan ()
-{
-    scoped_lock_t lock (_out_sync);
-    if (_transport_lane == transport_lane_completion) {
-        set_out_hwm_unlocked (0);
-        _inhwm.store (0, std::memory_order_relaxed);
-        _lwm.store (0, std::memory_order_relaxed);
-        return;
-    }
-    const uint64_t applied_in = applied_in_hwm ();
-    const uint64_t planned_in = planned_in_hwm ();
-    _inhwm.store (applied_in, std::memory_order_relaxed);
-    // The writer enforces its planned HWM immediately while a shrink can keep
-    // the physical queue's applied accounting limit temporarily higher. Base
-    // credit wakeups on that same planned window; otherwise LWM can exceed the
-    // writer's whole window and delay progress until SNDTIMEO.
-    _lwm.store (apply_lwm_hint (planned_in, compute_lwm (planned_in),
-                                _lwm_hint),
-                std::memory_order_relaxed);
-    set_out_hwm_unlocked (planned_out_hwm ());
 }
 
 uint64_t zlink::pipe_t::get_oversize_message_admission_count () const
