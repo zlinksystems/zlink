@@ -81,14 +81,15 @@ struct cold_route_deadline_harness_t
     std::atomic_int dispatches{0};
     std::atomic_int relocation_puts{0};
 
-    explicit cold_route_deadline_harness_t (std::string_view rid_name, bool seed_ready)
+    explicit cold_route_deadline_harness_t (std::string_view rid_name, bool seed_ready) :
+        rid (zlink::routing_id_t::from (reinterpret_cast<const std::uint8_t *> (rid_name.data ()),
+                                        rid_name.size ()))
     {
         using namespace std::chrono_literals;
         namespace fw = zlink::framework;
         namespace rt = fw::runtime;
         namespace host = rt::host;
 
-        rid = zlink::routing_id_t::from (rid_name);
         store = std::make_shared<rt::in_memory_location_repository_t> ();
         owner =
           std::get<fw::owner_lease_claimed_t> (
