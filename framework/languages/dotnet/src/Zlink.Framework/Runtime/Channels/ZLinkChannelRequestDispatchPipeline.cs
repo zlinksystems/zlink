@@ -10,7 +10,7 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
     TimeProvider? timeProvider = null
 )
 {
-    public async Task DispatchAsync<TState>(
+    public async ValueTask DispatchAsync<TState>(
         string channelName,
         ZLinkMultipartPayloadView parts,
         ZLinkEnvelopeHeader header,
@@ -165,7 +165,7 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
 
     // Generic reply state lets callers pass cached static lambdas instead of
     // allocating two closures per request.
-    public async Task DispatchAsync<TState>(
+    public async ValueTask DispatchAsync<TState>(
         string channelName,
         IReadOnlyList<Message> parts,
         ZLinkEnvelopeHeader header,

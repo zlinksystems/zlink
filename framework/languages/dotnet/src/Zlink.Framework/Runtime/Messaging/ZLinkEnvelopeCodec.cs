@@ -377,6 +377,21 @@ internal static class ZLinkEnvelopeCodec
         return write(state, PrepareHeader(header, contentType), bodyMessage.AsReadOnlySpan());
     }
 
+    private const byte KindWireTag = (byte)(
+        (ProtoChannelHeader.KindFieldNumber << 3) | (int)WireFormat.WireType.Varint
+    );
+    private const byte ChannelNameWireTag = (byte)(
+        (ProtoChannelHeader.ChannelNameFieldNumber << 3)
+        | (int)WireFormat.WireType.LengthDelimited
+    );
+    private const byte MessageNameWireTag = (byte)(
+        (ProtoChannelHeader.MessageNameFieldNumber << 3)
+        | (int)WireFormat.WireType.LengthDelimited
+    );
+    private const byte ContentTypeWireTag = (byte)(
+        (ProtoChannelHeader.ContentTypeFieldNumber << 3)
+        | (int)WireFormat.WireType.LengthDelimited
+    );
     private const byte CorrelationIdWireTag = (byte)(
         (ProtoChannelHeader.CorrelationIdFieldNumber << 3)
         | (int)WireFormat.WireType.LengthDelimited
@@ -634,21 +649,27 @@ internal static class ZLinkEnvelopeCodec
 
     internal static ZLinkEnvelopeHeader DecodeHeader(ReadOnlySpan<byte> bytes, bool validateFlow)
     {
-        ProtoChannelHeader proto;
-        try
+        ZLinkEnvelopeHeader header;
+        var metadataHasDuplicate = false;
+        if (!TryDecodeHeaderFast(bytes, out header))
         {
-            proto = ProtoChannelHeader.Parser.ParseFrom(bytes);
-        }
-        catch (Exception error)
-            when (error is Google.Protobuf.InvalidProtocolBufferException or ArgumentException)
-        {
-            throw new ZLinkEnvelopeProtocolException(
-                InvalidProtocolHeader(),
-                $"ZLink envelope header is invalid: {error.Message}"
-            );
+            ProtoChannelHeader proto;
+            try
+            {
+                proto = ProtoChannelHeader.Parser.ParseFrom(bytes);
+            }
+            catch (Exception error)
+                when (error is Google.Protobuf.InvalidProtocolBufferException or ArgumentException)
+            {
+                throw new ZLinkEnvelopeProtocolException(
+                    InvalidProtocolHeader(),
+                    $"ZLink envelope header is invalid: {error.Message}"
+                );
+            }
+
+            header = FromProto(proto, validateFlow, out metadataHasDuplicate);
         }
 
-        var header = FromProto(proto, validateFlow, out var metadataHasDuplicate);
         ValidateProtocolHeader(
             header,
             validateFlow,
@@ -656,6 +677,150 @@ internal static class ZLinkEnvelopeCodec
             metadataHasDuplicate: metadataHasDuplicate
         );
         return header;
+    }
+
+    private static bool TryDecodeHeaderFast(
+        ReadOnlySpan<byte> bytes,
+        out ZLinkEnvelopeHeader header
+    )
+    {
+        header = null!;
+        if (bytes.IsEmpty)
+            return false;
+
+        var kind = 0;
+        var channelStart = 0;
+        var channelLength = 0;
+        var messageStart = 0;
+        var messageLength = 0;
+        var contentStart = 0;
+        var contentLength = 0;
+        var hasCorrelation = false;
+        var correlationStart = 0;
+        var correlationLength = 0;
+        var offset = 0;
+
+        while (offset < bytes.Length)
+        {
+            var tag = bytes[offset++];
+            switch (tag)
+            {
+                case KindWireTag:
+                    if (offset >= bytes.Length)
+                        return false;
+                    var rawKind = bytes[offset++];
+                    if (rawKind >= 0x80)
+                        return false;
+                    kind = rawKind;
+                    break;
+                case ChannelNameWireTag:
+                    if (!TryReadLengthDelimitedRange(bytes, ref offset, out channelStart, out channelLength))
+                        return false;
+                    break;
+                case MessageNameWireTag:
+                    if (!TryReadLengthDelimitedRange(bytes, ref offset, out messageStart, out messageLength))
+                        return false;
+                    break;
+                case ContentTypeWireTag:
+                    if (!TryReadLengthDelimitedRange(bytes, ref offset, out contentStart, out contentLength))
+                        return false;
+                    break;
+                case CorrelationIdWireTag:
+                    if (!TryReadLengthDelimitedRange(bytes, ref offset, out correlationStart, out correlationLength))
+                        return false;
+                    hasCorrelation = true;
+                    break;
+                default:
+                    return false;
+            }
+        }
+
+        // Materialize strings only after confirming the entire header fits the fast path,
+        // so fallback headers allocate zero extra bytes.
+        try
+        {
+            var channelName =
+                channelLength == 0
+                    ? string.Empty
+                    : ZLinkMeshMetadataCodec.StrictUtf8.GetString(
+                        bytes.Slice(channelStart, channelLength)
+                    );
+            var messageName =
+                messageLength == 0
+                    ? string.Empty
+                    : ZLinkMeshMetadataCodec.StrictUtf8.GetString(
+                        bytes.Slice(messageStart, messageLength)
+                    );
+            var contentType =
+                contentLength == 0
+                    ? string.Empty
+                    : ZLinkMeshMetadataCodec.StrictUtf8.GetString(
+                        bytes.Slice(contentStart, contentLength)
+                    );
+            var correlationId = !hasCorrelation
+                ? null
+                : correlationLength == 0
+                    ? string.Empty
+                    : ZLinkMeshMetadataCodec.StrictUtf8.GetString(
+                        bytes.Slice(correlationStart, correlationLength)
+                    );
+
+            header = new ZLinkEnvelopeHeader(
+                (ZLinkMessageKind)kind,
+                channelName,
+                messageName,
+                contentType,
+                correlationId,
+                null,
+                null,
+                null,
+                null
+            );
+            return true;
+        }
+        catch (DecoderFallbackException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryReadLengthDelimitedRange(
+        ReadOnlySpan<byte> bytes,
+        ref int offset,
+        out int start,
+        out int length
+    )
+    {
+        start = 0;
+        length = 0;
+        if (offset >= bytes.Length)
+            return false;
+
+        length = bytes[offset++];
+        if (length >= 0x80)
+        {
+            length &= 0x7F;
+            var shift = 7;
+            while (true)
+            {
+                if (offset >= bytes.Length || shift >= 32)
+                    return false;
+                var b = bytes[offset++];
+                if (shift == 28 && b > 0x07)
+                    return false;
+                length |= (b & 0x7F) << shift;
+                if (b < 0x80)
+                    break;
+                shift += 7;
+            }
+        }
+
+        if (length > bytes.Length - offset)
+            return false;
+
+        start = offset;
+        offset += length;
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

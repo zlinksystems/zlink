@@ -10,7 +10,7 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
     TimeProvider? timeProvider = null
 )
 {
-    public async Task DispatchAsync(
+    public async ValueTask DispatchAsync(
         string channelName,
         ZLinkMultipartPayloadView parts,
         ZLinkEnvelopeHeader header,
@@ -113,7 +113,7 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
         }
     }
 
-    public async Task DispatchAsync(
+    public async ValueTask DispatchAsync(
         string channelName,
         IReadOnlyList<Message> parts,
         ZLinkEnvelopeHeader header,

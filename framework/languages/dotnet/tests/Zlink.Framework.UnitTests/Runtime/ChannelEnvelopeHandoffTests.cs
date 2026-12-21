@@ -69,7 +69,7 @@ public sealed class ChannelEnvelopeHandoffTests
             null,
             null
         );
-        Task Baseline() =>
+        ValueTask Baseline() =>
             pipeline.DispatchAsync(
                 "work",
                 default(ZLinkMultipartPayloadView),
@@ -99,10 +99,7 @@ public sealed class ChannelEnvelopeHandoffTests
         }
         // Both paths finish synchronously here. Measure the same pipeline and reply gate;
         // the dispatcher must add no per-record callback storage before the absent-token check.
-        var pipelineStorage = await PerCallAllocation.MinWindowAsync(
-            () => new ValueTask(Baseline()),
-            1000
-        );
+        var pipelineStorage = await PerCallAllocation.MinWindowAsync(Baseline, 1000);
         var dispatchStorage = await PerCallAllocation.MinWindowAsync(Dispatch, 1000);
         Assert.Equal(pipelineStorage, dispatchStorage);
     }
