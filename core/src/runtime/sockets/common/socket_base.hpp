@@ -893,6 +893,12 @@ class socket_base_t : public own_t,
     void enable_private_inbound_possible ();
     void bind_public_part_receive_delivery_hold (pipe_t *source_pipe_);
     void end_public_part_receive_delivery_hold ();
+    void end_public_part_receive_delivery_hold_in_turn (pipe_t *source_pipe_);
+    bool public_part_receive_delivery_hold_active () const
+    {
+        return _public_part_receive_delivery_hold_active.load (
+          std::memory_order_acquire);
+    }
 
     bool is_ctx_terminated () const;
 
