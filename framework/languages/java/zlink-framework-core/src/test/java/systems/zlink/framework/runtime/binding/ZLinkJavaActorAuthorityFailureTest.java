@@ -135,6 +135,58 @@ final class ZLinkJavaActorAuthorityFailureTest {
         verifyOneWay(new CancellationException("one-way authority cancelled"));
     }
 
+    @Test
+    void logicalCloseRepliesShuttingDownAndClosesInboundWhileRouterIsOpen() throws Exception {
+        try (var fixture = new Fixture()) {
+            var inbound = fixture.dispatch(1);
+            setLogicalClose(fixture.node);
+            fixture.authority.complete(Optional.empty());
+            int[] pair = ZLinkRequestFailureMapping.outgoing(ZLinkFrameworkErrorKind.SHUTTING_DOWN);
+            assertEquals(
+                    List.of(new ZLinkServiceM6AWireCodec.Reply(1, pair[0], pair[1])),
+                    fixture.replies);
+            assertTrue(ReceivedTesting.isClosed(inbound.received()));
+        }
+    }
+
+    @Test
+    void logicalCloseCleansUpInboundWhenRouterIsAlreadyClosed() throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.replyFailure = new IllegalStateException("router is closed");
+            var inbound = fixture.dispatch(1);
+            setLogicalClose(fixture.node);
+            fixture.authority.complete(Optional.empty());
+            assertTrue(fixture.replies.isEmpty());
+            assertTrue(ReceivedTesting.isClosed(inbound.received()));
+        }
+    }
+
+    @Test
+    void logicalCloseDropsOneWayWithoutReplyAndClosesInbound() throws Exception {
+        try (var fixture = new Fixture()) {
+            var inbound = fixture.dispatch(1, false);
+            setLogicalClose(fixture.node);
+            fixture.authority.complete(Optional.empty());
+            assertTrue(fixture.replies.isEmpty());
+            assertTrue(ReceivedTesting.isClosed(inbound.received()));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void setLogicalClose(ZLinkJavaRawMeshNode node) throws Exception {
+        var field = ZLinkJavaRawMeshNode.class.getDeclaredField("logicalClose");
+        field.setAccessible(true);
+        var ref =
+                (java.util.concurrent.atomic.AtomicReference<Object>) field.get(node);
+        var ctor =
+                Class.forName(
+                                ZLinkJavaRawMeshNode.class.getName()
+                                        + "$LogicalCloseOperation")
+                        .getDeclaredConstructor();
+        ctor.setAccessible(true);
+        ref.set(ctor.newInstance());
+    }
+
     private static void verifyOneWay(Throwable failure) throws Exception {
         try (var fixture = new Fixture()) {
             var inbound = fixture.dispatch(1, false);
@@ -188,6 +240,7 @@ final class ZLinkJavaActorAuthorityFailureTest {
         CompletableFuture<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>> authority =
                 new CompletableFuture<>();
         RuntimeException synchronousFailure;
+        RuntimeException replyFailure;
         final ZLinkJavaRawMeshNode node;
         final RouterSocket router;
         final ReplyToken token;
@@ -223,6 +276,9 @@ final class ZLinkJavaActorAuthorityFailureTest {
                                     });
             ReplyOperation reply =
                     message -> {
+                        if (replyFailure != null) {
+                            throw replyFailure;
+                        }
                         var record = ZLinkServiceM6AWireCodec.parseRecord(message.dataBuffer());
                         ZLinkServiceM6AWireCodec.validateRecord(
                                 record, 1, -1, operationKind.getNumber());

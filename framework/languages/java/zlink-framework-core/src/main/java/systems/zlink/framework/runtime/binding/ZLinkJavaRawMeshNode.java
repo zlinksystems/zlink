@@ -8553,7 +8553,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                         ZLinkApplicationJobContext.enterQueued(applicationJob)) {
                                     if (logicalClose.get() != null) {
                                         receivedMessages.forEach(Message::close);
-                                        inbound.close();
+                                        try {
+                                            replyActorFailure(
+                                                    inbound,
+                                                    header,
+                                                    RequestResult.TERMINATED.value(),
+                                                    FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
+                                        } finally {
+                                            inbound.close();
+                                        }
                                         return;
                                     }
                                     if (failure != null || authorities.isEmpty()) {
@@ -8929,13 +8937,23 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         if (inbound.requestSequence() == null) {
             return;
         }
-        port.reply(
-                requireStarted(),
-                inbound.source(),
-                inbound.requestSequence(),
-                List.of(
-                        ZLinkServiceM6AWireCodec.encodeGenericReply(
-                                header.correlation(), terminalResult, failureCode)));
+        RouterSocket current = logicalClose.get() != null ? router : requireStarted();
+        if (current == null) {
+            return;
+        }
+        try {
+            port.reply(
+                    current,
+                    inbound.source(),
+                    inbound.requestSequence(),
+                    List.of(
+                            ZLinkServiceM6AWireCodec.encodeGenericReply(
+                                    header.correlation(), terminalResult, failureCode)));
+        } catch (IllegalStateException socketClosed) {
+            if (logicalClose.get() == null) {
+                throw socketClosed;
+            }
+        }
     }
 
     private Runnable dispatchAdmission(

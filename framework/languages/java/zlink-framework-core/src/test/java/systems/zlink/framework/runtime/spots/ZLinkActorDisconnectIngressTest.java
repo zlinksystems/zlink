@@ -552,4 +552,130 @@ final class ZLinkActorDisconnectIngressTest {
             return CompletableFuture.completedFuture(new Player(context));
         }
     }
+
+    @Test
+    void closingEntrySpotRepliesShuttingDownWithoutInvokingHandlerAndClosesMessages()
+            throws Exception {
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        var objects =
+                options.addRouteMesh("mesh")
+                        .listen("inproc://closing-entry-spot-" + UUID.randomUUID())
+                        .objects()
+                        .server();
+        objects.addEntrySpot(Entry.class);
+        objects.addActorFactory(
+                ACTOR_TYPE, Player.class, Factory.class, factory -> factory.disableRelocation());
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            runtime.actorManager()
+                    .create(ACTOR_ID, ACTOR_TYPE)
+                    .submit()
+                    .toCompletableFuture()
+                    .get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            var spots =
+                    systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(
+                            runtime);
+            var actor = spots.actorSessions().localActor(ACTOR_ID).orElseThrow();
+            var entry = (Entry) spots.localActorSpotSurface(actor);
+            entry.release.complete(null);
+            var activation = spots.entrySpotActivationFor(entry.context().spotId());
+            var ref = spots.actorSessions().runtime().currentRef(actor);
+
+            var replyFrame = new CompletableFuture<Message>();
+            var originalNode = spots.primaryNode();
+            var captureNode =
+                    (ZLinkInternalSpotNode)
+                            Proxy.newProxyInstance(
+                                    getClass().getClassLoader(),
+                                    new Class<?>[] {ZLinkInternalSpotNode.class},
+                                    (proxy, method, args) -> {
+                                        if (method.getName().equals("replyActorNoBind")) {
+                                            @SuppressWarnings("unchecked")
+                                            var frames = (List<Message>) args[5];
+                                            replyFrame.complete(Message.from(frames.getFirst()));
+                                            return null;
+                                        }
+                                        return method.invoke(originalNode, args);
+                                    });
+            var primaryNodeField = ZLinkSpotRuntime.class.getDeclaredField("primaryNode");
+            primaryNodeField.setAccessible(true);
+            primaryNodeField.set(spots, captureNode);
+            var closingField = ZLinkSpotRuntime.class.getDeclaredField("closing");
+            closingField.setAccessible(true);
+            closingField.setBoolean(spots, true);
+
+            var requestHeader =
+                    new ZLinkStreamHeader(
+                            systems.zlink.framework.streams.ZLinkStreamMessageKind.REQUEST,
+                            systems.zlink.framework.streams.ZLinkStreamCodec.JSON,
+                            java.util.EnumSet.noneOf(
+                                    systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag
+                                            .class),
+                            Optional.of(42L),
+                            "ping",
+                            Map.of());
+            var headerClosed = new AtomicInteger();
+            var bodyClosed = new AtomicInteger();
+            try (var header =
+                            new ZLinkBackendActorReceived(
+                                    ref,
+                                    ref.nodeRid(),
+                                    null,
+                                    Optional.of(42L),
+                                    42L,
+                                    1,
+                                    Message.from(ZLinkStreamHeaderCodec.encode(requestHeader)),
+                                    true,
+                                    null,
+                                    null,
+                                    headerClosed::incrementAndGet);
+                    var body =
+                            new ZLinkBackendActorReceived(
+                                    ref,
+                                    ref.nodeRid(),
+                                    null,
+                                    Optional.of(42L),
+                                    42L,
+                                    1,
+                                    Message.from("{}"),
+                                    false,
+                                    null,
+                                    null,
+                                    bodyClosed::incrementAndGet)) {
+                var info =
+                        new systems.zlink.framework.runtime.internal.backend
+                                .ZLinkBackendSpotDispatchInfo(
+                                systems.zlink.framework.runtime.internal.backend
+                                        .ZLinkBackendSpotDispatchEvent.ACTOR_READABLE,
+                                List.of(header, body));
+                activation
+                        .handleDispatchEvent(info)
+                        .toCompletableFuture()
+                        .get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+
+                try (var reply = replyFrame.get(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                    var decoded =
+                            systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec.tryDecode(
+                                            reply.toByteArray())
+                                    .orElseThrow();
+                    var replyHeader = ZLinkStreamHeaderCodec.decodeOrPlain(decoded.header());
+                    assertEquals(
+                            systems.zlink.framework.streams.ZLinkStreamMessageKind.ERROR,
+                            replyHeader.kind());
+                    var error =
+                            systems.zlink.framework.runtime.internal.streams
+                                    .ZLinkStreamErrorPayload.decode(decoded.body());
+                    assertEquals(
+                            systems.zlink.framework.errors.ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                            error.frameworkKind());
+                }
+                assertEquals(0, entry.callbacks.get());
+                assertEquals(1, headerClosed.get());
+                assertEquals(1, bodyClosed.get());
+            } finally {
+                closingField.setBoolean(spots, false);
+                primaryNodeField.set(spots, originalNode);
+            }
+        }
+    }
 }
