@@ -1536,4 +1536,283 @@ public sealed partial class EntrySpotActorDispatchTests
             CancellationToken cancellationToken = default
         ) => inner.ScanAsync(request, cancellationToken);
     }
+
+    [Fact]
+    public async Task ReadyInstanceSpot_OneWaySend_WithExpiredActivationDeadline_ReachesHandler()
+    {
+        var time = new ManualTimeProvider();
+        var (runtime, target, descriptor) = await CreateDeadlineTargetAsync(time);
+        try
+        {
+            var initialDeadline = checked(
+                (ulong)time.GetUtcNow().AddSeconds(5).ToUnixTimeMilliseconds()
+            );
+            var warm = new InstanceSpotActivationOperation(
+                new InstanceSpotActivationTarget(
+                    "entry",
+                    descriptor.Rid,
+                    descriptor.LifecycleGeneration,
+                    "ready-one-way-expired",
+                    "Tests.InstanceSpot",
+                    descriptor.DescriptorRevision.ToString(
+                        System.Globalization.CultureInfo.InvariantCulture
+                    )
+                ),
+                descriptor.Rid,
+                descriptor.LifecycleGeneration,
+                "source-spot",
+                new MeshOperationId(301, 1),
+                IsRequest: false,
+                701,
+                initialDeadline
+            );
+            var warmMarker = "warm-" + Guid.NewGuid().ToString("N");
+            var warmPayload = EncodeActivationPayload(
+                runtime,
+                time,
+                ZLinkMessageKind.Command,
+                new ProbeRouteMessage(warmMarker)
+            );
+            var warmTerminal = await target.ActivateAsync(
+                warm,
+                null,
+                warmPayload,
+                CancellationToken.None
+            );
+            Assert.Equal(RequestResult.Ok, warmTerminal.Result);
+            Assert.Contains(warmMarker, ActivationDeadlineSendHandler.Received);
+
+            var expiredDeadline = checked((ulong)time.GetUtcNow().ToUnixTimeMilliseconds());
+            time.Advance(TimeSpan.FromSeconds(1));
+            var marker = "after-deadline-" + Guid.NewGuid().ToString("N");
+            var expiredSend = warm with
+            {
+                OperationId = new MeshOperationId(301, 2),
+                ReplyRouteId = 702,
+                DeadlineUnixMs = expiredDeadline,
+            };
+            var sendPayload = EncodeActivationPayload(
+                runtime,
+                time,
+                ZLinkMessageKind.Command,
+                new ProbeRouteMessage(marker)
+            );
+
+            var terminal = await target.ActivateAsync(
+                expiredSend,
+                null,
+                sendPayload,
+                CancellationToken.None
+            );
+            Assert.Equal(RequestResult.Ok, terminal.Result);
+            Assert.Contains(marker, ActivationDeadlineSendHandler.Received);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task ColdInstanceSpot_OneWaySend_WithExpiredActivationDeadline_ThrowsDeadlineExceeded()
+    {
+        var time = new ManualTimeProvider();
+        var (runtime, target, descriptor) = await CreateDeadlineTargetAsync(time);
+        try
+        {
+            var expiredDeadline = checked((ulong)time.GetUtcNow().ToUnixTimeMilliseconds());
+            time.Advance(TimeSpan.FromSeconds(1));
+            var operation = new InstanceSpotActivationOperation(
+                new InstanceSpotActivationTarget(
+                    "entry",
+                    descriptor.Rid,
+                    descriptor.LifecycleGeneration,
+                    "cold-one-way-expired",
+                    "Tests.InstanceSpot",
+                    descriptor.DescriptorRevision.ToString(
+                        System.Globalization.CultureInfo.InvariantCulture
+                    )
+                ),
+                descriptor.Rid,
+                descriptor.LifecycleGeneration,
+                "source-spot",
+                new MeshOperationId(302, 1),
+                IsRequest: false,
+                703,
+                expiredDeadline
+            );
+            var payload = EncodeActivationPayload(
+                runtime,
+                time,
+                ZLinkMessageKind.Command,
+                new ProbeRouteMessage("cold-expired")
+            );
+
+            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await target.ActivateAsync(operation, null, payload, CancellationToken.None)
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, error.Kind);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task ReadyInstanceSpot_Request_WithExpiredActivationDeadline_ThrowsDeadlineExceeded()
+    {
+        var time = new ManualTimeProvider();
+        var (runtime, target, descriptor) = await CreateDeadlineTargetAsync(time);
+        try
+        {
+            var initialDeadline = checked(
+                (ulong)time.GetUtcNow().AddSeconds(5).ToUnixTimeMilliseconds()
+            );
+            var warm = new InstanceSpotActivationOperation(
+                new InstanceSpotActivationTarget(
+                    "entry",
+                    descriptor.Rid,
+                    descriptor.LifecycleGeneration,
+                    "ready-request-expired",
+                    "Tests.InstanceSpot",
+                    descriptor.DescriptorRevision.ToString(
+                        System.Globalization.CultureInfo.InvariantCulture
+                    )
+                ),
+                descriptor.Rid,
+                descriptor.LifecycleGeneration,
+                "source-spot",
+                new MeshOperationId(303, 1),
+                IsRequest: false,
+                704,
+                initialDeadline
+            );
+            var warmPayload = EncodeActivationPayload(
+                runtime,
+                time,
+                ZLinkMessageKind.Command,
+                new ProbeRouteMessage("warm-req")
+            );
+            var warmTerminal = await target.ActivateAsync(
+                warm,
+                null,
+                warmPayload,
+                CancellationToken.None
+            );
+            Assert.Equal(RequestResult.Ok, warmTerminal.Result);
+
+            var expiredDeadline = checked((ulong)time.GetUtcNow().ToUnixTimeMilliseconds());
+            time.Advance(TimeSpan.FromSeconds(1));
+            var expiredRequest = warm with
+            {
+                OperationId = new MeshOperationId(303, 2),
+                IsRequest = true,
+                ReplyRouteId = 705,
+                DeadlineUnixMs = expiredDeadline,
+            };
+            var requestPayload = EncodeActivationPayload(
+                runtime,
+                time,
+                ZLinkMessageKind.Request,
+                new ProbeRouteMessage("req-expired")
+            );
+
+            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await target.ActivateAsync(
+                    expiredRequest,
+                    null,
+                    requestPayload,
+                    CancellationToken.None
+                )
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, error.Kind);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private async Task<(
+        ZLinkFrameworkRuntime Runtime,
+        ZLinkInstanceSpotActivationTarget Target,
+        ZLinkMeshNodeDescriptor Descriptor
+    )> CreateDeadlineTargetAsync(ManualTimeProvider time)
+    {
+        var node = new CapturingSpotNode();
+        var blobs = new InMemoryRelocationStore();
+        var repository = new ZLinkProviderRelocationRepository(blobs);
+        var (runtime, _) = await CreateStartedRuntimeAsync(
+            node,
+            includeActorFactory: false,
+            includeInstanceSpotRoute: true,
+            instanceSpotType: typeof(ActivationDeadlineSpot),
+            relocationStore: blobs,
+            joinTimeProvider: time
+        );
+        var store = RequireLocationStore(runtime);
+        var descriptor = Assert.Single(
+            await store.ListAllMeshNodesAsync("entry", CancellationToken.None),
+            candidate => candidate.Rid == node.RoutingId
+        );
+        var owner = new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration);
+        var target = new ZLinkInstanceSpotActivationTarget(
+            store,
+            repository,
+            runtime.GetSpotNodeRuntime("entry").Catalog,
+            node,
+            runtime.Registration.SpotNodes["entry"],
+            () => owner,
+            timeProvider: time
+        );
+        return (runtime, target, descriptor);
+    }
+
+    private static ReadOnlyMemory<byte>[] EncodeActivationPayload(
+        ZLinkFrameworkRuntime runtime,
+        TimeProvider time,
+        ZLinkMessageKind kind,
+        ProbeRouteMessage message
+    )
+    {
+        var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
+            ZLinkClientCallCodec.CreateEnvelope(
+                time,
+                kind,
+                "entry",
+                ZLinkMessageNameResolver.ResolveFromMessage(message)
+            ),
+            message,
+            runtime.Registration.Codecs
+        );
+        var payload = parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()).ToArray();
+        ZLinkMessageParts.DisposeAll(parts);
+        return payload;
+    }
+
+    private sealed class ActivationDeadlineSpot(IZLinkInstanceSpotContext context)
+        : IZLinkInstanceSpot
+    {
+        public IZLinkInstanceSpotContext Context { get; } = context;
+
+        public void Configure() => Context.Handlers.AddPacket<ActivationDeadlineSendHandler>();
+    }
+
+    private sealed class ActivationDeadlineSendHandler
+        : IZLinkSpotPacketHandler<ActivationDeadlineSpot, ProbeRouteMessage>
+    {
+        internal static readonly ConcurrentQueue<string> Received = new();
+
+        public ValueTask HandleAsync(
+            ActivationDeadlineSpot spot,
+            IZLinkMessageContext context,
+            ProbeRouteMessage message,
+            CancellationToken cancellationToken
+        )
+        {
+            Received.Enqueue(message.Value);
+            return ValueTask.CompletedTask;
+        }
+    }
 }
