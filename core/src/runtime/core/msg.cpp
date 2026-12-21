@@ -136,12 +136,20 @@ large_content_block_t *block_from_content (zlink::msg_t::content_t *content_)
       - offsetof (large_content_block_t, content));
 }
 
+void destroy_large_content_shard (large_content_shard_t *shard_)
+{
+    if (!shard_)
+        return;
+    shard_->~large_content_shard_t ();
+    std::free (shard_);
+}
+
 void free_large_content_block (large_content_block_t *block_)
 {
     large_content_shard_t *const owner = block_->owner;
     std::free (block_);
     if (owner && owner->refcount.fetch_sub (1, std::memory_order_acq_rel) == 1)
-        delete owner;
+        destroy_large_content_shard (owner);
 }
 
 struct shard_holder_t
@@ -184,7 +192,7 @@ struct shard_holder_t
         const size_t total_drop = freed_blocks + 1;
         if (s->refcount.fetch_sub (total_drop, std::memory_order_acq_rel)
             == total_drop) {
-            delete s;
+            destroy_large_content_shard (s);
         }
     }
 };
@@ -195,8 +203,11 @@ large_content_shard_t *current_large_content_shard (bool create_ = false)
     if (large_content_shard_closed)
         return NULL;
     static thread_local shard_holder_t holder;
-    if (!holder.shard && create_)
-        holder.shard = new (std::nothrow) large_content_shard_t ();
+    if (!holder.shard && create_) {
+        void *mem = std::malloc (sizeof (large_content_shard_t));
+        if (mem)
+            holder.shard = new (mem) large_content_shard_t ();
+    }
     return holder.shard;
 }
 
