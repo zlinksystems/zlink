@@ -98,6 +98,81 @@ public final class ZLinkClientServerSyncHandlerAllocationTest {
         }
     }
 
+    public static final class CompletedMinimalStageSendHandler implements ZLinkSendHandler<String> {
+        @Override
+        public CompletionStage<Void> handle(String message, ZLinkMessageContext context) {
+            return CompletableFuture.completedStage(null);
+        }
+    }
+
+    public static final class IncompleteMinimalStageSendHandler
+            implements ZLinkSendHandler<String> {
+        static volatile CompletableFuture<Void> backing;
+
+        @Override
+        public CompletionStage<Void> handle(String message, ZLinkMessageContext context) {
+            CompletableFuture<Void> f = new CompletableFuture<>();
+            backing = f;
+            return f.minimalCompletionStage();
+        }
+    }
+
+    public static final class ThrowingSendHandler implements ZLinkSendHandler<String> {
+        @Override
+        public CompletionStage<Void> handle(String message, ZLinkMessageContext context) {
+            throw new IllegalStateException("boom-send");
+        }
+    }
+
+    public static final class ThrowingRequestHandler implements ZLinkRequestHandler<String, String> {
+        @Override
+        public CompletionStage<String> handle(String request, ZLinkMessageContext context) {
+            throw new IllegalStateException("boom-req");
+        }
+    }
+
+    public static final class FailingCloseHandler
+            implements ZLinkSendHandler<String>, AutoCloseable {
+        static final RuntimeException HANDLER_FAILURE = new IllegalStateException("handler-fail");
+        static final RuntimeException CLOSE_FAILURE = new IllegalStateException("close-fail");
+
+        @Override
+        public CompletionStage<Void> handle(String message, ZLinkMessageContext context) {
+            return CompletableFuture.failedFuture(HANDLER_FAILURE);
+        }
+
+        @Override
+        public void close() {
+            throw CLOSE_FAILURE;
+        }
+    }
+
+    public static final class SyncNestedRejectedRequestHandler
+            implements ZLinkRequestHandler<String, String> {
+        @Override
+        public CompletionStage<String> handle(String request, ZLinkMessageContext context) {
+            return CompletableFuture.failedFuture(
+                    new java.util.concurrent.CompletionException(
+                            new java.util.concurrent.CompletionException(
+                                    new systems.zlink.framework.errors.ZLinkFrameworkException(
+                                            systems.zlink.framework.errors.ZLinkFrameworkErrorKind
+                                                    .REJECTED,
+                                            "nested-rejected"))));
+        }
+    }
+
+    public static final class AsyncNestedRejectedRequestHandler
+            implements ZLinkRequestHandler<String, String> {
+        static volatile CompletableFuture<String> pending;
+
+        @Override
+        public CompletionStage<String> handle(String request, ZLinkMessageContext context) {
+            CompletableFuture<String> f = new CompletableFuture<>();
+            pending = f;
+            return f;
+        }
+    }
+
     @Test
     void unfilteredSyncClientServerHandlersAllocateZeroUniHandleAndUniWhenComplete()
             throws Exception {
@@ -171,6 +246,317 @@ public final class ZLinkClientServerSyncHandlerAllocationTest {
             awaitCount(replies, 1);
             awaitClosed(activations, 1);
         }
+    }
+
+    @Test
+    void minimalStageCompletesWithoutUnsupportedOperationAndWaitsBeforeClosing()
+            throws Exception {
+        IncompleteMinimalStageSendHandler.backing = null;
+        var options = new ZLinkDispatchOptionsRegistration();
+        options.messageFlow(ZLinkMessageFlowLogMode.OFF);
+        var errors =
+                new ZLinkDispatchErrorReporter(
+                        options, ZLinkHandlerActivator.reflection(), Runnable::run);
+        var workers = new ZLinkManualDispatchExecutor();
+        var registry = new ZLinkChannelDispatchRegistry(workers);
+        registry.registerClientServer(
+                "min",
+                Map.of(
+                        "DoneMin",
+                        new ChannelSendHandlerRegistration(
+                                CompletedMinimalStageSendHandler.class,
+                                String.class,
+                                "DoneMin",
+                                List.of()),
+                        "PendingMin",
+                        new ChannelSendHandlerRegistration(
+                                IncompleteMinimalStageSendHandler.class,
+                                String.class,
+                                "PendingMin",
+                                List.of())),
+                Map.of());
+        var activations = new ZLinkTrackingHandlerActivator();
+        var invoker =
+                new ZLinkChannelHandlerInvoker(
+                        new ZLinkStringMessageSerializer(),
+                        new ZLinkCodecRegistration(),
+                        activations,
+                        Runnable::run,
+                        List.of());
+        var dispatcher =
+                new ZLinkChannelMessageDispatcher(
+                        registry,
+                        invoker,
+                        new ZLinkChannelDispatchReporter(errors, null),
+                        errors.flow());
+
+        try (var queue =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(16),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null))) {
+            var p1 =
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join();
+            assertTrue(
+                    dispatcher.dispatchClientServerRaw(
+                            "min",
+                            newReceived(
+                                    ZLinkChannelEnvelope.KIND_COMMAND,
+                                    "min",
+                                    "DoneMin",
+                                    "a",
+                                    Optional.empty(),
+                                    null),
+                            p1));
+            workers.drain();
+            awaitClosed(activations, 1);
+
+            var p2 =
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join();
+            assertTrue(
+                    dispatcher.dispatchClientServerRaw(
+                            "min",
+                            newReceived(
+                                    ZLinkChannelEnvelope.KIND_COMMAND,
+                                    "min",
+                                    "PendingMin",
+                                    "b",
+                                    Optional.empty(),
+                                    null),
+                            p2));
+            workers.drain();
+            assertNotNull(IncompleteMinimalStageSendHandler.backing);
+            assertEquals(1, activations.closed.get());
+            IncompleteMinimalStageSendHandler.backing.complete(null);
+            awaitClosed(activations, 2);
+        }
+    }
+
+    @Test
+    void synchronousRuntimeExceptionReportsSendErrorAndRepliesRequestError() throws Exception {
+        var options = new ZLinkDispatchOptionsRegistration();
+        options.messageFlow(ZLinkMessageFlowLogMode.OFF);
+        var errors =
+                new ZLinkDispatchErrorReporter(
+                        options, ZLinkHandlerActivator.reflection(), Runnable::run);
+        var workers = new ZLinkManualDispatchExecutor();
+        var registry = new ZLinkChannelDispatchRegistry(workers);
+        registry.registerClientServer(
+                "err",
+                Map.of(
+                        "ThrowSend",
+                        new ChannelSendHandlerRegistration(
+                                ThrowingSendHandler.class, String.class, "ThrowSend", List.of())),
+                Map.of(
+                        "ThrowReq",
+                        new ChannelRequestHandlerRegistration(
+                                ThrowingRequestHandler.class,
+                                String.class,
+                                String.class,
+                                "ThrowReq",
+                                List.of())));
+        var activations = new ZLinkTrackingHandlerActivator();
+        var invoker =
+                new ZLinkChannelHandlerInvoker(
+                        new ZLinkStringMessageSerializer(),
+                        new ZLinkCodecRegistration(),
+                        activations,
+                        Runnable::run,
+                        List.of());
+        var dispatcher =
+                new ZLinkChannelMessageDispatcher(
+                        registry,
+                        invoker,
+                        new ZLinkChannelDispatchReporter(errors, null),
+                        errors.flow());
+        AtomicInteger replies = new AtomicInteger();
+
+        try (var queue =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(16),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null))) {
+            var p1 =
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join();
+            assertTrue(
+                    dispatcher.dispatchClientServerRaw(
+                            "err",
+                            newReceived(
+                                    ZLinkChannelEnvelope.KIND_COMMAND,
+                                    "err",
+                                    "ThrowSend",
+                                    "s",
+                                    Optional.empty(),
+                                    null),
+                            p1));
+            var p2 =
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join();
+            assertTrue(
+                    dispatcher.dispatchClientServerRaw(
+                            "err",
+                            newReceived(
+                                    ZLinkChannelEnvelope.KIND_REQUEST,
+                                    "err",
+                                    "ThrowReq",
+                                    "r",
+                                    Optional.of(9L),
+                                    parts -> {
+                                        replies.incrementAndGet();
+                                        parts.forEach(Message::close);
+                                    }),
+                            p2));
+            workers.drain();
+            awaitCount(replies, 1);
+            awaitClosed(activations, 2);
+        }
+    }
+
+    @Test
+    void handlerFailureAndCloseFailurePreserveSuppressed() {
+        var invoker =
+                new ZLinkChannelHandlerInvoker(
+                        new ZLinkStringMessageSerializer(),
+                        new ZLinkCodecRegistration(),
+                        ZLinkHandlerActivator.reflection(),
+                        Runnable::run,
+                        List.of());
+        var reg =
+                new ChannelSendHandlerRegistration(
+                        FailingCloseHandler.class, String.class, "FailClose", List.of());
+        var stage =
+                invoker.invokeSendHandler(
+                                "sup",
+                                reg,
+                                java.nio.ByteBuffer.wrap(
+                                        "x".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                        .toCompletableFuture();
+        assertTrue(stage.isCompletedExceptionally());
+        Throwable primary = stage.exceptionNow();
+        assertEquals(FailingCloseHandler.HANDLER_FAILURE, primary);
+        assertEquals(1, primary.getSuppressed().length);
+        assertEquals(FailingCloseHandler.CLOSE_FAILURE, primary.getSuppressed()[0]);
+    }
+
+    @Test
+    void nestedCompletionExceptionMatchesSyncAndAsyncErrorClassification() throws Exception {
+        AsyncNestedRejectedRequestHandler.pending = null;
+        var options = new ZLinkDispatchOptionsRegistration();
+        options.messageFlow(ZLinkMessageFlowLogMode.OFF);
+        var errors =
+                new ZLinkDispatchErrorReporter(
+                        options, ZLinkHandlerActivator.reflection(), Runnable::run);
+        var workers = new ZLinkManualDispatchExecutor();
+        var registry = new ZLinkChannelDispatchRegistry(workers);
+        registry.registerClientServer(
+                "nest",
+                Map.of(),
+                Map.of(
+                        "SyncNest",
+                        new ChannelRequestHandlerRegistration(
+                                SyncNestedRejectedRequestHandler.class,
+                                String.class,
+                                String.class,
+                                "SyncNest",
+                                List.of()),
+                        "AsyncNest",
+                        new ChannelRequestHandlerRegistration(
+                                AsyncNestedRejectedRequestHandler.class,
+                                String.class,
+                                String.class,
+                                "AsyncNest",
+                                List.of())));
+        var invoker =
+                new ZLinkChannelHandlerInvoker(
+                        new ZLinkStringMessageSerializer(),
+                        new ZLinkCodecRegistration(),
+                        ZLinkHandlerActivator.reflection(),
+                        Runnable::run,
+                        List.of());
+        var dispatcher =
+                new ZLinkChannelMessageDispatcher(
+                        registry,
+                        invoker,
+                        new ZLinkChannelDispatchReporter(errors, null),
+                        errors.flow());
+        var syncReply = new java.util.concurrent.atomic.AtomicReference<String>();
+        var asyncReply = new java.util.concurrent.atomic.AtomicReference<String>();
+
+        try (var queue =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(16),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null))) {
+            var p1 =
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join();
+            assertTrue(
+                    dispatcher.dispatchClientServerRaw(
+                            "nest",
+                            newReceived(
+                                    ZLinkChannelEnvelope.KIND_REQUEST,
+                                    "nest",
+                                    "SyncNest",
+                                    "s",
+                                    Optional.of(1L),
+                                    parts -> {
+                                        syncReply.set(extractErrorCode(parts));
+                                        parts.forEach(Message::close);
+                                    }),
+                            p1));
+            var p2 =
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join();
+            assertTrue(
+                    dispatcher.dispatchClientServerRaw(
+                            "nest",
+                            newReceived(
+                                    ZLinkChannelEnvelope.KIND_REQUEST,
+                                    "nest",
+                                    "AsyncNest",
+                                    "a",
+                                    Optional.of(2L),
+                                    parts -> {
+                                        asyncReply.set(extractErrorCode(parts));
+                                        parts.forEach(Message::close);
+                                    }),
+                            p2));
+            workers.drain();
+            assertNotNull(AsyncNestedRejectedRequestHandler.pending);
+            AsyncNestedRejectedRequestHandler.pending.completeExceptionally(
+                    new java.util.concurrent.CompletionException(
+                            new java.util.concurrent.CompletionException(
+                                    new systems.zlink.framework.errors.ZLinkFrameworkException(
+                                            systems.zlink.framework.errors.ZLinkFrameworkErrorKind
+                                                    .REJECTED,
+                                            "nested-rejected"))));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while ((syncReply.get() == null || asyncReply.get() == null)
+                    && System.nanoTime() < deadline) {
+                Thread.sleep(1);
+            }
+            assertNotNull(syncReply.get());
+            assertEquals(syncReply.get(), asyncReply.get());
+        }
+    }
+
+    private static String extractErrorCode(List<Message> parts) {
+        var ranges =
+                ZLinkRecordCodec.decode(parts.getFirst().dataBuffer())
+                        .requireKind(ZLinkRecordCodec.CHANNEL);
+        var record = ZLinkChannelEnvelope.decodeRecord(ranges, false);
+        var payload = new byte[record.payload().remaining()];
+        record.payload().duplicate().get(payload);
+        return new String(payload, java.nio.charset.StandardCharsets.UTF_8);
     }
 
     public static void main(String[] args) throws Exception {

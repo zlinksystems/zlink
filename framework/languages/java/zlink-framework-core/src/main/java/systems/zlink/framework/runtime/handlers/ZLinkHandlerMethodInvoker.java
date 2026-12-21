@@ -20,8 +20,6 @@ import java.util.function.Function;
 public final class ZLinkHandlerMethodInvoker {
     public static final String HANDLER_METHOD_NAME = "handle";
     private static final String CONTINUATION_CLASS_NAME = "kotlin.coroutines.Continuation";
-    private static final CompletableFuture<Void> COMPLETED_VOID =
-            CompletableFuture.completedFuture(null);
     private static final List<ZLinkSuspendInvocationAdapter> SUSPEND_INVOKERS =
             ServiceLoader.load(ZLinkSuspendInvocationAdapter.class).stream()
                     .map(ServiceLoader.Provider::get)
@@ -226,10 +224,8 @@ public final class ZLinkHandlerMethodInvoker {
                 return stage.thenApply(value -> (T) value);
             }
             try {
-                T mapped = mapper == null ? (T) result : mapper.apply(result);
-                return mapped == null
-                        ? (CompletionStage<T>) COMPLETED_VOID
-                        : CompletableFuture.completedFuture(mapped);
+                return CompletableFuture.completedFuture(
+                        mapper == null ? (T) result : mapper.apply(result));
             } catch (RuntimeException | Error failure) {
                 return CompletableFuture.failedFuture(failure);
             }

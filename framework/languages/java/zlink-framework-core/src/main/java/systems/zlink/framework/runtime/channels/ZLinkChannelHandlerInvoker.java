@@ -73,8 +73,7 @@ final class ZLinkChannelHandlerInvoker {
     }
 
     <T> CompletionStage<T> finishExecuteHandler(CompletionStage<T> stage) {
-        CompletionStage<T> nonNull = Objects.requireNonNull(stage, "handler stage");
-        return ZLinkFlowContext.current() == null ? nonNull : ZLinkFlowContext.propagate(nonNull);
+        return ZLinkFlowContext.propagate(Objects.requireNonNull(stage, "handler stage"));
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -462,7 +461,9 @@ final class ZLinkChannelHandlerInvoker {
                 stage =
                         invokeHandlerCore(
                                 handler, invocation, message, context, beforeHandler, mapper);
-                if (!(stage instanceof CompletableFuture<T> cf && cf.isDone())) {
+                if (!(stage != null
+                        && stage.getClass() == CompletableFuture.class
+                        && ((CompletableFuture<?>) stage).isDone())) {
                     return stage.whenComplete(
                             (ignored, failure) ->
                                     ZLinkHandlerInstanceOwner.closeSingle(activation, handler));
@@ -475,7 +476,12 @@ final class ZLinkChannelHandlerInvoker {
                 ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
                 return stage;
             } catch (Throwable closeFailure) {
-                if (stage instanceof CompletableFuture<T> cf && cf.isCompletedExceptionally()) {
+                CompletableFuture<T> cf = (CompletableFuture<T>) stage;
+                if (cf.isCompletedExceptionally()) {
+                    Throwable primary = cf.exceptionNow();
+                    if (primary != closeFailure) {
+                        primary.addSuppressed(closeFailure);
+                    }
                     return cf;
                 }
                 return CompletableFuture.failedFuture(closeFailure);

@@ -24,7 +24,6 @@ import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
 
@@ -433,27 +432,41 @@ final class ZLinkChannelMessageDispatcher {
                         channelName,
                         null,
                         0L);
-                CompletionStage<Void> stage =
-                        invoker.finishExecuteHandler(
-                                invoker.invokeSendHandler(
-                                        channelName,
-                                        registration,
-                                        packet.payload(),
-                                        packet.header().metadata(),
-                                        contentType,
-                                        null,
-                                        flow.enabled(ZLinkMessageFlowOutcome.DISPATCHED)
-                                                ? () ->
-                                                        traceFlow(
-                                                                ZLinkMessageFlowOutcome.DISPATCHED,
-                                                                ZLinkDispatchMessageKind.SEND,
-                                                                packetName,
-                                                                channelName,
-                                                                null,
-                                                                0L)
-                                                : null));
-                if (stage instanceof CompletableFuture<Void> cf && cf.isDone()) {
-                    finishClientServerSend(packetName, channelName, extractCompletionError(cf));
+                CompletionStage<Void> stage;
+                try {
+                    stage =
+                            invoker.finishExecuteHandler(
+                                    invoker.invokeSendHandler(
+                                            channelName,
+                                            registration,
+                                            packet.payload(),
+                                            packet.header().metadata(),
+                                            contentType,
+                                            null,
+                                            flow.enabled(ZLinkMessageFlowOutcome.DISPATCHED)
+                                                    ? () ->
+                                                            traceFlow(
+                                                                    ZLinkMessageFlowOutcome
+                                                                            .DISPATCHED,
+                                                                    ZLinkDispatchMessageKind.SEND,
+                                                                    packetName,
+                                                                    channelName,
+                                                                    null,
+                                                                    0L)
+                                                    : null));
+                } catch (RuntimeException error) {
+                    stage = CompletableFuture.failedFuture(error);
+                }
+                if (isCompletedExactFuture(stage)) {
+                    CompletableFuture<Void> cf = (CompletableFuture<Void>) stage;
+                    Throwable error =
+                            switch (cf.state()) {
+                                case SUCCESS -> null;
+                                case FAILED -> cf.exceptionNow();
+                                case CANCELLED -> new CancellationException();
+                                default -> throw new AssertionError("unexpected state: " + cf.state());
+                            };
+                    finishClientServerSend(packetName, channelName, error);
                     return COMPLETED;
                 }
                 return stage.handle(
@@ -489,44 +502,47 @@ final class ZLinkChannelMessageDispatcher {
                     0L);
             CompletionStage<systems.zlink.framework.runtime.internal.service
                             .ZLinkFrameworkMultipartView>
-                    stage =
-                            invoker.finishExecuteHandler(
-                                    invoker.invokeRequestHandler(
-                                            channelName,
-                                            registration,
-                                            packet.payload(),
-                                            packet.header().metadata(),
-                                            contentType,
-                                            null,
-                                            flow.enabled(ZLinkMessageFlowOutcome.DISPATCHED)
-                                                    ? () ->
-                                                            traceFlow(
-                                                                    ZLinkMessageFlowOutcome
-                                                                            .DISPATCHED,
-                                                                    ZLinkDispatchMessageKind
-                                                                            .REQUEST,
-                                                                    packetName,
-                                                                    channelName,
-                                                                    null,
-                                                                    0L)
-                                                    : null));
-            if (stage
-                            instanceof
-                            CompletableFuture<
-                                            systems.zlink.framework.runtime.internal.service
-                                                    .ZLinkFrameworkMultipartView>
-                                    cf
-                    && cf.isDone()) {
+                    stage;
+            try {
+                stage =
+                        invoker.finishExecuteHandler(
+                                invoker.invokeRequestHandler(
+                                        channelName,
+                                        registration,
+                                        packet.payload(),
+                                        packet.header().metadata(),
+                                        contentType,
+                                        null,
+                                        flow.enabled(ZLinkMessageFlowOutcome.DISPATCHED)
+                                                ? () ->
+                                                        traceFlow(
+                                                                ZLinkMessageFlowOutcome.DISPATCHED,
+                                                                ZLinkDispatchMessageKind.REQUEST,
+                                                                packetName,
+                                                                channelName,
+                                                                null,
+                                                                0L)
+                                                : null));
+            } catch (RuntimeException error) {
+                stage = CompletableFuture.failedFuture(error);
+            }
+            if (isCompletedExactFuture(stage)) {
+                CompletableFuture<
+                                systems.zlink.framework.runtime.internal.service
+                                        .ZLinkFrameworkMultipartView>
+                        cf =
+                                (CompletableFuture<
+                                                systems.zlink.framework.runtime.internal.service
+                                                        .ZLinkFrameworkMultipartView>)
+                                        stage;
                 systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView reply =
                         null;
                 Throwable error = null;
-                try {
-                    reply = cf.join();
-                } catch (CompletionException | CancellationException failure) {
-                    error =
-                            failure instanceof CompletionException && failure.getCause() != null
-                                    ? failure.getCause()
-                                    : failure;
+                switch (cf.state()) {
+                    case SUCCESS -> reply = cf.resultNow();
+                    case FAILED -> error = cf.exceptionNow();
+                    case CANCELLED -> error = new CancellationException();
+                    default -> throw new AssertionError("unexpected state: " + cf.state());
                 }
                 finishClientServerRequest(
                         record,
@@ -626,15 +642,22 @@ final class ZLinkChannelMessageDispatcher {
             try {
                 registry.enqueueChannel(
                         registry.publishQueue(channelName),
-                        () ->
-                                invoker.finishExecuteHandler(
+                        () -> {
+                            CompletionStage<Void> publishStage;
+                            try {
+                                publishStage =
+                                        invoker.finishExecuteHandler(
                                                 invoker.invokePublishHandler(
                                                         channelName,
                                                         registration,
                                                         topic,
                                                         payload.dataBuffer(),
-                                                        contentType))
-                                        .whenComplete(
+                                                        contentType));
+                            } catch (RuntimeException error) {
+                                publishStage = CompletableFuture.failedFuture(error);
+                            }
+                            return publishStage
+                                    .whenComplete(
                                                 (ignored, error) -> {
                                                     if (error != null) {
                                                         errors.report(
@@ -654,7 +677,8 @@ final class ZLinkChannelMessageDispatcher {
                                         .whenComplete(
                                                 (ignored, error) -> {
                                                     payload.close();
-                                                }),
+                                                });
+                        },
                         admission);
                 ZLinkChannelDispatchReporter.onAdmissionRejected(admission, payload::close, null);
             } catch (RuntimeException error) {
@@ -678,15 +702,10 @@ final class ZLinkChannelMessageDispatcher {
         return false;
     }
 
-    private static Throwable extractCompletionError(CompletableFuture<?> future) {
-        try {
-            future.join();
-            return null;
-        } catch (CompletionException | CancellationException failure) {
-            return failure instanceof CompletionException && failure.getCause() != null
-                    ? failure.getCause()
-                    : failure;
-        }
+    private static boolean isCompletedExactFuture(CompletionStage<?> stage) {
+        return stage != null
+                && stage.getClass() == CompletableFuture.class
+                && ((CompletableFuture<?>) stage).isDone();
     }
 
     private void finishClientServerSend(String packetName, String channelName, Throwable error) {
