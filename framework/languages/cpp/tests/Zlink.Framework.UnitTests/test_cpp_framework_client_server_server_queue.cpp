@@ -407,6 +407,11 @@ TEST (ClientServerServerQueue, ConcurrentCloseAndEnqueueExecutesOnlyAccepted)
                 shutdown_ready.get ();
             closer.join ();
 
+            // Close the raw client socket after server shutdown completes so any pre-accept
+            // waiter that never received a reply terminates with a lifecycle error.
+            mon.close ();
+            dealer.close ();
+
             // Snapshot executed requests immediately after shutdown finishes.
             std::set<int> executed_at_stop;
             {
@@ -422,8 +427,11 @@ TEST (ClientServerServerQueue, ConcurrentCloseAndEnqueueExecutesOnlyAccepted)
             for (int i = 0; i < kBurst; ++i) {
                 const auto reply = pending[i].result_for (5s);
                 ASSERT_TRUE (reply.has_value ());
-                if (!*reply)
-                    continue; // Transport disconnected/unavailable after server listener closed.
+                if (!*reply) {
+                    EXPECT_TRUE (static_cast<bool> (reply->exception ()))
+                      << "missing exception for terminated waiter seq=" << i;
+                    continue; // Terminated with lifecycle/transport error after close.
+                }
                 const auto wire =
                   protocol::decode_record (reply->value (), protocol::record_kind_t::channel);
                 const auto header = messaging::envelope_codec_t{}.decode_header (wire.head, false);
@@ -451,9 +459,6 @@ TEST (ClientServerServerQueue, ConcurrentCloseAndEnqueueExecutesOnlyAccepted)
                 std::lock_guard lock (state->mutex);
                 EXPECT_EQ (executed_at_stop.size (), state->executed_requests.size ());
             }
-
-            mon.close ();
-            dealer.close ();
         }
     }
 }
