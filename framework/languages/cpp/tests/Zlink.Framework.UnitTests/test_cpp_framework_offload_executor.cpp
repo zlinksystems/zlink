@@ -3,6 +3,8 @@
 #undef NDEBUG
 #endif
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/handlers/handler_registry_runtime.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 #include "runtime/utils/available_processor_count.hpp"
 #include "allocation_counter.hpp"
 
@@ -160,6 +162,75 @@ void deferred_wake_scope_wakes_on_exception_unwind ()
     }
     await (ran_future);
     executor.drain ();
+}
+
+void deferred_batch_never_starts_more_than_its_parallelism_limit ()
+{
+    constexpr std::size_t limit = 2;
+    rt::offload_executor_t executor (0, 8, 0ms, "zlink-test-batch", limit);
+    std::promise<void> release;
+    auto released = release.get_future ().share ();
+    std::atomic_int entered{0};
+    {
+        wake_scope_t scope (executor);
+        for (int index = 0; index != 7; ++index)
+            assert (executor.try_submit_internal ([&] {
+                ++entered;
+                released.wait ();
+            }));
+        assert (executor.live_worker_count () <= limit);
+    }
+    await ([&] { return entered.load () == static_cast<int> (limit); });
+    assert (executor.live_worker_count () <= limit);
+    release.set_value ();
+    executor.drain ();
+}
+
+#ifdef ZLINK_TEST_WRAP_NOTIFY_ONE
+void deferred_batch_wakes_at_most_max_batch_parallelism_workers ()
+{
+    constexpr std::size_t limit = 2;
+    rt::offload_executor_t executor (4, 4, 0ms, "zlink-test-s2-wake", limit);
+    await ([&] { return rt::offload_executor_test_access_t::idle (executor) == 4; });
+    std::promise<void> release;
+    auto released = release.get_future ().share ();
+    std::atomic_int entered{0};
+    const auto before = notify_one_calls.load ();
+    {
+        wake_scope_t scope (executor);
+        for (int index = 0; index != 6; ++index)
+            assert (executor.try_submit_internal ([&] {
+                ++entered;
+                released.wait ();
+            }));
+    }
+    await ([&] { return entered.load () == static_cast<int> (limit); });
+    const auto woken = notify_one_calls.load () - before;
+    assert (woken == static_cast<int> (limit));
+    release.set_value ();
+    executor.drain ();
+}
+#endif
+
+void production_pools_respect_s1_s2_s3_defaults ()
+{
+    const auto expected_workers = rt::default_channel_handler_worker_count ();
+
+    const auto handler_executor = zlink::framework::detail::handler_invocation_executor ();
+    assert (handler_executor != nullptr);
+    assert (handler_executor->max_worker_count () == expected_workers);
+    assert (handler_executor->idle_timeout () == rt::default_worker_idle_timeout);
+    assert (handler_executor->idle_timeout () >= 1s);
+    assert (handler_executor->max_batch_parallelism () == expected_workers);
+
+    zlink::framework::detail::configure_stream_dispatch_executor ();
+    const auto stream_executor = zlink::framework::detail::stream_dispatch_executor_for_batch ();
+    assert (stream_executor != nullptr);
+    assert (stream_executor->max_worker_count () == expected_workers);
+    assert (stream_executor->idle_timeout () == rt::default_worker_idle_timeout);
+    assert (stream_executor->idle_timeout () >= 1s);
+    assert (stream_executor->max_batch_parallelism () == expected_workers);
+    zlink::framework::detail::shutdown_stream_dispatch_executor ();
 }
 
 void internal_submission_does_not_allocate_a_callable_wrapper ()
@@ -425,21 +496,23 @@ void retired_worker_join_does_not_block_mutex ()
 
 void default_worker_budget_respects_s1_invariant ()
 {
-    constexpr std::size_t core_io_threads = 4;
+    constexpr std::array<std::size_t, 4> io_thread_counts{1, 2, 4, 8};
     constexpr std::array<std::size_t, 7> cpu_counts{1, 2, 4, 7, 8, 12, 32};
-    for (const auto cpus : cpu_counts) {
-        const auto expected_cap =
-          std::max<std::size_t> (2, cpus > core_io_threads ? cpus - core_io_threads : 0);
-        const auto budget = rt::default_framework_worker_budget (cpus, core_io_threads);
-        const auto completion = rt::default_completion_worker_count (cpus, core_io_threads);
-        const auto channel = rt::default_channel_handler_worker_count (cpus, core_io_threads);
-        assert (budget <= expected_cap);
-        assert (completion >= 2);
-        assert (channel >= 2);
-        if (budget >= 4)
-            assert (completion + channel == budget);
-        else
-            assert (completion + channel == 4);
+    for (const auto core_io_threads : io_thread_counts) {
+        for (const auto cpus : cpu_counts) {
+            const auto expected_cap =
+              std::max<std::size_t> (2, cpus > core_io_threads ? cpus - core_io_threads : 0);
+            const auto budget = rt::default_framework_worker_budget (cpus, core_io_threads);
+            const auto completion = rt::default_completion_worker_count (cpus, core_io_threads);
+            const auto channel = rt::default_channel_handler_worker_count (cpus, core_io_threads);
+            assert (budget <= expected_cap);
+            assert (completion >= 2);
+            assert (channel >= 2);
+            if (budget >= 4)
+                assert (completion + channel == budget);
+            else
+                assert (completion + channel == 4);
+        }
     }
 }
 
@@ -498,6 +571,11 @@ int main ()
     deferred_wake_scope_defers_worker_wakes_until_it_ends ();
 #endif
     deferred_wake_scope_wakes_on_exception_unwind ();
+    deferred_batch_never_starts_more_than_its_parallelism_limit ();
+#ifdef ZLINK_TEST_WRAP_NOTIFY_ONE
+    deferred_batch_wakes_at_most_max_batch_parallelism_workers ();
+#endif
+    production_pools_respect_s1_s2_s3_defaults ();
     internal_submission_does_not_allocate_a_callable_wrapper ();
     cancellable_work_preserves_stop_and_exception_isolation ();
     application_drain_waits_for_work_capture_destruction ();

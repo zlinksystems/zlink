@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstddef>
+#include <chrono>
 #include <thread>
 
 #if defined(__linux__)
@@ -16,6 +17,8 @@
 
 namespace zlink::framework::runtime
 {
+
+inline constexpr std::chrono::seconds default_worker_idle_timeout{30};
 
 inline unsigned available_processor_count () noexcept
 {

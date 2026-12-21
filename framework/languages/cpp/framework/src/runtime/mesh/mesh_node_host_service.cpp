@@ -158,12 +158,14 @@ mesh_node_host_service_t::mesh_node_host_service_t (
     _serializers (&serializers),
     _filters (&filters),
     _dispatch_options (std::make_shared<const dispatch_options_t> (std::move (dispatch_options))),
-    _application_dispatch (std::make_shared<offload_executor_t> (
-      _registrations.size () + 1,
-      _registrations.size ()
-        + std::max<std::size_t> (2, ::zlink::framework::runtime::available_processor_count ()),
-      std::chrono::milliseconds (100),
-      "zlink-mesh-app")),
+    _application_dispatch ([&] {
+        const auto app_workers =
+          ::zlink::framework::runtime::default_channel_handler_worker_count ();
+        return std::make_shared<offload_executor_t> (
+          _registrations.size () + 1, _registrations.size () + app_workers,
+          ::zlink::framework::runtime::default_worker_idle_timeout, "zlink-mesh-app",
+          app_workers);
+    }()),
     _application_jobs (
       application_jobs
         ? std::move (application_jobs)

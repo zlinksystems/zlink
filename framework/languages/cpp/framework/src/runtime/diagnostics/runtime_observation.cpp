@@ -20,12 +20,12 @@ runtime::offload_executor_t &runtime_observation_dispatcher ()
 {
     constexpr unsigned minimum_worker_count = 2;
     constexpr std::size_t maximum_worker_count = 8;
-    constexpr auto worker_idle_timeout = std::chrono::seconds (30);
     const auto processors = std::max<std::size_t> (
       minimum_worker_count, ::zlink::framework::runtime::default_channel_handler_worker_count ());
     const auto maximum = std::min<std::size_t> (maximum_worker_count, processors);
     static runtime::offload_executor_t dispatcher (minimum_worker_count, maximum,
-                                                   worker_idle_timeout, "zlink-observation");
+                                                   runtime::default_worker_idle_timeout,
+                                                   "zlink-observation", maximum);
     return dispatcher;
 }
 

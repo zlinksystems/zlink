@@ -116,7 +116,8 @@ bool offload_executor_t::try_submit_internal (std::function<void ()> work)
         if (_stopping && _active == _role_active && application_queue_empty_locked ()) {
             return false;
         }
-        if (!idle_workers_exceed_locked (_queue.size ()) && _live_workers < _max_worker_count) {
+        const auto worker_limit = std::min (_max_worker_count, _role_active + _max_batch_parallelism);
+        if (!idle_workers_exceed_locked (_queue.size ()) && _live_workers < worker_limit) {
             start_worker_locked (retired.workers);
         }
         _queue.push_back (work_item_t{std::move (work), std::nullopt});
@@ -179,7 +180,8 @@ bool offload_executor_t::try_submit_application (work_t work)
         if (_stopping) {
             return false;
         }
-        if (!idle_workers_exceed_locked (_queue.size ()) && _live_workers < _max_worker_count) {
+        const auto worker_limit = std::min (_max_worker_count, _role_active + _max_batch_parallelism);
+        if (!idle_workers_exceed_locked (_queue.size ()) && _live_workers < worker_limit) {
             start_worker_locked (retired.workers);
         }
         _queue.push_back (work_item_t{std::move (work), std::stop_source{}});

@@ -114,6 +114,9 @@ class offload_executor_t
     bool wait_for_idle_until (std::chrono::steady_clock::time_point deadline);
     bool drained () const;
     std::size_t live_worker_count () const;
+    std::size_t max_worker_count () const noexcept { return _max_worker_count; }
+    std::chrono::milliseconds idle_timeout () const noexcept { return _idle_timeout; }
+    std::size_t max_batch_parallelism () const noexcept { return _max_batch_parallelism; }
     // Threads this executor still owns: running workers and returned workers
     // that the next worker start or drain joins.
     std::size_t owned_thread_count () const;
