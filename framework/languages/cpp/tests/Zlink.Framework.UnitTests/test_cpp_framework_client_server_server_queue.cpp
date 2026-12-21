@@ -1185,10 +1185,10 @@ TEST (ClientServerServerQueue, StorePathHandlesDrainSubmitFailureWithoutStrandin
     running_app_t run_s (srv);
     ASSERT_TRUE (run_s.wait_ready ());
 
-    auto *loc_rt = prov_s.get_service<cs::client_server_location_runtime_t> ();
-    ASSERT_NE (nullptr, loc_rt);
+    auto &loc_rt = dynamic_cast<cs::client_server_location_runtime_t &> (
+      prov_s.get_required<fw::client_server_runtime_t> ());
     std::atomic_bool fail_next{true};
-    cs::client_server_location_runtime_test_access_t::set_before_drain_submit_hook (*loc_rt, [&] {
+    cs::client_server_location_runtime_test_access_t::set_before_drain_submit_hook (loc_rt, [&] {
         if (fail_next.exchange (false, std::memory_order_acq_rel))
             throw std::runtime_error ("injected store drain submit failure");
     });
@@ -1222,7 +1222,7 @@ TEST (ClientServerServerQueue, StorePathHandlesDrainSubmitFailureWithoutStrandin
     EXPECT_EQ (2, second->value ().seq);
 
     auto owner =
-      cs::client_server_location_runtime_test_access_t::server_owner (*loc_rt, "store-submit-fail");
+      cs::client_server_location_runtime_test_access_t::server_owner (loc_rt, "store-submit-fail");
     ASSERT_NE (nullptr, owner);
     EXPECT_EQ (0u, owner->queue ().pending_count ());
     EXPECT_EQ (0u, owner->queue ().in_flight_count ());
