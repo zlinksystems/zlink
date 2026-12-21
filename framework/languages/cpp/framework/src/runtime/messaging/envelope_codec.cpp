@@ -40,6 +40,13 @@ struct application_envelope_encoder_t::state_t
 namespace zlink::framework::runtime::messaging
 {
 
+message_parts_t message_parts_t::single (zlink::message_t part)
+{
+    message_parts_t result;
+    result._parts = std::move (part);
+    return result;
+}
+
 message_parts_t::message_parts_t (zlink::message_t header, zlink::message_t body)
 {
     auto &parts = std::get<std::vector<zlink::message_t>> (_parts);
@@ -72,6 +79,10 @@ message_parts_t::message_parts_t (const message_parts_t &other)
     if (const auto *encode =
           std::get_if<protocol::application_envelope_encoder_t> (&other._parts)) {
         _parts = *encode;
+        return;
+    }
+    if (const auto *single = std::get_if<zlink::message_t> (&other._parts)) {
+        _parts = single->copy ();
         return;
     }
     if (!std::holds_alternative<std::span<const std::span<const std::byte>>> (other._parts)) {
@@ -112,6 +123,8 @@ std::size_t message_parts_t::size () const noexcept
           if constexpr (std::is_same_v<std::decay_t<decltype (parts)>,
                                        protocol::application_envelope_encoder_t>)
               return std::size_t{2};
+          else if constexpr (std::is_same_v<std::decay_t<decltype (parts)>, zlink::message_t>)
+              return std::size_t{1};
           else if constexpr (std::is_pointer_v<std::decay_t<decltype (parts)>>)
               return parts->size ();
           else
@@ -124,6 +137,12 @@ const std::vector<zlink::message_t> &message_parts_t::items () const
 {
     if (auto *encode = std::get_if<protocol::application_envelope_encoder_t> (&_parts))
         _parts = protocol::decode_service_multipart (encode->encode_service_payload ());
+    if (auto *single = std::get_if<zlink::message_t> (&_parts)) {
+        std::vector<zlink::message_t> vec;
+        vec.reserve (1);
+        vec.push_back (std::move (*single));
+        _parts = std::move (vec);
+    }
     if (const auto *parts = std::get_if<const std::vector<zlink::message_t> *> (&_parts))
         return **parts;
     return std::get<std::vector<zlink::message_t>> (_parts);
@@ -133,6 +152,12 @@ std::vector<zlink::message_t> message_parts_t::take_items () &&
 {
     if (auto *encode = std::get_if<protocol::application_envelope_encoder_t> (&_parts))
         return protocol::decode_service_multipart (encode->encode_service_payload ());
+    if (auto *single = std::get_if<zlink::message_t> (&_parts)) {
+        std::vector<zlink::message_t> vec;
+        vec.reserve (1);
+        vec.push_back (std::move (*single));
+        return vec;
+    }
     if (auto *parts = std::get_if<std::vector<zlink::message_t>> (&_parts))
         return std::move (*parts);
     return std::move (message_parts_t (*this)).take_items ();
@@ -143,6 +168,8 @@ std::span<const std::byte> message_parts_t::part_bytes (std::size_t index) const
     if (index >= size ())
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "ZLink envelope part is missing");
+    if (const auto *single = std::get_if<zlink::message_t> (&_parts))
+        return single->bytes ();
     if (const auto *parts = std::get_if<std::span<const std::span<const std::byte>>> (&_parts))
         return (*parts)[index];
     return items ()[index].bytes ();
@@ -150,7 +177,11 @@ std::span<const std::byte> message_parts_t::part_bytes (std::size_t index) const
 
 const zlink::message_t &message_parts_t::operator[] (std::size_t index) const
 {
-    (void) part_bytes (index);
+    if (index >= size ())
+        throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                     "ZLink envelope part is missing");
+    if (const auto *single = std::get_if<zlink::message_t> (&_parts))
+        return *single;
     return items ()[index];
 }
 
@@ -746,7 +777,9 @@ write_string_field (std::uint8_t *dst, std::uint8_t tag, std::string_view value)
 
 zlink::message_t encode_header_direct (const envelope_header_t &header,
                                        std::string_view content_type,
-                                       std::array<std::string_view, 2> fixed_fields)
+                                       std::array<std::string_view, 2> fixed_fields,
+                                       std::optional<protocol::record_kind_t> record_kind = {},
+                                       std::span<const std::byte> payload = {})
 {
     const auto &flow = flow_context_t::current ();
     const bool stamp = !header.flow_id && flow && !flow->flow_id.empty ();
@@ -807,10 +840,17 @@ zlink::message_t encode_header_direct (const envelope_header_t &header,
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "ZLink envelope header is too large");
 
-    auto message = zlink::message_t::allocate (total);
-    if (!message.valid ())
-        throw std::bad_alloc ();
-    auto *dst = reinterpret_cast<std::uint8_t *> (message.data ());
+    zlink::message_t message;
+    std::uint8_t *dst = nullptr;
+    if (record_kind) {
+        message = protocol::allocate_record (*record_kind, total, payload.size ());
+        dst = reinterpret_cast<std::uint8_t *> (message.data ()) + protocol::record_prefix_size;
+    } else {
+        message = zlink::message_t::allocate (total);
+        if (!message.valid ())
+            throw std::bad_alloc ();
+        dst = reinterpret_cast<std::uint8_t *> (message.data ());
+    }
     if (use_fixed) {
         for (const auto fields : fixed_fields) {
             if (!fields.empty ()) {
@@ -864,6 +904,8 @@ zlink::message_t encode_header_direct (const envelope_header_t &header,
                 dst = write_string_field (dst, 0x12u, value);
         }
     }
+    if (record_kind && !payload.empty ())
+        std::memcpy (dst, payload.data (), payload.size ());
     return message;
 }
 
@@ -1069,8 +1111,8 @@ bool envelope_header_t::can_correlate_reply () const noexcept
 zlink::message_t envelope_codec_t::encode_channel_record (const envelope_header_t &header,
                                                           std::span<const std::byte> payload) const
 {
-    const auto head = encode_header (header);
-    return protocol::encode_record (protocol::record_kind_t::channel, head.bytes (), payload);
+    return encode_header_direct (header, header.content_type, {}, protocol::record_kind_t::channel,
+                                 payload);
 }
 
 zlink::message_t envelope_codec_t::encode_header (const envelope_header_t &header) const

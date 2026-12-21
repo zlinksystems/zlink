@@ -68,10 +68,8 @@ runtime::messaging::message_parts_t
 encode_reply_record (const runtime::messaging::envelope_header_t &header,
                      const zlink::message_t &body)
 {
-    std::vector<zlink::message_t> parts;
-    parts.push_back (
+    return runtime::messaging::message_parts_t::single (
       runtime::messaging::envelope_codec_t{}.encode_channel_record (header, body.bytes ()));
-    return runtime::messaging::message_parts_t (std::move (parts));
 }
 
 result_t<runtime::messaging::message_parts_t>

@@ -274,6 +274,7 @@ class message_parts_t
     static message_parts_t borrow (const std::vector<zlink::message_t> &parts);
     static message_parts_t borrow (std::span<const std::span<const std::byte>> parts);
     std::span<const std::byte> part_bytes (std::size_t index) const;
+    static message_parts_t single (zlink::message_t part);
     message_parts_t (zlink::message_t header, zlink::message_t body);
     explicit message_parts_t (std::vector<zlink::message_t> parts);
     static message_parts_t from_envelope_encoder (protocol::application_envelope_encoder_t encode);
@@ -289,7 +290,8 @@ class message_parts_t
     mutable std::variant<std::vector<zlink::message_t>,
                          const std::vector<zlink::message_t> *,
                          std::span<const std::span<const std::byte>>,
-                         protocol::application_envelope_encoder_t>
+                         protocol::application_envelope_encoder_t,
+                         zlink::message_t>
       _parts;
 };
 
