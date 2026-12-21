@@ -121,10 +121,7 @@ internal sealed class ZLinkActorInboundPipeline(
             return;
         }
 
-        // Spot address messaging §9 defines no reply for a refusal that is not
-        // the shutdown seal (closed owner execution, stale ambient operation);
-        // the frame is dropped as before until the spec decides it (#30).
-        frames.Dispose();
+        ScheduleReject(frames, CreateShuttingDownError());
     }
 
     private void ScheduleReject(ZLinkSpotActorFrameBatch frames, ZLinkFrameworkException error)
