@@ -344,33 +344,42 @@ internal sealed class ZLinkProcessExecutionPool
             NotifyWorkerUnderLock(worker);
     }
 
-    private bool HasUnstartedReadyOwnerUnderLock()
+    private int ReadyConcurrentTurnDemandUnderLock()
     {
+        var demand = 0;
         for (var entry = _ready.First; entry is not null; entry = entry.Next)
-            if (entry.Value.Running == 0)
-                return true;
-        return false;
+        {
+            var application = entry.Value;
+            if (application.MaximumConcurrentTurns <= 1)
+            {
+                if (application.Running == 0)
+                    demand++;
+            }
+            else
+            {
+                demand += Math.Max(
+                    0,
+                    Math.Min(
+                        application._pendingSignals,
+                        application.MaximumConcurrentTurns - application.Running
+                    )
+                );
+            }
+        }
+        return demand;
     }
 
-    private void DispatchApplicationsUnderLock(
-        Worker? currentWorker = null,
-        bool batchWakeCap = false
-    )
+    private void DispatchApplicationsUnderLock(Worker? currentWorker = null)
     {
-        // Cap per-call dispatches by distinct ready owners and currently idle workers
-        // so a single-owner batch Signal(count) does not cascade-wake idle workers.
-        var maxDispatches = Math.Min(_ready.Count, _idle.Count);
+        // Cap per-call dispatches by remaining ready concurrent turn demand and
+        // currently idle workers so gate-bound owners wake at most one worker
+        // while gate-free owners can wake workers up to MaximumConcurrentTurns.
+        var maxDispatches = Math.Min(ReadyConcurrentTurnDemandUnderLock(), _idle.Count);
         var dispatched = 0;
         while (!_stopping && dispatched < maxDispatches && _idle.First is { } entry)
         {
             var worker = entry.Value;
             var isCurrentWorker = ReferenceEquals(worker, currentWorker);
-            if (!isCurrentWorker && batchWakeCap)
-            {
-                var activeWorkers = ApplicationWorkerCount - _idle.Count;
-                if (activeWorkers >= _ready.Count && !HasUnstartedReadyOwnerUnderLock())
-                    return;
-            }
             var application = TakeApplicationUnderLock();
             if (application is null)
                 return;
@@ -1208,7 +1217,7 @@ internal sealed class ZLinkProcessExecutionPool
                     ReadyEntry.Value = this;
                     pool._ready.AddLast(ReadyEntry);
                 }
-                pool.DispatchApplicationsUnderLock(batchWakeCap: true);
+                pool.DispatchApplicationsUnderLock();
             }
         }
 

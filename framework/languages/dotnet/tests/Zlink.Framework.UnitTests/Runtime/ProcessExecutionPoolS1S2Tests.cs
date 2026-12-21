@@ -126,7 +126,7 @@ public sealed class ProcessExecutionPoolS1S2Tests
                 return ValueTask.CompletedTask;
             },
             failures.Enqueue,
-            maximumConcurrentTurns: ZLinkProcessExecutionPool.ApplicationWorkerCount
+            maximumConcurrentTurns: 1
         );
         try
         {
@@ -185,7 +185,7 @@ public sealed class ProcessExecutionPoolS1S2Tests
                 return ValueTask.CompletedTask;
             },
             failures.Enqueue,
-            maximumConcurrentTurns: ZLinkProcessExecutionPool.ApplicationWorkerCount
+            maximumConcurrentTurns: 1
         );
         try
         {
@@ -285,6 +285,58 @@ public sealed class ProcessExecutionPoolS1S2Tests
             poller.ReleaseWait();
             await source1.DisposeAsync().AsTask().WaitAsync(TestGuard);
             await source2.DisposeAsync().AsTask().WaitAsync(TestGuard);
+            await receiver.DisposeAsync().AsTask().WaitAsync(TestGuard);
+        }
+    }
+
+    [Fact]
+    public async Task SignalWorkerCount_OnGateFreeOwner_WakesAllNeededWorkersConcurrently()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(ProcessExecutionPoolS1S2Tests),
+                nameof(SignalWorkerCount_OnGateFreeOwner_WakesAllNeededWorkersConcurrently)
+            )
+        )
+            return;
+
+        var workerCount = ZLinkProcessExecutionPool.ApplicationWorkerCount;
+        var poller = new MeshReceiveWakeTests.ControlledReceivePoller();
+        var receiver = ZLinkProcessExecutionPool.CreateReceiveSource(() => poller);
+        using var release = new ManualResetEventSlim(false);
+        var allEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var entered = 0;
+        var failures = new ConcurrentQueue<Exception>();
+        var source = ZLinkProcessExecutionPool.CreateApplicationSource(
+            _ =>
+            {
+                if (Interlocked.Increment(ref entered) == workerCount)
+                    allEntered.TrySetResult();
+                Assert.True(release.Wait(TestGuard));
+                return ValueTask.CompletedTask;
+            },
+            failures.Enqueue,
+            maximumConcurrentTurns: workerCount
+        );
+        try
+        {
+            await poller.FirstWait.Task.WaitAsync(TestGuard);
+            Assert.True(SpinWait.SpinUntil(() => source.Parking.Parked == workerCount, TestGuard));
+            var before = source.Parking.WakeRequests;
+            source.Signal(workerCount);
+            await allEntered.Task.WaitAsync(TestGuard);
+            var wakes = source.Parking.WakeRequests - before;
+            Assert.Equal(workerCount, wakes);
+            Assert.Equal(workerCount, Volatile.Read(ref entered));
+            Assert.Empty(failures);
+        }
+        finally
+        {
+            release.Set();
+            poller.ReleaseWait();
+            await source.DisposeAsync().AsTask().WaitAsync(TestGuard);
             await receiver.DisposeAsync().AsTask().WaitAsync(TestGuard);
         }
     }
