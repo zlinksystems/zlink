@@ -320,16 +320,20 @@ public final class ZLinkChannelEnvelope {
         }
 
         public void writeTo(ByteBuffer target) {
-            try {
-                prefix.copyTo(target);
-                if (header.getSerializedSize() > 0) {
-                    var output = CodedOutputStream.newInstance(target);
-                    header.writeTo(output);
-                    output.flush();
-                }
-            } catch (IOException failure) {
-                throw protocolError("could not write ZLink envelope header", failure);
+            writeHeader(prefix, header, target);
+        }
+    }
+
+    private static void writeHeader(ByteString prefix, ChannelHeader header, ByteBuffer target) {
+        try {
+            prefix.copyTo(target);
+            if (header.getSerializedSize() > 0) {
+                var output = CodedOutputStream.newInstance(target);
+                header.writeTo(output);
+                output.flush();
             }
+        } catch (IOException failure) {
+            throw protocolError("could not write ZLink envelope header", failure);
         }
     }
 
@@ -433,8 +437,32 @@ public final class ZLinkChannelEnvelope {
             PreparedNames channelNames,
             PreparedNames names,
             PreparedNames contentNames) {
-        HeaderEncoding encoding = prepareHeader(header, channelNames, names, contentNames);
-        return ZLinkRecordCodec.channelRecordMessage(encoding.size(), encoding::writeTo, body);
+        ByteString prefix;
+        ChannelHeader encoded;
+        try {
+            PreparedNames owner =
+                    names != null ? names : channelNames != null ? channelNames : contentNames;
+            prefix = owner == null ? ByteString.EMPTY : owner.prefix(header);
+            encoded = toProto(header, prefix.isEmpty());
+        } catch (RuntimeException failure) {
+            throw protocolError("invalid ZLink envelope header: " + failure.getMessage(), failure);
+        }
+        try {
+            int headBytes = prefix.size() + encoded.getSerializedSize();
+            int payloadBytes = ZLinkFrameworkMultipartView.partSize(body, 0);
+            Message result = ZLinkRecordCodec.allocateChannelRecord(headBytes, payloadBytes);
+            try {
+                ByteBuffer target = ZLinkRecordCodec.writeChannelRecordPrefix(result, headBytes);
+                writeHeader(prefix, encoded, target);
+                ZLinkRecordCodec.writeChannelRecordPayload(body, target);
+                return result;
+            } catch (RuntimeException | Error failure) {
+                result.close();
+                throw failure;
+            }
+        } finally {
+            body.close();
+        }
     }
 
     public static ChannelRecord decodeRecord(List<Message> parts, boolean captureFlow) {

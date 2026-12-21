@@ -140,6 +140,25 @@ public final class ZLinkRecordCodec {
         }
     }
 
+    /** Allocates a single-part CHANNEL record sized for the given header and payload bytes. */
+    public static Message allocateChannelRecord(int headBytes, int payloadBytes) {
+        return Message.allocate(recordSize(headBytes, payloadBytes));
+    }
+
+    /** Writes the 5-byte CHANNEL prefix into {@code record} and returns the positioned buffer. */
+    public static ByteBuffer writeChannelRecordPrefix(Message record, int headBytes) {
+        return record.mutableDataBuffer()
+                .order(ByteOrder.BIG_ENDIAN)
+                .put((byte) CHANNEL)
+                .putInt(headBytes);
+    }
+
+    /** Writes the single payload part of a CHANNEL record directly into {@code target}. */
+    public static void writeChannelRecordPayload(
+            ZLinkFrameworkMultipartView payload, ByteBuffer target) {
+        ZLinkFrameworkMultipartView.writePart(payload, 0, target);
+    }
+
     public static Message message(
             int kind,
             int headBytes,
