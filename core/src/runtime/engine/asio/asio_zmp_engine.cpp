@@ -623,6 +623,15 @@ int zlink::asio_zmp_engine_t::process_ready_message (msg_t *msg_)
     }
     session ()->set_peer_max_message_bytes (peer_max_message_bytes);
 
+    bool has_peer_weight = false;
+    uint32_t peer_weight = 100;
+    if (zmp_metadata::parse_peer_weight (properties, &has_peer_weight,
+                                         &peer_weight)
+        < 0) {
+        set_last_error (zmp_error_internal, "peer weight metadata invalid");
+        return -1;
+    }
+
     transport_lane_t lane = transport_lane_application;
     const int lane_rc =
       zmp_metadata::parse_transport_lane (properties, &lane);
@@ -694,6 +703,8 @@ int zlink::asio_zmp_engine_t::process_ready_message (msg_t *msg_)
                             "transport pair identity conflict");
             return -1;
         }
+        if (has_peer_weight && lane == transport_lane_application)
+            session ()->set_peer_initial_weight (peer_weight);
         _negotiated_transport_lane = lane;
         _negotiated_transport_pair_id = pair_id;
         _negotiated_transport_pair_generation = generation;
@@ -718,6 +729,8 @@ void zlink::asio_zmp_engine_t::schedule_ready_reply (
     response_options.transport_lane = lane_;
     response_options.transport_lane_count =
       _negotiated_transport_lane_count;
+    response_options.peer_weight =
+      static_cast<int> (socket ()->local_peer_weight ());
     zmp_control::build_ready_frame (response_options, _deferred_ready_send);
     _deferred_ready_pending = true;
     if (_outsize == 0 && prepare_deferred_handshake_output ())
