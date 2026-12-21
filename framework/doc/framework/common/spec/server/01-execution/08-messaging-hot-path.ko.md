@@ -337,6 +337,27 @@ thread를 뜻하지 않는다([Submit과 완료 「11」](01-submit-and-completi
 trace로 확인하는 white-box 불변 조건이다. 실행 자원의 종류(task, virtual thread, carrier, OS thread)별
 high-water의 대상과 상한은 언어별 문서가 정한다.
 
+### 4.5 기본 실행 자원 수·깨우기·수명 규칙
+
+여러 스레드 실행 자원을 쓰는 runtime의 hot path 실행 자원(완료 dispatcher와 application worker pool)은
+공통으로 아래 세 규칙을 지킨다.
+
+- **S1 — 기본 활성 worker 수 상한**: 한 프로세스의 완료 dispatcher와 모든 application worker pool의 기본
+  활성 worker **합**은 `max(2, 가용 CPU 수 − Core IO 스레드 수)` 이하로 정한다. 가용 CPU 수는 프로세스에
+  배정된 cpuset/affinity 기준이며, 이 식은 Framework 스레드만의 합이고 Core IO 스레드는 합치지 않는다.
+  사용자가 worker 수를 명시적으로 설정하면 그 설정이 우선한다. 다른 gate의 turn을 단일 worker로 직렬화하지
+  않는 규칙(§4.3)과 수신 역할 인계(§4.4)에 필요한 최소 2개 병렬성은 유지한다. 진행 영역 분리([Handler turn
+  「13」](02-handler-turn-and-execution-gate.ko.md#13-application과-infrastructure-진행-분리))와 완료
+  callback의 독립 진행([Submit과 완료 「11」](01-submit-and-completion.ko.md#11-완료-callback의-execution-turn-구현))을
+  위해 완료 dispatcher와 application worker pool을 별도 풀로 분리해 교착을 막아야 하는 runtime은, 단일
+  공유 풀 대신 각 풀에 최소 1개씩 배분하되 기본 활성 worker 합이 위 상한을 넘지 않도록 맞춘다.
+- **S2 — 배치 게시·완료 전달 깨우기 상한**: 배치 게시나 완료 전달 시 이미 깨어 작업 중인 worker가 충분하면
+  추가 idle worker를 연쇄적으로 깨우지 않는다. 한 번의 배치 게시로 깨우는 추가 worker 수는 현재 대기 중인
+  독립 실행 단위(gate·owner) 수와 남은 가용 CPU 예산을 넘지 않는다.
+- **S3 — 유휴 퇴역 시간과 잠금 밖 join**: Hot path의 OS thread 기반 실행 자원 풀은 정상 트래픽 중 반복
+  생성·종료(churn)를 유발하는 1초 미만의 짧은 유휴 퇴역 시간(`idle_timeout`)을 기본값으로 두지 않는다(권장
+  기본값 30초 이상 또는 고정 풀). 퇴역 thread의 `join()`은 풀 내부 lock을 잡은 상태에서 수행하지 않는다.
+
 ## 5. API별 대상 선택과 reply 경로
 
 세 API는 E1~E5, I0~I4·M, W1~W5를 공유한다. 다른 것은 E2가 읽는 후보 목록의 종류와 reply가 도착하는

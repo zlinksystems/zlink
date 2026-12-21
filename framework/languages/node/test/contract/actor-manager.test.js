@@ -4642,6 +4642,78 @@ test('queued bound-session Actor request reports DeadlineExceeded before handler
   }
 });
 
+test('closed owner admission rejects Actor request as ShuttingDown and drops Actor send', async () => {
+  let handlerInvocations = 0;
+  const terminalErrors = [];
+  class PlayerActor {
+    constructor(actorId) {
+      this.actorId = actorId;
+    }
+  }
+  class PacketHandler {
+    async handle() {
+      handlerInvocations += 1;
+    }
+  }
+  const actor = new PlayerActor('alice');
+  const registry = new framework.ZLinkSpotActorHandlerRegistryRuntime()
+    .addPacket({
+      kind: framework.ZLinkActorPacketKind.Request,
+      packetName: 'Move',
+      actorType: PlayerActor,
+      handlerType: PacketHandler
+    })
+    .addPacket({
+      kind: framework.ZLinkActorPacketKind.Send,
+      packetName: 'MoveOneWay',
+      actorType: PlayerActor,
+      handlerType: PacketHandler
+    });
+  const dispatch = new ZLinkSpotActorPacketDispatch({
+    spot: { context: { meshName: 'play' } },
+    spotId: () => 'room-1',
+    registry,
+    resolveActor: () => actor,
+    onDisconnectActor: async () => {},
+    admission: { executionAllowed: () => false, ownerAdmissionOpen: () => false },
+    actorErrorSender: async (_actorId, _packetName, _requestSeq, error) =>
+      terminalErrors.push(error)
+  });
+  const makeMessages = (kind, name) => [
+    zlink.Message.from(
+      Buffer.from(
+        framework.encodeStreamHeader({
+          kind,
+          codec: framework.ZLinkStreamCodec.Json,
+          flags: framework.ZLinkStreamHeaderFlags.None,
+          requestSeq: kind === framework.ZLinkStreamMessageKind.Request ? 21n : undefined,
+          name,
+          metadata: new Map()
+        })
+      )
+    ),
+    zlink.Message.from(Buffer.from('{}'))
+  ];
+  const request = makeMessages(framework.ZLinkStreamMessageKind.Request, 'Move');
+  const send = makeMessages(framework.ZLinkStreamMessageKind.Send, 'MoveOneWay');
+  try {
+    await dispatch.dispatch(undefined, 'remote', 'alice', request);
+    assert.equal(handlerInvocations, 0);
+    assert.equal(terminalErrors.length, 1);
+    assert.equal(terminalErrors[0].kind, framework.ZLinkFrameworkErrorKind.ShuttingDown);
+    await assert.rejects(
+      () => dispatch.dispatch(undefined, 'remote', 'alice', send),
+      (error) =>
+        error instanceof framework.ZLinkFrameworkException &&
+        error.kind === framework.ZLinkFrameworkErrorKind.ShuttingDown
+    );
+    assert.equal(handlerInvocations, 0);
+    assert.equal(terminalErrors.length, 1);
+  } finally {
+    for (const message of [...request, ...send]) message.close();
+  }
+});
+
 test('Message Follow replay keeps its captured Session route packet-scoped', async () => {
   const received = [];
   const rememberedTargets = [];
