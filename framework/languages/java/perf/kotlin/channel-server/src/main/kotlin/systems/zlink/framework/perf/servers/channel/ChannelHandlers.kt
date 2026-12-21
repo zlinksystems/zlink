@@ -1,9 +1,7 @@
 package systems.zlink.framework.perf.servers.channel
 
-import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.future.await
 import systems.zlink.framework.ZLinkMessageContext
 import systems.zlink.framework.channels.ZLinkRouteClient
@@ -35,13 +33,11 @@ internal fun ZLinkFrameworkOptions.enableKotlinPerfHandlers(comparison: Boolean 
     useCoroutineHandlers(kotlinPerfHandlerDispatcher(comparison))
 }
 
-internal fun kotlinPerfHandlerDispatcher(comparison: Boolean): CoroutineDispatcher {
-    if (!comparison) return Dispatchers.IO
-    // This perf server process is the dispatcher's lifetime, like Dispatchers.IO; it ends after one measurement cell.
-    return Executors.newSingleThreadExecutor { task ->
-        Thread(task, "perf-kotlin-comparison-target").apply { isDaemon = true }
-    }.asCoroutineDispatcher()
-}
+internal fun kotlinPerfHandlerDispatcher(comparison: Boolean): CoroutineDispatcher =
+    // Comparison cell: run the handler on the thread that delivers the message, like the binding peer's
+    // single receive loop. A separate single-thread executor queued completions behind the handler and,
+    // at shutdown, drained them one by one past the runner's terminate limit (#56).
+    if (comparison) Dispatchers.Unconfined else Dispatchers.IO
 
 internal class ChannelHandlerMarker
 
