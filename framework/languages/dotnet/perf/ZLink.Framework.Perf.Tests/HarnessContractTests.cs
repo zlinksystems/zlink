@@ -807,7 +807,8 @@ public sealed class HarnessContractTests
         {
             // started (used by CallTimeoutFrom) is read before request.sentTicks, so the timeout from
             // started is never below the one from sentTicks. Only the lower bound catches a clock read
-            // after submit; the upper bound only rejects gross errors such as adding drain twice.
+            // after submit. The upper bound is loose (+1 s) so that load cannot fail it; it rejects only
+            // gross errors and is too wide to catch a second 70 ms drain.
             var remaining = Math.Max(1L, measurement.EndTicks + drainNs - issued);
             var expectedMs = (remaining + PerfClock.NanosecondsPerMillisecond - 1)
                 / PerfClock.NanosecondsPerMillisecond;
