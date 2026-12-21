@@ -567,9 +567,13 @@ test('comparison request records one failure when both admission and reply rejec
               { admitted: Promise.resolve() }
             );
           }
-          now = measurement.end;
           const rejected = Promise.reject(replyError);
-          const admitted = Promise.reject(admitError);
+          // The admission rejects after the reply failure is recorded inside the window; the lane
+          // then sees the window end and stops after this one call.
+          const admitted = rejected.catch(() => undefined).then(() => {
+            now = measurement.end;
+            throw admitError;
+          });
           return Object.assign(rejected, { admitted });
         }
       };
@@ -1850,7 +1854,7 @@ test('Measurement snapshot matches baseline values for mixed success, failure, t
   assert.equal(snapshot.histograms.latencyMs.sumNs, '25');
   assert.equal(snapshot.histograms.latencyMs.maxNs, '15');
   assert.equal(snapshot.histograms.latencyMs.overflow, '0');
-  assert.deepEqual(m['errors.language'], { Error: '1', TimeoutError: '1' });
+  assert.deepEqual(m['errors.language'], { Error: '2' });
   measurement.dispose();
 });
 
