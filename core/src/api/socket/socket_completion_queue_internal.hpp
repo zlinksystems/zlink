@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -44,6 +45,8 @@ struct reservation_t
     reservation_t *ready_next;
     reservation_t *writable_wait_previous;
     reservation_t *writable_wait_next;
+    reservation_t *rid_bucket_previous;
+    reservation_t *rid_bucket_next;
     reservation_t *outstanding_previous;
     reservation_t *outstanding_next;
     bool ready;
@@ -84,6 +87,56 @@ struct queue_state_t
     reservation_t *ready_tail;
     writable_wait_list_t credit_waits;
     writable_wait_list_t correlation_waits;
+    // Inline routing-id key for O(1) per-target credit waiter buckets without
+    // heap allocation on lookup.
+    struct rid_key_t
+    {
+        uint8_t size;
+        uint8_t data[255];
+
+        rid_key_t () : size (0)
+        {
+        }
+
+        explicit rid_key_t (const zlink_routing_id_t &rid_) : size (rid_.size)
+        {
+            if (size != 0)
+                memcpy (data, rid_.data, size);
+        }
+
+        bool operator== (const rid_key_t &other_) const
+        {
+            return size == other_.size
+                   && (size == 0 || memcmp (data, other_.data, size) == 0);
+        }
+    };
+    struct rid_key_hash_t
+    {
+        size_t operator() (const rid_key_t &key_) const
+        {
+            uint64_t hash = 14695981039346656037ULL ^ key_.size;
+            for (size_t i = 0; i != key_.size; ++i) {
+                hash ^= static_cast<uint64_t> (key_.data[i]);
+                hash *= 1099511628211ULL;
+            }
+            return static_cast<size_t> (hash);
+        }
+    };
+    struct rid_bucket_t
+    {
+        rid_bucket_t () : head (NULL), tail (NULL)
+        {
+        }
+
+        reservation_t *head;
+        reservation_t *tail;
+    };
+    typedef std::unordered_map<rid_key_t, rid_bucket_t, rid_key_hash_t>
+      rid_bucket_map_t;
+    // Unrouted (peer_rid.size == 0) and routed (peer_rid.size > 0) buckets for
+    // credit_waits; empty buckets are erased on unlink.
+    rid_bucket_t credit_unrouted_waits;
+    rid_bucket_map_t credit_rid_buckets;
     reservation_t *outstanding_head;
     reservation_t *cached_head;
     reservation_t inline_cache[inline_cached_reservations];
@@ -91,6 +144,7 @@ struct queue_state_t
     size_t cached;
     uint64_t next_id;
     int lifecycle_errno;
+    std::atomic<bool> lifecycle_closed;
     std::atomic<bool> ready_available;
     std::atomic<size_t> ready_writable_count;
 

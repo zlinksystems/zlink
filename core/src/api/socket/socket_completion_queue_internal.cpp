@@ -38,6 +38,51 @@ typedef zlink::socket_completion::queue_state_t::correlation_wait_pipe_count_t
   correlation_wait_pipe_count_t;
 typedef zlink::socket_completion::queue_state_t::correlation_wait_pipe_count_map_t
   correlation_wait_pipe_count_map_t;
+typedef zlink::socket_completion::queue_state_t::rid_key_t rid_key_t;
+typedef zlink::socket_completion::queue_state_t::rid_bucket_t rid_bucket_t;
+typedef zlink::socket_completion::queue_state_t::rid_bucket_map_t
+  rid_bucket_map_t;
+
+void append_to_rid_bucket (rid_bucket_t *bucket_,
+                           zlink::socket_completion::reservation_t *node_)
+{
+    node_->rid_bucket_previous = bucket_->tail;
+    node_->rid_bucket_next = NULL;
+    if (bucket_->tail)
+        bucket_->tail->rid_bucket_next = node_;
+    else
+        bucket_->head = node_;
+    bucket_->tail = node_;
+}
+
+void remove_from_rid_bucket (rid_bucket_t *bucket_,
+                             zlink::socket_completion::reservation_t *node_)
+{
+    if (node_->rid_bucket_previous)
+        node_->rid_bucket_previous->rid_bucket_next = node_->rid_bucket_next;
+    else
+        bucket_->head = node_->rid_bucket_next;
+    if (node_->rid_bucket_next)
+        node_->rid_bucket_next->rid_bucket_previous =
+          node_->rid_bucket_previous;
+    if (bucket_->tail == node_)
+        bucket_->tail = node_->rid_bucket_previous;
+    node_->rid_bucket_previous = NULL;
+    node_->rid_bucket_next = NULL;
+}
+
+rid_bucket_t *find_credit_bucket_locked (
+  zlink::socket_completion::queue_state_t *state_,
+  const zlink_routing_id_t *target_rid_or_null_)
+{
+    if (!target_rid_or_null_ || target_rid_or_null_->size == 0)
+        return state_->credit_unrouted_waits.head
+                 ? &state_->credit_unrouted_waits
+                 : NULL;
+    const rid_bucket_map_t::iterator it =
+      state_->credit_rid_buckets.find (rid_key_t (*target_rid_or_null_));
+    return it != state_->credit_rid_buckets.end () ? &it->second : NULL;
+}
 
 bool is_unrouted_waiter (const zlink::socket_completion::reservation_t *node_)
 {
@@ -144,6 +189,8 @@ void reset_reservation (
     node_->ready_next = NULL;
     node_->writable_wait_previous = NULL;
     node_->writable_wait_next = NULL;
+    node_->rid_bucket_previous = NULL;
+    node_->rid_bucket_next = NULL;
     node_->outstanding_previous = NULL;
     node_->outstanding_next = NULL;
     node_->ready = false;
@@ -260,6 +307,19 @@ int link_writable_wait_locked (
         }
         if (unrouted)
             ++state_->unrouted_correlation_waits;
+    } else if (list_ == &state_->credit_waits) {
+        if (is_unrouted_waiter (node_)) {
+            append_to_rid_bucket (&state_->credit_unrouted_waits, node_);
+        } else {
+            try {
+                rid_bucket_t &bucket = state_->credit_rid_buckets[rid_key_t (
+                  node_->completion.peer_rid)];
+                append_to_rid_bucket (&bucket, node_);
+            } catch (const std::bad_alloc &) {
+                errno = ENOMEM;
+                return -1;
+            }
+        }
     }
 
     node_->writable_wait_previous = list_->tail;
@@ -303,6 +363,18 @@ void unlink_writable_wait_locked (
 #endif
             decrement_correlation_wait_pipe_count_locked (
               state_, pipe, unrouted);
+        }
+    } else if (list == &state_->credit_waits) {
+        if (is_unrouted_waiter (node_)) {
+            remove_from_rid_bucket (&state_->credit_unrouted_waits, node_);
+        } else {
+            const rid_bucket_map_t::iterator it =
+              state_->credit_rid_buckets.find (
+                rid_key_t (node_->completion.peer_rid));
+            zlink_assert (it != state_->credit_rid_buckets.end ());
+            remove_from_rid_bucket (&it->second, node_);
+            if (!it->second.head)
+                state_->credit_rid_buckets.erase (it);
         }
     }
 
@@ -450,6 +522,8 @@ zlink::socket_completion::reservation_t::reservation_t () :
     ready_next (NULL),
     writable_wait_previous (NULL),
     writable_wait_next (NULL),
+    rid_bucket_previous (NULL),
+    rid_bucket_next (NULL),
     outstanding_previous (NULL),
     outstanding_next (NULL),
     ready (false),
@@ -476,6 +550,7 @@ zlink::socket_completion::queue_state_t::queue_state_t () :
     cached (0),
     next_id (1),
     lifecycle_errno (0),
+    lifecycle_closed (false),
     ready_available (false),
     ready_writable_count (0),
     unrouted_correlation_waits (0),
@@ -690,6 +765,21 @@ int zlink::socket_completion::publish_writable_waiters (
         return -1;
     }
 
+    const bool need_credit =
+      result_ != ZLINK_SEND_ADMITTED || !correlation_released_;
+    const bool need_correlation =
+      result_ != ZLINK_SEND_ADMITTED || correlation_released_;
+    if (!state_->lifecycle_closed.load (std::memory_order_acquire)
+        && (!need_credit
+            || state_->credit_waits.count.load (std::memory_order_acquire)
+                 == 0)
+        && (!need_correlation
+            || state_->correlation_waits.count.load (std::memory_order_acquire)
+                 == 0)) {
+        errno = 0;
+        return 0;
+    }
+
     std::lock_guard<std::mutex> lock (state_->mutex);
     if (state_->lifecycle_errno != 0) {
         errno = state_->lifecycle_errno;
@@ -709,17 +799,29 @@ int zlink::socket_completion::publish_writable_waiters (
         const uint64_t claimed = claim ? claim->unreceived_bytes : 0;
         budget = room_bytes_ > claimed ? room_bytes_ - claimed : 0;
     }
-    // Credit wakes only credit waiters and a correlation release only
-    // correlation waiters; a terminal result ends every token of the target.
-    writable_wait_list_t *const lists[] = {
-      result_ != ZLINK_SEND_ADMITTED || !correlation_released_ ? &state_->credit_waits : NULL,
-      result_ != ZLINK_SEND_ADMITTED || correlation_released_ ? &state_->correlation_waits : NULL};
+    // Credit wakes only credit waiters (O(1) target bucket lookup) and a
+    // correlation release only correlation waiters; a terminal result ends
+    // every token of the target across both sets.
     int published = 0;
     uint64_t woken_bytes = 0;
-    for (size_t i = 0; i != sizeof (lists) / sizeof (lists[0]); ++i) {
-        if (!lists[i])
-            continue;
-        reservation_t *current = lists[i]->head;
+    if (need_credit) {
+        rid_bucket_t *const bucket =
+          find_credit_bucket_locked (state_, target_rid_or_null_);
+        if (bucket) {
+            reservation_t *current = bucket->head;
+            while (current && woken_bytes < budget) {
+                reservation_t *const next = current->rid_bucket_next;
+                if (budget != UINT64_MAX)
+                    woken_bytes += current->writable_bytes;
+                finish_writable_wait_locked (state_, current, result_,
+                                             terminal_errno_);
+                ++published;
+                current = next;
+            }
+        }
+    }
+    if (need_correlation) {
+        reservation_t *current = state_->correlation_waits.head;
         while (current && woken_bytes < budget) {
             reservation_t *const next = current->writable_wait_next;
             const bool matches = result_ == ZLINK_SEND_ADMITTED && correlation_released_
@@ -1157,8 +1259,10 @@ void zlink::socket_completion::close (queue_state_t *state_,
         return;
     {
         std::lock_guard<std::mutex> lock (state_->mutex);
-        if (state_->lifecycle_errno == 0)
+        if (state_->lifecycle_errno == 0) {
             state_->lifecycle_errno = lifecycle_errno_;
+            state_->lifecycle_closed.store (true, std::memory_order_release);
+        }
 
         writable_wait_list_t *const lists[] = {&state_->credit_waits, &state_->correlation_waits};
         for (size_t i = 0; i != sizeof (lists) / sizeof (lists[0]); ++i) {
@@ -1170,6 +1274,9 @@ void zlink::socket_completion::close (queue_state_t *state_,
         }
         zlink_assert (state_->unrouted_correlation_waits == 0);
         zlink_assert (state_->correlation_wait_pipe_counts.empty ());
+        zlink_assert (state_->credit_unrouted_waits.head == NULL);
+        zlink_assert (state_->credit_unrouted_waits.tail == NULL);
+        zlink_assert (state_->credit_rid_buckets.empty ());
 
         // Close drops public delivery, but keeps reservation nodes alive until
         // their in-flight resolver releases them or the socket is destroyed.

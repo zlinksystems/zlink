@@ -553,6 +553,180 @@ void test_close_drops_ready_request_delivery_and_rejects_new_work ()
                               zlink::socket_completion::outstanding (&state));
 }
 
+void test_writable_waiters_rid_bucket_index_and_cleanup ()
+{
+    zlink::socket_completion::queue_state_t state;
+    const size_t kDistinctRids = 160;
+    std::vector<zlink_routing_id_t> rids (kDistinctRids);
+    for (size_t i = 0; i != kDistinctRids; ++i) {
+        memset (&rids[i], 0, sizeof (rids[i]));
+        rids[i].size = 8;
+        rids[i].data[0] = 'R';
+        rids[i].data[1] = static_cast<uint8_t> ((i >> 8) & 0xff);
+        rids[i].data[2] = static_cast<uint8_t> (i & 0xff);
+        rids[i].data[3] = 0x5a;
+        rids[i].data[7] = static_cast<uint8_t> (i ^ 0xa5);
+    }
+
+    // 0-waiter fast path: returns 0 with errno == 0 when open.
+    errno = EINVAL;
+    TEST_ASSERT_EQUAL_INT (
+      0, zlink::socket_completion::publish_writable_waiters (
+           &state, &rids[0], ZLINK_SEND_ADMITTED, 0));
+    TEST_ASSERT_EQUAL_INT (0, errno);
+    TEST_ASSERT_EQUAL_INT (
+      0, zlink::socket_completion::publish_writable_waiters (
+           &state, NULL, ZLINK_SEND_ADMITTED, 0));
+    TEST_ASSERT_EQUAL_INT (0, errno);
+    TEST_ASSERT_EQUAL_INT (
+      0, zlink::socket_completion::publish_writable_waiters (
+           &state, &rids[0], ZLINK_SEND_ADMITTED, 0, true));
+    TEST_ASSERT_EQUAL_INT (0, errno);
+
+    // Register 160 distinct routed waiters, plus a second waiter for RID #42
+    // to check FIFO ordering within a bucket, plus 2 unrouted (NULL) waiters.
+    std::vector<zlink::socket_completion::reservation_t *> waiters (
+      kDistinctRids, NULL);
+    std::vector<zlink_completion_id_t> waiter_ids (kDistinctRids, 0);
+    std::vector<int> contexts (kDistinctRids, 0);
+    for (size_t i = 0; i != kDistinctRids; ++i) {
+        contexts[i] = static_cast<int> (i + 1);
+        TEST_ASSERT_SUCCESS_ERRNO (
+          zlink::socket_completion::reserve_writable_wait (
+            &state, &contexts[i], &rids[i], &waiters[i], &waiter_ids[i]));
+    }
+    int dup_context = 10000;
+    zlink::socket_completion::reservation_t *dup_waiter = NULL;
+    zlink_completion_id_t dup_id = 0;
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink::socket_completion::reserve_writable_wait (
+        &state, &dup_context, &rids[42], &dup_waiter, &dup_id));
+
+    int unrouted_ctx[2] = {20001, 20002};
+    zlink::socket_completion::reservation_t *unrouted[2] = {NULL, NULL};
+    zlink_completion_id_t unrouted_id[2] = {0, 0};
+    for (size_t i = 0; i != 2; ++i) {
+        TEST_ASSERT_SUCCESS_ERRNO (
+          zlink::socket_completion::reserve_writable_wait (
+            &state, &unrouted_ctx[i], NULL, &unrouted[i], &unrouted_id[i]));
+    }
+
+    // Correlation waiter with empty request_wait to exercise
+    // correlation_released_ == true without waking credit waiters.
+    zlink::socket_completion::request_writable_wait_t empty_req_wait;
+    zlink::socket_completion::reservation_t *corr_waiter = NULL;
+    zlink_completion_id_t corr_id = 0;
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink::socket_completion::reserve_writable_wait (
+        &state, NULL, NULL, &corr_waiter, &corr_id, &empty_req_wait));
+    TEST_ASSERT_EQUAL_UINT64 (1, state.correlation_waits.count.load ());
+
+    TEST_ASSERT_EQUAL_UINT64 (kDistinctRids,
+                              state.credit_rid_buckets.size ());
+    TEST_ASSERT_NOT_NULL (state.credit_unrouted_waits.head);
+    TEST_ASSERT_EQUAL_UINT64 (kDistinctRids + 3,
+                              state.credit_waits.count.load ());
+
+    // Non-matching target publishes 0 and leaves all buckets intact.
+    zlink_routing_id_t missing;
+    memset (&missing, 0, sizeof (missing));
+    missing.size = 8;
+    missing.data[0] = 'X';
+    TEST_ASSERT_EQUAL_INT (
+      0, zlink::socket_completion::publish_writable_waiters (
+           &state, &missing, ZLINK_SEND_ADMITTED, 0));
+    TEST_ASSERT_EQUAL_UINT64 (kDistinctRids,
+                              state.credit_rid_buckets.size ());
+
+    // correlation_released_ == true wakes only released correlation waiters,
+    // never credit waiters.
+    TEST_ASSERT_EQUAL_INT (
+      0, zlink::socket_completion::publish_writable_waiters (
+           &state, &rids[42], ZLINK_SEND_ADMITTED, 0, true));
+    TEST_ASSERT_EQUAL_UINT64 (kDistinctRids,
+                              state.credit_rid_buckets.size ());
+
+    // Publish only RID #42: both waiters wake in FIFO order, bucket erased.
+    TEST_ASSERT_EQUAL_INT (
+      2, zlink::socket_completion::publish_writable_waiters (
+           &state, &rids[42], ZLINK_SEND_ADMITTED, 0));
+    TEST_ASSERT_EQUAL_UINT64 (kDistinctRids - 1,
+                              state.credit_rid_buckets.size ());
+    TEST_ASSERT_EQUAL_UINT64 (kDistinctRids + 1,
+                              state.credit_waits.count.load ());
+
+    zlink_completion_t completion;
+    const zlink_completion_id_t expected_42[2] = {waiter_ids[42], dup_id};
+    const int expected_42_ctx[2] = {contexts[42], dup_context};
+    for (size_t i = 0; i != 2; ++i) {
+        memset (&completion, 0, sizeof (completion));
+        completion.struct_size = sizeof (completion);
+        TEST_ASSERT_SUCCESS_ERRNO (zlink::socket_completion::recv (
+          &state, &completion, ZLINK_RECV_FLAGS_DONTWAIT, 0));
+        TEST_ASSERT_EQUAL_UINT64 (expected_42[i], completion.completion_id);
+        TEST_ASSERT_EQUAL_INT (expected_42_ctx[i],
+                               *static_cast<int *> (completion.user_context));
+        TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, completion.send_result);
+        zlink_completion_close (&completion);
+    }
+
+    // Publish unrouted (NULL): only the 2 unrouted credit waiters wake.
+    TEST_ASSERT_EQUAL_INT (
+      2, zlink::socket_completion::publish_writable_waiters (
+           &state, NULL, ZLINK_SEND_ADMITTED, 0));
+    TEST_ASSERT_NULL (state.credit_unrouted_waits.head);
+    TEST_ASSERT_NULL (state.credit_unrouted_waits.tail);
+    TEST_ASSERT_EQUAL_UINT64 (kDistinctRids - 1,
+                              state.credit_rid_buckets.size ());
+    for (size_t i = 0; i != 2; ++i) {
+        memset (&completion, 0, sizeof (completion));
+        completion.struct_size = sizeof (completion);
+        TEST_ASSERT_SUCCESS_ERRNO (zlink::socket_completion::recv (
+          &state, &completion, ZLINK_RECV_FLAGS_DONTWAIT, 0));
+        TEST_ASSERT_EQUAL_UINT64 (unrouted_id[i], completion.completion_id);
+        zlink_completion_close (&completion);
+    }
+
+    // Terminal result wakes target RID #7 and removes its bucket.
+    TEST_ASSERT_EQUAL_INT (
+      1, zlink::socket_completion::publish_writable_waiters (
+           &state, &rids[7], ZLINK_SEND_NOT_FOUND, ENOENT));
+    TEST_ASSERT_EQUAL_UINT64 (kDistinctRids - 2,
+                              state.credit_rid_buckets.size ());
+    memset (&completion, 0, sizeof (completion));
+    completion.struct_size = sizeof (completion);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink::socket_completion::recv (
+      &state, &completion, ZLINK_RECV_FLAGS_DONTWAIT, 0));
+    TEST_ASSERT_EQUAL_UINT64 (waiter_ids[7], completion.completion_id);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SEND_NOT_FOUND, completion.send_result);
+    TEST_ASSERT_EQUAL_INT (ENOENT, completion.send_terminal_errno);
+    zlink_completion_close (&completion);
+
+    // Cancel/release RID #10 removes it from FIFO and erases its bucket.
+    zlink::socket_completion::release (&state, waiters[10]);
+    TEST_ASSERT_EQUAL_UINT64 (kDistinctRids - 3,
+                              state.credit_rid_buckets.size ());
+    TEST_ASSERT_EQUAL_UINT64 (kDistinctRids - 3,
+                              state.credit_waits.count.load ());
+
+    // Close retires all remaining waiters and clears all buckets/counts.
+    zlink::socket_completion::close (&state, ESHUTDOWN);
+    TEST_ASSERT_TRUE (state.lifecycle_closed.load ());
+    TEST_ASSERT_TRUE (state.credit_rid_buckets.empty ());
+    TEST_ASSERT_NULL (state.credit_unrouted_waits.head);
+    TEST_ASSERT_NULL (state.credit_unrouted_waits.tail);
+    TEST_ASSERT_EQUAL_UINT64 (0, state.credit_waits.count.load ());
+    TEST_ASSERT_EQUAL_UINT64 (0, state.correlation_waits.count.load ());
+
+    // After close, publish_writable_waiters must fail with lifecycle_errno
+    // instead of taking the 0-waiter fast path.
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT (
+      -1, zlink::socket_completion::publish_writable_waiters (
+            &state, &rids[0], ZLINK_SEND_ADMITTED, 0));
+    TEST_ASSERT_EQUAL_INT (ESHUTDOWN, errno);
+}
+
 int main ()
 {
     UNITY_BEGIN ();
@@ -568,5 +742,6 @@ int main ()
     RUN_TEST (test_context_termination_retires_writable_waiters);
     RUN_TEST (test_released_writable_waiter_unlinks_and_recycles_cleanly);
     RUN_TEST (test_close_drops_ready_request_delivery_and_rejects_new_work);
+    RUN_TEST (test_writable_waiters_rid_bucket_index_and_cleanup);
     return UNITY_END ();
 }
