@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.google.protobuf.ByteString;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -15,11 +17,19 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCommitResult;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
+import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
@@ -30,6 +40,7 @@ import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.time.Clock;
 import java.time.Instant;
@@ -37,6 +48,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -234,6 +246,162 @@ final class InstanceSpotColdActivationDeadlineTest {
                     new Echo("expired"),
                     requestFailure);
             Throwable cause = unwrap(requestFailure.get(5, TimeUnit.SECONDS));
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                    assertInstanceOf(ZLinkFrameworkException.class, cause).kind());
+            assertEquals(0, echoCount.get());
+        }
+    }
+
+    @Test
+    void readyOwnerRejectsRequestWithExpiredDeadlineOnActivationEntry() throws Exception {
+        pingCount = new AtomicInteger();
+        echoCount = new AtomicInteger();
+        pingArrived = new CompletableFuture<>();
+        var clock = new MutableClock(INITIAL_MS);
+        var provider = new ZLinkInMemoryLocationStore();
+        var options = options(provider);
+        var repository = cancellingRepository(new ZLinkProviderLocationRepository(provider));
+        var construction =
+                new ZLinkFrameworkRuntimeTestAccess.Construction()
+                        .spotActivationClock(clock)
+                        .spotLocationStore(repository);
+        try (var runtime =
+                ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
+                        options,
+                        new ZLinkJavaBackendAdapterFactory(),
+                        ZLinkHandlerActivator.reflection(),
+                        null,
+                        construction)) {
+            ZLinkFrameworkRuntimeTestAccess.awaitServing(runtime, java.time.Duration.ofSeconds(5));
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
+            var meshNode = ZLinkSpotRuntimeTestAccess.routeMeshNodesByName(spots).get(MESH);
+            var descriptor =
+                    repository
+                            .listMeshNodes(MESH, new ZLinkPageRequest(10, null))
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS)
+                            .items()
+                            .get(0);
+
+            String spotId = "ready-entry-request-" + UUID.randomUUID();
+            var serializer = new ZLinkJsonMessageSerializer();
+            var envelopeHeader =
+                    ZLinkChannelEnvelope.encodeHeaderBytes(
+                            new ZLinkChannelEnvelope.Header(
+                                    ZLinkChannelEnvelope.KIND_REQUEST,
+                                    "",
+                                    Echo.class.getSimpleName(),
+                                    CONTENT_TYPE,
+                                    "corr-ready-entry",
+                                    null,
+                                    null,
+                                    null,
+                                    null,
+                                    null,
+                                    Map.of(),
+                                    null,
+                                    null));
+            var application =
+                    ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(
+                            List.of(
+                                    Message.from(envelopeHeader),
+                                    serializer.serializeOwned(new Echo("expired-entry"))));
+            var envelope =
+                    new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
+                            spotId,
+                            TYPE,
+                            MESH,
+                            descriptor.rid(),
+                            descriptor.lifecycleGeneration(),
+                            "1",
+                            RoutingId.from("source"),
+                            1,
+                            Optional.empty(),
+                            true,
+                            1,
+                            1,
+                            1L,
+                            EXPIRED_DEADLINE_MS,
+                            MetadataFrame.getDefaultInstance(),
+                            application.descriptor(),
+                            ByteString.copyFrom(application.payloadForCodec()));
+            // Reserve while the deadline is still in the future, then commit READY in the store
+            // without registering a local activation so recoverInstanceSpot hits
+            // activateInstanceSpotTarget on the READY && ACTIVE owner branch.
+            ZLinkSpotRuntimeTestAccess.reserveInstanceSpotTarget(spots, envelope)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            String key = ZLinkAuthorityKeyCodec.spot(spotId);
+            var pendingSnapshot =
+                    (ZLinkAuthoritySnapshot)
+                            repository
+                                    .read(key, () -> false)
+                                    .toCompletableFuture()
+                                    .get(5, TimeUnit.SECONDS);
+            var pending = pendingSnapshot.pendingCreation().orElseThrow();
+            var reservation =
+                    new ZLinkObjectReservation(
+                            key,
+                            pendingSnapshot.storeVersion(),
+                            pendingSnapshot.objectGeneration(),
+                            pendingSnapshot.authorityOwnerGeneration(),
+                            pending.reservationId(),
+                            pendingSnapshot.allocation().descriptor(),
+                            pendingSnapshot.allocation().descriptorLifecycleGeneration(),
+                            new ZLinkLocationOwnerToken(
+                                    pendingSnapshot.ownerId(),
+                                    pendingSnapshot.ownerLeaseGeneration()));
+            var codec = new ZLinkServiceAuthorityPayloadCodec();
+            byte[] readyPayload =
+                    codec.encodeInstance(
+                            ZLinkServiceAuthorityPayloadCodec.State.READY,
+                            TYPE,
+                            spotId,
+                            pendingSnapshot.ownerId(),
+                            pendingSnapshot.ownerLeaseGeneration(),
+                            MESH,
+                            descriptor.rid(),
+                            descriptor.lifecycleGeneration());
+            assertEquals(
+                    ZLinkObjectCommitResult.COMMITTED,
+                    repository
+                            .commit(reservation, readyPayload, () -> false)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS));
+            var readySnapshot =
+                    (ZLinkAuthoritySnapshot)
+                            repository
+                                    .read(key, () -> false)
+                                    .toCompletableFuture()
+                                    .get(5, TimeUnit.SECONDS);
+            var readyRoute =
+                    new ZLinkServiceM6BWireCodec.InstanceRouteFence(
+                            descriptor.rid(),
+                            descriptor.lifecycleGeneration(),
+                            spotId,
+                            readySnapshot.objectGeneration(),
+                            readySnapshot.ownerId(),
+                            readySnapshot.authorityOwnerGeneration(),
+                            readySnapshot.ownerLeaseGeneration(),
+                            readySnapshot.storeVersion());
+
+            clock.setMillis(AFTER_DEADLINE_MS);
+            Object spotNode = meshNode.spotNode();
+            Method recover =
+                    spotNode.getClass()
+                            .getDeclaredMethod(
+                                    "recoverInstanceSpot",
+                                    ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope.class,
+                                    ZLinkServiceM6BWireCodec.InstanceRouteFence.class);
+            recover.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            var stage = (CompletionStage<Void>) recover.invoke(spotNode, envelope, readyRoute);
+            Throwable failure =
+                    assertThrows(
+                            ExecutionException.class,
+                            () -> stage.toCompletableFuture().get(5, TimeUnit.SECONDS));
+            Throwable cause = unwrap(failure.getCause());
             assertEquals(
                     ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                     assertInstanceOf(ZLinkFrameworkException.class, cause).kind());

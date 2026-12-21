@@ -904,7 +904,34 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                             route,
                                                             backendSpot,
                                                             deadlineUnixMs,
-                                                            restoreFirst);
+                                                            restoreFirst,
+                                                            true);
+                                                }
+
+                                                @Override
+                                                public CompletionStage<Void> activate(
+                                                        String stableType,
+                                                        systems.zlink.framework.runtime.internal
+                                                                        .service
+                                                                        .ZLinkServiceM6BWireCodec
+                                                                        .InstanceRouteFence
+                                                                route,
+                                                        ZLinkBackendSpot backendSpot,
+                                                        long deadlineUnixMs,
+                                                        java.util.function.BiFunction<
+                                                                        ZLinkBackendSpot,
+                                                                        CompletableFuture<Void>,
+                                                                        CompletionStage<Void>>
+                                                                restoreFirst,
+                                                        boolean request) {
+                                                    return activateInstanceSpotTarget(
+                                                            nodeRegistration.meshName(),
+                                                            factory,
+                                                            route,
+                                                            backendSpot,
+                                                            deadlineUnixMs,
+                                                            restoreFirst,
+                                                            request);
                                                 }
 
                                                 @Override
@@ -3920,16 +3947,63 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             java.util.function.BiFunction<
                             ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
                     restoreFirst) {
-        return activateInstanceSpotTargetCore(
-                        meshName, factory, route, backendSpot, deadlineUnixMs, restoreFirst)
-                .exceptionallyCompose(
-                        failure ->
-                                CompletableFuture.failedFuture(
-                                        unwrapCompletion(failure) instanceof TimeoutException
-                                                ? instanceSpotActivationDeadlineFailure(
-                                                        unwrapCompletion(failure))
-                                                : instanceSpotActivationFailure(
-                                                        failure, deadlineUnixMs)));
+        return activateInstanceSpotTarget(
+                meshName, factory, route, backendSpot, deadlineUnixMs, restoreFirst, true);
+    }
+
+    private CompletionStage<Void> activateInstanceSpotTarget(
+            String meshName,
+            systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration
+                                    .RelocatableInstanceSpotFactory<
+                            ?>
+                    factory,
+            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
+                            .InstanceRouteFence
+                    route,
+            ZLinkBackendSpot backendSpot,
+            long deadlineUnixMs,
+            java.util.function.BiFunction<
+                            ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
+                    restoreFirst,
+            boolean request) {
+        if (request && instanceSpotActivationExpired(deadlineUnixMs)) {
+            return CompletableFuture.failedFuture(instanceSpotActivationDeadlineFailure(null));
+        }
+        var activation =
+                activateInstanceSpotTargetCore(
+                                meshName,
+                                factory,
+                                route,
+                                backendSpot,
+                                deadlineUnixMs,
+                                restoreFirst,
+                                request)
+                        .toCompletableFuture();
+        if (request) {
+            scheduleInstanceSpotActivationTimeout(activation, deadlineUnixMs);
+        }
+        return activation.exceptionallyCompose(
+                failure ->
+                        CompletableFuture.failedFuture(
+                                unwrapCompletion(failure) instanceof TimeoutException
+                                        ? instanceSpotActivationDeadlineFailure(
+                                                unwrapCompletion(failure))
+                                        : instanceSpotActivationFailure(failure, deadlineUnixMs)));
+    }
+
+    private void scheduleInstanceSpotActivationTimeout(
+            CompletableFuture<Void> activation, long deadlineUnixMs) {
+        // Keep activation continuations off the shared Spot timer thread.
+        ZLinkExecutionSubmission.scheduleAt(
+                Instant.ofEpochMilli(deadlineUnixMs),
+                () -> Instant.ofEpochMilli(instanceSpotActivationClock.millis()),
+                (remaining, wake) ->
+                        timerExecutor.schedule(
+                                () -> infrastructureExecutor.execute(wake),
+                                remaining.toMillis(),
+                                TimeUnit.MILLISECONDS),
+                activation,
+                () -> activation.completeExceptionally(new TimeoutException()));
     }
 
     private Throwable instanceSpotActivationFailure(Throwable failure, long deadlineUnixMs) {
@@ -3966,7 +4040,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             long deadlineUnixMs,
             java.util.function.BiFunction<
                             ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
-                    restoreFirst) {
+                    restoreFirst,
+            boolean request) {
         var store = requireUserSpotLocationStore();
         ZLinkStoreCancellation commitCancellation =
                 () -> {
@@ -3978,7 +4053,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         String key =
                 systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(
                         route.targetSpotId());
-        return store.read(key, () -> false)
+        return store.read(key, request ? commitCancellation : () -> false)
                 .thenCompose(
                         read -> {
                             if (!(read
@@ -4051,7 +4126,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                                     failure)));
                                                 });
                             }
-                            if (instanceSpotActivationExpired(deadlineUnixMs)) {
+                            if (!request && instanceSpotActivationExpired(deadlineUnixMs)) {
                                 return CompletableFuture.failedFuture(
                                         instanceSpotActivationDeadlineFailure(null));
                             }
@@ -4249,19 +4324,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                                                 failure));
                                                                             }))
                                             .toCompletableFuture();
-                            // Keep activation continuations off the shared Spot timer thread.
-                            ZLinkExecutionSubmission.scheduleAt(
-                                    Instant.ofEpochMilli(deadlineUnixMs),
-                                    () ->
-                                            Instant.ofEpochMilli(
-                                                    instanceSpotActivationClock.millis()),
-                                    (remaining, wake) ->
-                                            timerExecutor.schedule(
-                                                    () -> infrastructureExecutor.execute(wake),
-                                                    remaining.toMillis(),
-                                                    TimeUnit.MILLISECONDS),
-                                    activation,
-                                    () -> activation.completeExceptionally(new TimeoutException()));
+                            if (!request) {
+                                scheduleInstanceSpotActivationTimeout(activation, deadlineUnixMs);
+                            }
                             return activation;
                         });
     }
