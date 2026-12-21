@@ -367,7 +367,7 @@ int zlink::pipe_t::reserve_inbound_decoder_frame (
         errno = ETERM;
         return -1;
     }
-    const uint64_t hwm = _hwm.load (std::memory_order_acquire);
+    uint64_t hwm = _out_planned_hwm->load (std::memory_order_acquire);
 
     uint64_t bytes_written =
       _bytes_written.load (std::memory_order_acquire);
@@ -406,6 +406,7 @@ int zlink::pipe_t::reserve_inbound_decoder_frame (
             observe_decoder_credit (this, pipe_decoder_after_waiter);
 #endif
             refresh_peer_credit_snapshot_unlocked ();
+            hwm = _out_planned_hwm->load (std::memory_order_acquire);
             bytes_written =
               _bytes_written.load (std::memory_order_acquire);
             peers_bytes_read =
@@ -429,7 +430,7 @@ int zlink::pipe_t::reserve_inbound_decoder_frame (
             return -1;
         }
         reservation_storage_->queue_id = 0;
-        reservation_storage_->generation = _out_generation;
+        reservation_storage_->generation = _out_generation.load (std::memory_order_acquire);
         reservation_storage_->frame_bytes = frame_bytes;
         reservation_storage_->payload_bytes = payload_bytes_;
         reservation_storage_->msg_flags = msg_flags_;
@@ -501,7 +502,7 @@ int zlink::pipe_t::write_reserved_decoder_frame (
         errno = ETERM;
         return -1;
     }
-    const uint64_t hwm = _hwm.load (std::memory_order_acquire);
+    const uint64_t hwm = _out_planned_hwm->load (std::memory_order_acquire);
 
     decoder_frame_reservation_t *const reserved = *reservation_;
     if (!_registry_accounting) {
@@ -767,7 +768,7 @@ void zlink::pipe_t::release_request_correlation (uint64_t accounted_bytes_)
               1, std::memory_order_release);
             _request_correlation_waiting = false;
             _request_correlation_activation_pending = true;
-            generation = _out_generation;
+            generation = _out_generation.load (std::memory_order_acquire);
             msgs_read =
               _peers_msgs_read.load (std::memory_order_acquire);
             bytes_read =
@@ -823,7 +824,7 @@ void zlink::pipe_t::account_inbound_frame (
 #endif
 
     const uint64_t credit_delta = _bytes_read - _last_credit_bytes_read;
-    const uint64_t lwm = _lwm.load (std::memory_order_relaxed);
+    const uint64_t lwm = _in_planned_lwm->load (std::memory_order_relaxed);
     const bool lwm_reached = lwm > 0 && credit_delta >= lwm;
     bool waiter_lwm_reached = false;
     bool blocked_writer_drained = false;
@@ -842,13 +843,8 @@ void zlink::pipe_t::account_inbound_frame (
             // can race a later replan. The peer already enforces the planned
             // value, so a blocked writer must use that same window for credit
             // wakeups instead of waiting for a stale, larger cached LWM.
-            const uint64_t planned_in = planned_in_hwm ();
-            const uint64_t planned_lwm =
-              planned_in == 0
-                ? 1
-                : apply_lwm_hint (planned_in, compute_lwm (planned_in),
-                                  _lwm_hint);
-            waiter_lwm_reached = credit_delta >= planned_lwm;
+            const uint64_t planned_lwm = _in_planned_lwm->load (std::memory_order_acquire);
+            waiter_lwm_reached = credit_delta >= (planned_lwm == 0 ? 1 : planned_lwm);
             if (!waiter_lwm_reached && prefetched_batch_exhausted_) {
                 // This is the rare blocked-writer fallback below the planned
                 // LWM. Verify that the published queue is actually drained;

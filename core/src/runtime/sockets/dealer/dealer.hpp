@@ -64,6 +64,10 @@ class dealer_t : public socket_base_t
     int xselect_routed_submit_pipe (pipe_t **pipe_out_,
                                     bool request_only_) ZLINK_OVERRIDE;
     int xcommit_request_submit_pipe (pipe_t *pipe_) ZLINK_OVERRIDE;
+    bool xtry_send_complete_record (const zlink_routing_id_t *target_rid_,
+                                    zlink::pipe_t *selected_pipe_,
+                                    zlink::msg_t *parts_,
+                                    size_t part_count_) ZLINK_OVERRIDE;
     int xsend_selected_pipe (pipe_t *pipe_, msg_t *msg_, int flags_,
                              bool request_only_,
                              pipe_message_admission_t *admission_out_,
