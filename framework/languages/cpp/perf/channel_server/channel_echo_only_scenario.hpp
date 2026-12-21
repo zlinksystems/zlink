@@ -28,7 +28,7 @@ class channel_echo_handler_t
         try {
             scope.validate_echo (request);
             const auto reply = payload_pattern_t::reply (request, received);
-            measurement.record_reply (request);
+            measurement.record_reply (request, received);
             if (measurement.in_setup ())
                 measurement.set_setup_evidence (json::array (
                   {{{"kind", "typedProbeReply"},
@@ -84,32 +84,10 @@ update_comparison_operation (echo_request_t &request, std::uint64_t sequence, st
     request.sent_ticks = dec (started);
 }
 
-template <typename TPending>
-fw::task_t<void> observe_comparison_reply (measurement_t &measurement,
-                                           const echo_request_t &request,
-                                           std::uint64_t sequence,
-                                           std::int64_t started,
-                                           TPending pending)
-{
-    std::exception_ptr error;
-    try {
-        const auto reply = co_await pending;
-        const auto expected_sequence = dec (sequence);
-        payload_pattern_t::validate_identity (
-          request, reply, expected_sequence,
-          comparison_correlation_id (request, expected_sequence));
-        measurement.pattern ().validate (reply.payload);
-    }
-    catch (...) {
-        error = std::current_exception ();
-    }
-    // The measurement drains every started operation before changing the stream's phase identity.
-    measurement.complete_operation (started, error);
-}
-
 // Single-thread turn scheduler for comparison streams. Shares application_ready_queue_t with the
-// binding comparison runner; continuations already on the dedicated app thread enqueue locally,
-// while continuations resuming on a Framework thread hand off through continuation_scheduler().
+// binding comparison runner. next_turn() always runs on the app thread and enqueues locally;
+// return_to_app() is the single boundary that hands Framework completions back to the app queue
+// before validation, accounting, and stream completion.
 class comparison_turn_scheduler_t
 {
   public:
@@ -129,17 +107,36 @@ class comparison_turn_scheduler_t
         bool await_ready () const noexcept { return false; }
 
         template <typename TPromise>
-        void await_suspend (std::coroutine_handle<TPromise> continuation)
+        void await_suspend (std::coroutine_handle<TPromise> continuation) const
         {
-            if (std::this_thread::get_id () == _scheduler._app_thread_id) {
-                _scheduler._queue.schedule ().await_suspend (continuation);
-            } else {
-                // The app thread may resume and end the last stream, and with it this scheduler, before the
-                // enqueue returns. The local function keeps the queue's shared state alive until then.
-                const std::coroutine_handle<> erased = continuation;
-                const auto enqueue = _scheduler._queue.continuation_scheduler ();
-                enqueue ([erased] { erased.resume (); });
-            }
+            _scheduler._queue.schedule ().await_suspend (continuation);
+        }
+
+        void await_resume () const noexcept {}
+
+      private:
+        comparison_turn_scheduler_t &_scheduler;
+    };
+
+    class app_thread_awaiter_t
+    {
+      public:
+        explicit app_thread_awaiter_t (comparison_turn_scheduler_t &scheduler) noexcept :
+            _scheduler (scheduler)
+        {
+        }
+
+        bool await_ready () const noexcept
+        {
+            return std::this_thread::get_id () == _scheduler._app_thread_id;
+        }
+
+        void await_suspend (std::coroutine_handle<> continuation) const
+        {
+            // The app thread may resume and end the last stream, and with it this scheduler, before the
+            // enqueue returns. The local function keeps the queue's shared state alive until then.
+            const auto enqueue = _scheduler._queue.continuation_scheduler ();
+            enqueue ([continuation] { continuation.resume (); });
         }
 
         void await_resume () const noexcept {}
@@ -149,10 +146,7 @@ class comparison_turn_scheduler_t
     };
 
     turn_awaiter_t next_turn () noexcept { return turn_awaiter_t (*this); }
-    bool on_app_thread () const noexcept
-    {
-        return std::this_thread::get_id () == _app_thread_id;
-    }
+    app_thread_awaiter_t return_to_app () noexcept { return app_thread_awaiter_t (*this); }
     void stream_started () noexcept { ++_remaining_streams; }
     void stream_finished () noexcept { --_remaining_streams; }
     void drive ()
@@ -166,6 +160,41 @@ class comparison_turn_scheduler_t
     std::thread::id _app_thread_id;
     std::size_t _remaining_streams = 0;
 };
+
+template <typename TPending>
+fw::task_t<void> observe_comparison_reply (comparison_turn_scheduler_t &scheduler,
+                                           measurement_t &measurement,
+                                           const echo_request_t &request,
+                                           std::uint64_t sequence,
+                                           std::int64_t started,
+                                           TPending pending)
+{
+    scheduler.stream_started ();
+    std::exception_ptr error;
+    std::optional<echo_reply_t> reply;
+    try {
+        reply = co_await pending;
+    }
+    catch (...) {
+        error = std::current_exception ();
+    }
+    co_await scheduler.return_to_app ();
+    if (!error) {
+        try {
+            const auto expected_sequence = dec (sequence);
+            payload_pattern_t::validate_identity (
+              request, *reply, expected_sequence,
+              comparison_correlation_id (request, expected_sequence));
+            measurement.pattern ().validate (reply->payload);
+        }
+        catch (...) {
+            error = std::current_exception ();
+        }
+    }
+    // The measurement drains every started operation before changing the stream's phase identity.
+    measurement.complete_operation (started, error);
+    scheduler.stream_finished ();
+}
 
 template <typename TSubmit>
 fw::task_t<void> run_comparison_stream (comparison_turn_scheduler_t &scheduler,
@@ -188,12 +217,18 @@ fw::task_t<void> run_comparison_stream (comparison_turn_scheduler_t &scheduler,
             bool observing_reply = false;
             try {
                 update_comparison_operation (request, ++sequence, started);
-                auto pending = submit (request);
+                auto pending = [&] {
+                    if constexpr (std::is_invocable_v<TSubmit &, const echo_request_t &,
+                                                      std::int64_t>)
+                        return submit (request, started);
+                    else
+                        return submit (request);
+                }();
                 submitted = true;
                 if constexpr (requires { pending.admitted (); }) {
                     auto admitted = pending.admitted ();
-                    (void) observe_comparison_reply (measurement, request, sequence, started,
-                                                     std::move (pending));
+                    (void) observe_comparison_reply (scheduler, measurement, request, sequence,
+                                                     started, std::move (pending));
                     observing_reply = true;
                     co_await admitted;
                 } else {
@@ -203,6 +238,7 @@ fw::task_t<void> run_comparison_stream (comparison_turn_scheduler_t &scheduler,
             catch (...) {
                 error = std::current_exception ();
             }
+            co_await scheduler.return_to_app ();
             if (!observing_reply)
                 measurement.complete_operation (started, error);
             if (!submitted && direction == direction_t::request)
@@ -212,8 +248,6 @@ fw::task_t<void> run_comparison_stream (comparison_turn_scheduler_t &scheduler,
     catch (...) {
         fatal = std::current_exception ();
     }
-    if (!scheduler.on_app_thread ())
-        co_await scheduler.next_turn ();
     struct finish_guard_t
     {
         comparison_turn_scheduler_t &scheduler;
@@ -368,9 +402,10 @@ class channel_echo_only_scenario_t
             else
                 start_comparison_streams (
                   loops, measurement, _comparison_requests, _comparison_sequences,
-                  direction_t::request, [&route, &channel, deadline] (const echo_request_t &dto) {
+                  direction_t::request,
+                  [&route, &channel, deadline] (const echo_request_t &dto, std::int64_t issued) {
                       return route.request_to_channel (channel, dto)
-                        .timeout (measurement_t::remaining_timeout (deadline))
+                        .timeout (measurement_t::remaining_timeout_from (deadline, issued))
                         .async<echo_reply_t> ();
                   });
             return;
