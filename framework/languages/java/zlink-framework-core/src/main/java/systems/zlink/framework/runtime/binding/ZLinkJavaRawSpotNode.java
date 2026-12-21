@@ -3543,7 +3543,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                                         else
                                                             terminal.completeExceptionally(failure);
                                                     }),
-                            pendingActivationBytes(received))
+                            pendingActivationBytes(received),
+                            envelope.request())
                     .whenComplete(
                             (ignored, failure) -> {
                                 if (failure != null) {
@@ -3707,7 +3708,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                                                     instanceSpots.completed(
                                                                             cold.stableType(),
                                                                             header)),
-                                            pendingActivationBytes(received)))
+                                            pendingActivationBytes(received),
+                                            envelope.request()))
                     .whenComplete(
                             (activation, activationFailure) -> {
                                 if (activationFailure != null) {
