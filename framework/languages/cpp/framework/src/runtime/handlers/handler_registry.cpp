@@ -287,11 +287,14 @@ void resolve_inbound_context_in_place (inbound_message_context_t &resolved,
                                        std::string_view packet_name)
 {
     if (!resolved.message.channel_name && !channel_name.empty ()) {
-        resolved.message.channel_name = std::string (channel_name);
+        resolved.message.channel_name.emplace (channel_name);
     }
     if (resolved.message.packet_name.empty ()) {
-        resolved.message.packet_name =
-          packet_name.empty () ? descriptor.packet_name : std::string (packet_name);
+        if (packet_name.empty ()) {
+            resolved.message.packet_name = descriptor.packet_name;
+        } else {
+            resolved.message.packet_name.assign (packet_name);
+        }
     }
     if (resolved.topic.empty ()) {
         resolved.topic = descriptor.topic;

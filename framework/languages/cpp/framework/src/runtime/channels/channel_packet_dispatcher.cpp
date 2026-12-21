@@ -34,7 +34,9 @@ inbound_message_context_t make_inbound_context (std::string_view channel_name,
     if (!header.correlation_id.empty ()) {
         inbound.message.correlation_id = header.correlation_id;
     }
-    inbound.topic = header.topic.value_or ("");
+    if (header.topic) {
+        inbound.topic = *header.topic;
+    }
     inbound.source = header.source;
     inbound.before_application_handler = std::move (before_application_handler);
     return inbound;
