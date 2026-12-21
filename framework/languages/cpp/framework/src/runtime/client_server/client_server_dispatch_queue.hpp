@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace zlink::framework::runtime::client_server
@@ -109,6 +110,13 @@ class client_server_dispatch_queue_t
     // at most one successor notification if more records remain and an extra worker
     // is eligible (can_wake_extra).
     std::optional<active_record_t> try_pop (bool entering_drain = false);
+
+    // Atomically pops up to out.size() front records under one mutex lock and
+    // increments in_flight_count by the claimed count.
+    // When entering_drain is true, clears the scheduled-drain flag and schedules
+    // at most one successor notification if more records remain and an extra worker
+    // is eligible (can_wake_extra).
+    std::size_t try_pop_batch (std::span<active_record_t> out, bool entering_drain = false);
 
     // Schedules a drain if pending records remain when a worker yields at time budget.
     void notify_if_pending ();

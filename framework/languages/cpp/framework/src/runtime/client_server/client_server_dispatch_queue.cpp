@@ -2,6 +2,7 @@
 
 #include "runtime/client_server/client_server_dispatch_queue.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace zlink::framework::runtime::client_server
@@ -177,6 +178,33 @@ client_server_dispatch_queue_t::try_pop (bool entering_drain)
     }
     invoke_ready (notify);
     return result;
+}
+
+std::size_t client_server_dispatch_queue_t::try_pop_batch (std::span<active_record_t> out,
+                                                           bool entering_drain)
+{
+    if (out.empty ())
+        return 0;
+    std::size_t count = 0;
+    dispatch_ref_t notify;
+    {
+        std::lock_guard lock (_state->mutex);
+        if (entering_drain)
+            _state->drain_scheduled = false;
+        count = std::min (out.size (), _state->pending.size ());
+        if (count == 0)
+            return 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            out[i].record = std::move (_state->pending.front ());
+            _state->pending.pop_front ();
+            out[i].active = active_guard_t (_state);
+        }
+        _state->in_flight.fetch_add (count, std::memory_order_relaxed);
+        if (entering_drain)
+            notify = take_ready_locked (true);
+    }
+    invoke_ready (notify);
+    return count;
 }
 
 std::optional<client_server_dispatch_queue_t::active_record_t>

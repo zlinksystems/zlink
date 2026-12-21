@@ -39,6 +39,7 @@
 #include <zlink/Contracts/Sockets/routed_socket_contracts.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <exception>
 #include <limits>
@@ -387,20 +388,24 @@ class channel_host_service_t::server_loop_t
 
     void drain_queue ()
     {
+        static constexpr std::size_t drain_claim_batch_size = 16;
         auto &queue = _source->queue ();
         const auto deadline =
           std::chrono::steady_clock::now () + dispatch_limits::owner_time_budget;
+        std::array<client_server::client_server_dispatch_queue_t::active_record_t,
+                   drain_claim_batch_size>
+          batch;
         bool first = true;
         try {
             for (;;) {
-                auto claimed = queue.try_pop (first);
+                const auto claimed_count = queue.try_pop_batch (batch, first);
                 first = false;
-                if (!claimed)
+                if (claimed_count == 0)
                     break;
-                {
+                for (std::size_t i = 0; i < claimed_count; ++i) {
                     // Preserve the drain ambient while a suspended pipeline keeps its own.
                     flow_context_t::scope_t flow_scope (flow_context_t::current ());
-                    dispatch_application (std::move (*claimed));
+                    dispatch_application (std::move (batch[i]));
                 }
                 if (std::chrono::steady_clock::now () >= deadline) {
                     queue.notify_if_pending ();
