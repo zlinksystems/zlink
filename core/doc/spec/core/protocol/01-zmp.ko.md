@@ -165,7 +165,13 @@ DEALER 또는 ROUTER일 때만 `Routing-Id`도 추가한다. Metadata를 사용�
 `Zlink-Max-Message-Size`를 항상 추가하며, 값은 unsigned 64-bit big-endian 8 byte다. 값 `0`은
 양수 Application maximum이 없음을 뜻한다.
 이 option의 기본값은 비활성화다. 다만 DEALER·ROUTER transport는 이 option과 관계없이
-metadata와 [§4.1](#41-request-reply-lane)의 lane property를 항상 추가한다.
+metadata와 [§4.1](#41-request-reply-lane)의 lane property, 그리고 초기 weight를 알리는
+`Zlink-Weight` property(unsigned 32-bit big-endian 4 byte, 범위 `0..10000`)를 항상 추가한다.
+`Zlink-Weight`는 DEALER·ROUTER Application lane의 초기 peer weight에만 적용한다.
+구버전 peer가 `Zlink-Weight`를 보내지 않으면 기본값 `100`으로 간주하고, `Zlink-Weight`를
+모르는 구버전 peer는 알 수 없는 property를 무시하고 연결을 유지한다.
+`Zlink-Weight`의 길이가 4 byte가 아니거나 값이 `10000`을 넘으면 다른 필수 READY property와
+마찬가지로 `EPROTO`로 연결을 종료한다.
 
 **ERROR frame**: ERROR control type은 `0x05`다. Body는 다음 byte 순서로 구성한다.
 
@@ -233,8 +239,11 @@ public receive에도 나타나지 않는다.
 
 금지된 flag 조합과 독립 상한을 넘은 CONTROL body는 계속 구조적인 protocol 오류다.
 
-Bind나 connect 전에 설정한 weight는 Application pipe가 준비된 뒤에만 상대 scheduler와
-동기화한다. Dynamic 변경도 양방향에서 `0`을 포함한 새 절대값을 적용한다. 같은 pipe에 마지막으로
+DEALER·ROUTER의 network 연결에서는 bind나 connect 전에 설정한 초기 weight를 READY metadata의
+`Zlink-Weight`로 전달해 Application pipe가 attach되는 시점부터 그 값으로 등록한다(초기 weight가
+`0`으로 붙어도 값이 바뀐 것이 아니므로 `PEER_WEIGHT_CHANGED` 이벤트를 발행하지 않는다).
+`Zlink-Weight`가 없는 구버전 상대와의 연결은 기본값 `100`으로 attach한 뒤 Application pipe가 준비되면
+기존 `WEIGHT` command로 동기화한다. Dynamic 변경도 양방향에서 `0`을 포함한 새 절대값을 적용한다. 같은 pipe에 마지막으로
 알린 값과 같으면 command를 다시 만들지 않는다. Reconnect 뒤 새 Application pipe가 ready가 되면
 현재 설정값을 그 pipe로 다시 알린다.
 
