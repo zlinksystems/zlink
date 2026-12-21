@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 import urllib.request
 import uuid
 
+from cpuset import CpusetMismatchError, parse_role_cpusets, taskset_command, verify_process_cpuset
 from environment import ROOT, collect, digest
 from launchers import Launcher, declared_framework_version, launcher
 from results import aggregate, null_reason, read_binding_result, write_json
@@ -187,14 +188,27 @@ class OwnedProcesses:
         self.processes: list[tuple[str, subprocess.Popen]] = []
         self.logs = []
     def start(self, name: str, command: list[str], client: bool = False,
-              diagnostics: str | None = None) -> subprocess.Popen:
+              diagnostics: str | None = None, cpuset_role: str | None = None) -> subprocess.Popen:
+        role_cpusets = parse_role_cpusets()
+        launch_command = taskset_command(command, cpuset_role, role_cpusets)
         log = (self.cell / "logs" / (name + ".log")).open("x")
         self.logs.append(log)
-        process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.PIPE if client else subprocess.DEVNULL,
+        process = subprocess.Popen(launch_command, cwd=ROOT, stdin=subprocess.PIPE if client else subprocess.DEVNULL,
                                    stdout=subprocess.PIPE if client else log, stderr=log, text=False, close_fds=True,
                                    env=os.environ | {"ZLINK_CPP_MESH_TRACE": "1"} if diagnostics == "cpp" else None)
         self.processes.append((name, process))
-        write_json(self.cell / "tmp" / (name + "-process.json"), {"pid": process.pid, "command": command})
+        record = {"pid": process.pid, "command": launch_command}
+        try:
+            record.update(verify_process_cpuset(process.pid, cpuset_role, role_cpusets, settle_seconds=0.5))
+        except CpusetMismatchError as error:
+            record.update(error.record)
+            write_json(self.cell / "tmp" / (name + "-process.json"), record)
+            raise
+        except Exception as error:
+            record["cpusetError"] = str(error)
+            write_json(self.cell / "tmp" / (name + "-process.json"), record)
+            raise
+        write_json(self.cell / "tmp" / (name + "-process.json"), record)
         return process
 
     def check(self) -> None:
@@ -581,6 +595,13 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
             manifests[role.name] = manifest
             roles.append(manifest)
 
+        def cpuset_role_for(role) -> str:
+            if getattr(role, "source", False):
+                return "source"
+            if role.config.get("role") == "channel":
+                return "target"
+            return "other"
+
         def start_role(role):
             role.config["provenance"]["startupFile"] = str(cell / "tmp" / (role.name + "-startup.json"))
             write_json(cell / role.config_file, role.config)
@@ -592,6 +613,7 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
                     str(cell / role.config_file),
                 ],
                 diagnostics=args.language if role.config["diagnostics"] is not None else None,
+                cpuset_role=cpuset_role_for(role),
             )
 
         peer_targets = {role.peer_target for role in planned if role.peer_target is not None}
@@ -638,7 +660,7 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
         for index in range(config["workload"]["clientCount"]):
             name = f"client-{index}"
             process = owned.start(name, [*language.command(args.perf_dir, CLIENT), "--endpoint-config", str(cell / "endpoints.json"),
-                                        "--client-index", str(index)], client=True)
+                                        "--client-index", str(index)], client=True, cpuset_role="other")
             client = ClientControl(process, cell / "logs" / (name + "-control.log"))
             clients.append(client)
         setup_snapshots = []

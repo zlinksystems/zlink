@@ -9,10 +9,15 @@ import select
 import shlex
 import signal
 import subprocess
+import sys
 import tempfile
 from provenance import sha256, verify_runtime_hashes
 
 ROOT = Path(__file__).resolve().parents[3]
+_RUNNER_DIR = str(ROOT / "framework/perf/runner")
+if _RUNNER_DIR not in sys.path:
+    sys.path.append(_RUNNER_DIR)
+from cpuset import CpusetMismatchError, parse_role_cpusets, taskset_command, verify_process_cpuset  # noqa: E402
 
 LANGUAGES = ("cpp", "dotnet", "node", "java", "kotlin")
 PEER_METRIC_FIELDS = ("peerMeasurementSeconds", "peerCpuCores", "peerFramesReceived",
@@ -182,7 +187,26 @@ def ready_record(process):
     return json.loads(line)
 
 
+def _record_process(output: Path, role: str, pid: int, launch_command: list[str], role_cpusets: dict[str, str]) -> None:
+    if not role_cpusets:
+        return  # no cpuset rule in force: launch and record exactly as before
+    record_path = output.with_name(f"{output.name}.{role}-process.json")
+    record = {"pid": pid, "command": launch_command}
+    try:
+        record.update(verify_process_cpuset(pid, role, role_cpusets, settle_seconds=0.5))
+    except CpusetMismatchError as error:
+        record.update(error.record)
+        record_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        raise
+    except Exception as error:
+        record["cpusetError"] = str(error)
+        record_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        raise
+    record_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+
 def run(args, build, source_artifact, target_artifact):
+    role_cpusets = parse_role_cpusets()
     command = [str(args.launcher.resolve())]
     peer_command = [str(args.peer_binary.resolve())]
     if args.language == "node":
@@ -190,6 +214,7 @@ def run(args, build, source_artifact, target_artifact):
         peer_command.insert(0, str(args.launcher.resolve()))
     identity = [args.run_id, args.cell_id]
     peer_command += [args.mode, str(args.payload_size), *identity]
+    launch_peer_command = taskset_command(peer_command, "target", role_cpusets)
     environment = os.environ.copy()
     environment.pop("ZLINK_LIBRARY_PATH", None)
     if args.language == "dotnet":
@@ -197,16 +222,19 @@ def run(args, build, source_artifact, target_artifact):
     source = target = None
     with tempfile.TemporaryFile() as source_errors, tempfile.TemporaryFile() as target_errors:
         try:
-            target = subprocess.Popen(peer_command, stdout=subprocess.PIPE, stderr=target_errors,
+            target = subprocess.Popen(launch_peer_command, stdout=subprocess.PIPE, stderr=target_errors,
                                       env=environment, start_new_session=True)
+            _record_process(args.output, "target", target.pid, launch_peer_command, role_cpusets)
             target_ready = ready_record(target)
             endpoint = target_ready["endpoint"]
             if not re.fullmatch(r"tcp://127\.0\.0\.1:[1-9][0-9]*", endpoint):
                 raise ValueError(f"invalid target endpoint: {endpoint}")
             target_runtime = runtime_provenance(args, build, target_ready)
             command += [*client_workload(args), endpoint, *identity]
-            source = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            launch_command = taskset_command(command, "source", role_cpusets)
+            source = subprocess.Popen(launch_command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=source_errors, env=environment, start_new_session=True)
+            _record_process(args.output, "source", source.pid, launch_command, role_cpusets)
             source_runtime = runtime_provenance(args, build, ready_record(source))
             if source_runtime["loadedBindingSha256"] != target_runtime["loadedBindingSha256"]:
                 raise ValueError("source and target loadedBindingSha256 differ")
