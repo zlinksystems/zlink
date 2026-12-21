@@ -99,6 +99,6 @@ internal static partial class NativeMethods
     internal static extern bool zlink_has(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string capability);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, SetLastError = true)]
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void zlink_sleep(int seconds);
 }

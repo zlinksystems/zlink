@@ -162,4 +162,65 @@ public sealed class test_message_receive_pool
             Zlink.MultipartClose(second);
         }
     }
+
+    [Fact]
+    public void cross_thread_dispose_reuses_messages_via_shared_pool()
+    {
+        const int count = 512;
+        int reusedCount = 0;
+        Exception? failure = null;
+
+        var threadA = new Thread(() =>
+        {
+            try
+            {
+                var firstBatch = new Message[count];
+                var firstSet = new HashSet<Message>(ReferenceEqualityComparer.Instance);
+                for (var i = 0; i < count; i++)
+                {
+                    var msg = Message.RentForNativeReceive();
+                    firstBatch[i] = msg;
+                    firstSet.Add(msg);
+                }
+
+                // Hand off all messages to another thread to dispose (producer/consumer pattern).
+                // Prime thread B's L1 pool so the steady-state handoff spills to L2.
+                var threadB = new Thread(() =>
+                {
+                    var primer = new Message[256];
+                    for (var i = 0; i < primer.Length; i++)
+                        primer[i] = Message.RentForNativeReceive();
+                    for (var i = 0; i < primer.Length; i++)
+                        primer[i].DisposeNativeOwned();
+
+                    for (var i = 0; i < firstBatch.Length; i++)
+                        firstBatch[i].DisposeNativeOwned();
+                });
+                threadB.Start();
+                threadB.Join();
+
+                var secondBatch = new Message[count];
+                for (var i = 0; i < count; i++)
+                {
+                    var msg = Message.RentForNativeReceive();
+                    secondBatch[i] = msg;
+                    if (firstSet.Contains(msg))
+                        reusedCount++;
+                }
+
+                for (var i = 0; i < count; i++)
+                    secondBatch[i].DisposeNativeOwned();
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        });
+        threadA.Start();
+        threadA.Join();
+
+        Assert.Null(failure);
+        Assert.True(reusedCount > (int)(count * 0.95),
+            $"Expected >95% cross-thread Message reuse via L2 pool, got {reusedCount}/{count}.");
+    }
 }

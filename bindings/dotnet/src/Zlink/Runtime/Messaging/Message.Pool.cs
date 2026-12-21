@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using Systems.Zlink.Runtime.Native;
 
@@ -23,15 +24,32 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
 
     private static Message RentFromPool(PoolState state)
     {
-        var message = t_receivePool?.TryPop(out var rented) == true
-            ? rented
-            : new Message(false);
+        Message message;
+        if (t_receivePool?.TryPop(out var rented) == true)
+        {
+            message = rented;
+        }
+        else if (TryRentShared(s_sharedReceivePool, ref s_sharedReceiveCount, out rented))
+        {
+            message = rented;
+        }
+        else
+        {
+            message = new Message(false);
+        }
+
         message._poolState = state;
         return message;
     }
 
-    private static NativeStorage RentStorage() =>
-        t_storagePool?.TryPop(out var storage) == true ? storage : new NativeStorage();
+    private static NativeStorage RentStorage()
+    {
+        if (t_storagePool?.TryPop(out var storage) == true)
+            return storage;
+        if (TryRentShared(s_sharedStoragePool, ref s_sharedStorageCount, out storage))
+            return storage;
+        return new NativeStorage();
+    }
 
     private void ReturnToPoolOrRelease()
     {
@@ -42,15 +60,29 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         if (storage == null)
             return;
 
-        if (_poolState != PoolState.Owned && TryReturn(ref t_receivePool, this))
+        if (_poolState != PoolState.Owned)
         {
             _poolState = PoolState.Returned;
+            if (TryReturn(ref t_receivePool, this)
+                || TryReturnShared(s_sharedReceivePool, ref s_sharedReceiveCount,
+                    SharedReceivePoolCapacity, this))
+            {
+                return;
+            }
+
+            _storage = null;
+            storage.Release();
+            GC.SuppressFinalize(storage);
             return;
         }
 
         _storage = null;
-        if (_poolState == PoolState.Owned && TryReturn(ref t_storagePool, storage))
+        if (TryReturn(ref t_storagePool, storage)
+            || TryReturnShared(s_sharedStoragePool, ref s_sharedStorageCount,
+                SharedStoragePoolCapacity, storage))
+        {
             return;
+        }
 
         storage.Release();
         GC.SuppressFinalize(storage);
@@ -63,5 +95,31 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
             return false;
         pool.Push(entry);
         return true;
+    }
+
+    private static bool TryRentShared<T>(
+        ConcurrentQueue<T> pool, ref int count, out T entry) where T : class
+    {
+        if (pool.TryDequeue(out entry!))
+        {
+            Interlocked.Decrement(ref count);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryReturnShared<T>(
+        ConcurrentQueue<T> pool, ref int count, int capacity, T entry)
+        where T : class
+    {
+        if (Interlocked.Increment(ref count) <= capacity)
+        {
+            pool.Enqueue(entry);
+            return true;
+        }
+
+        Interlocked.Decrement(ref count);
+        return false;
     }
 }

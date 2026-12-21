@@ -16,6 +16,14 @@
         <Error Condition="!Exists('$(ZLinkBindingVersionFile)')"
                Text="Zlink .NET binding version file was not found: $(ZLinkBindingVersionFile)" />
     </Target>
+    <Target Name="ValidateErrnoProperties" BeforeTargets="PrepareForBuild">
+        <Error Condition="!Exists('$(MSBuildThisFileDirectory)../../../common/errno/linux.properties')"
+               Text="Errno properties file was not found: $(MSBuildThisFileDirectory)../../../common/errno/linux.properties" />
+        <Error Condition="!Exists('$(MSBuildThisFileDirectory)../../../common/errno/windows.properties')"
+               Text="Errno properties file was not found: $(MSBuildThisFileDirectory)../../../common/errno/windows.properties" />
+        <Error Condition="!Exists('$(MSBuildThisFileDirectory)../../../common/errno/darwin.properties')"
+               Text="Errno properties file was not found: $(MSBuildThisFileDirectory)../../../common/errno/darwin.properties" />
+    </Target>
     <ItemGroup>
         <PackageReference Include="Microsoft.SourceLink.GitHub" Version="8.0.0" PrivateAssets="All" />
         <EmbeddedResource Include="../../../common/errno/*.properties"

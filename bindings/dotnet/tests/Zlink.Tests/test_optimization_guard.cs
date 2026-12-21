@@ -92,6 +92,10 @@ public sealed class test_optimization_guard
                 continue;
             if (file == "Poller.cs" && line == "public int Wait(Span<PollEvent> destination, TimeSpan timeout)")
                 continue;
+            if ((file == "Message.State.cs" || file == "Message.Pool.cs")
+                && (line == "using System.Collections.Concurrent;"
+                    || line.Contains("ConcurrentQueue<", StringComparison.Ordinal)))
+                continue;
             if (file == "CompletionOwner.cs")
             {
                 // The only parked callers wait for their turn or submit result.

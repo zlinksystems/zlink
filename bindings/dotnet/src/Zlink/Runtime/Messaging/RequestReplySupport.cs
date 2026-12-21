@@ -103,7 +103,7 @@ internal static class RequestReplySupport
                 for (; built < partCount; built++)
                     parts[built].CopyToForSubmit(ref nativeParts[built]);
                 rc = T.Submit(ref submitter, handle, nativeParts[..built]);
-                errno = NativeMethods.GetLastPInvokeError();
+                errno = rc != 0 ? NativeMethods.GetLastPInvokeError() : 0;
                 built = 0;
             }
             finally
