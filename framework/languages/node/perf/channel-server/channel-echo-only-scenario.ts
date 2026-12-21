@@ -154,7 +154,6 @@ export class ChannelEchoOnlyScenario {
           }
         });
       }
-      const timeoutMs = config.workload.drainTimeoutMs;
       return runComparisonStreams({
         kind: 'request',
         streams,
@@ -176,7 +175,8 @@ export class ChannelEchoOnlyScenario {
           try {
             pending = this.client
               .requestToChannel(channelName, request)
-              .timeout(timeoutMs)
+              // §5.2: the deadline is the phase end plus drainTimeoutMs, from the lane-head tick.
+              .timeout(measurement.callTimeout(false, issued))
               .submit<PerfEchoReply>();
           } catch (error) {
             measurement.completeOperation(started, error);
