@@ -32,42 +32,6 @@ public static class ServerDrivenStreams
         }
     }
 
-    public static Task RunRequestsAsync(
-        Measurement measurement,
-        int streamCount,
-        Func<int, (ValueTask Admitted, Task Completed)> operation
-    )
-    {
-        return measurement.Config switch
-        {
-            { scenario: "stream-clientserver-comparison", mode: "request" or "send" } =>
-                RunComparisonStreams(),
-            _ => RunRequestsAsync(measurement, streamCount, Admit),
-        };
-
-        Task RunComparisonStreams() =>
-            Task.WhenAll(
-                Enumerable
-                    .Range(0, streamCount)
-                    .Select(stream =>
-                        Task.Run(() =>
-                            RunTerminalStreamAsync(
-                                measurement,
-                                Admit,
-                                stream,
-                                yieldWhenCompleted: true
-                            )
-                        )
-                    )
-            );
-
-        Task Admit(int stream)
-        {
-            var (admitted, completed) = operation(stream);
-            return AwaitAdmissionAsync(admitted, completed);
-        }
-    }
-
     public static Task RunTerminalStreamsAsync(
         Measurement measurement,
         int streamCount,
@@ -82,18 +46,10 @@ public static class ServerDrivenStreams
     private static async Task RunTerminalStreamAsync(
         Measurement measurement,
         Func<int, Task> operation,
-        int stream,
-        bool yieldWhenCompleted = false
+        int stream
     )
     {
         while (measurement.CanIssue)
-        {
-            var pending = operation(stream);
-            var completedSynchronously = yieldWhenCompleted && pending.IsCompleted;
-            await pending.ConfigureAwait(false);
-            // Release the worker thread when admission finishes inline so completions and other streams run.
-            if (completedSynchronously)
-                await Task.Yield();
-        }
+            await operation(stream).ConfigureAwait(false);
     }
 }
