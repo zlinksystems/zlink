@@ -231,6 +231,9 @@ void zlink::socket_base_t::publish_send_writable_correlation_other_pipe (
 
 void zlink::socket_base_t::notify_send_writable (pipe_t *pipe_)
 {
+    // Dekker fence: ensure prior pipe room publication (pipe_transport.cpp:137)
+    // is ordered before the lock-free waiter count check even on lockless PAIR.
+    std::atomic_thread_fence (std::memory_order_seq_cst);
     const int type = options.type;
     const bool has_credit = has_send_credit_wait ();
     const bool has_dealer_correlation =

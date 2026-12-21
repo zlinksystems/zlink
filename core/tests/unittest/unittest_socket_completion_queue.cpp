@@ -5,8 +5,10 @@
 
 #include "api/socket/socket_completion_queue_internal.hpp"
 
+#include <atomic>
 #include <cstring>
 #include <limits>
+#include <thread>
 #include <vector>
 
 #include <unity.h>
@@ -727,6 +729,156 @@ void test_writable_waiters_rid_bucket_index_and_cleanup ()
     TEST_ASSERT_EQUAL_INT (ESHUTDOWN, errno);
 }
 
+void test_writable_waiters_contended_single_rid_no_lost_wake ()
+{
+    void *ctx = zlink_ctx_new ();
+    TEST_ASSERT_NOT_NULL (ctx);
+    void *router = zlink_socket (ctx, ZLINK_SOCKET_ROUTER);
+    void *dealer = zlink_socket (ctx, ZLINK_SOCKET_DEALER);
+    TEST_ASSERT_NOT_NULL (router);
+    TEST_ASSERT_NOT_NULL (dealer);
+
+    const uint64_t hwm_bytes = 4096;
+    const int linger_ms = 0;
+    const int completion_timeout_ms = 5000;
+    const int dealer_recv_timeout_ms = 50;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router, ZLINK_OPT_SNDHWM, &hwm_bytes,
+                        sizeof (hwm_bytes)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router, ZLINK_OPT_RCVHWM, &hwm_bytes,
+                        sizeof (hwm_bytes)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_SNDHWM, &hwm_bytes,
+                        sizeof (hwm_bytes)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_RCVHWM, &hwm_bytes,
+                        sizeof (hwm_bytes)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router, ZLINK_OPT_LINGER, &linger_ms,
+                        sizeof (linger_ms)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_LINGER, &linger_ms,
+                        sizeof (linger_ms)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router, ZLINK_OPT_RCVTIMEO, &completion_timeout_ms,
+                        sizeof (completion_timeout_ms)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_RCVTIMEO, &dealer_recv_timeout_ms,
+                        sizeof (dealer_recv_timeout_ms)));
+
+    const char peer_name[] = "PEER1";
+    const size_t peer_len = sizeof (peer_name) - 1;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_set_routing_id (dealer, peer_name, peer_len));
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK,
+                           zlink_bind (router, "tcp://127.0.0.1:*"));
+    char endpoint[256];
+    memset (endpoint, 0, sizeof (endpoint));
+    size_t endpoint_len = sizeof (endpoint);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_get_option (router, ZLINK_OPT_LAST_ENDPOINT, endpoint,
+                        &endpoint_len));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, endpoint));
+
+    // Handshake so ROUTER has the live PEER1 route before contention starts.
+    zlink_msg_t hello;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init_size (&hello, 1));
+    memcpy (zlink_msg_data (&hello), "H", 1);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send (dealer, &hello, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&hello));
+
+    zlink_msg_t recv_hello;
+    const zlink_routing_id_t *source_rid = NULL;
+    zlink_reply_token_t reply_token = 0;
+    size_t recv_count = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &source_rid, &reply_token, &recv_hello, 1,
+                         &recv_count, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT64 (1, recv_count);
+    TEST_ASSERT_NOT_NULL (source_rid);
+    zlink_routing_id_t target_rid = *source_rid;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&recv_hello));
+
+    std::atomic<bool> stop_receiver (false);
+    std::atomic<uint64_t> received_msgs (0);
+    std::thread receiver ([dealer, &stop_receiver, &received_msgs] () {
+        while (!stop_receiver.load (std::memory_order_acquire)) {
+            zlink_msg_t msg;
+            const zlink_routing_id_t *rid = NULL;
+            size_t count = 0;
+            const zlink_recv_result_t rc = zlink_recv (
+              dealer, &rid, &msg, 1, &count, ZLINK_RECV_FLAGS_NONE);
+            if (rc == ZLINK_RECV_OK) {
+                for (size_t i = 0; i != count; ++i)
+                    zlink_msg_close (&msg);
+                received_msgs.fetch_add (1, std::memory_order_relaxed);
+            } else {
+                TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA, rc);
+            }
+        }
+    });
+
+    const size_t kTargetWritableCycles = 320;
+    const size_t kPayloadBytes = 1024;
+    const size_t kMaxAttempts = 200000;
+    size_t writable_cycles = 0;
+    int wait_ctx_marker = 42;
+    for (size_t attempt = 0;
+         attempt != kMaxAttempts && writable_cycles < kTargetWritableCycles;
+         ++attempt) {
+        zlink_msg_t part;
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                               zlink_msg_init_size (&part, kPayloadBytes));
+        memset (zlink_msg_data (&part), 'W', kPayloadBytes);
+        zlink_completion_id_t wait_id = 0;
+        const zlink_submit_result_t rc = zlink_send_rid (
+          router, &target_rid, &part, 1, ZLINK_SEND_FLAGS_DONTWAIT,
+          &wait_ctx_marker, &wait_id);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&part));
+        if (rc == ZLINK_SUBMIT_OK)
+            continue;
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, rc);
+        TEST_ASSERT_NOT_EQUAL (0, wait_id);
+
+        zlink_completion_t completion;
+        memset (&completion, 0, sizeof (completion));
+        completion.struct_size = sizeof (completion);
+        const zlink_recv_result_t crc = zlink_completion_recv (
+          router, &completion, ZLINK_RECV_FLAGS_NONE);
+        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, crc);
+        TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, completion.kind);
+        TEST_ASSERT_EQUAL_UINT64 (wait_id, completion.completion_id);
+        TEST_ASSERT_EQUAL_PTR (&wait_ctx_marker, completion.user_context);
+        TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, completion.send_result);
+        zlink_completion_close (&completion);
+        ++writable_cycles;
+    }
+
+    stop_receiver.store (true, std::memory_order_release);
+    receiver.join ();
+
+    TEST_ASSERT_TRUE (writable_cycles >= 300);
+    TEST_ASSERT_TRUE (received_msgs.load (std::memory_order_relaxed) > 0);
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (dealer));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (router));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (ctx));
+}
+
 int main ()
 {
     UNITY_BEGIN ();
@@ -743,5 +895,6 @@ int main ()
     RUN_TEST (test_released_writable_waiter_unlinks_and_recycles_cleanly);
     RUN_TEST (test_close_drops_ready_request_delivery_and_rejects_new_work);
     RUN_TEST (test_writable_waiters_rid_bucket_index_and_cleanup);
+    RUN_TEST (test_writable_waiters_contended_single_rid_no_lost_wake);
     return UNITY_END ();
 }

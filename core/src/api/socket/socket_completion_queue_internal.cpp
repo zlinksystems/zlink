@@ -330,7 +330,11 @@ int link_writable_wait_locked (
     else
         list_->head = node_;
     list_->tail = node_;
-    list_->count.fetch_add (1, std::memory_order_release);
+    list_->count.fetch_add (1, std::memory_order_seq_cst);
+    // Dekker fence: pair with publish_writable_waiters() / notify_send_writable()
+    // so a subsequent acquire room recheck (pipe_write.cpp:256-267) cannot be
+    // reordered before the waiter count increment on weak memory models.
+    std::atomic_thread_fence (std::memory_order_seq_cst);
     return 0;
 }
 
@@ -769,12 +773,15 @@ int zlink::socket_completion::publish_writable_waiters (
       result_ != ZLINK_SEND_ADMITTED || !correlation_released_;
     const bool need_correlation =
       result_ != ZLINK_SEND_ADMITTED || correlation_released_;
+    // Dekker fence: ensure prior room publication (pipe_transport.cpp:137) is
+    // visible before the lock-free 0-waiter count check.
+    std::atomic_thread_fence (std::memory_order_seq_cst);
     if (!state_->lifecycle_closed.load (std::memory_order_acquire)
         && (!need_credit
-            || state_->credit_waits.count.load (std::memory_order_acquire)
+            || state_->credit_waits.count.load (std::memory_order_seq_cst)
                  == 0)
         && (!need_correlation
-            || state_->correlation_waits.count.load (std::memory_order_acquire)
+            || state_->correlation_waits.count.load (std::memory_order_seq_cst)
                  == 0)) {
         errno = 0;
         return 0;
