@@ -44,17 +44,20 @@ internal class KotlinChannelEchoOnlyScenario(
     private val channelRuntime: ZLinkClientServerRuntime,
     private val readiness: ObjectsReadiness,
 ) {
-    private val comparison = config.scenario() == "stream-clientserver-comparison"
+    private val comparison = isComparisonCell(config)
     private lateinit var sequences: AtomicLongArray
     private var comparisonRequests: Array<PerfEchoRequest> = emptyArray()
 
     companion object {
+        private fun isComparisonCell(config: RoleConfig) =
+            config.scenario() == "stream-clientserver-comparison"
+
         fun run(config: RoleConfig) {
             require(config.role() == "channel")
             val app =
                 ServerApplication.create(config)
                     .configure { options ->
-                        options.enableKotlinPerfHandlers(comparison)
+                        options.enableKotlinPerfHandlers(isComparisonCell(config))
                         if (config.topology() == "routemesh") {
                             val mesh = ServerApplication.routeMesh(options, config, "perf-channel")
                             if (config.source()) {
