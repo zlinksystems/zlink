@@ -6,23 +6,28 @@
 #include "utils/ip.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <future>
+#include <mutex>
 #include <thread>
+#include <vector>
 #include <unity.h>
 
 namespace zlink
 {
 size_t test_large_content_reuse_hits ();
 size_t test_large_content_reuse_bytes ();
+size_t test_large_content_remote_bytes ();
 size_t test_large_content_reuse_max_search ();
+size_t test_large_content_block_size (size_t payload_size_);
 }
 
 namespace
 {
 const size_t large_payload_size = 64 * 1024;
-const size_t large_block_size = sizeof (zlink::msg_t::content_t) + large_payload_size;
 const size_t large_reuse_budget = 4 * 1024 * 1024;
 const size_t large_batch_size = large_reuse_budget / large_payload_size;
 
@@ -49,6 +54,8 @@ void tearDown ()
 
 void test_large_content_reuses_same_size_batch ()
 {
+    const size_t large_block_size =
+      zlink::test_large_content_block_size (large_payload_size);
     const size_t expected_hits = large_reuse_budget / large_block_size;
     zlink::msg_t batch[large_batch_size];
     uintptr_t first_addresses[large_batch_size];
@@ -101,35 +108,35 @@ void test_large_content_rejects_oversized_block ()
 
 void test_large_content_requires_exact_size ()
 {
-    const size_t payload_size = large_payload_size / 2;
+    //  Same bucket (2^15 = 32 KB): 1 B change reuses without flushing.
+    const size_t payload_size = 32000;
+    const size_t block_size =
+      zlink::test_large_content_block_size (payload_size);
     const size_t bytes_before = zlink::test_large_content_reuse_bytes ();
-    zlink::msg_t exact;
-    TEST_ASSERT_EQUAL_INT (0, exact.init_size (payload_size));
-    TEST_ASSERT_EQUAL_INT (0, exact.close ());
+    zlink::msg_t first;
+    TEST_ASSERT_EQUAL_INT (0, first.init_size (payload_size));
+    const uintptr_t first_addr = reinterpret_cast<uintptr_t> (first.data ());
+    TEST_ASSERT_EQUAL_INT (0, first.close ());
     const size_t seeded_bytes = zlink::test_large_content_reuse_bytes ();
     const size_t hits_before = zlink::test_large_content_reuse_hits ();
 
-    zlink::msg_t different;
-    TEST_ASSERT_EQUAL_INT (0, different.init_size (payload_size + 1));
-    const size_t different_bytes = zlink::test_large_content_reuse_bytes ();
-    const size_t different_hits = zlink::test_large_content_reuse_hits ();
+    zlink::msg_t near_size;
+    TEST_ASSERT_EQUAL_INT (0, near_size.init_size (payload_size + 1));
+    const uintptr_t near_addr = reinterpret_cast<uintptr_t> (near_size.data ());
+    const size_t near_bytes = zlink::test_large_content_reuse_bytes ();
+    const size_t near_hits = zlink::test_large_content_reuse_hits ();
+    TEST_ASSERT_EQUAL_INT (0, near_size.close ());
 
-    TEST_ASSERT_EQUAL_INT (0, exact.init_size (payload_size));
-    const size_t exact_bytes = zlink::test_large_content_reuse_bytes ();
-    const size_t exact_hits = zlink::test_large_content_reuse_hits ();
-    TEST_ASSERT_EQUAL_INT (0, exact.close ());
-    TEST_ASSERT_EQUAL_INT (0, different.close ());
-
-    TEST_ASSERT_EQUAL_UINT64 (bytes_before + sizeof (zlink::msg_t::content_t) + payload_size,
-                               seeded_bytes);
-    TEST_ASSERT_EQUAL_UINT64 (seeded_bytes, different_bytes);
-    TEST_ASSERT_EQUAL_UINT64 (hits_before, different_hits);
-    TEST_ASSERT_EQUAL_UINT64 (bytes_before, exact_bytes);
-    TEST_ASSERT_EQUAL_UINT64 (hits_before + 1, exact_hits);
+    TEST_ASSERT_EQUAL_UINT64 (bytes_before + block_size, seeded_bytes);
+    TEST_ASSERT_EQUAL_UINT64 (bytes_before, near_bytes);
+    TEST_ASSERT_EQUAL_UINT64 (hits_before + 1, near_hits);
+    TEST_ASSERT_EQUAL_UINT64 (first_addr, near_addr);
 }
 
 void test_large_content_pool_is_freed_at_thread_exit ()
 {
+    const size_t large_block_size =
+      zlink::test_large_content_block_size (large_payload_size);
     int cached_close = -1;
     int late_close = -1;
     size_t cached_bytes = 0;
@@ -153,8 +160,12 @@ void test_large_content_pool_is_freed_at_thread_exit ()
 
 void test_large_content_stays_with_closing_thread ()
 {
+    //  Owner-sharded contract: remote close returns the block to the owner
+    //  thread's remote list; the closing thread does not keep it, and the
+    //  owner reclaims and reuses it on its next acquire.
     const size_t payload_size = 4096;
-    const size_t block_size = sizeof (zlink::msg_t::content_t) + payload_size;
+    const size_t block_size =
+      zlink::test_large_content_block_size (payload_size);
     zlink::msg_t message;
     TEST_ASSERT_EQUAL_INT (0, message.init_size (payload_size));
     const uintptr_t first_address = reinterpret_cast<uintptr_t> (message.data ());
@@ -179,19 +190,24 @@ void test_large_content_stays_with_closing_thread ()
     });
 
     const size_t cached_on_worker = worker_bytes.get ();
+    const size_t owner_remote_before = zlink::test_large_content_remote_bytes ();
     const int init_rc = message.init_size (payload_size);
     const uintptr_t second_address =
       init_rc == 0 ? reinterpret_cast<uintptr_t> (message.data ()) : 0;
+    const size_t owner_hits_after = zlink::test_large_content_reuse_hits ();
+    const size_t owner_remote_after = zlink::test_large_content_remote_bytes ();
     main_allocated.set_value ();
     worker.join ();
 
     TEST_ASSERT_EQUAL_INT (0, close_rc);
     TEST_ASSERT_EQUAL_INT (0, init_rc);
     TEST_ASSERT_EQUAL_INT (0, message.close ());
-    TEST_ASSERT_EQUAL_UINT64 (block_size, cached_on_worker);
-    TEST_ASSERT_EQUAL_UINT64 (hits_before, zlink::test_large_content_reuse_hits ());
-    TEST_ASSERT_TRUE (first_address != second_address);
-    TEST_ASSERT_EQUAL_UINT64 (1, worker_hits);
+    TEST_ASSERT_EQUAL_UINT64 (0, cached_on_worker);
+    TEST_ASSERT_EQUAL_UINT64 (block_size, owner_remote_before);
+    TEST_ASSERT_EQUAL_UINT64 (0, owner_remote_after);
+    TEST_ASSERT_EQUAL_UINT64 (hits_before + 1, owner_hits_after);
+    TEST_ASSERT_EQUAL_UINT64 (first_address, second_address);
+    TEST_ASSERT_EQUAL_UINT64 (0, worker_hits);
 }
 
 void test_large_content_reuses_mixed_size_batches ()
@@ -220,40 +236,188 @@ void test_large_content_reuses_mixed_size_batches ()
 
 void test_large_content_bounds_search_for_conflicting_sizes ()
 {
-    const size_t header_size = sizeof (zlink::msg_t::content_t);
-    const size_t first_block_size = 512;
+    const size_t first_payload = 400;
+    const size_t first_block_size =
+      zlink::test_large_content_block_size (first_payload);
     const size_t seed_count = 64;
     const size_t distinct_sizes = 256;
     const size_t bytes_before = zlink::test_large_content_reuse_bytes ();
     zlink::msg_t seed[seed_count];
     for (size_t i = 0; i < seed_count; ++i)
-        TEST_ASSERT_EQUAL_INT (0, seed[i].init_size (first_block_size - header_size));
+        TEST_ASSERT_EQUAL_INT (0, seed[i].init_size (first_payload));
     for (size_t i = 0; i < seed_count; ++i)
         TEST_ASSERT_EQUAL_INT (0, seed[i].close ());
     TEST_ASSERT_EQUAL_UINT64 (bytes_before + seed_count * first_block_size,
                               zlink::test_large_content_reuse_bytes ());
 
     const size_t hits_before = zlink::test_large_content_reuse_hits ();
-    size_t first_replacement_bytes = 0;
     for (size_t i = 1; i <= distinct_sizes; ++i) {
-        //  Every full block size stays in [512, 1024).
-        const size_t payload_size = first_block_size + i - header_size;
+        const size_t payload_size = first_payload + i;
         zlink::msg_t msg;
         TEST_ASSERT_EQUAL_INT (0, msg.init_size (payload_size));
         TEST_ASSERT_EQUAL_INT (0, msg.close ());
-        if (i == 1)
-            first_replacement_bytes = zlink::test_large_content_reuse_bytes ();
         TEST_ASSERT_EQUAL_INT (0, msg.init_size (payload_size));
         TEST_ASSERT_EQUAL_INT (0, msg.close ());
     }
 
     const size_t max_search = zlink::test_large_content_reuse_max_search ();
     TEST_ASSERT_EQUAL_UINT64 (1, max_search);
-    TEST_ASSERT_EQUAL_UINT64 (hits_before + distinct_sizes,
-                              zlink::test_large_content_reuse_hits ());
-    TEST_ASSERT_EQUAL_UINT64 (bytes_before + first_block_size + 1, first_replacement_bytes);
-    TEST_ASSERT_EQUAL_UINT64 (bytes_before + first_block_size + distinct_sizes,
-                              zlink::test_large_content_reuse_bytes ());
+    TEST_ASSERT_TRUE (zlink::test_large_content_reuse_hits ()
+                      >= hits_before + distinct_sizes);
+}
+
+void test_large_content_remote_close_after_owner_exit ()
+{
+    const size_t count = 32;
+    const size_t payload_size = 4096;
+    std::vector<zlink::msg_t> msgs (count);
+    std::thread producer ([&] {
+        for (size_t i = 0; i < count; ++i) {
+            TEST_ASSERT_EQUAL_INT (0, msgs[i].init_size (payload_size));
+            std::memset (msgs[i].data (), static_cast<int> (i & 0xFF),
+                         payload_size);
+        }
+    });
+    producer.join ();
+
+    for (size_t i = 0; i < count; ++i) {
+        const unsigned char *p = static_cast<const unsigned char *> (msgs[i].data ());
+        TEST_ASSERT_EQUAL_UINT8 (static_cast<unsigned char> (i & 0xFF), p[0]);
+        TEST_ASSERT_EQUAL_INT (0, msgs[i].close ());
+    }
+}
+
+void test_large_content_remote_list_freed_on_owner_exit ()
+{
+    const size_t count = 32;
+    const size_t payload_size = 4096;
+    const size_t block_size =
+      zlink::test_large_content_block_size (payload_size);
+    std::vector<zlink::msg_t> msgs (count);
+    std::promise<void> produced;
+    std::promise<void> consumed;
+    std::future<void> produced_fut = produced.get_future ();
+    std::future<void> consumed_fut = consumed.get_future ();
+    size_t remote_bytes_at_exit = 0;
+
+    std::thread producer ([&] {
+        for (size_t i = 0; i < count; ++i)
+            TEST_ASSERT_EQUAL_INT (0, msgs[i].init_size (payload_size));
+        produced.set_value ();
+        consumed_fut.wait ();
+        remote_bytes_at_exit = zlink::test_large_content_remote_bytes ();
+        //  Exit without allocating again; destructor must free remote_heads.
+    });
+
+    produced_fut.wait ();
+    for (size_t i = 0; i < count; ++i)
+        TEST_ASSERT_EQUAL_INT (0, msgs[i].close ());
+    consumed.set_value ();
+    producer.join ();
+
+    TEST_ASSERT_EQUAL_UINT64 (count * block_size, remote_bytes_at_exit);
+}
+
+void test_large_content_cross_thread_stress ()
+{
+    const int num_producers = 4;
+    const int msgs_per_producer = 2000;
+    const size_t sizes[] = {64, 1600, 6000, 64 * 1024};
+    const size_t num_sizes = sizeof (sizes) / sizeof (sizes[0]);
+
+    std::mutex mu;
+    std::condition_variable cv;
+    std::vector<zlink::msg_t> queue;
+    int active_producers = num_producers;
+    std::atomic<int> failures{0};
+    std::atomic<size_t> consumed{0};
+
+    std::thread consumer ([&] {
+        for (;;) {
+            std::vector<zlink::msg_t> local;
+            {
+                std::unique_lock<std::mutex> lock (mu);
+                cv.wait (lock, [&] {
+                    return !queue.empty () || active_producers == 0;
+                });
+                if (queue.empty () && active_producers == 0)
+                    break;
+                local.swap (queue);
+            }
+            for (size_t i = 0; i < local.size (); ++i) {
+                if (local[i].close () != 0)
+                    failures.fetch_add (1, std::memory_order_relaxed);
+                consumed.fetch_add (1, std::memory_order_relaxed);
+            }
+        }
+    });
+
+    std::vector<std::thread> producers;
+    producers.reserve (num_producers);
+    for (int p = 0; p < num_producers; ++p) {
+        producers.emplace_back ([&, p] {
+            for (int i = 0; i < msgs_per_producer; ++i) {
+                const size_t sz = sizes[(p + i) % num_sizes];
+                zlink::msg_t msg;
+                if (msg.init_size (sz) != 0) {
+                    failures.fetch_add (1, std::memory_order_relaxed);
+                    continue;
+                }
+                static_cast<unsigned char *> (msg.data ())[0] =
+                  static_cast<unsigned char> ((p + i) & 0xFF);
+                {
+                    std::lock_guard<std::mutex> lock (mu);
+                    queue.push_back (msg);
+                }
+                cv.notify_one ();
+            }
+            {
+                std::lock_guard<std::mutex> lock (mu);
+                --active_producers;
+            }
+            cv.notify_all ();
+        });
+    }
+
+    for (std::thread &t : producers)
+        t.join ();
+    consumer.join ();
+
+    TEST_ASSERT_EQUAL_INT (0, failures.load ());
+    TEST_ASSERT_EQUAL_UINT64 (
+      static_cast<size_t> (num_producers) * msgs_per_producer,
+      consumed.load ());
+}
+
+void test_large_content_bucket_reuses_near_sizes ()
+{
+    const size_t first_size = 1600;
+    const size_t second_size = 1601;
+    const size_t block_size =
+      zlink::test_large_content_block_size (first_size);
+    TEST_ASSERT_EQUAL_UINT64 (block_size,
+                              zlink::test_large_content_block_size (second_size));
+
+    const size_t bytes_before = zlink::test_large_content_reuse_bytes ();
+    zlink::msg_t first;
+    TEST_ASSERT_EQUAL_INT (0, first.init_size (first_size));
+    const uintptr_t first_addr = reinterpret_cast<uintptr_t> (first.data ());
+    TEST_ASSERT_EQUAL_INT (0, first.close ());
+
+    const size_t seeded_bytes = zlink::test_large_content_reuse_bytes ();
+    const size_t hits_before = zlink::test_large_content_reuse_hits ();
+
+    zlink::msg_t second;
+    TEST_ASSERT_EQUAL_INT (0, second.init_size (second_size));
+    const uintptr_t second_addr = reinterpret_cast<uintptr_t> (second.data ());
+    const size_t after_bytes = zlink::test_large_content_reuse_bytes ();
+    const size_t after_hits = zlink::test_large_content_reuse_hits ();
+    TEST_ASSERT_EQUAL_INT (0, second.close ());
+
+    TEST_ASSERT_EQUAL_UINT64 (bytes_before + block_size, seeded_bytes);
+    TEST_ASSERT_EQUAL_UINT64 (bytes_before, after_bytes);
+    TEST_ASSERT_EQUAL_UINT64 (hits_before + 1, after_hits);
+    TEST_ASSERT_EQUAL_UINT64 (first_addr, second_addr);
 }
 
 void test_init_view_lmsg_shares_storage ()
@@ -278,7 +442,7 @@ void test_init_view_lmsg_shares_storage ()
     TEST_ASSERT_EQUAL_UINT64 (cached_bytes, zlink::test_large_content_reuse_bytes ());
     TEST_ASSERT_EQUAL_UINT8 (0xAB, static_cast<unsigned char *> (view.data ())[2]);
     TEST_ASSERT_EQUAL_INT (0, view.close ());
-    TEST_ASSERT_EQUAL_UINT64 (cached_bytes + sizeof (zlink::msg_t::content_t) + 128,
+    TEST_ASSERT_EQUAL_UINT64 (cached_bytes + zlink::test_large_content_block_size (128),
                               zlink::test_large_content_reuse_bytes ());
 }
 
@@ -539,6 +703,10 @@ int main (void)
     //  Run each case with a fresh thread-local pool and its own Unity scope.
     std::thread ([] { RUN_TEST (test_large_content_reuses_mixed_size_batches); }).join ();
     std::thread ([] { RUN_TEST (test_large_content_bounds_search_for_conflicting_sizes); }).join ();
+    std::thread ([] { RUN_TEST (test_large_content_remote_close_after_owner_exit); }).join ();
+    std::thread ([] { RUN_TEST (test_large_content_remote_list_freed_on_owner_exit); }).join ();
+    std::thread ([] { RUN_TEST (test_large_content_cross_thread_stress); }).join ();
+    std::thread ([] { RUN_TEST (test_large_content_bucket_reuses_near_sizes); }).join ();
 
     zlink::shutdown_network ();
     return UNITY_END ();
