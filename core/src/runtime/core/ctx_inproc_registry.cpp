@@ -325,11 +325,11 @@ void zlink::ctx_inproc_registry_t::connect_inproc_sockets (
             pending_connection_.connect_pipe->in_physical_queue (), false));
     }
     // Both pipes cross-share the same two physical queues, so apply the
-    // connector's HWM once to match the direct connect-after-bind path and
-    // let the recorded endpoint policies resolve both sides.
+    // connector's HWM and conflate rule once to match the direct
+    // connect-after-bind path (socket_base_endpoint.cpp:306) and let the
+    // recorded endpoint policies resolve both sides.
     if (completion
-        || get_effective_conflate_option (pending_connection_.endpoint.options)
-        || get_effective_conflate_option (bind_options_)) {
+        || get_effective_conflate_option (pending_connection_.endpoint.options)) {
         pending_connection_.connect_pipe->set_hwms (0, 0);
     } else {
         pending_connection_.connect_pipe->set_hwms (
