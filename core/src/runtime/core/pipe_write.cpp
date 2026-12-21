@@ -969,18 +969,49 @@ bool zlink::pipe_t::write_no_recursive_hwm_check (
     return write_message_unlocked (msg_, pipe_write_final, admission_out_);
 }
 
+bool zlink::pipe_t::can_use_single_complete_frame_fast_path_unlocked (
+  const msg_t *msg_) const
+{
+    return !_registry_accounting && !_conflate
+           && (msg_->flags () & msg_t::more) == 0 && !msg_->is_delimiter ()
+           && _out_incomplete_bytes == 0 && _out_incomplete_payload_bytes == 0
+           && !_out_multipart_started_empty && !_out_owner_message_started
+           && !_out_owner_message_start_pending;
+}
+
+void zlink::pipe_t::commit_single_complete_frame_and_flush_unlocked (
+  const msg_t *msg_, uint64_t frame_bytes_, uint64_t hwm_)
+{
+    _out_pipe->write (*msg_, false);
+    const uint64_t bytes_written =
+      _bytes_written.load (std::memory_order_acquire);
+    if (unlikely (hwm_ > 0 && frame_bytes_ > hwm_
+                  && counted_pending_message_ref (*msg_)
+                  && !_transport_pair_write_held)) {
+        const uint64_t peers_bytes_read =
+          _peers_bytes_read.load (std::memory_order_acquire);
+        if (bytes_written <= peers_bytes_read)
+            record_oversize_message_admission (frame_bytes_);
+    }
+    const uint64_t msgs_written =
+      _msgs_written.load (std::memory_order_acquire);
+    const uint64_t new_bytes_written =
+      UINT64_MAX - bytes_written < frame_bytes_
+        ? UINT64_MAX : bytes_written + frame_bytes_;
+    uint64_t new_msgs_written = msgs_written;
+    if (!msg_->is_routing_id () && !msg_->is_credential ())
+        ++new_msgs_written;
+    publish_outbound_ledger_unlocked (new_msgs_written, new_bytes_written);
+    _out_complete_record_pending = true;
+    flush_unlocked ();
+}
+
 bool zlink::pipe_t::write_admitted_publish_frame (const msg_t *msg_)
 {
     if (unlikely (!write_state_ready_unlocked (NULL)))
         return false;
 
-    if (likely (!_registry_accounting && !_conflate
-                && (msg_->flags () & msg_t::more) == 0
-                && !msg_->is_delimiter () && _out_incomplete_bytes == 0
-                && _out_incomplete_payload_bytes == 0
-                && !_out_multipart_started_empty
-                && !_out_owner_message_started
-                && !_out_owner_message_start_pending)) {
+    if (likely (can_use_single_complete_frame_fast_path_unlocked (msg_))) {
         const uint64_t max_message_bytes =
           _max_message_bytes.load (std::memory_order_acquire);
         const uint64_t payload_bytes = static_cast<uint64_t> (msg_->size ());
@@ -991,32 +1022,10 @@ bool zlink::pipe_t::write_admitted_publish_frame (const msg_t *msg_)
             errno = EMSGSIZE;
             return false;
         }
-
-        _out_pipe->write (*msg_, false);
-        const uint64_t bytes_written =
-          _bytes_written.load (std::memory_order_acquire);
         const uint64_t hwm =
           _out_planned_hwm->load (std::memory_order_acquire);
-        if (hwm > 0 && frame_bytes > hwm
-            && counted_pending_message_ref (*msg_)
-            && !_transport_pair_write_held) {
-            const uint64_t peers_bytes_read =
-              _peers_bytes_read.load (std::memory_order_acquire);
-            if (bytes_written <= peers_bytes_read)
-                record_oversize_message_admission (frame_bytes);
-        }
-        const uint64_t msgs_written =
-          _msgs_written.load (std::memory_order_acquire);
-        const uint64_t new_bytes_written =
-          UINT64_MAX - bytes_written < frame_bytes
-            ? UINT64_MAX : bytes_written + frame_bytes;
-        uint64_t new_msgs_written = msgs_written;
-        if (!msg_->is_routing_id () && !msg_->is_credential ())
-            ++new_msgs_written;
-        publish_outbound_ledger_unlocked (new_msgs_written,
-                                          new_bytes_written);
-        _out_complete_record_pending = true;
-        flush_unlocked ();
+        commit_single_complete_frame_and_flush_unlocked (msg_, frame_bytes,
+                                                         hwm);
         return true;
     }
 
@@ -1060,14 +1069,7 @@ bool zlink::pipe_t::write_single_message_and_flush_no_recursive_hwm_check (
     // multipart/registry state machine: it avoids provisional counter writes
     // and repeated policy branches for every subscriber while preserving the
     // same byte-HWM decision in the endpoint owner turn.
-    if (likely (!_registry_accounting && !_conflate
-                && (msg_->flags () & msg_t::more) == 0
-                && !msg_->is_delimiter ()
-                && _out_incomplete_bytes == 0
-                && _out_incomplete_payload_bytes == 0
-                && !_out_multipart_started_empty
-                && !_out_owner_message_started
-                && !_out_owner_message_start_pending)) {
+    if (likely (can_use_single_complete_frame_fast_path_unlocked (msg_))) {
         if (admission_out_)
             *admission_out_ = pipe_message_admission_invalid;
         const uint64_t payload_bytes = static_cast<uint64_t> (msg_->size ());
@@ -1090,33 +1092,10 @@ bool zlink::pipe_t::write_single_message_and_flush_no_recursive_hwm_check (
             return false;
         }
 
-        _out_pipe->write (*msg_, false);
-        const uint64_t bytes_written =
-          _bytes_written.load (std::memory_order_acquire);
-        const uint64_t peers_bytes_read =
-          _peers_bytes_read.load (std::memory_order_acquire);
-        const uint64_t in_flight =
-          bytes_written > peers_bytes_read
-            ? bytes_written - peers_bytes_read
-            : 0;
-        if (hwm > 0 && in_flight == 0 && frame_bytes > hwm) {
-            record_oversize_message_admission (frame_bytes);
-        }
-        const uint64_t msgs_written =
-          _msgs_written.load (std::memory_order_acquire);
-        const uint64_t new_bytes_written =
-          UINT64_MAX - bytes_written < frame_bytes
-            ? UINT64_MAX
-            : bytes_written + frame_bytes;
-        uint64_t new_msgs_written = msgs_written;
-        if (!msg_->is_routing_id () && !msg_->is_credential ())
-            ++new_msgs_written;
-        publish_outbound_ledger_unlocked (new_msgs_written,
-                                          new_bytes_written);
-        _out_complete_record_pending = true;
         if (admission_out_)
             *admission_out_ = pipe_message_admission_ready;
-        flush_unlocked ();
+        commit_single_complete_frame_and_flush_unlocked (msg_, frame_bytes,
+                                                         hwm);
         return true;
     }
 
