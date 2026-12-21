@@ -274,4 +274,80 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(sourceRid, packet.SourceNodeRid);
         Assert.Equal(1UL, packet.SourceBindingGeneration);
     }
+
+    [Theory]
+    [InlineData("01", false)]
+    [InlineData("FF000000042A020801", false)]
+    [InlineData("01000000042A020801", true)]
+    public async Task RouteMeshRejectsMalformedRawFramesWithoutNullReferenceException(
+        string hex,
+        bool multipart
+    )
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var owner = NewNode(context, "malformed-raw-owner");
+        owner.SetBind("tcp://127.0.0.1:0");
+        owner.Start();
+        using var peer = context.CreateDealerSocket();
+        using var completions = new TestCompletionPollerDriver(peer);
+        peer.SetRoutingId(RoutingId.From("malformed-raw-peer"));
+        peer.Connect(Assert.IsType<string>(owner.Status().LocalEndpoint));
+
+        // Admit the peer first so TryClaimIngressSource accepts WireCommand.None and
+        // ProcessReceived reaches the malformed-record handling path at L7790.
+        const string endpoint = "inproc://malformed-raw-peer";
+        using (
+            var hello = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                ZLinkServiceWireCodec.EncodeRouteAdmission(
+                    WireCommand.Hello,
+                    "mesh",
+                    endpoint,
+                    7,
+                    2,
+                    new Dictionary<string, uint>(),
+                    objectRole: (byte)ZLinkMeshNodeObjectRole.Server
+                )
+            )
+        )
+            await peer.Send().Message(hello).Async().EnsureAcceptedAsync();
+        using var admission = await RawMeshPeerAdmission.CompleteAsync(
+            peer,
+            "mesh",
+            endpoint,
+            7,
+            descriptorRevision: 2
+        );
+        await WaitUntilAsync(() => owner.Status().AdmittedPeerCount == 1);
+        using var monitor = owner.OpenMonitor();
+
+        using var first = Message.From(Convert.FromHexString(hex));
+        using var extra = Message.Allocate(0);
+        if (multipart)
+            await peer.Send().Messages([first, extra]).Async().EnsureAcceptedAsync();
+        else
+            await peer.Send().Message(first).Async().EnsureAcceptedAsync();
+
+        await WaitUntilAsync(() => monitor.Status().ProtocolErrors != 0);
+
+        // Send a second valid stale Hello as a barrier so ProcessReceived for the
+        // malformed frame has definitely exited before we inspect the node state.
+        using var barrier = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            ZLinkServiceWireCodec.EncodeRouteAdmission(
+                WireCommand.Hello,
+                "mesh",
+                endpoint,
+                7,
+                1,
+                new Dictionary<string, uint>(),
+                objectRole: (byte)ZLinkMeshNodeObjectRole.Server
+            )
+        );
+        await peer.Send().Message(barrier).Async().EnsureAcceptedAsync();
+
+        using var response = Received.Create();
+        await WaitUntilAsync(() => peer.Recv(response, RecvFlags.DontWait));
+        Assert.NotEqual(MeshNodeState.Error, owner.Status().State);
+    }
 }

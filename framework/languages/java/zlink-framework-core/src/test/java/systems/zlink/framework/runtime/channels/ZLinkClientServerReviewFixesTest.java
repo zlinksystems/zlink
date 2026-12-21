@@ -65,7 +65,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Verification tests for PM review items (R3..R5). */
+/** Verification tests for ClientServer timeout, admission, and dispatch behavior. */
 final class ZLinkClientServerReviewFixesTest {
 
     public record Ping(String value) {}

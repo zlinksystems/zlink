@@ -1454,35 +1454,40 @@ public_host_runtime_t::enqueue_local_spot_send (protocol::spot_route_fence_t tar
     if (target.target_node_routing_id != local.routing_id ().to_bytes ()
         || target.target_node_generation != local.lifecycle_generation ())
         return local_enqueue_result (zlink::submit_result_t::not_found);
-    auto spot_lookup = resolve_spot_async (target.spot_id);
+    auto host = shared_from_this ();
+    auto spot_lookup = host->resolve_spot_async (target.spot_id);
     return continue_task<zlink::submit_result_t> (
       std::move (spot_lookup),
-      [this, target = std::move (target), &parts, local = std::move (local),
+      [host = std::move (host), target = std::move (target), &parts, local = std::move (local),
        source_spot_id = std::move (source_spot_id)] (
         std::optional<stateful::object_ref_t> object) mutable -> task_t<zlink::submit_result_t> {
           if (!object || object->node_id != local.routing_id ().to_string ())
               return local_enqueue_result (zlink::submit_result_t::not_found);
           auto source_node_rid = local.routing_id ();
+          auto next_seq = host->_transport->next_operation_sequence_async ();
           return continue_task<zlink::submit_result_t> (
-            _transport->next_operation_sequence_async (),
-            [this, &parts, target = std::move (target),
+            std::move (next_seq),
+            [host = std::move (host), &parts, target = std::move (target),
              source_node_rid = std::move (source_node_rid),
              source_spot_id = std::move (source_spot_id)] (
               std::optional<std::uint64_t> sequence) mutable -> task_t<zlink::submit_result_t> {
                 if (!sequence)
                     return local_enqueue_result (zlink::submit_result_t::terminated);
-                const call_id_t operation_id{_options.mesh.descriptor.lifecycle_generation,
+                const call_id_t operation_id{host->_options.mesh.descriptor.lifecycle_generation,
                                              *sequence};
-                return finish_local_enqueue (*_transport, nullptr, [&] {
-                    return _lifecycle_configuration_lane.run_task (
-                      [this, &parts, target = std::move (target),
+                auto *transport = host->_transport.get ();
+                return finish_local_enqueue (*transport, nullptr, [&] {
+                    auto &lifecycle_lane = host->_lifecycle_configuration_lane;
+                    return lifecycle_lane.run_task (
+                      [host = std::move (host), &parts, target = std::move (target),
                        source_node_rid = std::move (source_node_rid), operation_id,
                        source_spot_id =
                          std::move (source_spot_id)] () mutable -> task_t<zlink::submit_result_t> {
-                          if (!_started || _closing)
+                          if (!host->_started || host->_closing)
                               return local_enqueue_result (zlink::submit_result_t::terminated);
-                          return _local_dispatch_completion_lane.run_task (
-                            [this, &parts, target = std::move (target),
+                          auto &dispatch_lane = host->_local_dispatch_completion_lane;
+                          return dispatch_lane.run_task (
+                            [host = std::move (host), &parts, target = std::move (target),
                              source_node_rid = std::move (source_node_rid), operation_id,
                              source_spot_id = std::move (source_spot_id)] () mutable {
                                 ready_record_t owner{.owner_kind = owner_kind_t::spot,
@@ -1494,7 +1499,7 @@ public_host_runtime_t::enqueue_local_spot_send (protocol::spot_route_fence_t tar
                                 record.source_node_rid = std::move (source_node_rid);
                                 record.spot_route = std::move (target);
                                 record.operation_id = operation_id;
-                                admit_local_application (local_application_dispatch_t{
+                                host->admit_local_application (local_application_dispatch_t{
                                   std::move (owner), std::move (record), parts,
                                   std::move (source_spot_id)});
                                 return zlink::submit_result_t::ok;

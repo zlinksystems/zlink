@@ -44,8 +44,14 @@ function makeFakeRecord(parts, routingId, replyToken) {
 
 test('server receive loop decodes each application record once and reuses permit storage across batches', async (t) => {
   const decodeSpy = t.mock.method(recordEnvelope, 'decodeRecord');
+  const BATCH = 64;
+  const TOTAL = BATCH * 2;
+  // The queue admits one batch at a time, so the second batch can only be admitted with
+  // permits the first batch released. With room for both batches the bound below would
+  // depend on whether the first batch's handlers had finished before the second batch was
+  // read (macOS CI took 89 distinct permits once).
   const queue = new ApplicationJobQueue(
-    resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 128n }, () => 1n)
+    resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: BigInt(BATCH) }, () => 1n)
   );
   const distinctPermits = new Set();
   const origCreateRotation = queue.createReceiveRotation.bind(queue);
@@ -60,8 +66,6 @@ test('server receive loop decodes each application record once and reuses permit
     return rotation;
   });
 
-  const BATCH = 64;
-  const TOTAL = BATCH * 2;
   const records = [];
   for (let i = 0; i < TOTAL; i += 1) {
     const parts = encodeChannelEnvelopeParts(

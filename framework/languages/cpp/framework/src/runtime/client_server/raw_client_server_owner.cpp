@@ -1037,8 +1037,21 @@ task_t<void> raw_client_server_client_t::start_task (transport_turn_t transport_
                                             _options.transport_monitor_slot);
             monitor_poller = _options.transport_poller;
         }
-        port = std::make_shared<detail::backend::raw_dealer_port_t> (
-          dealer, _socket_mutex, _options.transport_poller, _options.transport_poller_slot);
+        try {
+            port = std::make_shared<detail::backend::raw_dealer_port_t> (
+              dealer, _socket_mutex, _options.transport_poller, _options.transport_poller_slot);
+        }
+        catch (...) {
+            if (monitor_poller && monitor && monitor->valid ()) {
+                try {
+                    monitor_poller->remove (*monitor);
+                }
+                catch (...) {
+                }
+            }
+            monitor_poller = nullptr;
+            throw;
+        }
     };
     if (transport_turn)
         co_await transport_turn (register_transport);
@@ -1214,6 +1227,7 @@ std::size_t raw_client_server_client_t::drain_monitor_events_owned ()
                         || event->connection_id >= obs.connection_id) {
                         obs.connection_id = 0;
                         obs.weight.reset ();
+                        obs.server_rid.reset ();
                     }
                 }
             } else if (event->event == zlink::monitor_event::peer_weight_changed) {
