@@ -21,6 +21,7 @@ namespace zlink
 size_t test_large_content_reuse_hits ();
 size_t test_large_content_reuse_bytes ();
 size_t test_large_content_remote_bytes ();
+int64_t test_large_content_remote_bytes_counter ();
 size_t test_large_content_reuse_max_search ();
 size_t test_large_content_block_size (size_t payload_size_);
 }
@@ -424,6 +425,190 @@ void test_large_content_remote_return_bounded_per_owner_alternating ()
                               "owner B remote return bytes exceeded 4 MB + 64 KB");
 }
 
+void test_large_content_remote_counter_no_drift_on_early_reclaim ()
+{
+    const size_t workers = 96;
+    const size_t msgs_per_worker = 12;
+    const size_t payload_size = 4096;
+
+    //  Phase 1: 96 workers each close 12 x 4 KB blocks (~48 KB < 64 KB batch)
+    //  so no worker flushes before the owner reclaims all blocks.
+    //  With a 0-clamped size_t counter, reclaiming ~4.6 MB while remote_bytes
+    //  is still 0 loses the entire subtraction; once the workers exit and
+    //  flush their pending slots, remote_bytes jumps above the 4 MB cap and
+    //  silently disables remote returns.
+    std::vector<zlink::msg_t> msgs (workers * msgs_per_worker);
+    for (size_t i = 0; i < msgs.size (); ++i)
+        TEST_ASSERT_EQUAL_INT (0, msgs[i].init_size (payload_size));
+
+    std::mutex mu;
+    std::condition_variable cv;
+    size_t closed_count = 0;
+    bool exit_workers = false;
+    bool workers_ok = true;
+
+    std::vector<std::thread> pool;
+    pool.reserve (workers);
+    for (size_t w = 0; w < workers; ++w) {
+        pool.emplace_back ([&, w] {
+            bool ok = true;
+            const size_t base = w * msgs_per_worker;
+            for (size_t i = 0; i < msgs_per_worker; ++i) {
+                if (msgs[base + i].close () != 0)
+                    ok = false;
+            }
+            {
+                std::lock_guard<std::mutex> lock (mu);
+                workers_ok = workers_ok && ok;
+                ++closed_count;
+                if (closed_count == workers)
+                    cv.notify_all ();
+            }
+            std::unique_lock<std::mutex> lock (mu);
+            cv.wait (lock, [&] { return exit_workers; });
+        });
+    }
+
+    {
+        std::unique_lock<std::mutex> lock (mu);
+        cv.wait (lock, [&] { return closed_count == workers; });
+    }
+
+    //  Owner reclaims all blocks while every worker's slot is still unflushed.
+    zlink::msg_t reclaim;
+    TEST_ASSERT_EQUAL_INT (0, reclaim.init_size (payload_size));
+    TEST_ASSERT_EQUAL_INT (0, reclaim.close ());
+
+    //  Release workers so their TLS destructors flush pending slots.
+    {
+        std::lock_guard<std::mutex> lock (mu);
+        exit_workers = true;
+    }
+    cv.notify_all ();
+    for (size_t w = 0; w < workers; ++w)
+        pool[w].join ();
+
+    //  All Phase 1 blocks have been reclaimed and all workers have exited:
+    //  remote_heads is empty and every slot is flushed.
+    const int64_t counter_after_phase1 =
+      zlink::test_large_content_remote_bytes_counter ();
+
+    //  Probe: allocate 1 block, let a worker close it, and check owner's
+    //  remote list while owner stays idle (before probe worker exits).
+    zlink::msg_t probe_msg;
+    TEST_ASSERT_EQUAL_INT (0, probe_msg.init_size (payload_size));
+    bool probe_done = false;
+    bool probe_exit = false;
+    bool probe_ok = false;
+    std::thread probe_worker ([&] {
+        const int rc = probe_msg.close ();
+        {
+            std::lock_guard<std::mutex> lock (mu);
+            probe_ok = (rc == 0);
+            probe_done = true;
+        }
+        cv.notify_all ();
+        std::unique_lock<std::mutex> lock (mu);
+        cv.wait (lock, [&] { return probe_exit; });
+    });
+    {
+        std::unique_lock<std::mutex> lock (mu);
+        cv.wait (lock, [&] { return probe_done; });
+    }
+    const size_t remote_after = zlink::test_large_content_remote_bytes ();
+    {
+        std::lock_guard<std::mutex> lock (mu);
+        probe_exit = true;
+    }
+    cv.notify_all ();
+    probe_worker.join ();
+
+    //  Reclaim any remaining remote block after probe worker exit.
+    zlink::msg_t final_reclaim;
+    TEST_ASSERT_EQUAL_INT (0, final_reclaim.init_size (payload_size));
+    TEST_ASSERT_EQUAL_INT (0, final_reclaim.close ());
+
+    //  Phase 2: 1,200 single-worker sub-batch push -> owner early reclaim
+    //  rounds on a fresh owner thread (empty local_heads) to verify signed
+    //  accounting stays bounded (<= 64 KB) across repeated cycles.
+    int64_t counter_after_phase2 = 0;
+    bool phase2_worker_ok = true;
+    std::thread phase2_owner ([&] {
+        const size_t rounds = 1200;
+        std::vector<zlink::msg_t> round_msgs (msgs_per_worker);
+        std::mutex p2_mu;
+        std::condition_variable p2_cv;
+        bool worker_turn = false;
+        bool stop_worker = false;
+        bool round_done = false;
+
+        std::thread worker ([&] {
+            for (;;) {
+                {
+                    std::unique_lock<std::mutex> lock (p2_mu);
+                    p2_cv.wait (lock, [&] { return worker_turn || stop_worker; });
+                    if (stop_worker)
+                        break;
+                    worker_turn = false;
+                }
+                bool ok = true;
+                for (size_t i = 0; i < msgs_per_worker; ++i) {
+                    if (round_msgs[i].close () != 0)
+                        ok = false;
+                }
+                {
+                    std::lock_guard<std::mutex> lock (p2_mu);
+                    phase2_worker_ok = phase2_worker_ok && ok;
+                    round_done = true;
+                }
+                p2_cv.notify_one ();
+            }
+        });
+
+        for (size_t r = 0; r < rounds; ++r) {
+            for (size_t i = 0; i < msgs_per_worker; ++i)
+                TEST_ASSERT_EQUAL_INT (0, round_msgs[i].init_size (payload_size));
+            {
+                std::lock_guard<std::mutex> lock (p2_mu);
+                round_done = false;
+                worker_turn = true;
+            }
+            p2_cv.notify_one ();
+            {
+                std::unique_lock<std::mutex> lock (p2_mu);
+                p2_cv.wait (lock, [&] { return round_done; });
+            }
+        }
+
+        //  Reclaim the final round's blocks BEFORE worker exits.
+        zlink::msg_t p2_reclaim;
+        TEST_ASSERT_EQUAL_INT (0, p2_reclaim.init_size (payload_size));
+        TEST_ASSERT_EQUAL_INT (0, p2_reclaim.close ());
+
+        counter_after_phase2 = zlink::test_large_content_remote_bytes_counter ();
+
+        {
+            std::lock_guard<std::mutex> lock (p2_mu);
+            stop_worker = true;
+        }
+        p2_cv.notify_one ();
+        worker.join ();
+    });
+    phase2_owner.join ();
+
+    TEST_ASSERT_TRUE_MESSAGE (workers_ok && probe_ok && phase2_worker_ok,
+                              "worker failed to close messages");
+    TEST_ASSERT_TRUE_MESSAGE (
+      counter_after_phase1 <= static_cast<int64_t> (64 * 1024),
+      "remote_bytes counter drifted above one batch after phase 1");
+    TEST_ASSERT_TRUE_MESSAGE (
+      remote_after > 0,
+      "remote return must still be accepted after early reclaims");
+    TEST_ASSERT_TRUE_MESSAGE (
+      counter_after_phase2 <= static_cast<int64_t> (64 * 1024),
+      "remote_bytes counter drifted above one batch after phase 2");
+}
+
 void test_large_content_cross_thread_stress ()
 {
     const int num_producers = 4;
@@ -816,6 +1001,9 @@ int main (void)
     }).join ();
     std::thread ([] {
         RUN_TEST (test_large_content_remote_return_bounded_per_owner_alternating);
+    }).join ();
+    std::thread ([] {
+        RUN_TEST (test_large_content_remote_counter_no_drift_on_early_reclaim);
     }).join ();
     std::thread ([] { RUN_TEST (test_large_content_cross_thread_stress); }).join ();
     std::thread ([] { RUN_TEST (test_large_content_bucket_reuses_near_sizes); }).join ();

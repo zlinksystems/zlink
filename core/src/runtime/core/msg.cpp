@@ -67,7 +67,7 @@ struct large_content_shard_t
     //  Remote shared fields on separate 64 B cache lines to avoid false sharing.
     alignas (64) std::atomic<uintptr_t> remote_heads[large_content_bucket_count];
 
-    alignas (64) std::atomic<size_t> remote_bytes{0};
+    alignas (64) std::atomic<int64_t> remote_bytes{0};
 
     //  1 for the owning thread's holder, plus 1 for each live block owned here.
     alignas (64) std::atomic<size_t> refcount{1};
@@ -200,7 +200,8 @@ struct remote_batch_cache_t
         slot_.owner = NULL;
         slot_.pending_bytes = 0;
         if (pending > 0)
-            owner->remote_bytes.fetch_add (pending, std::memory_order_relaxed);
+            owner->remote_bytes.fetch_add (static_cast<int64_t> (pending),
+                                           std::memory_order_relaxed);
         if (owner->refcount.fetch_sub (1, std::memory_order_acq_rel) == 1)
             destroy_large_content_shard (owner);
     }
@@ -336,16 +337,9 @@ void reclaim_remote_bucket (large_content_shard_t *shard_, size_t bucket_)
         node = next;
     }
 
-    if (reclaimed_bytes > 0) {
-        size_t cur = shard_->remote_bytes.load (std::memory_order_relaxed);
-        while (cur > 0) {
-            const size_t next = cur > reclaimed_bytes ? cur - reclaimed_bytes : 0;
-            if (shard_->remote_bytes.compare_exchange_weak (cur, next, std::memory_order_relaxed,
-                                                            std::memory_order_relaxed)) {
-                break;
-            }
-        }
-    }
+    if (reclaimed_bytes > 0)
+        shard_->remote_bytes.fetch_sub (static_cast<int64_t> (reclaimed_bytes),
+                                        std::memory_order_relaxed);
 }
 
 zlink::msg_t::content_t *acquire_large_content (size_t size_)
@@ -434,11 +428,12 @@ void release_large_content (zlink::msg_t::content_t *content_)
 
     //  Read-only budget check first (0 RMW) so an idle owner cannot accumulate
     //  unbounded remote blocks.
-    const size_t current_remote = owner->remote_bytes.load (std::memory_order_relaxed);
-    const size_t slot_pending = slot ? slot->pending_bytes : 0;
-    if (current_remote > large_content_reuse_bytes_per_thread
-        || slot_pending > large_content_reuse_bytes_per_thread - current_remote
-        || block_size > large_content_reuse_bytes_per_thread - current_remote - slot_pending) {
+    const int64_t current_remote = owner->remote_bytes.load (std::memory_order_relaxed);
+    const int64_t pending_total =
+      current_remote
+      + static_cast<int64_t> (slot ? slot->pending_bytes : 0)
+      + static_cast<int64_t> (block_size);
+    if (pending_total > static_cast<int64_t> (large_content_reuse_bytes_per_thread)) {
         free_large_content_block (block);
         return;
     }
@@ -448,10 +443,12 @@ void release_large_content (zlink::msg_t::content_t *content_)
         if (slot->pending_bytes >= large_content_remote_batch_bytes) {
             const size_t charge = slot->pending_bytes;
             slot->pending_bytes = 0;
-            owner->remote_bytes.fetch_add (charge, std::memory_order_relaxed);
+            owner->remote_bytes.fetch_add (static_cast<int64_t> (charge),
+                                           std::memory_order_relaxed);
         }
     } else if (!cache || block_size >= large_content_remote_batch_bytes) {
-        owner->remote_bytes.fetch_add (block_size, std::memory_order_relaxed);
+        owner->remote_bytes.fetch_add (static_cast<int64_t> (block_size),
+                                       std::memory_order_relaxed);
     } else {
         slot = &cache->acquire_slot (owner);
         slot->pending_bytes = block_size;
@@ -572,6 +569,12 @@ size_t test_large_content_remote_bytes ()
         }
     }
     return total;
+}
+
+int64_t test_large_content_remote_bytes_counter ()
+{
+    const large_content_shard_t *shard = current_large_content_shard (false);
+    return shard ? shard->remote_bytes.load (std::memory_order_relaxed) : 0;
 }
 
 size_t test_large_content_reuse_max_search ()
