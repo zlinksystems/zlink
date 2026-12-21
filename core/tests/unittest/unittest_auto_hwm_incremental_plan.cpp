@@ -1035,8 +1035,8 @@ void test_inproc_binder_only_conflate_matches_connect_bind_order ()
 
     for (size_t order = 0; order != 2; ++order) {
         const bool connect_first = order == 0;
-        void *binder = test_context_socket (ZLINK_SOCKET_DEALER);
-        void *connector = test_context_socket (ZLINK_SOCKET_DEALER);
+        void *binder = test_context_socket (ZLINK_SOCKET_PUB);
+        void *connector = test_context_socket (ZLINK_SOCKET_SUB);
         TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
           binder, ZLINK_OPT_CONFLATE, &conflate, sizeof (conflate)));
         TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
