@@ -76,6 +76,7 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
          * The worker consumes its header and the native payload. */
         auto &request_envelope = record.header;
         auto message = std::move (record.received.first_part ());
+        request_envelope.retained_header.message = message.copy ();
         const auto received_at = record.received_at == std::chrono::system_clock::time_point{}
                                    ? std::chrono::system_clock::now ()
                                    : record.received_at;

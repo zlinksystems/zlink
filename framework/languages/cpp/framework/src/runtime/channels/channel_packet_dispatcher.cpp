@@ -21,7 +21,7 @@ namespace
 
 /// Builds the inbound context once from the decoded envelope so request, send and publish handlers
 /// see the same universal fields.
-inbound_message_context_t make_inbound_context (const std::string &channel_name,
+inbound_message_context_t make_inbound_context (std::string_view channel_name,
                                                 runtime::messaging::envelope_header_t &header,
                                                 std::function<void ()> before_application_handler,
                                                 std::chrono::system_clock::time_point received_at)
@@ -29,7 +29,7 @@ inbound_message_context_t make_inbound_context (const std::string &channel_name,
     inbound_message_context_t inbound{.message = {.received_at = received_at}};
     inbound.message.channel_name = channel_name;
     inbound.message.packet_name = header.message_name;
-    inbound.message.content_type = header.content_type;
+    inbound.message.content_type = std::move (header.content_type);
     inbound.message.metadata = message_metadata_t (std::move (header.metadata).take_values ());
     if (!header.correlation_id.empty ()) {
         inbound.message.correlation_id = header.correlation_id;
@@ -325,8 +325,10 @@ task_t<runtime::messaging::message_parts_t> dispatch_decoded_channel_message (
         if (header.kind == runtime::messaging::message_kind_t::request) {
             std::optional<result_t<zlink::message_t>> reply;
             try {
+                const std::string_view topic =
+                  header.topic ? std::string_view (*header.topic) : std::string_view{};
                 auto pending = runtime.dispatch_request_in_handler (
-                  channel_name, header.topic.value_or (""), header.message_name,
+                  channel_name, topic, std::string_view (header.message_name),
                   invocation_services, serializers, handlers, std::move (body),
                   make_inbound_context (channel_name, header, before_application_handler,
                                         received_at));
@@ -350,8 +352,10 @@ task_t<runtime::messaging::message_parts_t> dispatch_decoded_channel_message (
             || header.kind == runtime::messaging::message_kind_t::publish) {
             auto result = result_t<void>::success ();
             try {
+                const std::string_view topic =
+                  header.topic ? std::string_view (*header.topic) : std::string_view{};
                 auto pending = runtime.dispatch_send_in_handler (
-                  channel_name, header.topic.value_or (""), header.message_name,
+                  channel_name, topic, std::string_view (header.message_name),
                   invocation_services, serializers, handlers, std::move (body),
                   make_inbound_context (channel_name, header, before_application_handler,
                                         received_at));
@@ -564,16 +568,20 @@ void channel_packet_dispatcher_t::dispatch_client_server_message_in_handler (
             };
         }
 
+        auto retained_wire = body.copy ();
         if (header.kind == runtime::messaging::message_kind_t::request) {
             std::optional<result_t<zlink::message_t>> reply;
             try {
                 detail::inbound_payload_slice_scope_t payload_slice (payload_offset, payload_size);
+                const std::string_view topic =
+                  header.topic ? std::string_view (*header.topic) : std::string_view{};
                 auto pending = _runtime.dispatch_request_in_handler (
-                  channel_name, header.topic.value_or (""), header.message_name,
-                  invocation_services, serializers, handlers, std::move (body),
+                  channel_name, topic, std::string_view (header.message_name), invocation_services,
+                  serializers, handlers, std::move (body),
                   make_inbound_context (channel_name, header,
                                         std::move (before_application_handler), received_at));
                 if (!pending.await_ready ()) {
+                    header.ensure_owned ();
                     auto physical_work = executor ? executor->retain_internal_work ()
                                                   : runtime::offload_executor_t::retained_work_t{};
                     static_cast<void> (await_pending_cs_request (
@@ -596,12 +604,15 @@ void channel_packet_dispatcher_t::dispatch_client_server_message_in_handler (
             auto result = result_t<void>::success ();
             try {
                 detail::inbound_payload_slice_scope_t payload_slice (payload_offset, payload_size);
+                const std::string_view topic =
+                  header.topic ? std::string_view (*header.topic) : std::string_view{};
                 auto pending = _runtime.dispatch_send_in_handler (
-                  channel_name, header.topic.value_or (""), header.message_name,
-                  invocation_services, serializers, handlers, std::move (body),
+                  channel_name, topic, std::string_view (header.message_name), invocation_services,
+                  serializers, handlers, std::move (body),
                   make_inbound_context (channel_name, header,
                                         std::move (before_application_handler), received_at));
                 if (!pending.await_ready ()) {
+                    header.ensure_owned ();
                     auto physical_work = executor ? executor->retain_internal_work ()
                                                   : runtime::offload_executor_t::retained_work_t{};
                     static_cast<void> (await_pending_cs_send (

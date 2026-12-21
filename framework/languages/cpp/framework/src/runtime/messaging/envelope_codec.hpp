@@ -90,6 +90,11 @@ class header_text_t
     const char *end () const noexcept { return data () + size (); }
     auto find (char value) const noexcept { return std::string_view (*this).find (value); }
     void clear () { _text = std::string{}; }
+    void ensure_owned ()
+    {
+        if (const auto *view = std::get_if<std::string_view> (&_text))
+            _text = std::string (*view);
+    }
     void assign (std::string_view text)
     {
         if (auto *owned = std::get_if<std::string> (&_text))
@@ -234,6 +239,25 @@ struct envelope_header_t
     std::optional<header_text_t> flow_id;
     std::optional<flow_origin_t> flow_origin;
     bool can_correlate_reply () const noexcept;
+    void ensure_owned ()
+    {
+        channel_name.ensure_owned ();
+        message_name.ensure_owned ();
+        content_type.ensure_owned ();
+        correlation_id.ensure_owned ();
+        if (deadline)
+            deadline->ensure_owned ();
+        if (error_code)
+            error_code->ensure_owned ();
+        if (error_message)
+            error_message->ensure_owned ();
+        if (flow_id)
+            flow_id->ensure_owned ();
+        if (source)
+            source->ensure_owned ();
+        if (topic)
+            topic->ensure_owned ();
+    }
     envelope_header_storage_t retained_header;
 };
 

@@ -606,14 +606,16 @@ raw_client_server_server_t::validate_inbound_record (zlink::received_t &received
         return result;
     }
     std::optional<messaging::envelope_header_t> rejection_context;
-    auto decoded = messaging::envelope_codec_t{}.decode_header (result.wire.head, capture_flow,
-                                                                &rejection_context);
+    auto decoded = messaging::envelope_codec_t{}.decode_header_view (result.wire.head,
+                                                                     capture_flow,
+                                                                     &rejection_context);
     if (!decoded) {
         const bool can_reply = has_reply_token && received.routing_id () && rejection_context
                                && rejection_context->can_correlate_reply ();
         report_protocol_error (dispatch_options, has_reply_token, can_reply, rejection_context,
                                decoded.exception ());
         if (can_reply) {
+            rejection_context->ensure_owned ();
             result.reply_context = std::move (rejection_context);
             result.error_reply = *decoded.error ();
         }
@@ -623,6 +625,7 @@ raw_client_server_server_t::validate_inbound_record (zlink::received_t &received
     if (envelope.channel_name != channel_name) {
         log_wrong_channel_message (envelope.channel_name, received.routing_id ());
         if (has_reply_token && received.routing_id ()) {
+            envelope.ensure_owned ();
             result.reply_context = std::move (envelope);
             result.error_reply.emplace (framework_error_kind_t::protocol_error,
                                         "ClientServer received message for another channel");
@@ -644,6 +647,7 @@ raw_client_server_server_t::validate_inbound_record (zlink::received_t &received
         report_protocol_error (dispatch_options, has_reply_token, can_reply, envelope,
                                std::make_exception_ptr (invalid_kind));
         if (can_reply) {
+            envelope.ensure_owned ();
             result.reply_context = std::move (envelope);
             result.error_reply = invalid_kind;
         }
@@ -655,6 +659,7 @@ raw_client_server_server_t::validate_inbound_record (zlink::received_t &received
         const framework_exception_t fenced_error (
           framework_error_kind_t::rejected, "ClientServer server is fenced after lease deadline");
         if (has_reply_token && received.routing_id ()) {
+            envelope.ensure_owned ();
             result.reply_context = std::move (envelope);
             result.error_reply = fenced_error;
         } else {
@@ -670,6 +675,7 @@ raw_client_server_server_t::validate_inbound_record (zlink::received_t &received
         const framework_exception_t draining_error (framework_error_kind_t::rejected,
                                                     "ClientServer server is draining");
         if (has_reply_token && received.routing_id ()) {
+            envelope.ensure_owned ();
             result.reply_context = std::move (envelope);
             result.error_reply = draining_error;
         } else {
@@ -677,6 +683,10 @@ raw_client_server_server_t::validate_inbound_record (zlink::received_t &received
         }
         return result;
     }
+    // Small Core messages may live inline in zlink_msg_t and relocate when moved;
+    // materialize owned header strings in that case so views never dangle.
+    if (received.first_part ().size () <= 64)
+        envelope.ensure_owned ();
     result.accepted = true;
     result.header = std::move (envelope);
     return result;
@@ -694,8 +704,11 @@ bool raw_client_server_server_t::accept_manual_inbound (
       dispatch_options && detail::message_flow_tracer_t (*dispatch_options).flow_tracing ();
     auto validated = validate_inbound_record (received, capture_flow, dispatch_options);
     if (validated.accepted) {
-        if (decoded_header_out && validated.header)
+        if (decoded_header_out && validated.header) {
+            if (!payload_offset_out)
+                validated.header->ensure_owned ();
             *decoded_header_out = std::move (*validated.header);
+        }
         if (payload_offset_out)
             *payload_offset_out = protocol::record_prefix_size + validated.wire.head.size ();
         if (payload_size_out)

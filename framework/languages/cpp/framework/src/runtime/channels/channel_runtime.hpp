@@ -195,7 +195,7 @@ class channel_runtime_state_t
         runtime::messaging::message_parts_t,
         std::chrono::milliseconds)>;
 
-    std::map<std::string, channel_snapshot_t> channels;
+    std::map<std::string, channel_snapshot_t, std::less<>> channels;
 
     mutable runtime::state_lane_t lane;
     std::shared_ptr<runtime::foundation::operation_registry_t> resolver_operations{
@@ -411,9 +411,9 @@ class channel_runtime_t
                             detail::inbound_message_context_t inbound = {}) const;
 
     task_t<zlink::message_t>
-    dispatch_request_in_handler (std::string channel_name,
-                                 std::string topic,
-                                 std::string packet_name,
+    dispatch_request_in_handler (std::string_view channel_name,
+                                 std::string_view topic,
+                                 std::string_view packet_name,
                                  service_provider_t &services,
                                  serializer_registry_t &serializers,
                                  const handler_registry_t &handlers,
@@ -449,9 +449,9 @@ class channel_runtime_t
                                       detail::inbound_message_context_t inbound) const;
 
     task_t<zlink::message_t>
-    dispatch_send_in_handler (std::string channel_name,
-                              std::string topic,
-                              std::string packet_name,
+    dispatch_send_in_handler (std::string_view channel_name,
+                              std::string_view topic,
+                              std::string_view packet_name,
                               service_provider_t &services,
                               serializer_registry_t &serializers,
                               const handler_registry_t &handlers,

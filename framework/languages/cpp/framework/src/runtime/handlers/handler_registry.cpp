@@ -589,9 +589,9 @@ task_t<zlink::message_t> await_handler_outcome (
 } // namespace
 
 task_t<zlink::message_t>
-handler_registry_t::invoke_on_handler_executor (std::string channel_name,
-                                                std::string topic,
-                                                std::string packet_name,
+handler_registry_t::invoke_on_handler_executor (std::string_view channel_name,
+                                                std::string_view topic,
+                                                std::string_view packet_name,
                                                 service_provider_t &services,
                                                 serializer_registry_t &serializers,
                                                 zlink::message_t message,
