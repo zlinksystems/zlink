@@ -1008,13 +1008,13 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                 return ZLinkRequestStages.observeImmediatelyAdmitted(
                         CompletableFuture.failedFuture(expired));
             }
-            var operationId = ZLinkServiceOperationIds.next();
+            String correlationId = ZLinkServiceOperationIds.nextCorrelationId();
             String reqPacket = packetName.orElse(null);
             Message record;
             try {
                 record =
                         ZLinkChannelEnvelope.encodeChannelRecord(
-                                ZLinkChannelEnvelope.create(
+                                ZLinkChannelEnvelope.createWithCorrelationId(
                                         ZLinkChannelEnvelope.KIND_REQUEST,
                                         channelName,
                                         packetName.orElse(""),
@@ -1024,7 +1024,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                                                 ? Map.of()
                                                 : selectedMetadata.values(),
                                         ZLinkFlowContext.current(),
-                                        operationId),
+                                        correlationId),
                                 payload,
                                 channelNames,
                                 names,

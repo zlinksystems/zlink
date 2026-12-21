@@ -15,6 +15,18 @@ public final class ZLinkServiceOperationIds {
     private ZLinkServiceOperationIds() {}
 
     public static UUID next() {
+        return new UUID(PROCESS_PREFIX, nextCounter());
+    }
+
+    /**
+     * Returns a 16-character lowercase hex ASCII correlation id from the shared monotonic lifecycle
+     * counter without allocating a {@link UUID} or intermediate {@code byte[16]}.
+     */
+    public static String nextCorrelationId() {
+        return HEX.toHexDigits(nextCounter());
+    }
+
+    private static long nextCounter() {
         while (true) {
             long current = NEXT_COUNTER.get();
             if (current == 0) {
@@ -22,7 +34,7 @@ public final class ZLinkServiceOperationIds {
             }
             long next = current == -1 ? 0 : current + 1;
             if (NEXT_COUNTER.compareAndSet(current, next)) {
-                return new UUID(PROCESS_PREFIX, current);
+                return current;
             }
         }
     }

@@ -200,12 +200,32 @@ public final class ZLinkChannelEnvelope {
             Map<String, String> metadata,
             ZLinkFlowContext.State flowState,
             UUID operationId) {
+        return createWithCorrelationId(
+                kind,
+                channelName,
+                messageName,
+                contentType,
+                topic,
+                metadata,
+                flowState,
+                kind == KIND_REQUEST ? ZLinkServiceOperationIds.correlationId(operationId) : null);
+    }
+
+    public static Header createWithCorrelationId(
+            int kind,
+            String channelName,
+            String messageName,
+            String contentType,
+            String topic,
+            Map<String, String> metadata,
+            ZLinkFlowContext.State flowState,
+            String correlationId) {
         return new Header(
                 kind,
                 channelName,
                 messageName,
                 contentType,
-                kind == KIND_REQUEST ? ZLinkServiceOperationIds.correlationId(operationId) : null,
+                kind == KIND_REQUEST ? correlationId : null,
                 null,
                 topic,
                 null,

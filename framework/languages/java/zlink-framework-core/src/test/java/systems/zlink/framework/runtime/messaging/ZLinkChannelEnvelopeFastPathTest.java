@@ -17,6 +17,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.testsupport.JfrAllocations;
 
 import zlink.framework.channel.v1.ChannelHeaderV1.ChannelHeader;
@@ -25,8 +26,11 @@ import zlink.framework.channel.v1.ChannelHeaderV1.MetadataEntry;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 final class ZLinkChannelEnvelopeFastPathTest {
     private static final int SAMPLES = 100;
@@ -391,6 +395,156 @@ final class ZLinkChannelEnvelopeFastPathTest {
                     0,
                     builderAllocs,
                     "warm request/reply encode+decode must not allocate ChannelHeader.Builder");
+        }
+    }
+
+    @Test
+    void nextCorrelationIdIsUniqueAsciiAndRoundTripsThroughEnvelope() {
+        int count = 10_000;
+        Set<String> seen = HashSet.newHashSet(count);
+        for (int i = 0; i < count; i++) {
+            String correlationId = ZLinkServiceOperationIds.nextCorrelationId();
+            assertEquals(16, correlationId.length());
+            for (int j = 0; j < correlationId.length(); j++) {
+                char c = correlationId.charAt(j);
+                assertTrue(
+                        (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'),
+                        "correlationId must be lowercase hex ASCII: " + correlationId);
+            }
+            assertTrue(seen.add(correlationId), "duplicate correlationId: " + correlationId);
+        }
+
+        String correlationId = ZLinkServiceOperationIds.nextCorrelationId();
+        var names =
+                new ZLinkChannelEnvelope.PreparedNames(
+                        "orders", "Create", ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE);
+        byte[] payload = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+        var header =
+                ZLinkChannelEnvelope.createWithCorrelationId(
+                        ZLinkChannelEnvelope.KIND_REQUEST,
+                        "orders",
+                        "Create",
+                        ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                        null,
+                        Map.of(),
+                        null,
+                        correlationId);
+        assertTrue(header.canCorrelateReply());
+        byte[] expected =
+                ChannelHeader.newBuilder()
+                        .setKindValue(ZLinkChannelEnvelope.KIND_REQUEST)
+                        .setChannelName("orders")
+                        .setMessageName("Create")
+                        .setContentType(ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE)
+                        .setCorrelationId(correlationId)
+                        .build()
+                        .toByteArray();
+        try (Message record =
+                ZLinkChannelEnvelope.encodeChannelRecord(
+                        header,
+                        ZLinkFrameworkMultipartView.owned(Message.from(payload)),
+                        null,
+                        names,
+                        null)) {
+            var ranges =
+                    ZLinkRecordCodec.decode(record.dataBuffer())
+                            .requireKind(ZLinkRecordCodec.CHANNEL);
+            byte[] recordHead = new byte[ranges.head().remaining()];
+            ranges.head().duplicate().get(recordHead);
+            assertArrayEquals(expected, recordHead);
+            assertEquals(header, ZLinkChannelEnvelope.decodeRecord(ranges, false).header());
+        }
+    }
+
+    @Test
+    void requestCorrelationIdGenerationAndEncodeAllocatesNoUuid() throws Exception {
+        JfrAllocations.runInChild(CorrelationIdAllocationProbe.class);
+    }
+
+    public static final class CorrelationIdAllocationProbe {
+        private CorrelationIdAllocationProbe() {}
+
+        public static void main(String[] args) throws Exception {
+            var names =
+                    new ZLinkChannelEnvelope.PreparedNames(
+                            "orders", "Move", ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE);
+            byte[] payload = new byte[64];
+
+            // Warm up PreparedNames cache and fast path.
+            for (int i = 0; i < 32; i++) {
+                String correlationId = ZLinkServiceOperationIds.nextCorrelationId();
+                var request =
+                        ZLinkChannelEnvelope.createWithCorrelationId(
+                                ZLinkChannelEnvelope.KIND_REQUEST,
+                                "orders",
+                                "Move",
+                                ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                                null,
+                                Map.of(),
+                                null,
+                                correlationId);
+                try (Message m =
+                        ZLinkChannelEnvelope.encodeChannelRecord(
+                                request,
+                                ZLinkFrameworkMultipartView.owned(Message.from(payload)),
+                                null,
+                                names,
+                                null)) {
+                    if (m.size() == 0) throw new AssertionError();
+                }
+            }
+
+            List<JfrAllocations.Event> events =
+                    JfrAllocations.record(
+                            () -> {
+                                for (int i = 0; i < SAMPLES; i++) {
+                                    String correlationId =
+                                            ZLinkServiceOperationIds.nextCorrelationId();
+                                    var request =
+                                            ZLinkChannelEnvelope.createWithCorrelationId(
+                                                    ZLinkChannelEnvelope.KIND_REQUEST,
+                                                    "orders",
+                                                    "Move",
+                                                    ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                                                    null,
+                                                    Map.of(),
+                                                    null,
+                                                    correlationId);
+                                    try (Message m =
+                                            ZLinkChannelEnvelope.encodeChannelRecord(
+                                                    request,
+                                                    ZLinkFrameworkMultipartView.owned(
+                                                            Message.from(payload)),
+                                                    null,
+                                                    names,
+                                                    null)) {
+                                        if (m.size() == 0) throw new AssertionError();
+                                    }
+                                }
+                            });
+
+            long messageAllocs =
+                    JfrAllocations.count(events, e -> e.type().equals(Message.class.getName()));
+            long uuidAllocs =
+                    JfrAllocations.count(events, e -> e.type().equals(UUID.class.getName()));
+
+            System.out.println(
+                    "CORRELATION_ID_ALLOC samples="
+                            + SAMPLES
+                            + " messageAllocs="
+                            + messageAllocs
+                            + " uuidAllocs="
+                            + uuidAllocs);
+            assertTrue(
+                    messageAllocs >= SAMPLES,
+                    "expected positive control Message allocations >= "
+                            + SAMPLES
+                            + ", got "
+                            + messageAllocs);
+            assertEquals(
+                    0,
+                    uuidAllocs,
+                    "request correlationId generation and encode must not allocate java.util.UUID");
         }
     }
 }
