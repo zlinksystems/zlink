@@ -138,11 +138,14 @@ class raw_client_server_server_t
                                  const dispatch_options_t *dispatch_options = nullptr);
     // Shared inbound gate for Manual server_loop_t: enforces kind=0x02,
     // header syntax + reply-route-remains, and wrong-channel drop + per-message error log.
-    // Slices the wire payload into received.first_part() once and optionally moves the
-    // validated ChannelHeader into decoded_header_out so the worker does not decode again.
+    // Preserves the original wire message in received.first_part(), optionally writing the
+    // validated ChannelHeader and payload slice bounds (offset, size) so the worker avoids
+    // re-decoding and retained_message_t wrapping.
     bool accept_manual_inbound (zlink::received_t &received,
                                 const dispatch_options_t *dispatch_options = nullptr,
-                                messaging::envelope_header_t *decoded_header_out = nullptr);
+                                messaging::envelope_header_t *decoded_header_out = nullptr,
+                                std::size_t *payload_offset_out = nullptr,
+                                std::size_t *payload_size_out = nullptr);
     task_t<bool> reply (const client_server_record_t &request,
                         const protocol::application_payload_t &payload);
     task_t<bool>
@@ -182,6 +185,8 @@ class raw_client_server_server_t
     task_t<client_server_pump_result_t>
     enqueue_application_record (detail::backend::raw_received_t received,
                                 messaging::envelope_header_t envelope,
+                                std::size_t payload_offset,
+                                std::size_t payload_size,
                                 application_job_queue_t::permit_t application_permit,
                                 std::vector<client_server_record_t> *application_records,
                                 const dispatch_options_t *dispatch_options);

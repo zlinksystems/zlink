@@ -70,7 +70,9 @@ class channel_packet_dispatcher_t
       std::optional<service_scope_t> &&scope,
       runtime::offload_executor_t *executor,
       client_server_dispatch_sink_t sink,
-      std::chrono::system_clock::time_point received_at) const;
+      std::chrono::system_clock::time_point received_at,
+      std::size_t payload_offset = 0,
+      std::size_t payload_size = 0) const;
 
   private:
     channel_runtime_t _runtime;

@@ -132,9 +132,14 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
         auto scope = zlink::framework::detail::service_scope_t::create (
           _services, zlink::framework::detail::service_scope_kind_t::handler_invocation);
         if (record.received.reply_token ()) {
-            auto reply = co_await _channel_runtime.dispatch_request_on_handler_executor (
-              channel_name, {}, request_envelope.message_name, scope.provider (), *_serializers,
-              *_handlers, std::move (message), inbound);
+            auto pending = [&] {
+                detail::inbound_payload_slice_scope_t payload_slice (record.payload_offset,
+                                                                     record.payload_size);
+                return _channel_runtime.dispatch_request_on_handler_executor (
+                  channel_name, {}, request_envelope.message_name, scope.provider (), *_serializers,
+                  *_handlers, std::move (message), inbound);
+            }();
+            auto reply = co_await pending;
             if (reply) {
                 pending_reply.emplace (std::move (reply.value ()));
             } else {
@@ -150,9 +155,14 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
             }
         } else {
             try {
-                co_await _channel_runtime.dispatch_send_on_handler_executor (
-                  channel_name, {}, request_envelope.message_name, scope.provider (), *_serializers,
-                  *_handlers, std::move (message), inbound);
+                auto pending = [&] {
+                    detail::inbound_payload_slice_scope_t payload_slice (record.payload_offset,
+                                                                         record.payload_size);
+                    return _channel_runtime.dispatch_send_on_handler_executor (
+                      channel_name, {}, request_envelope.message_name, scope.provider (),
+                      *_serializers, *_handlers, std::move (message), inbound);
+                }();
+                co_await pending;
                 if (flow.enabled_for (message_flow_outcome_t::completed)) {
                     flow.trace (message_flow_outcome_t::completed,
                                 request_envelope.flow_id

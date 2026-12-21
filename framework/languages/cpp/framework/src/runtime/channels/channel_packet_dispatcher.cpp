@@ -483,7 +483,9 @@ void channel_packet_dispatcher_t::dispatch_client_server_message_in_handler (
   std::optional<service_scope_t> &&scope,
   runtime::offload_executor_t *executor,
   client_server_dispatch_sink_t sink,
-  std::chrono::system_clock::time_point received_at) const
+  std::chrono::system_clock::time_point received_at,
+  std::size_t payload_offset,
+  std::size_t payload_size) const
 {
     auto &invocation_services = scope ? scope->provider () : services;
     auto finish_sync = [&] (const result_t<runtime::messaging::message_parts_t> &result) {
@@ -565,6 +567,7 @@ void channel_packet_dispatcher_t::dispatch_client_server_message_in_handler (
         if (header.kind == runtime::messaging::message_kind_t::request) {
             std::optional<result_t<zlink::message_t>> reply;
             try {
+                detail::inbound_payload_slice_scope_t payload_slice (payload_offset, payload_size);
                 auto pending = _runtime.dispatch_request_in_handler (
                   channel_name, header.topic.value_or (""), header.message_name,
                   invocation_services, serializers, handlers, std::move (body),
@@ -592,6 +595,7 @@ void channel_packet_dispatcher_t::dispatch_client_server_message_in_handler (
             || header.kind == runtime::messaging::message_kind_t::publish) {
             auto result = result_t<void>::success ();
             try {
+                detail::inbound_payload_slice_scope_t payload_slice (payload_offset, payload_size);
                 auto pending = _runtime.dispatch_send_in_handler (
                   channel_name, header.topic.value_or (""), header.message_name,
                   invocation_services, serializers, handlers, std::move (body),

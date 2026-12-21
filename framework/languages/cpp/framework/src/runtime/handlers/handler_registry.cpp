@@ -9,6 +9,7 @@
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/handlers/handler_registry_runtime.hpp"
+#include "runtime/protocol/record_envelope.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -604,6 +605,20 @@ handler_registry_t::invoke_on_handler_executor (std::string channel_name,
     detail::resolve_inbound_context_in_place (inbound, entry->descriptor, channel_name,
                                               packet_name);
     if (!_state->filters->empty ()) {
+        // Materialize a sliced wire payload before capturing into filter storage
+        // that may outlive the current thread across co_await.
+        if (auto &slice = detail::current_inbound_payload_slice (); slice.active) {
+            const auto offset = slice.offset;
+            const auto size = slice.size;
+            slice.active = false;
+            if (size == 0) {
+                message = zlink::message_t{};
+            } else if (offset <= message.bytes ().size ()
+                       && size <= message.bytes ().size () - offset) {
+                auto owner = runtime::protocol::retained_message_t::take (std::move (message));
+                message = owner->slice (offset, size);
+            }
+        }
         // Promote a stack-owned fast-path permit to heap storage before entering
         // filters that may suspend prior to invoking next().
         if (auto *slot = detail::current_pending_permit_slot (); slot && *slot) {

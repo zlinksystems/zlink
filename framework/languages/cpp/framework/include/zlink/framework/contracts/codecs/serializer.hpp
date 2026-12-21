@@ -67,6 +67,56 @@ inline bool &borrow_payload_active () noexcept
     return value;
 }
 
+// Associates a non-owning payload slice (offset, size) with the next top-level
+// inbound handler deserialization on the current thread, avoiding
+// retained_message_t wrapping on single-part ClientServer records.
+struct inbound_payload_slice_t
+{
+    bool active = false;
+    std::size_t offset = 0;
+    std::size_t size = 0;
+};
+
+inline inbound_payload_slice_t &current_inbound_payload_slice () noexcept
+{
+    static thread_local inbound_payload_slice_t value{};
+    return value;
+}
+
+class inbound_payload_slice_scope_t
+{
+  public:
+    inbound_payload_slice_scope_t (std::size_t offset, std::size_t size) noexcept :
+        _previous (current_inbound_payload_slice ())
+    {
+        if (offset != 0)
+            current_inbound_payload_slice () = {true, offset, size};
+    }
+
+    ~inbound_payload_slice_scope_t () noexcept { current_inbound_payload_slice () = _previous; }
+
+    inbound_payload_slice_scope_t (const inbound_payload_slice_scope_t &) = delete;
+    inbound_payload_slice_scope_t &operator= (const inbound_payload_slice_scope_t &) = delete;
+
+  private:
+    inbound_payload_slice_t _previous;
+};
+
+inline std::span<const std::byte>
+resolve_inbound_payload_bytes (const zlink::message_t &message) noexcept
+{
+    auto &slice = current_inbound_payload_slice ();
+    if (slice.active) {
+        const auto bytes = message.bytes ();
+        const auto offset = slice.offset;
+        const auto size = slice.size;
+        slice.active = false;
+        if (offset <= bytes.size () && size <= bytes.size () - offset)
+            return bytes.subspan (offset, size);
+    }
+    return message.bytes ();
+}
+
 wire_body_t encoded_payload_to_wire_body (encoded_payload_t &&payload);
 
 template <typename T> struct service_packet_codec_t;
@@ -596,7 +646,7 @@ struct serializer_registry_access_t
               framework_error_kind_t::protocol_error,
               "inbound content type does not match the typed handler codec");
         return serializer_registry_t::template decode_default_json<T> (
-          encoded_payload_from_raw (message));
+          encoded_payload_from_raw (resolve_inbound_payload_bytes (message)));
     }
     template <typename T> static encoded_payload_t serialize_default_json_payload (const T &value)
     {
@@ -612,7 +662,8 @@ TPayload deserialize_typed_payload (const serializer_t<TPayload> &serializer,
     if (!content_type.empty () && content_type != serializer.content_type ())
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "inbound content type does not match the typed handler codec");
-    return serializer.deserialize (encoded_payload_from_raw (message));
+    return serializer.deserialize (
+      encoded_payload_from_raw (resolve_inbound_payload_bytes (message)));
 }
 
 // A handler's immutable construction plan retains descriptors from its registry.

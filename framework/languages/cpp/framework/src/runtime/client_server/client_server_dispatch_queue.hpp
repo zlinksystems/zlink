@@ -27,6 +27,8 @@ struct client_server_record_t
 {
     zlink::received_t received;
     messaging::envelope_header_t header{.content_type = {}};
+    std::size_t payload_offset = 0;
+    std::size_t payload_size = 0;
     application_job_queue_t::permit_t permit;
     std::chrono::system_clock::time_point received_at{};
 };

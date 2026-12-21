@@ -677,8 +677,6 @@ raw_client_server_server_t::validate_inbound_record (zlink::received_t &received
         }
         return result;
     }
-    received.first_part () =
-      protocol::take_record_payload (std::move (received.first_part ()), result.wire);
     result.accepted = true;
     result.header = std::move (envelope);
     return result;
@@ -687,7 +685,9 @@ raw_client_server_server_t::validate_inbound_record (zlink::received_t &received
 bool raw_client_server_server_t::accept_manual_inbound (
   zlink::received_t &received,
   const dispatch_options_t *dispatch_options,
-  messaging::envelope_header_t *decoded_header_out)
+  messaging::envelope_header_t *decoded_header_out,
+  std::size_t *payload_offset_out,
+  std::size_t *payload_size_out)
 {
     const auto &channel_name = _options.descriptor.channel_name;
     const bool capture_flow =
@@ -696,6 +696,10 @@ bool raw_client_server_server_t::accept_manual_inbound (
     if (validated.accepted) {
         if (decoded_header_out && validated.header)
             *decoded_header_out = std::move (*validated.header);
+        if (payload_offset_out)
+            *payload_offset_out = protocol::record_prefix_size + validated.wire.head.size ();
+        if (payload_size_out)
+            *payload_size_out = validated.wire.payload.size ();
         return true;
     }
     if (validated.error_reply && validated.reply_context && received.reply_token ()
@@ -744,9 +748,12 @@ raw_client_server_server_t::pump_one (application_job_queue_t::permit_t applicat
       dispatch_options && detail::message_flow_tracer_t (*dispatch_options).flow_tracing ();
     auto validated = validate_inbound_record (*received, capture_flow, dispatch_options);
     if (validated.accepted) {
+        const std::size_t payload_offset =
+          protocol::record_prefix_size + validated.wire.head.size ();
+        const std::size_t payload_size = validated.wire.payload.size ();
         co_return co_await enqueue_application_record (
-          std::move (*received), std::move (*validated.header), std::move (application_permit),
-          application_records, dispatch_options);
+          std::move (*received), std::move (*validated.header), payload_offset, payload_size,
+          std::move (application_permit), application_records, dispatch_options);
     }
     if (application_records && !application_records->empty ())
         (void) co_await enqueue_application_records (*application_records, dispatch_options);
@@ -761,6 +768,8 @@ raw_client_server_server_t::pump_one (application_job_queue_t::permit_t applicat
 task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_application_record (
   detail::backend::raw_received_t received,
   messaging::envelope_header_t envelope,
+  std::size_t payload_offset,
+  std::size_t payload_size,
   application_job_queue_t::permit_t application_permit,
   std::vector<client_server_record_t> *application_records,
   const dispatch_options_t *dispatch_options)
@@ -772,8 +781,12 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
                + " client=" + received.routing_id ()->to_string () + " reply_token="
                + (received.reply_token () ? std::string ("present") : std::string ("-"));
     });
-    client_server_record_t record{
-      std::move (received), std::move (envelope), std::move (application_permit), {}};
+    client_server_record_t record{std::move (received),
+                                  std::move (envelope),
+                                  payload_offset,
+                                  payload_size,
+                                  std::move (application_permit),
+                                  {}};
     if (application_records) {
         application_records->push_back (std::move (record));
         co_return client_server_pump_result_t::application;

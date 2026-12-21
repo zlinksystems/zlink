@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <memory_resource>
 #include <utility>
 #include <algorithm>
 #include <array>
@@ -875,7 +876,10 @@ class typed_sax final
             return index == 0 ? seen : extra_seen[index - 1];
         }
     };
-    std::vector<frame> frames;
+    static constexpr std::size_t inline_frame_capacity = 8;
+    alignas (frame) std::array<std::byte, inline_frame_capacity * sizeof (frame)> frame_storage;
+    std::pmr::monotonic_buffer_resource frame_resource;
+    std::pmr::vector<frame> frames;
     destination root;
     std::string *error;
     bool started = false;
@@ -1158,10 +1162,18 @@ class typed_sax final
 
   public:
     template <typename T>
-    typed_sax (T &out, std::string *failure) : root (target (out)), error (failure)
+    typed_sax (T &out, std::string *failure) :
+        frame_resource (frame_storage.data (), frame_storage.size ()),
+        frames (&frame_resource),
+        root (target (out)),
+        error (failure)
     {
         frames.reserve (initial_frame_capacity);
     }
+    typed_sax (const typed_sax &) = delete;
+    typed_sax &operator= (const typed_sax &) = delete;
+    typed_sax (typed_sax &&) = delete;
+    typed_sax &operator= (typed_sax &&) = delete;
     bool complete () const { return healthy && started && frames.empty (); }
     bool syntax_error () { return !healthy ? false : reject ("invalid JSON"); }
     bool value (const sax_event &event)

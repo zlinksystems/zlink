@@ -260,7 +260,8 @@ class channel_host_service_t::server_loop_t
                             bytes += part.size ();
                     budget.account (bytes);
                     if (_source->accept_manual_inbound (
-                          incoming.received, &_runtime.dispatch_options_ref (), &incoming.header)) {
+                          incoming.received, &_runtime.dispatch_options_ref (), &incoming.header,
+                          &incoming.payload_offset, &incoming.payload_size)) {
                         incoming.permit = std::move (next_permit);
                         _receive_batch.push_back (std::move (incoming));
                     } else {
@@ -442,6 +443,8 @@ class channel_host_service_t::server_loop_t
         auto reply_token = claimed.record.received.reply_token ();
         auto body = std::move (claimed.record.received.first_part ());
         auto header = std::move (claimed.record.header);
+        const auto payload_offset = claimed.record.payload_offset;
+        const auto payload_size = claimed.record.payload_size;
         const auto received_at = claimed.record.received_at;
         try {
             auto scope = detail::service_scope_t::create (
@@ -453,7 +456,7 @@ class channel_host_service_t::server_loop_t
               _handler_executor.get (),
               detail::channel_packet_dispatcher_t::client_server_dispatch_sink_t{
                 this, &server_loop_t::complete_application_dispatch},
-              received_at);
+              received_at, payload_offset, payload_size);
         }
         catch (...) {
             report_dispatch_failure (_runtime, _channel_name, header, std::current_exception ());
