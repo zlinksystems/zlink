@@ -458,7 +458,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                 ZLinkSerialExecutionQueue.manageCurrent(caller));
     }
 
-    private static final class ImmediateRequestState<TReply> extends CompletableFuture<TReply>
+    private static final class ImmediateRequestState<TReply>
+            extends ZLinkCompletionBridge.CancellationFuture<TReply>
             implements BiConsumer<List<Message>, Throwable> {
         private static final VarHandle TERMINAL_RECORDED;
 
@@ -490,6 +491,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                 long startedNanos,
                 ZLinkFlowContext.State ambientFlow,
                 BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
+            super(null);
             this.owner = owner;
             this.bindingReply = bindingReply;
             this.decoder = decoder;
@@ -499,13 +501,26 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             this.terminalHook = terminalHook;
         }
 
-        @Override
-        public boolean cancel(boolean mayInterruptIfRunning) {
-            boolean cancelled = super.cancel(mayInterruptIfRunning);
-            if (cancelled) {
-                bindingReply.toCompletableFuture().cancel(false);
-                if (TERMINAL_RECORDED.compareAndSet(this, 0, 1)) {
-                    CancellationException failure = new CancellationException();
+        private void cancelBindingReply() {
+            if (bindingReply instanceof CompletableFuture<?> cf) {
+                if (!cf.isDone()) {
+                    cf.cancel(false);
+                }
+                return;
+            }
+            try {
+                CompletableFuture<List<Message>> cf = bindingReply.toCompletableFuture();
+                if (!cf.isDone()) {
+                    cf.cancel(false);
+                }
+            } catch (UnsupportedOperationException ignored) {
+            }
+        }
+
+        private void recordCancellation(CancellationException failure) {
+            cancelBindingReply();
+            if (TERMINAL_RECORDED.compareAndSet(this, 0, 1)) {
+                try {
                     owner.recordRequestMetric(metric, startedNanos, failure);
                     if (terminalHook != null) {
                         try (var ignored =
@@ -515,9 +530,32 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                             terminalHook.accept(this, failure);
                         }
                     }
+                } catch (Throwable ignored) {
+                    // Match CancellationFuture.observeTerminal exception isolation.
                 }
             }
+        }
+
+        @Override
+        public boolean cancel(boolean mayInterruptIfRunning) {
+            boolean cancelled = super.cancel(mayInterruptIfRunning);
+            if (cancelled) {
+                recordCancellation(new CancellationException());
+            }
             return cancelled;
+        }
+
+        @Override
+        public boolean completeExceptionally(Throwable failure) {
+            boolean completed = super.completeExceptionally(failure);
+            if (completed) {
+                if (failure instanceof CancellationException cancellation) {
+                    recordCancellation(cancellation);
+                } else {
+                    cancelBindingReply();
+                }
+            }
+            return completed;
         }
 
         @Override

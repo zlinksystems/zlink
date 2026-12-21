@@ -97,19 +97,51 @@ public final class ZLinkClientServerImmediateRequestAllocationTest {
 
                 String observeFrame =
                         ZLinkClientServerClientRuntime.class.getName() + ".observeImmediateRequest";
+                String stateClass =
+                        ZLinkClientServerClientRuntime.class.getName() + "$ImmediateRequestState";
+                String forwardCancelFrame =
+                        systems.zlink.framework.runtime.internal.ZLinkCompletionBridge.class
+                                        .getName()
+                                + ".forwardCancellation";
+                String uniWhenCompleteStageFrame =
+                        CompletableFuture.class.getName() + ".uniWhenCompleteStage";
+                long stateAllocs =
+                        JfrAllocations.count(
+                                events,
+                                e -> stateClass.equals(e.type()) && e.frames().contains(observeFrame));
                 long atomicBooleanAllocs =
                         JfrAllocations.count(
                                 events,
                                 e ->
                                         AtomicBoolean.class.getName().equals(e.type())
                                                 && e.frames().contains(observeFrame));
+                long forwardCancelWhenComplete =
+                        JfrAllocations.count(
+                                events,
+                                e ->
+                                        e.frames().contains(forwardCancelFrame)
+                                                && (e.frames().contains(uniWhenCompleteStageFrame)
+                                                        || "java.util.concurrent.CompletableFuture$UniWhenComplete"
+                                                                .equals(e.type())));
                 System.out.printf(
-                        "IMMEDIATE_REQ samples=%d observeImmediateRequest_AtomicBoolean=%d%n",
-                        SAMPLES, atomicBooleanAllocs);
+                        "IMMEDIATE_REQ samples=%d immediateRequestState=%d"
+                                + " observeImmediateRequest_AtomicBoolean=%d"
+                                + " forwardCancellation_whenComplete=%d%n",
+                        SAMPLES, stateAllocs, atomicBooleanAllocs, forwardCancelWhenComplete);
+                assertTrue(
+                        stateAllocs >= SAMPLES,
+                        "expected at least "
+                                + SAMPLES
+                                + " ImmediateRequestState allocations, got "
+                                + stateAllocs);
                 assertEquals(
                         0,
                         atomicBooleanAllocs,
                         "observeImmediateRequest must allocate 0 AtomicBoolean instances");
+                assertEquals(
+                        0,
+                        forwardCancelWhenComplete,
+                        "forwardCancellation must allocate 0 whenComplete fallback stages");
             }
         }
     }
