@@ -168,9 +168,14 @@ Enabling `ZLINK_OPT_ZMP_METADATA` adds `Socket-Type` and, only when the socket t
 or ROUTER, also adds `Routing-Id`. A READY that uses metadata always includes
 `Zlink-Max-Message-Size`, whose value is an 8-byte unsigned 64-bit big-endian integer. A value of
 `0` means that no positive Application maximum is configured. This
-option is disabled by default. However, a DEALER or ROUTER transport always adds metadata
-and the lane property from [§4.1](#41-request-reply-lane), regardless of this
-option.
+option is disabled by default. However, a DEALER or ROUTER transport always adds metadata,
+the lane property from [§4.1](#41-request-reply-lane), and the `Zlink-Weight` property
+(4-byte unsigned 32-bit big-endian integer, range `0..10000`) regardless of this option.
+`Zlink-Weight` applies only to the initial peer weight of a DEALER or ROUTER Application lane.
+When an older peer omits `Zlink-Weight`, the receiving side defaults to `100`; older peers that
+do not recognize `Zlink-Weight` ignore the unknown property and keep the connection. If
+`Zlink-Weight` has a length other than 4 bytes or a value above `10000`, the connection ends with
+`EPROTO`, like the other required READY properties.
 
 **ERROR frame**: the ERROR control type is `0x05`. Its body has the following byte order.
 
@@ -244,8 +249,13 @@ consumed and ignored. It does not terminate the connection, change scheduler sta
 Forbidden flag combinations and a CONTROL body above the independent limit remain structural
 protocol errors.
 
-A weight configured before bind or connect is synchronized with the peer scheduler only after the
-Application pipe is ready. A dynamic change also applies the new absolute value, including
+On DEALER and ROUTER network connections, a weight configured before bind or connect is carried
+in READY metadata as `Zlink-Weight` so the Application pipe attaches with that initial weight
+immediately (when the initial weight differs from the default `100`, Core emits
+`PEER_WEIGHT_CHANGED` once at attach so observers do not assume `100`, while the scheduler
+already attaches with that weight so no `100`-to-initial window occurs). When connecting to an older peer that omits `Zlink-Weight`, the pipe
+attaches with default weight `100` and synchronizes via the `WEIGHT` command once the Application
+pipe is ready. A dynamic change also applies the new absolute value, including
 `0`, in both directions. If the value equals the last value advertised for the pipe, Core does not
 create another command. After reconnect, the new Application pipe re-advertises the current
 configured value when it becomes ready.

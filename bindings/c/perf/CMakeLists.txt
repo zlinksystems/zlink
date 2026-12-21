@@ -159,6 +159,8 @@ endif()
                            multi/tests/test_perf_multi_echo_pacing.cpp)
     add_current_bench_multi(perf_relay_completion_progress_test
                            tests/test_relay_completion_progress.cpp)
+    add_current_bench_multi(perf_relay_reply_send_test
+                           multi/tests/test_relay_reply_send.cpp)
     add_current_bench_multi(perf_reqrep_reply_progress_test
                            tests/test_reqrep_reply_progress.cpp)
     add_current_bench_multi(perf_multi_reqrep_drain_test
@@ -200,6 +202,10 @@ endif()
         set_tests_properties(perf_relay_completion_progress_test PROPERTIES
             LABELS "perf-regression"
             TIMEOUT 30)
+        add_test(NAME perf_relay_reply_send_test COMMAND perf_relay_reply_send_test)
+        set_tests_properties(perf_relay_reply_send_test PROPERTIES
+            LABELS "perf-regression"
+            TIMEOUT 60)
         add_test(NAME perf_reqrep_reply_progress_test
                  COMMAND perf_reqrep_reply_progress_test)
         set_tests_properties(perf_reqrep_reply_progress_test PROPERTIES

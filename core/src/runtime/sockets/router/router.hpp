@@ -188,12 +188,16 @@ class router_t : public routing_socket_base_t
     struct route_adoption_actions_t
     {
         route_adoption_actions_t () :
-            terminate_pipe (NULL), superseded_pipe (NULL), cache_completion (false)
+            terminate_pipe (NULL), superseded_pipe (NULL), cache_completion (false),
+            emit_initial_peer_weight (false), initial_peer_weight (100)
         {
         }
         pipe_t *terminate_pipe;
         pipe_t *superseded_pipe;
         bool cache_completion;
+        bool emit_initial_peer_weight;
+        uint32_t initial_peer_weight;
+        blob_t initial_peer_weight_routing_id;
         route_discard_batch_t discarded;
     };
 
