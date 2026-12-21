@@ -467,6 +467,24 @@ void dispatch_pending_respects_max_batch_parallelism ()
     assert (executed.load () == item_count);
     assert (worker_threads.size () <= max_parallel);
 }
+
+void retained_work_does_not_starve_max_batch_parallelism ()
+{
+    rt::offload_executor_t executor (4, 4, 0ms, "s2-retained", 2);
+    auto retained_a = executor.retain_internal_work ();
+    auto retained_b = executor.retain_internal_work ();
+
+    std::atomic_size_t completed{0};
+    for (int i = 0; i < 4; ++i) {
+        assert (executor.try_submit_internal (
+          [&] { completed.fetch_add (1, std::memory_order_release); }));
+    }
+    await ([&] { return completed.load (std::memory_order_acquire) == 4; });
+
+    retained_b.reset ();
+    retained_a.reset ();
+    executor.drain ();
+}
 } // namespace
 
 int main ()
@@ -486,4 +504,5 @@ int main ()
     retired_worker_join_does_not_block_mutex ();
     default_worker_budget_respects_s1_invariant ();
     dispatch_pending_respects_max_batch_parallelism ();
+    retained_work_does_not_starve_max_batch_parallelism ();
 }

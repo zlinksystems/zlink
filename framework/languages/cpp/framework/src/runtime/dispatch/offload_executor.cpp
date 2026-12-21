@@ -69,9 +69,10 @@ offload_executor_t::offload_executor_t (std::size_t min_worker_count,
                                         std::size_t max_batch_parallelism) :
     _min_worker_count (min_worker_count),
     _max_worker_count (std::max (min_worker_count, max_worker_count)),
-    _max_batch_parallelism (max_batch_parallelism == 0
-                              ? std::max<std::size_t> (2, default_framework_worker_budget ())
-                              : max_batch_parallelism),
+    _max_batch_parallelism (
+      max_batch_parallelism == 0
+        ? std::max<std::size_t> (1, std::max (min_worker_count, max_worker_count))
+        : max_batch_parallelism),
     _idle_timeout (idle_timeout),
     _thread_name (std::move (thread_name))
 {
@@ -411,8 +412,7 @@ offload_executor_t::assign_worker_locked (worker_t *current)
         return nullptr;
     const bool next_is_role =
       std::holds_alternative<std::shared_ptr<role_t>> (_queue.front ().work);
-    const auto active_non_role = _active > _role_active ? _active - _role_active : 0;
-    if (!next_is_role && !_stopping && !receiver && active_non_role >= _max_batch_parallelism)
+    if (!next_is_role && !_stopping && !receiver && _running_non_role >= _max_batch_parallelism)
         return nullptr;
     auto *available = current && !receiver ? current : _idle_head;
     if (!available)
@@ -431,8 +431,11 @@ offload_executor_t::assign_worker_locked (worker_t *current)
     ++_active;
     if (std::holds_alternative<std::shared_ptr<role_t>> (queue_worker->assignment->work))
         ++_role_active;
-    else if (queue_worker->assignment->cancellation)
-        _active_cancellations.push_back (&*queue_worker->assignment->cancellation);
+    else {
+        ++_running_non_role;
+        if (queue_worker->assignment->cancellation)
+            _active_cancellations.push_back (&*queue_worker->assignment->cancellation);
+    }
     return assigned;
 }
 
@@ -496,8 +499,7 @@ void offload_executor_t::worker_loop (worker_t &worker)
                     return false;
                 if (std::holds_alternative<std::shared_ptr<role_t>> (_queue.front ().work))
                     return true;
-                const auto active_non_role = _active > _role_active ? _active - _role_active : 0;
-                return active_non_role < _max_batch_parallelism;
+                return _running_non_role < _max_batch_parallelism;
             };
             const bool woke = _idle_timeout.count () == 0
                                 ? (worker.ready.wait (lock, ready), true)
@@ -573,6 +575,8 @@ void offload_executor_t::worker_loop (worker_t &worker)
             worker.assignment.reset ();
             if (was_role)
                 --_role_active;
+            else
+                --_running_non_role;
             complete_work_locked ();
         }
     }

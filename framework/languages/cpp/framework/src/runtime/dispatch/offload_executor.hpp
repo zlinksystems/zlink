@@ -184,6 +184,7 @@ class offload_executor_t
     bool _stopping = false;
     std::size_t _active = 0;
     std::size_t _role_active = 0;
+    std::size_t _running_non_role = 0;
     std::size_t _live_workers = 0;
 };
 
