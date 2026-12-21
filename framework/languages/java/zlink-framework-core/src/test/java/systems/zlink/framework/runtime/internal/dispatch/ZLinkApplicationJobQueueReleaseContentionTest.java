@@ -265,6 +265,7 @@ final class ZLinkApplicationJobQueueReleaseContentionTest {
     void pausedPressureReleaseTransitionIsNeverLostUnderConcurrentAcquire() throws Exception {
         final int rounds = 500;
         for (int r = 0; r < rounds; r++) {
+            final int round = r;
             try (var queue =
                     new ZLinkApplicationJobQueue(
                             ZLinkApplicationJobQueueProfile.BALANCED,
@@ -332,7 +333,7 @@ final class ZLinkApplicationJobQueueReleaseContentionTest {
                                                                         .ZLinkApplicationJobQueuePressureState
                                                                         .PAUSED),
                                                 "observed impossible 6+PAUSED in round "
-                                                        + r
+                                                        + round
                                                         + ": "
                                                         + snap);
                                     } catch (Throwable ex) {
