@@ -1037,8 +1037,21 @@ task_t<void> raw_client_server_client_t::start_task (transport_turn_t transport_
                                             _options.transport_monitor_slot);
             monitor_poller = _options.transport_poller;
         }
-        port = std::make_shared<detail::backend::raw_dealer_port_t> (
-          dealer, _socket_mutex, _options.transport_poller, _options.transport_poller_slot);
+        try {
+            port = std::make_shared<detail::backend::raw_dealer_port_t> (
+              dealer, _socket_mutex, _options.transport_poller, _options.transport_poller_slot);
+        }
+        catch (...) {
+            if (monitor_poller && monitor && monitor->valid ()) {
+                try {
+                    monitor_poller->remove (*monitor);
+                }
+                catch (...) {
+                }
+            }
+            monitor_poller = nullptr;
+            throw;
+        }
     };
     if (transport_turn)
         co_await transport_turn (register_transport);
@@ -1188,10 +1201,16 @@ std::size_t raw_client_server_client_t::drain_monitor_events_owned ()
                     continue;
                 auto &obs = _peer_observations[ep];
                 if (obs.connection_id != 0 && event->connection_id != 0
+                    && (event->connection_id < obs.connection_id
+                        || (obs.disconnected && event->connection_id == obs.connection_id))) {
+                    continue;
+                }
+                if (obs.connection_id != 0 && event->connection_id != 0
                     && obs.connection_id != event->connection_id) {
                     obs.weight.reset ();
                     obs.server_rid.reset ();
                 }
+                obs.disconnected = false;
                 if (event->connection_id != 0)
                     obs.connection_id = event->connection_id;
                 if (event->routing_id)
@@ -1201,20 +1220,25 @@ std::size_t raw_client_server_client_t::drain_monitor_events_owned ()
                 if (found != _peer_observations.end ()) {
                     auto &obs = found->second;
                     if (obs.connection_id == 0 || event->connection_id == 0
-                        || obs.connection_id == event->connection_id) {
-                        obs.connection_id = 0;
+                        || event->connection_id >= obs.connection_id) {
+                        if (event->connection_id != 0)
+                            obs.connection_id = event->connection_id;
+                        obs.disconnected = true;
                         obs.weight.reset ();
+                        obs.server_rid.reset ();
                     }
                 }
             } else if (event->event == zlink::monitor_event::peer_weight_changed) {
                 auto &obs = _peer_observations[ep];
                 if (obs.connection_id != 0 && event->connection_id != 0
-                    && event->connection_id < obs.connection_id) {
+                    && (event->connection_id < obs.connection_id
+                        || (obs.disconnected && event->connection_id == obs.connection_id))) {
                     continue;
                 }
                 if (obs.connection_id != 0 && event->connection_id != 0
                     && event->connection_id > obs.connection_id) {
                     obs.server_rid.reset ();
+                    obs.disconnected = false;
                 }
                 if (event->connection_id != 0)
                     obs.connection_id = event->connection_id;
