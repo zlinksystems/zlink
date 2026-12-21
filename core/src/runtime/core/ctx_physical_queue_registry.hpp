@@ -20,6 +20,9 @@ class ctx_physical_queue_registry_t;
 struct physical_queue_record_t;
 typedef std::shared_ptr<physical_queue_record_t> physical_queue_handle_t;
 
+uint64_t compute_physical_queue_lwm (uint64_t hwm_);
+uint64_t apply_physical_queue_lwm_hint (uint64_t hwm_, uint64_t lwm_, uint64_t lwm_hint_);
+
 
 struct decoder_frame_reservation_t
 {
@@ -154,10 +157,15 @@ class ctx_physical_queue_registry_t
     void record_admission_attempt (bool blocked_by_target_hwm_);
     void update_hwm_target (const physical_queue_handle_t &direction_,
                             uint64_t target_hwm_);
+    void set_lwm_hint (const physical_queue_handle_t &direction_, uint64_t lwm_hint_);
     // Called only at a pipe-local credit publication boundary. This lets a
     // deferred application HWM observe the lazily sampled local ledger.
     void refresh_application_hwm_if_drained (
       const physical_queue_handle_t &direction_);
+    static std::shared_ptr<const std::atomic<uint64_t>>
+    planned_hwm_atomic (const physical_queue_handle_t &direction_);
+    static std::shared_ptr<const std::atomic<uint64_t>>
+    planned_lwm_atomic (const physical_queue_handle_t &direction_);
     uint64_t planned_hwm (const physical_queue_handle_t &direction_) const;
     uint64_t applied_hwm (const physical_queue_handle_t &direction_) const;
     uint64_t current_accounted_bytes (
@@ -183,6 +191,21 @@ class ctx_physical_queue_registry_t
     std::atomic<uint64_t> _first_blocked_admission_attempts;
     std::atomic<bool> _aggregate_overflow;
 
+    struct hwm_change_wake_t
+    {
+        pipe_t *writer;
+        bool grew;
+    };
+
+    // Requires _sync already held.
+    bool update_hwm_target_locked (const physical_queue_handle_t &direction_,
+                                   uint64_t target_hwm_,
+                                   bool *grew_out_);
+    uint64_t current_accounted_bytes_locked (const physical_queue_handle_t &direction_) const;
+    void collect_hwm_change_wake_locked (const physical_queue_handle_t &direction_,
+                                         bool grew_,
+                                         hwm_change_wake_t *wake_out_);
+    static void dispatch_hwm_change_wake (const hwm_change_wake_t &wake_);
     void erase_direction_if_retired_and_drained_unlocked (
       const physical_queue_handle_t &direction_);
     // Requires _sync already held. Returns direction_.get () if it is still
