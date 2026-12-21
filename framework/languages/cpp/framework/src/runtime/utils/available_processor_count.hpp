@@ -52,7 +52,7 @@ inline std::size_t default_completion_worker_count (
   std::size_t core_io_threads = default_core_io_thread_count ()) noexcept
 {
     const auto budget = default_framework_worker_budget (available_cpus, core_io_threads);
-    return (std::max) (std::size_t{1}, budget / 2);
+    return (std::max) (std::size_t{2}, budget / 2);
 }
 
 inline std::size_t default_channel_handler_worker_count (
@@ -60,8 +60,8 @@ inline std::size_t default_channel_handler_worker_count (
   std::size_t core_io_threads = default_core_io_thread_count ()) noexcept
 {
     const auto budget = default_framework_worker_budget (available_cpus, core_io_threads);
-    return (std::max) (std::size_t{1},
-                       budget - default_completion_worker_count (available_cpus, core_io_threads));
+    const auto completion = default_completion_worker_count (available_cpus, core_io_threads);
+    return (std::max) (std::size_t{2}, budget > completion ? budget - completion : std::size_t{0});
 }
 
 } // namespace zlink::framework::runtime

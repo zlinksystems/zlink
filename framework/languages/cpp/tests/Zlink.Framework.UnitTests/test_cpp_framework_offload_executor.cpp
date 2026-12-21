@@ -426,7 +426,7 @@ void retired_worker_join_does_not_block_mutex ()
 void default_worker_budget_respects_s1_invariant ()
 {
     constexpr std::size_t core_io_threads = 4;
-    constexpr std::array<std::size_t, 6> cpu_counts{1, 2, 4, 8, 12, 32};
+    constexpr std::array<std::size_t, 7> cpu_counts{1, 2, 4, 7, 8, 12, 32};
     for (const auto cpus : cpu_counts) {
         const auto expected_cap =
           std::max<std::size_t> (2, cpus > core_io_threads ? cpus - core_io_threads : 0);
@@ -434,9 +434,12 @@ void default_worker_budget_respects_s1_invariant ()
         const auto completion = rt::default_completion_worker_count (cpus, core_io_threads);
         const auto channel = rt::default_channel_handler_worker_count (cpus, core_io_threads);
         assert (budget <= expected_cap);
-        assert (completion >= 1);
-        assert (channel >= 1);
-        assert (completion + channel == budget);
+        assert (completion >= 2);
+        assert (channel >= 2);
+        if (budget >= 4)
+            assert (completion + channel == budget);
+        else
+            assert (completion + channel == 4);
     }
 }
 
