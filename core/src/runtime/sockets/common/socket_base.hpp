@@ -593,6 +593,8 @@ class socket_base_t : public own_t,
     bool has_send_writable_wait () const;
     bool has_send_credit_wait () const;
     bool has_send_correlation_wait () const;
+    bool has_send_correlation_wait_for_other_pipe (const pipe_t *pipe_) const;
+    bool has_send_correlation_wait_for_route (const pipe_t *pipe_) const;
     // The recheck points of the WRITABLE wake budget (05-polling §3): once the
     // caller that took woken records finds the completion queue empty (a
     // NO_DATA receive, a blocking receive or a poller about to wait), and an
@@ -970,10 +972,12 @@ class socket_base_t : public own_t,
     // transferred, and the caller must use the ordinary per-frame path.
     virtual bool xtry_send_complete_record (
       const zlink_routing_id_t *target_rid_,
+      zlink::pipe_t *selected_pipe_,
       zlink::msg_t *parts_,
       size_t part_count_)
     {
         LIBZLINK_UNUSED (target_rid_);
+        LIBZLINK_UNUSED (selected_pipe_);
         LIBZLINK_UNUSED (parts_);
         LIBZLINK_UNUSED (part_count_);
         return false;

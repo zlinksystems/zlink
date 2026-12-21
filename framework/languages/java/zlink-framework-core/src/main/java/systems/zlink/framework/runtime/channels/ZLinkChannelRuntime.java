@@ -1626,13 +1626,15 @@ public final class ZLinkChannelRuntime
 
     private void closeCore(Long deadline)
             throws InterruptedException, TimeoutException, ExecutionException {
-        beginClose();
-        // Location stop removes native connections, so settle their liveness callers first.
-        timeoutExecutor.shutdownNow();
-        infrastructureExecutor.shutdown();
-        boolean terminatedWithinDeadline = awaitTerminated(timeoutExecutor, deadline);
-        terminatedWithinDeadline &= awaitTerminated(infrastructureExecutor, deadline);
+        boolean terminatedWithinDeadline = true;
         try {
+            beginClose();
+            // Location stop removes native connections, so settle their liveness callers first.
+            timeoutExecutor.shutdownNow();
+            infrastructureExecutor.shutdown();
+            terminatedWithinDeadline =
+                    awaitTerminated(timeoutExecutor, deadline)
+                            & awaitTerminated(infrastructureExecutor, deadline);
             CompletionStage<Void> clientServerStop = CompletableFuture.completedFuture(null);
             if (clientServerLocationRuntime != null) {
                 clientServerStop = clientServerLocationRuntime.stop();

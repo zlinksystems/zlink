@@ -51,6 +51,15 @@ class lb_t
       connected_pipe_filter_fn filter_ = NULL,
       void *filter_userdata_ = NULL) const;
 
+    //  Attempts to commit a complete multipart record (with msg_t::more
+    //  already normalized on parts_[0..part_count_-1]) to an already selected
+    //  pipe in one pipe transaction. Checks membership, weight > 0, and no
+    //  in-progress record in one place; returns false without modifying parts_
+    //  so the caller falls back to the ordinary per-frame path on the same pipe.
+    bool try_send_record_to (pipe_t *pipe_,
+                             msg_t *parts_,
+                             size_t part_count_);
+
     //  Sends the first frame to an already selected exact pipe. Multipart
     //  continuation then follows the ordinary _weighted_multipart_pipe fence.
     //  When flags_override_ >= 0, msg_t::more is set from (flags_override_ &
@@ -73,17 +82,17 @@ class lb_t
                   void *observer_userdata_ = NULL,
                   pipe_write_mode_t write_mode_ = pipe_write_incremental);
 
-    //  Sends one complete record (single-part or multipart) through the same
-    //  weighted selection, writability/request-limit bypass and commit-on-write
-    //  procedure as sendpipe(), restricted to peers accepted by filter_.
+    //  Sends one complete observed request record (single-part or multipart)
+    //  through weighted selection and bypass; observer_ is mandatory because
+    //  request admission commits correlation on the final frame.
     int sendpipe_record (msg_t *parts_,
                          size_t part_count_,
                          pipe_t **pipe_,
                          connected_pipe_filter_fn filter_,
                          void *filter_userdata_,
-                         pipe_message_admission_t *admission_out_ = NULL,
-                         pipe_write_observer_fn observer_ = NULL,
-                         void *observer_userdata_ = NULL,
+                         pipe_message_admission_t *admission_out_,
+                         pipe_write_observer_fn observer_,
+                         void *observer_userdata_,
                          pipe_write_mode_t write_mode_ = pipe_write_complete_record);
 
     //  Removes an unfinished multipart message and resets send sequencing.

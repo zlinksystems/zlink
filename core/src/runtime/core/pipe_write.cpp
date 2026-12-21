@@ -185,6 +185,10 @@ bool zlink::pipe_t::wait_for_record_credit_unlocked (
         return false;
 
     arm_hwm_credit_wait_unlocked (record_bytes_, allow_empty_pipe_exception_);
+    // Recheck planned_hwm after arming: if the target changed before the
+    // seq_cst fence in arm_hwm_credit_wait_unlocked(), recompute and republish
+    // required with a matching seq_cst fence before sampling peer credit.
+    publish_credit_wait_unlocked ();
     refresh_peer_credit_snapshot_unlocked ();
     // An ineligible oversize multipart still refuses this submission.
     // A batched wait lets the pipe recover for a later record.
@@ -253,7 +257,7 @@ uint64_t zlink::pipe_t::check_write_room ()
 {
     if (check_write_admission () != pipe_message_admission_ready)
         return 0;
-    const uint64_t hwm = _hwm.load (std::memory_order_acquire);
+    const uint64_t hwm = _out_planned_hwm->load (std::memory_order_acquire);
     if (hwm == 0)
         return UINT64_MAX;
     const uint64_t written = _bytes_written.load (std::memory_order_acquire);
@@ -358,13 +362,13 @@ uint64_t zlink::pipe_t::test_frame_accounted_bytes (const msg_t *msg_)
 
 uint64_t zlink::pipe_t::test_compute_lwm (uint64_t hwm_)
 {
-    return compute_lwm (hwm_);
+    return compute_physical_queue_lwm (hwm_);
 }
 
 uint64_t zlink::pipe_t::test_apply_lwm_hint (uint64_t hwm_, uint64_t lwm_,
                                              uint64_t lwm_hint_)
 {
-    return apply_lwm_hint (hwm_, lwm_, lwm_hint_);
+    return apply_physical_queue_lwm_hint (hwm_, lwm_, lwm_hint_);
 }
 
 #endif
@@ -1002,7 +1006,7 @@ bool zlink::pipe_t::write_single_message_and_flush_no_recursive_hwm_check (
         return false;
     const uint64_t max_message_bytes =
       _max_message_bytes.load (std::memory_order_acquire);
-    const uint64_t hwm = _hwm.load (std::memory_order_acquire);
+    const uint64_t hwm = _out_planned_hwm->load (std::memory_order_acquire);
 
     // The distributor, ROUTER, and STREAM direct-send paths own a complete
     // single application message. Keep that explicit contract out of the generic
@@ -1225,7 +1229,7 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
                                          ? *max_message_bytes_snapshot_
                                          : _max_message_bytes.load (
                                              std::memory_order_acquire);
-    const uint64_t hwm = _hwm.load (std::memory_order_acquire);
+    const uint64_t hwm = _out_planned_hwm->load (std::memory_order_acquire);
     const uint64_t incomplete_before = _out_incomplete_bytes;
     const uint64_t payload_before = _out_incomplete_payload_bytes;
     const bool multipart_started_empty_before =
