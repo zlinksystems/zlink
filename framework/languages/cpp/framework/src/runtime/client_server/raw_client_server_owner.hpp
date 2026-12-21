@@ -314,7 +314,7 @@ class raw_client_server_client_t
     struct peer_observation_t
     {
         std::uint64_t connection_id = 0;
-        bool disconnected = false;
+        std::uint64_t closed_connection_id = 0;
         std::optional<zlink::routing_id_t> server_rid;
         std::optional<int> weight;
     };

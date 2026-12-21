@@ -97,8 +97,21 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
     private static final class PeerMonitorState {
         RoutingId nodeRid;
         long connectionId;
+        long closedConnectionId;
         int weight = DEFAULT_CORE_WEIGHT;
         boolean hasWeight;
+    }
+
+    private static boolean isStaleConnectionId(PeerMonitorState state, long connectionId) {
+        if (connectionId == 0L) {
+            return false;
+        }
+        if (state.connectionId != 0L
+                && Long.compareUnsigned(connectionId, state.connectionId) < 0) {
+            return true;
+        }
+        return state.closedConnectionId != 0L
+                && Long.compareUnsigned(connectionId, state.closedConnectionId) <= 0;
     }
 
     private final String channelName;
@@ -1115,6 +1128,9 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                 PeerMonitorState state =
                         monitorByEndpoint.computeIfAbsent(
                                 endpoint, ignored -> new PeerMonitorState());
+                if (isStaleConnectionId(state, event.connectionId())) {
+                    yield false;
+                }
                 boolean newConn =
                         event.connectionId() != 0L && state.connectionId != event.connectionId();
                 if (event.connectionId() != 0L) {
@@ -1133,15 +1149,14 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                 PeerMonitorState state =
                         monitorByEndpoint.computeIfAbsent(
                                 endpoint, ignored -> new PeerMonitorState());
-                if (event.connectionId() != 0L
-                        && state.connectionId != 0L
-                        && state.connectionId != event.connectionId()) {
+                if (isStaleConnectionId(state, event.connectionId())) {
                     yield false;
                 }
-                if (event.connectionId() != 0L && state.connectionId == 0L) {
+                if (event.connectionId() != 0L && state.connectionId != event.connectionId()) {
                     state.connectionId = event.connectionId();
+                    state.nodeRid = null;
                 }
-                if (event.routingId().isPresent() && state.nodeRid == null) {
+                if (event.routingId().isPresent()) {
                     state.nodeRid = event.routingId().orElseThrow();
                 }
                 state.weight = (int) event.value();
@@ -1158,8 +1173,15 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                     yield true;
                 }
                 if (event.connectionId() != 0L
+                        && (existing.closedConnectionId == 0L
+                                || Long.compareUnsigned(
+                                                event.connectionId(), existing.closedConnectionId)
+                                        > 0)) {
+                    existing.closedConnectionId = event.connectionId();
+                }
+                if (event.connectionId() != 0L
                         && existing.connectionId != 0L
-                        && existing.connectionId != event.connectionId()) {
+                        && Long.compareUnsigned(event.connectionId(), existing.connectionId) < 0) {
                     // S3: stale disconnect for an earlier connectionId must not erase newer state.
                     yield false;
                 }

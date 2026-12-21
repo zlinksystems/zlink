@@ -1035,13 +1035,20 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     internal ValueTask<bool> ApplyMonitorEventsAsync(List<MonitorEvent> batch) =>
         _lane.RunAsync(() => ApplyMonitorEventsOnLane(batch));
 
-    private bool ApplyMonitorEventsOnLane(List<MonitorEvent> batch)
+    private bool ApplyMonitorEventsOnLane(List<MonitorEvent> batch) =>
+        ApplyMonitorEvents(_connectedEndpoints, _monitorByEndpoint, batch);
+
+    internal static bool ApplyMonitorEvents(
+        IReadOnlySet<string> connectedEndpoints,
+        Dictionary<string, EndpointMonitorState> monitorByEndpoint,
+        IReadOnlyList<MonitorEvent> batch
+    )
     {
         var changed = false;
         foreach (var evt in batch)
         {
             var endpoint = ResolveConnectedMonitorEndpoint(
-                _connectedEndpoints,
+                connectedEndpoints,
                 ZLinkEndpointNotation.Normalize(evt.RemoteAddr)
             );
             if (endpoint is null)
@@ -1052,11 +1059,13 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 && (evt.Flags & MonitorEventFlags.ConnectionReadyEdge) != 0
             )
             {
-                if (!_monitorByEndpoint.TryGetValue(endpoint, out var state))
+                if (!monitorByEndpoint.TryGetValue(endpoint, out var state))
                 {
                     state = new EndpointMonitorState();
-                    _monitorByEndpoint[endpoint] = state;
+                    monitorByEndpoint[endpoint] = state;
                 }
+                if (IsStaleConnectionId(state, evt.ConnectionId))
+                    continue;
                 if (state.ConnectionId != evt.ConnectionId)
                 {
                     state.ConnectionId = evt.ConnectionId;
@@ -1071,16 +1080,12 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             }
             else if (evt.Event == MonitorEventType.PeerWeightChanged)
             {
-                if (!_monitorByEndpoint.TryGetValue(endpoint, out var state))
+                if (!monitorByEndpoint.TryGetValue(endpoint, out var state))
                 {
                     state = new EndpointMonitorState();
-                    _monitorByEndpoint[endpoint] = state;
+                    monitorByEndpoint[endpoint] = state;
                 }
-                if (
-                    state.ConnectionId != 0
-                    && evt.ConnectionId != 0
-                    && evt.ConnectionId < state.ConnectionId
-                )
+                if (IsStaleConnectionId(state, evt.ConnectionId))
                     continue;
                 var newWeight = (int)evt.Value;
                 if (state.ConnectionId != evt.ConnectionId)
@@ -1101,21 +1106,36 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             }
             else if (evt.Event == MonitorEventType.Disconnected)
             {
-                if (
-                    _monitorByEndpoint.TryGetValue(endpoint, out var state)
-                    && state.ConnectionId == evt.ConnectionId
-                )
+                if (monitorByEndpoint.TryGetValue(endpoint, out var state))
                 {
-                    // Preserve the last known ServerRid while the endpoint remains
-                    // configured so manual targets stay visible as NotConnected during
-                    // reconnect (spec 01-runtime-monitoring §5).
-                    state.ConnectionId = 0;
-                    state.Weight = DefaultPeerWeight;
-                    changed = true;
+                    if (evt.ConnectionId != 0 && evt.ConnectionId > state.ClosedConnectionId)
+                        state.ClosedConnectionId = evt.ConnectionId;
+                    if (
+                        evt.ConnectionId == 0
+                        || state.ConnectionId == 0
+                        || evt.ConnectionId >= state.ConnectionId
+                    )
+                    {
+                        // Preserve the last known ServerRid while the endpoint remains
+                        // configured so manual targets stay visible as NotConnected during
+                        // reconnect (spec 01-runtime-monitoring §5).
+                        state.ConnectionId = 0;
+                        state.Weight = DefaultPeerWeight;
+                        changed = true;
+                    }
                 }
             }
         }
         return changed;
+    }
+
+    private static bool IsStaleConnectionId(EndpointMonitorState state, ulong connectionId)
+    {
+        if (connectionId == 0)
+            return false;
+        if (state.ConnectionId != 0 && connectionId < state.ConnectionId)
+            return true;
+        return state.ClosedConnectionId != 0 && connectionId <= state.ClosedConnectionId;
     }
 
     // Remove after Core 31723f7418 is deployed.
@@ -1466,10 +1486,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
     private T RunState<T>(Func<T> action) => AwaitStateLane(_lane.RunAsync(action));
 
-    private sealed class EndpointMonitorState
+    internal sealed class EndpointMonitorState
     {
         internal RoutingId? ServerRid;
         internal ulong ConnectionId;
+        internal ulong ClosedConnectionId;
         internal int Weight = DefaultPeerWeight;
     }
 
