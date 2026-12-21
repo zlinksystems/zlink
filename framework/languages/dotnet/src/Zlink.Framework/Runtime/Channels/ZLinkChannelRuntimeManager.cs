@@ -16,6 +16,47 @@ internal sealed class ZLinkChannelRuntimeManager(
 {
     private readonly ZLinkChannelBundleFactory _bundleFactory = new(registration);
 
+    internal void LowerClientServerReplySendTimeout(
+        ZLinkFrameworkComponentState? state,
+        TimeSpan remaining
+    )
+    {
+        if (state is null)
+            return;
+        foreach (var bundle in state.ClientServerServerBundles.Values)
+            LowerClientServerReplySendTimeout((IRouterSocket)bundle.Socket, remaining);
+    }
+
+    internal static void LowerClientServerReplySendTimeout(
+        IRouterSocket router,
+        TimeSpan remaining
+    )
+    {
+        ArgumentNullException.ThrowIfNull(router);
+        var options = router.Options;
+        var target = remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+        var current = options.SendTimeout;
+        if (current is null || current < TimeSpan.Zero || current > target)
+            options.SendTimeout = target;
+    }
+
+    internal static void DisableClientServerReplyWait(IRouterSocket router)
+    {
+        try
+        {
+            LowerClientServerReplySendTimeout(router, TimeSpan.Zero);
+        }
+        catch (ObjectDisposedException) { }
+    }
+
+    internal void DisableClientServerReplyWait(ZLinkFrameworkComponentState? state)
+    {
+        if (state is null)
+            return;
+        foreach (var bundle in state.ClientServerServerBundles.Values)
+            DisableClientServerReplyWait((IRouterSocket)bundle.Socket);
+    }
+
     public ZLinkChannelRuntimeBundle GetPublisherBundle(
         ZLinkFrameworkComponentState state,
         string channelName

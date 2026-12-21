@@ -212,6 +212,7 @@
         <Compile Include="Runtime/ClientServerLateServerStartTests.cs"/>
         <Compile Include="Runtime/ChannelEnvelopeHandoffTests.cs"/>
         <Compile Include="Runtime/ChannelReceiveMessageFlowTests.cs"/>
+        <Compile Include="Runtime/ClientServerShutdownReplyTimeoutTests.cs"/>
         <Compile Include="Runtime/ClientServerLoopOwnershipTests.cs"/>
         <Compile Include="Runtime/SingleDealerFoundationTests.cs"/>
         <Compile Include="Runtime/SingleDealerServerTests.cs"/>
