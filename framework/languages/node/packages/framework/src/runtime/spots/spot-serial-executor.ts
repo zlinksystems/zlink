@@ -372,7 +372,7 @@ export class ZLinkSpotSerialExecutor {
   private throwIfClosing(): void {
     if (this.closing) {
       throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.RequestRejected,
+        ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
         'The Spot serial executor is closed.'
       );
     }
