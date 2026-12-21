@@ -265,7 +265,14 @@ public sealed class ChannelEnvelopeHandoffTests
                 null,
                 false,
                 new HashSet<string>(StringComparer.Ordinal),
-                "work"
+                "work",
+                static (target, message, _, _) =>
+                {
+                    var handler = (PublishHandler)target;
+                    handler.Probe.Calls++;
+                    handler.Probe.Value = ((PublishPayload)message!).Value;
+                    return default;
+                }
             ),
         ]);
         var logger = new DispatchLogger();

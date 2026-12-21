@@ -19,7 +19,8 @@ internal sealed record ZLinkHandlerEndpointDescriptor(
     Type? ContextType,
     bool HasCancellationToken,
     IReadOnlySet<string> Groups,
-    string? ExplicitChannelName
+    string? ExplicitChannelName,
+    ZLinkHandlerDirectInvoker DirectInvoker
 )
 {
     internal ZLinkEnvelopeHeader? ReplyHeader { get; set; }

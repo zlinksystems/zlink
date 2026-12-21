@@ -64,6 +64,28 @@ internal static class ZLinkHandlerInvocationEngine
 
     public static ValueTask<object?> InvokeAsync(
         object handler,
+        ZLinkHandlerDirectInvoker invoker,
+        object? message,
+        IZLinkMessageContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        var release = ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
+        if (!release.IsCompletedSuccessfully)
+            return InvokeAfterReleaseAsync(
+                release,
+                handler,
+                invoker,
+                message,
+                context,
+                cancellationToken
+            );
+
+        return invoker(handler, message, context, cancellationToken);
+    }
+
+    public static ValueTask<object?> InvokeAsync(
+        object handler,
         ZLinkHandlerMethodInvoker invoker,
         object? arg0 = null,
         object? arg1 = null,
@@ -77,6 +99,19 @@ internal static class ZLinkHandlerInvocationEngine
             return InvokeAfterReleaseAsync(release, handler, invoker, arg0, arg1, arg2, arg3, arg4);
 
         return invoker(handler, arg0, arg1, arg2, arg3, arg4);
+    }
+
+    private static async ValueTask<object?> InvokeAfterReleaseAsync(
+        ValueTask release,
+        object handler,
+        ZLinkHandlerDirectInvoker invoker,
+        object? message,
+        IZLinkMessageContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        await release.ConfigureAwait(false);
+        return await invoker(handler, message, context, cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<object?> InvokeAfterReleaseAsync(

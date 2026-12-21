@@ -47,14 +47,26 @@ internal static class ZLinkHandlerResultAwaiter
             ? new ValueTask<object?>(task.Result)
             : AwaitValueTaskSlowAsync(task);
 
-    public static async ValueTask<object?> AwaitTaskAsync(Task? task)
+    public static ValueTask<object?> AwaitTaskAsync(Task? task) =>
+        task is null || task.IsCompletedSuccessfully ? default : AwaitTaskSlowAsync(task);
+
+    public static ValueTask<object?> AwaitValueTaskAsync(ValueTask task)
     {
-        if (task is not null)
-            await task.ConfigureAwait(false);
+        if (task.IsCompletedSuccessfully)
+        {
+            task.GetAwaiter().GetResult();
+            return default;
+        }
+        return AwaitValueTaskSlowAsync(task);
+    }
+
+    private static async ValueTask<object?> AwaitTaskSlowAsync(Task task)
+    {
+        await task.ConfigureAwait(false);
         return null;
     }
 
-    public static async ValueTask<object?> AwaitValueTaskAsync(ValueTask task)
+    private static async ValueTask<object?> AwaitValueTaskSlowAsync(ValueTask task)
     {
         await task.ConfigureAwait(false);
         return null;

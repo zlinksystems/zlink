@@ -272,6 +272,7 @@
         <Compile Include="Runtime/TypedJsonPayloadContractTests.cs"/>
         <Compile Include="Runtime/ConnectorJsonProfileTests.cs"/>
         <Compile Include="Runtime/HandlerResultAwaiterTests.cs"/>
+        <Compile Include="Runtime/HandlerHotPathDispatchTests.cs"/>
         <Compile Include="Runtime/HttpExecutionSchedulerTests.cs"/>
         <Compile Include="Runtime/InMemoryLocationStoreTests.cs"/>
         <Compile Include="Runtime/InMemoryLocationStoreCounterTests.cs"/>

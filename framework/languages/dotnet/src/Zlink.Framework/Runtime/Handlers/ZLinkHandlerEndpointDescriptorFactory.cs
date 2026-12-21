@@ -31,18 +31,21 @@ internal static class ZLinkHandlerEndpointDescriptorFactory
             _ => null,
         };
 
+        var argumentPlan = BuildArgumentPlan(targetMethod.GetParameters(), contextType);
+
         return new ZLinkHandlerEndpointDescriptor(
             kind,
             messageName,
             declaringType,
             ZLinkHandlerMethodInvokerFactory.Create(targetMethod),
-            BuildArgumentPlan(targetMethod.GetParameters(), contextType),
+            argumentPlan,
             messageType,
             replyType,
             contextType,
             true,
             groups,
-            explicitChannelName
+            explicitChannelName,
+            ZLinkHandlerMethodInvokerFactory.CreateDirect(targetMethod, argumentPlan)
         );
     }
 
@@ -109,18 +112,21 @@ internal static class ZLinkHandlerEndpointDescriptorFactory
 
         var replyType = kind == ZLinkMessageKind.Request ? GetReplyType(method.ReturnType) : null;
 
+        var argumentPlan = BuildArgumentPlan(parameters, contextType);
+
         return new ZLinkHandlerEndpointDescriptor(
             kind,
             messageName,
             declaringType,
             ZLinkHandlerMethodInvokerFactory.Create(method),
-            BuildArgumentPlan(parameters, contextType),
+            argumentPlan,
             messageType,
             replyType,
             contextType,
             hasCancellationToken,
             groups,
-            null
+            null,
+            ZLinkHandlerMethodInvokerFactory.CreateDirect(method, argumentPlan)
         );
     }
 

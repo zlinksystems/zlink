@@ -140,7 +140,9 @@ internal static class ZLinkFrameworkServiceRegistrar
                 registration.DispatchOptions,
                 ZLinkMessageFlowTracer.GetLogger(provider),
                 submission: provider.GetRequiredService<ZLinkTelemetrySubmission>()
-            )
+            ),
+            rootServices: provider,
+            serviceDescriptors: services.ToArray()
         ));
         services.TryAddSingleton<ZLinkDrainAdmissionGate>();
         services.TryAddSingleton<ZLinkFrameworkHostLifecycleState>();

@@ -92,17 +92,189 @@ internal sealed class ZLinkScopedHandlerInstanceOwner(IServiceProvider services)
         );
     }
 
+    internal sealed class DispatchActivation(
+        bool requiresScope,
+        bool isDisposable,
+        Func<object>? createWithoutScope,
+        Func<IServiceProvider, object> createWithScope
+    )
+    {
+        internal bool RequiresScope { get; } = requiresScope;
+        internal bool IsDisposable { get; } = isDisposable;
+
+        internal object CreateWithoutScope() => createWithoutScope!();
+
+        internal object CreateWithScope(IServiceProvider services) => createWithScope(services);
+    }
+
     // The activation catalog is shared by every scope of one provider. A
     // dispatcher keeps the reference and reads each factory from that catalog.
-    internal sealed class DispatchCatalog(IServiceProvider services)
+    // Singleton-resolved DispatchActivation entries stay on this instance so
+    // no static cache ever pins a root IServiceProvider.
+    internal sealed class DispatchCatalog(
+        IServiceProvider services,
+        IServiceProvider? rootServices = null,
+        IReadOnlyCollection<ServiceDescriptor>? serviceDescriptors = null
+    )
     {
         private readonly (
             IServiceProviderIsService? Services,
             ConcurrentDictionary<Type, Func<IServiceProvider, object>> Factories
         ) _activation = GetActivationFactories(services);
+        private readonly IServiceProvider? _rootServices = rootServices;
+        private readonly Dictionary<Type, ServiceLifetime>? _serviceLifetimes = serviceDescriptors
+            is null
+            ? null
+            : BuildServiceLifetimeMap(serviceDescriptors);
+        private readonly ConcurrentDictionary<Type, DispatchActivation> _activations = new();
 
         internal object Create(IServiceProvider services, Type handlerType) =>
             GetFactory(_activation, handlerType)(services);
+
+        internal DispatchActivation GetActivation(Type handlerType) =>
+            _activations.GetOrAdd(handlerType, CompileActivation);
+
+        private DispatchActivation CompileActivation(Type handlerType)
+        {
+            var scopedFactory = GetFactory(_activation, handlerType);
+            var isDisposable =
+                typeof(IDisposable).IsAssignableFrom(handlerType)
+                || typeof(IAsyncDisposable).IsAssignableFrom(handlerType);
+
+            if (_rootServices is null || _serviceLifetimes is null)
+                return new DispatchActivation(true, isDisposable, null, scopedFactory);
+
+            ConstructorInfo? selected;
+            try
+            {
+                selected = SelectConstructor(handlerType, _activation.Services);
+            }
+            catch (InvalidOperationException)
+            {
+                return new DispatchActivation(true, isDisposable, null, scopedFactory);
+            }
+
+            if (selected is null)
+                return new DispatchActivation(true, isDisposable, null, scopedFactory);
+
+            var parameters = selected.GetParameters();
+            var arguments = new Expression[parameters.Length];
+            var requiresScope = false;
+
+            for (var i = 0; i < parameters.Length; i++)
+            {
+                var parameter = parameters[i];
+                var key = parameter.GetCustomAttribute<FromKeyedServicesAttribute>()?.Key;
+                var parameterType = parameter.ParameterType;
+
+                if (key is not null || IsScopeSensitiveServiceType(parameterType))
+                {
+                    requiresScope = true;
+                    break;
+                }
+
+                var isRegistered =
+                    _activation.Services is not null
+                    && _activation.Services.IsService(parameterType);
+                if (!isRegistered)
+                {
+                    if (!parameter.HasDefaultValue)
+                    {
+                        requiresScope = true;
+                        break;
+                    }
+                    arguments[i] = CreateDefaultValueExpression(parameter);
+                    continue;
+                }
+
+                if (
+                    !TryGetLifetime(_serviceLifetimes, parameterType, out var lifetime)
+                    || lifetime != ServiceLifetime.Singleton
+                )
+                {
+                    requiresScope = true;
+                    break;
+                }
+
+                var resolved = _rootServices.GetService(parameterType);
+                if (resolved is null)
+                {
+                    if (parameter.HasDefaultValue)
+                    {
+                        arguments[i] = CreateDefaultValueExpression(parameter);
+                        continue;
+                    }
+                    arguments[i] = Expression.Throw(
+                        Expression.New(
+                            typeof(InvalidOperationException).GetConstructor([typeof(string)])!,
+                            Expression.Constant(
+                                $"Unable to resolve service for type '{parameterType}' while attempting to activate '{handlerType}'."
+                            )
+                        ),
+                        parameterType
+                    );
+                    continue;
+                }
+
+                arguments[i] = Expression.Constant(resolved, parameterType);
+            }
+
+            if (requiresScope)
+                return new DispatchActivation(true, isDisposable, null, scopedFactory);
+
+            var body = Expression.Convert(Expression.New(selected, arguments), typeof(object));
+            var createWithoutScope = Expression.Lambda<Func<object>>(body).Compile();
+            return new DispatchActivation(false, isDisposable, createWithoutScope, scopedFactory);
+        }
+
+        private static Dictionary<Type, ServiceLifetime> BuildServiceLifetimeMap(
+            IReadOnlyCollection<ServiceDescriptor> descriptors
+        )
+        {
+            var map = new Dictionary<Type, ServiceLifetime>(descriptors.Count);
+            foreach (var descriptor in descriptors)
+            {
+                if (descriptor.IsKeyedService)
+                    continue;
+                // MS DI honors the last registration for a given ServiceType.
+                map[descriptor.ServiceType] = descriptor.Lifetime;
+            }
+            return map;
+        }
+
+        private static bool TryGetLifetime(
+            Dictionary<Type, ServiceLifetime> lifetimes,
+            Type serviceType,
+            out ServiceLifetime lifetime
+        )
+        {
+            if (lifetimes.TryGetValue(serviceType, out lifetime))
+                return true;
+            if (
+                serviceType.IsGenericType
+                && lifetimes.TryGetValue(serviceType.GetGenericTypeDefinition(), out lifetime)
+            )
+                return true;
+            return false;
+        }
+
+        private static bool IsScopeSensitiveServiceType(Type serviceType) =>
+            serviceType == typeof(IServiceProvider)
+            || serviceType == typeof(IServiceScopeFactory)
+            || serviceType == typeof(IServiceProviderIsService)
+            || serviceType == typeof(IServiceProviderIsKeyedService)
+            || (
+                serviceType.IsGenericType
+                && serviceType.GetGenericTypeDefinition() == typeof(IEnumerable<>)
+            );
+
+        private static Expression CreateDefaultValueExpression(ParameterInfo parameter) =>
+            parameter.DefaultValue is null
+                ? Expression.Default(parameter.ParameterType)
+                : Expression.Convert(
+                    Expression.Constant(parameter.DefaultValue),
+                    parameter.ParameterType
+                );
     }
 
     private Func<IServiceProvider, object> GetFactory(Type handlerType) =>

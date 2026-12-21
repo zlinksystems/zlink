@@ -483,7 +483,8 @@ public sealed partial class UnhandledDispatchPolicyTests
                 null,
                 false,
                 new HashSet<string>(StringComparer.Ordinal),
-                "play"
+                "play",
+                static (_, _, _, _) => default
             ),
             new ZLinkHandlerEndpointDescriptor(
                 ZLinkMessageKind.Publish,
@@ -499,7 +500,11 @@ public sealed partial class UnhandledDispatchPolicyTests
                 null,
                 false,
                 new HashSet<string>(StringComparer.Ordinal),
-                "play"
+                "play",
+                static (target, message, _, _) =>
+                    ZLinkHandlerResultAwaiter.AwaitValueTaskAsync(
+                        ((CapturingPublishHandler)target).Handle((TestPublishedEvent)message!)
+                    )
             ),
         ]);
         var pipeline = new ZLinkChannelPublishDispatchPipeline(
