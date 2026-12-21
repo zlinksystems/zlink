@@ -1538,6 +1538,154 @@ public sealed class HarnessContractTests
     }
 
     [Fact]
+    public async Task ComparisonRequestTimeoutUsesIssuedTickNotPostSubmitClock()
+    {
+        const int drainTimeoutMs = 70;
+        const long delayNs = 25 * PerfClock.NanosecondsPerMillisecond;
+        var config = Config(.15) with
+        {
+            scenario = "stream-clientserver-comparison",
+            topology = "clientserver",
+            channelName = "channel",
+            workload = TestWorkload.Create(
+                .15,
+                .15,
+                connections: null,
+                logicalStreams: 1,
+                drainTimeoutMs: drainTimeoutMs,
+                setupTimeoutMs: 90
+            ),
+        };
+        using var measurement = new Measurement(config, true);
+        var observed = new List<(TimeSpan Timeout, long Issued)>();
+        var delayed = 0;
+        var inner = new FakeRouteClient(
+            request =>
+                new(
+                    ValueTask.CompletedTask,
+                    ValueTask.FromResult(PayloadPattern.Reply(request, 1))
+                ),
+            onRequestTimeout: (timeout, request) =>
+            {
+                if (measurement.Phase != "setup")
+                    lock (observed)
+                        observed.Add((timeout, DecimalText.I64(request.sentTicks)));
+            }
+        );
+        var client = new DelayingRouteClient(
+            inner,
+            _ =>
+            {
+                if (measurement.Phase == "setup")
+                    return;
+                if (Interlocked.Increment(ref delayed) != 1)
+                    return;
+                var target = PerfClock.Now + delayNs;
+                while (PerfClock.Now < target)
+                    Thread.Sleep(1);
+            }
+        );
+        var readiness = new ObjectsReadiness(false, "");
+        var scenario = new ChannelEchoOnlyScenario(
+            client,
+            measurement,
+            null!,
+            new FakeClientServerRuntime(),
+            readiness
+        );
+        await scenario.PrepareAsync(CancellationToken.None);
+        Assert.True(measurement.Start(Trigger(measurement, "warmup", "0"), scenario.RunAsync).accepted);
+        await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        List<(TimeSpan Timeout, long Issued)> snapshot;
+        lock (observed)
+            snapshot = [.. observed];
+        Assert.NotEmpty(snapshot);
+        var drainNs = drainTimeoutMs * PerfClock.NanosecondsPerMillisecond;
+        var (firstTimeout, firstIssued) = snapshot[0];
+        var remaining = Math.Max(1L, measurement.EndTicks + drainNs - firstIssued);
+        var expectedMs = (remaining + PerfClock.NanosecondsPerMillisecond - 1)
+            / PerfClock.NanosecondsPerMillisecond;
+        // started is captured at or before request.sentTicks, so the timeout computed from started
+        // must be >= ceil((end + drain - sentTicks) / 1ms) even after RequestToChannel stalls 25ms.
+        Assert.InRange(
+            firstTimeout,
+            TimeSpan.FromMilliseconds(expectedMs),
+            TimeSpan.FromMilliseconds(expectedMs + 10)
+        );
+    }
+
+    [Fact]
+    public async Task ComparisonSendFailureStopsStreamInsteadOfContinuingAfterWrapper()
+    {
+        var config = Config(.05) with
+        {
+            scenario = "stream-clientserver-comparison",
+            topology = "clientserver",
+            mode = "send",
+            channelName = "channel",
+            workload = TestWorkload.Create(.05, .05, connections: null, logicalStreams: 1),
+        };
+        using var measurement = new Measurement(config, true);
+        var submitted = 0;
+        var client = new FakeRouteClient(
+            _ => throw new NotSupportedException(),
+            request =>
+            {
+                if (measurement.Phase == "setup")
+                    return ValueTask.CompletedTask;
+                return Interlocked.Increment(ref submitted) == 1
+                    ? ValueTask.FromException(new InvalidOperationException("send failed"))
+                    : ValueTask.CompletedTask;
+            }
+        );
+        var readiness = new ObjectsReadiness(false, "");
+        var scenario = new ChannelEchoOnlyScenario(
+            client,
+            measurement,
+            null!,
+            new FakeClientServerRuntime(),
+            readiness
+        );
+        await scenario.PrepareAsync(CancellationToken.None);
+        Assert.True(measurement.Start(Trigger(measurement, "warmup", "0"), scenario.RunAsync).accepted);
+        await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var snapshot = measurement.Snapshot(null);
+        Assert.Equal(1, Volatile.Read(ref submitted));
+        Assert.Equal("1", snapshot.metrics["messages.sent"]);
+        Assert.Equal("1", snapshot.metrics["messages.failed"]);
+        Assert.Equal("0", snapshot.metrics["messages.completed"]);
+    }
+
+    private sealed class DelayingRouteClient(
+        IZLinkRouteClient inner,
+        Action<PerfEchoRequest> beforeRequest
+    ) : IZLinkRouteClient
+    {
+        public IZLinkSendCall SendToNode<TMessage>(
+            string meshName,
+            Systems.Zlink.RoutingId targetNodeRid,
+            TMessage message
+        ) => inner.SendToNode(meshName, targetNodeRid, message);
+
+        public IZLinkRequestCall RequestToNode<TRequest>(
+            string meshName,
+            Systems.Zlink.RoutingId targetNodeRid,
+            TRequest request
+        ) => inner.RequestToNode(meshName, targetNodeRid, request);
+
+        public IZLinkSendCall SendToChannel<TMessage>(string channelName, TMessage message) =>
+            inner.SendToChannel(channelName, message);
+
+        public IZLinkRequestCall RequestToChannel<TRequest>(string channelName, TRequest request)
+        {
+            beforeRequest((PerfEchoRequest)(object)request!);
+            return inner.RequestToChannel(channelName, request);
+        }
+    }
+
+    [Fact]
     public async Task PublicOperationCanceledExceptionIsClassifiedAsCancelled()
     {
         using var measurement = new Measurement(Config(), true);
