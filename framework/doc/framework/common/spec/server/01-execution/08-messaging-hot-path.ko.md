@@ -350,7 +350,8 @@ high-water의 대상과 상한은 언어별 문서가 정한다.
   「13」](02-handler-turn-and-execution-gate.ko.md#13-application과-infrastructure-진행-분리))와 완료
   callback의 독립 진행([Submit과 완료 「11」](01-submit-and-completion.ko.md#11-완료-callback의-execution-turn-구현))을
   위해 완료 dispatcher와 application worker pool을 별도 풀로 분리해 교착을 막아야 하는 runtime은, 단일
-  공유 풀 대신 각 풀에 최소 1개씩 배분하되 기본 활성 worker 합이 위 상한을 넘지 않도록 맞춘다.
+  공유 풀 대신 나뉜 각 풀에 최소 2개씩 배분하며, 각 풀의 최소 2개 하한을 맞추는 동안은 기본 활성 worker 합이
+  위 상한을 넘을 수 있다.
 - **S2 — 배치 게시·완료 전달 깨우기 상한**: 배치 게시나 완료 전달 시 이미 깨어 작업 중인 worker가 충분하면
   추가 idle worker를 연쇄적으로 깨우지 않는다. 한 번의 배치 게시로 깨우는 추가 worker 수는 현재 대기 중인
   독립 실행 단위(gate·owner) 수와 남은 가용 CPU 예산을 넘지 않는다.

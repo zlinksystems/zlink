@@ -50,6 +50,30 @@ class session_termination_test_access_t
         }
         return 0;
     }
+
+    static bool application_pipe_hwms (socket_base_t *socket_,
+                                       uint64_t *planned_in_,
+                                       uint64_t *applied_in_,
+                                       uint64_t *planned_out_,
+                                       uint64_t *applied_out_)
+    {
+        scoped_lock_t lock (socket_->monitor_runtime ().sync);
+        for (size_t i = 0; i != socket_->endpoint_runtime ().attached_pipe_count (); ++i) {
+            pipe_t *const pipe = socket_->endpoint_runtime ().attached_pipe (i);
+            if (pipe && pipe->get_transport_lane () == transport_lane_application) {
+                if (planned_in_)
+                    *planned_in_ = pipe->planned_in_hwm ();
+                if (applied_in_)
+                    *applied_in_ = pipe->applied_in_hwm ();
+                if (planned_out_)
+                    *planned_out_ = pipe->planned_out_hwm ();
+                if (applied_out_)
+                    *applied_out_ = pipe->applied_out_hwm ();
+                return true;
+            }
+        }
+        return false;
+    }
 };
 }
 
@@ -924,6 +948,147 @@ void test_inproc_router_pair_is_planned_by_connect_and_bind ()
         test_context_socket_close_zero_linger (sockets[i]);
 }
 
+//  Connect-before-bind must apply the same initial HWM rule as direct
+//  connect-after-bind without overwriting the connector's manual limits with
+//  the binder's defaults on the cross-shared physical queues.
+void test_inproc_manual_hwm_preserved_across_connect_bind_order ()
+{
+    void *ctx = get_test_context ();
+    configure (ctx, ample_budget, long_debounce_ms);
+    const uint64_t manual_sndhwm = 192ull * kib;
+    const uint64_t manual_rcvhwm = 160ull * kib;
+
+    for (size_t order = 0; order != 2; ++order) {
+        const bool connect_first = order == 0;
+        void *binder = test_context_socket (ZLINK_SOCKET_PAIR);
+        void *connector = test_context_socket (ZLINK_SOCKET_PAIR);
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+          connector, ZLINK_OPT_SNDHWM, &manual_sndhwm, sizeof (manual_sndhwm)));
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+          connector, ZLINK_OPT_RCVHWM, &manual_rcvhwm, sizeof (manual_rcvhwm)));
+
+        const std::string endpoint = endpoint_for ("auto-hwm-manual-order", order);
+        if (!connect_first)
+            TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (binder, endpoint.c_str ()));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                               zlink_connect (connector, endpoint.c_str ()));
+        if (connect_first) {
+            TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (binder, endpoint.c_str ()));
+            uint64_t conn_planned_in = 0;
+            uint64_t conn_applied_in = 0;
+            uint64_t conn_planned_out = 0;
+            uint64_t conn_applied_out = 0;
+            TEST_ASSERT_TRUE (
+              zlink::session_termination_test_access_t::application_pipe_hwms (
+                as_socket_handle (connector).socket, &conn_planned_in,
+                &conn_applied_in, &conn_planned_out, &conn_applied_out));
+            TEST_ASSERT_EQUAL_UINT64 (manual_rcvhwm, conn_planned_in);
+            TEST_ASSERT_EQUAL_UINT64 (manual_rcvhwm, conn_applied_in);
+            TEST_ASSERT_EQUAL_UINT64 (manual_sndhwm, conn_planned_out);
+            TEST_ASSERT_EQUAL_UINT64 (manual_sndhwm, conn_applied_out);
+        }
+
+        contract_socket_pair_t::pump_owner (as_socket_handle (binder).socket);
+        contract_socket_pair_t::pump_owner (as_socket_handle (connector).socket);
+
+        uint64_t conn_planned_in = 0;
+        uint64_t conn_applied_in = 0;
+        uint64_t conn_planned_out = 0;
+        uint64_t conn_applied_out = 0;
+        uint64_t bind_planned_in = 0;
+        uint64_t bind_applied_in = 0;
+        uint64_t bind_planned_out = 0;
+        uint64_t bind_applied_out = 0;
+        TEST_ASSERT_TRUE (
+          zlink::session_termination_test_access_t::application_pipe_hwms (
+            as_socket_handle (connector).socket, &conn_planned_in,
+            &conn_applied_in, &conn_planned_out, &conn_applied_out));
+        TEST_ASSERT_TRUE (
+          zlink::session_termination_test_access_t::application_pipe_hwms (
+            as_socket_handle (binder).socket, &bind_planned_in,
+            &bind_applied_in, &bind_planned_out, &bind_applied_out));
+
+        TEST_ASSERT_EQUAL_UINT64 (manual_rcvhwm, conn_planned_in);
+        TEST_ASSERT_EQUAL_UINT64 (manual_rcvhwm, conn_applied_in);
+        TEST_ASSERT_EQUAL_UINT64 (manual_sndhwm, conn_planned_out);
+        TEST_ASSERT_EQUAL_UINT64 (manual_sndhwm, conn_applied_out);
+        TEST_ASSERT_EQUAL_UINT64 (manual_sndhwm, bind_planned_in);
+        TEST_ASSERT_EQUAL_UINT64 (manual_sndhwm, bind_applied_in);
+        TEST_ASSERT_EQUAL_UINT64 (manual_rcvhwm, bind_planned_out);
+        TEST_ASSERT_EQUAL_UINT64 (manual_rcvhwm, bind_applied_out);
+
+        test_context_socket_close_zero_linger (connector);
+        test_context_socket_close_zero_linger (binder);
+    }
+}
+
+//  When only the binder sets ZLINK_OPT_CONFLATE, both connect-before-bind and
+//  direct connect-after-bind follow the connector's conflate rule
+//  (socket_base_endpoint.cpp:306) so neither order zeros the connector's HWM.
+//  Disable auto-HWM so the planner cannot mask an erroneous set_hwms(0, 0).
+void test_inproc_binder_only_conflate_matches_connect_bind_order ()
+{
+    void *ctx = get_test_context ();
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_ctx_set (ctx, ZLINK_CTX_OPT_AUTO_HWM_ENABLE, 0));
+    const uint64_t manual_sndhwm = 192ull * kib;
+    const uint64_t manual_rcvhwm = 160ull * kib;
+    const int conflate = 1;
+
+    for (size_t order = 0; order != 2; ++order) {
+        const bool connect_first = order == 0;
+        void *binder = test_context_socket (ZLINK_SOCKET_PUB);
+        void *connector = test_context_socket (ZLINK_SOCKET_SUB);
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+          binder, ZLINK_OPT_CONFLATE, &conflate, sizeof (conflate)));
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+          connector, ZLINK_OPT_SNDHWM, &manual_sndhwm, sizeof (manual_sndhwm)));
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+          connector, ZLINK_OPT_RCVHWM, &manual_rcvhwm, sizeof (manual_rcvhwm)));
+
+        const std::string endpoint =
+          endpoint_for ("auto-hwm-binder-conflate-order", order);
+        if (!connect_first)
+            TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (binder, endpoint.c_str ()));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                               zlink_connect (connector, endpoint.c_str ()));
+        if (connect_first)
+            TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (binder, endpoint.c_str ()));
+
+        contract_socket_pair_t::pump_owner (as_socket_handle (binder).socket);
+        contract_socket_pair_t::pump_owner (as_socket_handle (connector).socket);
+
+        uint64_t conn_planned_in = 0;
+        uint64_t conn_applied_in = 0;
+        uint64_t conn_planned_out = 0;
+        uint64_t conn_applied_out = 0;
+        uint64_t bind_planned_in = 0;
+        uint64_t bind_applied_in = 0;
+        uint64_t bind_planned_out = 0;
+        uint64_t bind_applied_out = 0;
+        TEST_ASSERT_TRUE (
+          zlink::session_termination_test_access_t::application_pipe_hwms (
+            as_socket_handle (connector).socket, &conn_planned_in,
+            &conn_applied_in, &conn_planned_out, &conn_applied_out));
+        TEST_ASSERT_TRUE (
+          zlink::session_termination_test_access_t::application_pipe_hwms (
+            as_socket_handle (binder).socket, &bind_planned_in,
+            &bind_applied_in, &bind_planned_out, &bind_applied_out));
+
+        TEST_ASSERT_EQUAL_UINT64 (manual_rcvhwm, conn_planned_in);
+        TEST_ASSERT_EQUAL_UINT64 (manual_rcvhwm, conn_applied_in);
+        TEST_ASSERT_EQUAL_UINT64 (manual_sndhwm, conn_planned_out);
+        TEST_ASSERT_EQUAL_UINT64 (manual_sndhwm, conn_applied_out);
+        TEST_ASSERT_EQUAL_UINT64 (manual_sndhwm, bind_planned_in);
+        TEST_ASSERT_EQUAL_UINT64 (manual_sndhwm, bind_applied_in);
+        TEST_ASSERT_EQUAL_UINT64 (manual_rcvhwm, bind_planned_out);
+        TEST_ASSERT_EQUAL_UINT64 (manual_rcvhwm, bind_applied_out);
+
+        test_context_socket_close_zero_linger (connector);
+        test_context_socket_close_zero_linger (binder);
+    }
+}
+
 //  Only the Application lane records a plan, exactly one, at its own attach.
 //  The gap between applied and planned totals is the proof that the plan was
 //  extended: a Completion attach that made a planning request of its own would
@@ -1199,6 +1364,8 @@ int main ()
     RUN_TEST (test_dealer_router_target_applied_at_attach);
     RUN_TEST (test_replacement_router_pair_is_planned_once);
     RUN_TEST (test_inproc_router_pair_is_planned_by_connect_and_bind);
+    RUN_TEST (test_inproc_manual_hwm_preserved_across_connect_bind_order);
+    RUN_TEST (test_inproc_binder_only_conflate_matches_connect_bind_order);
     RUN_TEST (test_router_pair_extends_the_plan_once_in_either_lane_order);
     RUN_TEST (test_router_validated_reentry_records_no_plan);
     RUN_TEST (test_dealer_validated_reentry_records_no_plan);

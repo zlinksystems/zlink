@@ -3180,7 +3180,9 @@ export class ServiceStatefulRuntime {
       targetSpot: spot.ref,
       activationRecord: record,
       ...(spotTargetAdmission === undefined ? {} : { spotTargetAdmission }),
-      ...(record.activation === 'missing' ? { deadlineUnixMs: record.deadlineUnixMs } : {}),
+      ...(record.activation === 'missing' && record.operationKind === 'request'
+        ? { deadlineUnixMs: record.deadlineUnixMs }
+        : {}),
       ...(metadataFrame === undefined ? {} : { applicationMetadata: metadataFrame }),
       ...(terminalCompletion === undefined ? {} : { onTerminalCompletion: terminalCompletion }),
       ...(onHandlerTurnStarted === undefined ? {} : { onHandlerTurnStarted }),
@@ -3640,7 +3642,7 @@ export class ServiceStatefulRuntime {
     if (
       target.targetNodeRid !== this.nodeRid ||
       target.targetNodeGeneration !== this.nodeGeneration ||
-      record.deadlineUnixMs < BigInt(Date.now())
+      (record.operationKind === 'request' && record.deadlineUnixMs < BigInt(Date.now()))
     ) {
       throw new ServiceStaleGenerationError('spot', target.targetSpotId);
     }
@@ -3784,6 +3786,22 @@ export class ServiceStatefulRuntime {
     return operation;
   }
 
+  private async runWithOperationDeadline<T>(
+    deadlineUnixMs: bigint,
+    run: (signal: AbortSignal) => Promise<T>
+  ): Promise<T> {
+    const deadline = operationDeadline(deadlineUnixMs);
+    try {
+      deadline.signal.throwIfAborted();
+      return await awaitWithAbort(run(deadline.signal), deadline.signal);
+    } catch (error) {
+      if (isAbortError(error) && deadline.signal.aborted) throw deadline.signal.reason;
+      throw error;
+    } finally {
+      deadline.close();
+    }
+  }
+
   async runMissingInstanceActivation(
     record: Extract<
       ServiceStatefulWireRecord,
@@ -3795,19 +3813,12 @@ export class ServiceStatefulRuntime {
     readonly spot: Pick<ServiceSpotState, 'ref'>;
     readonly route: ServiceInstanceRouteFence;
   }> {
-    const deadline = operationDeadline(record.deadlineUnixMs);
-    try {
-      deadline.signal.throwIfAborted();
-      return await awaitWithAbort(
-        this.runMissingInstanceActivationCore(record, payloadFrame, metadataFrame, deadline.signal),
-        deadline.signal
-      );
-    } catch (error) {
-      if (isAbortError(error) && deadline.signal.aborted) throw deadline.signal.reason;
-      throw error;
-    } finally {
-      deadline.close();
+    if (record.operationKind !== 'request') {
+      return await this.runMissingInstanceActivationCore(record, payloadFrame, metadataFrame);
     }
+    return await this.runWithOperationDeadline(record.deadlineUnixMs, (signal) =>
+      this.runMissingInstanceActivationCore(record, payloadFrame, metadataFrame, signal)
+    );
   }
 
   private async runMissingInstanceActivationCore(
@@ -3817,7 +3828,7 @@ export class ServiceStatefulRuntime {
     >,
     payloadFrame: Buffer,
     metadataFrame: ServiceMetadataWire | undefined,
-    signal: AbortSignal
+    signal?: AbortSignal
   ): Promise<{
     readonly spot: Pick<ServiceSpotState, 'ref'>;
     readonly route: ServiceInstanceRouteFence;
@@ -3902,93 +3913,100 @@ export class ServiceStatefulRuntime {
       }
       return await this.reconcileReadyInstanceProjection(target, current.route, authority);
     }
-    if (local !== undefined) {
-      const lifecycle = this.instanceApplicationLifecycle;
-      let materialized = lifecycle === undefined ? undefined : lifecycle.isMaterialized(target);
-      const materializing = lifecycle?.isMaterializing?.(target) === true;
-      if (local.kind !== 'instance' || local.stableType !== target.stableType) {
-        throw new ServiceStaleGenerationError('spot', target.targetSpotId);
+    const activate = async (activeSignal: AbortSignal) => {
+      if (local !== undefined) {
+        const lifecycle = this.instanceApplicationLifecycle;
+        let materialized = lifecycle === undefined ? undefined : lifecycle.isMaterialized(target);
+        const materializing = lifecycle?.isMaterializing?.(target) === true;
+        if (local.kind !== 'instance' || local.stableType !== target.stableType) {
+          throw new ServiceStaleGenerationError('spot', target.targetSpotId);
+        }
+        const joinsCreating =
+          current.kind === 'creating' &&
+          local.ref.generation === current.objectGeneration &&
+          local.authorityOwnerGeneration === current.authorityOwnerGeneration;
+        if (
+          current.kind === 'missing' &&
+          !materializing &&
+          materialized === true &&
+          lifecycle !== undefined
+        ) {
+          // The durable authority is the ownership source of truth. Its removal
+          // can become visible before the route reconciler has discarded the
+          // previous application projection. Converge that orphan here before
+          // reserving a successor generation; otherwise every activation keeps
+          // returning a stale terminal while no owner can make progress.
+          await lifecycle.discard(target);
+          materialized = lifecycle.isMaterialized(target);
+        }
+        // The local projection does not decide reservation ownership. Preserve
+        // the Creating fence for Reserve, which refuses a competing attempt.
+        // Keep fencing an orphan that disposal did not remove.
+        if (
+          (!joinsCreating && current.kind !== 'missing') ||
+          (!joinsCreating && materialized !== false && !materializing)
+        ) {
+          throw new ServiceStaleGenerationError('spot', target.targetSpotId);
+        }
       }
-      const joinsCreating =
-        current.kind === 'creating' &&
-        local.ref.generation === current.objectGeneration &&
-        local.authorityOwnerGeneration === current.authorityOwnerGeneration;
-      if (
-        current.kind === 'missing' &&
-        !materializing &&
-        materialized === true &&
-        lifecycle !== undefined
-      ) {
-        // The durable authority is the ownership source of truth. Its removal
-        // can become visible before the route reconciler has discarded the
-        // previous application projection. Converge that orphan here before
-        // reserving a successor generation; otherwise every activation keeps
-        // returning a stale terminal while no owner can make progress.
-        await lifecycle.discard(target);
-        materialized = lifecycle.isMaterialized(target);
+      const reserved = await authority.reserve(activationRequest, activeSignal);
+      if (this.closed || activeSignal.aborted) {
+        const error = new ZLinkFrameworkException(
+          this.closed
+            ? ZLinkFrameworkErrorKind.ShuttingDown
+            : ZLinkFrameworkErrorKind.DeadlineExceeded,
+          this.closed
+            ? 'Runtime stopped during Instance activation.'
+            : 'Operation deadline exceeded.'
+        );
+        await authority.abort(target, reserved.reservation);
+        throw error;
       }
-      // The local projection does not decide reservation ownership. Preserve
-      // the Creating fence for Reserve, which refuses a competing attempt.
-      // Keep fencing an orphan that disposal did not remove.
-      if (
-        (!joinsCreating && current.kind !== 'missing') ||
-        (!joinsCreating && materialized !== false && !materializing)
-      ) {
-        throw new ServiceStaleGenerationError('spot', target.targetSpotId);
-      }
-    }
-    const reserved = await authority.reserve(activationRequest, signal);
-    if (this.closed || signal.aborted) {
-      const error = new ZLinkFrameworkException(
-        this.closed
-          ? ZLinkFrameworkErrorKind.ShuttingDown
-          : ZLinkFrameworkErrorKind.DeadlineExceeded,
-        this.closed ? 'Runtime stopped during Instance activation.' : 'Operation deadline exceeded.'
-      );
-      await authority.abort(target, reserved.reservation);
-      throw error;
-    }
 
-    let activation: { readonly spot: ServiceSpotState; readonly created: boolean };
-    try {
-      await this.instanceApplicationLifecycle?.materialize(target, reserved.reservation.attempt);
-      signal.throwIfAborted();
-      activation = this.activateInstanceSpot(
-        target.targetSpotId,
-        target.stableType,
-        reserved.reservation.attempt,
-        reserved.reservation.authorityOwnerGeneration
-      );
-    } catch (error) {
-      await authority.abort(target, reserved.reservation);
-      await this.instanceApplicationLifecycle?.discard(target);
-      throw error;
-    }
-    let committed: Awaited<ReturnType<ServiceAsyncInstanceActivationAuthority['commit']>>;
-    try {
-      committed = await authority.commit(
-        target,
-        reserved.reservation,
-        activation.spot,
-        record.deadlineUnixMs
-      );
-    } catch (error) {
-      if (activation.created) this.registry.closeSpot(activation.spot.ref);
-      await this.instanceApplicationLifecycle?.discard(target);
-      throw error;
-    }
-    if (committed.kind === 'lost') {
-      if (activation.created) this.registry.closeSpot(activation.spot.ref);
-      await this.instanceApplicationLifecycle?.discard(target);
-      throw activationRefused();
-    }
-    if (!routeMatchesLocal(committed.route, activation.spot, this.nodeRid, this.nodeGeneration)) {
-      if (activation.created) this.registry.closeSpot(activation.spot.ref);
-      await this.instanceApplicationLifecycle?.discard(target);
-      throw new ServiceStaleGenerationError('spot', target.targetSpotId);
-    }
-    this.publishCommittedInstanceRoute(target.stableType, committed.route);
-    return { spot: activation.spot, route: committed.route };
+      let activation: { readonly spot: ServiceSpotState; readonly created: boolean };
+      try {
+        await this.instanceApplicationLifecycle?.materialize(target, reserved.reservation.attempt);
+        activeSignal.throwIfAborted();
+        activation = this.activateInstanceSpot(
+          target.targetSpotId,
+          target.stableType,
+          reserved.reservation.attempt,
+          reserved.reservation.authorityOwnerGeneration
+        );
+      } catch (error) {
+        await authority.abort(target, reserved.reservation);
+        await this.instanceApplicationLifecycle?.discard(target);
+        throw error;
+      }
+      let committed: Awaited<ReturnType<ServiceAsyncInstanceActivationAuthority['commit']>>;
+      try {
+        committed = await authority.commit(
+          target,
+          reserved.reservation,
+          activation.spot,
+          record.deadlineUnixMs
+        );
+      } catch (error) {
+        if (activation.created) this.registry.closeSpot(activation.spot.ref);
+        await this.instanceApplicationLifecycle?.discard(target);
+        throw error;
+      }
+      if (committed.kind === 'lost') {
+        if (activation.created) this.registry.closeSpot(activation.spot.ref);
+        await this.instanceApplicationLifecycle?.discard(target);
+        throw activationRefused();
+      }
+      if (!routeMatchesLocal(committed.route, activation.spot, this.nodeRid, this.nodeGeneration)) {
+        if (activation.created) this.registry.closeSpot(activation.spot.ref);
+        await this.instanceApplicationLifecycle?.discard(target);
+        throw new ServiceStaleGenerationError('spot', target.targetSpotId);
+      }
+      this.publishCommittedInstanceRoute(target.stableType, committed.route);
+      return { spot: activation.spot, route: committed.route };
+    };
+    return signal === undefined
+      ? await this.runWithOperationDeadline(record.deadlineUnixMs, activate)
+      : await activate(signal);
   }
 
   private acceptsLocalMissingInstancePlacement(): boolean {

@@ -2,13 +2,17 @@
 
 package systems.zlink.perf;
 
+import systems.zlink.internal.NativeErrorCodes;
+
 public final class PerfErrno {
-    public static final int EINTR = 4;
-    public static final int EAGAIN = 11;
-    public static final int ENOTCONN = 107;
-    public static final int ETIMEDOUT = 110;
-    public static final int EHOSTUNREACH = 113;
+    public static final int EINTR = NativeErrorCodes.EINTR;
+    public static final int EAGAIN = NativeErrorCodes.EAGAIN;
+    public static final int ENOTCONN = NativeErrorCodes.ENOTCONN;
+    public static final int ETIMEDOUT = NativeErrorCodes.ETIMEDOUT;
+    public static final int EHOSTUNREACH = NativeErrorCodes.EHOSTUNREACH;
     public static final int EWOULDBLOCK_WIN = 10035;
+    public static final int ENOTCONN_WIN = 10057;
+    public static final int EHOSTUNREACH_WIN = 10065;
 
     private PerfErrno() {
     }
