@@ -10,12 +10,16 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.Flow
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicLongArray
 import java.util.concurrent.locks.LockSupport
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import systems.zlink.contracts.core.RoutingId
@@ -42,6 +46,30 @@ import systems.zlink.framework.spots.ZLinkSpotRequestCall
 import systems.zlink.framework.spots.ZLinkSpotSendCall
 
 class KotlinChannelEchoOnlyScenarioTest {
+    @Test
+    fun targetDispatcherIsSingleThreadForComparisonAndIoOtherwise() {
+        val dispatcher = kotlinPerfHandlerDispatcher(true) as ExecutorCoroutineDispatcher
+        try {
+            val threadIds = ConcurrentHashMap.newKeySet<Long>()
+            val threadNames = ConcurrentHashMap.newKeySet<String>()
+            val completed = CountDownLatch(16)
+            repeat(16) {
+                dispatcher.dispatch(EmptyCoroutineContext, Runnable {
+                    threadIds.add(Thread.currentThread().id)
+                    threadNames.add(Thread.currentThread().name)
+                    completed.countDown()
+                })
+            }
+            assertTrue(completed.await(5, TimeUnit.SECONDS))
+            assertEquals(1, threadIds.size)
+            assertEquals(setOf("perf-kotlin-comparison-target"), threadNames)
+        } finally {
+            dispatcher.close()
+        }
+
+        assertSame(Dispatchers.IO, kotlinPerfHandlerDispatcher(false))
+    }
+
     @Test
     fun comparisonOutOfOrderRepliesValidateCapturedIdentity() {
         val config = comparisonConfig(0.5)

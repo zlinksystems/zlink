@@ -54,7 +54,7 @@ internal class KotlinChannelEchoOnlyScenario(
             val app =
                 ServerApplication.create(config)
                     .configure { options ->
-                        options.enableKotlinPerfHandlers()
+                        options.enableKotlinPerfHandlers(comparison)
                         if (config.topology() == "routemesh") {
                             val mesh = ServerApplication.routeMesh(options, config, "perf-channel")
                             if (config.source()) {
