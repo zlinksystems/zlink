@@ -167,22 +167,32 @@ final class ZLinkChannelDispatchRegistry {
         if (count == 0) {
             return 0;
         }
-        int accepted;
+        int accepted = 0;
+        Throwable rejectedFailure = null;
         try {
             accepted = owner.offerClientServerBatch(batch);
-        } catch (RuntimeException | Error failure) {
-            for (int i = 0; i < count; i++) {
-                onRejected.accept(batch.get(i));
+            if (accepted == 0) {
+                for (int i = 0; i < count; i++) {
+                    try {
+                        onRejected.accept(batch.get(i));
+                    } catch (RuntimeException | Error failure) {
+                        if (rejectedFailure == null) {
+                            rejectedFailure = failure;
+                        } else {
+                            rejectedFailure.addSuppressed(failure);
+                        }
+                    }
+                }
             }
+        } finally {
             batch.clear();
-            throw failure;
         }
-        if (accepted == 0) {
-            for (int i = 0; i < count; i++) {
-                onRejected.accept(batch.get(i));
-            }
+        if (rejectedFailure instanceof RuntimeException runtime) {
+            throw runtime;
         }
-        batch.clear();
+        if (rejectedFailure instanceof Error error) {
+            throw error;
+        }
         return accepted;
     }
 

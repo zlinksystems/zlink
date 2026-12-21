@@ -103,7 +103,10 @@ final class ZLinkApplicationExecutionScheduler {
                 if (closingAdmissionSealed) return 0;
                 if (pending.isEmpty()) ready.addLast(this);
                 for (int i = 0; i < count; i++) {
-                    pending.addLast(records.get(i));
+                    ChannelRecord record = records.get(i);
+                    pending.addLast(record);
+                    ZLinkApplicationJobQueue.Permit permit = record.currentPermit();
+                    if (permit != null) permit.queued();
                 }
                 int toWake = Math.min(count, idle.size());
                 for (int i = 0; i < toWake; i++) {
@@ -118,10 +121,6 @@ final class ZLinkApplicationExecutionScheduler {
                         extraWakes.add(slot);
                     }
                 }
-            }
-            for (int i = 0; i < count; i++) {
-                ZLinkApplicationJobQueue.Permit permit = records.get(i).currentPermit();
-                if (permit != null) permit.queued();
             }
             if (firstWake != null) firstWake.submit();
             if (extraWakes != null) {

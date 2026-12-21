@@ -69,17 +69,19 @@ final class ZLinkClientServerBatchEnqueueTest {
     void offerClientServerBatchEnqueuesAllRecordsBeforeWakingAndPreservesFifo() throws Exception {
         var executor = new RecordingExecutor();
         var submitted = executor.submitted;
-        var scheduler = new ZLinkApplicationExecutionScheduler(executor, 2);
+        var scheduler = new ZLinkApplicationExecutionScheduler(executor, 1);
         var owner = scheduler.register();
         try (var queue =
                 new ZLinkApplicationJobQueue(
                         ZLinkApplicationJobQueueProfile.BALANCED,
                         OptionalLong.of(BATCH_SIZE * 2L),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(2, null, null, 2))) {
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, 1))) {
             var order = new ArrayList<Integer>(BATCH_SIZE);
             var batch = new ArrayList<ZLinkApplicationExecutionScheduler.ChannelRecord>(BATCH_SIZE);
+            var expected = new ArrayList<Integer>(BATCH_SIZE);
             for (int i = 0; i < BATCH_SIZE; i++) {
                 final int id = i;
+                expected.add(id);
                 var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
                 batch.add(
                         new ZLinkApplicationExecutionScheduler.ChannelRecord(
@@ -96,8 +98,7 @@ final class ZLinkClientServerBatchEnqueueTest {
             }
 
             assertEquals(BATCH_SIZE, owner.offerClientServerBatch(batch));
-            // Both idle slots should be woken exactly once (2 submissions for 32 records).
-            assertEquals(2, submitted.size());
+            assertEquals(1, submitted.size());
             assertEquals(0, scheduler.idle.size());
 
             // All permits must now be marked queued (0 reserved, 32 queued).
@@ -110,8 +111,8 @@ final class ZLinkClientServerBatchEnqueueTest {
                 submitted.get(i).run();
             }
 
-            assertEquals(BATCH_SIZE, order.size());
-            assertEquals(2, scheduler.idle.size());
+            assertEquals(expected, order);
+            assertEquals(1, scheduler.idle.size());
             assertTrue(scheduler.ready.isEmpty());
             assertEquals(0L, queue.snapshot().permitsInUse());
         }
@@ -163,6 +164,66 @@ final class ZLinkClientServerBatchEnqueueTest {
             assertEquals(0L, queue.snapshot().permitsInUse());
             assertEquals(0L, queue.snapshot().reservedSupplyPermits());
             assertEquals(0L, queue.snapshot().queuedApplicationJobs());
+            barrier.get(2, TimeUnit.SECONDS);
+            assertTrue(barrier.isDone());
+        }
+    }
+
+    @Test
+    void flushClientServerBatchRejectsAllRecordsAndClearsEvenWhenReplyThrows() throws Exception {
+        var executor = new RecordingExecutor();
+        var registry = new ZLinkChannelDispatchRegistry(executor, executor, 1);
+        registry.registerClientServer("orders", java.util.Map.of(), java.util.Map.of());
+        var owner = registry.clientServerQueue("orders");
+        var drains = new ZLinkMeshDrainCoordinator(List.of("channels"));
+        var rejectedCount = new AtomicInteger();
+
+        try (var queue =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(BATCH_SIZE),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, 1))) {
+            var batch = new ArrayList<ZLinkApplicationExecutionScheduler.ChannelRecord>(BATCH_SIZE);
+            for (int i = 0; i < BATCH_SIZE; i++) {
+                assertTrue(drains.tryAcquire("channels"));
+                var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+                batch.add(
+                        new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                                null,
+                                permit,
+                                drains,
+                                "channels",
+                                executor,
+                                r -> DONE,
+                                null));
+            }
+
+            owner.sealClosingAdmission();
+            var barrier = drains.sealAndAwaitZero("channels").toCompletableFuture();
+            assertFalse(barrier.isDone());
+
+            RuntimeException thrown =
+                    org.junit.jupiter.api.Assertions.assertThrows(
+                            IllegalStateException.class,
+                            () ->
+                                    registry.flushClientServerBatch(
+                                            owner,
+                                            batch,
+                                            record -> {
+                                                int idx = rejectedCount.getAndIncrement();
+                                                try {
+                                                    if (idx == 0) {
+                                                        throw new IllegalStateException(
+                                                                "first-reply-boom");
+                                                    }
+                                                } finally {
+                                                    record.finish(null);
+                                                }
+                                            }));
+            assertEquals("first-reply-boom", thrown.getMessage());
+            assertEquals(BATCH_SIZE, rejectedCount.get());
+            assertTrue(batch.isEmpty(), "batch must be cleared even when rejection throws");
+            assertEquals(0L, queue.snapshot().permitsInUse());
             barrier.get(2, TimeUnit.SECONDS);
             assertTrue(barrier.isDone());
         }

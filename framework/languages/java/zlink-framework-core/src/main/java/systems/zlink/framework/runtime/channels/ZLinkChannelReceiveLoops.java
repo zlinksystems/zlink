@@ -360,6 +360,7 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
         /** Returns false when this turn ended: the permit wait or a closed queue owns the loop. */
         private boolean receiveBatch(ZLinkApplicationJobQueue.Permit first) {
             int remaining = 0;
+            boolean handedOff = false;
             try {
                 batchBoundary();
                 remaining =
@@ -369,6 +370,7 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                 if (first == null && remaining == 0) {
                     first = reserveBeforeReceive(this);
                     if (first == null) {
+                        handedOff = true;
                         return false;
                     }
                 }
@@ -402,11 +404,16 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                 batchBoundary();
                 return true;
             } finally {
-                flushPending();
-                if (first != null) {
-                    first.abandonReservation();
+                try {
+                    if (!handedOff) {
+                        flushPending();
+                    }
+                } finally {
+                    if (first != null) {
+                        first.abandonReservation();
+                    }
+                    applicationJobQueue.abandonRotationBudget(remaining);
                 }
-                applicationJobQueue.abandonRotationBudget(remaining);
             }
         }
 

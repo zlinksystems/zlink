@@ -109,10 +109,28 @@ final class ZLinkChannelMessageDispatcher {
         }
         ZLinkApplicationExecutionScheduler.Owner owner = registry.clientServerQueue(channelName);
         if (owner == null) {
-            for (int i = 0; i < batch.size(); i++) {
-                rejectStagedClientServer(channelName, batch.get(i));
+            Throwable rejectedFailure = null;
+            try {
+                for (int i = 0; i < batch.size(); i++) {
+                    try {
+                        rejectStagedClientServer(channelName, batch.get(i));
+                    } catch (RuntimeException | Error failure) {
+                        if (rejectedFailure == null) {
+                            rejectedFailure = failure;
+                        } else {
+                            rejectedFailure.addSuppressed(failure);
+                        }
+                    }
+                }
+            } finally {
+                batch.clear();
             }
-            batch.clear();
+            if (rejectedFailure instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (rejectedFailure instanceof Error error) {
+                throw error;
+            }
             return 0;
         }
         return registry.flushClientServerBatch(
