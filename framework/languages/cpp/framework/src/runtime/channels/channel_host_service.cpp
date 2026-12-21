@@ -412,12 +412,11 @@ class channel_host_service_t::server_loop_t
         }
     }
 
-    static void
-    complete_application_dispatch (void *context,
-                                   std::optional<zlink::routing_id_t> &&routing_id,
-                                   std::optional<zlink::reply_token_t> &&reply_token,
-                                   const result_t<messaging::message_parts_t> &result,
-                                   const messaging::envelope_header_t &request_header)
+    static void complete_application_dispatch (void *context,
+                                               std::optional<zlink::routing_id_t> &&routing_id,
+                                               std::optional<zlink::reply_token_t> &&reply_token,
+                                               const result_t<messaging::message_parts_t> &result,
+                                               const messaging::envelope_header_t &request_header)
     {
         auto *self = static_cast<server_loop_t *> (context);
         std::exception_ptr failure;
