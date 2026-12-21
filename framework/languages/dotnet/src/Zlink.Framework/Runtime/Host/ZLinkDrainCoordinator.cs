@@ -346,17 +346,23 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
 
     internal async ValueTask<ZLinkDrainResult> ForceStopAsync(
         ZLinkDrainForceReason reason,
-        TimeSpan deadline
+        TimeSpan deadline,
+        CancellationToken? cleanupToken = null
     )
     {
         if (deadline <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(deadline));
         _admission.BeginDrain(ZLinkDrainOwner.Shutdown);
+        var effectiveToken = cleanupToken ?? ShutdownCancellationToken;
+        using var fallbackDeadline = effectiveToken.CanBeCanceled
+            ? null
+            : new CancellationTokenSource(deadline);
         var forced = await ForceStopAsync(
                 reason,
                 deadline,
                 hasCommitted: false,
-                committedUnitCount: 0
+                committedUnitCount: 0,
+                cleanupToken: fallbackDeadline?.Token ?? effectiveToken
             )
             .ConfigureAwait(false);
         PublishTerminal(forced);
