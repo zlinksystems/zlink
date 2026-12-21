@@ -120,24 +120,31 @@ class PerfMultiRoutedRelayContractTest {
                 assertTrue(replies.pendingCount() > 0);
 
                 int receivedBlocked = 0;
-                // Like PerfMultiRoutedRelay while replies are pending: wait on completions only. The
-                // five unread burst messages keep POLLIN ready, so polling POLLIN as well would return
-                // at once every turn and spend the 16 turns before the writable completions arrive.
+                long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                 pollSet.setEvents(0, PollEventFlags.POLLCOMPLETION);
-                for (int turn = 0; turn < 16 && (receivedBlocked < 4 || replies.pendingCount() > 0); turn++) {
+                while (receivedBlocked < 4 || replies.pendingCount() > 0) {
                     while (blocked.recv(echoed, RecvFlags.DONT_WAIT)) {
                         receivedBlocked++;
                     }
                     if (receivedBlocked == 4 && replies.pendingCount() == 0) {
                         break;
                     }
-                    pollSet.poll(1000);
-                    replies.resume();
+                    long remainingMillis = TimeUnit.NANOSECONDS.toMillis(
+                        deadlineNanos - System.nanoTime());
+                    assertTrue(remainingMillis > 0,
+                        "timed out waiting for blocked replies: received="
+                            + receivedBlocked + ", pending=" + replies.pendingCount());
+                    if (replies.pendingCount() > 0) {
+                        pollSet.poll((int) Math.min(remainingMillis, 1000L));
+                        replies.resume();
+                    } else if (blocked.recv(echoed, RecvFlags.NONE)) {
+                        receivedBlocked++;
+                    }
                 }
                 assertEquals(4, receivedBlocked);
                 assertEquals(0, replies.pendingCount());
-                pollSet.setEvents(0, PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION);
 
+                pollSet.setEvents(0, PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION);
                 assertTrue(PerfMultiRoutedRelay.drainBurst(router, slot, replies, stopRequested));
             } finally {
                 slot[0].close();
