@@ -318,6 +318,43 @@ void test_large_content_remote_list_freed_on_owner_exit ()
     TEST_ASSERT_EQUAL_UINT64 (count * block_size, remote_bytes_at_exit);
 }
 
+void test_large_content_remote_return_bounded_while_owner_idle ()
+{
+    const size_t remote_cap = large_reuse_budget + 64 * 1024;
+    const struct
+    {
+        size_t payload_size;
+        size_t count;
+    } cases[] = {
+      {1536 * 1024, 10}, // 1.5 MB * 10 = 15 MB (> 4 MB)
+      {4096, 2048},      // 4 KB * 2048 = 8 MB (> 4 MB)
+    };
+
+    for (size_t c = 0; c < sizeof (cases) / sizeof (cases[0]); ++c) {
+        const size_t payload_size = cases[c].payload_size;
+        const size_t count = cases[c].count;
+        std::vector<zlink::msg_t> msgs (count);
+        for (size_t i = 0; i < count; ++i)
+            TEST_ASSERT_EQUAL_INT (0, msgs[i].init_size (payload_size));
+
+        std::thread worker ([&] {
+            for (size_t i = 0; i < count; ++i)
+                TEST_ASSERT_EQUAL_INT (0, msgs[i].close ());
+        });
+        worker.join ();
+
+        const size_t remote_bytes = zlink::test_large_content_remote_bytes ();
+        //  Owner reclaims/drains the bucket after measuring to leave no residue.
+        zlink::msg_t reclaim;
+        TEST_ASSERT_EQUAL_INT (0, reclaim.init_size (payload_size));
+        TEST_ASSERT_EQUAL_INT (0, reclaim.close ());
+
+        TEST_ASSERT_TRUE_MESSAGE (
+          remote_bytes <= remote_cap,
+          "remote return bytes exceeded 4 MB + 64 KB while owner stayed idle");
+    }
+}
+
 void test_large_content_cross_thread_stress ()
 {
     const int num_producers = 4;
@@ -705,6 +742,9 @@ int main (void)
     std::thread ([] { RUN_TEST (test_large_content_bounds_search_for_conflicting_sizes); }).join ();
     std::thread ([] { RUN_TEST (test_large_content_remote_close_after_owner_exit); }).join ();
     std::thread ([] { RUN_TEST (test_large_content_remote_list_freed_on_owner_exit); }).join ();
+    std::thread ([] {
+        RUN_TEST (test_large_content_remote_return_bounded_while_owner_idle);
+    }).join ();
     std::thread ([] { RUN_TEST (test_large_content_cross_thread_stress); }).join ();
     std::thread ([] { RUN_TEST (test_large_content_bucket_reuses_near_sizes); }).join ();
 

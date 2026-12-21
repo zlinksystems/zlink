@@ -29,6 +29,7 @@ typedef char zlink_msg_size_check[2 * ((sizeof (zlink::msg_t) == sizeof (zlink_m
 namespace
 {
 const size_t large_content_reuse_bytes_per_thread = 4 * 1024 * 1024;
+const size_t large_content_remote_batch_bytes = 64 * 1024;
 const size_t large_content_tiny_buckets = 4;    // 64..256 B, step 64 B
 const size_t large_content_small_buckets = 15;  // 512..4096 B, step 256 B
 const size_t large_content_medium_buckets = 12; // 5120..16384 B, step 1024 B
@@ -64,6 +65,8 @@ struct large_content_shard_t
 
     //  Remote shared fields on separate 64 B cache lines to avoid false sharing.
     alignas (64) std::atomic<uintptr_t> remote_heads[large_content_bucket_count];
+
+    alignas (64) std::atomic<size_t> remote_bytes{0};
 
     //  1 for the owning thread's holder, plus 1 for each live block owned here.
     alignas (64) std::atomic<size_t> refcount{1};
@@ -243,12 +246,14 @@ void reclaim_remote_bucket (large_content_shard_t *shard_, size_t bucket_)
     if (raw == 0 || raw == large_content_closed_sentinel)
         return;
 
+    size_t reclaimed_bytes = 0;
     large_content_block_t *node =
       reinterpret_cast<large_content_block_t *> (raw);
     while (node) {
         large_content_block_t *const next = node->next;
         const size_t node_size =
           sizeof (large_content_block_t) + node->capacity;
+        reclaimed_bytes += node_size;
         if (shard_->local_bytes <= large_content_reuse_bytes_per_thread
             && node_size <= large_content_reuse_bytes_per_thread
                               - shard_->local_bytes) {
@@ -259,6 +264,17 @@ void reclaim_remote_bucket (large_content_shard_t *shard_, size_t bucket_)
             free_large_content_block (node);
         }
         node = next;
+    }
+
+    if (reclaimed_bytes > 0) {
+        size_t cur = shard_->remote_bytes.load (std::memory_order_relaxed);
+        while (cur > 0) {
+            const size_t next = cur > reclaimed_bytes ? cur - reclaimed_bytes : 0;
+            if (shard_->remote_bytes.compare_exchange_weak (cur, next, std::memory_order_relaxed,
+                                                            std::memory_order_relaxed)) {
+                break;
+            }
+        }
     }
 }
 
@@ -339,6 +355,24 @@ void release_large_content (zlink::msg_t::content_t *content_)
         }
         free_large_content_block (block);
         return;
+    }
+
+    //  Read-only budget check first (0 RMW) so an idle owner cannot accumulate
+    //  unbounded remote blocks.
+    const size_t remote_bytes = owner->remote_bytes.load (std::memory_order_relaxed);
+    if (remote_bytes > large_content_reuse_bytes_per_thread
+        || block_size > large_content_reuse_bytes_per_thread - remote_bytes) {
+        free_large_content_block (block);
+        return;
+    }
+
+    //  64 KB batched accounting (never store shard pointer in thread_local).
+    thread_local size_t tl_remote_pending_bytes = 0;
+    tl_remote_pending_bytes += block_size;
+    if (tl_remote_pending_bytes >= large_content_remote_batch_bytes) {
+        const size_t charge = tl_remote_pending_bytes;
+        tl_remote_pending_bytes = 0;
+        owner->remote_bytes.fetch_add (charge, std::memory_order_relaxed);
     }
 
     //  Remote return path: single lock-free CAS push; owner enforces budget on reclaim.
