@@ -22,6 +22,7 @@ import zlink.framework.channel.v1.ChannelHeaderV1.MetadataEntry;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -39,6 +40,17 @@ public final class ZLinkChannelEnvelope {
     public static final int KIND_PUBLISH = 4;
     public static final int KIND_ERROR = 5;
     public static final String DEFAULT_CONTENT_TYPE = ZLinkFrameworkJsonProfile.CONTENT_TYPE;
+    private static final int WIRE_VARINT = 0;
+    private static final int WIRE_LENGTH_DELIMITED = 2;
+    private static final int KIND_TAG = (ChannelHeader.KIND_FIELD_NUMBER << 3) | WIRE_VARINT;
+    private static final int CHANNEL_NAME_TAG =
+            (ChannelHeader.CHANNEL_NAME_FIELD_NUMBER << 3) | WIRE_LENGTH_DELIMITED;
+    private static final int MESSAGE_NAME_TAG =
+            (ChannelHeader.MESSAGE_NAME_FIELD_NUMBER << 3) | WIRE_LENGTH_DELIMITED;
+    private static final int CONTENT_TYPE_TAG =
+            (ChannelHeader.CONTENT_TYPE_FIELD_NUMBER << 3) | WIRE_LENGTH_DELIMITED;
+    private static final int CORRELATION_ID_TAG =
+            (ChannelHeader.CORRELATION_ID_FIELD_NUMBER << 3) | WIRE_LENGTH_DELIMITED;
     // Native header parts are direct buffers. protobuf-java parses those by duplicating the
     // buffer into a fresh byte[] per call when its Unsafe decoder is unavailable, so the decoder
     // copies the header once into this per-thread array instead. Headers within the fixed fields
@@ -262,11 +274,69 @@ public final class ZLinkChannelEnvelope {
     public static byte[] encodeHeaderBytes(Header header, PreparedNames names) {
         try {
             ByteString prefix = names == null ? ByteString.EMPTY : names.prefix(header);
+            if (!prefix.isEmpty() && isFastCorrelationId(header)) {
+                String correlationId = header.correlationId();
+                int prefixSize = prefix.size();
+                byte[] bytes = new byte[prefixSize + correlationIdWireSize(correlationId)];
+                prefix.copyTo(bytes, 0);
+                writeCorrelationIdOnly(correlationId, bytes, prefixSize);
+                return bytes;
+            }
             ChannelHeader encoded = toProto(header, prefix.isEmpty());
             return prefix.isEmpty() ? encoded.toByteArray() : encodePreparedBytes(prefix, encoded);
         } catch (RuntimeException failure) {
             throw protocolError("invalid ZLink envelope header: " + failure.getMessage(), failure);
         }
+    }
+
+    private static boolean isFastCorrelationId(Header header) {
+        String correlationId = header.correlationId();
+        if (correlationId == null
+                || header.deadline() != null
+                || header.errorCode() != null
+                || header.errorMessage() != null
+                || header.flowId() != null
+                || header.flowOrigin() != null
+                || header.source() != null
+                || header.topic() != null
+                || !header.metadata().isEmpty()) {
+            return false;
+        }
+        int len = correlationId.length();
+        if (len > 0x7f) return false;
+        for (int i = 0; i < len; i++) {
+            char c = correlationId.charAt(i);
+            if (c == '\0' || c > 0x7f) return false;
+        }
+        return true;
+    }
+
+    private static int correlationIdWireSize(String correlationId) {
+        return 1 + 1 + correlationId.length();
+    }
+
+    private static void writeCorrelationIdOnly(String correlationId, ByteBuffer target) {
+        int len = correlationId.length();
+        target.put((byte) CORRELATION_ID_TAG);
+        target.put((byte) len);
+        for (int i = 0; i < len; i++) {
+            target.put((byte) correlationId.charAt(i));
+        }
+    }
+
+    private static void writeCorrelationIdOnly(String correlationId, byte[] target, int offset) {
+        int len = correlationId.length();
+        target[offset++] = (byte) CORRELATION_ID_TAG;
+        target[offset++] = (byte) len;
+        for (int i = 0; i < len; i++) {
+            target[offset + i] = (byte) correlationId.charAt(i);
+        }
+    }
+
+    private static void writeCorrelationHeader(
+            ByteString prefix, String correlationId, ByteBuffer target) {
+        prefix.copyTo(target);
+        writeCorrelationIdOnly(correlationId, target);
     }
 
     private static byte[] encodePreparedBytes(ByteString prefix, ChannelHeader encoded) {
@@ -291,15 +361,22 @@ public final class ZLinkChannelEnvelope {
             PreparedNames contentNames) {
         try {
             ByteString prefix = resolvePrefix(header, channelNames, names, contentNames);
-            return new HeaderEncoding(prefix, toProto(header, prefix.isEmpty()));
+            if (!prefix.isEmpty() && isFastCorrelationId(header)) {
+                return new HeaderEncoding(prefix, null, header.correlationId());
+            }
+            return new HeaderEncoding(prefix, toProto(header, prefix.isEmpty()), null);
         } catch (RuntimeException failure) {
             throw protocolError("invalid ZLink envelope header: " + failure.getMessage(), failure);
         }
     }
 
     private static ByteString resolvePrefix(
-            Header header, PreparedNames channelNames, PreparedNames names, PreparedNames contentNames) {
-        PreparedNames owner = names != null ? names : channelNames != null ? channelNames : contentNames;
+            Header header,
+            PreparedNames channelNames,
+            PreparedNames names,
+            PreparedNames contentNames) {
+        PreparedNames owner =
+                names != null ? names : channelNames != null ? channelNames : contentNames;
         return owner == null ? ByteString.EMPTY : owner.prefix(header);
     }
 
@@ -307,14 +384,19 @@ public final class ZLinkChannelEnvelope {
     public static final class HeaderEncoding {
         private final ByteString prefix;
         private final ChannelHeader header;
+        private final String correlationId;
 
-        private HeaderEncoding(ByteString prefix, ChannelHeader header) {
+        private HeaderEncoding(ByteString prefix, ChannelHeader header, String correlationId) {
             this.prefix = prefix;
             this.header = header;
+            this.correlationId = correlationId;
         }
 
         public int size() {
-            return prefix.size() + header.getSerializedSize();
+            return prefix.size()
+                    + (correlationId != null
+                            ? correlationIdWireSize(correlationId)
+                            : header.getSerializedSize());
         }
 
         public ByteBuffer buffer() {
@@ -324,7 +406,11 @@ public final class ZLinkChannelEnvelope {
         }
 
         public void writeTo(ByteBuffer target) {
-            writeHeader(prefix, header, target);
+            if (correlationId != null) {
+                writeCorrelationHeader(prefix, correlationId, target);
+            } else {
+                writeHeader(prefix, header, target);
+            }
         }
     }
 
@@ -442,12 +528,26 @@ public final class ZLinkChannelEnvelope {
             PreparedNames names,
             PreparedNames contentNames) {
         ByteString prefix;
-        ChannelHeader encoded;
+        ChannelHeader encoded = null;
+        String fastCorrelationId = null;
         try {
             prefix = resolvePrefix(header, channelNames, names, contentNames);
-            encoded = toProto(header, prefix.isEmpty());
+            if (!prefix.isEmpty() && isFastCorrelationId(header)) {
+                fastCorrelationId = header.correlationId();
+            } else {
+                encoded = toProto(header, prefix.isEmpty());
+            }
         } catch (RuntimeException failure) {
             throw protocolError("invalid ZLink envelope header: " + failure.getMessage(), failure);
+        }
+        if (fastCorrelationId != null) {
+            int headBytes = prefix.size() + correlationIdWireSize(fastCorrelationId);
+            return ZLinkRecordCodec.channelRecordMessage(
+                    headBytes,
+                    prefix,
+                    fastCorrelationId,
+                    ZLinkChannelEnvelope::writeCorrelationHeader,
+                    body);
         }
         int headBytes = prefix.size() + encoded.getSerializedSize();
         return ZLinkRecordCodec.channelRecordMessage(
@@ -490,6 +590,13 @@ public final class ZLinkChannelEnvelope {
     private static Header decodeHeaderInternal(
             ByteBuffer bytes, boolean captureFlow, boolean consume) {
         int start = bytes == null ? 0 : bytes.position();
+        if (bytes != null) {
+            Header fast = tryDecodeHeaderFast(bytes, start, bytes.limit());
+            if (fast != null) {
+                if (consume) bytes.position(bytes.limit());
+                return fast;
+            }
+        }
         ChannelHeader decoded;
         try {
             CodedInputStream input = headerInput(bytes, start);
@@ -514,6 +621,109 @@ public final class ZLinkChannelEnvelope {
                     protocolError(
                             "invalid ZLink envelope header: " + failure.getMessage(), failure));
         }
+    }
+
+    private static Header tryDecodeHeaderFast(ByteBuffer bytes, int start, int limit) {
+        if (start >= limit) return null;
+        int pos = start;
+        int kind = 0;
+        String channelName = "";
+        String messageName = "";
+        String contentType = "";
+        String correlationId = null;
+        boolean hasArray = bytes.hasArray();
+        byte[] backing = hasArray ? bytes.array() : null;
+        int arrayOffset = hasArray ? bytes.arrayOffset() : 0;
+
+        while (pos < limit) {
+            int tag = bytes.get(pos++);
+            if (tag <= 0) return null;
+            switch (tag) {
+                case KIND_TAG -> {
+                    if (pos >= limit) return null;
+                    int value = bytes.get(pos++);
+                    if (value < 0) return null;
+                    kind = value;
+                }
+                case CHANNEL_NAME_TAG -> {
+                    String value =
+                            readAsciiString(bytes, backing, arrayOffset, hasArray, pos, limit);
+                    if (value == null) return null;
+                    channelName = value;
+                    pos += 1 + value.length();
+                }
+                case MESSAGE_NAME_TAG -> {
+                    String value =
+                            readAsciiString(bytes, backing, arrayOffset, hasArray, pos, limit);
+                    if (value == null) return null;
+                    messageName = value;
+                    pos += 1 + value.length();
+                }
+                case CONTENT_TYPE_TAG -> {
+                    String value =
+                            readAsciiString(bytes, backing, arrayOffset, hasArray, pos, limit);
+                    if (value == null) return null;
+                    contentType = value;
+                    pos += 1 + value.length();
+                }
+                case CORRELATION_ID_TAG -> {
+                    String value =
+                            readAsciiString(bytes, backing, arrayOffset, hasArray, pos, limit);
+                    if (value == null || value.isEmpty() || value.length() > 64) return null;
+                    correlationId = value;
+                    pos += 1 + value.length();
+                }
+                default -> {
+                    return null;
+                }
+            }
+        }
+        if (kind < KIND_REQUEST || kind > KIND_ERROR) return null;
+        return new Header(
+                kind,
+                channelName,
+                messageName,
+                contentType,
+                correlationId,
+                null,
+                null,
+                null,
+                null,
+                null,
+                Map.of(),
+                null,
+                null);
+    }
+
+    private static String readAsciiString(
+            ByteBuffer bytes,
+            byte[] backing,
+            int arrayOffset,
+            boolean hasArray,
+            int lenPos,
+            int limit) {
+        if (lenPos >= limit) return null;
+        int len = bytes.get(lenPos);
+        if (len < 0) return null;
+        int strStart = lenPos + 1;
+        int strEnd = strStart + len;
+        if (strEnd > limit) return null;
+        if (len == 0) return "";
+        if (hasArray) {
+            int offset = arrayOffset + strStart;
+            int end = offset + len;
+            for (int i = offset; i < end; i++) {
+                if (backing[i] <= 0) return null;
+            }
+            return new String(backing, offset, len, StandardCharsets.ISO_8859_1);
+        }
+        byte[] tmp = new byte[len];
+        for (int i = 0; i < len; i++) {
+            byte b = bytes.get(strStart + i);
+            if (b <= 0) return null;
+            tmp[i] = b;
+        }
+        return new String(tmp, StandardCharsets.ISO_8859_1);
     }
 
     private static CodedInputStream headerInput(ByteBuffer bytes, int start) {
