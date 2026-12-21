@@ -271,7 +271,7 @@ test('local session Actor SEND completes at FIFO admission', { timeout: 30000 },
 
   await t.test('closed Entry executor refuses Actor SEND admission', async () => {
     await entry.spotSerialExecutor.closeChildren();
-    await assertRefusal(relay('refused'), ZLinkFrameworkErrorKind.Rejected);
+    await assertRefusal(relay('refused'), ZLinkFrameworkErrorKind.ShuttingDown);
   });
 
   await t.test('runtime shutdown refuses new relay admission', async (t) => {
