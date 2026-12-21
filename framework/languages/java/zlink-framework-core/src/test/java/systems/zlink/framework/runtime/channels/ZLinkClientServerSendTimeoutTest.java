@@ -179,6 +179,7 @@ final class ZLinkClientServerSendTimeoutTest {
     private static final class RecordingRouterSocket implements ZLinkBackendRouterSocket {
         private final AtomicReference<Duration> sendTimeout =
                 new AtomicReference<>(Duration.ofSeconds(1));
+        private volatile String lastEndpoint = "";
         final AtomicInteger replyCount = new AtomicInteger();
 
         void resetSendTimeout(Duration value) {
@@ -191,7 +192,14 @@ final class ZLinkClientServerSendTimeoutTest {
         }
 
         @Override
-        public void bind(String endpoint) {}
+        public void bind(String endpoint) {
+            this.lastEndpoint = endpoint;
+        }
+
+        @Override
+        public String lastEndpoint() {
+            return lastEndpoint;
+        }
 
         @Override
         public void connect(String endpoint) {}
