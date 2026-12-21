@@ -590,6 +590,91 @@ final class ZLinkApplicationExecutionSchedulerTest {
         }
     }
 
+    @Test
+    void offerClientServerBatchWakesAtMostOneSlotForSingleOwner() {
+        var executor = new ManualExecutor();
+        var scheduler = new ZLinkApplicationExecutionScheduler(executor, 4);
+        var owner = scheduler.register();
+        var batch = new ArrayList<ZLinkApplicationExecutionScheduler.ChannelRecord>(32);
+        for (int i = 0; i < 32; i++) {
+            batch.add(
+                    new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                            null, null, null, null, executor, r -> DONE, null));
+        }
+
+        assertEquals(32, owner.offerClientServerBatch(batch));
+        assertEquals(1, executor.pending.size(), "single owner batch must wake only 1 slot");
+        assertEquals(3, scheduler.idle.size());
+        executor.drain();
+        assertEquals(4, scheduler.idle.size());
+        assertTrue(scheduler.ready.isEmpty());
+    }
+
+    @Test
+    void offerClientServerBatchWakesZeroExtraSlotsWhenOwnerAlreadyActive() {
+        var executor = new ManualExecutor();
+        var scheduler = new ZLinkApplicationExecutionScheduler(executor, 4);
+        var owner = scheduler.register();
+        owner.offerClientServer(
+                new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                        null, null, null, null, executor, r -> DONE, null));
+        assertEquals(1, executor.pending.size());
+        assertEquals(3, scheduler.idle.size());
+
+        var batch = new ArrayList<ZLinkApplicationExecutionScheduler.ChannelRecord>(8);
+        for (int i = 0; i < 8; i++) {
+            batch.add(
+                    new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                            null, null, null, null, executor, r -> DONE, null));
+        }
+
+        assertEquals(8, owner.offerClientServerBatch(batch));
+        assertEquals(
+                1,
+                executor.pending.size(),
+                "active worker already covers single waiting owner; wake 0 extra slots");
+        assertEquals(3, scheduler.idle.size());
+        executor.drain();
+        assertEquals(4, scheduler.idle.size());
+        assertTrue(scheduler.ready.isEmpty());
+    }
+
+    @Test
+    void offerClientServerBatchWakesUpToTwoSlotsForTwoReadyOwners() {
+        var executor = new ManualExecutor();
+        var scheduler = new ZLinkApplicationExecutionScheduler(executor, 4);
+        var firstOwner = scheduler.register();
+        var secondOwner = scheduler.register();
+        // First batch wakes 1 slot and leaves firstOwner in ready (1 active, 1 ready).
+        firstOwner.offerClientServerBatch(
+                List.of(
+                        new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                                null, null, null, null, executor, r -> DONE, null),
+                        new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                                null, null, null, null, executor, r -> DONE, null)));
+        assertEquals(1, executor.pending.size());
+        assertEquals(3, scheduler.idle.size());
+        assertEquals(1, scheduler.ready.size());
+
+        var batch = new ArrayList<ZLinkApplicationExecutionScheduler.ChannelRecord>(4);
+        for (int i = 0; i < 4; i++) {
+            batch.add(
+                    new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                            null, null, null, null, executor, r -> DONE, null));
+        }
+
+        // Now 2 independent owners are ready with 1 active worker -> wake 1 extra slot (total 2).
+        assertEquals(4, secondOwner.offerClientServerBatch(batch));
+        assertEquals(
+                2,
+                executor.pending.size(),
+                "two ready independent owners should wake at most 2 slots");
+        assertEquals(2, scheduler.idle.size());
+        executor.drain();
+        assertEquals(4, scheduler.idle.size());
+        assertTrue(scheduler.ready.isEmpty());
+    }
+
     private static ZLinkApplicationJobQueue jobs() {
         return new ZLinkApplicationJobQueue(
                 ZLinkApplicationJobQueueProfile.BALANCED,

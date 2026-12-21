@@ -21,8 +21,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * can run it.
  */
 public final class ZLinkWorkerPool implements AutoCloseable {
-    private static final int MIN_DEFAULT_MAX_THREADS = 2;
-    private static final int DEFAULT_THREADS_PER_PROCESSOR = 2;
+    public static final int DEFAULT_CORE_IO_THREADS = 1;
+    public static final int MIN_DEFAULT_TOTAL_WORKERS = 2;
     private static final AtomicInteger POOL_SEQUENCE = new AtomicInteger();
 
     private final ThreadPoolExecutor executor;
@@ -69,10 +69,28 @@ public final class ZLinkWorkerPool implements AutoCloseable {
         queue.bind(executor, inFlightTasks);
     }
 
+    public static int defaultTotalWorkerBudget(int availableCpus, int coreIoThreads) {
+        return Math.max(MIN_DEFAULT_TOTAL_WORKERS, availableCpus - Math.max(0, coreIoThreads));
+    }
+
+    public static int defaultCompletionThreads(int availableCpus, int coreIoThreads) {
+        int budget = defaultTotalWorkerBudget(availableCpus, coreIoThreads);
+        return Math.max(1, Math.min(budget - 1, budget / 4));
+    }
+
+    public static int defaultCompletionThreads() {
+        return defaultCompletionThreads(
+                Runtime.getRuntime().availableProcessors(), DEFAULT_CORE_IO_THREADS);
+    }
+
+    public static int defaultMaxThreads(int availableCpus, int coreIoThreads) {
+        int budget = defaultTotalWorkerBudget(availableCpus, coreIoThreads);
+        return budget - defaultCompletionThreads(availableCpus, coreIoThreads);
+    }
+
     public static int defaultMaxThreads() {
-        return Math.max(
-                MIN_DEFAULT_MAX_THREADS,
-                Runtime.getRuntime().availableProcessors() * DEFAULT_THREADS_PER_PROCESSOR);
+        return defaultMaxThreads(
+                Runtime.getRuntime().availableProcessors(), DEFAULT_CORE_IO_THREADS);
     }
 
     /** Submits a task for execution after any work already waiting for a worker. */

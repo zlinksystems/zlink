@@ -44,6 +44,7 @@ final class ZLinkApplicationExecutionScheduler {
     }
 
     private final Executor executor;
+    private final int totalWorkers;
 
     Executor executor() {
         return executor;
@@ -55,6 +56,7 @@ final class ZLinkApplicationExecutionScheduler {
     ZLinkApplicationExecutionScheduler(Executor executor, int workers) {
         if (workers < 1) throw new IllegalArgumentException("workers must be positive");
         this.executor = java.util.Objects.requireNonNull(executor);
+        this.totalWorkers = workers;
         for (int i = 0; i < workers; i++) idle.addLast(new Slot());
     }
 
@@ -108,7 +110,9 @@ final class ZLinkApplicationExecutionScheduler {
                     ZLinkApplicationJobQueue.Permit permit = record.currentPermit();
                     if (permit != null) permit.queued();
                 }
-                int toWake = Math.min(count, idle.size());
+                int activeWorkers = totalWorkers - idle.size();
+                int desiredExtra = Math.max(0, ready.size() - activeWorkers);
+                int toWake = Math.min(count, Math.min(idle.size(), desiredExtra));
                 for (int i = 0; i < toWake; i++) {
                     Slot slot = reserveOneLocked();
                     if (slot == null) break;

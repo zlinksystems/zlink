@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import systems.zlink.framework.execution.ZLinkWorkerPool;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 
@@ -21,7 +22,7 @@ public final class ZLinkServiceCompletionDispatcher {
     // Keep completion turns off the common pool and clear worker thread locals between tasks.
     private final ForkJoinPool pool =
             new ForkJoinPool(
-                    Math.max(2, Runtime.getRuntime().availableProcessors()),
+                    ZLinkWorkerPool.defaultCompletionThreads(),
                     owner -> new ForkJoinWorkerThread(null, owner, false) {},
                     null,
                     false);
