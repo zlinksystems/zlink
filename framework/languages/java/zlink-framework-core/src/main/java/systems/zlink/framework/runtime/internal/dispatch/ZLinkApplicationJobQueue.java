@@ -8,6 +8,8 @@ import systems.zlink.framework.runtime.internal.metrics.ZLinkApplicationJobQueue
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 
 import java.io.IOException;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -53,6 +55,10 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     private static final Path CPU_QUOTA = Path.of("/sys/fs/cgroup/cpu/cpu.cfs_quota_us");
     private static final Path CPU_PERIOD = Path.of("/sys/fs/cgroup/cpu/cpu.cfs_period_us");
 
+    private static final long RESERVED_UNIT = 1L << 32;
+    private static final long RESERVED_TO_QUEUED_DELTA = (-1L << 32) + 1L;
+    private static final long QUEUED_MASK = 0xFFFF_FFFFL;
+
     private final Object lock = new Object();
     private final ZLinkApplicationJobQueueProfile configuredProfile;
     private final OptionalLong configuredManualMax;
@@ -65,8 +71,9 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     private final LongSupplier nanoTime;
     private final ZLinkApplicationJobReceiveFlowController receiveFlow;
     private final ArrayDeque<Waiter> waiters = new ArrayDeque<>();
-    private long reservedSupplyPermits;
-    private long queuedApplicationJobs;
+    // Upper 32 bits: reservedSupplyPermits; lower 32 bits: queuedApplicationJobs.
+    private final java.util.concurrent.atomic.AtomicLong permitSplit =
+            new java.util.concurrent.atomic.AtomicLong();
     private long permitsInUse;
     private long peakPermitsInUse;
     private long localWaiters;
@@ -380,7 +387,7 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         ArrayList<Grant> grants = null;
         PressureSnapshot transition;
         synchronized (lock) {
-            reservedSupplyPermits -= unused;
+            permitSplit.addAndGet(-((long) unused << 32));
             permitsInUse -= unused;
             // As many grants as releases, the same as one release per unused permit.
             Grant grant;
@@ -463,6 +470,7 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
 
     public Snapshot snapshot() {
         synchronized (lock) {
+            long split = permitSplit.get();
             return new Snapshot(
                     configuredProfile,
                     configuredManualMax,
@@ -472,8 +480,8 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                     effectiveLimit,
                     pausePermitCount,
                     resumePermitCount,
-                    reservedSupplyPermits,
-                    queuedApplicationJobs,
+                    split >>> 32,
+                    split & QUEUED_MASK,
                     permitsInUse,
                     peakPermitsInUse,
                     pressureState,
@@ -729,30 +737,28 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     }
 
     private void countReservationUnderLock() {
-        reservedSupplyPermits++;
+        permitSplit.addAndGet(RESERVED_UNIT);
         permitsInUse++;
         peakPermitsInUse = Math.max(peakPermitsInUse, permitsInUse);
     }
 
     private void queued(Permit permit) {
-        synchronized (lock) {
-            if (permit.state != PermitState.RESERVED) {
-                return;
-            }
-            permit.state = PermitState.QUEUED;
-            reservedSupplyPermits--;
-            queuedApplicationJobs++;
+        if (!permit.beginQueueTransition()) {
+            return;
         }
+        permitSplit.addAndGet(RESERVED_TO_QUEUED_DELTA);
+        permit.completeQueueTransition();
     }
 
     private void release(Permit permit) {
         Grant grant;
         PressureSnapshot transition;
         synchronized (lock) {
-            if (permit.state == PermitState.RELEASED) {
+            PermitState previous = permit.claimRelease();
+            if (previous == PermitState.RELEASED) {
                 return;
             }
-            grant = releaseUnderLock(permit);
+            grant = releaseUnderLock(previous);
             transition = evaluatePressureUnderLock();
         }
         notifyPressureTransition(transition);
@@ -767,24 +773,19 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         Grant grant;
         PressureSnapshot transition;
         synchronized (lock) {
-            if (permit.state != PermitState.RESERVED) {
+            if (!permit.claimAbandon()) {
                 return;
             }
-            grant = releaseUnderLock(permit);
+            grant = releaseUnderLock(PermitState.RESERVED);
             transition = evaluatePressureUnderLock();
         }
         notifyPressureTransition(transition);
         finishGrant(grant);
     }
 
-    private Grant releaseUnderLock(Permit permit) {
-        if (permit.state == PermitState.RESERVED) {
-            reservedSupplyPermits--;
-        } else {
-            queuedApplicationJobs--;
-        }
+    private Grant releaseUnderLock(PermitState previous) {
+        permitSplit.addAndGet(previous == PermitState.RESERVED ? -RESERVED_UNIT : -1L);
         permitsInUse--;
-        permit.state = PermitState.RELEASED;
         return closed ? null : grantOldestUnderLock();
     }
 
@@ -1043,8 +1044,19 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
             Duration cumulativePauseDuration) {}
 
     public static final class Permit implements AutoCloseable {
+        private static final VarHandle STATE;
+
+        static {
+            try {
+                STATE =
+                        MethodHandles.lookup()
+                                .findVarHandle(Permit.class, "state", PermitState.class);
+            } catch (ReflectiveOperationException failure) {
+                throw new ExceptionInInitializerError(failure);
+            }
+        }
+
         private final ZLinkApplicationJobQueue owner;
-        // Written under the queue lock; read without it only to skip a no-op abandon.
         private volatile PermitState state = PermitState.RESERVED;
 
         private Permit(ZLinkApplicationJobQueue owner) {
@@ -1053,6 +1065,34 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
 
         ZLinkApplicationJobQueue owner() {
             return owner;
+        }
+
+        private boolean beginQueueTransition() {
+            return STATE.compareAndSet(this, PermitState.RESERVED, PermitState.QUEUING);
+        }
+
+        private void completeQueueTransition() {
+            STATE.setRelease(this, PermitState.QUEUED);
+        }
+
+        private boolean claimAbandon() {
+            return STATE.compareAndSet(this, PermitState.RESERVED, PermitState.RELEASED);
+        }
+
+        private PermitState claimRelease() {
+            while (true) {
+                PermitState current = state;
+                if (current == PermitState.RELEASED) {
+                    return PermitState.RELEASED;
+                }
+                if (current == PermitState.QUEUING) {
+                    Thread.onSpinWait();
+                    continue;
+                }
+                if (STATE.compareAndSet(this, current, PermitState.RELEASED)) {
+                    return current;
+                }
+            }
         }
 
         /** Transfers this receive reservation to one queued application job. */
@@ -1081,6 +1121,7 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
 
     private enum PermitState {
         RESERVED,
+        QUEUING,
         QUEUED,
         RELEASED
     }
