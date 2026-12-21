@@ -1,5 +1,6 @@
 package systems.zlink.framework.perf.servers.channel;
 
+import systems.zlink.framework.channels.ZLinkRequestStage;
 import systems.zlink.framework.channels.ZLinkRouteClient;
 import systems.zlink.framework.configuration.ClientServerChannelBuilder;
 import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder;
@@ -10,6 +11,7 @@ import systems.zlink.framework.perf.Evidence;
 import systems.zlink.framework.perf.Measurement;
 import systems.zlink.framework.perf.ObjectsReadiness;
 import systems.zlink.framework.perf.PayloadPattern;
+import systems.zlink.framework.perf.PerfClock;
 import systems.zlink.framework.perf.PerfEchoReply;
 import systems.zlink.framework.perf.PerfEchoRequest;
 import systems.zlink.framework.perf.Polling;
@@ -255,7 +257,96 @@ public final class ChannelEchoOnlyScenario {
         for (PerfEchoRequest request : comparisonRequests) {
             request.updatePhase(phase, resetSeq);
         }
+        if (comparison) {
+            boolean isSend = "send".equals(config.mode());
+            return Streams.launchComparison(
+                    config,
+                    measurement,
+                    isSend ? this::issueComparisonSend : this::issueComparisonRequest);
+        }
         return Streams.launchRequests(config, measurement, this::issue);
+    }
+
+    private boolean issueComparisonSend(
+            int slot, long issued, CompletionLoop.ComparisonSink sink) {
+        long started = measurement.beginOperation("send", issued);
+        if (started < 0) {
+            return false;
+        }
+        long sequence = sequences.incrementAndGet(slot);
+        PerfEchoRequest sent = comparisonRequests[slot];
+        sent.updateOperation(sequence, started);
+        CompletionStage<Void> stage;
+        try {
+            stage = client.sendToChannel(config.channelName(), sent).submit();
+        } catch (RuntimeException error) {
+            long terminal = PerfClock.now();
+            sink.enqueueAndRelease(
+                    slot, () -> measurement.completeOperation(started, error, terminal));
+            return true;
+        }
+        stage.whenComplete(
+                (ignored, error) -> {
+                    long terminal = PerfClock.now();
+                    sink.enqueueAndRelease(
+                            slot, () -> measurement.completeOperation(started, error, terminal));
+                });
+        return true;
+    }
+
+    private boolean issueComparisonRequest(
+            int slot, long issued, CompletionLoop.ComparisonSink sink) {
+        long started = measurement.beginOperation("request", issued);
+        if (started < 0) {
+            return false;
+        }
+        long sequence = sequences.incrementAndGet(slot);
+        PerfEchoRequest sent = comparisonRequests[slot];
+        sent.updateOperation(sequence, started);
+        // Capture per-operation identity before admission can release the reused request DTO.
+        String expectedSequence = sent.sequence();
+        String expectedCorrelationId = sent.correlationId();
+        ZLinkRequestStage<PerfEchoReply> stage;
+        try {
+            stage =
+                    client.requestToChannel(config.channelName(), sent)
+                            .timeout(measurement.callTimeoutFrom(started))
+                            .submit(PerfEchoReply.class);
+        } catch (RuntimeException error) {
+            long terminal = PerfClock.now();
+            sink.enqueueAndRelease(
+                    slot, () -> measurement.completeOperation(started, error, terminal));
+            return true;
+        }
+        stage.whenComplete(
+                (reply, error) -> {
+                    long terminal = PerfClock.now();
+                    sink.enqueue(
+                            () -> {
+                                if (error == null) {
+                                    try {
+                                        PayloadPattern.validateIdentity(
+                                                sent,
+                                                reply,
+                                                expectedSequence,
+                                                expectedCorrelationId);
+                                        measurement.pattern().validate(reply.payload());
+                                        measurement.completeOperation(started, null, terminal);
+                                    } catch (RuntimeException invalid) {
+                                        measurement.completeOperation(started, invalid, terminal);
+                                    }
+                                } else {
+                                    measurement.completeOperation(started, error, terminal);
+                                }
+                            });
+                });
+        stage.admitted()
+                .handle(
+                        (ignored, error) -> {
+                            sink.releaseSlot(slot);
+                            return null;
+                        });
+        return true;
     }
 
     private Optional<CompletionLoop.Iteration<PerfEchoReply>> issue(int stream) {
@@ -263,32 +354,21 @@ public final class ChannelEchoOnlyScenario {
             return Optional.empty();
         }
         long sequence = sequences.incrementAndGet(stream);
-        PerfEchoRequest request =
-                comparison
-                        ? comparisonRequests[stream]
-                        : measurement.request(stream, sequence, false);
+        PerfEchoRequest request = measurement.request(stream, sequence, false);
         long started =
                 measurement.beginOperation("send".equals(config.mode()) ? "send" : "request");
         if (started < 0) {
             return Optional.empty();
         }
-        if (comparison) {
-            request.updateOperation(sequence, started);
-        }
-        PerfEchoRequest sent = comparison ? request : request.withSentTicks(started);
-        // Capture per-operation identity before admission can release the reused request DTO.
+        PerfEchoRequest sent = request.withSentTicks(started);
         String expectedSequence = sent.sequence();
         String expectedCorrelationId = sent.correlationId();
         CompletionStage<PerfEchoReply> call;
         try {
             call =
-                    comparison && "send".equals(config.mode())
-                            ? client.sendToChannel(config.channelName(), sent)
-                                    .submit()
-                                    .thenApply(ignored -> null)
-                            : client.requestToChannel(config.channelName(), sent)
-                                    .timeout(measurement.callTimeout())
-                                    .submit(PerfEchoReply.class);
+                    client.requestToChannel(config.channelName(), sent)
+                            .timeout(measurement.callTimeout())
+                            .submit(PerfEchoReply.class);
         } catch (RuntimeException error) {
             call = CompletableFuture.failedFuture(error);
         }
@@ -298,14 +378,12 @@ public final class ChannelEchoOnlyScenario {
                         (reply, error) -> {
                             if (error == null) {
                                 try {
-                                    if (!(comparison && "send".equals(config.mode()))) {
-                                        PayloadPattern.validateIdentity(
-                                                sent,
-                                                reply,
-                                                expectedSequence,
-                                                expectedCorrelationId);
-                                        measurement.pattern().validate(reply.payload());
-                                    }
+                                    PayloadPattern.validateIdentity(
+                                            sent,
+                                            reply,
+                                            expectedSequence,
+                                            expectedCorrelationId);
+                                    measurement.pattern().validate(reply.payload());
                                     measurement.completeOperation(started);
                                 } catch (RuntimeException invalid) {
                                     measurement.completeOperation(started, invalid);

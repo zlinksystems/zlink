@@ -43,7 +43,7 @@ class KotlinChannelEchoHandler(private val measurement: Measurement) :
         try {
             measurement.validateRequest(request)
             val reply = PayloadPattern.reply(request, received)
-            measurement.recordReply(request)
+            measurement.recordReply(request, received)
             if (measurement.phase() == "setup") {
                 measurement.setupEvidence(listOf(Evidence.of("typedProbeReply", "Kotlin suspending Channel request handler", request.correlationId())))
             }
