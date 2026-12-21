@@ -973,6 +973,53 @@ bool zlink::pipe_t::write_admitted_publish_frame (const msg_t *msg_)
 {
     if (unlikely (!write_state_ready_unlocked (NULL)))
         return false;
+
+    if (likely (!_registry_accounting && !_conflate
+                && (msg_->flags () & msg_t::more) == 0
+                && !msg_->is_delimiter () && _out_incomplete_bytes == 0
+                && _out_incomplete_payload_bytes == 0
+                && !_out_multipart_started_empty
+                && !_out_owner_message_started
+                && !_out_owner_message_start_pending)) {
+        const uint64_t max_message_bytes =
+          _max_message_bytes.load (std::memory_order_acquire);
+        const uint64_t payload_bytes = static_cast<uint64_t> (msg_->size ());
+        const uint64_t frame_bytes = frame_accounted_bytes (msg_);
+        if (unlikely (frame_bytes == UINT64_MAX
+                      || (max_message_bytes != 0
+                          && payload_bytes > max_message_bytes))) {
+            errno = EMSGSIZE;
+            return false;
+        }
+
+        _out_pipe->write (*msg_, false);
+        const uint64_t bytes_written =
+          _bytes_written.load (std::memory_order_acquire);
+        const uint64_t hwm =
+          _out_planned_hwm->load (std::memory_order_acquire);
+        if (hwm > 0 && frame_bytes > hwm
+            && counted_pending_message_ref (*msg_)
+            && !_transport_pair_write_held) {
+            const uint64_t peers_bytes_read =
+              _peers_bytes_read.load (std::memory_order_acquire);
+            if (bytes_written <= peers_bytes_read)
+                record_oversize_message_admission (frame_bytes);
+        }
+        const uint64_t msgs_written =
+          _msgs_written.load (std::memory_order_acquire);
+        const uint64_t new_bytes_written =
+          UINT64_MAX - bytes_written < frame_bytes
+            ? UINT64_MAX : bytes_written + frame_bytes;
+        uint64_t new_msgs_written = msgs_written;
+        if (!msg_->is_routing_id () && !msg_->is_credential ())
+            ++new_msgs_written;
+        publish_outbound_ledger_unlocked (new_msgs_written,
+                                          new_bytes_written);
+        _out_complete_record_pending = true;
+        flush_unlocked ();
+        return true;
+    }
+
     if (!write_message_unlocked (msg_, pipe_write_unchecked))
         return false;
     if ((msg_->flags () & msg_t::more) == 0)
