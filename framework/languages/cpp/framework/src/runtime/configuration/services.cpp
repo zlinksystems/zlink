@@ -6,6 +6,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <mutex>
 #include <unordered_map>
 #include <utility>
@@ -81,8 +82,23 @@ class service_instance_store_t
 
     std::shared_ptr<void> track (std::shared_ptr<void> instance)
     {
-        instances.push_back (std::move (instance));
-        return instances.back ();
+        instances.emplace_back (std::move (instance));
+        return instances.back ().shared;
+    }
+
+    void *acquire_inline_dispatch_slot () noexcept
+    {
+        if (inline_slot_used)
+            return nullptr;
+        inline_slot_used = true;
+        return inline_storage;
+    }
+
+    void release_inline_dispatch_slot () noexcept { inline_slot_used = false; }
+
+    void commit_inline_dispatch_instance (void *ptr, void (*destroy) (void *) noexcept)
+    {
+        instances.emplace_back (ptr, destroy);
     }
 
     void clear () noexcept
@@ -92,15 +108,55 @@ class service_instance_store_t
         while (!instances.empty ()) {
             instances.pop_back ();
         }
+        inline_slot_used = false;
     }
 
   private:
+    struct tracked_instance_t
+    {
+        std::shared_ptr<void> shared;
+        void *inline_ptr = nullptr;
+        void (*destroy) (void *) noexcept = nullptr;
+
+        explicit tracked_instance_t (std::shared_ptr<void> s) noexcept : shared (std::move (s)) {}
+        tracked_instance_t (void *ptr, void (*fn) (void *) noexcept) noexcept :
+            inline_ptr (ptr), destroy (fn)
+        {
+        }
+        ~tracked_instance_t () noexcept
+        {
+            if (destroy && inline_ptr) {
+                destroy (inline_ptr);
+            }
+        }
+        tracked_instance_t (const tracked_instance_t &) = delete;
+        tracked_instance_t &operator= (const tracked_instance_t &) = delete;
+        tracked_instance_t (tracked_instance_t &&other) noexcept :
+            shared (std::move (other.shared)),
+            inline_ptr (std::exchange (other.inline_ptr, nullptr)),
+            destroy (std::exchange (other.destroy, nullptr))
+        {
+        }
+        tracked_instance_t &operator= (tracked_instance_t &&other) noexcept
+        {
+            if (this != &other) {
+                if (destroy && inline_ptr) {
+                    destroy (inline_ptr);
+                }
+                shared = std::move (other.shared);
+                inline_ptr = std::exchange (other.inline_ptr, nullptr);
+                destroy = std::exchange (other.destroy, nullptr);
+            }
+            return *this;
+        }
+    };
+
     using instance_index_t = std::unordered_map<std::type_index, std::size_t>;
 
     std::shared_ptr<void> find_in (const instance_index_t &index, std::type_index type) const
     {
         const auto found = index.find (type);
-        return found == index.end () ? nullptr : instances[found->second];
+        return found == index.end () ? nullptr : instances[found->second].shared;
     }
 
     std::shared_ptr<void>
@@ -108,11 +164,11 @@ class service_instance_store_t
     {
         const auto found = index.find (type);
         if (found != index.end ()) {
-            return instances[found->second];
+            return instances[found->second].shared;
         }
 
         const auto instance_index = instances.size ();
-        instances.push_back (std::move (instance));
+        instances.emplace_back (std::move (instance));
         try {
             index.emplace (type, instance_index);
         }
@@ -120,12 +176,14 @@ class service_instance_store_t
             instances.pop_back ();
             throw;
         }
-        return instances.back ();
+        return instances.back ().shared;
     }
 
     instance_index_t instances_by_type;
     instance_index_t framework_dependencies_by_type;
-    std::vector<std::shared_ptr<void>> instances;
+    std::vector<tracked_instance_t> instances;
+    alignas (std::max_align_t) std::byte inline_storage[inline_dispatch_slot_size]{};
+    bool inline_slot_used = false;
 };
 
 class service_registry_t
@@ -303,11 +361,60 @@ class service_scope_state_t
     {
     }
 
+    void reset (bool scoped_context_, service_scope_kind_t kind_) noexcept
+    {
+        scoped_context = scoped_context_;
+        kind = kind_;
+        closed = false;
+    }
+
     bool scoped_context;
     service_scope_kind_t kind;
     bool closed = false;
     service_instance_store_t instances;
 };
+
+namespace
+{
+struct scope_state_pool_t
+{
+    static constexpr std::size_t max_entries = 16;
+    std::vector<std::shared_ptr<service_scope_state_t>> items;
+    bool alive = true;
+
+    ~scope_state_pool_t () noexcept
+    {
+        alive = false;
+        items.clear ();
+    }
+};
+
+scope_state_pool_t &current_scope_pool () noexcept
+{
+    thread_local scope_state_pool_t pool;
+    return pool;
+}
+
+std::shared_ptr<service_scope_state_t> acquire_scope_state (service_scope_kind_t kind)
+{
+    auto &pool = current_scope_pool ();
+    if (pool.alive && !pool.items.empty ()) {
+        auto state = std::move (pool.items.back ());
+        pool.items.pop_back ();
+        state->reset (true, kind);
+        return state;
+    }
+    return std::make_shared<service_scope_state_t> (true, kind);
+}
+
+void recycle_scope_state (std::shared_ptr<service_scope_state_t> state) noexcept
+{
+    auto &pool = current_scope_pool ();
+    if (pool.alive && pool.items.size () < scope_state_pool_t::max_entries) {
+        pool.items.push_back (std::move (state));
+    }
+}
+} // namespace
 
 } // namespace zlink::framework::detail
 
@@ -363,8 +470,20 @@ void detail::service_scope_access_t::release_store_instances (service_provider_t
 service_provider_t detail::service_scope_access_t::create_child (service_provider_t &provider,
                                                                  service_scope_kind_t kind)
 {
-    return service_provider_t (provider._registry,
-                               std::make_shared<service_scope_state_t> (true, kind));
+    return service_provider_t (provider._registry, detail::acquire_scope_state (kind));
+}
+
+void detail::service_scope_access_t::close_and_recycle (service_provider_t &provider) noexcept
+{
+    if (!provider._scope)
+        return;
+    const bool recyclable = provider._scope->scoped_context && !provider._scope->closed
+                            && provider._scope.use_count () == 1;
+    provider._scope->closed = true;
+    provider._scope->instances.clear ();
+    if (recyclable) {
+        detail::recycle_scope_state (std::move (provider._scope));
+    }
 }
 
 detail::service_scope_kind_t
@@ -443,6 +562,29 @@ std::shared_ptr<void> service_provider_t::own_dispatch_instance (std::shared_ptr
     return _scope->instances.track (std::move (instance));
 }
 
+void *service_provider_t::acquire_inline_dispatch_slot () noexcept
+{
+    if (is_closed ())
+        return nullptr;
+    return _scope->instances.acquire_inline_dispatch_slot ();
+}
+
+void service_provider_t::release_inline_dispatch_slot () noexcept
+{
+    if (_scope)
+        _scope->instances.release_inline_dispatch_slot ();
+}
+
+void service_provider_t::commit_inline_dispatch_instance (void *ptr,
+                                                          void (*destroy) (void *) noexcept)
+{
+    if (is_closed ()) {
+        throw detail::make_boundary_exception (detail::boundary_error_t::shutdown,
+                                               "service provider is closed");
+    }
+    _scope->instances.commit_inline_dispatch_instance (ptr, destroy);
+}
+
 std::shared_ptr<void> service_provider_t::cached_framework_dependency (std::type_index type)
 {
     if (is_closed ()) {
@@ -479,7 +621,7 @@ detail::service_scope_t &detail::service_scope_t::operator= (service_scope_t &&)
 
 void detail::service_scope_t::close () noexcept
 {
-    _provider.close ();
+    service_scope_access_t::close_and_recycle (_provider);
 }
 
 detail::service_scope_kind_t detail::service_scope_t::kind () const noexcept

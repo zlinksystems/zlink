@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <new>
 #include <optional>
 #include <typeindex>
 #include <type_traits>
@@ -85,6 +86,9 @@ class service_provider_t
     std::shared_ptr<void> resolve (std::type_index type, bool required);
     std::shared_ptr<void> try_resolve (std::type_index type);
     std::shared_ptr<void> own_dispatch_instance (std::shared_ptr<void> instance);
+    void *acquire_inline_dispatch_slot () noexcept;
+    void release_inline_dispatch_slot () noexcept;
+    void commit_inline_dispatch_instance (void *ptr, void (*destroy) (void *) noexcept);
     std::shared_ptr<void> cached_framework_dependency (std::type_index type);
     std::shared_ptr<void> cache_framework_dependency (std::type_index type,
                                                       std::shared_ptr<void> instance);
@@ -249,6 +253,7 @@ namespace detail
 {
 
 inline constexpr std::size_t max_injected_constructor_arity = 12;
+inline constexpr std::size_t inline_dispatch_slot_size = 256;
 
 template <typename T> struct any_but_t
 {
@@ -316,11 +321,48 @@ template <typename T> std::shared_ptr<T> make_injected_shared (service_provider_
                                     std::make_index_sequence<injected_constructor_arity<T> ()>{});
 }
 
+template <typename T, std::size_t... I>
+T *construct_injected_at (void *slot, service_provider_t &provider, std::index_sequence<I...>)
+{
+    return ::new (slot) T ((static_cast<void> (I), ctor_injector_t<T>{provider})...);
+}
+
+template <typename T> void destroy_dispatch_instance (void *ptr) noexcept
+{
+    static_cast<T *> (ptr)->~T ();
+}
+
 // Spec 06 §10: every dispatch creates its handler, filter and channel owner from the
 // constructor in the dispatch scope, which owns it until the scope closes. How the
 // application registered the type does not change that.
 template <typename T> T &create_dispatch_instance (service_provider_t &provider)
 {
+    if constexpr (sizeof (T) <= inline_dispatch_slot_size
+                  && alignof (T) <= alignof (std::max_align_t)) {
+        if (void *slot = provider.acquire_inline_dispatch_slot ()) {
+            struct slot_guard_t
+            {
+                service_provider_t &provider;
+                bool committed = false;
+                ~slot_guard_t () noexcept
+                {
+                    if (!committed)
+                        provider.release_inline_dispatch_slot ();
+                }
+            } guard{provider};
+            T *instance = construct_injected_at<T> (
+              slot, provider, std::make_index_sequence<injected_constructor_arity<T> ()>{});
+            try {
+                provider.commit_inline_dispatch_instance (instance, &destroy_dispatch_instance<T>);
+            }
+            catch (...) {
+                instance->~T ();
+                throw;
+            }
+            guard.committed = true;
+            return *instance;
+        }
+    }
     auto instance = make_injected_shared<T> (provider);
     provider.own_dispatch_instance (instance);
     return *instance;
