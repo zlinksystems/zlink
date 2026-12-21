@@ -1025,10 +1025,12 @@ void test_inproc_manual_hwm_preserved_across_connect_bind_order ()
 //  When only the binder sets ZLINK_OPT_CONFLATE, both connect-before-bind and
 //  direct connect-after-bind follow the connector's conflate rule
 //  (socket_base_endpoint.cpp:306) so neither order zeros the connector's HWM.
+//  Disable auto-HWM so the planner cannot mask an erroneous set_hwms(0, 0).
 void test_inproc_binder_only_conflate_matches_connect_bind_order ()
 {
     void *ctx = get_test_context ();
-    configure (ctx, ample_budget, long_debounce_ms);
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_ctx_set (ctx, ZLINK_CTX_OPT_AUTO_HWM_ENABLE, 0));
     const uint64_t manual_sndhwm = 192ull * kib;
     const uint64_t manual_rcvhwm = 160ull * kib;
     const int conflate = 1;
