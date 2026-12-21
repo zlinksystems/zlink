@@ -44,11 +44,13 @@ class offload_executor_t
     }
 
     explicit offload_executor_t (std::size_t worker_count = 1,
-                                 std::string thread_name = "zlink-offload");
+                                 std::string thread_name = "zlink-offload",
+                                 std::size_t max_batch_parallelism = 0);
     offload_executor_t (std::size_t min_worker_count,
                         std::size_t max_worker_count,
                         std::chrono::milliseconds idle_timeout,
-                        std::string thread_name = "zlink-offload");
+                        std::string thread_name = "zlink-offload",
+                        std::size_t max_batch_parallelism = 0);
     virtual ~offload_executor_t ();
 
     offload_executor_t (const offload_executor_t &) = delete;
@@ -145,6 +147,11 @@ class offload_executor_t
         worker_t *previous_idle = nullptr;
         worker_t *next_idle = nullptr;
     };
+    struct retired_worker_joiner_t
+    {
+        std::vector<std::shared_ptr<worker_t>> workers;
+        ~retired_worker_joiner_t ();
+    };
     static thread_local offload_executor_t *_publishing_executor;
     bool try_submit_application (work_t work);
     bool publishing_role () const noexcept;
@@ -158,9 +165,9 @@ class offload_executor_t
     void worker_loop (worker_t &worker);
     bool application_queue_empty_locked () const noexcept;
     void complete_work_locked ();
-    void start_worker_locked ();
+    void start_worker_locked (std::vector<std::shared_ptr<worker_t>> &retired_workers);
     void retire_current_worker_locked ();
-    void join_retired_workers_locked ();
+    void take_retired_workers_locked (std::vector<std::shared_ptr<worker_t>> &out);
 
     mutable std::mutex _mutex;
     std::condition_variable _empty;
@@ -171,6 +178,7 @@ class offload_executor_t
     std::vector<std::stop_source *> _active_cancellations;
     std::size_t _min_worker_count = 1;
     std::size_t _max_worker_count = 1;
+    std::size_t _max_batch_parallelism = 2;
     std::chrono::milliseconds _idle_timeout{0};
     std::string _thread_name;
     bool _stopping = false;

@@ -52,7 +52,7 @@ namespace
 {
 constexpr std::size_t channel_handler_worker_limit = 8;
 constexpr std::chrono::milliseconds channel_poll_interval{50};
-constexpr std::chrono::milliseconds channel_worker_idle_timeout{100};
+constexpr std::chrono::milliseconds channel_worker_idle_timeout{std::chrono::seconds (30)};
 void report_dispatch_failure (const detail::channel_runtime_t &runtime,
                               const std::string &channel_name,
                               const messaging::message_parts_t &parts,
@@ -93,8 +93,7 @@ class channel_host_service_t::server_loop_t
 
     static std::unique_ptr<offload_executor_t> make_handler_executor ()
     {
-        const auto workers = static_cast<std::size_t> (
-          std::max (1u, ::zlink::framework::runtime::available_processor_count ()));
+        const auto workers = ::zlink::framework::runtime::default_channel_handler_worker_count ();
         return std::make_unique<offload_executor_t> (
           0, std::min<std::size_t> (workers, channel_handler_worker_limit),
           channel_worker_idle_timeout, "zlink-channel-server");
@@ -678,8 +677,8 @@ class channel_host_service_t::subscriber_loop_t
         detail::apply_common_channel_socket_options (*_subscriber, _capability);
         fanout::apply_fanout_subscriptions (*_subscriber, _capability.subscription_topics);
         apply_runtime_connections ();
-        const auto hardware_workers = static_cast<std::size_t> (
-          std::max (1u, ::zlink::framework::runtime::available_processor_count ()));
+        const auto hardware_workers =
+          ::zlink::framework::runtime::default_channel_handler_worker_count ();
         const auto max_handler_workers = std::max<std::size_t> (
           1, std::min<std::size_t> (hardware_workers, channel_handler_worker_limit));
         _handler_executor = std::make_unique<offload_executor_t> (

@@ -3,13 +3,18 @@
 #undef NDEBUG
 #endif
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/utils/available_processor_count.hpp"
 #include "allocation_counter.hpp"
 
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <future>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
+#include <unordered_set>
 #if defined(__unix__)
 #include <sys/wait.h>
 #include <unistd.h>
@@ -332,6 +337,136 @@ void receive_role_exception_terminates ()
     assert (WIFEXITED (status) && WEXITSTATUS (status) == 73);
 #endif
 }
+
+struct retired_thread_dtor_state_t
+{
+    std::atomic_bool armed{false};
+    std::atomic_bool entered_once{false};
+    std::promise<void> dtor_entered;
+    std::shared_future<void> release_dtor;
+};
+
+struct retired_thread_dtor_guard_t
+{
+    retired_thread_dtor_state_t *state = nullptr;
+    ~retired_thread_dtor_guard_t ()
+    {
+        if (state && state->armed.load (std::memory_order_acquire)
+            && !state->entered_once.exchange (true, std::memory_order_acq_rel)) {
+            state->dtor_entered.set_value ();
+            state->release_dtor.wait ();
+        }
+    }
+};
+
+void retired_worker_join_does_not_block_mutex ()
+{
+    rt::offload_executor_t executor (1, 2, 20ms);
+    std::promise<void> release_dtor_promise;
+    retired_thread_dtor_state_t dtor_state;
+    dtor_state.release_dtor = release_dtor_promise.get_future ().share ();
+    auto dtor_entered = dtor_state.dtor_entered.get_future ();
+    dtor_state.armed.store (true, std::memory_order_release);
+
+    std::atomic_int entered_both{0};
+    std::promise<void> both_entered;
+    auto both_entered_future = both_entered.get_future ();
+    std::promise<void> release_both;
+    auto release_both_future = release_both.get_future ().share ();
+
+    for (int i = 0; i < 2; ++i) {
+        assert (executor.try_submit ([&] {
+            thread_local retired_thread_dtor_guard_t guard;
+            guard.state = &dtor_state;
+            if (entered_both.fetch_add (1, std::memory_order_acq_rel) == 1)
+                both_entered.set_value ();
+            release_both_future.wait ();
+        }));
+    }
+    await (both_entered_future);
+    assert (executor.live_worker_count () == 2);
+    release_both.set_value ();
+
+    await (dtor_entered);
+    await ([&] { return executor.live_worker_count () == 1; });
+
+    std::promise<void> blocker_entered;
+    auto blocker_entered_future = blocker_entered.get_future ();
+    std::promise<void> release_blocker;
+    auto release_blocker_future = release_blocker.get_future ().share ();
+    assert (executor.try_submit ([&] {
+        blocker_entered.set_value ();
+        release_blocker_future.wait ();
+    }));
+    await (blocker_entered_future);
+
+    std::atomic_bool t1_started{false};
+    std::thread t1 ([&] {
+        t1_started.store (true, std::memory_order_release);
+        assert (executor.try_submit ([] {}));
+    });
+    await ([&] { return t1_started.load (std::memory_order_acquire); });
+    std::this_thread::sleep_for (20ms);
+
+    std::promise<std::size_t> t2_done;
+    auto t2_future = t2_done.get_future ();
+    std::thread t2 ([&] { t2_done.set_value (executor.live_worker_count ()); });
+    const bool t2_returned = t2_future.wait_for (500ms) == std::future_status::ready;
+
+    dtor_state.armed.store (false, std::memory_order_release);
+    release_dtor_promise.set_value ();
+    release_blocker.set_value ();
+    t2.join ();
+    t1.join ();
+    executor.drain ();
+
+    assert (t2_returned && "live_worker_count() blocked while retired worker join() waited");
+}
+
+void default_worker_budget_respects_s1_invariant ()
+{
+    constexpr std::size_t core_io_threads = 4;
+    constexpr std::array<std::size_t, 6> cpu_counts{1, 2, 4, 8, 12, 32};
+    for (const auto cpus : cpu_counts) {
+        const auto expected_cap =
+          std::max<std::size_t> (2, cpus > core_io_threads ? cpus - core_io_threads : 0);
+        const auto budget = rt::default_framework_worker_budget (cpus, core_io_threads);
+        const auto completion = rt::default_completion_worker_count (cpus, core_io_threads);
+        const auto channel = rt::default_channel_handler_worker_count (cpus, core_io_threads);
+        assert (budget <= expected_cap);
+        assert (completion >= 1);
+        assert (channel >= 1);
+        assert (completion + channel == budget);
+    }
+}
+
+void dispatch_pending_respects_max_batch_parallelism ()
+{
+    constexpr std::size_t worker_count = 8;
+    constexpr std::size_t max_parallel = 2;
+    constexpr std::size_t item_count = 32;
+
+    rt::offload_executor_t executor (worker_count, worker_count, 0ms, "s2-batch-cap", max_parallel);
+    std::mutex threads_mutex;
+    std::unordered_set<std::thread::id> worker_threads;
+    std::atomic_size_t executed{0};
+
+    for (std::size_t i = 0; i < item_count; ++i) {
+        assert (executor.try_submit_internal ([&] {
+            {
+                std::lock_guard lock (threads_mutex);
+                worker_threads.insert (std::this_thread::get_id ());
+            }
+            std::this_thread::sleep_for (1ms);
+            executed.fetch_add (1, std::memory_order_relaxed);
+        }));
+    }
+    await ([&] { return executed.load () == item_count; });
+    executor.drain ();
+
+    assert (executed.load () == item_count);
+    assert (worker_threads.size () <= max_parallel);
+}
 } // namespace
 
 int main ()
@@ -348,4 +483,7 @@ int main ()
     receive_role_exception_terminates ();
     roles_precede_application_queue ();
     empty_role_list_preserves_retirement_and_internal_drain ();
+    retired_worker_join_does_not_block_mutex ();
+    default_worker_budget_respects_s1_invariant ();
+    dispatch_pending_respects_max_batch_parallelism ();
 }
