@@ -1226,6 +1226,108 @@ void test_received_rid_clears_trailing_bytes_when_shrinking ()
     test_context_socket_close (dealer_long);
     test_context_socket_close (router);
 }
+
+//  C-2a: a TCP DEALER receiving single-part DATA directly via zlink_recv
+//  skips the blocked reclassify inside dealer_t::recvpipe() while the hold
+//  is active and releases the hold in-turn right after reading the frame, so
+//  head reclassification runs at most once per delivered record and a
+//  subsequent REPLY behind DATA still routes solely to zlink_completion_recv.
+void test_tcp_dealer_single_part_releases_hold_in_turn_and_keeps_reply_private ()
+{
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (router);
+    configure_basic_socket (dealer);
+
+    char endpoint[MAX_SOCKET_STRING];
+    test_bind (router, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, endpoint));
+
+    zlink::socket_base_t *const dealer_core = as_socket_handle (dealer).socket;
+    TEST_ASSERT_NOT_NULL (dealer_core);
+
+    send_single_str (dealer, "tcp-c2a-hello");
+
+    const zlink_routing_id_t *src = NULL;
+    zlink_reply_token_t tok = 0;
+    zlink_msg_t rparts[4];
+    size_t rcount = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    zlink_routing_id_t dealer_rid = *src;
+    zlink_multipart_close (rparts, rcount);
+
+    // Prime one message so attach-time reclassify is complete before sampling.
+    send_rid_single_str (router, &dealer_rid, "tcp-prime");
+    recv_single_expect (dealer, "tcp-prime");
+    TEST_ASSERT_FALSE (dealer_core->public_part_receive_delivery_hold_active ());
+
+    // Send all 4 messages before draining so we isolate the per-receive
+    // reclassify count (exactly 1 per record, no blocked recvpipe call).
+    const int n_msgs = 4;
+    for (int i = 0; i < n_msgs; ++i)
+        send_rid_single_str (router, &dealer_rid, "tcp-data");
+    msleep (50);
+    const uint64_t reclassify_before =
+      dealer_core->test_reclassify_application_head_count ();
+    for (int i = 0; i < n_msgs; ++i) {
+        recv_single_expect (dealer, "tcp-data");
+        TEST_ASSERT_FALSE (
+          dealer_core->public_part_receive_delivery_hold_active ());
+    }
+    const uint64_t reclassify_delta =
+      dealer_core->test_reclassify_application_head_count () - reclassify_before;
+    TEST_ASSERT_EQUAL_UINT64 (static_cast<uint64_t> (n_msgs), reclassify_delta);
+
+    // Verify REPLY ordering invariant on the same TCP DEALER.
+    zlink_msg_t req;
+    init_msg_str (&req, "TCP-REQ-1");
+    zlink_completion_id_t cid = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_request (dealer, NULL, &req, 1, ZLINK_SEND_FLAGS_NONE, 2000, NULL,
+                     &cid));
+    (void) zlink_msg_close (&req);
+
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_TRUE (tok != 0);
+    zlink_multipart_close (rparts, rcount);
+
+    send_rid_single_str (router, &dealer_rid, "TCP-DATA-1");
+    zlink_msg_t rep;
+    init_msg_str (&rep, "TCP-REPLY-1");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK, zlink_reply (router, &dealer_rid, tok, &rep, 1));
+    (void) zlink_msg_close (&rep);
+    send_rid_single_str (router, &dealer_rid, "TCP-DATA-2");
+
+    recv_single_expect (dealer, "TCP-DATA-1");
+    TEST_ASSERT_FALSE (dealer_core->public_part_receive_delivery_hold_active ());
+
+    zlink_completion_t completion;
+    memset (&completion, 0, sizeof (completion));
+    completion.struct_size = sizeof (completion);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_completion_recv (dealer, &completion, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_REQUEST, completion.kind);
+    TEST_ASSERT_EQUAL_UINT64 (cid, completion.completion_id);
+    TEST_ASSERT_EQUAL_INT (ZLINK_REQUEST_OK, completion.request_result);
+    TEST_ASSERT_EQUAL_UINT (1, completion.reply_part_count);
+    TEST_ASSERT_TRUE (msg_equals (&completion.reply_parts[0], "TCP-REPLY-1"));
+    zlink_completion_close (&completion);
+
+    recv_single_expect (dealer, "TCP-DATA-2");
+    TEST_ASSERT_FALSE (dealer_core->public_part_receive_delivery_hold_active ());
+
+    test_context_socket_close (dealer);
+    test_context_socket_close (router);
+}
 } // namespace
 
 int main ()
@@ -1246,5 +1348,6 @@ int main ()
     RUN_TEST (test_inproc_router_attaching_tcp_peer_keeps_control_frame_private);
     RUN_TEST (test_router_peerless_pipe_marks_private_inbound);
     RUN_TEST (test_received_rid_clears_trailing_bytes_when_shrinking);
+    RUN_TEST (test_tcp_dealer_single_part_releases_hold_in_turn_and_keeps_reply_private);
     return UNITY_END ();
 }
