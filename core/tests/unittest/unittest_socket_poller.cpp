@@ -239,32 +239,39 @@ void test_socket_notification_registration_transitions_and_shared_owner ()
     zlink_poller_event_t event;
     zlink_config_result_t error = ZLINK_CONFIG_OK;
 
-    // 0 -> 2 on first and second (shared signaler owner)
+    // 0 -> 3 on first and second (shared signaler owner)
     TEST_ASSERT_SUCCESS_ERRNO (zlink_poller_add (first, sockets[0], NULL, ZLINK_POLLIN));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_poller_add (first, sockets[1], NULL, ZLINK_POLLIN));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_poller_add (first, sockets[2], NULL, ZLINK_POLLIN));
     TEST_ASSERT_EQUAL_INT (0, zlink_poller_wait (first, &event, 1, 0, &error));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, error);
 
     TEST_ASSERT_SUCCESS_ERRNO (zlink_poller_add (second, sockets[0], NULL, ZLINK_POLLIN));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_poller_add (second, sockets[2], NULL, ZLINK_POLLIN));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_poller_add (second, sockets[3], NULL, ZLINK_POLLIN));
     TEST_ASSERT_EQUAL_INT (0, zlink_poller_wait (second, &event, 1, 0, &error));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, error);
 
-    // 2 -> 1 -> 2 on first
+    // 3 -> 2 -> 1 -> 3 on first
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_poller_remove (first, sockets[2]));
+    TEST_ASSERT_EQUAL_INT (0, zlink_poller_wait (first, &event, 1, 0, &error));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, error);
+
     TEST_ASSERT_SUCCESS_ERRNO (zlink_poller_remove (first, sockets[1]));
     TEST_ASSERT_EQUAL_INT (0, zlink_poller_wait (first, &event, 1, 0, &error));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, error);
 
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_poller_add (first, sockets[1], NULL, ZLINK_POLLIN));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_poller_add (first, sockets[3], NULL, ZLINK_POLLIN));
     TEST_ASSERT_EQUAL_INT (0, zlink_poller_wait (first, &event, 1, 0, &error));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, error);
 
-    // 2 -> 1 -> 2 on first (dropping shared socket[0], then adding socket[1])
+    // 3 -> 2 -> 3 on first (dropping shared socket[0], then adding socket[2])
     TEST_ASSERT_SUCCESS_ERRNO (zlink_poller_remove (first, sockets[0]));
     TEST_ASSERT_EQUAL_INT (0, zlink_poller_wait (first, &event, 1, 0, &error));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, error);
 
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_poller_add (first, sockets[1], NULL, ZLINK_POLLIN));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_poller_add (first, sockets[2], NULL, ZLINK_POLLIN));
     TEST_ASSERT_EQUAL_INT (0, zlink_poller_wait (first, &event, 1, 0, &error));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, error);
 
@@ -359,9 +366,9 @@ void test_shared_only_poller_preserves_primary_edge_and_transitions ()
     void *poller = zlink_poller_new ();
     TEST_ASSERT_NOT_NULL (poller);
 
-    void *receivers[2];
-    void *senders[2];
-    for (size_t i = 0; i < 2; ++i) {
+    void *receivers[3];
+    void *senders[3];
+    for (size_t i = 0; i < 3; ++i) {
         char endpoint[64];
         snprintf (endpoint, sizeof (endpoint), "inproc://poller-primary-%zu", i);
         receivers[i] = zlink_socket (ctx, ZLINK_SOCKET_PAIR);
@@ -489,7 +496,7 @@ void test_shared_only_poller_preserves_primary_edge_and_transitions ()
 
     watched_primary_fd = zlink::retired_fd;
     TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_poller_destroy (&poller));
-    for (size_t i = 0; i < 2; ++i) {
+    for (size_t i = 0; i < 3; ++i) {
         TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (receivers[i]));
         TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (senders[i]));
     }

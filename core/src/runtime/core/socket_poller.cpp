@@ -304,7 +304,11 @@ int zlink::socket_poller_t::rebuild ()
 
         mailbox_t *const mailbox =
           static_cast<mailbox_t *> (it->socket->get_mailbox ());
-        if (socket_wait_count >= 2) {
+        // Keep 1-2 socket pollers (e.g. single-socket and data+completion pairs)
+        // on direct primary descriptors; switch multi-socket pollers (3+) to the
+        // shared coalescing signaler to avoid per-socket eventfd write storms.
+        const size_t shared_signaler_socket_threshold = 3;
+        if (socket_wait_count >= shared_signaler_socket_threshold) {
             if (!ensure_socket_signaler () || !_socket_signaler->valid ()) {
                 const int saved_errno = errno ? errno : EMFILE;
                 unregister_socket_notifications ();
