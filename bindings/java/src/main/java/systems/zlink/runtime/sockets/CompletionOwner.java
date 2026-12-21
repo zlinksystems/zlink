@@ -243,6 +243,72 @@ final class CompletionOwner implements AutoCloseable {
         closeParts(parts);
     }
 
+    void submitReplyBytes(byte[] targetBytes, long token, List<Message> parts) {
+        validateRoutingIdBytes(targetBytes);
+        validateParts(parts);
+        MemorySegment handle = core.submitHandle();
+        NativeScratch scratch = NATIVE_SCRATCH.get();
+        MemorySegment nativeTarget = scratch.target;
+        NativeRoutingIds.writeBytes(nativeTarget, targetBytes);
+        long partSize = NativeLayouts.MESSAGE_LAYOUT.byteSize();
+        MemorySegment nativeParts = scratch.parts(parts.size());
+        int initialized = 0;
+        boolean submitted = false;
+        SubmitAttempt attempt;
+        try {
+            for (; initialized < parts.size(); initialized++) {
+                InternalAccess.messageCopyTo(parts.get(initialized),
+                    nativeParts.asSlice(partSize * initialized, partSize));
+            }
+            submitted = true;
+            attempt = submitNativeReply(handle, nativeTarget, token,
+                nativeParts, parts.size());
+        } finally {
+            if (!submitted && initialized != 0) {
+                NativeMessage.multipartClose(nativeParts, initialized);
+            }
+        }
+        requireSuccess(attempt);
+        closeParts(parts);
+    }
+
+    void submitReplyBytes(byte[] targetBytes, long token, Message part) {
+        validateRoutingIdBytes(targetBytes);
+        Objects.requireNonNull(part, "part");
+        MemorySegment handle = core.submitHandle();
+        NativeScratch scratch = NATIVE_SCRATCH.get();
+        MemorySegment nativeTarget = scratch.target;
+        NativeRoutingIds.writeBytes(nativeTarget, targetBytes);
+        long partSize = NativeLayouts.MESSAGE_LAYOUT.byteSize();
+        MemorySegment nativeParts = scratch.parts(1);
+        InternalAccess.messageCopyTo(part, nativeParts.asSlice(0, partSize));
+        SubmitAttempt attempt = submitNativeReply(handle, nativeTarget, token,
+            nativeParts, 1);
+        requireSuccess(attempt);
+        part.close();
+    }
+
+    private static SubmitAttempt submitNativeReply(
+            MemorySegment handle, MemorySegment nativeTarget, long replyToken,
+            MemorySegment nativeParts, int partCount) {
+        int rc = Native.reply(handle, nativeTarget, replyToken, nativeParts,
+            partCount);
+        if (rc != SubmitResult.OK.value()) {
+            return classifyFailure(SubmitResult.fromValue(rc), Native.errno(),
+                0L);
+        }
+        return IMMEDIATE_OK;
+    }
+
+    private static void validateRoutingIdBytes(byte[] targetBytes) {
+        Objects.requireNonNull(targetBytes, "value");
+        if (targetBytes.length > RoutingId.MAX_LENGTH) {
+            throw new IllegalArgumentException(
+                "routing id too long: " + targetBytes.length + " > "
+                    + RoutingId.MAX_LENGTH);
+        }
+    }
+
     /**
      * Submits a caller-owned DONT_WAIT send. A WRITABLE token needs no
      * continuation: Core ends it and the drain closes the unmatched record.

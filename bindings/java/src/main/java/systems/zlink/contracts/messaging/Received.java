@@ -667,6 +667,24 @@ public final class Received implements AutoCloseable {
         }
     }
 
+    private void submitReplySingle(Message part, SendFlags flags) {
+        Objects.requireNonNull(flags, "flags");
+        Objects.requireNonNull(part, "part");
+        if (!hasReplyToken
+            || (replySender == null && routedReplySender == null)) {
+            throw new ZlinkSubmitException(SubmitResult.INVALID_STATE);
+        }
+        try {
+            if (routedReplySender != null && routingIdBytes != null) {
+                routedReplySender.submit(routingIdBytes, replyTokenValue, part);
+                return;
+            }
+            replySender.accept(List.of(part), flags);
+        } catch (IllegalStateException ex) {
+            throw new ZlinkSubmitException(SubmitResult.TERMINATED);
+        }
+    }
+
     public SendOperation send() {
         return new SendBuilder();
     }
@@ -749,63 +767,43 @@ public final class Received implements AutoCloseable {
     }
 
     private final class ReplyBuilder implements ReplyOperation, ReplySubmitOperation {
-        private final BuilderParts parts = new BuilderParts();
+        private Message singlePart;
+        private ArrayList<Message> parts;
         private boolean submitted;
 
         @Override
         public ReplySubmitOperation message(Message part) {
             ensureNotSubmitted();
-            parts.add(part);
+            Objects.requireNonNull(part, "part");
+            if (parts != null) {
+                parts.add(part);
+            } else if (singlePart == null) {
+                singlePart = part;
+            } else {
+                parts = new ArrayList<>(4);
+                parts.add(singlePart);
+                parts.add(part);
+                singlePart = null;
+            }
             return this;
         }
 
         @Override
         public void submit() {
             ensureNotSubmitted();
-            if (parts.isEmpty())
+            if (singlePart == null && (parts == null || parts.isEmpty()))
                 throw new IllegalArgumentException("at least one message required");
             submitted = true;
-            submitReply(parts.asList(), SendFlags.NONE);
+            if (parts == null) {
+                submitReplySingle(singlePart, SendFlags.NONE);
+            } else {
+                submitReply(parts, SendFlags.NONE);
+            }
         }
 
         private void ensureNotSubmitted() {
             if (submitted)
                 throw new IllegalStateException("operation already submitted");
-        }
-    }
-
-    private static final class BuilderParts {
-        private Message singlePart;
-        private ArrayList<Message> parts;
-        private List<Message> view;
-
-        void add(Message part) {
-            Objects.requireNonNull(part, "part");
-            view = null;
-            if (parts != null) {
-                parts.add(part);
-                return;
-            }
-            if (singlePart == null) {
-                singlePart = part;
-                return;
-            }
-            parts = new ArrayList<>(4);
-            parts.add(singlePart);
-            parts.add(part);
-            singlePart = null;
-        }
-
-        boolean isEmpty() {
-            return singlePart == null && (parts == null || parts.isEmpty());
-        }
-
-        List<Message> asList() {
-            if (parts != null)
-                return parts;
-            if (view == null)
-                view = singlePart == null ? List.of() : List.of(singlePart);
-            return view;
         }
     }
 
