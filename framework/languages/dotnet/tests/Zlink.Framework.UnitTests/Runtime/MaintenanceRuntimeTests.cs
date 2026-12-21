@@ -953,6 +953,25 @@ public sealed class MaintenanceRuntimeTests
         Assert.Equal(ZLinkDrainForceReason.DeadlineExceeded, fixture.Executor.ForceStopReason);
     }
 
+    [Fact]
+    public async Task Shutdown_expired_before_drain_cancels_force_stop_with_deadline_token()
+    {
+        using var fixture = Create();
+        fixture.Runtime.MarkServing();
+        fixture.Executor.CancelForceStop = true;
+
+        var result = await fixture
+            .Runtime.ShutdownAsync(TimeSpan.FromTicks(1))
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, result.Outcome);
+        Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, result.Reason);
+        Assert.Equal(0, fixture.Executor.ExecuteCount);
+        Assert.Equal(1, fixture.Executor.ForceStopCount);
+        Assert.Equal(ZLinkDrainForceReason.DeadlineExceeded, fixture.Executor.ForceStopReason);
+    }
+
     private static Fixture Create(
         Func<
             ZLinkFrameworkRelocationMode,

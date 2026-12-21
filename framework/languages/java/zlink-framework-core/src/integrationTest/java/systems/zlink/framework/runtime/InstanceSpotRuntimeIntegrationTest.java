@@ -1371,7 +1371,7 @@ final class InstanceSpotRuntimeIntegrationTest {
                             args = args.clone();
                             var original = (ZLinkBackendSpot) args[2];
                             args[2] = observeSpot(original);
-                            if (args.length == 5) {
+                            if (args.length >= 5) {
                                 @SuppressWarnings("unchecked")
                                 var restore =
                                         (java.util.function.BiFunction<

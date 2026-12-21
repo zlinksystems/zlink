@@ -2,10 +2,16 @@ plugins {
     java
 }
 
-val bindingBuild = gradle.includedBuild("zlink-java")
 val generatedNativeResourcesDir = layout.buildDirectory.dir(
     "generated/zlink-native-resources/main",
 )
+val prepareZlinkErrnoResources by tasks.registering(Copy::class) {
+    into(layout.buildDirectory.dir("generated/zlink-errno-resources"))
+    from("../../common/errno") {
+        include("*.properties")
+        into("systems/zlink/internal/errno")
+    }
+}
 
 repositories {
     mavenCentral()
@@ -22,10 +28,7 @@ sourceSets {
         java.setSrcDirs(listOf("../src/main/java"))
         resources.setSrcDirs(listOf("../src/main/resources"))
         resources.srcDir(generatedNativeResourcesDir)
-        output.dir(
-            mapOf("builtBy" to bindingBuild.task(":prepareZlinkErrnoResources")),
-            bindingBuild.projectDir.resolve("build/generated/zlink-errno-resources"),
-        )
+        resources.srcDir(prepareZlinkErrnoResources)
     }
 }
 

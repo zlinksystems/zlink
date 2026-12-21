@@ -1367,6 +1367,55 @@ void zlink::socket_base_t::end_public_part_receive_delivery_hold ()
     }
 }
 
+void zlink::socket_base_t::end_public_part_receive_delivery_hold_in_turn (
+  pipe_t *source_pipe_)
+{
+    //  Called inside the retained receive turn (receive.sync held) right
+    //  after a complete record (single-part or direct-adopted multipart) is
+    //  consumed from source_pipe_.
+    //  In the common case no other pipe was suppressed into the hold slot,
+    //  so clearing the hold avoids _transport_pairs.find(), refcount churn,
+    //  receive_runtime() re-entry, and notify_receive_progress().
+    pipe_t *suppressed_pipe = NULL;
+    {
+        scoped_lock_t lock (_transport_pairs_sync);
+        if (!_public_part_receive_delivery_hold_active)
+            return;
+
+        if (_public_part_receive_delivery_hold_pipe) {
+            const transport_pairs_t::const_iterator it =
+              _transport_pairs.find (
+                _public_part_receive_delivery_hold_key);
+            if (it != _transport_pairs.end () && it->second.ready
+                && it->second.expected_lane_count == 1u
+                && it->second.application
+                     == _public_part_receive_delivery_hold_pipe) {
+                pipe_t *const candidate = it->second.application;
+                if (candidate->retain_lifetime_ref ()) {
+                    if (candidate->retain_inbound_read_ref ())
+                        suppressed_pipe = candidate;
+                    else
+                        candidate->release_lifetime_ref ();
+                }
+            }
+        }
+
+        _public_part_receive_delivery_hold_active = false;
+        _public_part_receive_delivery_hold_pipe = NULL;
+        _public_part_receive_delivery_hold_key =
+          transport_pair_key_t (0, 0);
+    }
+
+    if (suppressed_pipe) {
+        (void) reclassify_transport_pair_application_head (suppressed_pipe);
+        notify_receive_progress ();
+        suppressed_pipe->release_inbound_read_ref ();
+        suppressed_pipe->release_lifetime_ref ();
+    }
+    if (source_pipe_ && source_pipe_ != suppressed_pipe)
+        (void) reclassify_transport_pair_application_head (source_pipe_);
+}
+
 #ifdef ZLINK_BUILD_TESTS
 bool zlink::socket_base_t::test_completion_pair_queued (
   uint64_t transport_pair_id_, uint64_t transport_pair_generation_) const

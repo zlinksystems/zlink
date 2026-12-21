@@ -1052,7 +1052,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::function<void (instance_spot_activation_result_t)> done,
       std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> admission,
       std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> previous_admission,
-      std::optional<mesh::service_mailbox_t::claim_handle_t> slot);
+      std::optional<mesh::service_mailbox_t::claim_handle_t> slot,
+      std::function<void ()> arm_activation_deadline = {});
     friend class spot_handle_t;
     friend class actor_handle_t;
     friend class actor_transfer_token_t;

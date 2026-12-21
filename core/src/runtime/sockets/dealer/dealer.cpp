@@ -514,7 +514,8 @@ int zlink::dealer_t::recvpipe (msg_t *msg_, pipe_t **pipe_)
         *pipe_ = rc == 0 ? source : NULL;
     if (rc == 0 && source
         && (msg_->flags () & msg_t::more) == 0
-        && private_inbound_possible ())
+        && private_inbound_possible ()
+        && !public_part_receive_delivery_hold_active ())
         (void) reclassify_transport_pair_application_head (source);
     return rc;
 }
