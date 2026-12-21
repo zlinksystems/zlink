@@ -212,6 +212,64 @@ void test_ws_batch_two_pointer_bodies_use_two_writes ()
     assert_ws_batch_operations ({64 * 1024, 64 * 1024}, {2, 2});
 }
 
+void test_ws_initial_write_target_batches_four_4k_messages ()
+{
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    {
+        contract_zmp_engine_t application (
+          dealer, true, false, zlink::ws_batch_policy::zmp_send_batch_size ());
+        TEST_ASSERT_EQUAL_UINT64 (
+          16 * 1024,
+          application.engine->stream_encoder_write_target_size ());
+
+        application.handshake (test_zmp_wire::socket_router, "initial-batch-router");
+        assert_ready_reply (application);
+        application_pipe (application, true);
+        application.session->test_output_enabled = true;
+
+        application.state->outgoing.clear ();
+        application.state->outgoing_buffer_counts.clear ();
+        application.state->hold_writes = true;
+
+        const size_t body_size = 4096;
+        const size_t msg_count = 4;
+        for (size_t i = 0; i != msg_count; ++i) {
+            zlink::msg_t message;
+            TEST_ASSERT_SUCCESS_ERRNO (message.init_size (body_size));
+            memset (message.data (), static_cast<int> ('a' + i), body_size);
+            if (i + 1 != msg_count)
+                message.set_flags (zlink::msg_t::more);
+            application.session->queue_test_output (message);
+            TEST_ASSERT_SUCCESS_ERRNO (message.close ());
+        }
+        application.engine->restart_output ();
+        application.pump ();
+
+        size_t completion_rounds = 0;
+        while (!application.state->writes.empty ()) {
+            TEST_ASSERT_LESS_THAN_UINT (msg_count + 3, ++completion_rounds);
+            application.state->drain_writes ();
+            application.pump ();
+        }
+
+        TEST_ASSERT_FALSE (application.state->outgoing.empty ());
+        TEST_ASSERT_EQUAL_UINT64 (16 * 1024,
+                                  application.state->outgoing.front ().size ());
+
+        const std::vector<contract_zmp_wire_frame_t> frames =
+          contract_zmp_take_output (*application.state);
+        TEST_ASSERT_EQUAL_UINT (msg_count, frames.size ());
+        for (size_t i = 0; i != msg_count; ++i) {
+            TEST_ASSERT_EQUAL_UINT (body_size, frames[i].body.size ());
+            TEST_ASSERT_EQUAL_UINT8 (static_cast<unsigned char> ('a' + i),
+                                     frames[i].body.front ());
+            TEST_ASSERT_EQUAL_UINT8 (static_cast<unsigned char> ('a' + i),
+                                     frames[i].body.back ());
+        }
+    }
+    test_context_socket_close_zero_linger (dealer);
+}
+
 void test_terminated_pipe_input_does_not_send_error_frame ()
 {
     void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
@@ -633,6 +691,7 @@ int main ()
     RUN_TEST (test_ws_batch_small_64k_small_is_one_three_buffer_write);
     RUN_TEST (test_ws_batch_over_max_uses_two_encoder_writes);
     RUN_TEST (test_ws_batch_two_pointer_bodies_use_two_writes);
+    RUN_TEST (test_ws_initial_write_target_batches_four_4k_messages);
     RUN_TEST (test_terminated_pipe_input_does_not_send_error_frame);
     RUN_TEST (test_malformed_input_waits_for_pending_write_before_error_frame);
     RUN_TEST (test_handshake_timeout_closes_pending_error_without_error_frame);

@@ -188,9 +188,18 @@ zlink::asio_engine_t::asio_engine_t (fd_t fd_,
       zlink::asio_stream_fastpath_policy::encoder_initial_write_target (options_);
     _pipeline.stream_encoder_write_target_max =
       zlink::asio_stream_fastpath_policy::encoder_max_write_target (options_);
-    if (zmp_transport_has_message_boundaries ())
+    if (zmp_transport_has_message_boundaries ()) {
+        const size_t ws_initial =
+          options_.out_batch_size > 0
+            ? static_cast<size_t> (options_.out_batch_size)
+            : static_cast<size_t> (ws_batch_policy::zmp_send_batch_size ());
+        _pipeline.stream_encoder_write_target_size =
+          zlink::asio_stream_fastpath_policy::clamp_stream_target_limit (
+            ws_initial, options_, false);
         _pipeline.stream_encoder_write_target_max =
-          ws_batch_policy::zmp_send_batch_max_size ();
+          std::max (_pipeline.stream_encoder_write_target_size,
+                    ws_batch_policy::zmp_send_batch_max_size ());
+    }
 
     const int rc = _pipeline.tx_msg.init ();
     errno_assert (rc == 0);
