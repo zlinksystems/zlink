@@ -148,7 +148,10 @@ internal sealed class ZLinkCodecRegistrySnapshot(
     internal static ZLinkCodecRegistrySnapshot Empty { get; } =
         new(
             ZLinkCodecRegistryBuilder.CreateSerializerSelectionRegistry().FrozenCopy(),
-            new Dictionary<ZlinkStreamCodec, string>()
+            new Dictionary<ZlinkStreamCodec, string>
+            {
+                [ZlinkStreamCodec.Protobuf] = ZLinkProtobufCodec.CodecContentType,
+            }
         );
 
     internal bool TryGetSerializer(string contentType, out IZLinkMessageSerializer serializer)

@@ -393,9 +393,16 @@ int zlink::socket_base_t::try_admit_send_parts_scoped (
       && target_.peer_rid.empty () && target_.transport_pair_id == 0
       && target_.transport_pair_generation == 0
       && target_.route_incarnation_id == 0;
+    const bool complete_record_dealer =
+      options.type == ZLINK_CORE_SOCKET_DEALER
+      && transient_selected_pipe_ != NULL && !has_target_
+      && !transient_target_rid_;
     bool complete_record_eligible =
-      count > 1 && (complete_record_pair || complete_record_router)
-      && !transient_selected_pipe_ && target_.logical_endpoint.empty ()
+      count > 1
+      && (complete_record_dealer
+          || ((complete_record_pair || complete_record_router)
+              && !transient_selected_pipe_))
+      && target_.logical_endpoint.empty ()
       && !observer_ && !request_admission_
       && !socket_submit_retry_fault::pending ();
     if (complete_record_eligible) {
@@ -415,12 +422,10 @@ int zlink::socket_base_t::try_admit_send_parts_scoped (
             return -1;
         }
         if (!submit_commands_processed) {
-            // ROUTER DATA sends use the same throttled pump as legacy
-            // send_direct_with_retry(): unthrottled process_submit_commands()
-            // was added for request-reply commit readiness (563e11d614,
-            // 3b60f15410) and shrinks TCP I/O batching on ROUTER relays.
-            // PAIR keeps process_submit_commands() unchanged.
-            const int cmd_rc = complete_record_router
+            // ROUTER/DEALER data sends use throttled command polling to keep
+            // TCP relay I/O batches intact; selected-pipe DEALER already polled
+            // before selection, and PAIR polls unthrottled.
+            const int cmd_rc = (complete_record_router || complete_record_dealer)
                                  ? process_commands (0, true)
                                  : process_submit_commands ();
             if (cmd_rc != 0)
@@ -439,6 +444,7 @@ int zlink::socket_base_t::try_admit_send_parts_scoped (
         }
         if (xtry_send_complete_record (
               complete_record_router ? transient_target_rid_ : NULL,
+              complete_record_dealer ? transient_selected_pipe_ : NULL,
               reinterpret_cast<msg_t *> (parts_), count)) {
 #ifdef ZLINK_BUILD_TESTS
             _test_complete_record_fast_count.fetch_add (

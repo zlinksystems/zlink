@@ -623,9 +623,13 @@ bool zlink::router_t::xsend_writable_target_for_pipe (
 }
 
 bool zlink::router_t::xtry_send_complete_record (
-  const zlink_routing_id_t *target_rid_, msg_t *parts_, size_t part_count_)
+  const zlink_routing_id_t *target_rid_,
+  pipe_t *selected_pipe_,
+  msg_t *parts_,
+  size_t part_count_)
 {
-    if (!target_rid_ || !parts_ || part_count_ < 2 || _more_out || _current_out)
+    if (!target_rid_ || selected_pipe_ || !parts_ || part_count_ < 2
+        || _more_out || _current_out)
         return false;
 
     out_pipe_t *const out_pipe = lookup_out_pipe (

@@ -1397,22 +1397,24 @@ public final class ZLinkChannelRuntime
 
     private void closeCore(Long deadline)
             throws InterruptedException, TimeoutException, ExecutionException {
-        AutoCloseable subscription = ownerAdmissionSubscription;
-        ownerAdmissionSubscription = null;
-        if (subscription != null) {
-            try {
-                subscription.close();
-            } catch (Exception ignored) {
-            }
-        }
-        markClientServerDraining();
-        beginClose();
-        // Location stop removes native connections, so settle their liveness callers first.
-        timeoutExecutor.shutdownNow();
-        infrastructureExecutor.shutdown();
-        boolean terminatedWithinDeadline = awaitTerminated(timeoutExecutor, deadline);
-        terminatedWithinDeadline &= awaitTerminated(infrastructureExecutor, deadline);
+        boolean terminatedWithinDeadline = true;
         try {
+            AutoCloseable subscription = ownerAdmissionSubscription;
+            ownerAdmissionSubscription = null;
+            if (subscription != null) {
+                try {
+                    subscription.close();
+                } catch (Exception ignored) {
+                }
+            }
+            markClientServerDraining();
+            beginClose();
+            // Location stop removes native connections, so settle their liveness callers first.
+            timeoutExecutor.shutdownNow();
+            infrastructureExecutor.shutdown();
+            terminatedWithinDeadline =
+                    awaitTerminated(timeoutExecutor, deadline)
+                            & awaitTerminated(infrastructureExecutor, deadline);
             // Spec 03-client-server-channel §6: wait for accepted handlers and replies to finish
             // before removing Store descriptors.
             Throwable quiescenceFailure = null;

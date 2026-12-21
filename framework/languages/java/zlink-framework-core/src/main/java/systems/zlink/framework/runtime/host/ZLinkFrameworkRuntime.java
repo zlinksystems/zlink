@@ -1970,7 +1970,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                         new ZLinkTerminationResult(
                                                 intent,
                                                 ZLinkTerminationOutcome.FORCE_STOPPED,
-                                                ZLinkTerminationReason.TEARDOWN_FAILED);
+                                                toTerminationReason(resolveForcedStopReason()));
                             } else if (result instanceof InternalDrained) {
                                 terminal =
                                         new ZLinkTerminationResult(
@@ -1982,17 +1982,13 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                         new ZLinkTerminationResult(
                                                 intent,
                                                 ZLinkTerminationOutcome.FORCE_STOPPED,
-                                                forced.reason()
-                                                                == InternalDrainForceReason
-                                                                        .DEADLINE_EXCEEDED
-                                                        ? ZLinkTerminationReason.DEADLINE_EXCEEDED
-                                                        : ZLinkTerminationReason.TEARDOWN_FAILED);
+                                                toTerminationReason(forced.reason()));
                             } else {
                                 terminal =
                                         new ZLinkTerminationResult(
                                                 intent,
                                                 ZLinkTerminationOutcome.FORCE_STOPPED,
-                                                ZLinkTerminationReason.DEADLINE_EXCEEDED);
+                                                toTerminationReason(resolveForcedStopReason()));
                             }
                             publishShutdownTerminal(
                                     terminal,
@@ -2611,27 +2607,23 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             }
                             if (storeTimer != null) storeTimer.cancel(false);
                             if (directClose && closeDeadline.expired()) {
-                                boolean handedOff = registration.locations().handedOffStoreCalls();
-                                var reason =
-                                        handedOff
-                                                ? InternalDrainForceReason.TEARDOWN_FAILED
-                                                : InternalDrainForceReason.DEADLINE_EXCEEDED;
+                                var forced =
+                                        (InternalForceStopped)
+                                                resolveShutdownResult(false, null, failure);
                                 var terminal =
                                         new ZLinkTerminationResult(
                                                 ZLinkTerminationIntent.SHUTDOWN,
                                                 ZLinkTerminationOutcome.FORCE_STOPPED,
-                                                handedOff
-                                                        ? ZLinkTerminationReason.TEARDOWN_FAILED
-                                                        : ZLinkTerminationReason.DEADLINE_EXCEEDED);
+                                                toTerminationReason(forced.reason()));
                                 var completion = new CompletableFuture<ZLinkTerminationResult>();
                                 boolean ownsTerminal =
                                         activeTermination.compareAndSet(null, completion);
-                                completeForcedStop(reason, failure);
+                                drained.complete(forced);
                                 if (ownsTerminal) {
                                     publishShutdownTerminal(terminal, startedNanos, failure);
                                     completion.complete(terminal);
                                 }
-                            } else if (!drainStarted.get()) {
+                            } else if (!drainStarted.get() && !forcedDrain.isDone()) {
                                 if (failure == null) {
                                     drained.complete(new InternalDrained());
                                 }
@@ -2694,13 +2686,10 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 }
                 publishRuntimeState(ZLinkFrameworkRuntimeState.DRAINING);
                 runDrain(meshBarrier, acceptedTargetRelocations);
-                var timer =
-                        scheduleShutdownDeadline(
-                                deadline,
-                                () -> forceStop(InternalDrainForceReason.DEADLINE_EXCEEDED));
+                var timer = scheduleShutdownDeadline(deadline, () -> forceStop(null));
                 drained.whenComplete((result, failure) -> timer.cancel(false));
             } catch (RuntimeException | Error failure) {
-                forceStop(InternalDrainForceReason.TEARDOWN_FAILED, failure);
+                forceStop(failure);
             }
         }
         return independentWaiter(drained);
@@ -2744,7 +2733,6 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 (ignored, publishFailure) -> {
                     if (publishFailure != null) {
                         forceStop(
-                                InternalDrainForceReason.DRAINING_STATE_PUBLISH_FAILED,
                                 new ZLinkFrameworkShutdown.Failure(
                                         "draining_publication", publishFailure));
                         return;
@@ -2789,7 +2777,6 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             (barrierIgnored, barrierFailure) -> {
                                 if (barrierFailure != null) {
                                     forceStop(
-                                            InternalDrainForceReason.TEARDOWN_FAILED,
                                             new ZLinkFrameworkShutdown.Failure(
                                                     "application_barrier", barrierFailure));
                                     return;
@@ -2868,9 +2855,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                 spotDrain.whenComplete(
                                         (workloadsIgnored, workloadFailure) -> {
                                             if (workloadFailure != null) {
-                                                forceStop(
-                                                        InternalDrainForceReason.TEARDOWN_FAILED,
-                                                        workloadFailure);
+                                                forceStop(workloadFailure);
                                                 return;
                                             }
                                             completeDrain();
@@ -2946,36 +2931,24 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         }
         traceDrainStage("owner_cleanup", closeAsync())
                 .whenComplete(
-                        (ignored, failure) -> {
-                            if (failure == null && !terminationDeadline.get().expired()) {
-                                drained.complete(new InternalDrained());
-                            } else {
-                                completeForcedStop(
-                                        failure == null
-                                                ? InternalDrainForceReason.DEADLINE_EXCEEDED
-                                                : InternalDrainForceReason.OWNER_CLEANUP_FAILED,
-                                        failure);
-                            }
-                        });
+                        (ignored, failure) ->
+                                drained.complete(resolveShutdownResult(true, null, failure)));
     }
 
-    private void forceStop(InternalDrainForceReason reason) {
-        forceStop(reason, null);
-    }
-
-    private void forceStop(InternalDrainForceReason reason, Throwable failure) {
+    private void forceStop(Throwable failure) {
         if (drained.isDone() || forcedDrain.isDone()) {
             return;
         }
         meshNodes.nodesByName().values().forEach(ZLinkInternalMeshNode::cancelPendingOperations);
+        InternalDrainForceReason initialReason = resolveForcedStopReason();
         Throwable cause =
-                reason == InternalDrainForceReason.DEADLINE_EXCEEDED
+                initialReason == InternalDrainForceReason.DEADLINE_EXCEEDED
                         ? new TimeoutException("host shutdown deadline expired")
                         : failure != null
                                 ? failure
                                 : new IllegalStateException("host teardown failed");
         if (!forcedDrain.complete(cause)) return;
-        ZLinkTeardownExecutor.execute(() -> forceStopOnTeardownThread(reason, failure));
+        ZLinkTeardownExecutor.execute(() -> forceStopOnTeardownThread(initialReason, failure));
     }
 
     private void forceStopOnTeardownThread(
@@ -2998,29 +2971,46 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                                             ? closeFailure
                                                             : notificationFailure;
                                             completeForcedStop(
-                                                    failure == null
-                                                            ? initialReason
-                                                            : InternalDrainForceReason
-                                                                    .TEARDOWN_FAILED,
+                                                    initialReason,
                                                     initialFailure != null
                                                             ? initialFailure
                                                             : failure);
                                         }));
     }
 
-    private void completeForcedStop(InternalDrainForceReason reason, Throwable failure) {
-        Throwable cause = unwrapCompletionFailure(failure);
-        if (cause instanceof ZLinkFrameworkShutdown.Failure staged) {
-            cause = unwrapCompletionFailure(staged.getCause());
+    private void completeForcedStop(InternalDrainForceReason initialReason, Throwable failure) {
+        drained.complete(resolveShutdownResult(false, initialReason, failure));
+    }
+
+    private InternalDrainForceReason resolveForcedStopReason() {
+        return ((InternalForceStopped) resolveShutdownResult(false, null, null)).reason();
+    }
+
+    private InternalDrainResult resolveShutdownResult(
+            boolean stagesCompleted, InternalDrainForceReason initialReason, Throwable failure) {
+        boolean handedOff = registration.locations().handedOffStoreCalls();
+        var deadline = terminationDeadline.get();
+        boolean expired = deadline != null && deadline.expired();
+        if (stagesCompleted && failure == null && !handedOff && !expired) {
+            return new InternalDrained();
         }
-        drained.complete(
-                new InternalForceStopped(
-                        registration.locations().handedOffStoreCalls()
-                                ? InternalDrainForceReason.TEARDOWN_FAILED
-                                : cause instanceof TimeoutException
-                                        ? InternalDrainForceReason.DEADLINE_EXCEEDED
-                                        : reason,
-                        failure));
+        if (handedOff) {
+            return new InternalForceStopped(InternalDrainForceReason.TEARDOWN_FAILED, failure);
+        }
+        if (initialReason != null) {
+            return new InternalForceStopped(initialReason, failure);
+        }
+        return new InternalForceStopped(
+                expired
+                        ? InternalDrainForceReason.DEADLINE_EXCEEDED
+                        : InternalDrainForceReason.TEARDOWN_FAILED,
+                failure);
+    }
+
+    private static ZLinkTerminationReason toTerminationReason(InternalDrainForceReason reason) {
+        return reason == InternalDrainForceReason.DEADLINE_EXCEEDED
+                ? ZLinkTerminationReason.DEADLINE_EXCEEDED
+                : ZLinkTerminationReason.TEARDOWN_FAILED;
     }
 
     private void closeHandlerExecutor() {
@@ -3096,8 +3086,6 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
 
     private enum InternalDrainForceReason {
         DEADLINE_EXCEEDED,
-        DRAINING_STATE_PUBLISH_FAILED,
-        OWNER_CLEANUP_FAILED,
         TEARDOWN_FAILED
     }
 }

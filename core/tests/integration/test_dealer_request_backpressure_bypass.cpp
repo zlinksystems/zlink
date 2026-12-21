@@ -2599,56 +2599,48 @@ void test_dealer_request_dontwait_multipart_hwm_mid_record_rollback ()
     const size_t filled_b =
       saturate_sole_router_hwm (f.dealer, f.router_b, g_monitor, &fill_ctx, &fill_wait_id);
 
-    // Drain filler frames from B incrementally until dealer observes B
-    // regaining HWM credit (fill_wait_id wakes right after LWM crossing).
-    // B now has enough free room for part 0 (256B = 320B accounted) while
-    // still holding >5 KiB in flight so part 1 (36 KiB) hits HWM mid-record.
-    size_t drained_b = 0;
+    // Raise dealer SNDHWM by 4 KiB while router B stays unread and TCP remains
+    // saturated. Pipe B regains write credit immediately without draining the
+    // kernel buffer, so its in-flight byte count stays near 40 KiB regardless
+    // of OS socket buffer size or write batch cap: part 0 (256 B, 320 B
+    // accounted) fits in the added 4 KiB headroom, and part 1 (36 KiB, 36928 B
+    // accounted) exceeds the raised HWM mid-record.
+    const size_t kPart0Bytes = 256;
+    const size_t kPart1Bytes = 36 * 1024;
+    const uint64_t kStepUpSndHwm = 40960u + 4096u;
+    set_u64_opt (f.dealer, ZLINK_OPT_SNDHWM, kStepUpSndHwm);
     {
-        void *poller = zlink_poller_new ();
-        TEST_ASSERT_NOT_NULL (poller);
-        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
-                               zlink_poller_add (poller, f.dealer, NULL, ZLINK_POLLCOMPLETION));
-        bool woke = false;
-        while (!woke && drained_b < filled_b) {
-            const size_t step = (filled_b - drained_b >= 4) ? 4 : (filled_b - drained_b);
-            drain_router_data_frames (f.router_b, step, 256);
-            drained_b += step;
-            process_commands_public (f.dealer);
-            zlink_poller_event_t ev;
-            memset (&ev, 0, sizeof (ev));
-            zlink_config_result_t err = ZLINK_CONFIG_OK;
-            if (zlink_poller_wait (poller, &ev, 1, 20, &err) == 1) {
-                zlink_completion_t comp = recv_completion_blocking (f.dealer);
-                TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, comp.kind);
-                TEST_ASSERT_EQUAL_UINT64 (fill_wait_id, comp.completion_id);
-                TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, comp.send_result);
-                zlink_completion_close (&comp);
-                woke = true;
-            }
-            TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, err);
-        }
-        TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_poller_destroy (&poller));
-        TEST_ASSERT_TRUE_MESSAGE (woke,
-                                  "pipe B did not regain write credit while draining fillers");
+        zlink_completion_t comp = recv_completion_blocking (f.dealer);
+        TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, comp.kind);
+        TEST_ASSERT_EQUAL_UINT64 (fill_wait_id, comp.completion_id);
+        TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, comp.send_result);
+        zlink_completion_close (&comp);
     }
+
     zlink_monitor_status_t st_before;
     memset (&st_before, 0, sizeof (st_before));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_monitor_status (g_monitor, &st_before));
-    printf ("multipart_rollback_setup: filled_b=%zu drained_b=%zu in_flight_before=%llu\n",
-            filled_b, drained_b, static_cast<unsigned long long> (st_before.snd_bytes_in_flight));
+    printf ("multipart_rollback_setup: filled_b=%zu in_flight_before=%llu step_up_hwm=%llu\n",
+            filled_b, static_cast<unsigned long long> (st_before.snd_bytes_in_flight),
+            static_cast<unsigned long long> (kStepUpSndHwm));
     fflush (stdout);
+    const uint64_t part0_accounted = kPart0Bytes + sizeof (zlink_msg_t);
+    const uint64_t part1_accounted = kPart1Bytes + sizeof (zlink_msg_t);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT64_MESSAGE (
+      39000u, st_before.snd_bytes_in_flight,
+      "pipe B should remain saturated near 40 KiB in flight");
+    TEST_ASSERT_LESS_OR_EQUAL_UINT64_MESSAGE (
+      kStepUpSndHwm, st_before.snd_bytes_in_flight + part0_accounted,
+      "pipe B should have headroom for part 0 after SNDHWM step-up");
     TEST_ASSERT_GREATER_THAN_UINT64_MESSAGE (
-      5000u, st_before.snd_bytes_in_flight,
-      "pipe B should still hold >5KB in flight so 36KiB part 1 hits HWM mid-record");
+      kStepUpSndHwm, st_before.snd_bytes_in_flight + part0_accounted + part1_accounted,
+      "pipe B should exceed raised SNDHWM on part 1 mid-record");
 
     // Restore A weight=100; B (weight 300) is selected FIRST, accepts part 0,
     // hits HWM on part 1, rolls back part 0 + correlation on B, and bypasses to A.
     set_router_weight (f.router_a, kWeightA);
     f.wait_monitor_event (ZLINK_EVENT_PEER_WEIGHT_CHANGED, "A", true, kWeightA);
 
-    const size_t kPart0Bytes = 256;
-    const size_t kPart1Bytes = 36 * 1024;
     zlink_msg_t parts[2];
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init_size (&parts[0], kPart0Bytes));
     memset (zlink_msg_data (&parts[0]), 'm', kPart0Bytes);
@@ -2694,8 +2686,8 @@ void test_dealer_request_dontwait_multipart_hwm_mid_record_rollback ()
         zlink_completion_close (&comp);
     }
 
-    // Drain the exact remaining filler frames from B: zero leaked partial frames.
-    drain_router_data_frames (f.router_b, filled_b - drained_b, 256);
+    // Drain all filler frames from B: zero leaked partial frames.
+    drain_router_data_frames (f.router_b, filled_b, 256);
     received_req_t unexpected_b;
     TEST_ASSERT_FALSE_MESSAGE (try_recv_router_request (f.router_b, &unexpected_b),
                                "rolled-back pipe B leaked a frame to router B");
@@ -2705,7 +2697,7 @@ void test_dealer_request_dontwait_multipart_hwm_mid_record_rollback ()
     // 1. Set A weight=0 so ONLY pipe B is eligible, confirm pipe B is
     //    write-active via a 1-byte DATA probe drained by router B (so session
     //    I/O has published all reads through that probe).
-    // 2. Submit a 64 KiB request (65600B accounted > 40960B SNDHWM, and
+    // 2. Submit a 64 KiB request (65600B accounted > 45056B SNDHWM, and
     //    request_correlation_work_charge > 32 MiB work budget).
     //    Pipe B admits it ONLY if BOTH:
     //    - in_flight == 0 && _out_incomplete_bytes == 0 (empty-pipe HWM
@@ -2755,8 +2747,7 @@ void test_dealer_request_dontwait_multipart_hwm_mid_record_rollback ()
     zlink_monitor_status_t st_post_probe;
     memset (&st_post_probe, 0, sizeof (st_post_probe));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_monitor_status (g_monitor, &st_post_probe));
-    printf ("multipart_rollback: filled_b=%zu drained_b=%zu oversize_count=%llu\n", filled_b,
-            drained_b,
+    printf ("multipart_rollback: filled_b=%zu oversize_count=%llu\n", filled_b,
             static_cast<unsigned long long> (st_post_probe.oversize_message_admission_count));
     fflush (stdout);
     TEST_ASSERT_EQUAL_UINT64_MESSAGE (

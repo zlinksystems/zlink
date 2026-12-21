@@ -156,14 +156,11 @@ public sealed class InstanceSpotReadyFollowTests
                 if (checkFollowFence)
                 {
                     var committed = await ReadCommittedRouteAsync();
-                    var targetEndpoint = Assert.IsType<string>(
-                        Assert
-                            .IsType<ZLinkBackendSpotNodeWrapper>(targetNode)
-                            .NativeNode.Status()
-                            .LocalEndpoint
-                    );
+                    var targetReceiver = Assert
+                        .IsType<ZLinkBackendSpotNodeWrapper>(targetNode)
+                        .NativeNode;
                     await SendFollowAsync(
-                        targetEndpoint,
+                        targetReceiver,
                         committed with
                         {
                             AuthorityOwnerGeneration = committed.AuthorityOwnerGeneration + 1,
@@ -232,7 +229,7 @@ public sealed class InstanceSpotReadyFollowTests
         else if (scenario is "hop-limit" or "loop" or "expired" or "no-route")
         {
             await SendFollowAsync(
-                Assert.IsType<string>(previousNode.Status().LocalEndpoint),
+                previousNode,
                 snapshot,
                 hop: scenario == "hop-limit" ? (byte)8 : (byte)1,
                 marker
@@ -330,7 +327,7 @@ public sealed class InstanceSpotReadyFollowTests
         }
 
         async Task SendFollowAsync(
-            string endpoint,
+            ZLinkManagedMeshNode receiver,
             ZLinkSpotHandleSnapshot route,
             byte hop,
             string payloadMarker
@@ -340,7 +337,16 @@ public sealed class InstanceSpotReadyFollowTests
             await using var context = Systems.Zlink.Zlink.CreateContext();
             using var forwarder = context.CreateDealerSocket();
             using var completion = new TestCompletionPollerDriver(forwarder);
-            await AdmitForwarderAsync(forwarder, endpoint, SpotCloseHost.MeshName, deadline.Token);
+            await AdmitForwarderAsync(
+                forwarder,
+                Assert.IsType<string>(receiver.Status().LocalEndpoint),
+                SpotCloseHost.MeshName,
+                deadline.Token
+            );
+            await WaitUntilAsync(
+                () => receiver.ObservePeerRoute(forwarder.GetRoutingId()).ReadyGeneration != 0,
+                deadline.Token
+            );
             var follow = CreateFollow(
                 callerNode.RoutingId,
                 callerNode.MeshStatus().LifecycleGeneration,

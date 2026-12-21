@@ -258,6 +258,18 @@ int zlink::dealer_t::xcommit_request_submit_pipe (pipe_t *pipe_)
     return 0;
 }
 
+bool zlink::dealer_t::xtry_send_complete_record (
+  const zlink_routing_id_t *target_rid_,
+  pipe_t *selected_pipe_,
+  msg_t *parts_,
+  size_t part_count_)
+{
+    if (target_rid_ || !selected_pipe_ || !parts_ || part_count_ < 2
+        || !transport_pair_application_ready (selected_pipe_))
+        return false;
+    return _lb.try_send_record_to (selected_pipe_, parts_, part_count_);
+}
+
 int zlink::dealer_t::xsend_selected_pipe (
   pipe_t *pipe_, msg_t *msg_, int flags_, bool request_only_,
   pipe_message_admission_t *admission_out_, pipe_write_observer_fn observer_,

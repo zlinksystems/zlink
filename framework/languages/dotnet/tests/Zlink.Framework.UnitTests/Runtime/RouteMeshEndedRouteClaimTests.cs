@@ -84,6 +84,19 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task EndedInstanceSpotFollowRequiresAnAdmittedGeneration()
+    {
+        await using var fixture = new Fixture();
+        var generation = await fixture.AdmitAndCloseAsync();
+        Assert.True(fixture.Claims(generation, WireCommand.InstanceSpotFollow));
+        await using var replacement = fixture.Connect();
+        await WaitUntilAsync(() => fixture.Route.SelectedGeneration != 0);
+        Assert.False(
+            fixture.Claims(fixture.Route.SelectedGeneration, WireCommand.InstanceSpotFollow)
+        );
+    }
+
+    [Fact]
     public async Task ReplacementChannelSendRequiresLocalAdmission()
     {
         await using var fixture = new Fixture();
