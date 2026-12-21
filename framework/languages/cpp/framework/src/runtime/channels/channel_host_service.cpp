@@ -278,11 +278,31 @@ class channel_host_service_t::server_loop_t
             }
             return true;
         }
+        disable_reply_wait ();
         _source->mailbox ().close ();
         return false;
     }
 
     void seal_application_dispatch () { _source->mailbox ().close (); }
+
+    void lower_reply_wait_until (std::chrono::steady_clock::time_point deadline)
+    {
+        if (!_source)
+            return;
+        const auto now = std::chrono::steady_clock::now ();
+        const auto remaining =
+          now >= deadline ? std::chrono::milliseconds::zero ()
+                          : std::chrono::duration_cast<std::chrono::milliseconds> (deadline - now);
+        detail::lower_client_server_send_timeout (_source->router (), remaining);
+    }
+
+    void disable_reply_wait ()
+    {
+        if (!_source)
+            return;
+        detail::lower_client_server_send_timeout (_source->router (),
+                                                  std::chrono::milliseconds::zero ());
+    }
 
     void publish_draining () { _source->publish_draining (); }
 
@@ -296,6 +316,7 @@ class channel_host_service_t::server_loop_t
     {
         if (!_source)
             return;
+        disable_reply_wait ();
         seal_application_dispatch ();
         _handler_executor->drain ();
         _source->mailbox ().bind_application_dispatch ({}, {});
@@ -958,6 +979,12 @@ task_t<void> channel_host_service_t::start (service_provider_t &services)
     return task_t<void> (result_t<void>::success ());
 }
 
+void channel_host_service_t::begin_drain (std::chrono::steady_clock::time_point deadline) noexcept
+{
+    for (const auto &loop : _loops)
+        _runtime_failures->capture ([&] { loop->lower_reply_wait_until (deadline); });
+}
+
 void channel_host_service_t::seal_application_dispatch () noexcept
 {
     for (const auto &loop : _loops)
@@ -980,6 +1007,7 @@ bool channel_host_service_t::wait_for_accepted_callbacks_until (
     return std::all_of (_loops.begin (), _loops.end (), [&] (const auto &loop) {
         bool settled = false;
         return _runtime_failures->capture ([&] {
+            loop->lower_reply_wait_until (deadline);
             settled = loop->wait_for_accepted_callbacks_until (deadline);
         }) && settled;
     });
@@ -988,8 +1016,10 @@ bool channel_host_service_t::wait_for_accepted_callbacks_until (
 void channel_host_service_t::request_stop () noexcept
 {
     _stop.store (true, std::memory_order_release);
-    for (const auto &loop : _loops)
+    for (const auto &loop : _loops) {
+        _runtime_failures->capture ([&] { loop->disable_reply_wait (); });
         loop->signal_activity ();
+    }
     if (_application_jobs)
         _application_jobs->stop ();
 }

@@ -4,6 +4,8 @@
 #include <zlink/Contracts/Sockets/socket_options.hpp>
 #include <zlink/framework/contracts/channels/channel.hpp>
 
+#include <algorithm>
+
 namespace zlink::framework::detail
 {
 
@@ -17,6 +19,15 @@ template <typename SocketT>
 void apply_channel_send_timeout (SocketT &socket, std::optional<std::chrono::milliseconds> timeout)
 {
     socket.options ().send_timeout (channel_send_timeout (timeout));
+}
+
+template <typename SocketT>
+void lower_client_server_send_timeout (SocketT &socket, std::chrono::milliseconds remaining)
+{
+    const auto normalized = std::max (remaining, std::chrono::milliseconds::zero ());
+    const auto current = socket.options ().send_timeout ();
+    if (current.count () < 0 || current > normalized)
+        socket.options ().send_timeout (normalized);
 }
 
 template <typename SocketT>
