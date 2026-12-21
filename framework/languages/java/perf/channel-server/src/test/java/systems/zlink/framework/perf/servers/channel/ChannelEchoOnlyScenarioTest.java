@@ -33,12 +33,18 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 
 final class ChannelEchoOnlyScenarioTest {
@@ -211,7 +217,165 @@ final class ChannelEchoOnlyScenarioTest {
         }
     }
 
+    @Test
+    void comparisonRequestCompleteRunsOnSingleLoopThread() throws Exception {
+        Measurement measurement = new Measurement(comparisonConfig(0.05), true);
+        FakeRouteClient client = new FakeRouteClient();
+        ChannelEchoOnlyScenario scenario = createScenario(measurement, client);
+        scenario.prepare().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+        Set<Long> accountingThreads = ConcurrentHashMap.newKeySet();
+        AtomicInteger probeCalls = new AtomicInteger();
+        ExecutorService completionWorker = Executors.newSingleThreadExecutor();
+        AtomicLong completionThreadId = new AtomicLong(-1L);
+        completionWorker.submit(() -> completionThreadId.set(Thread.currentThread().threadId())).get(2, TimeUnit.SECONDS);
+        ThreadProbeException probe = new ThreadProbeException(accountingThreads, probeCalls);
+        CountDownLatch firstIssued = new CountDownLatch(1);
+        client.onSubmit =
+                (callIndex, snapshot) -> {
+                    CompletableFuture<Void> admitted = new CompletableFuture<>();
+                    CompletableFuture<PerfEchoReply> reply = new CompletableFuture<>();
+                    firstIssued.countDown();
+                    completionWorker.execute(
+                            () -> {
+                                reply.completeExceptionally(probe);
+                                admitted.complete(null);
+                            });
+                    return new TestRequestStage<>(admitted, reply);
+                };
+
+        try {
+            assertTrue(
+                    measurement
+                            .start(trigger(measurement, "warmup", "0"), scenario::run)
+                            .accepted());
+            assertTrue(firstIssued.await(2, TimeUnit.SECONDS), "request was not issued");
+            measurement.phaseTask().get(5, TimeUnit.SECONDS);
+        } finally {
+            completionWorker.shutdownNow();
+        }
+
+        assertTrue(probeCalls.get() > 0, "probe error was never classified");
+        assertEquals(1, accountingThreads.size(), "completions ran on multiple threads: " + accountingThreads);
+        assertFalse(
+                accountingThreads.contains(completionThreadId.get()),
+                "completion ran on the completion worker thread instead of the loop thread");
+    }
+
+    @Test
+    void comparisonSendCompleteRunsOnSingleLoopThread() throws Exception {
+        Measurement measurement = new Measurement(comparisonConfig(0.05, "send"), true);
+        FakeRouteClient client = new FakeRouteClient();
+        ChannelEchoOnlyScenario scenario = createScenario(measurement, client);
+        scenario.prepare().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+        Set<Long> accountingThreads = ConcurrentHashMap.newKeySet();
+        AtomicInteger probeCalls = new AtomicInteger();
+        ExecutorService completionWorker = Executors.newSingleThreadExecutor();
+        AtomicLong completionThreadId = new AtomicLong(-1L);
+        completionWorker.submit(() -> completionThreadId.set(Thread.currentThread().threadId())).get(2, TimeUnit.SECONDS);
+        ThreadProbeException probe = new ThreadProbeException(accountingThreads, probeCalls);
+        CountDownLatch firstIssued = new CountDownLatch(1);
+        client.onSend =
+                snapshot -> {
+                    CompletableFuture<Void> admitted = new CompletableFuture<>();
+                    firstIssued.countDown();
+                    completionWorker.execute(() -> admitted.completeExceptionally(probe));
+                    return admitted;
+                };
+
+        try {
+            assertTrue(
+                    measurement
+                            .start(trigger(measurement, "warmup", "0"), scenario::run)
+                            .accepted());
+            assertTrue(firstIssued.await(2, TimeUnit.SECONDS), "send was not issued");
+            measurement.phaseTask().get(5, TimeUnit.SECONDS);
+        } finally {
+            completionWorker.shutdownNow();
+        }
+
+        assertTrue(probeCalls.get() > 0, "probe error was never classified");
+        assertEquals(1, accountingThreads.size(), "completions ran on multiple threads: " + accountingThreads);
+        assertFalse(
+                accountingThreads.contains(completionThreadId.get()),
+                "completion ran on the completion worker thread instead of the loop thread");
+    }
+
+    @Test
+    void comparisonRequestTimeoutMatchesSection52Deadline() throws Exception {
+        Measurement measurement = new Measurement(comparisonConfig(0.05), true);
+        FakeRouteClient client = new FakeRouteClient();
+        ChannelEchoOnlyScenario scenario = createScenario(measurement, client);
+        scenario.prepare().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+        CompletableFuture<Void> admitted = new CompletableFuture<>();
+        CompletableFuture<PerfEchoReply> reply = new CompletableFuture<>();
+        CountDownLatch issued = new CountDownLatch(1);
+        client.onSubmit =
+                (callIndex, snapshot) -> {
+                    issued.countDown();
+                    return new TestRequestStage<>(admitted, reply);
+                };
+
+        assertTrue(
+                measurement
+                        .start(trigger(measurement, "warmup", "0"), scenario::run)
+                        .accepted());
+        try {
+            assertTrue(issued.await(2, TimeUnit.SECONDS), "request was not issued");
+            waitUntilPast(measurement.endTicks());
+        } finally {
+            admitted.complete(null);
+            if (client.captured.size() > 1) {
+                CapturedRequest first = client.captured.get(1);
+                reply.complete(replyFor(first, first.sequence, first.correlationId));
+            }
+            measurement.phaseTask().get(5, TimeUnit.SECONDS);
+        }
+
+        assertFalse(client.capturedTimeouts.isEmpty(), "request timeout was not recorded");
+        CapturedRequest first = client.captured.get(1);
+        long issuedTicks = Long.parseLong(first.sentTicks);
+        long deadlineTicks =
+                measurement.endTicks()
+                        + TimeUnit.MILLISECONDS.toNanos(
+                                measurement.config().workload().drainTimeoutMs());
+        long expectedNs = Math.max(1L, deadlineTicks - issuedTicks);
+        assertEquals(Duration.ofNanos(expectedNs), client.capturedTimeouts.getFirst());
+    }
+
+    @Test
+    void comparisonSendDoesNotAttachThenApply() throws Exception {
+        Measurement measurement = new Measurement(comparisonConfig(0.05, "send"), true);
+        FakeRouteClient client = new FakeRouteClient();
+        ChannelEchoOnlyScenario scenario = createScenario(measurement, client);
+        scenario.prepare().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+        AtomicInteger thenApplyCalls = new AtomicInteger();
+        CountDownLatch firstIssued = new CountDownLatch(1);
+        client.onSend =
+                snapshot -> {
+                    firstIssued.countDown();
+                    return new ThenApplyCountingStage<>(
+                            CompletableFuture.completedFuture(null), thenApplyCalls);
+                };
+
+        assertTrue(
+                measurement
+                        .start(trigger(measurement, "warmup", "0"), scenario::run)
+                        .accepted());
+        assertTrue(firstIssued.await(2, TimeUnit.SECONDS), "send was not issued");
+        measurement.phaseTask().get(5, TimeUnit.SECONDS);
+
+        assertEquals(0, thenApplyCalls.get(), "send attached an extra thenApply stage");
+    }
+
     private static RoleConfig comparisonConfig(double seconds) {
+        return comparisonConfig(seconds, "request");
+    }
+
+    private static RoleConfig comparisonConfig(double seconds, String mode) {
         return new RoleConfig(
                 "run",
                 "stream-clientserver-comparison/1024/test",
@@ -220,7 +384,7 @@ final class ChannelEchoOnlyScenarioTest {
                 "channel",
                 0,
                 "stream-clientserver-comparison",
-                "request",
+                mode,
                 "ordinary",
                 "clientserver",
                 CHANNEL,
@@ -319,6 +483,7 @@ final class ChannelEchoOnlyScenarioTest {
             int clientId,
             String sequence,
             String correlationId,
+            String sentTicks,
             String payload) {
         static CapturedRequest from(PerfEchoRequest request) {
             return new CapturedRequest(
@@ -329,13 +494,307 @@ final class ChannelEchoOnlyScenarioTest {
                     request.clientId(),
                     request.sequence(),
                     request.correlationId(),
+                    request.sentTicks(),
                     request.payload());
+        }
+    }
+
+    private static final class ThreadProbeException extends RuntimeException {
+        private static final StackWalker WALKER = StackWalker.getInstance();
+        private final Set<Long> threads;
+        private final AtomicInteger calls;
+
+        ThreadProbeException(Set<Long> threads, AtomicInteger calls) {
+            super("thread-probe");
+            this.threads = threads;
+            this.calls = calls;
+        }
+
+        @Override
+        public String getMessage() {
+            // CompletableFuture.wrapInCompletionException calls toString()->getMessage() on the
+            // completing thread; only record the thread that actually classifies the error.
+            boolean inRecordError =
+                    WALKER.walk(
+                            frames ->
+                                    frames.anyMatch(
+                                            frame ->
+                                                    frame.getClassName()
+                                                                    .equals(
+                                                                            Measurement.class
+                                                                                    .getName())
+                                                            && frame.getMethodName()
+                                                                    .equals("recordError")));
+            if (inRecordError) {
+                calls.incrementAndGet();
+                threads.add(Thread.currentThread().threadId());
+            }
+            return "thread-probe";
+        }
+    }
+
+    private static final class ThenApplyCountingStage<T> implements CompletionStage<T> {
+        private final CompletionStage<T> delegate;
+        private final AtomicInteger thenApplyCalls;
+
+        ThenApplyCountingStage(CompletionStage<T> delegate, AtomicInteger thenApplyCalls) {
+            this.delegate = delegate;
+            this.thenApplyCalls = thenApplyCalls;
+        }
+
+        @Override
+        public <U> CompletionStage<U> thenApply(java.util.function.Function<? super T, ? extends U> fn) {
+            thenApplyCalls.incrementAndGet();
+            return delegate.thenApply(fn);
+        }
+
+        @Override
+        public <U> CompletionStage<U> thenApplyAsync(java.util.function.Function<? super T, ? extends U> fn) {
+            return delegate.thenApplyAsync(fn);
+        }
+
+        @Override
+        public <U> CompletionStage<U> thenApplyAsync(
+                java.util.function.Function<? super T, ? extends U> fn,
+                java.util.concurrent.Executor executor) {
+            return delegate.thenApplyAsync(fn, executor);
+        }
+
+        @Override
+        public CompletionStage<Void> thenAccept(java.util.function.Consumer<? super T> action) {
+            return delegate.thenAccept(action);
+        }
+
+        @Override
+        public CompletionStage<Void> thenAcceptAsync(java.util.function.Consumer<? super T> action) {
+            return delegate.thenAcceptAsync(action);
+        }
+
+        @Override
+        public CompletionStage<Void> thenAcceptAsync(
+                java.util.function.Consumer<? super T> action,
+                java.util.concurrent.Executor executor) {
+            return delegate.thenAcceptAsync(action, executor);
+        }
+
+        @Override
+        public CompletionStage<Void> thenRun(Runnable action) {
+            return delegate.thenRun(action);
+        }
+
+        @Override
+        public CompletionStage<Void> thenRunAsync(Runnable action) {
+            return delegate.thenRunAsync(action);
+        }
+
+        @Override
+        public CompletionStage<Void> thenRunAsync(
+                Runnable action, java.util.concurrent.Executor executor) {
+            return delegate.thenRunAsync(action, executor);
+        }
+
+        @Override
+        public <U, V> CompletionStage<V> thenCombine(
+                CompletionStage<? extends U> other,
+                java.util.function.BiFunction<? super T, ? super U, ? extends V> fn) {
+            return delegate.thenCombine(other, fn);
+        }
+
+        @Override
+        public <U, V> CompletionStage<V> thenCombineAsync(
+                CompletionStage<? extends U> other,
+                java.util.function.BiFunction<? super T, ? super U, ? extends V> fn) {
+            return delegate.thenCombineAsync(other, fn);
+        }
+
+        @Override
+        public <U, V> CompletionStage<V> thenCombineAsync(
+                CompletionStage<? extends U> other,
+                java.util.function.BiFunction<? super T, ? super U, ? extends V> fn,
+                java.util.concurrent.Executor executor) {
+            return delegate.thenCombineAsync(other, fn, executor);
+        }
+
+        @Override
+        public <U> CompletionStage<Void> thenAcceptBoth(
+                CompletionStage<? extends U> other,
+                java.util.function.BiConsumer<? super T, ? super U> action) {
+            return delegate.thenAcceptBoth(other, action);
+        }
+
+        @Override
+        public <U> CompletionStage<Void> thenAcceptBothAsync(
+                CompletionStage<? extends U> other,
+                java.util.function.BiConsumer<? super T, ? super U> action) {
+            return delegate.thenAcceptBothAsync(other, action);
+        }
+
+        @Override
+        public <U> CompletionStage<Void> thenAcceptBothAsync(
+                CompletionStage<? extends U> other,
+                java.util.function.BiConsumer<? super T, ? super U> action,
+                java.util.concurrent.Executor executor) {
+            return delegate.thenAcceptBothAsync(other, action, executor);
+        }
+
+        @Override
+        public CompletionStage<Void> runAfterBoth(CompletionStage<?> other, Runnable action) {
+            return delegate.runAfterBoth(other, action);
+        }
+
+        @Override
+        public CompletionStage<Void> runAfterBothAsync(CompletionStage<?> other, Runnable action) {
+            return delegate.runAfterBothAsync(other, action);
+        }
+
+        @Override
+        public CompletionStage<Void> runAfterBothAsync(
+                CompletionStage<?> other,
+                Runnable action,
+                java.util.concurrent.Executor executor) {
+            return delegate.runAfterBothAsync(other, action, executor);
+        }
+
+        @Override
+        public <U> CompletionStage<U> applyToEither(
+                CompletionStage<? extends T> other,
+                java.util.function.Function<? super T, U> fn) {
+            return delegate.applyToEither(other, fn);
+        }
+
+        @Override
+        public <U> CompletionStage<U> applyToEitherAsync(
+                CompletionStage<? extends T> other,
+                java.util.function.Function<? super T, U> fn) {
+            return delegate.applyToEitherAsync(other, fn);
+        }
+
+        @Override
+        public <U> CompletionStage<U> applyToEitherAsync(
+                CompletionStage<? extends T> other,
+                java.util.function.Function<? super T, U> fn,
+                java.util.concurrent.Executor executor) {
+            return delegate.applyToEitherAsync(other, fn, executor);
+        }
+
+        @Override
+        public CompletionStage<Void> acceptEither(
+                CompletionStage<? extends T> other,
+                java.util.function.Consumer<? super T> action) {
+            return delegate.acceptEither(other, action);
+        }
+
+        @Override
+        public CompletionStage<Void> acceptEitherAsync(
+                CompletionStage<? extends T> other,
+                java.util.function.Consumer<? super T> action) {
+            return delegate.acceptEitherAsync(other, action);
+        }
+
+        @Override
+        public CompletionStage<Void> acceptEitherAsync(
+                CompletionStage<? extends T> other,
+                java.util.function.Consumer<? super T> action,
+                java.util.concurrent.Executor executor) {
+            return delegate.acceptEitherAsync(other, action, executor);
+        }
+
+        @Override
+        public CompletionStage<Void> runAfterEither(CompletionStage<?> other, Runnable action) {
+            return delegate.runAfterEither(other, action);
+        }
+
+        @Override
+        public CompletionStage<Void> runAfterEitherAsync(
+                CompletionStage<?> other, Runnable action) {
+            return delegate.runAfterEitherAsync(other, action);
+        }
+
+        @Override
+        public CompletionStage<Void> runAfterEitherAsync(
+                CompletionStage<?> other,
+                Runnable action,
+                java.util.concurrent.Executor executor) {
+            return delegate.runAfterEitherAsync(other, action, executor);
+        }
+
+        @Override
+        public <U> CompletionStage<U> thenCompose(
+                java.util.function.Function<? super T, ? extends CompletionStage<U>> fn) {
+            return delegate.thenCompose(fn);
+        }
+
+        @Override
+        public <U> CompletionStage<U> thenComposeAsync(
+                java.util.function.Function<? super T, ? extends CompletionStage<U>> fn) {
+            return delegate.thenComposeAsync(fn);
+        }
+
+        @Override
+        public <U> CompletionStage<U> thenComposeAsync(
+                java.util.function.Function<? super T, ? extends CompletionStage<U>> fn,
+                java.util.concurrent.Executor executor) {
+            return delegate.thenComposeAsync(fn, executor);
+        }
+
+        @Override
+        public <U> CompletionStage<U> handle(
+                java.util.function.BiFunction<? super T, Throwable, ? extends U> fn) {
+            return delegate.handle(fn);
+        }
+
+        @Override
+        public <U> CompletionStage<U> handleAsync(
+                java.util.function.BiFunction<? super T, Throwable, ? extends U> fn) {
+            return delegate.handleAsync(fn);
+        }
+
+        @Override
+        public <U> CompletionStage<U> handleAsync(
+                java.util.function.BiFunction<? super T, Throwable, ? extends U> fn,
+                java.util.concurrent.Executor executor) {
+            return delegate.handleAsync(fn, executor);
+        }
+
+        @Override
+        public CompletionStage<T> whenComplete(
+                java.util.function.BiConsumer<? super T, ? super Throwable> action) {
+            return delegate.whenComplete(action);
+        }
+
+        @Override
+        public CompletionStage<T> whenCompleteAsync(
+                java.util.function.BiConsumer<? super T, ? super Throwable> action) {
+            return delegate.whenCompleteAsync(action);
+        }
+
+        @Override
+        public CompletionStage<T> whenCompleteAsync(
+                java.util.function.BiConsumer<? super T, ? super Throwable> action,
+                java.util.concurrent.Executor executor) {
+            return delegate.whenCompleteAsync(action, executor);
+        }
+
+        @Override
+        public CompletionStage<T> exceptionally(
+                java.util.function.Function<Throwable, ? extends T> fn) {
+            return delegate.exceptionally(fn);
+        }
+
+        @Override
+        public CompletableFuture<T> toCompletableFuture() {
+            return delegate.toCompletableFuture();
         }
     }
 
     @FunctionalInterface
     private interface SubmitHook {
         TestRequestStage<PerfEchoReply> submit(int callIndex, CapturedRequest snapshot);
+    }
+
+    @FunctionalInterface
+    private interface SendHook {
+        CompletionStage<Void> send(CapturedRequest snapshot);
     }
 
     private static final class TestRequestStage<T> extends CompletableFuture<T>
@@ -359,11 +818,17 @@ final class ChannelEchoOnlyScenarioTest {
 
     private static final class FakeRouteClient implements ZLinkRouteClient {
         final List<CapturedRequest> captured = new CopyOnWriteArrayList<>();
+        final List<Duration> capturedTimeouts = new CopyOnWriteArrayList<>();
         volatile SubmitHook onSubmit;
+        volatile SendHook onSend;
 
         @Override
         public ZLinkSendCall sendToChannel(String channelName, Object message) {
-            throw new UnsupportedOperationException();
+            CapturedRequest snapshot = CapturedRequest.from((PerfEchoRequest) message);
+            return () -> {
+                SendHook hook = onSend;
+                return hook == null ? CompletableFuture.completedFuture(null) : hook.send(snapshot);
+            };
         }
 
         @Override
@@ -375,6 +840,9 @@ final class ChannelEchoOnlyScenarioTest {
             return new ZLinkRequestCall() {
                 @Override
                 public ZLinkRequestCall timeout(Duration timeout) {
+                    if (index > 0) {
+                        capturedTimeouts.add(timeout);
+                    }
                     return this;
                 }
 

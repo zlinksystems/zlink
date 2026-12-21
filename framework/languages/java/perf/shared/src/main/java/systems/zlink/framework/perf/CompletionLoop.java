@@ -2,16 +2,19 @@ package systems.zlink.framework.perf;
 
 import systems.zlink.framework.channels.ZLinkRequestStage;
 
+import java.util.ArrayDeque;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BiConsumer;
 import java.util.function.IntFunction;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -56,21 +59,31 @@ public final class CompletionLoop {
         advance(done, executor, next);
     }
 
-    /** Runs comparison slots or admission rotation and drains the submitted replies. */
+    /** Callback sink owned by the single comparison loop thread. */
+    public interface ComparisonSink {
+        void releaseSlot(int slot);
+
+        void enqueue(Runnable completion);
+
+        void enqueueAndRelease(int slot, Runnable completion);
+    }
+
+    /** Submits one comparison operation for {@code slot} using the loop's {@code issued} tick. */
+    @FunctionalInterface
+    public interface ComparisonLauncher {
+        boolean submit(int slot, long issued, ComparisonSink sink);
+    }
+
+    /** Runs admission rotation (non-comparison scenarios) and drains the submitted replies. */
     public static <T> void runRequests(
             CompletableFuture<Void> done,
             int streams,
-            IntFunction<Optional<Iteration<T>>> next,
-            boolean perStream) {
+            IntFunction<Optional<Iteration<T>>> next) {
         Objects.requireNonNull(done);
         Objects.requireNonNull(next);
         if (streams <= 0) {
             throw new IllegalArgumentException(
                     "A request loop must have at least one logical stream.");
-        }
-        if (perStream) {
-            runSlots(done, streams, next);
-            return;
         }
         AtomicLong outstanding = new AtomicLong(1);
         try {
@@ -124,63 +137,111 @@ public final class CompletionLoop {
     }
 
     /**
-     * One issuing thread submits each free slot. A slot becomes free once its {@link
-     * Iteration#admitted()} terminates (success or failure), while {@code done} waits until every
-     * submitted {@link Iteration#stage()} completes (§4.3, §11.4). Submissions may block on the
-     * Framework state lane, so they never run on the common pool that the reply path needs (10,000
-     * blocked slots exhausted it on ws1, z56java).
+     * Single-thread comparison lane matching {@code JavaComparison.runWindow}: callbacks only push
+     * into {@code admitted}/{@code replies} ({@link ConcurrentLinkedQueue}), while slot reuse,
+     * validation, and {@code completeOperation} run on the loop thread after {@code poll()}.
      */
-    private static <T> void runSlots(
-            CompletableFuture<Void> done, int streams, IntFunction<Optional<Iteration<T>>> next) {
-        var free = new ArrayBlockingQueue<Integer>(streams);
-        for (int stream = 0; stream < streams; stream++) {
-            free.add(stream);
+    public static void runComparison(
+            CompletableFuture<Void> done,
+            int streams,
+            long endTicks,
+            LongSupplier clock,
+            ComparisonLauncher launcher) {
+        Objects.requireNonNull(done);
+        Objects.requireNonNull(clock);
+        Objects.requireNonNull(launcher);
+        if (streams <= 0) {
+            throw new IllegalArgumentException(
+                    "A request loop must have at least one logical stream.");
         }
-        AtomicLong outstanding = new AtomicLong(1);
-        Runnable settle =
-                () -> {
-                    if (outstanding.decrementAndGet() == 0) {
-                        done.complete(null);
-                    }
-                };
+        var ready = new ArrayDeque<Integer>(streams);
+        var admitted = new ConcurrentLinkedQueue<Integer>();
+        var replies = new ConcurrentLinkedQueue<Runnable>();
+        for (int stream = 0; stream < streams; stream++) {
+            ready.add(stream);
+        }
+        final class LoopState implements ComparisonSink {
+            volatile Thread thread;
+            volatile boolean waiting;
+
+            private void wake() {
+                if (waiting) {
+                    LockSupport.unpark(thread);
+                }
+            }
+
+            @Override
+            public void releaseSlot(int slot) {
+                admitted.add(slot);
+                wake();
+            }
+
+            @Override
+            public void enqueue(Runnable completion) {
+                replies.add(completion);
+                wake();
+            }
+
+            @Override
+            public void enqueueAndRelease(int slot, Runnable completion) {
+                // Reply before slot: the loop drains admitted first, keeping B's ordering.
+                replies.add(completion);
+                admitted.add(slot);
+                wake();
+            }
+        }
+        var state = new LoopState();
         Thread issuer =
                 new Thread(
                         () -> {
+                            long deadline = endTicks;
+                            int active = 0;
                             try {
-                                while (!done.isDone()) {
-                                    int slot = free.take();
-                                    Optional<Iteration<T>> iteration = next.apply(slot);
-                                    if (iteration.isEmpty()) {
-                                        break;
+                                while (!done.isDone() && (clock.getAsLong() < deadline || active > 0)) {
+                                    Integer released;
+                                    while ((released = admitted.poll()) != null) {
+                                        ready.add(released);
                                     }
-                                    Iteration<T> current = iteration.get();
-                                    outstanding.incrementAndGet();
-                                    current.stage()
-                                            .whenComplete(
-                                                    (value, error) -> {
-                                                        try {
-                                                            current.completed()
-                                                                    .accept(value, error);
-                                                        } catch (Throwable failure) {
-                                                            done.completeExceptionally(failure);
-                                                        } finally {
-                                                            settle.run();
-                                                        }
-                                                    });
-                                    current.admitted()
-                                            .handle(
-                                                    (ignored, error) -> {
-                                                        free.add(slot);
-                                                        return null;
-                                                    });
+                                    Runnable completion;
+                                    while ((completion = replies.poll()) != null) {
+                                        active--;
+                                        completion.run();
+                                    }
+                                    while (!ready.isEmpty()
+                                            && !done.isDone()
+                                            && clock.getAsLong() < deadline) {
+                                        int slot = ready.remove();
+                                        long issued = clock.getAsLong();
+                                        if (!launcher.submit(slot, issued, state)) {
+                                            ready.clear();
+                                            deadline = Long.MIN_VALUE;
+                                            break;
+                                        }
+                                        active++;
+                                    }
+                                    if (active > 0
+                                            && replies.isEmpty()
+                                            && admitted.isEmpty()
+                                            && !done.isDone()) {
+                                        state.waiting = true;
+                                        try {
+                                            if (replies.isEmpty()
+                                                    && admitted.isEmpty()
+                                                    && !done.isDone()) {
+                                                LockSupport.park();
+                                            }
+                                        } finally {
+                                            state.waiting = false;
+                                        }
+                                    }
                                 }
+                                done.complete(null);
                             } catch (Throwable failure) {
                                 done.completeExceptionally(failure);
-                            } finally {
-                                settle.run();
                             }
                         },
-                        "perf-request-slots");
+                        "perf-comparison-loop");
+        state.thread = issuer;
         issuer.setDaemon(true);
         issuer.start();
     }

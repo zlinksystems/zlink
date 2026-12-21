@@ -28,7 +28,7 @@ public final class ChannelEchoHandler implements ZLinkRequestHandler<PerfEchoReq
         try {
             measurement.validateRequest(request);
             PerfEchoReply reply = PayloadPattern.reply(request, received);
-            measurement.recordReply(request);
+            measurement.recordReply(request, received);
             if ("setup".equals(measurement.phase())) {
                 measurement.setupEvidence(List.of(Evidence.of("typedProbeReply",
                         "ZLinkRequestHandler<PerfEchoRequest,PerfEchoReply>", request.correlationId())));

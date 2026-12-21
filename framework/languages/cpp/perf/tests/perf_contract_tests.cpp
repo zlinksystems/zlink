@@ -488,6 +488,353 @@ void test_comparison_async_other_thread_completion_fairness (direction_t directi
     require (!measurement.has_errors (), "comparison async phase recorded errors");
 }
 
+// Probe types for test_comparison_complete_runs_on_app_thread: classifying the probe error reports
+// the thread that counts the completion. Member templates cannot be declared in a local class.
+struct thread_probe_error_t : std::exception
+{
+    std::atomic<std::thread::id> *app_thread;
+    std::atomic<std::uint64_t> *observed;
+    std::atomic<std::uint64_t> *off_app_thread;
+    thread_probe_error_t (std::atomic<std::thread::id> *app,
+                          std::atomic<std::uint64_t> *obs,
+                          std::atomic<std::uint64_t> *off) noexcept :
+        app_thread (app), observed (obs), off_app_thread (off)
+    {
+    }
+    const char *what () const noexcept override
+    {
+        const auto tid = std::this_thread::get_id ();
+        observed->fetch_add (1, std::memory_order_relaxed);
+        if (tid != app_thread->load (std::memory_order_acquire))
+            off_app_thread->fetch_add (1, std::memory_order_relaxed);
+        return "thread-probe";
+    }
+};
+
+struct probe_send_awaitable_t
+{
+    fw::task_t<void> task;
+    std::atomic<std::thread::id> *app_thread;
+    std::atomic<std::uint64_t> *observed;
+    std::atomic<std::uint64_t> *off_app_thread;
+
+    bool await_ready () const noexcept { return task.await_ready (); }
+    template <typename TPromise>
+    void await_suspend (std::coroutine_handle<TPromise> continuation)
+    {
+        task.await_suspend (continuation);
+    }
+    void await_resume ()
+    {
+        task.await_resume ();
+        throw thread_probe_error_t (app_thread, observed, off_app_thread);
+    }
+};
+
+struct probe_request_awaitable_t
+{
+    fw::task_t<echo_reply_t> reply_task;
+    fw::task_t<void> admission;
+    std::atomic<std::thread::id> *app_thread;
+    std::atomic<std::uint64_t> *observed;
+    std::atomic<std::uint64_t> *off_app_thread;
+
+    bool await_ready () const noexcept { return reply_task.await_ready (); }
+    template <typename TPromise>
+    void await_suspend (std::coroutine_handle<TPromise> continuation)
+    {
+        reply_task.await_suspend (continuation);
+    }
+    echo_reply_t await_resume ()
+    {
+        (void) reply_task.await_resume ();
+        throw thread_probe_error_t (app_thread, observed, off_app_thread);
+    }
+    fw::task_t<void> admitted () { return std::move (admission); }
+};
+
+
+void test_comparison_complete_runs_on_app_thread (direction_t direction)
+{
+    const std::string mode = direction == direction_t::send ? "send" : "request";
+    auto cfg = config ();
+    cfg.scenario = "stream-clientserver-comparison";
+    cfg.mode = mode;
+    cfg.workload.logical_streams = 8;
+    cfg.workload.warmup_seconds = 0.05;
+
+    struct async_fail_peer_t
+    {
+        struct item_t
+        {
+            std::shared_ptr<fw::task_completion_source_t<void>> admitted;
+            std::shared_ptr<fw::task_completion_source_t<echo_reply_t>> reply;
+            std::optional<echo_reply_t> reply_dto;
+        };
+        explicit async_fail_peer_t ()
+        {
+            for (int i = 0; i < 4; ++i) {
+                workers.emplace_back ([this] {
+                    while (true) {
+                        item_t item;
+                        {
+                            std::unique_lock lock (mutex);
+                            cv.wait (lock, [this] { return stopping || !queue.empty (); });
+                            if (queue.empty ())
+                                return;
+                            item = std::move (queue.front ());
+                            queue.pop_front ();
+                        }
+                        if (item.admitted)
+                            item.admitted->complete (fw::result_t<void>::success ());
+                        if (item.reply)
+                            item.reply->complete (
+                              fw::result_t<echo_reply_t>::success (std::move (*item.reply_dto)));
+                    }
+                });
+            }
+        }
+        ~async_fail_peer_t () { stop (); }
+        void enqueue (item_t item)
+        {
+            {
+                std::lock_guard lock (mutex);
+                queue.push_back (std::move (item));
+            }
+            cv.notify_one ();
+        }
+        void stop ()
+        {
+            {
+                std::lock_guard lock (mutex);
+                if (stopping)
+                    return;
+                stopping = true;
+            }
+            cv.notify_all ();
+            for (auto &w : workers)
+                if (w.joinable ())
+                    w.join ();
+        }
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::deque<item_t> queue;
+        bool stopping = false;
+        std::vector<std::thread> workers;
+    };
+
+    std::atomic<std::thread::id> app_thread{};
+    std::once_flag app_once;
+    std::atomic<std::uint64_t> observed{0};
+    std::atomic<std::uint64_t> off_app_thread{0};
+
+    async_fail_peer_t peer;
+    measurement_t measurement (cfg, true);
+    std::vector<echo_request_t> requests;
+    std::vector<std::uint64_t> sequences (static_cast<std::size_t> (*cfg.workload.logical_streams),
+                                          0);
+    for (int s = 0; s < *cfg.workload.logical_streams; ++s)
+        requests.push_back (measurement.request (s, 0, true));
+
+    const auto record_app_thread = [&] {
+        std::call_once (app_once,
+                        [&] { app_thread.store (std::this_thread::get_id (),
+                                                std::memory_order_release); });
+    };
+
+    if (direction == direction_t::send) {
+        auto submit = [&] (const echo_request_t &) {
+            record_app_thread ();
+            auto admitted = std::make_shared<fw::task_completion_source_t<void>> ();
+            auto task = admitted->task ();
+            peer.enqueue ({std::move (admitted), nullptr, std::nullopt});
+            return probe_send_awaitable_t{std::move (task), &app_thread, &observed,
+                                          &off_app_thread};
+        };
+        require (measurement
+                   .start (trigger ("warmup", "0"),
+                           [&, submit] (const loops_t &loops) {
+                               start_comparison_streams (loops, measurement, requests, sequences,
+                                                         direction_t::send, submit);
+                           })
+                   .accepted,
+                 "comparison completion thread send warmup did not start");
+    } else {
+        auto submit = [&] (const echo_request_t &dto) {
+            record_app_thread ();
+            auto admitted = std::make_shared<fw::task_completion_source_t<void>> ();
+            auto reply = std::make_shared<fw::task_completion_source_t<echo_reply_t>> ();
+            auto admitted_task = admitted->task ();
+            auto reply_task = reply->task ();
+            auto reply_dto = payload_pattern_t::reply (dto, now_ticks ());
+            peer.enqueue ({std::move (admitted), std::move (reply), std::move (reply_dto)});
+            return probe_request_awaitable_t{std::move (reply_task), std::move (admitted_task),
+                                             &app_thread, &observed, &off_app_thread};
+        };
+        require (measurement
+                   .start (trigger ("warmup", "0"),
+                           [&, submit] (const loops_t &loops) {
+                               start_comparison_streams (loops, measurement, requests, sequences,
+                                                         direction_t::request, submit);
+                           })
+                   .accepted,
+                 "comparison completion thread request warmup did not start");
+    }
+
+    measurement.wait_phase ();
+    peer.stop ();
+
+    require (observed.load (std::memory_order_relaxed) > 0,
+             ("comparison " + mode + " thread probe did not observe complete_operation").c_str ());
+    if (off_app_thread.load (std::memory_order_relaxed) != 0)
+        throw std::runtime_error ("comparison " + mode
+                                  + " called complete_operation off app thread "
+                                  + std::to_string (off_app_thread.load ()) + " of "
+                                  + std::to_string (observed.load ()) + " times");
+}
+
+void test_comparison_request_timeout_uses_phase_deadline_and_issued ()
+{
+    auto cfg = config ();
+    cfg.scenario = "stream-clientserver-comparison";
+    cfg.mode = "request";
+    cfg.workload.logical_streams = 2;
+    cfg.workload.warmup_seconds = 0.05;
+    cfg.workload.drain_timeout_ms = 200;
+    measurement_t measurement (cfg, true);
+    std::vector<echo_request_t> requests;
+    std::vector<std::uint64_t> sequences (2, 0);
+    for (int s = 0; s < 2; ++s)
+        requests.push_back (measurement.request (s, 0, true));
+
+    struct immediate_request_task_t : fw::task_t<echo_reply_t>
+    {
+        explicit immediate_request_task_t (echo_reply_t reply) :
+            fw::task_t<echo_reply_t> (fw::result_t<echo_reply_t>::success (std::move (reply)))
+        {
+        }
+        fw::task_t<void> admitted ()
+        {
+            return fw::task_t<void> (fw::result_t<void>::success ());
+        }
+    };
+
+    std::atomic<std::uint64_t> received_issued{0};
+    std::atomic<std::uint64_t> missing_issued{0};
+    std::atomic<std::uint64_t> issued_mismatch{0};
+
+    auto record_issued = [&] (std::int64_t issued, const echo_request_t &dto) {
+        received_issued.fetch_add (1, std::memory_order_relaxed);
+        if (issued != parse_i64 (dto.sent_ticks))
+            issued_mismatch.fetch_add (1, std::memory_order_relaxed);
+    };
+
+    auto submit = [&] (const echo_request_t &dto, auto... extra) {
+        if constexpr (sizeof...(extra) == 1)
+            (record_issued (extra, dto), ...);
+        else
+            missing_issued.fetch_add (1, std::memory_order_relaxed);
+        return immediate_request_task_t (payload_pattern_t::reply (dto, now_ticks ()));
+    };
+
+    require (measurement
+               .start (trigger ("warmup", "0"),
+                       [&] (const loops_t &loops) {
+                           start_comparison_streams (loops, measurement, requests, sequences,
+                                                     direction_t::request, submit);
+                       })
+               .accepted,
+             "comparison deadline warmup did not start");
+    measurement.wait_phase ();
+
+    require (missing_issued.load () == 0 && received_issued.load () > 0,
+             "comparison request submit must receive lane-head issued tick for §5.2 deadline");
+    require (issued_mismatch.load () == 0,
+             "comparison request issued tick did not match dto.sent_ticks");
+    // The scenario computes the §5.2 timeout from this tick (remaining_timeout_from); a constant
+    // drain timeout or a second clock read would not need it.
+}
+
+void test_concurrent_snapshot_monotonic ()
+{
+    auto cfg = config ();
+    cfg.workload.warmup_seconds = 0.01;
+    cfg.workload.duration_seconds = 5.0;
+    measurement_t measurement (cfg, true);
+    require (measurement.start (trigger ("warmup", "0"), {}).accepted, "warmup did not start");
+    measurement.wait_phase ();
+    const auto [reset, status] =
+      measurement.reset (reset_request_t{"test-run", "cpp-perf-contract-test", "1"}, {});
+    require (status == 200 && reset.at ("ok").get<bool> (), "snapshot reset failed");
+    require (measurement.start (trigger ("measured", "1"), {}).accepted,
+             "snapshot measured failed");
+
+    constexpr int threads = 6;
+    constexpr int ops_per_thread = 1000;
+    std::atomic<int> finished{0};
+    std::vector<std::thread> workers;
+    workers.reserve (threads);
+    for (int t = 0; t < threads; ++t) {
+        workers.emplace_back ([&, t] {
+            const auto req = measurement.request (t, 1);
+            for (int i = 0; i < ops_per_thread; ++i) {
+                std::int64_t started = 0;
+                if (!measurement.begin_operation (started, direction_t::request))
+                    continue;
+                {
+                    const handler_scope_t scope (measurement);
+                    measurement.record_reply (req);
+                }
+                const auto completed = std::min (started + static_cast<std::int64_t> (i + 1),
+                                                 measurement.end_ticks () - 1);
+                (void) measurement.complete_operation (started, nullptr, completed);
+            }
+            finished.fetch_add (1, std::memory_order_release);
+        });
+    }
+
+    std::uint64_t prev_sent = 0, prev_completed = 0, prev_reply = 0, prev_hist = 0;
+    const auto check_monotonic = [&] {
+        const auto snap = measured_snapshot (measurement);
+        const auto &m = snap.at ("metrics");
+        const auto &h = snap.at ("histograms").at ("latencyMs");
+        const auto sent = parse_u64 (m.at ("messages.sent").get<std::string> ());
+        const auto completed = parse_u64 (m.at ("messages.completed").get<std::string> ());
+        const auto reply = parse_u64 (m.at ("applicationMessages.reply").get<std::string> ());
+        const auto hist_count = parse_u64 (h.at ("count").get<std::string> ());
+        require (sent >= prev_sent, "snapshot sent went backwards");
+        require (completed >= prev_completed, "snapshot completed went backwards");
+        require (reply >= prev_reply, "snapshot reply went backwards");
+        require (hist_count >= prev_hist, "snapshot histogram count went backwards");
+        require (hist_count == completed, "snapshot tore histogram count vs completed");
+        require (sent >= completed, "snapshot saw more completed than sent");
+        prev_sent = sent;
+        prev_completed = completed;
+        prev_reply = reply;
+        prev_hist = hist_count;
+        return snap;
+    };
+
+    while (finished.load (std::memory_order_acquire) < threads)
+        (void) check_monotonic ();
+    for (auto &w : workers)
+        w.join ();
+
+    const auto final_snap = check_monotonic ();
+    const auto expected = static_cast<std::uint64_t> (threads) * ops_per_thread;
+    const auto &m = final_snap.at ("metrics");
+    const auto &h = final_snap.at ("histograms").at ("latencyMs");
+    require (m.at ("messages.sent") == dec (expected), "snapshot final sent mismatch");
+    require (m.at ("messages.completed") == dec (expected), "snapshot final completed mismatch");
+    require (m.at ("applicationMessages.reply") == dec (expected), "snapshot final reply mismatch");
+    require (m.at ("messages.inflightAtEnd") == "0", "snapshot final inflightAtEnd must be 0");
+    require (h.at ("count") == dec (expected), "snapshot final histogram count mismatch");
+    std::uint64_t bucket_sum = parse_u64 (h.at ("overflow").get<std::string> ());
+    for (const auto &c : h.at ("counts"))
+        bucket_sum += parse_u64 (c.get<std::string> ());
+    require (bucket_sum == expected, "snapshot final histogram bucket sum mismatch");
+}
+
 void test_warmup_waits_for_operations_and_handlers ()
 {
     for (const auto [pending_operation, handler_last] :
@@ -1237,6 +1584,7 @@ int main ()
         test_histogram_percentile_cap ();
         test_histogram_matches_linear_scan_with_boundaries ();
         test_multithreaded_accounting_exact_sum ();
+        test_concurrent_snapshot_monotonic ();
         test_boundary_completion_not_lost_or_double_counted ();
         test_drain_waiter_always_wakes_on_last_completion ();
         test_removed_unique_delivery_metric ();
@@ -1265,6 +1613,14 @@ int main ()
         run_fairness ("test_comparison_async_other_thread_completion_fairness(request)", [] {
             test_comparison_async_other_thread_completion_fairness (direction_t::request);
         });
+        run_fairness ("test_comparison_complete_runs_on_app_thread(send)", [] {
+            test_comparison_complete_runs_on_app_thread (direction_t::send);
+        });
+        run_fairness ("test_comparison_complete_runs_on_app_thread(request)", [] {
+            test_comparison_complete_runs_on_app_thread (direction_t::request);
+        });
+        run_fairness ("test_comparison_request_timeout_uses_phase_deadline_and_issued",
+                      test_comparison_request_timeout_uses_phase_deadline_and_issued);
         if (!fairness_failures.empty ()) {
             std::string combined;
             for (const auto &failure : fairness_failures) {

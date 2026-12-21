@@ -46,14 +46,28 @@ public final class Streams {
                 (stream, done) -> CompletionLoop.run(done, () -> next.apply(stream)));
     }
 
-    /** The comparison request cell reuses each slot after admission (§4.3, §11.4). */
+    /** Launches non-comparison request loops that rotate across streams after admission. */
     public static <T> CompletionStage<Void> launchRequests(
             RoleConfig config,
             Measurement measurement,
             IntFunction<Optional<CompletionLoop.Iteration<T>>> next) {
         CompletableFuture<Void> done = new CompletableFuture<>();
-        CompletionLoop.runRequests(
-                done, config.workload().logicalStreams(), next, config.useComparisonSlots());
+        CompletionLoop.runRequests(done, config.workload().logicalStreams(), next);
+        return done.thenCompose(ignored -> measurement.operationsDrained());
+    }
+
+    /** Launches the single-thread comparison lane matching binding JavaComparison.runWindow. */
+    public static CompletionStage<Void> launchComparison(
+            RoleConfig config,
+            Measurement measurement,
+            CompletionLoop.ComparisonLauncher launcher) {
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        CompletionLoop.runComparison(
+                done,
+                config.workload().logicalStreams(),
+                measurement.endTicks(),
+                PerfClock::now,
+                launcher);
         return done.thenCompose(ignored -> measurement.operationsDrained());
     }
 }

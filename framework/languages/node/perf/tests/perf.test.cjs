@@ -6,7 +6,7 @@ const test = require('node:test');
 
 const { FanoutMetrics } = require('../build/server-support/fanout-metrics.js');
 const { PerfClock } = require('../build/shared/clock.js');
-const { runRequestStreams } = require('../build/server-support/wait.js');
+const { runComparisonStreams, runRequestStreams } = require('../build/server-support/wait.js');
 const { PerfPublishEvent } = require('../build/shared/contracts.js');
 const { classifyError } = require('../build/shared/errors.js');
 const { Histogram, HISTOGRAM_BOUNDS } = require('../build/shared/histogram.js');
@@ -120,14 +120,20 @@ test('comparison request streams advance after admission without waiting for rep
   let peak = 0;
   let release;
   const reply = new Promise(resolve => { release = resolve; });
-  const running = runRequestStreams(2, () => issued < 4, () => {
-    issued++;
-    peak = Math.max(peak, ++outstanding);
-    return {
-      admitted: Promise.resolve(),
-      completed: reply.then(() => { outstanding--; })
-    };
-  }, error => { throw error; }, true);
+  const running = runComparisonStreams({
+    kind: 'request',
+    streams: 2,
+    endTicks: 4n,
+    isSealed: () => false,
+    now: () => BigInt(issued),
+    onError: error => { throw error; },
+    submit: () => {
+      issued++;
+      peak = Math.max(peak, ++outstanding);
+      reply.then(() => { outstanding--; });
+      return Promise.resolve();
+    }
+  });
   const tick = () => new Promise(resolve => setImmediate(resolve));
   try {
     for (let i = 0; i < 5 && issued < 4; i++) await tick();
@@ -147,18 +153,20 @@ test('comparison request streams submit on every stream when completed immediate
   const streams = 1000;
   const counts = new Array(streams).fill(0);
   const end = process.hrtime.bigint() + 500_000_000n;
-  await runRequestStreams(
+  await runComparisonStreams({
+    kind: 'request',
     streams,
-    () => process.hrtime.bigint() < end,
-    (stream) => {
-      counts[stream]++;
-      return { admitted: Promise.resolve(), completed: Promise.resolve() };
-    },
-    (error) => {
+    endTicks: end,
+    isSealed: () => false,
+    now: () => process.hrtime.bigint(),
+    onError: (error) => {
       throw error;
     },
-    true
-  );
+    submit: (stream) => {
+      counts[stream]++;
+      return Promise.resolve();
+    }
+  });
   const zeroStreams = counts.filter((count) => count === 0).length;
   assert.equal(zeroStreams, 0, `${zeroStreams} of ${streams} streams never submitted`);
 });
@@ -167,18 +175,21 @@ test('comparison send streams submit on every stream when admitted immediately',
   const streams = 1000;
   const counts = new Array(streams).fill(0);
   const end = process.hrtime.bigint() + 500_000_000n;
-  await runRequestStreams(
+  await runComparisonStreams({
+    kind: 'send',
     streams,
-    () => process.hrtime.bigint() < end,
-    (stream) => {
+    endTicks: end,
+    isSealed: () => false,
+    now: () => process.hrtime.bigint(),
+    onError: (error) => {
+      throw error;
+    },
+    submit: (stream) => {
       counts[stream]++;
       return Promise.resolve();
     },
-    (error) => {
-      throw error;
-    },
-    true
-  );
+    complete: () => undefined
+  });
   const zeroStreams = counts.filter((count) => count === 0).length;
   assert.equal(zeroStreams, 0, `${zeroStreams} of ${streams} streams never submitted`);
 });
@@ -513,25 +524,25 @@ test('comparison Channel request validates out-of-order replies by captured iden
   }
 });
 
-test('comparison request records one failure when both admission and reply reject', async () => {
+test('comparison request records one failure when both admission and reply reject', async (t) => {
   const admitError = new Error('admission failed');
   const replyError = new Error('reply failed');
   const errors = [];
   let issued = 0;
-  await runRequestStreams(
-    1,
-    () => issued < 1,
-    () => {
+  await runComparisonStreams({
+    kind: 'request',
+    streams: 1,
+    endTicks: 1n,
+    isSealed: () => false,
+    now: () => BigInt(issued),
+    onError: (error) => errors.push(error),
+    submit: () => {
       issued++;
-      return {
-        admitted: Promise.reject(admitError),
-        completed: Promise.reject(replyError)
-      };
-    },
-    (error) => errors.push(error),
-    true
-  );
-  assert.deepEqual(errors, [replyError]);
+      return Promise.reject(admitError);
+    }
+  });
+  // The lane swallows an admission failure: the reply terminal records the outcome once (checked below).
+  assert.deepEqual(errors, []);
 
   const roleConfig = config({
     role: 'channel',
@@ -541,7 +552,10 @@ test('comparison request records one failure when both admission and reply rejec
     channelName: 'echo',
     workload: { ...config().workload, logicalStreams: 1 }
   });
+  let now = 1000n;
+  t.mock.method(PerfClock, 'now', () => now);
   const measurement = openMeasurement(roleConfig);
+  measurement.end = now + 100n;
   const client = {
     requestToChannel(_channel, request) {
       return {
@@ -549,12 +563,17 @@ test('comparison request records one failure when both admission and reply rejec
         submit() {
           if (request.phase === 'warmup') {
             return Object.assign(
-              Promise.resolve(PayloadPattern.reply(request, PerfClock.now())),
+              Promise.resolve(PayloadPattern.reply(request, now)),
               { admitted: Promise.resolve() }
             );
           }
           const rejected = Promise.reject(replyError);
-          const admitted = Promise.reject(admitError);
+          // The admission rejects after the reply failure is recorded inside the window; the lane
+          // then sees the window end and stops after this one call.
+          const admitted = rejected.catch(() => undefined).then(() => {
+            now = measurement.end;
+            throw admitError;
+          });
           return Object.assign(rejected, { admitted });
         }
       };
@@ -564,10 +583,6 @@ test('comparison request records one failure when both admission and reply rejec
     snapshot: () => ({ isReady: true, readyTargetCount: 1 })
   }, new ObjectsReadiness(false, ''));
   await scenario.prepare();
-  let calls = 0;
-  Object.defineProperty(measurement, 'canIssue', {
-    get: () => calls++ === 0
-  });
   await scenario.run();
   const snapshot = measurement.snapshot(null);
   assert.equal(snapshot.metrics['messages.sent'], '1');
@@ -1407,4 +1422,501 @@ test('session actor bind failure remains in the failure snapshot without proving
   );
   assert.deepEqual(snapshot.runtimeMetrics.setupEvidence.value, []);
   measurement.dispose();
+});
+
+test('comparison Channel send counts completions per continuation without wave quantization and interleaves with submits', async (t) => {
+  const roleConfig = config({
+    role: 'channel',
+    scenario: 'stream-clientserver-comparison',
+    mode: 'send',
+    topology: 'clientserver',
+    channelName: 'echo',
+    workload: { ...config().workload, logicalStreams: 4 }
+  });
+  let now = 1000n;
+  t.mock.method(PerfClock, 'now', () => now);
+  const measurement = openMeasurement(roleConfig);
+  measurement.end = now + 6n;
+  const batch = [];
+  const allPending = [];
+  const events = [];
+  let waveReleased = false;
+  const originalComplete = measurement.completeOperation.bind(measurement);
+  measurement.completeOperation = (started, error, completedTicks) => {
+    events.push('complete');
+    return originalComplete(started, error, completedTicks);
+  };
+  const client = {
+    sendToChannel(_channel, request) {
+      if (request.phase === 'warmup') return { submit: () => Promise.resolve() };
+      return {
+        submit: () => {
+          events.push(`submit:${request.clientId}`);
+          now += 1n;
+          return new Promise((resolve) => {
+            const entry = { resolve };
+            allPending.push(entry);
+            batch.push(entry);
+            if (!waveReleased && batch.length === 4) {
+              waveReleased = true;
+              for (const item of batch.splice(0)) item.resolve();
+            }
+          });
+        }
+      };
+    }
+  };
+  const scenario = new ChannelEchoOnlyScenario(
+    client,
+    measurement,
+    roleConfig,
+    undefined,
+    { snapshot: () => ({ isReady: true, readyTargetCount: 1 }) },
+    new ObjectsReadiness(false, '')
+  );
+  await scenario.prepare();
+  const running = scenario.run();
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    for (const item of allPending) item.resolve();
+    await running;
+    const afterWave = events.slice(4);
+    assert.equal(measurement.snapshot(null).metrics['messages.completed'], '2');
+    assert.equal(afterWave[0], 'complete');
+    assert.equal(afterWave[1], 'submit:0');
+  } finally {
+    now = measurement.end;
+    for (const item of allPending) item.resolve();
+    await running;
+    measurement.dispose();
+  }
+});
+
+test('comparison Channel request interleaves reply completions and next submits after batched admissions', async (t) => {
+  const roleConfig = config({
+    role: 'channel',
+    scenario: 'stream-clientserver-comparison',
+    mode: 'request',
+    topology: 'clientserver',
+    channelName: 'echo',
+    workload: { ...config().workload, logicalStreams: 4 }
+  });
+  let now = 1000n;
+  t.mock.method(PerfClock, 'now', () => now);
+  const measurement = openMeasurement(roleConfig);
+  measurement.end = now + 6n;
+  const batch = [];
+  const allPending = [];
+  const events = [];
+  let waveReleased = false;
+  const originalComplete = measurement.completeOperation.bind(measurement);
+  measurement.completeOperation = (started, error, completedTicks) => {
+    events.push('complete');
+    return originalComplete(started, error, completedTicks);
+  };
+  const client = {
+    requestToChannel(_channel, request) {
+      return {
+        timeout() {
+          return this;
+        },
+        submit() {
+          const captured = {
+            clientId: request.clientId,
+            sequence: request.sequence,
+            correlationId: request.correlationId
+          };
+          const echo = () => PayloadPattern.reply(Object.assign({}, request, captured), now);
+          if (request.phase === 'warmup') {
+            return Object.assign(Promise.resolve(echo()), { admitted: Promise.resolve() });
+          }
+          events.push(`submit:${request.clientId}`);
+          now += 1n;
+          let resolveReply;
+          let resolveAdmitted;
+          const reply = new Promise((resolve) => {
+            resolveReply = () => resolve(echo());
+          });
+          const admitted = new Promise((resolve) => {
+            resolveAdmitted = resolve;
+          });
+          const entry = { resolveReply, resolveAdmitted };
+          allPending.push(entry);
+          batch.push(entry);
+          if (!waveReleased && batch.length === 4) {
+            waveReleased = true;
+            for (const item of batch.splice(0)) {
+              item.resolveReply();
+              item.resolveAdmitted();
+            }
+          }
+          return Object.assign(reply, { admitted });
+        }
+      };
+    }
+  };
+  const scenario = new ChannelEchoOnlyScenario(
+    client,
+    measurement,
+    roleConfig,
+    undefined,
+    { snapshot: () => ({ isReady: true, readyTargetCount: 1 }) },
+    new ObjectsReadiness(false, '')
+  );
+  await scenario.prepare();
+  const running = scenario.run();
+  try {
+    await new Promise((resolve) => setImmediate(resolve));
+    for (const item of allPending) {
+      item.resolveAdmitted();
+      item.resolveReply();
+    }
+    await running;
+    const afterWave = events.slice(4);
+    assert.ok(afterWave.length >= 5, `expected interleaved events, got ${JSON.stringify(afterWave)}`);
+    const firstSubmitAfterWave = afterWave.indexOf('submit:0');
+    assert.equal(firstSubmitAfterWave, 1, `expected complete then submit:0, got ${JSON.stringify(afterWave)}`);
+  } finally {
+    now = measurement.end;
+    for (const item of allPending) {
+      item.resolveAdmitted();
+      item.resolveReply();
+    }
+    await running;
+    measurement.dispose();
+  }
+});
+
+test('comparison streams submit on every stream when admissions release in a batch', async () => {
+  const streams = 16;
+  for (const isRequest of [false, true]) {
+    const counts = new Array(streams).fill(0);
+    const waiting = [];
+    let total = 0;
+    const releaseBatch = () => {
+      if (waiting.length < streams) return;
+      for (const resolve of waiting.splice(0)) resolve();
+    };
+    const submit = (stream) => {
+      counts[stream]++;
+      total++;
+      return new Promise((resolve) => {
+        waiting.push(resolve);
+        releaseBatch();
+      });
+    };
+    const running = runComparisonStreams(
+      isRequest
+        ? {
+            kind: 'request',
+            streams,
+            endTicks: BigInt(streams * 2),
+            isSealed: () => false,
+            now: () => BigInt(total),
+            onError: (error) => {
+              throw error;
+            },
+            submit
+          }
+        : {
+            kind: 'send',
+            streams,
+            endTicks: BigInt(streams * 2),
+            isSealed: () => false,
+            now: () => BigInt(total),
+            onError: (error) => {
+              throw error;
+            },
+            submit,
+            complete: () => undefined
+          }
+    );
+    await running;
+    assert.equal(
+      counts.filter((count) => count === 0).length,
+      0,
+      `mode=${isRequest ? 'request' : 'send'} left some streams unused`
+    );
+  }
+});
+
+test('comparison send, request, and target handler match binding clock read counts', async (t) => {
+  const { ChannelEchoHandler } = require('../build/channel-server/channel-echo-only-scenario.js');
+  const targetCalls = 5;
+  let now = 1000n;
+  let clockReads = 0;
+  t.mock.method(PerfClock, 'now', () => {
+    clockReads++;
+    return now;
+  });
+
+  // send
+  {
+    const roleConfig = config({
+      role: 'channel',
+      scenario: 'stream-clientserver-comparison',
+      mode: 'send',
+      topology: 'clientserver',
+      channelName: 'echo',
+      workload: { ...config().workload, logicalStreams: 1 }
+    });
+    const measurement = openMeasurement(roleConfig);
+    measurement.end = now + 100n;
+    let issued = 0;
+    const client = {
+      sendToChannel(_channel, request) {
+        return {
+          submit: () => {
+            if (request.phase === 'measured') {
+              issued++;
+              now += 1n;
+              if (issued >= targetCalls) now = measurement.end;
+            }
+            return Promise.resolve();
+          }
+        };
+      }
+    };
+    const scenario = new ChannelEchoOnlyScenario(
+      client,
+      measurement,
+      roleConfig,
+      undefined,
+      { snapshot: () => ({ isReady: true, readyTargetCount: 1 }) },
+      new ObjectsReadiness(false, '')
+    );
+    await scenario.prepare();
+    clockReads = 0;
+    await scenario.run();
+    assert.equal(issued, targetCalls);
+    assert.equal(clockReads, 2 * targetCalls + 1);
+    measurement.dispose();
+  }
+
+  // request
+  now = 2000n;
+  {
+    const roleConfig = config({
+      role: 'channel',
+      scenario: 'stream-clientserver-comparison',
+      mode: 'request',
+      topology: 'clientserver',
+      channelName: 'echo',
+      workload: { ...config().workload, logicalStreams: 1 }
+    });
+    const measurement = openMeasurement(roleConfig);
+    measurement.end = now + 100n;
+    let issued = 0;
+    const client = {
+      requestToChannel(_channel, request) {
+        return {
+          timeout() {
+            return this;
+          },
+          submit() {
+            const captured = {
+              clientId: request.clientId,
+              sequence: request.sequence,
+              correlationId: request.correlationId
+            };
+            const echo = PayloadPattern.reply(Object.assign({}, request, captured), now);
+            if (request.phase === 'measured') {
+              issued++;
+              now += 1n;
+              if (issued >= targetCalls) now = measurement.end;
+            }
+            return Object.assign(Promise.resolve(echo), { admitted: Promise.resolve() });
+          }
+        };
+      }
+    };
+    const scenario = new ChannelEchoOnlyScenario(
+      client,
+      measurement,
+      roleConfig,
+      undefined,
+      { snapshot: () => ({ isReady: true, readyTargetCount: 1 }) },
+      new ObjectsReadiness(false, '')
+    );
+    await scenario.prepare();
+    clockReads = 0;
+    await scenario.run();
+    assert.equal(issued, targetCalls);
+    assert.equal(clockReads, 3 * targetCalls + 1);
+    measurement.dispose();
+  }
+
+  // target handler
+  now = 3000n;
+  {
+    const measurement = openMeasurement(config({ role: 'channel' }), false);
+    const handler = new ChannelEchoHandler(measurement);
+    const request = measurement.request(0, 1);
+    clockReads = 0;
+    for (let i = 0; i < targetCalls; i++) {
+      await handler.handle(request, {});
+    }
+    assert.equal(clockReads, targetCalls);
+    measurement.dispose();
+  }
+});
+
+test('comparison request deadline is the phase end plus drainTimeoutMs from the lane-head tick (§5.2)', async (t) => {
+  const roleConfig = config({
+    role: 'channel',
+    scenario: 'stream-clientserver-comparison',
+    mode: 'request',
+    topology: 'clientserver',
+    channelName: 'echo',
+    workload: { ...config().workload, logicalStreams: 1 }
+  });
+  const drainMs = roleConfig.workload.drainTimeoutMs;
+  let now = 1_000_000_000n;
+  t.mock.method(PerfClock, 'now', () => now);
+  const measurement = openMeasurement(roleConfig);
+  measurement.end = now + 5_000_000n;
+  const timeouts = [];
+  const client = {
+    requestToChannel(_channel, request) {
+      let timeoutMs;
+      return {
+        timeout(value) {
+          timeoutMs = value;
+          return this;
+        },
+        submit() {
+          const echo = PayloadPattern.reply(Object.assign({}, request), now);
+          if (request.phase === 'measured') {
+            timeouts.push(timeoutMs);
+            now += 1_000_000n;
+            if (timeouts.length === 3) now = measurement.end;
+          }
+          return Object.assign(Promise.resolve(echo), { admitted: Promise.resolve() });
+        }
+      };
+    }
+  };
+  const scenario = new ChannelEchoOnlyScenario(
+    client,
+    measurement,
+    roleConfig,
+    undefined,
+    { snapshot: () => ({ isReady: true, readyTargetCount: 1 }) },
+    new ObjectsReadiness(false, '')
+  );
+  await scenario.prepare();
+  await scenario.run();
+  // Calls issued 5, 4 and 3 ms before the phase end: deadline = end + drain (perf README §5.2).
+  assert.deepEqual(timeouts, [drainMs + 5, drainMs + 4, drainMs + 3]);
+  measurement.dispose();
+});
+
+test('Measurement success path performs no Map get or set calls', () => {
+  const measurement = openMeasurement(config({ role: 'channel' }));
+  const request = measurement.request(0, 1);
+  const originalGet = Map.prototype.get;
+  const originalSet = Map.prototype.set;
+  let mapGets = 0;
+  let mapSets = 0;
+  Map.prototype.get = function (...args) {
+    mapGets++;
+    return originalGet.apply(this, args);
+  };
+  Map.prototype.set = function (...args) {
+    mapSets++;
+    return originalSet.apply(this, args);
+  };
+  try {
+    for (let i = 0; i < 10; i++) {
+      const started = measurement.beginOperation('request');
+      measurement.completeOperation(started);
+      measurement.recordReply(request);
+      const sendStarted = measurement.beginOperation('send');
+      measurement.completeOperation(sendStarted);
+    }
+  } finally {
+    Map.prototype.get = originalGet;
+    Map.prototype.set = originalSet;
+    measurement.dispose();
+  }
+  assert.equal(mapGets, 0);
+  assert.equal(mapSets, 0);
+});
+
+test('Measurement snapshot matches baseline values for mixed success, failure, timeout, and out-of-window events', (t) => {
+  let now = 1000n;
+  t.mock.method(PerfClock, 'now', () => now);
+  const measurement = openMeasurement(
+    config({ role: 'channel', workload: { ...config().workload, payloadSize: 32 } })
+  );
+  measurement.end = 1100n;
+  const request = measurement.request(0, 1);
+
+  now = 1010n;
+  const s1 = measurement.beginOperation('request');
+  now = 1025n;
+  measurement.completeOperation(s1);
+
+  now = 1030n;
+  const s2 = measurement.beginOperation('request');
+  now = 1040n;
+  measurement.completeOperation(s2, new Error('boom'));
+
+  now = 1050n;
+  const s3 = measurement.beginOperation('request');
+  now = 1060n;
+  const timeoutError = new Error('late');
+  timeoutError.name = 'TimeoutError';
+  measurement.completeOperation(s3, timeoutError);
+
+  now = 1070n;
+  const s4 = measurement.beginOperation('request');
+  now = 1100n;
+  measurement.completeOperation(s4);
+
+  now = 1080n;
+  const s5 = measurement.beginOperation('send');
+  now = 1090n;
+  measurement.completeOperation(s5);
+
+  now = 1095n;
+  measurement.recordReply(request);
+  now = 1120n;
+  measurement.recordReply(request);
+
+  const snapshot = measurement.snapshot(null);
+  const m = snapshot.metrics;
+  assert.equal(m['messages.sent'], '5');
+  assert.equal(m['messages.completed'], '2');
+  assert.equal(m['messages.failed'], '1');
+  assert.equal(m['messages.timeout'], '1');
+  assert.equal(m['messages.cancelled'], '0');
+  assert.equal(m['messages.inflightAtEnd'], '1');
+  assert.equal(m['applicationMessages.request'], '4');
+  assert.equal(m['applicationMessages.send'], '1');
+  assert.equal(m['applicationMessages.reply'], '1');
+  assert.equal(m['applicationMessages.event'], '0');
+  assert.equal(m['load.inflight.max'], '1');
+  assert.equal(m['load.inflight.mean'], 0.75);
+  assert.equal(m['latency.meanMs'], 0.0000125);
+  assert.equal(m['latency.maxMs'], 0.000015);
+  assert.equal(snapshot.histograms.latencyMs.count, '2');
+  assert.equal(snapshot.histograms.latencyMs.sumNs, '25');
+  assert.equal(snapshot.histograms.latencyMs.maxNs, '15');
+  assert.equal(snapshot.histograms.latencyMs.overflow, '0');
+  assert.deepEqual(m['errors.language'], { Error: '2' });
+  measurement.dispose();
+});
+
+test('histogram keeps exact bigint sum and max above 2^53 ns with Number bucket lookup', () => {
+  const histogram = new Histogram();
+  const large1 = (1n << 53n) + 1n;
+  const large2 = (1n << 53n) + 3n;
+  histogram.record(large1);
+  histogram.record(large2);
+  const snapshot = histogram.snapshot();
+  assert.equal(snapshot.count, '2');
+  assert.equal(snapshot.overflow, '2');
+  assert.equal(snapshot.sumNs, (large1 + large2).toString());
+  assert.equal(snapshot.maxNs, large2.toString());
 });
