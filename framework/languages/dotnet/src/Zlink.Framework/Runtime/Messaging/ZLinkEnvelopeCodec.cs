@@ -761,10 +761,7 @@ internal static class ZLinkEnvelopeCodec
             if (body.IsEmpty)
                 return bodyType.IsValueType ? Activator.CreateInstance(bodyType) : null;
 
-            if (serializer is IZLinkMessageSpanDeserializer spanDeserializer)
-                return spanDeserializer.Deserialize(body, bodyType);
-
-            return serializer.Deserialize(ZLinkEncodedPayload.FromOwned(body.ToArray()), bodyType);
+            return DeserializeSpan(serializer, body, bodyType);
         }
         finally
         {
@@ -792,11 +789,17 @@ internal static class ZLinkEnvelopeCodec
         if (body.IsEmpty)
             return bodyType.IsValueType ? Activator.CreateInstance(bodyType) : null;
 
-        if (serializer is IZLinkMessageSpanDeserializer spanDeserializer)
-            return spanDeserializer.Deserialize(body, bodyType);
-
-        return serializer.Deserialize(ZLinkEncodedPayload.FromOwned(body.ToArray()), bodyType);
+        return DeserializeSpan(serializer, body, bodyType);
     }
+
+    internal static object? DeserializeSpan(
+        IZLinkMessageSerializer serializer,
+        ReadOnlySpan<byte> body,
+        Type bodyType
+    ) =>
+        serializer is IZLinkMessageSpanDeserializer spanDeserializer
+            ? spanDeserializer.Deserialize(body, bodyType)
+            : serializer.Deserialize(ZLinkEncodedPayload.FromOwned(body.ToArray()), bodyType);
 
     internal static IZLinkMessageSerializer ResolveReceivedSerializer(
         string? contentType,
@@ -811,6 +814,23 @@ internal static class ZLinkEnvelopeCodec
         throw new ZLinkFrameworkException(
             ZLinkFrameworkErrorKind.ProtocolError,
             $"No payload serializer is registered for received content type '{resolvedContentType}'."
+        );
+    }
+
+    internal static IZLinkMessageSerializer ResolveReceivedSerializer(
+        ZlinkStreamCodec codec,
+        IZLinkMessageCodecResolver? codecs
+    )
+    {
+        var resolver = codecs ?? ZLinkCodecRegistrySnapshot.Empty;
+        if (resolver.TryResolveStreamContentType(codec, out var contentType))
+            return ResolveReceivedSerializer(contentType, resolver);
+        if (codec == ZlinkStreamCodec.Json)
+            return ResolveReceivedSerializer(DefaultContentType, resolver);
+
+        throw new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.ProtocolError,
+            $"No payload serializer is registered for received stream codec '{codec}'."
         );
     }
 

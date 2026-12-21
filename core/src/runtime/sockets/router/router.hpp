@@ -37,6 +37,10 @@ class router_t : public routing_socket_base_t
     int xsend (zlink::msg_t *msg_,
                pipe_message_admission_t *admission_out_ = NULL,
                pipe_write_mode_t write_mode_ = pipe_write_incremental) ZLINK_OVERRIDE;
+    bool xtry_send_complete_record (const zlink_routing_id_t *target_rid_,
+                                    zlink::pipe_t *selected_pipe_,
+                                    zlink::msg_t *parts_,
+                                    size_t part_count_) ZLINK_OVERRIDE;
     int xsend_pipe (
       zlink::msg_t *msg_, zlink::pipe_t **pipe_out_,
       pipe_message_admission_t *admission_out_ = NULL,
@@ -184,12 +188,16 @@ class router_t : public routing_socket_base_t
     struct route_adoption_actions_t
     {
         route_adoption_actions_t () :
-            terminate_pipe (NULL), superseded_pipe (NULL), cache_completion (false)
+            terminate_pipe (NULL), superseded_pipe (NULL), cache_completion (false),
+            emit_initial_peer_weight (false), initial_peer_weight (100)
         {
         }
         pipe_t *terminate_pipe;
         pipe_t *superseded_pipe;
         bool cache_completion;
+        bool emit_initial_peer_weight;
+        uint32_t initial_peer_weight;
+        blob_t initial_peer_weight_routing_id;
         route_discard_batch_t discarded;
     };
 

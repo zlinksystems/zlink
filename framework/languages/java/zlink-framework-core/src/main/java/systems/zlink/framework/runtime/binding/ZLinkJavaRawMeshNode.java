@@ -5907,7 +5907,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         }
     }
 
-    private static final class LogicalCloseOperation {
+    static final class LogicalCloseOperation {
         private volatile Thread owner = Thread.currentThread();
         private final CompletableFuture<Void> completed = new CompletableFuture<>();
 
@@ -5924,6 +5924,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             owner = null;
             completed.completeExceptionally(failure);
         }
+    }
+
+    void markLogicalCloseForTest() {
+        logicalClose.set(new LogicalCloseOperation());
     }
 
     void pumpTurnForTest(RouterSocket pumpSocket) {
@@ -6317,7 +6321,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     if (currentSource != null) {
                         applicationSourceLifecycle =
                                 currentSource.descriptor().lifecycleGeneration();
-                    } else if (command != CommandCase.INSTANCE_SPOT_FOLLOW) {
+                    } else {
                         var ended = endedAdmissions.get(sourceRid);
                         if (ended != null && ended.routeGeneration() == generation)
                             applicationSourceLifecycle = ended.lifecycleGeneration();
@@ -6385,24 +6389,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 : CommandTransfer.SEND;
     }
 
-    // Application commands in wire protocol §3. Infrastructure keeps its current-route fence.
+    private static final Set<CommandCase> APPLICATION_WIRE_COMMANDS =
+            ServiceWireValidator.COMMANDS.stream()
+                    .filter(command -> "application".equals(command.layer()))
+                    .map(command -> CommandCase.forNumber(command.id()))
+                    .collect(Collectors.toUnmodifiableSet());
+
     private static boolean isApplicationWireCommand(CommandCase command) {
-        return switch (command) {
-            case NODE_SEND,
-                    NODE_REQUEST,
-                    CHANNEL_SEND,
-                    CHANNEL_REQUEST,
-                    SPOT_SEND,
-                    SPOT_REQUEST,
-                    LOGICAL_MULTICAST,
-                    ACTOR_SEND,
-                    ACTOR_REQUEST,
-                    BOUND_SESSION_SEND,
-                    INSTANCE_SPOT,
-                    INSTANCE_SPOT_FOLLOW ->
-                    true;
-            default -> false;
-        };
+        return APPLICATION_WIRE_COMMANDS.contains(command);
     }
 
     void dispatch(ZLinkJavaRawServicePort.Inbound inbound) {
@@ -8563,7 +8557,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                         ZLinkApplicationJobContext.enterQueued(applicationJob)) {
                                     if (logicalClose.get() != null) {
                                         receivedMessages.forEach(Message::close);
-                                        inbound.close();
+                                        try {
+                                            replyActorFailure(
+                                                    inbound,
+                                                    header,
+                                                    RequestResult.TERMINATED.value(),
+                                                    FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
+                                        } finally {
+                                            inbound.close();
+                                        }
                                         return;
                                     }
                                     if (failure != null || authorities.isEmpty()) {
@@ -8939,13 +8941,23 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         if (inbound.requestSequence() == null) {
             return;
         }
-        port.reply(
-                requireStarted(),
-                inbound.source(),
-                inbound.requestSequence(),
-                List.of(
-                        ZLinkServiceM6AWireCodec.encodeGenericReply(
-                                header.correlation(), terminalResult, failureCode)));
+        RouterSocket current = logicalClose.get() != null ? router : requireStarted();
+        if (current == null) {
+            return;
+        }
+        try {
+            port.reply(
+                    current,
+                    inbound.source(),
+                    inbound.requestSequence(),
+                    List.of(
+                            ZLinkServiceM6AWireCodec.encodeGenericReply(
+                                    header.correlation(), terminalResult, failureCode)));
+        } catch (IllegalStateException socketClosed) {
+            if (logicalClose.get() == null) {
+                throw socketClosed;
+            }
+        }
     }
 
     private Runnable dispatchAdmission(

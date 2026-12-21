@@ -59,14 +59,24 @@ internal static class PerfMultiRoutedRelayServer
             if ((ready & SocketPollIn) == 0)
                 continue;
 
-            while (!reservationFull && !control.StopRequested
-                   && server.Recv(received, RecvFlags.DontWait))
-            {
-                if (received.RoutingId == null || received.ReplyToken != null || received.Parts.Count is < 1 or > 2)
-                    throw new InvalidOperationException("Invalid relay envelope.");
-                reservationFull = !SubmitEcho(received, pending);
-            }
+            DrainRecvBurst(server, received, pending, ref reservationFull, () => control.StopRequested);
         }
+    }
+
+    internal static bool DrainRecvBurst(IRouterSocket server, Received received,
+        List<Task> pending, ref bool reservationFull, Func<bool> stopRequested)
+    {
+        for (int burst = 0; burst < MaxBurstPerSender; ++burst)
+        {
+            if (reservationFull || stopRequested())
+                return false;
+            if (!server.Recv(received, RecvFlags.DontWait))
+                return true;
+            if (received.RoutingId == null || received.ReplyToken != null || received.Parts.Count is < 1 or > 2)
+                throw new InvalidOperationException("Invalid relay envelope.");
+            reservationFull = !SubmitEcho(received, pending);
+        }
+        return false;
     }
 
     private static bool SubmitEcho(Received received, List<Task> pending)

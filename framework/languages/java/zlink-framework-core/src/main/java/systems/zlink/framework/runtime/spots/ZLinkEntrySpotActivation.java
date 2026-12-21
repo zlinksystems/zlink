@@ -101,6 +101,10 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
 
     CompletionStage<Void> handleDispatchEvent(ZLinkBackendSpotDispatchInfo info) {
         if (host.isClosing()) {
+            if (info.event() == ZLinkBackendSpotDispatchEvent.ACTOR_READABLE) {
+                return refuseActorMessagesWhileClosing(info.actorMessages());
+            }
+            info.actorMessages().forEach(ZLinkBackendActorReceived::close);
             return CompletableFuture.completedFuture(null);
         }
         if (info.event() == ZLinkBackendSpotDispatchEvent.ROUTED_READABLE) {

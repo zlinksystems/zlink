@@ -213,7 +213,10 @@ impl RoutedReplySender {
             self.enqueue(received);
         }
         if revents & POLLIN != 0 {
-            while self.can_receive() {
+            for _ in 0..MAX_BURST_PER_SENDER {
+                if !self.can_receive() {
+                    break;
+                }
                 let Some(received) = receive() else { break };
                 self.enqueue(received);
             }

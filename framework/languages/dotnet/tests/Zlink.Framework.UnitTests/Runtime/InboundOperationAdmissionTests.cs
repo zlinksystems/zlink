@@ -1,10 +1,17 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Systems.Zlink.Stream.Connector.Contracts;
+using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Xunit.Abstractions;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Internal.Locations;
+using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -480,5 +487,135 @@ public sealed class InboundOperationAdmissionTests(ITestOutputHelper output)
             var pending = runtime.TryAdmitInboundOperationAsync(countAsRequest, ownsObjectWork);
             return pending.GetAwaiter().GetResult().EnterInbound();
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ClosedOwnerRefusal_RepliesShuttingDownForRequestAndDropsSend(bool isRequest)
+    {
+        var builder = Host.CreateApplicationBuilder();
+        builder.Logging.ClearProviders();
+        builder.Services.AddZLinkFramework(_ => { });
+        // An owner without a claimed lease has no bound execution admission.
+        builder.Services.AddSingleton(
+            new ZLinkLocationRuntime(new ZLinkLocationOptions(), new ZLinkInMemoryLocationStore())
+        );
+        using var host = builder.Build();
+        var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+        await runtime.StartAsync(CancellationToken.None);
+        try
+        {
+            var locations = host.Services.GetRequiredService<ZLinkLocationRuntime>();
+            Assert.False(locations.IsBoundExecutionOpen);
+            Assert.False(runtime.DrainAdmission.IsSealedForShutdown);
+
+            var actorRef = new ZLinkBackendActorRef(RoutingId.From("entry"), "actor-refused", 1);
+            var sessionRid = RoutingId.From("caller-session");
+            var enqueueCalls = 0;
+            var replyCount = 0;
+            Exception? replyError = null;
+            var disposed = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var header = new ZlinkStreamHeader(
+                isRequest ? ZlinkStreamMessageKind.Request : ZlinkStreamMessageKind.Send,
+                ZlinkStreamCodec.Raw,
+                isRequest ? ZlinkStreamHeaderFlags.HasRequestSeq : ZlinkStreamHeaderFlags.None,
+                isRequest ? new ZlinkStreamRequestSeq(1) : null,
+                "ping",
+                ZlinkStreamMetadata.Empty
+            );
+            var frame = new ZLinkSpotActorFrame(
+                ZLinkApplicationJobOrigin.Remote,
+                actorRef,
+                actorRef,
+                actorRef.NodeRid,
+                sessionRid,
+                isRequest ? 1UL : 0UL,
+                ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
+                default,
+                header,
+                Message.From(ReadOnlySpan<byte>.Empty),
+                directReply: parts =>
+                {
+                    Interlocked.Increment(ref replyCount);
+                    try
+                    {
+                        ZLinkActorReplyDecoder.DecodeTerminal(parts);
+                    }
+                    catch (Exception error)
+                    {
+                        replyError = error;
+                    }
+                    return SubmitResult.Ok;
+                }
+            );
+            var batch = new ZLinkSpotActorFrameBatch([frame], () => disposed.TrySetResult());
+            var endpoint = new CountingActorInboundEndpoint();
+            var pipeline = new ZLinkActorInboundPipeline(runtime, endpoint, "entry");
+
+            pipeline.AdmitInbound(
+                batch,
+                (_, admission) =>
+                {
+                    Interlocked.Increment(ref enqueueCalls);
+                    admission.Lease.Dispose();
+                    return true;
+                }
+            );
+
+            await disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0, Volatile.Read(ref enqueueCalls));
+            Assert.Equal(0, Volatile.Read(ref endpoint.ResolveCalls));
+            if (isRequest)
+            {
+                Assert.Equal(1, Volatile.Read(ref replyCount));
+                var failure = Assert.IsType<ZLinkFrameworkException>(replyError);
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+            }
+            else
+            {
+                Assert.Equal(0, Volatile.Read(ref replyCount));
+                Assert.Null(replyError);
+            }
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private sealed class CountingActorInboundEndpoint : IZLinkActorInboundEndpoint
+    {
+        public int ResolveCalls;
+
+        public IZLinkActor? ResolveActor(ZLinkActorRuntimeState state)
+        {
+            Interlocked.Increment(ref ResolveCalls);
+            return null;
+        }
+
+        public ValueTask DispatchAsync(
+            IZLinkActor actor,
+            ZLinkActorRuntimeState state,
+            ZlinkStreamHeader header,
+            Message body,
+            RoutingId sourceSessionRid,
+            bool relocationReplay,
+            CancellationToken cancellationToken,
+            bool callerOwnsDispatchTurn = false
+        ) => throw new InvalidOperationException("Handler must not be dispatched.");
+
+        public ValueTask<ZLinkActorReply?> DispatchForReplyAsync(
+            IZLinkActor actor,
+            ZLinkActorRuntimeState state,
+            ZlinkStreamHeader header,
+            Message body,
+            RoutingId sourceSessionRid,
+            bool relocationReplay,
+            CancellationToken cancellationToken,
+            bool callerOwnsDispatchTurn = false
+        ) => throw new InvalidOperationException("Handler must not be dispatched.");
     }
 }

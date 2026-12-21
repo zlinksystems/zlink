@@ -153,11 +153,13 @@ set(tests
   ${INTEGRATION_TEST_ROOT}/test_request_writable_contract
   ${INTEGRATION_TEST_ROOT}/test_writable_resubmit_from_other_thread_while_sequence_open
   ${INTEGRATION_TEST_ROOT}/test_dealer_router_single_lane_contract
+  ${INTEGRATION_TEST_ROOT}/test_core_receive_wake_races
   ${INTEGRATION_TEST_ROOT}/test_zmp_request_reply
   ${INTEGRATION_TEST_ROOT}/test_router_handover
   ${INTEGRATION_TEST_ROOT}/test_connection_attempts
   ${INTEGRATION_TEST_ROOT}/test_router_selected_route_contract
   ${INTEGRATION_TEST_ROOT}/test_router_complete_record_hwm
+  ${INTEGRATION_TEST_ROOT}/test_auto_hwm_inbound_writer
   ${INTEGRATION_TEST_ROOT}/test_router_reject_duplicate
   ${INTEGRATION_TEST_ROOT}/test_router_reject_disconnected_without_app_recv
   ${INTEGRATION_TEST_ROOT}/test_router_same_socket_reconnect_policy
