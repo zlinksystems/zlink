@@ -694,6 +694,49 @@ void test_tcp_inbound_empty_queue_oversize_then_blocks ()
     TEST_ASSERT_EQUAL_UINT64_MESSAGE (oversize_accounted, status.rcv_bytes_in_flight, diag);
 }
 
+void test_tcp_inbound_multipart_after_drained_message_oversize ()
+{
+    const uint64_t target = 64ull * kib;
+    const size_t oversize_payload = static_cast<size_t> (96ull * kib);
+    tcp_pair_t pair = make_tcp_pair (2 * target);
+    wait_receiver_plan (pair.receiver_ctx, pair.receiver_monitor, 2, target);
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
+                           try_send_payload (pair.sender, exact_payload_bytes, 's', NULL));
+    zlink_msg_t received[2];
+    const zlink_routing_id_t *source_rid = NULL;
+    zlink_reply_token_t reply_token = 0;
+    size_t received_count = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (pair.receiver, &source_rid, &reply_token, received, 2,
+                         &received_count, ZLINK_RECV_FLAGS_NONE));
+    zlink_multipart_close (received, received_count);
+
+    zlink_msg_t multipart[2];
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_msg_init_size (&multipart[0], 1));
+    *static_cast<unsigned char *> (zlink_msg_data (&multipart[0])) = 'm';
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_msg_init_size (&multipart[1], oversize_payload));
+    memset (zlink_msg_data (&multipart[1]), 'o', oversize_payload);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
+                           zlink_send (pair.sender, multipart, 2,
+                                       ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+
+    const clock_type::time_point deadline = clock_type::now () + std::chrono::seconds (5);
+    zlink_recv_result_t recv_rc = ZLINK_RECV_NO_DATA;
+    while (clock_type::now () < deadline && recv_rc == ZLINK_RECV_NO_DATA) {
+        recv_rc = zlink_router_recv (pair.receiver, &source_rid, &reply_token, received, 2,
+                                     &received_count, ZLINK_RECV_FLAGS_DONTWAIT);
+        if (recv_rc == ZLINK_RECV_NO_DATA)
+            msleep (1);
+    }
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, recv_rc);
+    TEST_ASSERT_EQUAL_UINT64 (2, received_count);
+    zlink_multipart_close (received, received_count);
+}
+
 //  inproc check: verify attach target, grow-while-blocked (exact fill ->
 //  record credit wait), and shrink on inproc:// in one context.
 void test_inproc_attach_grow_and_shrink ()
@@ -781,6 +824,7 @@ int main ()
     RUN_TEST (test_tcp_inbound_recalc_shrink_bounds_accounted_bytes);
     RUN_TEST (test_tcp_inbound_recalc_grow_wakes_blocked_writer);
     RUN_TEST (test_tcp_inbound_empty_queue_oversize_then_blocks);
+    RUN_TEST (test_tcp_inbound_multipart_after_drained_message_oversize);
     RUN_TEST (test_inproc_attach_grow_and_shrink);
     return UNITY_END ();
 }

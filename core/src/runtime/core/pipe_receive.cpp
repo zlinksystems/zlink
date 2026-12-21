@@ -407,6 +407,11 @@ int zlink::pipe_t::reserve_inbound_decoder_frame (
       _bytes_written.load (std::memory_order_acquire);
     uint64_t peers_bytes_read =
       _peers_bytes_read.load (std::memory_order_acquire);
+    if (track_multipart_ && _out_incomplete_bytes == 0
+        && bytes_written > peers_bytes_read) {
+        refresh_peer_credit_snapshot_unlocked ();
+        peers_bytes_read = _peers_bytes_read.load (std::memory_order_acquire);
+    }
     bool multipart_started_empty =
       track_multipart_ && _decoder_multipart_started_empty;
 
