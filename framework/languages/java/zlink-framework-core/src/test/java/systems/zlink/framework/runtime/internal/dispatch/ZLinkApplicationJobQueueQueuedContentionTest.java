@@ -130,4 +130,102 @@ final class ZLinkApplicationJobQueueQueuedContentionTest {
                     "ZLinkApplicationJobQueue.queued() must have 0 monitor contention events");
         }
     }
+
+    @Test
+    void concurrentQueuedReleaseAbandonAndSnapshotPreserveInvariant() throws Exception {
+        final int permitsCount = 20_000;
+        final int rounds = 3;
+        try (var queue =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(permitsCount),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                THREADS, null, null, null))) {
+            for (int r = 0; r < rounds; r++) {
+                int reserved = queue.reserveRotationBudget(permitsCount);
+                assertEquals(permitsCount, reserved);
+                ZLinkApplicationJobQueue.Permit[] permits =
+                        new ZLinkApplicationJobQueue.Permit[permitsCount];
+                for (int i = 0; i < permitsCount; i++) {
+                    permits[i] = queue.takeRotationPermit();
+                }
+
+                CyclicBarrier barrier = new CyclicBarrier(4);
+                AtomicReference<Throwable> failure = new AtomicReference<>();
+                Thread queuer =
+                        new Thread(
+                                () -> {
+                                    try {
+                                        barrier.await();
+                                        for (int i = 0; i < permitsCount; i++) {
+                                            permits[i].queued();
+                                        }
+                                    } catch (Throwable ex) {
+                                        failure.compareAndSet(null, ex);
+                                    }
+                                },
+                                "stress-queuer");
+                Thread releaser =
+                        new Thread(
+                                () -> {
+                                    try {
+                                        barrier.await();
+                                        for (int i = 0; i < permitsCount; i++) {
+                                            permits[i].close();
+                                        }
+                                    } catch (Throwable ex) {
+                                        failure.compareAndSet(null, ex);
+                                    }
+                                },
+                                "stress-releaser");
+                Thread abandoner =
+                        new Thread(
+                                () -> {
+                                    try {
+                                        barrier.await();
+                                        for (int i = 0; i < permitsCount; i++) {
+                                            permits[i].abandonReservation();
+                                        }
+                                    } catch (Throwable ex) {
+                                        failure.compareAndSet(null, ex);
+                                    }
+                                },
+                                "stress-abandoner");
+                Thread inspector =
+                        new Thread(
+                                () -> {
+                                    try {
+                                        barrier.await();
+                                        for (int i = 0; i < permitsCount; i++) {
+                                            var snap = queue.snapshot();
+                                            assertEquals(
+                                                    snap.permitsInUse(),
+                                                    snap.reservedSupplyPermits()
+                                                            + snap.queuedApplicationJobs(),
+                                                    "invariant broken: " + snap);
+                                        }
+                                    } catch (Throwable ex) {
+                                        failure.compareAndSet(null, ex);
+                                    }
+                                },
+                                "stress-inspector");
+                queuer.start();
+                releaser.start();
+                abandoner.start();
+                inspector.start();
+                queuer.join();
+                releaser.join();
+                abandoner.join();
+                inspector.join();
+                if (failure.get() != null) {
+                    throw new AssertionError("stress round " + r + " failed", failure.get());
+                }
+
+                var endSnapshot = queue.snapshot();
+                assertEquals(0L, endSnapshot.reservedSupplyPermits());
+                assertEquals(0L, endSnapshot.queuedApplicationJobs());
+                assertEquals(0L, endSnapshot.permitsInUse());
+            }
+        }
+    }
 }

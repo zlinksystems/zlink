@@ -751,13 +751,13 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     }
 
     private void release(Permit permit) {
+        PermitState previous = permit.claimRelease();
+        if (previous == PermitState.RELEASED) {
+            return;
+        }
         Grant grant;
         PressureSnapshot transition;
         synchronized (lock) {
-            PermitState previous = permit.claimRelease();
-            if (previous == PermitState.RELEASED) {
-                return;
-            }
             grant = releaseUnderLock(previous);
             transition = evaluatePressureUnderLock();
         }
