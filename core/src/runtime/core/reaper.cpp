@@ -17,7 +17,8 @@ zlink::reaper_t::reaper_t (class ctx_t *ctx_, uint32_t tid_) :
 
     _poller = new (std::nothrow) poller_t (ctx_->thread_context ());
     alloc_assert (_poller);
-    _mailbox.set_io_context (&_poller->get_io_context (), &reaper_t::mailbox_handler, this, NULL);
+    _mailbox.attach_io_loop (&_poller->get_io_context (), &reaper_t::mailbox_handler, this);
+    _poller->set_mailbox_drain_hook (&reaper_t::mailbox_handler, this, &_mailbox);
     _mailbox.schedule_if_needed ();
 
 #ifdef HAVE_FORK

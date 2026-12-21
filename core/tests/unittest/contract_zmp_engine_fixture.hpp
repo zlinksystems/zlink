@@ -430,6 +430,10 @@ struct contract_zmp_engine_t
             work = contract_socket_pair_t::pump_owner (core);
             //  This I/O thread is never started. Poll its mailbox and
             //  transport callbacks here, outside the socket command turn.
+            if (io->get_mailbox ()->try_consume_io_pending ()) {
+                io->in_event ();
+                ++work;
+            }
             io->get_io_context ().restart ();
             work += io->get_io_context ().poll ();
         } while (work != 0);

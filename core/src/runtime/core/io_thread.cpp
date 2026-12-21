@@ -13,8 +13,8 @@ zlink::io_thread_t::io_thread_t (ctx_t *ctx_, uint32_t tid_) : object_t (ctx_, t
 {
     _poller = new (std::nothrow) poller_t (ctx_->thread_context ());
     alloc_assert (_poller);
-    _mailbox.set_io_context (&_poller->get_io_context (), &io_thread_t::mailbox_handler, this,
-                             NULL);
+    _mailbox.attach_io_loop (&_poller->get_io_context (), &io_thread_t::mailbox_handler, this);
+    _poller->set_mailbox_drain_hook (&io_thread_t::mailbox_handler, this, &_mailbox);
     _mailbox.schedule_if_needed ();
 }
 

@@ -47,9 +47,12 @@ zlink::asio_poller_t::poll_entry_t::poll_entry_t (socket_type_t type_, void *soc
 
 zlink::asio_poller_t::asio_poller_t (const zlink::thread_ctx_t &ctx_) :
     worker_poller_base_t (ctx_),
-    _io_context (),
+    _io_context (1),
     _work_guard (boost::asio::make_work_guard (_io_context)),
-    _stopping (false)
+    _stopping (false),
+    _mailbox_drain_fn (NULL),
+    _mailbox_drain_arg (NULL),
+    _mailbox (NULL)
 {
     ASIO_DBG ("Constructor called, this=%p", (void *) this);
 }
@@ -237,6 +240,14 @@ void zlink::asio_poller_t::stop ()
     check_thread ();
     _stopping = true;
     _io_context.stop ();
+}
+
+void zlink::asio_poller_t::set_mailbox_drain_hook (void (*drain_fn_) (void *),
+                                                    void *arg_, mailbox_t *mailbox_)
+{
+    _mailbox_drain_fn = drain_fn_;
+    _mailbox_drain_arg = arg_;
+    _mailbox = mailbox_;
 }
 
 int zlink::asio_poller_t::max_fds ()
@@ -428,11 +439,18 @@ void zlink::asio_poller_t::loop ()
 
     static const uint64_t max_poll_timeout_ms = 100;
     while (!_stopping) {
+        if (_mailbox && _mailbox->try_consume_io_pending () && _mailbox_drain_fn)
+            _mailbox_drain_fn (_mailbox_drain_arg);
         //  Alternate timer and Asio handlers so a ready queue or an
         //  immediately re-registered timer cannot prevent the other from running.
         execute_one_timer ();
 
-        if (!_stopping && _io_context.poll_one () == 0) {
+        const std::size_t polled = !_stopping ? _io_context.poll_one () : 0;
+        if (_mailbox && _mailbox->try_consume_io_pending () && _mailbox_drain_fn) {
+            _mailbox_drain_fn (_mailbox_drain_arg);
+            continue;
+        }
+        if (!_stopping && polled == 0) {
             if (_io_context.stopped ())
                 _io_context.restart ();
 
@@ -440,7 +458,15 @@ void zlink::asio_poller_t::loop ()
             const uint64_t timeout = std::min (next_timer_delay_ms (), max_poll_timeout_ms);
             if (timeout != 0) {
                 ASIO_DBG ("loop: run_one_for %d ms", static_cast<int> (timeout));
-                _io_context.run_one_for (std::chrono::milliseconds (timeout));
+                if (!_mailbox || _mailbox->begin_io_sleep ()) {
+                    _io_context.run_one_for (std::chrono::milliseconds (timeout));
+                    if (_mailbox)
+                        _mailbox->end_io_sleep ();
+                } else {
+                    _mailbox->end_io_sleep ();
+                    if (_mailbox->try_consume_io_pending () && _mailbox_drain_fn)
+                        _mailbox_drain_fn (_mailbox_drain_arg);
+                }
             }
         }
 
@@ -463,6 +489,8 @@ void zlink::asio_poller_t::loop ()
     //  returned so deferred engine deletion and cancellation handlers drain.
     _io_context.restart ();
     _io_context.poll ();
+    if (_mailbox && _mailbox->try_consume_io_pending () && _mailbox_drain_fn)
+        _mailbox_drain_fn (_mailbox_drain_arg);
     ASIO_DBG ("loop: finished");
 }
 

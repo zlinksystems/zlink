@@ -56,6 +56,7 @@ set(unittests
     unittest_router_receive_queue
     unittest_receive_transaction
     unittest_ypipe
+    unittest_io_mailbox_wake
     unittest_poller
     unittest_socket_poller
     unittest_poller_close_observation

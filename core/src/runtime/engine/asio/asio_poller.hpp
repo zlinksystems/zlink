@@ -18,6 +18,7 @@
 #include "utils/fd.hpp"
 #include "core/thread.hpp"
 #include "core/poller_base.hpp"
+#include "core/mailbox.hpp"
 
 namespace zlink
 {
@@ -49,6 +50,7 @@ class asio_poller_t ZLINK_FINAL : public worker_poller_base_t
     void set_pollout (handle_t handle_);
     void reset_pollout (handle_t handle_);
     void stop ();
+    void set_mailbox_drain_hook (void (*drain_fn_) (void *), void *arg_, mailbox_t *mailbox_);
 
     static int max_fds ();
 
@@ -106,6 +108,9 @@ class asio_poller_t ZLINK_FINAL : public worker_poller_base_t
 
     //  Flag to track stopping state
     bool _stopping;
+    void (*_mailbox_drain_fn) (void *);
+    void *_mailbox_drain_arg;
+    mailbox_t *_mailbox;
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (asio_poller_t)
 };

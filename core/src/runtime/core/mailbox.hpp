@@ -72,6 +72,11 @@ class mailbox_t ZLINK_FINAL : public i_mailbox
                          mailbox_handler_t handler_,
                          void *handler_arg_,
                          mailbox_pre_post_t pre_post_ = NULL);
+    void attach_io_loop (boost::asio::io_context *io_context_,
+                         mailbox_handler_t handler_, void *handler_arg_);
+    bool try_consume_io_pending ();
+    bool begin_io_sleep ();
+    void end_io_sleep ();
     void schedule_if_needed () noexcept;
     bool reschedule_if_needed ();
     // Called by the current executor under its command turn. Pending work
@@ -93,8 +98,13 @@ class mailbox_t ZLINK_FINAL : public i_mailbox
     void clear_signalers ();
 
 #ifdef ZLINK_BUILD_TESTS
+    typedef void (*test_io_fence_hook_t) ();
     uint32_t test_command_waiter_count ();
     static void test_fail_next_asio_post ();
+    static void test_set_io_hooks (test_io_fence_hook_t after_send_fence_,
+                                   test_io_fence_hook_t after_sleep_fence_);
+    static void test_reset_asio_post_count ();
+    static uint64_t test_asio_post_count ();
     void test_lock_sync () { _sync.lock (); }
     void test_unlock_sync () { _sync.unlock (); }
     uint64_t test_wait_for_command_signal_count () const
@@ -136,6 +146,9 @@ class mailbox_t ZLINK_FINAL : public i_mailbox
     void *_handler_arg;
     mailbox_pre_post_t _pre_post;
     std::atomic<bool> _scheduled;
+    bool _io_loop_attached;
+    std::atomic<bool> _io_pending;
+    std::atomic<bool> _io_sleeping;
     std::atomic<bool> _command_pending_hint;
 
     //  A blocking command owner cannot wait on a secondary poller signaler:

@@ -19,6 +19,11 @@ const uint32_t poller_notification_count =
 
 #ifdef ZLINK_BUILD_TESTS
 std::atomic<bool> fail_next_mailbox_asio_post (false);
+std::atomic<uint64_t> test_mailbox_asio_post_count (0);
+std::atomic<zlink::mailbox_t::test_io_fence_hook_t>
+  test_after_io_send_fence (NULL);
+std::atomic<zlink::mailbox_t::test_io_fence_hook_t>
+  test_after_io_sleep_fence (NULL);
 
 void throw_mailbox_asio_post_failure ()
 {
@@ -42,6 +47,9 @@ zlink::mailbox_t::mailbox_t () :
     _handler_arg = NULL;
     _pre_post = NULL;
     _scheduled.store (false, std::memory_order_release);
+    _io_loop_attached = false;
+    _io_pending.store (false, std::memory_order_relaxed);
+    _io_sleeping.store (false, std::memory_order_relaxed);
     _command_pending_hint.store (false, std::memory_order_release);
     _command_wait_epoch = 0;
     _command_waiters = 0;
@@ -105,6 +113,18 @@ void zlink::mailbox_t::send (const command_t &cmd_) noexcept
             _command_wait_cv.broadcast ();
     }
     if (!ok) {
+        if (_io_loop_attached) {
+            _io_pending.store (true, std::memory_order_release);
+            std::atomic_thread_fence (std::memory_order_seq_cst);
+#ifdef ZLINK_BUILD_TESTS
+            if (const test_io_fence_hook_t hook =
+                  test_after_io_send_fence.load (std::memory_order_acquire))
+                hook ();
+#endif
+            if (_io_sleeping.load (std::memory_order_acquire))
+                schedule_if_needed_unlocked ();
+            return;
+        }
         //  Publish the command before its wakeup. Commands appended while the
         //  receiver is active are consumed by that drain and need no hint.
         _command_pending_hint.store (true, std::memory_order_release);
@@ -123,6 +143,40 @@ void zlink::mailbox_t::send (const command_t &cmd_) noexcept
         //  race the transition from an empty queue to pending work.
         schedule_if_needed_unlocked ();
     }
+}
+
+void zlink::mailbox_t::attach_io_loop (boost::asio::io_context *io_context_,
+                                       mailbox_handler_t handler_, void *handler_arg_)
+{
+    _sync.lock ();
+    _io_context = io_context_;
+    _handler = handler_;
+    _handler_arg = handler_arg_;
+    _pre_post = NULL;
+    _io_loop_attached = true;
+    _sync.unlock ();
+}
+
+bool zlink::mailbox_t::try_consume_io_pending ()
+{
+    return _io_pending.exchange (false, std::memory_order_acq_rel);
+}
+
+bool zlink::mailbox_t::begin_io_sleep ()
+{
+    _io_sleeping.store (true, std::memory_order_release);
+    std::atomic_thread_fence (std::memory_order_seq_cst);
+#ifdef ZLINK_BUILD_TESTS
+    if (const test_io_fence_hook_t hook =
+          test_after_io_sleep_fence.load (std::memory_order_acquire))
+        hook ();
+#endif
+    return !_io_pending.load (std::memory_order_acquire);
+}
+
+void zlink::mailbox_t::end_io_sleep ()
+{
+    _io_sleeping.store (false, std::memory_order_release);
 }
 
 bool zlink::mailbox_t::take_command_pending_hint ()
@@ -364,6 +418,26 @@ void zlink::mailbox_t::test_fail_next_asio_post ()
 {
     fail_next_mailbox_asio_post.store (true, std::memory_order_release);
 }
+
+void zlink::mailbox_t::test_set_io_hooks (
+  test_io_fence_hook_t after_send_fence_,
+  test_io_fence_hook_t after_sleep_fence_)
+{
+    test_after_io_send_fence.store (after_send_fence_,
+                                    std::memory_order_release);
+    test_after_io_sleep_fence.store (after_sleep_fence_,
+                                     std::memory_order_release);
+}
+
+void zlink::mailbox_t::test_reset_asio_post_count ()
+{
+    test_mailbox_asio_post_count.store (0, std::memory_order_release);
+}
+
+uint64_t zlink::mailbox_t::test_asio_post_count ()
+{
+    return test_mailbox_asio_post_count.load (std::memory_order_acquire);
+}
 #endif
 
 void zlink::mailbox_t::drain_primary_signaler ()
@@ -418,6 +492,7 @@ void zlink::mailbox_t::schedule_if_needed_unlocked () noexcept
         if (fail_next_mailbox_asio_post.exchange (false,
                                                   std::memory_order_acq_rel))
             throw_mailbox_asio_post_failure ();
+        test_mailbox_asio_post_count.fetch_add (1, std::memory_order_release);
 #endif
         boost::asio::post (*io_context, [handler, handler_arg] () { handler (handler_arg); });
     }
