@@ -1,0 +1,702 @@
+name: Temporary Runner CI (56)
+
+# Temporary workflow to run perf runner self-tests not yet covered by main CI.
+# Do not merge into main; remove once verification finishes.
+on:
+  push:
+    branches:
+      - 'tmp/56-**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  select:
+    name: Select perf test jobs from commit message
+    runs-on: ubuntu-24.04
+    outputs:
+      cpp: ${{ steps.parse.outputs.cpp }}
+      java: ${{ steps.parse.outputs.java }}
+      dotnet: ${{ steps.parse.outputs.dotnet }}
+      node: ${{ steps.parse.outputs.node }}
+      python: ${{ steps.parse.outputs.python }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Print HEAD commit
+        shell: bash
+        run: git rev-parse HEAD
+
+      - name: Parse [ci:...] marker from HEAD commit message
+        id: parse
+        shell: bash
+        run: |
+          set -euo pipefail
+          msg="$(git log -1 --format=%B)"
+          cpp=false
+          java=false
+          dotnet=false
+          node=false
+          python=false
+          while IFS= read -r marker; do
+            inner="${marker#\[ci:}"
+            inner="${inner%\]}"
+            IFS=',' read -ra items <<< "${inner}"
+            for raw in "${items[@]}"; do
+              item="$(printf '%s' "${raw}" | tr -d '[:space:]')"
+              case "${item}" in
+                cpp) cpp=true ;;
+                java) java=true ;;
+                dotnet) dotnet=true ;;
+                node) node=true ;;
+                python) python=true ;;
+              esac
+            done
+          done < <(printf '%s\n' "${msg}" | grep -oE '\[ci:[^]]*\]' || true)
+          {
+            echo "cpp=${cpp}"
+            echo "java=${java}"
+            echo "dotnet=${dotnet}"
+            echo "node=${node}"
+            echo "python=${python}"
+          } | tee -a "${GITHUB_OUTPUT}"
+
+  cpp:
+    name: C++ perf contract tests
+    needs: select
+    if: needs.select.outputs.cpp == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      APT_CACHE_DIR: ${{ github.workspace }}/.cache/framework-cpp/apt
+      ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/framework-cpp-ci
+      SCCACHE_DIR: ${{ github.workspace }}/.cache/framework-cpp/sccache
+      SCCACHE_CACHE_SIZE: 2G
+      SCCACHE_GHA_ENABLED: "false"
+      ZLINK_SCCACHE_LAUNCHER: sccache
+      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+      BUILD_PARALLEL_SELF_HOSTED: ${{ vars.ZLINK_CPP_BUILD_PARALLEL || '2' }}
+    steps:
+      - name: Choose build parallelism for this runner
+        shell: bash
+        run: |
+          if [[ "${RUNNER_ENVIRONMENT}" == github-hosted ]]; then
+            echo "BUILD_PARALLEL=2" >> "${GITHUB_ENV}"
+          else
+            avail_kib=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+            by_memory=$(( avail_kib / (3 * 1024 * 1024) ))
+            parallel=$(( BUILD_PARALLEL_SELF_HOSTED < by_memory ? BUILD_PARALLEL_SELF_HOSTED : by_memory ))
+            (( parallel >= 1 )) || parallel=1
+            echo "BUILD_PARALLEL=${parallel} (variable ${BUILD_PARALLEL_SELF_HOSTED}, MemAvailable ${avail_kib} KiB)"
+            echo "BUILD_PARALLEL=${parallel}" >> "${GITHUB_ENV}"
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Print HEAD commit
+        shell: bash
+        run: git rev-parse HEAD
+
+      - name: Fetch the zlink-wire generated module
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
+
+      - name: Cache apt packages
+        uses: ./.github/actions/main-cache
+        with:
+          path: ${{ env.APT_CACHE_DIR }}
+          key: framework-cpp-apt-${{ runner.os }}-24.04-${{ runner.arch }}-v1
+
+      - name: Install system dependencies
+        run: |
+          set -euo pipefail
+          mkdir -p "${APT_CACHE_DIR}"
+          sudo install -d -o _apt -g root -m 0755 "${APT_CACHE_DIR}/partial"
+          flock -w 900 /tmp/zlink-ci-apt.lock bash -c '
+            set -euo pipefail
+            bash scripts/ci/apt-drop-microsoft-source.sh
+            sudo apt-get -o DPkg::Lock::Timeout=600 update
+            sudo apt-get -o DPkg::Lock::Timeout=600 \
+              -o Dir::Cache::archives="${APT_CACHE_DIR}" \
+              -o APT::Keep-Downloaded-Packages=true \
+              -o Binary::apt::APT::Keep-Downloaded-Packages=true \
+              install -y \
+                build-essential cmake ninja-build git pkg-config curl openssl libssl-dev bison flex time
+          '
+
+      - name: Resolve the runner vcpkg
+        id: vcpkg
+        run: bash scripts/ci/framework-cpp-vcpkg.sh resolve
+
+      - name: Cache Framework C++ vcpkg dependencies
+        id: linux-vcpkg-cache
+        uses: ./.github/actions/main-cache
+        with:
+          path: |
+            ${{ env.VCPKG_INSTALLED_DIR }}
+            ${{ env.VCPKG_ARCHIVE_DIR }}
+          key: ${{ steps.vcpkg.outputs.cache-key }}
+          restore-keys: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install Framework C++ vcpkg dependencies
+        if: steps.linux-vcpkg-cache.outputs.cache-hit != 'true'
+        run: bash scripts/ci/framework-cpp-vcpkg.sh install
+
+      - name: Verify vcpkg versions against the manifest and Conan locks
+        run: bash scripts/ci/framework-cpp-vcpkg.sh verify
+
+      - name: Build the checkout Core package
+        run: |
+          set -euo pipefail
+          core_version="$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)"
+          core_prefix="${ZLINK_LOCAL_PACKAGE_ROOT}/install/zlink-core/${core_version}"
+          cmake -S core -B "${RUNNER_TEMP}/framework-cpp-core-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="${core_prefix}" \
+            -DENABLE_LTO=OFF \
+            -DZLINK_BUILD_TESTS=OFF \
+            -DBUILD_TESTS=OFF \
+            -DBUILD_BENCHMARKS=OFF \
+            -DWITH_DOCS=OFF
+          cmake --build "${RUNNER_TEMP}/framework-cpp-core-build" \
+            --parallel "${BUILD_PARALLEL}" --target install
+
+      - name: Build the checkout C++ binding package
+        env:
+          ZLINK_BINDING_BUILD_JOBS: "2"
+        run: bash scripts/ci/framework-cpp-build-binding.sh
+
+      - name: Give this runner its own sccache server
+        run: |
+          set -euo pipefail
+          port="$((4300 + $(printf %s "${RUNNER_NAME}" | cksum | cut -d' ' -f1) % 1000))"
+          echo "SCCACHE_SERVER_PORT=${port}" >> "${GITHUB_ENV}"
+
+      - name: Strip versioned package roots and the checkout root from sccache keys
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          roots=("${GITHUB_WORKSPACE}")
+          for root in "${ZLINK_LOCAL_PACKAGE_ROOT}"/install/*/[0-9]*.[0-9]*.[0-9]*/; do
+            roots+=("${root%/}")
+          done
+          (IFS=:; echo "SCCACHE_BASEDIRS=${roots[*]}") | tee -a "${GITHUB_ENV}"
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+        with:
+          version: v0.19.0
+
+      - name: Cache Framework C++ compiler outputs
+        uses: ./.github/actions/main-cache
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache019-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache019-v1-
+
+      # Pre-configure local-framework-build with the CI system toolchain so
+      # build_role.sh reuses the restored vcpkg tree instead of rebuilding ports.
+      - name: Pre-configure local C++ Framework build for perf
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp_version="$(sed -n 's/^ZLINK_BINDING_VERSION=//p' bindings/cpp/VERSION)"
+          core_version="$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)"
+          cmake -S framework/languages/cpp \
+            -B framework/languages/cpp/perf/.zlink/local-framework-build \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="${GITHUB_WORKSPACE}/.github/workflows/framework-cpp-system-toolchain.cmake" \
+            -DVCPKG_TARGET_TRIPLET="${ZLINK_VCPKG_TRIPLET}" \
+            -DVCPKG_HOST_TRIPLET="${ZLINK_VCPKG_HOST_TRIPLET}" \
+            -DVCPKG_OVERLAY_TRIPLETS="${VCPKG_OVERLAY_TRIPLETS}" \
+            -DCMAKE_C_COMPILER_LAUNCHER="${ZLINK_SCCACHE_LAUNCHER}" \
+            -DCMAKE_CXX_COMPILER_LAUNCHER="${ZLINK_SCCACHE_LAUNCHER}" \
+            -DZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION="${cpp_version}" \
+            -DZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION="${core_version}" \
+            -DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=ON \
+            -DZLINK_FRAMEWORK_CPP_STAGE_STANDALONE_DEPENDENCIES=ON \
+            -DZLINK_FRAMEWORK_CPP_BUILD_TESTS=OFF \
+            -DZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS=OFF \
+            -DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=OFF \
+            -DZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE=OFF
+
+      - name: Build perf_contract_tests via build_role.sh
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ZLINK_PERF_FRAMEWORK_VERSION="$(sed -n 's/^ZLINK_FRAMEWORK_VERSION=//p' framework/languages/cpp/VERSION)"
+          export ZLINK_PERF_PACKAGE_SOURCE=local
+          export ZLINK_PERF_BUILD_JOBS="${BUILD_PARALLEL}"
+          bash framework/languages/cpp/perf/scripts/build_role.sh perf_contract_tests
+          sccache --show-stats
+
+      - name: Run cpp_perf_contract_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          results_dir="${RUNNER_TEMP}/tmp-56-results/cpp"
+          mkdir -p "${results_dir}"
+          ctest --test-dir framework/languages/cpp/perf/build \
+            -R cpp_perf_contract_tests \
+            --output-on-failure \
+            --output-junit "${results_dir}/cpp_perf_contract_tests.xml" \
+            2>&1 | tee "${results_dir}/cpp_perf_contract_tests.log"
+
+      - name: Upload C++ perf test results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: tmp-56-results-cpp
+          path: |
+            ${{ runner.temp }}/tmp-56-results/cpp/**
+            framework/languages/cpp/perf/build/Testing/**
+          retention-days: 14
+          if-no-files-found: warn
+
+  java:
+    name: Java and Kotlin perf tests
+    needs: select
+    if: needs.select.outputs.java == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      GRADLE_OPTS: -Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal.repository.initial.backoff=1000
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Print HEAD commit
+        shell: bash
+        run: git rev-parse HEAD
+
+      # This branch moved wire.lock for C++ only; the Java, .NET and Node product code still equals main.
+      - name: Use the wire module of main
+        shell: bash
+        run: |
+          printf '%s\n' \
+            'repo=zlinksystems/zlink-wire' \
+            'tag=v0.1.16' \
+            'commit=2ceb5f4b4e750e8f6bd41ce987b8a7133dede373' \
+            'sha256=d90be3187b8420ca4a049546c02eba7f062e8a8ce6fd1a4ba64b3cc6d3d965ea' \
+            > framework/wire.lock
+
+      - name: Fetch zlink-wire
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
+
+      - name: Setup JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Select CI Gradle home
+        shell: bash
+        env:
+          CI_GRADLE_HOME: ${{ runner.temp }}/framework-java-gradle
+        run: echo "GRADLE_USER_HOME=${CI_GRADLE_HOME}" >> "${GITHUB_ENV}"
+
+      - name: Cache Gradle dependencies and wrapper
+        uses: ./.github/actions/main-cache
+        with:
+          path: |
+            ${{ env.GRADLE_USER_HOME }}/caches
+            ${{ env.GRADLE_USER_HOME }}/wrapper
+          key: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-${{ hashFiles('**/*.gradle*', '**/gradle/libs.versions.toml', '**/gradle/wrapper/gradle-wrapper.properties') }}-v1
+          restore-keys: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-
+
+      - name: Install CI Gradle repository policy
+        shell: bash
+        run: |
+          mkdir -p "${GRADLE_USER_HOME}/init.d"
+          cp scripts/ci/gradle/ci-mirror.gradle "${GRADLE_USER_HOME}/init.d/ci-mirror.gradle"
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+
+      - name: Setup Node.js for Core package verification
+        uses: actions/setup-node@v5
+        with:
+          package-manager-cache: false
+          node-version: 22
+
+      - name: Fetch Core and build the checkout Java binding package on Linux
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/framework-java-build-binding.sh "linux-x64" ".artifacts/wsl"
+
+      - name: Export Core release prefix for bindings/java perf
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          core_version="$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)"
+          core_prefix="$(bash scripts/local-package/core/fetch-release.sh \
+            --version "${core_version}" \
+            --platform linux-x64 \
+            --cache-dir "${RUNNER_TEMP}/zlink-core-release")"
+          {
+            echo "ZLINK_CORE_SOURCE=release"
+            echo "ZLINK_CORE_PACKAGE_PREFIX=${core_prefix}"
+          } >> "${GITHUB_ENV}"
+
+      - name: Run all framework/languages/java/perf tests (Java and Kotlin)
+        id: fw_java_perf
+        working-directory: framework/languages/java
+        shell: bash
+        env:
+          ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/wsl
+          ZLINK_PERF_PACKAGE_SOURCE: local
+        run: |
+          set -euo pipefail
+          results_dir="${RUNNER_TEMP}/tmp-56-results/java"
+          mkdir -p "${results_dir}"
+          export ZLINK_PERF_FRAMEWORK_VERSION="$(sed -n 's/^ZLINK_FRAMEWORK_VERSION=//p' VERSION)"
+          ./gradlew -p perf test --no-daemon --continue \
+            -Pzlink.frameworkVersion="${ZLINK_PERF_FRAMEWORK_VERSION}" \
+            -Pzlink.samples.packageMode=false \
+            2>&1 | tee "${results_dir}/framework-java-perf.log"
+
+      - name: Run bindings/java comparison tests
+        if: ${{ !cancelled() && steps.fw_java_perf.outcome != 'skipped' }}
+        working-directory: bindings/java
+        shell: bash
+        run: |
+          set -uo pipefail
+          results_dir="${RUNNER_TEMP}/tmp-56-results/java"
+          mkdir -p "${results_dir}"
+          source ../tools/local_core_runtime.sh
+          zlink_export_local_core_runtime
+          tasks=(
+            ":comparison-java:test"
+            ":comparison-kotlin:test"
+            ":comparison-java:testComparisonTarget"
+            ":comparison-kotlin:testComparisonTarget"
+          )
+          failures=0
+          for task in "${tasks[@]}"; do
+            log_name="${task#:}"
+            log_name="${log_name//:/_}"
+            printf '[RUN] %s\n' "${task}"
+            if ! ./gradlew -p perf "${task}" --no-daemon --continue 2>&1 | tee "${results_dir}/bindings-java-${log_name}.log"; then
+              printf '[FAIL] %s\n' "${task}"
+              failures=$((failures + 1))
+            fi
+          done
+          if (( failures > 0 )); then
+            echo "${failures} bindings/java comparison task(s) failed"
+            exit 1
+          fi
+
+      - name: Upload Java and Kotlin perf test results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: tmp-56-results-java
+          path: |
+            ${{ runner.temp }}/tmp-56-results/java/**
+            framework/languages/java/perf/**/build/test-results/**/*.xml
+            bindings/java/perf/**/build/test-results/**/*.xml
+          retention-days: 14
+          if-no-files-found: warn
+
+  dotnet:
+    name: .NET perf tests
+    needs: select
+    if: needs.select.outputs.dotnet == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Print HEAD commit
+        shell: bash
+        run: git rev-parse HEAD
+
+      # This branch moved wire.lock for C++ only; the Java, .NET and Node product code still equals main.
+      - name: Use the wire module of main
+        shell: bash
+        run: |
+          printf '%s\n' \
+            'repo=zlinksystems/zlink-wire' \
+            'tag=v0.1.16' \
+            'commit=2ceb5f4b4e750e8f6bd41ce987b8a7133dede373' \
+            'sha256=d90be3187b8420ca4a049546c02eba7f062e8a8ce6fd1a4ba64b3cc6d3d965ea' \
+            > framework/wire.lock
+
+      - name: Fetch zlink-wire
+        run: bash scripts/wire/fetch-wire.sh
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Pack the public .NET binding contract
+        id: versions
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/framework-dotnet-pack-binding.sh
+
+      - name: Prepare local dependency packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/zlink-local-packages/nuget"
+          cp "${RUNNER_TEMP}/zlink-dotnet-binding"/Zlink.*.nupkg "${RUNNER_TEMP}/zlink-local-packages/nuget/"
+          bash scripts/ci/framework-dotnet-prepare-packages.sh "${{ steps.versions.outputs.artifact_name }}"
+
+      - name: Prepare the Core release runtime for this platform
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/framework-dotnet-core-runtime.sh linux-x64
+          core_version="$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)"
+          core_prefix="$(bash scripts/local-package/core/fetch-release.sh \
+            --version "${core_version}" \
+            --platform linux-x64 \
+            --cache-dir "${ZLINK_CORE_CACHE_DIR:-.artifacts/core-release}")"
+          {
+            echo "ZLINK_CORE_SOURCE=release"
+            echo "ZLINK_CORE_PACKAGE_PREFIX=${core_prefix}"
+          } >> "${GITHUB_ENV}"
+
+      - name: Build and test ZLink.Framework.Perf.Tests
+        id: fw_dotnet_perf
+        shell: bash
+        env:
+          ZLINK_PERF_PACKAGE_SOURCE: local
+        run: |
+          set -euo pipefail
+          results_dir="${RUNNER_TEMP}/tmp-56-results/dotnet"
+          mkdir -p "${results_dir}"
+          export ZLINK_PERF_FRAMEWORK_VERSION="$(sed -n 's/^ZLINK_FRAMEWORK_VERSION=//p' framework/languages/dotnet/VERSION)"
+          project="framework/languages/dotnet/perf/ZLink.Framework.Perf.Tests/ZLink.Framework.Perf.Tests.csproj"
+          # ZLinkUseBindingsSource=true avoids NU1010 because perf/Directory.Packages.props removes PackageVersion Zlink.
+          dotnet restore "${project}" -p:ZLinkUseBindingsSource=true 2>&1 | tee "${results_dir}/perf-tests-restore.log"
+          dotnet build "${project}" -c Release --no-restore -p:ZLinkUseBindingsSource=true 2>&1 | tee "${results_dir}/perf-tests-build.log"
+          bash scripts/ci/dotnet-test.sh "${project}" Release net8.0 2>&1 | tee "${results_dir}/perf-tests-run.log"
+
+      - name: Build and test bindings/dotnet/perf/comparison target
+        if: ${{ !cancelled() && steps.fw_dotnet_perf.outcome != 'skipped' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          results_dir="${RUNNER_TEMP}/tmp-56-results/dotnet"
+          mkdir -p "${results_dir}"
+          source bindings/tools/local_core_runtime.sh
+          zlink_export_local_core_runtime
+          project="bindings/dotnet/perf/comparison/Zlink.BindingComparison.csproj"
+          dotnet build "${project}" -c Release -m:1 2>&1 | tee "${results_dir}/binding-comparison-build.log"
+          python3 bindings/perf/comparison/test_target.py \
+            bindings/dotnet/perf/comparison/bin/Release/net8.0/Zlink.BindingComparison \
+            2>&1 | tee "${results_dir}/binding-comparison-target.log"
+
+      - name: Upload .NET perf test results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: tmp-56-results-dotnet
+          path: |
+            ${{ runner.temp }}/zlink-test-results/**
+            ${{ runner.temp }}/tmp-56-results/dotnet/**
+          retention-days: 14
+          if-no-files-found: warn
+
+  node:
+    name: Node perf tests
+    needs: select
+    if: needs.select.outputs.node == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Print HEAD commit
+        shell: bash
+        run: git rev-parse HEAD
+
+      # This branch moved wire.lock for C++ only; the Java, .NET and Node product code still equals main.
+      - name: Use the wire module of main
+        shell: bash
+        run: |
+          printf '%s\n' \
+            'repo=zlinksystems/zlink-wire' \
+            'tag=v0.1.16' \
+            'commit=2ceb5f4b4e750e8f6bd41ce987b8a7133dede373' \
+            'sha256=d90be3187b8420ca4a049546c02eba7f062e8a8ce6fd1a4ba64b3cc6d3d965ea' \
+            > framework/wire.lock
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          package-manager-cache: false
+          node-version: 22
+
+      - name: Check the Linux native toolchain
+        run: bash scripts/ci/check-native-toolchain.sh
+
+      - name: Prepare the Core release runtime for this platform
+        id: core
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/framework-node-core-runtime.sh linux-x64
+
+      - name: Build the checkout Node binding package
+        id: node_binding_pkg
+        uses: ./.github/actions/node-binding-package
+        with:
+          core-prefix: ${{ steps.core.outputs.prefix }}
+
+      - name: Build the local-package pin of @zlink-systems/http-client used by the workspace manifest
+        run: bash scripts/ci/framework-node-http-client.sh .artifacts/wsl
+
+      - name: Pin framework install to the checkout Node binding package
+        working-directory: framework/languages/node
+        shell: bash
+        run: bash ../../../scripts/ci/framework-node-pin-binding.sh "${{ steps.core.outputs.binding_version }}"
+
+      - name: Install framework dependencies
+        working-directory: framework/languages/node
+        run: bash ../../../scripts/ci/framework-node-install.sh
+
+      - name: Build Node framework workspace
+        working-directory: framework/languages/node
+        run: npm run build
+
+      - name: Build and test Node framework perf
+        id: fw_node_perf
+        working-directory: framework/languages/node/perf
+        shell: bash
+        run: |
+          set -uo pipefail
+          results_dir="${RUNNER_TEMP}/tmp-56-results/node"
+          mkdir -p "${results_dir}"
+          npm --prefix .. run use:bindings-source || exit $?
+          export ZLINK_PERF_FRAMEWORK_VERSION="$(node -p 'require("../packages/framework/package.json").version')"
+          export ZLINK_PERF_PACKAGE_SOURCE=local
+          npm run build || exit $?
+          failures=0
+          for test_file in tests/local-streams.test.cjs tests/message-flow-logging.test.cjs tests/perf.test.cjs; do
+            name="$(basename "${test_file}")"
+            printf '[test] %s\n' "${test_file}"
+            if ! node --test \
+              --test-reporter=spec --test-reporter-destination=stdout \
+              --test-reporter=junit --test-reporter-destination="${results_dir}/framework-${name}.xml" \
+              "${test_file}" 2>&1 | tee "${results_dir}/framework-${name}.log"; then
+              failures=$((failures + 1))
+            fi
+          done
+          if (( failures > 0 )); then
+            echo "${failures} framework/languages/node/perf test file(s) failed"
+            exit 1
+          fi
+
+      - name: Test bindings/node/perf/comparison
+        if: ${{ !cancelled() && steps.node_binding_pkg.outcome == 'success' }}
+        working-directory: bindings/node
+        shell: bash
+        run: |
+          set -uo pipefail
+          results_dir="${RUNNER_TEMP}/tmp-56-results/node"
+          mkdir -p "${results_dir}"
+          source ../tools/local_core_runtime.sh
+          zlink_export_local_core_runtime
+          failures=0
+          for test_file in perf/comparison/*.test.cjs; do
+            name="$(basename "${test_file}")"
+            printf '[test] %s\n' "${test_file}"
+            if ! timeout 120 node --test \
+              --test-reporter=spec --test-reporter-destination=stdout \
+              --test-reporter=junit --test-reporter-destination="${results_dir}/binding-${name}.xml" \
+              "${test_file}" 2>&1 | tee "${results_dir}/binding-${name}.log"; then
+              failures=$((failures + 1))
+            fi
+          done
+          if (( failures > 0 )); then
+            echo "${failures} bindings/node/perf/comparison test file(s) failed"
+            exit 1
+          fi
+
+      - name: Upload Node perf test results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: tmp-56-results-node
+          path: ${{ runner.temp }}/tmp-56-results/node/**
+          retention-days: 14
+          if-no-files-found: warn
+
+  python:
+    name: Python perf runner contract tests
+    needs: select
+    if: needs.select.outputs.python == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Print HEAD commit
+        shell: bash
+        run: git rev-parse HEAD
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Run Python perf runner tests
+        shell: bash
+        run: |
+          set -uo pipefail
+          results_dir="${RUNNER_TEMP}/tmp-56-results/python"
+          mkdir -p "${results_dir}"
+          failures=0
+          for test_file in \
+            framework/perf/tests/test_binding_comparison.py \
+            framework/perf/tests/test_harness.py; do
+            name="$(basename "${test_file}" .py)"
+            printf '[RUN] %s\n' "${test_file}"
+            if ! python3 -m unittest -v "${test_file}" 2>&1 | tee "${results_dir}/${name}.log"; then
+              failures=$((failures + 1))
+            fi
+          done
+          if (( failures > 0 )); then
+            echo "${failures} Python perf test file(s) failed"
+            exit 1
+          fi
+
+      - name: Upload Python perf test results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: tmp-56-results-python
+          path: ${{ runner.temp }}/tmp-56-results/python/**
+          retention-days: 14
+          if-no-files-found: warn
