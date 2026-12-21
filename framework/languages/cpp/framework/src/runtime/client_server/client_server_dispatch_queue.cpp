@@ -20,6 +20,7 @@ struct client_server_dispatch_queue_t::state_t
     std::condition_variable settled;
     std::deque<client_server_record_t> pending;
     dispatch_ref_t on_ready;
+    reject_ref_t on_reject;
     bool closed = false;
     bool drain_scheduled = false;
     std::size_t receive_turns = 0;
@@ -63,13 +64,18 @@ client_server_dispatch_queue_t::client_server_dispatch_queue_t (utc_clock_t utc_
 {
 }
 
-void client_server_dispatch_queue_t::bind_dispatch (std::function<void ()> on_ready)
+void client_server_dispatch_queue_t::bind_dispatch (dispatch_callback_t on_ready,
+                                                    reject_callback_t on_reject)
 {
     dispatch_ref_t callback;
     if (on_ready)
-        callback = std::make_shared<const std::function<void ()>> (std::move (on_ready));
+        callback = std::make_shared<const dispatch_callback_t> (std::move (on_ready));
+    reject_ref_t reject;
+    if (on_reject)
+        reject = std::make_shared<const reject_callback_t> (std::move (on_reject));
     std::lock_guard lock (_state->mutex);
     _state->on_ready = std::move (callback);
+    _state->on_reject = std::move (reject);
     if (!_state->on_ready)
         _state->drain_scheduled = false;
 }
@@ -217,14 +223,34 @@ void client_server_dispatch_queue_t::invoke_ready (const dispatch_ref_t &notify)
 {
     if (!notify)
         return;
+    bool scheduled = false;
+    std::exception_ptr failure;
     try {
-        (*notify) ();
+        scheduled = (*notify) ();
     }
     catch (...) {
+        failure = std::current_exception ();
+    }
+    if (scheduled)
+        return;
+    reject_ref_t on_reject;
+    {
         std::lock_guard lock (_state->mutex);
         _state->drain_scheduled = false;
-        throw;
+        on_reject = _state->on_reject;
     }
+    if (on_reject) {
+        try {
+            while (auto claimed = try_pop_for_rejection ())
+                (*on_reject) (claimed->record);
+        }
+        catch (...) {
+            if (!failure)
+                failure = std::current_exception ();
+        }
+    }
+    if (failure)
+        std::rethrow_exception (failure);
 }
 
 } // namespace zlink::framework::runtime::client_server

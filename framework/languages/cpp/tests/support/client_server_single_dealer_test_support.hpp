@@ -547,6 +547,17 @@ struct client_server_location_runtime_test_access_t
 #endif
     }
 
+    static void set_before_drain_submit_hook (client_server_location_runtime_t &runtime,
+                                              std::function<void ()> hook)
+    {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        runtime._before_drain_submit_for_tests = std::move (hook);
+#else
+        (void) runtime;
+        (void) hook;
+#endif
+    }
+
     static std::shared_ptr<raw_client_server_server_t>
     server_owner (client_server_location_runtime_t &runtime, const std::string &channel)
     {

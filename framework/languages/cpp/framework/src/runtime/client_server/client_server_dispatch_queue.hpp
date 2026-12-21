@@ -76,7 +76,10 @@ class client_server_dispatch_queue_t
     client_server_dispatch_queue_t (const client_server_dispatch_queue_t &) = delete;
     client_server_dispatch_queue_t &operator= (const client_server_dispatch_queue_t &) = delete;
 
-    void bind_dispatch (std::function<void ()> on_ready);
+    using dispatch_callback_t = std::function<bool ()>;
+    using reject_callback_t = std::function<void (client_server_record_t &)>;
+
+    void bind_dispatch (dispatch_callback_t on_ready, reject_callback_t on_reject = {});
 
     void begin_receive_turn () noexcept;
     void end_receive_turn ();
@@ -92,10 +95,6 @@ class client_server_dispatch_queue_t
     // at most one successor notification if more records remain.
     std::optional<active_record_t> try_pop (bool entering_drain = false);
 
-    // Pops the front record without scheduling any successor notification
-    // (used when rejecting queued records after executor submission failure).
-    std::optional<active_record_t> try_pop_for_rejection () noexcept;
-
     // Schedules a drain if pending records remain when a worker yields at time budget.
     void notify_if_pending ();
 
@@ -108,8 +107,10 @@ class client_server_dispatch_queue_t
     bool wait_until_drained (std::chrono::steady_clock::time_point deadline) noexcept;
 
   private:
-    using dispatch_ref_t = std::shared_ptr<const std::function<void ()>>;
+    using dispatch_ref_t = std::shared_ptr<const dispatch_callback_t>;
+    using reject_ref_t = std::shared_ptr<const reject_callback_t>;
 
+    std::optional<active_record_t> try_pop_for_rejection () noexcept;
     dispatch_ref_t take_ready_locked () noexcept;
     static void finish_active (state_t &state) noexcept;
     void invoke_ready (const dispatch_ref_t &notify);

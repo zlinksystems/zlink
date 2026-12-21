@@ -822,7 +822,10 @@ TEST (ClientServerServerQueue, DispatchQueueMaintainsFifoPermitsInFlightAndCoale
     cs::client_server_dispatch_queue_t queue ([&] { return fixed_time; });
 
     std::atomic_int ready_calls{0};
-    queue.bind_dispatch ([&] { ready_calls.fetch_add (1, std::memory_order_acq_rel); });
+    queue.bind_dispatch ([&] {
+        ready_calls.fetch_add (1, std::memory_order_acq_rel);
+        return true;
+    });
 
     // Coalesce a batch of 4 enqueues into 1 wake notification.
     queue.begin_receive_turn ();
@@ -933,7 +936,7 @@ TEST (ClientServerServerQueue, DispatchQueueConcurrentCloseAndEnqueueIsAtomic)
             }
         };
 
-        queue.bind_dispatch ([&] { (void) executor.try_submit_internal (drain); });
+        queue.bind_dispatch ([&] { return executor.try_submit_internal (drain); });
 
         std::atomic_int active_producers{0};
         std::atomic_int attempts{0};
@@ -1029,7 +1032,11 @@ TEST (ClientServerServerQueue, DispatchQueueThrowingCallbackCopyDoesNotStrandSch
         }
         throwing_copy_callback_t &operator= (const throwing_copy_callback_t &) = default;
 
-        void operator() () const { calls->fetch_add (1, std::memory_order_acq_rel); }
+        bool operator() () const
+        {
+            calls->fetch_add (1, std::memory_order_acq_rel);
+            return true;
+        }
     };
 
     auto jobs = std::make_shared<fw::runtime::application_job_queue_t> (
@@ -1068,5 +1075,161 @@ TEST (ClientServerServerQueue, DispatchQueueThrowingCallbackCopyDoesNotStrandSch
     EXPECT_EQ (0u, queue.pending_count ());
     EXPECT_EQ (0u, jobs->snapshot ().permits_in_use);
 }
+
+// 10. Defect 1 regression: when dispatch returns false or throws, drain_scheduled is cleared
+// and remaining records are either rescheduled (no on_reject) or drained through on_reject.
+TEST (ClientServerServerQueue, DispatchQueueClearsFlagAndRejectsWhenDispatchReturnsFalseOrThrows)
+{
+    auto jobs = std::make_shared<fw::runtime::application_job_queue_t> (
+      fw::runtime::application_job_queue_configuration_t{
+        fw::application_job_queue_profile_t::balanced, std::nullopt, 1, 8});
+    auto make_record = [&] (const char *id) {
+        cs::client_server_record_t record{};
+        record.header.correlation_id = id;
+        auto permit = jobs->try_reserve_supply ();
+        EXPECT_TRUE (permit.has_value ());
+        record.permit = std::move (*permit);
+        return record;
+    };
+
+    // 10a. Without on_reject: returning false clears drain_scheduled so the next enqueue retries.
+    {
+        cs::client_server_dispatch_queue_t queue;
+        std::atomic_int calls{0};
+        queue.bind_dispatch ([&] {
+            const int n = calls.fetch_add (1, std::memory_order_acq_rel);
+            return n >= 1;
+        });
+
+        auto r1 = make_record ("retry-1");
+        ASSERT_TRUE (queue.try_enqueue (r1));
+        EXPECT_EQ (1, calls.load (std::memory_order_acquire));
+        EXPECT_EQ (1u, queue.pending_count ());
+
+        auto r2 = make_record ("retry-2");
+        ASSERT_TRUE (queue.try_enqueue (r2));
+        EXPECT_EQ (2, calls.load (std::memory_order_acquire));
+        EXPECT_EQ (2u, queue.pending_count ());
+
+        while (auto claimed = queue.try_pop (true))
+            claimed->record.permit.release_for_handler_entry ();
+        EXPECT_EQ (0u, queue.pending_count ());
+        EXPECT_EQ (0u, queue.in_flight_count ());
+    }
+
+    // 10b. With on_reject: returning false clears drain_scheduled and rejects queued records once.
+    {
+        cs::client_server_dispatch_queue_t queue;
+        std::vector<std::string> rejected;
+        queue.bind_dispatch ([&] { return false; },
+                             [&] (cs::client_server_record_t &record) {
+                                 rejected.emplace_back (record.header.correlation_id);
+                                 record.permit.release_without_handler ();
+                             });
+
+        queue.begin_receive_turn ();
+        auto r1 = make_record ("rej-1");
+        auto r2 = make_record ("rej-2");
+        ASSERT_TRUE (queue.try_enqueue (r1));
+        ASSERT_TRUE (queue.try_enqueue (r2));
+        queue.end_receive_turn ();
+
+        EXPECT_EQ ((std::vector<std::string>{"rej-1", "rej-2"}), rejected);
+        EXPECT_EQ (0u, queue.pending_count ());
+        EXPECT_EQ (0u, queue.in_flight_count ());
+    }
+
+    // 10c. With on_reject: throwing callback still clears drain_scheduled, rejects queued records,
+    // and rethrows the original exception.
+    {
+        cs::client_server_dispatch_queue_t queue;
+        std::vector<std::string> rejected;
+        queue.bind_dispatch ([] () -> bool { throw std::runtime_error ("injected submit failure"); },
+                             [&] (cs::client_server_record_t &record) {
+                                 rejected.emplace_back (record.header.correlation_id);
+                                 record.permit.release_without_handler ();
+                             });
+
+        auto r1 = make_record ("throw-1");
+        EXPECT_THROW ((void) queue.try_enqueue (r1), std::runtime_error);
+        EXPECT_EQ ((std::vector<std::string>{"throw-1"}), rejected);
+        EXPECT_EQ (0u, queue.pending_count ());
+        EXPECT_EQ (0u, queue.in_flight_count ());
+    }
+
+    EXPECT_EQ (0u, jobs->snapshot ().permits_in_use);
+}
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+// 11. Defect 1 end-to-end regression: injecting an exception during Store drain submit must
+// clear drain_scheduled, reject queued requests with shutting_down (instead of stranding them),
+// and allow subsequent requests to be scheduled and completed normally.
+TEST (ClientServerServerQueue, StorePathHandlesDrainSubmitFailureWithoutStranding)
+{
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto state = std::make_shared<queue_behavior_state_t> ();
+
+    auto srv = fw::app_t::create ();
+    srv.add_zlink_framework ([store, state] (fw::zlink_framework_options_t &options) {
+        options.add_location_store (store);
+        options.services ().add_factory<queue_behavior_state_t> (
+          [state] (fw::service_provider_t &) { return state; }, fw::service_lifetime_t::singleton);
+        options.add_client_server_channel ("store-submit-fail")
+          .server ()
+          .listen ()
+          .add_request_handler<queue_behavior_request_handler_t, cs_echo_request_t,
+                               cs_echo_reply_t> ();
+    });
+    auto prov_s = srv.advanced ().services ().build_provider ();
+    running_app_t run_s (srv);
+    ASSERT_TRUE (run_s.wait_ready ());
+
+    auto *loc_rt = prov_s.get_service<cs::client_server_location_runtime_t> ();
+    ASSERT_NE (nullptr, loc_rt);
+    std::atomic_bool fail_next{true};
+    cs::client_server_location_runtime_test_access_t::set_before_drain_submit_hook (
+      *loc_rt, [&] {
+          if (fail_next.exchange (false, std::memory_order_acq_rel))
+              throw std::runtime_error ("injected store drain submit failure");
+      });
+
+    auto cli = fw::app_t::create ();
+    cli.add_zlink_framework ([store] (fw::zlink_framework_options_t &options) {
+        options.add_location_store (store);
+        options.add_client_server_channel ("store-submit-fail").client ();
+    });
+    auto prov_c = cli.advanced ().services ().build_provider ();
+    running_app_t run_c (cli);
+    ASSERT_TRUE (run_c.wait_ready ());
+    auto &cs_runtime = prov_c.get_required<fw::client_server_runtime_t> ();
+    ASSERT_TRUE (wait_until ([&] { return cs_runtime.is_ready ("store-submit-fail"); }));
+
+    auto &channels = prov_c.get_required<fw::channel_client_t> ();
+    const auto first = channels.request ("store-submit-fail", cs_echo_request_t{1, "first"})
+                         .timeout (5s)
+                         .async<cs_echo_reply_t> ()
+                         .result_for (5s);
+    ASSERT_TRUE (first.has_value ());
+    ASSERT_FALSE (*first) << "first request must fail when drain submit throws";
+    EXPECT_EQ (fw::framework_error_kind_t::shutting_down, first->error_kind ());
+
+    const auto second = channels.request ("store-submit-fail", cs_echo_request_t{2, "second"})
+                          .timeout (5s)
+                          .async<cs_echo_reply_t> ()
+                          .result_for (5s);
+    ASSERT_TRUE (second && *second)
+      << "second request must not be stranded behind stuck drain_scheduled flag";
+    EXPECT_EQ (2, second->value ().seq);
+
+    auto owner =
+      cs::client_server_location_runtime_test_access_t::server_owner (*loc_rt, "store-submit-fail");
+    ASSERT_NE (nullptr, owner);
+    EXPECT_EQ (0u, owner->queue ().pending_count ());
+    EXPECT_EQ (0u, owner->queue ().in_flight_count ());
+
+    const auto stopped = srv.shutdown (5s).result_for (5s);
+    ASSERT_TRUE (stopped && *stopped);
+}
+#endif
 
 } // namespace

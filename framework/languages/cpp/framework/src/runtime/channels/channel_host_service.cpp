@@ -162,18 +162,19 @@ class channel_host_service_t::server_loop_t
 
     void bind_application_dispatch ()
     {
-        _source->queue ().bind_dispatch ([this] {
-            try {
-                if (_handler_executor->try_submit_internal ([this] { drain_queue (); }))
-                    return;
-            }
-            catch (...) {
-                _runtime.runtime_failures ()->report (std::current_exception ());
-            }
-            // A rejected work item accepted no invocation. Drain queued records so
-            // shutdown drop errors are reported and each permit is returned once.
-            reject_pending_records ();
-        });
+        _source->queue ().bind_dispatch (
+          [this] () -> bool {
+              try {
+                  return _handler_executor->try_submit_internal ([this] { drain_queue (); });
+              }
+              catch (...) {
+                  _runtime.runtime_failures ()->report (std::current_exception ());
+                  return false;
+              }
+          },
+          [this] (client_server::client_server_record_t &record) {
+              report_dispatch_rejection (record);
+          });
     }
 
     ~server_loop_t ()
@@ -396,18 +397,6 @@ class channel_host_service_t::server_loop_t
                     break;
                 }
             }
-        }
-        catch (...) {
-            _runtime.runtime_failures ()->report (std::current_exception ());
-        }
-    }
-
-    void reject_pending_records ()
-    {
-        auto &queue = _source->queue ();
-        try {
-            while (auto claimed = queue.try_pop_for_rejection ())
-                report_dispatch_rejection (claimed->record);
         }
         catch (...) {
             _runtime.runtime_failures ()->report (std::current_exception ());
