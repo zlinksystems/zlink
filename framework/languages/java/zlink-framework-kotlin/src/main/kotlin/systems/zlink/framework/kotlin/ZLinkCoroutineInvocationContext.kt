@@ -9,7 +9,11 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationC
 
 internal object ZLinkCoroutineInvocationContext {
     fun capture(dispatcher: CoroutineDispatcher): CoroutineContext =
-        dispatcher + InvocationContextElement()
+        if (ZLinkSuspendInvocationContext.isEmpty() && ZLinkFlowContext.current() == null) {
+            dispatcher
+        } else {
+            dispatcher + InvocationContextElement()
+        }
 }
 
 // Private top-level declarations compile to package-private JVM classes, so this file adds

@@ -1,8 +1,12 @@
 package systems.zlink.framework.kotlin
 
+import java.lang.invoke.MethodHandle
+import java.lang.invoke.MethodHandles
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
@@ -19,6 +23,8 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationA
 internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapter {
     private val scope: CoroutineScope
     private val dispatcher: CoroutineDispatcher
+    private val isDefaultScope: Boolean
+    private val methodHandles = ConcurrentHashMap<Method, MethodHandle>()
 
     @JvmOverloads
     constructor(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
@@ -27,12 +33,14 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
             object : CoroutineScope {
                 override val coroutineContext: CoroutineContext = dispatcher
             }
+        this.isDefaultScope = true
     }
 
     @JvmOverloads
     constructor(scope: CoroutineScope, dispatcher: CoroutineDispatcher = Dispatchers.Default) {
         this.dispatcher = dispatcher
         this.scope = scope
+        this.isDefaultScope = false
     }
 
     override fun supports(method: Method): Boolean =
@@ -45,8 +53,32 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
         logicalArguments: Array<Any>,
     ): CompletionStage<Any> {
         val invocationContext = ZLinkCoroutineInvocationContext.capture(dispatcher)
+        if (invocationContext === Dispatchers.Unconfined && isDefaultScope) {
+            return invokeUnconfined(handler, method, logicalArguments, invocationContext)
+        }
         return (scope.future(invocationContext) { invokeSuspend(handler, method, logicalArguments) }
             as CompletionStage<Any>)
+    }
+
+    private fun invokeUnconfined(
+        handler: Any,
+        method: Method,
+        logicalArguments: Array<Any>,
+        invocationContext: CoroutineContext,
+    ): CompletionStage<Any> {
+        val continuation = UnconfinedContinuation(invocationContext)
+        return try {
+            val result = invokeMethod(handler, method, logicalArguments, continuation)
+            if (result === COROUTINE_SUSPENDED) {
+                continuation
+            } else {
+                completedStage(result)
+            }
+        } catch (ex: InvocationTargetException) {
+            CompletableFuture.failedFuture(ex.targetException ?: ex)
+        } catch (ex: Throwable) {
+            CompletableFuture.failedFuture(ex)
+        }
     }
 
     private suspend fun invokeSuspend(
@@ -54,14 +86,9 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
         method: Method,
         logicalArguments: Array<Any>,
     ): Any? = suspendCoroutine { continuation ->
-        val arguments = arrayOfNulls<Any>(logicalArguments.size + 1)
-        for (index in logicalArguments.indices) {
-            arguments[index] = logicalArguments[index]
-        }
-        @Suppress("UNCHECKED_CAST")
-        arguments[arguments.lastIndex] = continuation as Continuation<Any?>
         try {
-            val result = method.invoke(handler, *arguments)
+            val result =
+                invokeMethod(handler, method, logicalArguments, continuation)
             if (result !== COROUTINE_SUSPENDED) {
                 continuation.resume(if (result === Unit) null else result)
             }
@@ -70,5 +97,76 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
         } catch (ex: Throwable) {
             continuation.resumeWithException(ex)
         }
+    }
+
+    private fun invokeMethod(
+        handler: Any,
+        method: Method,
+        logicalArguments: Array<Any>,
+        continuation: Continuation<Any?>,
+    ): Any? {
+        val handle = cachedMethodHandle(method)
+        if (handle != null) {
+            return when (logicalArguments.size) {
+                0 -> handle.invoke(handler, continuation)
+                1 -> handle.invoke(handler, logicalArguments[0], continuation)
+                2 -> handle.invoke(handler, logicalArguments[0], logicalArguments[1], continuation)
+                3 ->
+                    handle.invoke(
+                        handler,
+                        logicalArguments[0],
+                        logicalArguments[1],
+                        logicalArguments[2],
+                        continuation,
+                    )
+                else -> {
+                    val arguments = arrayOfNulls<Any>(logicalArguments.size + 2)
+                    arguments[0] = handler
+                    for (index in logicalArguments.indices) {
+                        arguments[index + 1] = logicalArguments[index]
+                    }
+                    arguments[arguments.lastIndex] = continuation
+                    handle.invokeWithArguments(*arguments)
+                }
+            }
+        }
+        val arguments = arrayOfNulls<Any>(logicalArguments.size + 1)
+        for (index in logicalArguments.indices) {
+            arguments[index] = logicalArguments[index]
+        }
+        arguments[arguments.lastIndex] = continuation
+        return method.invoke(handler, *arguments)
+    }
+
+    private fun cachedMethodHandle(method: Method): MethodHandle? =
+        methodHandles
+            .computeIfAbsent(method) { target ->
+                try {
+                    MethodHandles.lookup().unreflect(target)
+                } catch (_: IllegalAccessException) {
+                    UNREFLECTABLE
+                }
+            }
+            .takeUnless { it === UNREFLECTABLE }
+
+    private class UnconfinedContinuation(override val context: CoroutineContext) :
+        CompletableFuture<Any>(), Continuation<Any?> {
+        @Suppress("UNCHECKED_CAST")
+        override fun resumeWith(result: Result<Any?>) {
+            result.fold(
+                onSuccess = { value -> complete((if (value === Unit) null else value) as Any) },
+                onFailure = { error -> completeExceptionally(error) },
+            )
+        }
+    }
+
+    private companion object {
+        val UNREFLECTABLE: MethodHandle = MethodHandles.constant(Any::class.java, Any())
+        val COMPLETED_UNIT: CompletableFuture<Any> = CompletableFuture.completedFuture(null)
+
+        @Suppress("UNCHECKED_CAST")
+        fun completedStage(result: Any?): CompletionStage<Any> =
+            if (result == null || result === Unit) COMPLETED_UNIT
+            else CompletableFuture.completedFuture(result)
     }
 }

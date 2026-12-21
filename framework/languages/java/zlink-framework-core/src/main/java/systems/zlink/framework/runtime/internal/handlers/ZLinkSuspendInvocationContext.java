@@ -27,6 +27,15 @@ public final class ZLinkSuspendInvocationContext {
             Object serialExecutionTurn,
             ApplicationExecution applicationExecution) {}
 
+    public static boolean isEmpty() {
+        return ENTRY_SPOT_DISPATCH.get() == null
+                && SPOT_OUTBOUND.get() == null
+                && ACTOR_DISPATCH.get() == null
+                && DEFERRED_ACTOR_JOIN.get() == null
+                && SERIAL_EXECUTION_TURN.get() == null
+                && APPLICATION_EXECUTION.get() == null;
+    }
+
     public static Snapshot snapshot() {
         return new Snapshot(
                 ENTRY_SPOT_DISPATCH.get(),

@@ -7,6 +7,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Test
@@ -93,6 +94,135 @@ class KotlinInvocationContextElementTest {
         } finally {
             first.shutdownNow()
             second.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `empty context capture returns dispatcher without allocating thread context element`() {
+        val jfrFile = java.nio.file.Files.createTempFile("zlink-coro-ctx-", ".jfr")
+        var elementAllocations = 0L
+        var capturedUnconfined: kotlin.coroutines.CoroutineContext? = null
+        try {
+            jdk.jfr.Recording().use { recording ->
+                recording.enable("jdk.ObjectAllocationInNewTLAB")
+                recording.enable("jdk.ObjectAllocationOutsideTLAB")
+                recording.start()
+                try {
+                    repeat(500) {
+                        capturedUnconfined =
+                            ZLinkCoroutineInvocationContext.capture(Dispatchers.Unconfined)
+                    }
+                } finally {
+                    recording.stop()
+                    recording.dump(jfrFile)
+                }
+            }
+            jdk.jfr.consumer.RecordingFile(jfrFile).use { reader ->
+                while (reader.hasMoreEvents()) {
+                    val event = reader.readEvent()
+                    val eventName = event.eventType.name
+                    if (
+                        eventName == "jdk.ObjectAllocationInNewTLAB" ||
+                            eventName == "jdk.ObjectAllocationOutsideTLAB"
+                    ) {
+                        val className = event.getClass("objectClass").name
+                        if (
+                            className.startsWith(
+                                "systems.zlink.framework.kotlin.InvocationContextElement"
+                            ) ||
+                                className.startsWith(
+                                    "systems.zlink.framework.kotlin.InvocationState"
+                                )
+                        ) {
+                            elementAllocations++
+                        }
+                    }
+                }
+            }
+        } finally {
+            java.nio.file.Files.deleteIfExists(jfrFile)
+        }
+        assertEquals(
+            0L,
+            elementAllocations,
+            "empty context capture must not allocate InvocationContextElement or InvocationState",
+        )
+        assertSame(Dispatchers.Unconfined, capturedUnconfined)
+        assertSame(
+            Dispatchers.Default,
+            ZLinkCoroutineInvocationContext.capture(Dispatchers.Default),
+        )
+    }
+
+    @Test
+    fun `unconfined suspend handler completes synchronously and propagates exceptions`() {
+        val invoker = ZLinkCoroutineSuspendHandlerInvoker(Dispatchers.Unconfined)
+        val syncHandler = UnconfinedProbeHandler()
+        val replyMethod =
+            UnconfinedProbeHandler::class.java.methods.single { it.name == "syncReply" }
+        val unitMethod =
+            UnconfinedProbeHandler::class.java.methods.single { it.name == "syncUnit" }
+        val failMethod =
+            UnconfinedProbeHandler::class.java.methods.single { it.name == "syncFail" }
+        val suspendMethod =
+            UnconfinedProbeHandler::class.java.methods.single { it.name == "asyncReply" }
+
+        val replyFuture =
+            invoker.invoke(syncHandler, replyMethod, arrayOf("hello")).toCompletableFuture()
+        assertEquals(true, replyFuture.isDone)
+        assertEquals("echo:hello", replyFuture.get(1, TimeUnit.SECONDS))
+
+        val unitFuture =
+            invoker.invoke(syncHandler, unitMethod, arrayOf("hello")).toCompletableFuture()
+        assertEquals(true, unitFuture.isDone)
+        assertNull(unitFuture.get(1, TimeUnit.SECONDS))
+
+        val failFuture =
+            invoker.invoke(syncHandler, failMethod, arrayOf("boom")).toCompletableFuture()
+        assertEquals(true, failFuture.isDone)
+        assertEquals(true, failFuture.isCompletedExceptionally)
+
+        val asyncFuture =
+            invoker.invoke(syncHandler, suspendMethod, arrayOf("later")).toCompletableFuture()
+        assertEquals("async:later", asyncFuture.get(2, TimeUnit.SECONDS))
+
+        // Non-empty ambient context must keep ThreadContextElement propagation across suspension.
+        val flow =
+            systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext.enterOrCreate(
+                null,
+                systems.zlink.framework.monitoring.ZLinkFlowOrigin.INBOUND,
+            )
+        val observedFlowId =
+            try {
+                val flowMethod =
+                    UnconfinedProbeHandler::class.java.methods.single {
+                        it.name == "asyncFlowId"
+                    }
+                invoker.invoke(syncHandler, flowMethod, emptyArray()).toCompletableFuture()
+                    .get(2, TimeUnit.SECONDS) as String?
+            } finally {
+                flow.close()
+            }
+        assertNotNull(observedFlowId)
+    }
+
+    class UnconfinedProbeHandler {
+        suspend fun syncReply(value: String): String = "echo:$value"
+
+        suspend fun syncUnit(value: String) {
+            check(value.isNotEmpty())
+        }
+
+        suspend fun syncFail(message: String): String = throw IllegalStateException(message)
+
+        suspend fun asyncReply(value: String): String {
+            kotlinx.coroutines.delay(5)
+            return "async:$value"
+        }
+
+        suspend fun asyncFlowId(): String? {
+            kotlinx.coroutines.delay(5)
+            return systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext.current()?.flowId()
         }
     }
 }
