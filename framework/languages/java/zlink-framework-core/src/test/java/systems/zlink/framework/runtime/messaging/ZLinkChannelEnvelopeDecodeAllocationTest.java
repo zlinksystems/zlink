@@ -58,18 +58,51 @@ final class ZLinkChannelEnvelopeDecodeAllocationTest {
                     ZLinkRecordCodec.messages(List.of(record))
                             .requireKind(ZLinkRecordCodec.CHANNEL);
             int before = ranges.head().position();
+            int limitBefore = ranges.head().limit();
             var decoded = ZLinkChannelEnvelope.decodeRecord(ranges, false);
             assertEquals(header, decoded.header());
             assertTrue(decoded.header().metadata().isEmpty());
             assertEquals(before, ranges.head().position());
+            assertEquals(limitBefore, ranges.head().limit());
             byte[] decodedPayload = new byte[decoded.payload().remaining()];
             decoded.payload().duplicate().get(decodedPayload);
             assertArrayEquals(payload, decodedPayload);
 
             ByteBuffer headCopy = ranges.head().duplicate();
+            int headLimit = headCopy.limit();
             assertEquals(header, ZLinkChannelEnvelope.decodeHeader(headCopy, false));
-            assertEquals(headCopy.limit(), headCopy.position());
+            assertEquals(headLimit, headCopy.position());
+            assertEquals(headLimit, headCopy.limit());
         }
+
+        byte[] invalidHeader = new byte[] {0x00, 0x00, (byte) 0xFF, (byte) 0xFF, 0x01, 0x02};
+        ByteBuffer offsetHead = ByteBuffer.allocate(invalidHeader.length + 4);
+        offsetHead.position(2);
+        offsetHead.put(invalidHeader);
+        offsetHead.flip().position(2);
+        int failStart = offsetHead.position();
+        int failLimit = offsetHead.limit();
+        assertThrows(
+                ZLinkFrameworkException.class,
+                () -> ZLinkChannelEnvelope.decodeHeader(offsetHead, false));
+        assertEquals(failStart, offsetHead.position());
+        assertEquals(failLimit, offsetHead.limit());
+
+        ByteBuffer invalidRecord =
+                ByteBuffer.allocate(5 + invalidHeader.length)
+                        .put((byte) ZLinkRecordCodec.CHANNEL)
+                        .putInt(invalidHeader.length)
+                        .put(invalidHeader)
+                        .flip();
+        var invalidRanges =
+                ZLinkRecordCodec.decode(invalidRecord).requireKind(ZLinkRecordCodec.CHANNEL);
+        int recordFailStart = invalidRanges.head().position();
+        int recordFailLimit = invalidRanges.head().limit();
+        assertThrows(
+                ZLinkFrameworkException.class,
+                () -> ZLinkChannelEnvelope.decodeRecord(invalidRanges, false));
+        assertEquals(recordFailStart, invalidRanges.head().position());
+        assertEquals(recordFailLimit, invalidRanges.head().limit());
     }
 
     @Test
@@ -158,6 +191,14 @@ final class ZLinkChannelEnvelopeDecodeAllocationTest {
                                 }
                             });
 
+            long recordAllocs =
+                    JfrAllocations.count(
+                            events,
+                            e ->
+                                    e.type()
+                                            .equals(
+                                                    ZLinkChannelEnvelope.ChannelRecord.class
+                                                            .getName()));
             long hashMapAllocs =
                     JfrAllocations.count(
                             events,
@@ -179,10 +220,18 @@ final class ZLinkChannelEnvelopeDecodeAllocationTest {
             System.out.println(
                     "DECODE_ALLOC samples="
                             + SAMPLES
+                            + " recordAllocs="
+                            + recordAllocs
                             + " hashMapAllocs="
                             + hashMapAllocs
                             + " duplicateAllocs="
                             + duplicateAllocs);
+            assertTrue(
+                    recordAllocs >= SAMPLES,
+                    "expected positive control ChannelRecord allocations >= "
+                            + SAMPLES
+                            + ", got "
+                            + recordAllocs);
             assertEquals(0, hashMapAllocs, "empty metadata decode must not allocate HashMap");
             assertEquals(
                     0, duplicateAllocs, "decodeRecord must not allocate ByteBuffer.duplicate()");

@@ -125,38 +125,41 @@ public final class ZLinkRecordCodec {
         }
     }
 
+    /** Writes a pre-serialized record header using two caller-supplied inputs without capturing. */
+    @FunctionalInterface
+    public interface HeaderWriter<A, B> {
+        void write(A first, B second, ByteBuffer target);
+    }
+
     /** Writes a single-part CHANNEL record directly from header writer and single-part payload. */
-    public static Message channelRecordMessage(
-            int headBytes, Consumer<ByteBuffer> headWriter, ZLinkFrameworkMultipartView payload) {
+    public static <A, B> Message channelRecordMessage(
+            int headBytes, A first, B second, HeaderWriter<A, B> headWriter,
+            ZLinkFrameworkMultipartView payload) {
+        Message result = null;
+        boolean handedOff = false;
+        boolean payloadClosed = false;
         try {
-            return message(
-                    CHANNEL,
-                    headBytes,
-                    headWriter,
-                    ZLinkFrameworkMultipartView.partSize(payload, 0),
-                    target -> ZLinkFrameworkMultipartView.writePart(payload, 0, target));
-        } finally {
+            int payloadBytes = ZLinkFrameworkMultipartView.partSize(payload, 0);
+            result = Message.allocate(recordSize(headBytes, payloadBytes));
+            ByteBuffer target = writePrefix(result.mutableDataBuffer(), CHANNEL, headBytes);
+            headWriter.write(first, second, target);
+            ZLinkFrameworkMultipartView.writePart(payload, 0, target);
+            payloadClosed = true;
             payload.close();
+            handedOff = true;
+            return result;
+        } catch (RuntimeException | Error failure) {
+            if (!payloadClosed) {
+                try {
+                    payload.close();
+                } catch (RuntimeException | Error closeFailure) {
+                    failure.addSuppressed(closeFailure);
+                }
+            }
+            throw failure;
+        } finally {
+            if (!handedOff && result != null) result.close();
         }
-    }
-
-    /** Allocates a single-part CHANNEL record sized for the given header and payload bytes. */
-    public static Message allocateChannelRecord(int headBytes, int payloadBytes) {
-        return Message.allocate(recordSize(headBytes, payloadBytes));
-    }
-
-    /** Writes the 5-byte CHANNEL prefix into {@code record} and returns the positioned buffer. */
-    public static ByteBuffer writeChannelRecordPrefix(Message record, int headBytes) {
-        return record.mutableDataBuffer()
-                .order(ByteOrder.BIG_ENDIAN)
-                .put((byte) CHANNEL)
-                .putInt(headBytes);
-    }
-
-    /** Writes the single payload part of a CHANNEL record directly into {@code target}. */
-    public static void writeChannelRecordPayload(
-            ZLinkFrameworkMultipartView payload, ByteBuffer target) {
-        ZLinkFrameworkMultipartView.writePart(payload, 0, target);
     }
 
     public static Message message(
@@ -185,9 +188,13 @@ public final class ZLinkRecordCodec {
             int headBytes,
             Consumer<ByteBuffer> head,
             Consumer<ByteBuffer> payload) {
-        target.order(ByteOrder.BIG_ENDIAN).put((byte) kind).putInt(headBytes);
+        writePrefix(target, kind, headBytes);
         head.accept(target);
         payload.accept(target);
+    }
+
+    private static ByteBuffer writePrefix(ByteBuffer target, int kind, int headBytes) {
+        return target.order(ByteOrder.BIG_ENDIAN).put((byte) kind).putInt(headBytes);
     }
 
     private static void writeProto(ByteBuffer target, MessageLite head) {

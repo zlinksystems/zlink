@@ -2,6 +2,9 @@ package systems.zlink.framework.runtime.messaging;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
@@ -14,6 +17,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkChannelEnvelopeEncodeAllocationTest {
     private static final int SAMPLES = 100;
@@ -28,8 +32,10 @@ final class ZLinkChannelEnvelopeEncodeAllocationTest {
         var names =
                 new ZLinkChannelEnvelope.PreparedNames(
                         "orders", "Create", ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE);
-        byte[] payload = "{\"id\":1}".getBytes(StandardCharsets.UTF_8);
-        for (var header :
+        byte[][] payloads = {
+            "{\"id\":1}".getBytes(StandardCharsets.UTF_8), new byte[0],
+        };
+        List<ZLinkChannelEnvelope.Header> headers =
                 List.of(
                         ZLinkChannelEnvelope.create(
                                 ZLinkChannelEnvelope.KIND_COMMAND,
@@ -46,21 +52,82 @@ final class ZLinkChannelEnvelopeEncodeAllocationTest {
                                 ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
                                 null,
                                 Map.of("b", "2", "a", "1"),
-                                null))) {
-            List<Message> legacy = ZLinkChannelEnvelope.encodeRecord(header, Message.from(payload));
-            try (Message direct =
-                    ZLinkChannelEnvelope.encodeChannelRecord(
-                            header,
-                            ZLinkFrameworkMultipartView.owned(Message.from(payload)),
-                            null,
-                            names,
-                            null)) {
-                byte[] expected = copy(legacy.getFirst().dataBuffer());
-                byte[] actual = copy(direct.dataBuffer());
-                assertArrayEquals(expected, actual);
-                legacy.forEach(Message::close);
+                                null));
+        for (byte[] payload : payloads) {
+            for (var header : headers) {
+                assertMatchesLegacy(header, payload, names);
+                assertMatchesLegacy(header, payload, null);
             }
         }
+    }
+
+    private static void assertMatchesLegacy(
+            ZLinkChannelEnvelope.Header header,
+            byte[] payload,
+            ZLinkChannelEnvelope.PreparedNames names) {
+        List<Message> legacy = ZLinkChannelEnvelope.encodeRecord(header, Message.from(payload));
+        try (Message direct =
+                ZLinkChannelEnvelope.encodeChannelRecord(
+                        header,
+                        ZLinkFrameworkMultipartView.owned(Message.from(payload)),
+                        null,
+                        names,
+                        null)) {
+            byte[] expected = copy(legacy.getFirst().dataBuffer());
+            byte[] actual = copy(direct.dataBuffer());
+            assertArrayEquals(expected, actual);
+        } finally {
+            legacy.forEach(Message::close);
+        }
+    }
+
+    @Test
+    void encodeChannelRecordPropagatesPayloadCloseFailureOnce() {
+        var header =
+                ZLinkChannelEnvelope.create(
+                        ZLinkChannelEnvelope.KIND_COMMAND,
+                        "orders",
+                        "Create",
+                        ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                        null,
+                        Map.of(),
+                        null);
+        byte[] payload = "{\"id\":1}".getBytes(StandardCharsets.UTF_8);
+        IllegalStateException closeFailure = new IllegalStateException("payload close failure");
+        AtomicInteger closeCalls = new AtomicInteger();
+        var body =
+                ZLinkFrameworkMultipartView.owned(
+                        new ZLinkFrameworkMultipartView.EncodedPart() {
+                            @Override
+                            public int size() {
+                                return payload.length;
+                            }
+
+                            @Override
+                            public ByteBuffer buffer() {
+                                return ByteBuffer.wrap(payload).asReadOnlyBuffer();
+                            }
+
+                            @Override
+                            public void writeTo(ByteBuffer target) {
+                                target.put(payload);
+                            }
+
+                            @Override
+                            public void close() {
+                                closeCalls.incrementAndGet();
+                                throw closeFailure;
+                            }
+                        });
+        IllegalStateException thrown =
+                assertThrows(
+                        IllegalStateException.class,
+                        () ->
+                                ZLinkChannelEnvelope.encodeChannelRecord(
+                                        header, body, null, null, null));
+        assertSame(closeFailure, thrown);
+        assertEquals(0, thrown.getSuppressed().length);
+        assertEquals(1, closeCalls.get());
     }
 
     private static byte[] copy(ByteBuffer buffer) {
@@ -126,6 +193,8 @@ final class ZLinkChannelEnvelopeEncodeAllocationTest {
 
             String headerEncodingType =
                     ZLinkChannelEnvelope.class.getName() + "$HeaderEncoding";
+            long messageAllocs =
+                    JfrAllocations.count(events, e -> e.type().equals(Message.class.getName()));
             long headerEncodingAllocs =
                     JfrAllocations.count(events, e -> e.type().equals(headerEncodingType));
             long lambdaAllocs =
@@ -145,10 +214,18 @@ final class ZLinkChannelEnvelopeEncodeAllocationTest {
             System.out.println(
                     "ENCODE_ALLOC samples="
                             + SAMPLES
+                            + " messageAllocs="
+                            + messageAllocs
                             + " headerEncodingAllocs="
                             + headerEncodingAllocs
                             + " lambdaAllocs="
                             + lambdaAllocs);
+            assertTrue(
+                    messageAllocs >= SAMPLES,
+                    "expected positive control Message allocations >= "
+                            + SAMPLES
+                            + ", got "
+                            + messageAllocs);
             assertEquals(
                     0, headerEncodingAllocs, "encodeChannelRecord must not allocate HeaderEncoding");
             assertEquals(

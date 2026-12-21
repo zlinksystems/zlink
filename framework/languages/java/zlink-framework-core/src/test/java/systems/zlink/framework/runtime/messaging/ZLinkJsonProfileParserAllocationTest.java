@@ -46,6 +46,11 @@ final class ZLinkJsonProfileParserAllocationTest {
     }
 
     @Test
+    void nestedKnownFieldsAllocateNoDupDetector() throws Exception {
+        JfrAllocations.runInChild(NestedProbe.class);
+    }
+
+    @Test
     void nestedAndWideAndDuplicateValidationRemainIntact() throws Exception {
         NestedDto nested =
                 MAPPER.readValue(
@@ -87,6 +92,17 @@ final class ZLinkJsonProfileParserAllocationTest {
                         MAPPER.readValue(
                                 "{\"id\":\"a\",\"seq\":\"1\",\"name\":\"x\",\"ok\":true,\"extra\":1e309}",
                                 FlatDto.class));
+        assertDuplicateRejected(
+                "[{\"id\":\"a\",\"id\":\"b\",\"seq\":\"1\",\"name\":\"x\",\"ok\":true}]",
+                FlatDto[].class);
+        FlatDto[] rootArray =
+                MAPPER.readValue(
+                        "[{\"id\":\"a\",\"seq\":\"1\",\"name\":\"x\",\"ok\":true},{\"id\":\"b\",\"seq\":\"2\",\"name\":\"y\",\"ok\":false}]",
+                        FlatDto[].class);
+        assertEquals(2, rootArray.length);
+        assertEquals("a", rootArray[0].id());
+        assertEquals("b", rootArray[1].id());
+
         assertTrue(MAPPER.readValue("{\"id\":\"a\"}", IgnoreUnknownDto.class).id().equals("a"));
     }
 
@@ -121,6 +137,8 @@ final class ZLinkJsonProfileParserAllocationTest {
                             });
 
             String scopeType = ZLinkFrameworkJsonProfile.class.getName() + "$ProfileParser$ObjectScope";
+            long flatDtoAllocs =
+                    JfrAllocations.count(events, e -> e.type().equals(FlatDto.class.getName()));
             long scopeAllocs = JfrAllocations.count(events, e -> e.type().equals(scopeType));
             long scopeArrayAllocs =
                     JfrAllocations.count(events, e -> e.type().equals("[L" + scopeType + ";"));
@@ -141,15 +159,81 @@ final class ZLinkJsonProfileParserAllocationTest {
             System.out.println(
                     "JSON_PROFILE_ALLOC samples="
                             + SAMPLES
+                            + " flatDtoAllocs="
+                            + flatDtoAllocs
                             + " scopeAllocs="
                             + scopeAllocs
                             + " scopeArrayAllocs="
                             + scopeArrayAllocs
                             + " dupDetectorAllocs="
                             + dupDetectorAllocs);
+            assertTrue(
+                    flatDtoAllocs >= SAMPLES,
+                    "expected positive control FlatDto allocations >= "
+                            + SAMPLES
+                            + ", got "
+                            + flatDtoAllocs);
             assertEquals(0, scopeAllocs, "flat JSON parse must not allocate ObjectScope");
             assertEquals(0, scopeArrayAllocs, "flat JSON parse must not allocate ObjectScope[]");
             assertEquals(0, dupDetectorAllocs, "flat JSON parse must not allocate DupDetector");
+        }
+    }
+
+    public static final class NestedProbe {
+        private NestedProbe() {}
+
+        public static void main(String[] args) throws Exception {
+            byte[] json =
+                    "{\"id\":\"n1\",\"inner\":{\"id\":\"f1\",\"seq\":\"7\",\"name\":\"a\",\"ok\":true}}"
+                            .getBytes(StandardCharsets.UTF_8);
+
+            for (int i = 0; i < 16; i++) {
+                MAPPER.readValue(json, NestedDto.class);
+            }
+
+            List<JfrAllocations.Event> events =
+                    JfrAllocations.record(
+                            () -> {
+                                for (int i = 0; i < SAMPLES; i++) {
+                                    MAPPER.readValue(json, NestedDto.class);
+                                }
+                            });
+
+            String scopeType =
+                    ZLinkFrameworkJsonProfile.class.getName() + "$ProfileParser$ObjectScope";
+            long nestedDtoAllocs =
+                    JfrAllocations.count(events, e -> e.type().equals(NestedDto.class.getName()));
+            long dupDetectorAllocs =
+                    JfrAllocations.count(
+                            events,
+                            e ->
+                                    e.type().equals("com.fasterxml.jackson.core.json.DupDetector")
+                                            && (e.passesThroughType(
+                                                            ZLinkFrameworkJsonProfile.class
+                                                                    .getName())
+                                                    || e.passesThroughType(
+                                                            ZLinkFrameworkJsonProfile.class
+                                                                            .getName()
+                                                                    + "$ProfileParser")
+                                                    || e.passesThroughType(scopeType)));
+
+            System.out.println(
+                    "JSON_PROFILE_NESTED_ALLOC samples="
+                            + SAMPLES
+                            + " nestedDtoAllocs="
+                            + nestedDtoAllocs
+                            + " dupDetectorAllocs="
+                            + dupDetectorAllocs);
+            assertTrue(
+                    nestedDtoAllocs >= SAMPLES,
+                    "expected positive control NestedDto allocations >= "
+                            + SAMPLES
+                            + ", got "
+                            + nestedDtoAllocs);
+            assertEquals(
+                    0,
+                    dupDetectorAllocs,
+                    "nested known-field JSON parse must not allocate DupDetector");
         }
     }
 }
