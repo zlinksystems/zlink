@@ -1781,6 +1781,160 @@ final class ZLinkSpringHandlerFactoryTest {
         }
     }
 
+    @Test
+    void configurationPropertiesHandlerBindsPropertiesInSpringBootStyleContext() {
+        try (var context = new AnnotationConfigApplicationContext()) {
+            var environment = new org.springframework.core.env.StandardEnvironment();
+            environment
+                    .getPropertySources()
+                    .addFirst(
+                            new org.springframework.core.env.MapPropertySource(
+                                    "test", java.util.Map.of("zlink.test.prefix", "bound-value")));
+            context.setEnvironment(environment);
+            var dependency = new ActivationDependency();
+            context.getDefaultListableBeanFactory()
+                    .registerSingleton("activationDependency", dependency);
+            org.springframework.boot.context.properties
+                    .ConfigurationPropertiesBindingPostProcessor.register(
+                    context.getDefaultListableBeanFactory());
+            context.refresh();
+            var services =
+                    ZLinkHandlerActivator.services(
+                            new ZLinkSpringHandlerFactory(context.getBeanFactory()));
+            services.prepare(ConfigurationPropertiesRequestHandler.class);
+
+            var activation =
+                    ZLinkHandlerInstanceOwner.openActivation(
+                            services, ConfigurationPropertiesRequestHandler.class);
+            var handler =
+                    (ConfigurationPropertiesRequestHandler)
+                            ZLinkHandlerInstanceOwner.createSingle(
+                                    activation, ConfigurationPropertiesRequestHandler.class);
+            try {
+                assertSame(dependency, handler.dependency);
+                assertEquals("bound-value", handler.getPrefix());
+            } finally {
+                ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
+            }
+        }
+    }
+
+    @Test
+    void infrastructureAdvisorAutoProxyCreatorWrapsMatchingHandler() throws Exception {
+        ProxiedRequestHandler.adviceCalls.set(0);
+        try (var context = new AnnotationConfigApplicationContext()) {
+            var dependency = new ActivationDependency();
+            context.getDefaultListableBeanFactory()
+                    .registerSingleton("activationDependency", dependency);
+            var autoProxyDef =
+                    new RootBeanDefinition(
+                            org.springframework.aop.framework.autoproxy
+                                    .InfrastructureAdvisorAutoProxyCreator.class);
+            autoProxyDef.setRole(BeanDefinition.ROLE_INFRASTRUCTURE);
+            autoProxyDef.getPropertyValues().add("proxyTargetClass", true);
+            context.getDefaultListableBeanFactory()
+                    .registerBeanDefinition(
+                            "org.springframework.aop.config.internalAutoProxyCreator",
+                            autoProxyDef);
+
+            var pointcut =
+                    new org.springframework.aop.support.StaticMethodMatcherPointcut() {
+                        @Override
+                        public boolean matches(
+                                java.lang.reflect.Method method, Class<?> targetClass) {
+                            return targetClass == ProxiedRequestHandler.class
+                                    && method.getName().equals("handle");
+                        }
+                    };
+            org.aopalliance.intercept.MethodInterceptor advice =
+                    invocation -> {
+                        ProxiedRequestHandler.adviceCalls.incrementAndGet();
+                        Object result = invocation.proceed();
+                        if (result instanceof CompletionStage<?> stage) {
+                            @SuppressWarnings("unchecked")
+                            CompletionStage<String> typed = (CompletionStage<String>) stage;
+                            return typed.thenApply(value -> "proxied:" + value);
+                        }
+                        return result;
+                    };
+            var advisor =
+                    new org.springframework.aop.support.DefaultPointcutAdvisor(pointcut, advice);
+            var advisorDef =
+                    new RootBeanDefinition(
+                            org.springframework.aop.support.DefaultPointcutAdvisor.class,
+                            () -> advisor);
+            advisorDef.setRole(BeanDefinition.ROLE_INFRASTRUCTURE);
+            context.getDefaultListableBeanFactory()
+                    .registerBeanDefinition("testInfrastructureAdvisor", advisorDef);
+            context.refresh();
+
+            var services =
+                    ZLinkHandlerActivator.services(
+                            new ZLinkSpringHandlerFactory(context.getBeanFactory()));
+            services.prepare(ProxiedRequestHandler.class);
+
+            var activation =
+                    ZLinkHandlerInstanceOwner.openActivation(
+                            services, ProxiedRequestHandler.class);
+            var handler =
+                    (ProxiedRequestHandler)
+                            ZLinkHandlerInstanceOwner.createSingle(
+                                    activation, ProxiedRequestHandler.class);
+            try {
+                assertTrue(
+                        org.springframework.aop.support.AopUtils.isAopProxy(handler),
+                        "Matching handler must be wrapped by InfrastructureAdvisorAutoProxyCreator");
+                String response =
+                        handler.handle("hello", null)
+                                .toCompletableFuture()
+                                .get(2, java.util.concurrent.TimeUnit.SECONDS);
+                assertEquals("proxied:hello", response);
+                assertEquals(1, ProxiedRequestHandler.adviceCalls.get());
+            } finally {
+                ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
+            }
+        }
+    }
+
+    @org.springframework.boot.context.properties.ConfigurationProperties(prefix = "zlink.test")
+    public static final class ConfigurationPropertiesRequestHandler
+            implements ZLinkRequestHandler<String, String> {
+        final ActivationDependency dependency;
+        private String prefix;
+
+        public ConfigurationPropertiesRequestHandler(ActivationDependency dependency) {
+            this.dependency = dependency;
+        }
+
+        public String getPrefix() {
+            return prefix;
+        }
+
+        public void setPrefix(String prefix) {
+            this.prefix = prefix;
+        }
+
+        @Override
+        public CompletionStage<String> handle(String request, ZLinkMessageContext context) {
+            return CompletableFuture.completedFuture(prefix + ":" + request);
+        }
+    }
+
+    public static class ProxiedRequestHandler
+            implements ZLinkRequestHandler<String, String> {
+        static final AtomicInteger adviceCalls = new AtomicInteger();
+        final ActivationDependency dependency;
+
+        public ProxiedRequestHandler(ActivationDependency dependency) {
+            this.dependency = dependency;
+        }
+
+        @Override
+        public CompletionStage<String> handle(String request, ZLinkMessageContext context) {
+            return CompletableFuture.completedFuture(request);
+        }
+    }
+
     public static final class PlainSingletonRequestHandler
             implements ZLinkRequestHandler<String, String> {
         final ActivationDependency dependency;
