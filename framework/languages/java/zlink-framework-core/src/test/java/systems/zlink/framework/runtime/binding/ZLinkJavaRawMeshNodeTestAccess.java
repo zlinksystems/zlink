@@ -111,4 +111,18 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
     public static BooleanSupplier peerAdmissionSealed(ZLinkInternalMeshNode node) {
         return ((ZLinkJavaRawMeshNode) node).peerAdmissionSealed;
     }
+
+    public static boolean enqueueRemoteInstanceSpot(
+            ZLinkInternalMeshNode node,
+            systems.zlink.contracts.core.RoutingId sourceNodeRid,
+            ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
+            MetadataFrame metadata,
+            List<Message> parts,
+            String contentType,
+            java.util.function.Consumer<List<Message>> reply,
+            java.util.function.Consumer<Throwable> failure) {
+        return ((ZLinkJavaRawSpotNode) node.spotNode())
+                .enqueueRemoteInstanceSpot(
+                        sourceNodeRid, header, metadata, parts, contentType, reply::accept, failure);
+    }
 }
