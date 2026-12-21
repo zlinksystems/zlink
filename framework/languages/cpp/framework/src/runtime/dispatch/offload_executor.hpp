@@ -83,11 +83,13 @@ class offload_executor_t
     }
 
     explicit offload_executor_t (std::size_t worker_count = 1,
-                                 std::string thread_name = "zlink-offload");
+                                 std::string thread_name = "zlink-offload",
+                                 std::size_t max_batch_parallelism = 0);
     offload_executor_t (std::size_t min_worker_count,
                         std::size_t max_worker_count,
                         std::chrono::milliseconds idle_timeout,
-                        std::string thread_name = "zlink-offload");
+                        std::string thread_name = "zlink-offload",
+                        std::size_t max_batch_parallelism = 0);
     virtual ~offload_executor_t ();
 
     offload_executor_t (const offload_executor_t &) = delete;
@@ -261,6 +263,7 @@ class offload_executor_t
     std::vector<std::stop_source *> _active_cancellations;
     std::size_t _min_worker_count = 1;
     std::size_t _max_worker_count = 1;
+    std::size_t _max_batch_parallelism = 2;
     std::chrono::milliseconds _idle_timeout{0};
     std::string _thread_name;
     bool _stopping = false;

@@ -48,20 +48,27 @@ const offload_executor_t *offload_executor_t::current_worker_executor () noexcep
     return _current_worker_executor;
 }
 
-offload_executor_t::offload_executor_t (std::size_t worker_count, std::string thread_name) :
+offload_executor_t::offload_executor_t (std::size_t worker_count,
+                                        std::string thread_name,
+                                        std::size_t max_batch_parallelism) :
     offload_executor_t (worker_count == 0 ? 1 : worker_count,
                         worker_count == 0 ? 1 : worker_count,
                         std::chrono::milliseconds{0},
-                        std::move (thread_name))
+                        std::move (thread_name),
+                        max_batch_parallelism)
 {
 }
 
 offload_executor_t::offload_executor_t (std::size_t min_worker_count,
                                         std::size_t max_worker_count,
                                         std::chrono::milliseconds idle_timeout,
-                                        std::string thread_name) :
+                                        std::string thread_name,
+                                        std::size_t max_batch_parallelism) :
     _min_worker_count (min_worker_count),
     _max_worker_count (std::max (min_worker_count, max_worker_count)),
+    _max_batch_parallelism (max_batch_parallelism == 0
+                              ? std::max<std::size_t> (2, default_framework_worker_budget ())
+                              : max_batch_parallelism),
     _idle_timeout (idle_timeout),
     _thread_name (std::move (thread_name))
 {
@@ -689,9 +696,13 @@ void offload_executor_t::worker_loop (worker_t &worker)
                 continue;
             }
             begin_batch_locked (worker);
-            // The next worker is on its way before this one can block.
+            // The next worker is on its way before this one can block, up to
+            // the batch parallelism cap while unclaimed items remain.
+            const auto *batch =
+              std::get_if<std::shared_ptr<native_batch_t>> (&worker.assignment->work);
+            const auto active_non_role = _active > _role_active ? _active - _role_active : 0;
             const auto following =
-              std::holds_alternative<std::shared_ptr<native_batch_t>> (worker.assignment->work)
+              batch && (*batch)->unclaimed () > 0 && active_non_role < _max_batch_parallelism
                 ? assign_worker_locked (nullptr)
                 : nullptr;
             lock.unlock ();

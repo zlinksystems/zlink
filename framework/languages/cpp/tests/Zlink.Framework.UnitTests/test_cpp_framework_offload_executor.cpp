@@ -3,14 +3,18 @@
 #undef NDEBUG
 #endif
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/utils/available_processor_count.hpp"
 #include "allocation_counter.hpp"
 
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <future>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 #if defined(__unix__)
@@ -854,6 +858,62 @@ void retired_worker_join_does_not_block_mutex ()
                   t2_returned ? 1 : 0);
     assert (t2_returned && "live_worker_count() blocked while retired worker join() waited");
 }
+
+void default_worker_budget_respects_s1_invariant ()
+{
+    constexpr std::size_t core_io_threads = 4;
+    constexpr std::array<std::size_t, 6> cpu_counts{1, 2, 4, 8, 12, 32};
+    for (const auto cpus : cpu_counts) {
+        const auto expected_cap =
+          std::max<std::size_t> (2, cpus > core_io_threads ? cpus - core_io_threads : 0);
+        const auto budget = rt::default_framework_worker_budget (cpus, core_io_threads);
+        const auto completion = rt::default_completion_worker_count (cpus, core_io_threads);
+        const auto channel = rt::default_channel_handler_worker_count (cpus, core_io_threads);
+        assert (budget <= expected_cap);
+        assert (completion >= 1);
+        assert (channel >= 1);
+        assert (completion + channel == budget);
+    }
+    std::fprintf (stderr, "default_worker_budget_respects_s1_invariant passed\n");
+}
+
+void native_batch_respects_max_batch_parallelism ()
+{
+    constexpr std::size_t worker_count = 8;
+    constexpr std::size_t max_parallel = 2;
+    constexpr std::size_t item_count = 64;
+
+    rt::offload_executor_t executor (worker_count, worker_count, 0ms, "s2-batch-cap", max_parallel);
+    await ([&] { return rt::offload_executor_test_access_t::idle (executor) == worker_count; });
+
+    std::mutex threads_mutex;
+    std::unordered_set<std::thread::id> worker_threads;
+    std::atomic_size_t executed{0};
+
+    rt::offload_executor_t::turns_t batch;
+    batch.reserve (item_count);
+    for (std::size_t i = 0; i < item_count; ++i) {
+        batch.emplace_back ([&] {
+            {
+                std::lock_guard lock (threads_mutex);
+                worker_threads.insert (std::this_thread::get_id ());
+            }
+            // Keep items briefly busy so an uncapped chain wake reaches extra idle workers.
+            std::this_thread::sleep_for (1ms);
+            executed.fetch_add (1, std::memory_order_relaxed);
+        });
+    }
+
+    assert (executor.try_submit_native_batch (batch));
+    await ([&] { return executed.load () == item_count; });
+    executor.drain ();
+
+    const auto unique_workers = worker_threads.size ();
+    std::fprintf (stderr, "native_batch_respects_max_batch_parallelism executed=%zu unique=%zu\n",
+                  executed.load (), unique_workers);
+    assert (executed.load () == item_count);
+    assert (unique_workers <= max_parallel);
+}
 } // namespace
 
 int main ()
@@ -882,4 +942,6 @@ int main ()
     roles_precede_application_queue ();
     empty_role_list_preserves_retirement_and_internal_drain ();
     retired_worker_join_does_not_block_mutex ();
+    default_worker_budget_respects_s1_invariant ();
+    native_batch_respects_max_batch_parallelism ();
 }

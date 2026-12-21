@@ -91,7 +91,7 @@ std::size_t &executor_owner_count ()
 
 std::size_t default_worker_count ()
 {
-    return std::max (1u, ::zlink::framework::runtime::available_processor_count ());
+    return ::zlink::framework::runtime::default_completion_worker_count ();
 }
 
 // Caller holds executor_mutex; capture and late-bound delivery share creation.
