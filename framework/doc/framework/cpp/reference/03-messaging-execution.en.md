@@ -31,14 +31,15 @@ co_await route_client
 | Modifier | Default | Meaning |
 | --- | --- | --- |
 | `.metadata(key, value)` | None | Key-value to pass to the handler |
-| `.submit()` | Required terminal | Waits only until source-local admission succeeds |
+| `.submit()` | Required terminal | Waits only until source-local admission succeeds, with no time limit or caller cancellation |
 
 **Completion result.** A normal completion means this process accepted the message into the
 queue. It does not wait for remote handler execution or subscriber reception. If the queue has no
-room, it waits until the socket send timeout (1 second if not configured) and then completes with
-`deadline_exceeded` if it still has none. No ready target for the ChannelName completes with
-`not_found`, a route disconnect with `unavailable`, and a runtime shutting down with
-`shutting_down`, as a `framework_exception_t`.
+room, it waits for capacity with no time limit or caller cancellation. No ready target for the
+ChannelName completes with `not_found`, a route disconnect while waiting with `unavailable`, and
+a runtime shutting down with `shutting_down`, as a `framework_exception_t`. Only Classic fanout
+publish uses the publisher `send_timeout` (1 second by default) and completes with
+`deadline_exceeded` when that limit expires.
 
 **When to use.** Use this for fire-and-forget where no reply is needed. Use `request_to_channel`
 if a reply is needed.
@@ -61,7 +62,7 @@ player_t reply = co_await route_client
 | Modifier | Default | Meaning |
 | --- | --- | --- |
 | `.metadata(key, value)` | None | Attaches only to the request. The reply does not automatically copy request metadata |
-| `.timeout(milliseconds)` | The MeshNode's `set_default_request_timeout(...)` value | The upper bound for waiting on the reply. Send admission itself is handled separately by the socket send timeout |
+| `.timeout(milliseconds)` | The MeshNode's `set_default_request_timeout(...)` value | The upper bound covering both outbound admission and waiting on the reply; not combined with a socket send timeout |
 | `.submit<TReply>()` | terminal (pick one) | Keeps the current coroutine waiting until the reply arrives |
 | `.yield<TReply>()` | terminal (pick one) | Only valid inside a `spot_wide` User Spot/Instance Spot handler. Returns the shared turn while waiting, allowing sibling jobs to run. Calling it from any other execution context completes with `invalid_operation` |
 

@@ -6317,7 +6317,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     if (currentSource != null) {
                         applicationSourceLifecycle =
                                 currentSource.descriptor().lifecycleGeneration();
-                    } else if (command != CommandCase.INSTANCE_SPOT_FOLLOW) {
+                    } else {
                         var ended = endedAdmissions.get(sourceRid);
                         if (ended != null && ended.routeGeneration() == generation)
                             applicationSourceLifecycle = ended.lifecycleGeneration();
@@ -6385,24 +6385,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 : CommandTransfer.SEND;
     }
 
-    // Application commands in wire protocol §3. Infrastructure keeps its current-route fence.
+    private static final Set<CommandCase> APPLICATION_WIRE_COMMANDS =
+            ServiceWireValidator.COMMANDS.stream()
+                    .filter(command -> "application".equals(command.layer()))
+                    .map(command -> CommandCase.forNumber(command.id()))
+                    .collect(Collectors.toUnmodifiableSet());
+
     private static boolean isApplicationWireCommand(CommandCase command) {
-        return switch (command) {
-            case NODE_SEND,
-                    NODE_REQUEST,
-                    CHANNEL_SEND,
-                    CHANNEL_REQUEST,
-                    SPOT_SEND,
-                    SPOT_REQUEST,
-                    LOGICAL_MULTICAST,
-                    ACTOR_SEND,
-                    ACTOR_REQUEST,
-                    BOUND_SESSION_SEND,
-                    INSTANCE_SPOT,
-                    INSTANCE_SPOT_FOLLOW ->
-                    true;
-            default -> false;
-        };
+        return APPLICATION_WIRE_COMMANDS.contains(command);
     }
 
     void dispatch(ZLinkJavaRawServicePort.Inbound inbound) {

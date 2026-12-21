@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "contract_socket_pair_fixture.hpp"
+#include "core/ctx.hpp"
 #include "core/ctx_physical_queue_registry.hpp"
 
 #include <atomic>
@@ -15,6 +16,15 @@ SETUP_TEARDOWN_TESTCONTEXT
 
 namespace zlink
 {
+class ctx_termination_test_access_t
+{
+  public:
+    static ctx_physical_queue_registry_t &registry (ctx_t *ctx_)
+    {
+        return ctx_->_physical_queue_registry;
+    }
+};
+
 class session_termination_test_access_t
 {
   public:
@@ -36,7 +46,7 @@ class session_termination_test_access_t
         for (size_t i = 0; i != socket_->endpoint_runtime ().attached_pipe_count (); ++i) {
             pipe_t *const pipe = socket_->endpoint_runtime ().attached_pipe (i);
             if (pipe && pipe->get_transport_lane () == transport_lane_application)
-                return pipe->_hwm.load ();
+                return pipe->_out_planned_hwm->load (std::memory_order_acquire);
         }
         return 0;
     }
@@ -1064,6 +1074,104 @@ void test_connections_attaching_out_of_id_order_extend_the_plan ()
     test_context_socket_close_zero_linger (anchor);
 }
 
+void test_extension_overflow_fallback_still_wakes_blocked_writer ()
+{
+    struct wake_sink_t : zlink::i_pipe_events
+    {
+        wake_sink_t () : write_activated_count (0), terminated_count (0) {}
+        void read_activated (zlink::pipe_t *) ZLINK_OVERRIDE {}
+        void write_activated (zlink::pipe_t *) ZLINK_OVERRIDE { ++write_activated_count; }
+        void hiccuped (zlink::pipe_t *) ZLINK_OVERRIDE {}
+        void pipe_peer_terminated (zlink::pipe_t *, bool) ZLINK_OVERRIDE {}
+        void pipe_terminated (zlink::pipe_t *) ZLINK_OVERRIDE { ++terminated_count; }
+        int write_activated_count;
+        int terminated_count;
+    };
+
+    void *writer_sock = test_context_socket (ZLINK_SOCKET_PAIR);
+    void *reader_sock = test_context_socket (ZLINK_SOCKET_PAIR);
+    zlink::socket_base_t *const writer_core = as_socket_handle (writer_sock).socket;
+    zlink::socket_base_t *const reader_core = as_socket_handle (reader_sock).socket;
+    zlink::ctx_physical_queue_registry_t &registry =
+      zlink::ctx_termination_test_access_t::registry (writer_core->get_ctx ());
+
+    zlink::object_t *parents[] = {writer_core, reader_core};
+    const uint64_t initial_hwm = 64 * kib;
+    const uint64_t hwms[] = {initial_hwm, initial_hwm};
+    const bool conflates[] = {false, false};
+    zlink::pipe_t *pipes[2];
+    TEST_ASSERT_SUCCESS_ERRNO (zlink::pipepair (parents, pipes, hwms, conflates));
+
+    wake_sink_t sink;
+    pipes[0]->set_event_sink (&sink);
+    pipes[1]->set_event_sink (&sink);
+
+    int queued = 0;
+    for (;;) {
+        zlink::msg_t frame;
+        TEST_ASSERT_SUCCESS_ERRNO (frame.init_size (16 * kib));
+        if (!pipes[0]->write_and_flush (&frame)) {
+            TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
+            TEST_ASSERT_SUCCESS_ERRNO (frame.close ());
+            break;
+        }
+        ++queued;
+    }
+    TEST_ASSERT_GREATER_THAN_INT (0, queued);
+    TEST_ASSERT_FALSE (pipes[0]->check_hwm ());
+
+    auto_hwm_budget_input_t input;
+    input.enabled = true;
+    input.profile = ZLINK_AUTO_HWM_PROFILE_BALANCED;
+    input.configured_core_budget_bytes = 16 * 1024 * kib;
+    input.configured_memory_limit_bytes = 64 * 1024 * kib;
+    auto_hwm_context_plan_t plan;
+    auto_hwm_context_plan_make (input, &plan);
+    plan.application_auto_counts[auto_hwm_role_routed] = 1;
+    plan.active_directional_queue_count = 1;
+    plan.active_send_queue_count = 1;
+    plan.total_planned_hwm_bytes = 1024 * kib;
+    plan.total_applied_hwm_bytes = UINT64_MAX - 1;
+
+    physical_queue_endpoint_policy_t policies[2];
+    policies[0].queue = pipes[0]->out_physical_queue ();
+    policies[0].role = auto_hwm_role_routed;
+    policies[0].writer = true;
+    policies[0].planning_enabled = true;
+    policies[1].queue = pipes[0]->in_physical_queue ();
+    policies[1].role = auto_hwm_role_routed;
+    policies[1].writer = false;
+    policies[1].planning_enabled = true;
+
+    //  Adding the new targets overflows total_applied_hwm_bytes, forcing a
+    //  fallback to plan_application_queues(). The already-updated targets must
+    //  still dispatch their wakes after releasing _sync, because the full pass
+    //  sees the updated target as unchanged.
+    TEST_ASSERT_FALSE (registry.extend_application_plan (&plan, policies, 2));
+    TEST_ASSERT_EQUAL_UINT64 (1024 * kib, pipes[0]->planned_out_hwm ());
+
+    auto_hwm_context_plan_t full_plan;
+    auto_hwm_context_plan_make (input, &full_plan);
+    const std::vector<physical_queue_endpoint_policy_t> full_policies (policies, policies + 2);
+    registry.plan_application_queues (&full_plan, full_policies);
+
+    contract_socket_pair_t::pump_owner (writer_core);
+    const int wakes = sink.write_activated_count;
+    const bool writable = pipes[0]->check_hwm ();
+
+    pipes[0]->terminate (false);
+    pipes[1]->terminate (false);
+    while (sink.terminated_count < 2) {
+        contract_socket_pair_t::pump_owner (reader_core);
+        contract_socket_pair_t::pump_owner (writer_core);
+    }
+    test_context_socket_close_zero_linger (reader_sock);
+    test_context_socket_close_zero_linger (writer_sock);
+
+    TEST_ASSERT_EQUAL_INT (1, wakes);
+    TEST_ASSERT_TRUE (writable);
+}
+
 int main ()
 {
     setup_test_environment ();
@@ -1096,5 +1204,6 @@ int main ()
     RUN_TEST (test_dealer_validated_reentry_records_no_plan);
     RUN_TEST (test_validated_reentry_serves_a_pending_request);
     RUN_TEST (test_connections_attaching_out_of_id_order_extend_the_plan);
+    RUN_TEST (test_extension_overflow_fallback_still_wakes_blocked_writer);
     return UNITY_END ();
 }

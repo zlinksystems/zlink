@@ -50,7 +50,8 @@ interface ZlinkStreamConnectorSubmitter {
     name: string,
     timeoutMs: number,
     predicate: (message: ZlinkStreamMessage<TPayload>) => boolean,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    messageType?: Function
   ): Promise<ZlinkStreamMessage<TPayload> | undefined>;
 }
 
@@ -269,7 +270,8 @@ export class ZlinkStreamWaitBuilder<
 
   constructor(
     private readonly connector: ZlinkStreamConnectorSubmitter,
-    private readonly name: string
+    private readonly name: string,
+    private readonly messageType?: Function
   ) {}
 
   where(predicate: (message: ZlinkStreamMessage<TPayload>) => boolean): this {
@@ -291,7 +293,8 @@ export class ZlinkStreamWaitBuilder<
       this.name,
       timeoutMs,
       this.predicate,
-      signal
+      signal,
+      this.messageType
     );
     if (message === undefined) {
       // Spec stream-connector 32 §10.1.1: nothing arriving inside the window

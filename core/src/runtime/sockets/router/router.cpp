@@ -17,11 +17,6 @@
 const bool zlink::router_debug::enabled_flag =
   zlink::debug_env_enabled ("ZLINK_ROUTER_DEBUG");
 
-namespace
-{
-const int router_transport_write_batch_size = 16 * 1024;
-}
-
 zlink::router_t::router_t (class ctx_t *parent_, uint32_t tid_, int sid_) :
     routing_socket_base_t (parent_, tid_, sid_),
     _fq (fq_t::publish_receive_activity),
@@ -43,7 +38,6 @@ zlink::router_t::router_t (class ctx_t *parent_, uint32_t tid_, int sid_) :
     _last_recv_route_generation (0)
 {
     options.type = ZLINK_CORE_SOCKET_ROUTER;
-    options.out_batch_size = router_transport_write_batch_size;
     options.recv_routing_id = true;
     options.can_send_hello_msg = true;
     options.can_recv_disconnect_msg = true;

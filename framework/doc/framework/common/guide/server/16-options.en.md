@@ -69,7 +69,7 @@ startup.**
 | Worker `IdleTimeout` | How long an idle thread is kept | 30 seconds |
 | `ApplicationVersion` · `MaintenanceWave` | Version and maintenance group a rolling update compares | 0 · not set |
 | Handler discovery, filters, metadata policy | What is registered and which keys may pass | Only what is registered |
-| Location store · relocation store | Stores for placement and state transfer | Single-node setup when absent |
+| Location store · relocation store | Stores for placement and state transfer | Location store required for Object role `Client`/`Server` or automatic discovery; relocation store required when a `RecreateOnRelocation`/`PreserveStateWith` factory or an Instance Spot factory is registered |
 
 - **The bind address defaults to loopback.** Set the bind address and the advertised address
   separately when a node or client on another host has to connect.
@@ -264,8 +264,8 @@ the one intended.
 | At least one channel role or object role on the MeshNode | Configuration error at startup |
 | The STREAM node `Bind` address and session type | Configuration error at startup |
 | Exactly one relocation policy per Spot or Actor factory | Configuration error at startup |
-| A relocation store when a state-carrying factory or an Instance Spot exists | Configuration error at startup |
-| A location store when several nodes are used | Peers cannot be found |
+| A relocation store when a `RecreateOnRelocation`/`PreserveStateWith` factory or an Instance Spot factory is registered | Configuration error at startup |
+| A location store when a MeshNode has Object role `Client` or `Server` | Configuration error at startup (including single-node setups) |
 | Metadata keys passed between a connection and an Actor | The value is dropped without an error |
 
 ## 11. Common Problems

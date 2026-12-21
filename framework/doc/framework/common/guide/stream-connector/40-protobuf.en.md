@@ -101,7 +101,7 @@ the same tutorial function. A separate Server process is not needed. The peer se
 ```bash
 cd framework/languages/node/tutorial/StreamClient
 npm ci
-# Before release: build the local connector and codec sources.
+# Build the local connector and codec sources.
 npm run prepare:local
 npm run protobuf:check
 # protobuf: Ping=hello, Pong.rank=3, reply.rank=7

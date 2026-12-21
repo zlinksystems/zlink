@@ -1051,6 +1051,12 @@ builder chaining. A builder method changes that builder and returns the same bui
 - **The predicate and the return value carry messages, not payloads.**
   A payload alone hides the metadata and the packet name from the
   predicate. `T` is the type of the payload the message carries.
+- **Where the awaited type is known, the connector passes it to the codec.**
+  The payload given to the predicate and the payload returned are decoded as
+  that same type. Where only a name is given and the type cannot be known at
+  run time (TypeScript `waitFor('name')`), the connector passes no type and
+  the codec decides how to decode. With a codec that needs the type, such as
+  Protobuf, wait by type rather than by name.
 - **A failure of the observed condition is `ValidationFailed`** — not
   arriving within the timeout, arriving when it should not have,
   arriving out of order. **`RequestTimeout` is not a code of this
