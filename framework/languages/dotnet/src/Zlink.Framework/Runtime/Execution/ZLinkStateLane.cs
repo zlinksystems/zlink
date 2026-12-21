@@ -384,7 +384,7 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
                     _ = state.DrainAsync();
             },
             this,
-            preferLocal: false
+            preferLocal: true
         );
 
     //  Runs with the claim held and keeps it until the mailbox is empty. Turns

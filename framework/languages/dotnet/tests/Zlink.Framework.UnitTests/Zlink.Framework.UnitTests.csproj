@@ -193,6 +193,7 @@
         <Compile Include="Runtime/MeshReceiveHandoffTests.cs"/>
         <Compile Include="Runtime/InboundOperationAdmissionTests.cs"/>
         <Compile Include="Runtime/MeshWorkerWaitCostTests.cs"/>
+        <Compile Include="Runtime/ProcessExecutionPoolS1S2Tests.cs"/>
         <Compile Include="Runtime/ReceiveSourceDeadlineTests.cs"/>
         <Compile Include="Runtime/ReceiveBatchRearmTests.cs"/>
         <Compile Include="Runtime/SmallStateOwnershipMechanismTests.cs"/>

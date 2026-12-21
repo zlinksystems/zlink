@@ -43,26 +43,40 @@ internal sealed class ZLinkProcessExecutionPool
     private long _applicationWakes;
     private long _receiverWakes;
     private long _wakeRequests;
+    private long _pollerWakeRequests;
 
     internal readonly record struct ParkingSnapshot(
         int Parked,
         long WakeRequests,
         long ApplicationWakes,
-        long ReceiverWakes
+        long ReceiverWakes,
+        long PollerWakeRequests = 0
     );
 
     private ParkingSnapshot GetParkingSnapshot()
     {
         lock (_gate)
-            return new(_parkedWorkers, _wakeRequests, _applicationWakes, _receiverWakes);
+            return new(
+                _parkedWorkers,
+                _wakeRequests,
+                _applicationWakes,
+                _receiverWakes,
+                _pollerWakeRequests
+            );
     }
 #endif
 
     private static readonly TimeSpan ReceiveWakeInterval = TimeSpan.FromTicks(1);
     private const int WakeFireCount = 1;
+    internal const int DefaultCoreIoThreads = 1;
     private const int MinimumApplicationWorkers = 2;
-    internal static int ApplicationWorkerCount =>
-        Math.Max(MinimumApplicationWorkers, Environment.ProcessorCount);
+
+    internal static int DefaultWorkerBudget(
+        int availableCpus,
+        int coreIoThreads = DefaultCoreIoThreads
+    ) => Math.Max(MinimumApplicationWorkers, availableCpus - Math.Max(0, coreIoThreads));
+
+    internal static int ApplicationWorkerCount => DefaultWorkerBudget(Environment.ProcessorCount);
     internal static int WorkerCount => 1 + ApplicationWorkerCount;
 
     private ZLinkProcessExecutionPool(Func<IPoller>? factory, Task previousGeneration)
@@ -308,7 +322,13 @@ internal sealed class ZLinkProcessExecutionPool
         return _joined.Task;
     }
 
-    private void WakeUnderLock() => _wake?.Start(ReceiveWakeInterval, WakeFireCount);
+    private void WakeUnderLock()
+    {
+#if DEBUG
+        _pollerWakeRequests++;
+#endif
+        _wake?.Start(ReceiveWakeInterval, WakeFireCount);
+    }
 
     private void NotifyWorkerUnderLock(Worker worker)
     {
@@ -324,17 +344,40 @@ internal sealed class ZLinkProcessExecutionPool
             NotifyWorkerUnderLock(worker);
     }
 
-    private void DispatchApplicationsUnderLock(Worker? currentWorker = null)
+    private bool HasUnstartedReadyOwnerUnderLock()
     {
-        while (!_stopping && _idle.First is { } entry)
+        for (var entry = _ready.First; entry is not null; entry = entry.Next)
+            if (entry.Value.Running == 0)
+                return true;
+        return false;
+    }
+
+    private void DispatchApplicationsUnderLock(
+        Worker? currentWorker = null,
+        bool batchWakeCap = false
+    )
+    {
+        // Cap per-call dispatches by distinct ready owners and currently idle workers
+        // so a single-owner batch Signal(count) does not cascade-wake idle workers.
+        var maxDispatches = Math.Min(_ready.Count, _idle.Count);
+        var dispatched = 0;
+        while (!_stopping && dispatched < maxDispatches && _idle.First is { } entry)
         {
+            var worker = entry.Value;
+            var isCurrentWorker = ReferenceEquals(worker, currentWorker);
+            if (!isCurrentWorker && batchWakeCap)
+            {
+                var activeWorkers = ApplicationWorkerCount - _idle.Count;
+                if (activeWorkers >= _ready.Count && !HasUnstartedReadyOwnerUnderLock())
+                    return;
+            }
             var application = TakeApplicationUnderLock();
             if (application is null)
                 return;
-            var worker = entry.Value;
             _idle.Remove(entry);
             worker.Application = application;
-            if (!ReferenceEquals(worker, currentWorker))
+            dispatched++;
+            if (!isCurrentWorker)
                 NotifyWorkerUnderLock(worker);
         }
     }
@@ -1165,7 +1208,7 @@ internal sealed class ZLinkProcessExecutionPool
                     ReadyEntry.Value = this;
                     pool._ready.AddLast(ReadyEntry);
                 }
-                pool.DispatchApplicationsUnderLock();
+                pool.DispatchApplicationsUnderLock(batchWakeCap: true);
             }
         }
 
@@ -1284,8 +1327,6 @@ internal sealed class ZLinkProcessExecutionPool
             }
             CompleteDrainedUnderLock();
             pool.DispatchApplicationsUnderLock();
-            if (ReadyEntry.List is not null)
-                pool.WakeUnderLock();
         }
 
         public ValueTask DisposeAsync()
