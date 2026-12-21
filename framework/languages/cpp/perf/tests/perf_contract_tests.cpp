@@ -488,6 +488,72 @@ void test_comparison_async_other_thread_completion_fairness (direction_t directi
     require (!measurement.has_errors (), "comparison async phase recorded errors");
 }
 
+// Probe types for test_comparison_complete_runs_on_app_thread: classifying the probe error reports
+// the thread that counts the completion. Member templates cannot be declared in a local class.
+struct thread_probe_error_t : std::exception
+{
+    std::atomic<std::thread::id> *app_thread;
+    std::atomic<std::uint64_t> *observed;
+    std::atomic<std::uint64_t> *off_app_thread;
+    thread_probe_error_t (std::atomic<std::thread::id> *app,
+                          std::atomic<std::uint64_t> *obs,
+                          std::atomic<std::uint64_t> *off) noexcept :
+        app_thread (app), observed (obs), off_app_thread (off)
+    {
+    }
+    const char *what () const noexcept override
+    {
+        const auto tid = std::this_thread::get_id ();
+        observed->fetch_add (1, std::memory_order_relaxed);
+        if (tid != app_thread->load (std::memory_order_acquire))
+            off_app_thread->fetch_add (1, std::memory_order_relaxed);
+        return "thread-probe";
+    }
+};
+
+struct probe_send_awaitable_t
+{
+    fw::task_t<void> task;
+    std::atomic<std::thread::id> *app_thread;
+    std::atomic<std::uint64_t> *observed;
+    std::atomic<std::uint64_t> *off_app_thread;
+
+    bool await_ready () const noexcept { return task.await_ready (); }
+    template <typename TPromise>
+    void await_suspend (std::coroutine_handle<TPromise> continuation)
+    {
+        task.await_suspend (continuation);
+    }
+    void await_resume ()
+    {
+        task.await_resume ();
+        throw thread_probe_error_t (app_thread, observed, off_app_thread);
+    }
+};
+
+struct probe_request_awaitable_t
+{
+    fw::task_t<echo_reply_t> reply_task;
+    fw::task_t<void> admission;
+    std::atomic<std::thread::id> *app_thread;
+    std::atomic<std::uint64_t> *observed;
+    std::atomic<std::uint64_t> *off_app_thread;
+
+    bool await_ready () const noexcept { return reply_task.await_ready (); }
+    template <typename TPromise>
+    void await_suspend (std::coroutine_handle<TPromise> continuation)
+    {
+        reply_task.await_suspend (continuation);
+    }
+    echo_reply_t await_resume ()
+    {
+        (void) reply_task.await_resume ();
+        throw thread_probe_error_t (app_thread, observed, off_app_thread);
+    }
+    fw::task_t<void> admitted () { return std::move (admission); }
+};
+
+
 void test_comparison_complete_runs_on_app_thread (direction_t direction)
 {
     const std::string mode = direction == direction_t::send ? "send" : "request";
@@ -496,69 +562,6 @@ void test_comparison_complete_runs_on_app_thread (direction_t direction)
     cfg.mode = mode;
     cfg.workload.logical_streams = 8;
     cfg.workload.warmup_seconds = 0.05;
-
-    struct thread_probe_error_t : std::exception
-    {
-        std::atomic<std::thread::id> *app_thread;
-        std::atomic<std::uint64_t> *observed;
-        std::atomic<std::uint64_t> *off_app_thread;
-        thread_probe_error_t (std::atomic<std::thread::id> *app,
-                              std::atomic<std::uint64_t> *obs,
-                              std::atomic<std::uint64_t> *off) noexcept :
-            app_thread (app), observed (obs), off_app_thread (off)
-        {
-        }
-        const char *what () const noexcept override
-        {
-            const auto tid = std::this_thread::get_id ();
-            observed->fetch_add (1, std::memory_order_relaxed);
-            if (tid != app_thread->load (std::memory_order_acquire))
-                off_app_thread->fetch_add (1, std::memory_order_relaxed);
-            return "thread-probe";
-        }
-    };
-
-    struct probe_send_awaitable_t
-    {
-        fw::task_t<void> task;
-        std::atomic<std::thread::id> *app_thread;
-        std::atomic<std::uint64_t> *observed;
-        std::atomic<std::uint64_t> *off_app_thread;
-
-        bool await_ready () const noexcept { return task.await_ready (); }
-        template <typename TPromise>
-        void await_suspend (std::coroutine_handle<TPromise> continuation)
-        {
-            task.await_suspend (continuation);
-        }
-        void await_resume ()
-        {
-            task.await_resume ();
-            throw thread_probe_error_t (app_thread, observed, off_app_thread);
-        }
-    };
-
-    struct probe_request_awaitable_t
-    {
-        fw::task_t<echo_reply_t> reply_task;
-        fw::task_t<void> admission;
-        std::atomic<std::thread::id> *app_thread;
-        std::atomic<std::uint64_t> *observed;
-        std::atomic<std::uint64_t> *off_app_thread;
-
-        bool await_ready () const noexcept { return reply_task.await_ready (); }
-        template <typename TPromise>
-        void await_suspend (std::coroutine_handle<TPromise> continuation)
-        {
-            reply_task.await_suspend (continuation);
-        }
-        echo_reply_t await_resume ()
-        {
-            (void) reply_task.await_resume ();
-            throw thread_probe_error_t (app_thread, observed, off_app_thread);
-        }
-        fw::task_t<void> admitted () { return std::move (admission); }
-    };
 
     struct async_fail_peer_t
     {
