@@ -729,7 +729,7 @@ After seal, the source ingress hold is relayed via the committed Message Follow 
 | The generation of a control addressed by `ActorRef`/`SpotRef` differs from the current generation (a direct message doesn't compare generations, per [08-routing §2.6](08-routing.en.md#26-where-objectgeneration-is-used-and-where-its-not)) | `InvalidOperation`. |
 | The [owner fence](../00-foundation/02-glossary.en.md#owner-fence) differs | A Spot direct request with Instance intent follows the authority-following procedure below. Other operations get `Unavailable`. |
 | Work reached a `Closing` owner, or the resolver observed `Closing` authority | User Spot `GetOrCreate` follows §3.2. Work with Instance intent is sent to that owner node and runs on the new generation per §7 step 3. All other work gets `NotFound`, the same as `Missing`. |
-| New admission requested on a `Draining`, `Stopped`, or `Error` owner, or on an owner whose admission is closed | Do not drop a new request silently; end it immediately with a `ShuttingDown` error reply (an owner-fence mismatch keeps `Unavailable` per the row above). |
+| New admission requested on a `Draining` or `Stopped` owner, or on an owner whose admission is closed | Do not drop a new request silently; end it immediately with a `ShuttingDown` error reply (an owner-fence mismatch keeps `Unavailable` per the row above). |
 | Ingress arrives on the source route after a relocation seal | Not rejected — retained in the relocation hold. |
 | A message arrives at a `Relocating` unit not yet sealed | Accepted, keeping existing owner admission. |
 | A request failed | Not bypassed by a different Spot ID, MeshName, or owner. |
