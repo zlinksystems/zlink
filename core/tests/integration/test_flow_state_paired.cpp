@@ -341,46 +341,6 @@ zlink_monitor_event_t wait_for_peer_weight (paired_fixture_t *fixture_,
     return missing;
 }
 
-zlink_monitor_event_t wait_for_connection_ready (paired_fixture_t *fixture_,
-                                                 test_monitor_probe_t *probe_,
-                                                 int after_)
-{
-    const std::chrono::steady_clock::time_point deadline = deadline_in_ms (3000);
-    while (!deadline_expired (deadline)) {
-        process_socket_commands (fixture_->dealer);
-        process_socket_commands (fixture_->router);
-        const int count = test_monitor_probe_count (probe_);
-        for (int i = after_; i < count; ++i) {
-            const zlink_monitor_event_t event = test_monitor_probe_record_at (probe_, i);
-            // Ignore disconnect ready-count snapshots (value == 0) that carry
-            // the departing connection's id on the application lane.
-            if (event.event == ZLINK_EVENT_CONNECTION_READY
-                && event.transport_lane == ZLINK_MONITOR_TRANSPORT_LANE_APPLICATION
-                && event.value > 0) {
-                TEST_ASSERT_TRUE (event.connection_id != 0);
-                TEST_ASSERT_TRUE (event.routing_id.size > 0);
-                return event;
-            }
-        }
-        msleep (1);
-    }
-    TEST_FAIL_MESSAGE ("Connection ready did not reach the public monitor");
-    zlink_monitor_event_t missing;
-    memset (&missing, 0, sizeof (missing));
-    return missing;
-}
-
-void assert_no_peer_weight_changed (test_monitor_probe_t *probe_, int after_)
-{
-    const int count = test_monitor_probe_count (probe_);
-    for (int i = after_; i < count; ++i) {
-        const zlink_monitor_event_t event = test_monitor_probe_record_at (probe_, i);
-        TEST_ASSERT_TRUE_MESSAGE (
-          event.event != ZLINK_EVENT_PEER_WEIGHT_CHANGED,
-          "Unexpected PEER_WEIGHT_CHANGED on READY-based network attach");
-    }
-}
-
 void peer_weight_replays_after_reconnection (const char *inproc_)
 {
     paired_fixture_t &fixture = *test_fixture;
@@ -397,15 +357,8 @@ void peer_weight_replays_after_reconnection (const char *inproc_)
     } else
         bind_loopback_ipv4 (fixture.router, fixture.endpoint, sizeof (fixture.endpoint));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (fixture.dealer, fixture.endpoint));
-    if (inproc_) {
-        wait_for_peer_weight (&fixture, &fixture.probe, 23, 0);
-        wait_for_peer_weight (&fixture, &router_probe, 0, 0);
-    } else {
-        wait_for_connection_ready (&fixture, &fixture.probe, 0);
-        wait_for_connection_ready (&fixture, &router_probe, 0);
-        assert_no_peer_weight_changed (&fixture.probe, 0);
-        assert_no_peer_weight_changed (&router_probe, 0);
-    }
+    wait_for_peer_weight (&fixture, &fixture.probe, 23, 0);
+    wait_for_peer_weight (&fixture, &router_probe, 0, 0);
 
     const int router_weight = 71;
     const int dealer_weight = 19;
@@ -425,25 +378,13 @@ void peer_weight_replays_after_reconnection (const char *inproc_)
     const int router_baseline = test_monitor_probe_count (&router_probe);
     TEST_ASSERT_SUCCESS_ERRNO (zlink_disconnect (fixture.dealer, fixture.endpoint));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (fixture.dealer, fixture.endpoint));
-    if (inproc_) {
-        const zlink_monitor_event_t replacement = wait_for_peer_weight (
-          &fixture, &fixture.probe, router_weight, dealer_baseline);
-        const zlink_monitor_event_t router_replacement = wait_for_peer_weight (
-          &fixture, &router_probe, dealer_weight, router_baseline);
-        TEST_ASSERT_NOT_EQUAL (previous.connection_id, replacement.connection_id);
-        TEST_ASSERT_NOT_EQUAL (router_previous.connection_id,
-                               router_replacement.connection_id);
-    } else {
-        const zlink_monitor_event_t replacement = wait_for_connection_ready (
-          &fixture, &fixture.probe, dealer_baseline);
-        const zlink_monitor_event_t router_replacement = wait_for_connection_ready (
-          &fixture, &router_probe, router_baseline);
-        assert_no_peer_weight_changed (&fixture.probe, dealer_baseline);
-        assert_no_peer_weight_changed (&router_probe, router_baseline);
-        TEST_ASSERT_NOT_EQUAL (previous.connection_id, replacement.connection_id);
-        TEST_ASSERT_NOT_EQUAL (router_previous.connection_id,
-                               router_replacement.connection_id);
-    }
+    const zlink_monitor_event_t replacement = wait_for_peer_weight (
+      &fixture, &fixture.probe, router_weight, dealer_baseline);
+    const zlink_monitor_event_t router_replacement = wait_for_peer_weight (
+      &fixture, &router_probe, dealer_weight, router_baseline);
+    TEST_ASSERT_NOT_EQUAL (previous.connection_id, replacement.connection_id);
+    TEST_ASSERT_NOT_EQUAL (router_previous.connection_id,
+                           router_replacement.connection_id);
 }
 
 void test_network_peer_weight_replays_after_reconnection ()

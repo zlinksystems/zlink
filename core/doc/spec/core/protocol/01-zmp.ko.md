@@ -241,7 +241,9 @@ public receive에도 나타나지 않는다.
 
 DEALER·ROUTER의 network 연결에서는 bind나 connect 전에 설정한 초기 weight를 READY metadata의
 `Zlink-Weight`로 전달해 Application pipe가 attach되는 시점부터 그 값으로 등록한다(초기 weight가
-`0`으로 붙어도 값이 바뀐 것이 아니므로 `PEER_WEIGHT_CHANGED` 이벤트를 발행하지 않는다).
+기본값 `100`이 아니면 observer가 기본값 `100`으로 가정하지 않도록 attach 시점에
+`PEER_WEIGHT_CHANGED` 이벤트를 한 번 발행하며, scheduler는 처음부터 그 값으로 등록되어
+`100`→초기값 틈이 생기지 않는다).
 `Zlink-Weight`가 없는 구버전 상대와의 연결은 기본값 `100`으로 attach한 뒤 Application pipe가 준비되면
 기존 `WEIGHT` command로 동기화한다. Dynamic 변경도 양방향에서 `0`을 포함한 새 절대값을 적용한다. 같은 pipe에 마지막으로
 알린 값과 같으면 command를 다시 만들지 않는다. Reconnect 뒤 새 Application pipe가 ready가 되면

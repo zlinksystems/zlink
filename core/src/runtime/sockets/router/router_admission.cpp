@@ -346,10 +346,18 @@ bool router_t::adopt_peer_routing_id (pipe_t *pipe_, blob_t routing_id_,
             pipe_->set_router_socket_routing_id (
               standby_routing_id);
             uint32_t initial_weight = 100;
-            (void) pipe_->initial_peer_weight (&initial_weight);
+            const bool has_initial_weight =
+              pipe_->initial_peer_weight (&initial_weight);
             add_out_pipe (
               ZLINK_MOVE (standby_routing_id), pipe_,
               locally_initiated_, initial_weight);
+            if (actions_ && has_initial_weight && initial_weight != 100) {
+                actions_->emit_initial_peer_weight = true;
+                actions_->initial_peer_weight = initial_weight;
+                actions_->initial_peer_weight_routing_id =
+                  blob_t (original_routing_id.data (),
+                          original_routing_id.size ());
+            }
             _standby_pipes.ZLINK_MAP_INSERT_OR_EMPLACE (
               pipe_, ZLINK_MOVE (original_routing_id));
             return true;
@@ -401,9 +409,17 @@ bool router_t::adopt_peer_routing_id (pipe_t *pipe_, blob_t routing_id_,
     zlink_assert (!is_selected_pipe (pipe_));
     pipe_->set_router_socket_routing_id (routing_id_);
     uint32_t initial_weight = 100;
-    (void) pipe_->initial_peer_weight (&initial_weight);
+    const bool has_initial_weight =
+      pipe_->initial_peer_weight (&initial_weight);
     add_out_pipe (ZLINK_MOVE (routing_id_), pipe_, locally_initiated_,
                   initial_weight);
+    if (actions_ && has_initial_weight && initial_weight != 100) {
+        actions_->emit_initial_peer_weight = true;
+        actions_->initial_peer_weight = initial_weight;
+        const blob_t &public_rid = pipe_->get_routing_id ();
+        actions_->initial_peer_weight_routing_id =
+          blob_t (public_rid.data (), public_rid.size ());
+    }
     pipe_->publish_router_route_binding (next_route_generation ());
     zlink_assert (is_selected_pipe (pipe_));
     zlink_assert (lookup_out_pipe (pipe_->get_routing_id ())->pipe == pipe_);
@@ -425,6 +441,12 @@ void router_t::finish_route_adoption (pipe_t *adopted_pipe_,
     if (!actions_)
         return;
     finish_route_discard (&actions_->discarded);
+    if (actions_->emit_initial_peer_weight) {
+        emit_peer_weight_changed (
+          adopted_pipe_, actions_->initial_peer_weight,
+          &actions_->initial_peer_weight_routing_id);
+        actions_->emit_initial_peer_weight = false;
+    }
     const bool route_published = actions_->cache_completion;
     if (actions_->superseded_pipe) {
         // A standby keeps its physical lanes, but supersession ends this

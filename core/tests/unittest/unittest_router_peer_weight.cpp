@@ -433,7 +433,7 @@ void test_zmp_initial_weight_zero_from_ready_metadata ()
     TEST_ASSERT_EQUAL_UINT32 (0, w100_count);
     TEST_ASSERT_EQUAL_INT (-1, send_rc);
     TEST_ASSERT_EQUAL_INT (EAGAIN, send_err);
-    TEST_ASSERT_EQUAL_INT (0, weight_changed);
+    TEST_ASSERT_EQUAL_INT (1, weight_changed);
 }
 
 void test_zmp_router_weight_zero_end_to_end ()
@@ -487,7 +487,7 @@ void test_zmp_router_weight_zero_end_to_end ()
     TEST_ASSERT_EQUAL_INT (EAGAIN, send_err);
     TEST_ASSERT_EQUAL_INT (-1, recv_rc);
     TEST_ASSERT_EQUAL_INT (EAGAIN, recv_err);
-    TEST_ASSERT_EQUAL_INT (0, weight_changed);
+    TEST_ASSERT_EQUAL_INT (1, weight_changed);
 }
 
 void test_zmp_legacy_ready_without_weight_defaults_to_100_and_updates ()

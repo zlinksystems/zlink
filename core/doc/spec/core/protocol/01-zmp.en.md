@@ -251,8 +251,9 @@ protocol errors.
 
 On DEALER and ROUTER network connections, a weight configured before bind or connect is carried
 in READY metadata as `Zlink-Weight` so the Application pipe attaches with that initial weight
-immediately (attaching with initial weight `0` does not emit `PEER_WEIGHT_CHANGED`, because the
-weight did not change). When connecting to an older peer that omits `Zlink-Weight`, the pipe
+immediately (when the initial weight differs from the default `100`, Core emits
+`PEER_WEIGHT_CHANGED` once at attach so observers do not assume `100`, while the scheduler
+already attaches with that weight so no `100`-to-initial window occurs). When connecting to an older peer that omits `Zlink-Weight`, the pipe
 attaches with default weight `100` and synchronizes via the `WEIGHT` command once the Application
 pipe is ready. A dynamic change also applies the new absolute value, including
 `0`, in both directions. If the value equals the last value advertised for the pipe, Core does not

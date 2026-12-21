@@ -275,14 +275,13 @@ struct two_router_fixture_t
         TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, endpoint_a));
         TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, endpoint_b));
 
-        // Initial weights (A=100, B=300) are carried in ZMP READY metadata
-        // (Zlink-Weight) and applied at Application pipe attach without
-        // emitting ZLINK_EVENT_PEER_WEIGHT_CHANGED.
+        // Wait for observable ready state on both routers AND B's weight=300.
         bool ready_a = false;
         bool ready_b = false;
+        bool weight_b_applied = false;
         const clock_type::time_point deadline =
           clock_type::now () + std::chrono::milliseconds (kWaitMs);
-        while (!(ready_a && ready_b) && clock_type::now () < deadline) {
+        while (!(ready_a && ready_b && weight_b_applied) && clock_type::now () < deadline) {
             process_commands_public (dealer);
             process_commands_public (router_a);
             process_commands_public (router_b);
@@ -305,14 +304,16 @@ struct two_router_fixture_t
                         ready_a = true;
                     else if (rid_equals (ev.routing_id, "B"))
                         ready_b = true;
-                } else if (ev.event == ZLINK_EVENT_PEER_WEIGHT_CHANGED) {
-                    TEST_FAIL_MESSAGE (
-                      "unexpected PEER_WEIGHT_CHANGED during initial READY attach");
+                } else if (ev.event == ZLINK_EVENT_PEER_WEIGHT_CHANGED
+                           && rid_equals (ev.routing_id, "B")
+                           && ev.value == static_cast<uint64_t> (kWeightB)) {
+                    weight_b_applied = true;
                 }
             }
         }
         TEST_ASSERT_TRUE_MESSAGE (ready_a, "router A did not become ready");
         TEST_ASSERT_TRUE_MESSAGE (ready_b, "router B did not become ready");
+        TEST_ASSERT_TRUE_MESSAGE (weight_b_applied, "router B weight 300 was not observed");
     }
 
     void wait_monitor_event (uint64_t expected_event_,
@@ -1806,39 +1807,6 @@ void wait_peer_ready (void *mon_, void *dealer_, void *peer_, const char *rid_)
     TEST_FAIL_MESSAGE ("timed out waiting for peer CONNECTION_READY");
 }
 
-void wait_peer_ready_without_initial_weight_event (
-  void *mon_, void *dealer_, void *peer_, const char *rid_)
-{
-    bool ready = false;
-    const clock_type::time_point deadline =
-      clock_type::now () + std::chrono::milliseconds (kWaitMs);
-    while (!ready && clock_type::now () < deadline) {
-        process_commands_public (dealer_);
-        process_commands_public (peer_);
-        zlink_pollitem_t item = {mon_, 0, ZLINK_POLLIN, 0};
-        zlink_config_result_t err = ZLINK_CONFIG_OK;
-        const int rc = zlink_poll (&item, 1, 20, &err);
-        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, err);
-        if (rc <= 0)
-            continue;
-        for (;;) {
-            zlink_monitor_event_t ev;
-            memset (&ev, 0, sizeof (ev));
-            const zlink_recv_result_t r =
-              zlink_socket_monitor_recv (mon_, &ev, ZLINK_RECV_FLAGS_DONTWAIT);
-            if (r == ZLINK_RECV_NO_DATA)
-                break;
-            TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, r);
-            if (ev.event == ZLINK_EVENT_CONNECTION_READY && rid_equals (ev.routing_id, rid_))
-                ready = true;
-            else if (ev.event == ZLINK_EVENT_PEER_WEIGHT_CHANGED
-                     && rid_equals (ev.routing_id, rid_))
-                TEST_FAIL_MESSAGE ("unexpected PEER_WEIGHT_CHANGED on READY-based attach");
-        }
-    }
-    TEST_ASSERT_TRUE_MESSAGE (ready, "timed out waiting for peer CONNECTION_READY");
-}
-
 void wait_peer_ready_with_weight (
   void *mon_, void *dealer_, void *peer_, const char *rid_, int expected_weight_)
 {
@@ -2424,7 +2392,7 @@ void test_dealer_request_wake_matrix_mixed_reqfull_and_hwm ()
     bind_loopback_ipv4 (router_c, ep_c, sizeof (ep_c));
     bind_loopback_ipv4 (router_d, ep_d, sizeof (ep_d));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (f.dealer, ep_c));
-    wait_peer_ready_without_initial_weight_event (g_monitor, f.dealer, router_c, "C");
+    wait_peer_ready_with_weight (g_monitor, f.dealer, router_c, "C", 0);
 
     // Saturate B HWM, restore A weight=100, saturate A correlation.
     set_router_weight (f.router_a, 0);
