@@ -93,6 +93,7 @@ export interface ZLinkChannelRequestDispatcherOptions {
   readonly isAcceptingWork?: () => boolean;
   readonly rejectionErrorKind?: () => ZLinkFrameworkErrorKind;
   readonly peerAddress?: (routingId: unknown) => string | undefined;
+  readonly beforeReply?: () => void;
 }
 
 type PreparedHandler<T> = T & { readonly decodePayload: ZLinkChannelPayloadDecoder };
@@ -610,6 +611,7 @@ export class ZLinkChannelRequestDispatcher {
 
   private submitReply(operation: ZLinkMultipartReplyOperation, signal?: AbortSignal): void {
     void signal;
+    this.options.beforeReply?.();
     if (operation.submit() === false) {
       throw new ZLinkConfigurationException('Channel reply was not accepted by Core.');
     }

@@ -696,6 +696,7 @@ export interface ZLinkBackendRequestOperation {
 }
 
 export interface ZLinkBackendRouterSocket extends ZLinkBackendConnectableSocket {
+  sendTimeout: number;
   setReceiveFlowState(state: ReceiveFlowState): void;
   /** Enables the native probe handshake for manually configured routes. */
   setProbe(enabled: boolean): void;
