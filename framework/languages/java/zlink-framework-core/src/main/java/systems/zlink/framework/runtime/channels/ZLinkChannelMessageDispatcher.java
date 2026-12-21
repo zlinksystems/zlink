@@ -318,9 +318,9 @@ final class ZLinkChannelMessageDispatcher {
             }
             ZLinkClientServerServerState serverState = serverStates.apply(channelName);
             RoutingId senderRidObj = received.getRoutingId().orElseThrow();
-            String sourceRid = senderRidObj.toString();
             String messageChannel = packet.header().channelName();
             if (!channelName.equals(messageChannel)) {
+                String sourceRid = senderRidObj.toString();
                 String senderAddress =
                         serverState == null
                                 ? ZLinkClientServerServerState.UNKNOWN_ADDRESS
@@ -367,6 +367,7 @@ final class ZLinkChannelMessageDispatcher {
                             ? headerKind == ZLinkChannelEnvelope.KIND_REQUEST
                             : headerKind == ZLinkChannelEnvelope.KIND_COMMAND;
             if (!validKind) {
+                String sourceRid = senderRidObj.toString();
                 ZLinkFrameworkException protocolError =
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
@@ -570,6 +571,7 @@ final class ZLinkChannelMessageDispatcher {
                                                 null,
                                                 0L);
                                     } catch (RuntimeException | Error replyFailure) {
+                                        String sourceRid = senderRidObj.toString();
                                         if (isMessageTooLarge(replyFailure)
                                                 && packet.header().canCorrelateReply()) {
                                             try {
