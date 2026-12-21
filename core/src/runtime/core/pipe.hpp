@@ -783,7 +783,7 @@ class pipe_t ZLINK_FINAL : public object_t,
     bool can_use_single_complete_frame_fast_path_unlocked (
       const msg_t *msg_) const;
     void commit_single_complete_frame_and_flush_unlocked (
-      const msg_t *msg_, uint64_t frame_bytes_, uint64_t hwm_);
+      const msg_t *msg_, uint64_t frame_bytes_, bool record_oversize_if_empty_);
     static void snapshot_ledger (const std::atomic<uint64_t> &sequence_,
                                  const std::atomic<uint64_t> &msgs_,
                                  const std::atomic<uint64_t> &bytes_,

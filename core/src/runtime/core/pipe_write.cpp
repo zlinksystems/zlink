@@ -980,14 +980,12 @@ bool zlink::pipe_t::can_use_single_complete_frame_fast_path_unlocked (
 }
 
 void zlink::pipe_t::commit_single_complete_frame_and_flush_unlocked (
-  const msg_t *msg_, uint64_t frame_bytes_, uint64_t hwm_)
+  const msg_t *msg_, uint64_t frame_bytes_, bool record_oversize_if_empty_)
 {
     _out_pipe->write (*msg_, false);
     const uint64_t bytes_written =
       _bytes_written.load (std::memory_order_acquire);
-    if (unlikely (hwm_ > 0 && frame_bytes_ > hwm_
-                  && counted_pending_message_ref (*msg_)
-                  && !_transport_pair_write_held)) {
+    if (unlikely (record_oversize_if_empty_)) {
         const uint64_t peers_bytes_read =
           _peers_bytes_read.load (std::memory_order_acquire);
         if (bytes_written <= peers_bytes_read)
@@ -1024,8 +1022,11 @@ bool zlink::pipe_t::write_admitted_publish_frame (const msg_t *msg_)
         }
         const uint64_t hwm =
           _out_planned_hwm->load (std::memory_order_acquire);
-        commit_single_complete_frame_and_flush_unlocked (msg_, frame_bytes,
-                                                         hwm);
+        const bool record_oversize_if_empty =
+          hwm > 0 && frame_bytes > hwm && counted_pending_message_ref (*msg_)
+          && !_transport_pair_write_held;
+        commit_single_complete_frame_and_flush_unlocked (
+          msg_, frame_bytes, record_oversize_if_empty);
         return true;
     }
 
@@ -1094,8 +1095,8 @@ bool zlink::pipe_t::write_single_message_and_flush_no_recursive_hwm_check (
 
         if (admission_out_)
             *admission_out_ = pipe_message_admission_ready;
-        commit_single_complete_frame_and_flush_unlocked (msg_, frame_bytes,
-                                                         hwm);
+        commit_single_complete_frame_and_flush_unlocked (
+          msg_, frame_bytes, hwm > 0 && frame_bytes > hwm);
         return true;
     }
 
