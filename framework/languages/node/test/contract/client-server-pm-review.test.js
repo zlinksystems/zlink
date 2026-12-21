@@ -765,9 +765,9 @@ test('M8: switching same-process Server local endpoint to manual disconnects old
     assert.deepEqual(r1, { n: 1 });
 
     // Dynamically add manual address pointing to same-process Server.
+    // The swap disconnects the local endpoint synchronously, so no target is Ready until the
+    // manual endpoint's ConnectionReady arrives. Wait for that before sending r2.
     connections.connect(manualAlias);
-    const r2 = await liveClient.requestToChannel('orders', new Echo(2)).timeout(3_000).submit();
-    assert.deepEqual(r2, { n: 2 });
     await waitUntil(
       () => {
         const s = host.clientServerRuntime.snapshot('orders');
@@ -775,21 +775,24 @@ test('M8: switching same-process Server local endpoint to manual disconnects old
       },
       () => JSON.stringify(host.clientServerRuntime.snapshot('orders'))
     );
+    const r2 = await liveClient.requestToChannel('orders', new Echo(2)).timeout(3_000).submit();
+    assert.deepEqual(r2, { n: 2 });
 
     // Dynamically remove manual address -> falls back to local endpoint, requests keep succeeding.
+    // Monitor ConnectionReady arrives asynchronously on its own PAIR pipe independent of
+    // the data reply (PollCompletion), so wait until the monitor observes the local fallback
+    // before sending r3.
     connections.disconnect(manualAlias);
+    await waitUntil(
+      () => {
+        const s = host.clientServerRuntime.snapshot('orders');
+        return s.isReady && s.readyTargetCount === 1;
+      },
+      () => JSON.stringify(host.clientServerRuntime.snapshot('orders'))
+    );
     const r3 = await liveClient.requestToChannel('orders', new Echo(3)).timeout(3_000).submit();
     assert.deepEqual(r3, { n: 3 });
 
-    // Monitor ConnectionReady arrives asynchronously on its own PAIR pipe independent of
-    // the data reply (PollCompletion), so wait until the monitor observes the local fallback.
-    await waitUntil(
-      () => {
-        const s = host.clientServerRuntime.snapshot('orders');
-        return s.isReady && s.readyTargetCount === 1;
-      },
-      () => JSON.stringify(host.clientServerRuntime.snapshot('orders'))
-    );
     const status = host.clientServerRuntime.snapshot('orders');
     assert.equal(status.isReady, true);
     assert.equal(status.readyTargetCount, 1);
