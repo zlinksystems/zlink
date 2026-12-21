@@ -8,7 +8,7 @@ const BOUNDS_FILE = path.resolve(__dirname, '../../../../../perf/schema/histogra
 export const HISTOGRAM_BOUNDS: number[] = JSON.parse(
   fs.readFileSync(BOUNDS_FILE, 'utf8')
 ) as number[];
-const BOUNDS_NS: bigint[] = HISTOGRAM_BOUNDS.map((value) => BigInt(Math.round(value * 1_000_000)));
+const BOUNDS_NS: number[] = HISTOGRAM_BOUNDS.map((value) => Math.round(value * 1_000_000));
 
 export interface HistogramSnapshot {
   unit: 'ms';
@@ -34,11 +34,12 @@ export class Histogram {
   record(elapsedNs: bigint): void {
     if (elapsedNs < 0n) throw new RangeError('elapsedNs must not be negative.');
     this.count++;
+    const elapsed = Number(elapsedNs);
     let low = 0;
     let high = BOUNDS_NS.length;
     while (low < high) {
       const mid = (low + high) >>> 1;
-      if (elapsedNs > BOUNDS_NS[mid]) low = mid + 1;
+      if (elapsed > BOUNDS_NS[mid]) low = mid + 1;
       else high = mid;
     }
     if (low === BOUNDS_NS.length) this.overflow++;

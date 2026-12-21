@@ -63,6 +63,8 @@ export interface PerfMetricsSnapshot {
   provenance: Record<string, unknown>;
 }
 
+export type ApplicationDirection = 'request' | 'send' | 'reply' | 'event';
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Application cohort accounting only. No socket state, retry, transport polling or completion pump.
@@ -70,13 +72,20 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 export class Measurement {
   private readonly sampler = new ProcessSampler();
   private latency = new Histogram();
-  private counts = new Map<string, number>();
+  private sentCount = 0;
+  private completedCount = 0;
+  private failedCount = 0;
+  private timeoutCount = 0;
+  private cancelledCount = 0;
   private byKind = new Map<string, number>();
   private harness = new Map<string, number>();
   private language = new Map<string, number>();
   private errors: unknown[] = [];
   private readonly publicStateSamples: unknown[] = [];
-  private directional = new Map<string, number>();
+  private requestCount = 0;
+  private sendCount = 0;
+  private replyCount = 0;
+  private eventCount = 0;
   private inflight = 0;
   private maxInflight = 0;
   private inflightArea = 0n;
@@ -133,6 +142,9 @@ export class Measurement {
   }
   get phaseTask(): Promise<void> {
     return this.phaseDone;
+  }
+  get isSealed(): boolean {
+    return this.sealedResults;
   }
   get canIssue(): boolean {
     return !this.sealedResults && this.start !== 0n && PerfClock.now() < this.end;
@@ -363,12 +375,19 @@ export class Measurement {
         nullReasons: {}
       };
     }
-    this.counts.clear();
+    this.sentCount = 0;
+    this.completedCount = 0;
+    this.failedCount = 0;
+    this.timeoutCount = 0;
+    this.cancelledCount = 0;
     this.byKind.clear();
     this.harness.clear();
     this.language.clear();
     this.errors = [];
-    this.directional.clear();
+    this.requestCount = 0;
+    this.sendCount = 0;
+    this.replyCount = 0;
+    this.eventCount = 0;
     this.publicStateSamples.length = 0;
     this.latency = new Histogram();
     this.maxInflight = 0;
@@ -402,15 +421,18 @@ export class Measurement {
     return this.resetAck;
   }
 
-  beginOperation(direction = 'request'): bigint | undefined {
-    const started = PerfClock.now();
+  beginOperation(
+    direction: ApplicationDirection = 'request',
+    startedTicks?: bigint
+  ): bigint | undefined {
+    const started = startedTicks ?? PerfClock.now();
     if (this.sealedResults || this.start === 0n || started >= this.end) return undefined;
-    this.increment(this.counts, 'sent');
+    this.sentCount++;
     this.inflight++;
-    this.maxInflight = Math.max(this.maxInflight, this.inflight);
+    if (this.inflight > this.maxInflight) this.maxInflight = this.inflight;
     // Each depth change contributes over the remaining part of the phase window.
     this.inflightArea += this.end - started;
-    this.increment(this.directional, direction);
+    this.incrementDirection(direction);
     return started;
   }
 
@@ -426,7 +448,7 @@ export class Measurement {
       this.recordError(error, true);
       return false;
     }
-    this.increment(this.counts, 'completed');
+    this.completedCount++;
     this.latency.record(completed - started);
     return true;
   }
@@ -438,19 +460,23 @@ export class Measurement {
     this.activeHandlers--;
     if (this.drainWaiter !== undefined) this.notifyDrained();
   }
-  recordReply(request: PerfEchoRequest): void {
-    this.recordApplicationCall(request, 'reply');
+  recordReply(request: PerfEchoRequest, receivedTicks?: bigint): void {
+    this.recordApplicationCall(request, 'reply', receivedTicks);
   }
 
   // A public call this process starts (send) or a typed reply it returns, counted once inside its own window.
-  recordApplicationCall(request: { resetSeq: string; phase: string }, direction: string): void {
+  recordApplicationCall(
+    request: { resetSeq: string; phase: string },
+    direction: ApplicationDirection,
+    observedTicks?: bigint
+  ): void {
     if (
       request.resetSeq === this.currentResetSeq &&
       this.start !== 0n &&
-      PerfClock.now() < this.end &&
+      (observedTicks ?? PerfClock.now()) < this.end &&
       request.phase === (this.currentResetSeq === '0' ? 'warmup' : 'measured')
     )
-      this.increment(this.directional, direction);
+      this.incrementDirection(direction);
   }
 
   recordDiagnostic(error: unknown): void {
@@ -467,7 +493,7 @@ export class Measurement {
           : this.language,
       classified.key
     );
-    if (outcome) this.increment(this.counts, classified.category);
+    if (outcome) this.incrementOutcome(classified.category);
     if (this.errors.length < 32) {
       const shaped = error as Error;
       this.errors.push({
@@ -485,8 +511,54 @@ export class Measurement {
   private increment(values: Map<string, number>, key: string): void {
     values.set(key, (values.get(key) ?? 0) + 1);
   }
+  private incrementOutcome(category: 'failed' | 'timeout' | 'cancelled'): void {
+    if (category === 'failed') this.failedCount++;
+    else if (category === 'timeout') this.timeoutCount++;
+    else this.cancelledCount++;
+  }
+  private incrementDirection(direction: ApplicationDirection): void {
+    switch (direction) {
+      case 'request':
+        this.requestCount++;
+        break;
+      case 'send':
+        this.sendCount++;
+        break;
+      case 'reply':
+        this.replyCount++;
+        break;
+      case 'event':
+        this.eventCount++;
+        break;
+    }
+  }
+  private directionCount(direction: ApplicationDirection): number {
+    switch (direction) {
+      case 'request':
+        return this.requestCount;
+      case 'send':
+        return this.sendCount;
+      case 'reply':
+        return this.replyCount;
+      case 'event':
+        return this.eventCount;
+    }
+  }
   private count(key: string): number {
-    return this.counts.get(key) ?? 0;
+    switch (key) {
+      case 'sent':
+        return this.sentCount;
+      case 'completed':
+        return this.completedCount;
+      case 'failed':
+        return this.failedCount;
+      case 'timeout':
+        return this.timeoutCount;
+      case 'cancelled':
+        return this.cancelledCount;
+      default:
+        return 0;
+    }
   }
   private static text(values: Map<string, number>): Record<string, string> {
     return Object.fromEntries([...values].map(([key, value]) => [key, String(value)]));
@@ -578,8 +650,8 @@ export class Measurement {
           'No server logical streams are owned here; CS slots are connector based.'
         );
     }
-    for (const direction of ['request', 'send', 'reply', 'event']) {
-      const count = this.directional.get(direction) ?? 0;
+    for (const direction of ['request', 'send', 'reply', 'event'] as const) {
+      const count = this.directionCount(direction);
       metrics[`applicationMessages.${direction}`] = String(count);
       metrics[`applicationPayloadBytes.${direction}`] = String(count * workload.payloadSize);
     }
@@ -598,7 +670,7 @@ export class Measurement {
           : 'This process has no applicable source load observation.'
       );
     const seconds = this.start === 0n ? null : windowTicks / 1e9;
-    const applicationCount = [...this.directional.values()].reduce((a, b) => a + b, 0);
+    const applicationCount = this.requestCount + this.sendCount + this.replyCount + this.eventCount;
     metrics['throughput.kops'] =
       this.primary && seconds !== null && seconds > 0
         ? this.count('completed') / seconds / 1000
