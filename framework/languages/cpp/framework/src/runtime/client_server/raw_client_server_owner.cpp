@@ -789,8 +789,6 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
     if (records.empty ())
         co_return client_server_pump_result_t::no_data;
     const auto &channel = _options.descriptor.channel_name;
-    std::vector<bool> accepted;
-    accepted.reserve (records.size ());
     _queue.begin_receive_turn ();
     struct receive_turn_guard_t
     {
@@ -861,21 +859,20 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
               });
         }
     };
-    for (auto &record : records)
-        accepted.push_back (_queue.try_enqueue (record, on_admitted));
+    const bool batch_accepted = _queue.try_enqueue_batch (records, on_admitted) != 0;
     turn_guard.active = false;
     _queue.end_receive_turn ();
 
     auto result = client_server_pump_result_t::application;
-    for (std::size_t index = 0; index < accepted.size (); ++index) {
-        if (!accepted[index]) {
-            result = client_server_pump_result_t::backpressured;
-            records[index].permit.release_without_handler ();
-            if (records[index].received.reply_token ()) {
+    if (!batch_accepted) {
+        result = client_server_pump_result_t::backpressured;
+        for (auto &record : records) {
+            record.permit.release_without_handler ();
+            if (record.received.reply_token ()) {
                 const framework_exception_t error (
                   framework_error_kind_t::shutting_down,
                   "ClientServer is shutting down and rejects application work");
-                (void) co_await reply (records[index], error);
+                (void) co_await reply (record, error);
             }
         }
     }

@@ -159,6 +159,10 @@ class offload_executor_t
     bool wait_for_idle_until (std::chrono::steady_clock::time_point deadline);
     bool drained () const;
     std::size_t live_worker_count () const;
+    bool has_idle_worker () const noexcept
+    {
+        return _idle_count.load (std::memory_order_relaxed) != 0;
+    }
     // Threads this executor still owns: running workers and returned workers
     // that the next worker start or drain joins.
     std::size_t owned_thread_count () const;
@@ -256,6 +260,7 @@ class offload_executor_t
     std::size_t _active = 0;
     std::size_t _role_active = 0;
     std::size_t _live_workers = 0;
+    std::atomic<std::size_t> _idle_count{0};
 };
 
 // Runtimes share one process pool and retain it until their lanes have drained.

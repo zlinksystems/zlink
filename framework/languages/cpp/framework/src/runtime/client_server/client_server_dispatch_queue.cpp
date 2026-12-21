@@ -15,16 +15,18 @@ struct client_server_dispatch_queue_t::state_t
     {
     }
 
-    utc_clock_t utc_clock;
+    const utc_clock_t utc_clock;
     mutable std::mutex mutex;
     std::condition_variable settled;
     std::deque<client_server_record_t> pending;
     dispatch_ref_t on_ready;
     reject_ref_t on_reject;
+    can_wake_extra_callback_t can_wake_extra;
     bool closed = false;
     bool drain_scheduled = false;
     std::size_t receive_turns = 0;
-    std::size_t in_flight = 0;
+    std::atomic<std::size_t> in_flight{0};
+    std::atomic<std::size_t> drain_waiters{0};
 };
 
 client_server_dispatch_queue_t::active_guard_t::active_guard_t (
@@ -65,7 +67,8 @@ client_server_dispatch_queue_t::client_server_dispatch_queue_t (utc_clock_t utc_
 }
 
 void client_server_dispatch_queue_t::bind_dispatch (dispatch_callback_t on_ready,
-                                                    reject_callback_t on_reject)
+                                                    reject_callback_t on_reject,
+                                                    can_wake_extra_callback_t can_wake_extra)
 {
     dispatch_ref_t callback;
     if (on_ready)
@@ -76,6 +79,7 @@ void client_server_dispatch_queue_t::bind_dispatch (dispatch_callback_t on_ready
     std::lock_guard lock (_state->mutex);
     _state->on_ready = std::move (callback);
     _state->on_reject = std::move (reject);
+    _state->can_wake_extra = std::move (can_wake_extra);
     if (!_state->on_ready)
         _state->drain_scheduled = false;
 }
@@ -95,7 +99,7 @@ void client_server_dispatch_queue_t::end_receive_turn ()
             --_state->receive_turns;
         if (_state->receive_turns == 0) {
             notify = take_ready_locked ();
-            if (_state->pending.empty () && _state->in_flight == 0)
+            if (_state->pending.empty () && _state->in_flight.load (std::memory_order_acquire) == 0)
                 _state->settled.notify_all ();
         }
     }
@@ -105,13 +109,13 @@ void client_server_dispatch_queue_t::end_receive_turn ()
 bool client_server_dispatch_queue_t::try_enqueue (
   client_server_record_t &record, const std::function<void (client_server_record_t &)> &on_admitted)
 {
+    if (record.received_at == std::chrono::system_clock::time_point{})
+        record.received_at = _state->utc_clock ();
     dispatch_ref_t notify;
     {
         std::lock_guard lock (_state->mutex);
         if (_state->closed)
             return false;
-        if (record.received_at == std::chrono::system_clock::time_point{})
-            record.received_at = _state->utc_clock ();
         record.permit.mark_queued ();
         if (on_admitted)
             on_admitted (record);
@@ -120,6 +124,35 @@ bool client_server_dispatch_queue_t::try_enqueue (
     }
     invoke_ready (notify);
     return true;
+}
+
+std::size_t client_server_dispatch_queue_t::try_enqueue_batch (
+  std::vector<client_server_record_t> &records,
+  const std::function<void (client_server_record_t &)> &on_admitted)
+{
+    if (records.empty ())
+        return 0;
+    for (auto &record : records) {
+        if (record.received_at == std::chrono::system_clock::time_point{})
+            record.received_at = _state->utc_clock ();
+    }
+    dispatch_ref_t notify;
+    std::size_t count = 0;
+    {
+        std::lock_guard lock (_state->mutex);
+        if (_state->closed)
+            return 0;
+        for (auto &record : records) {
+            record.permit.mark_queued ();
+            if (on_admitted)
+                on_admitted (record);
+            _state->pending.push_back (std::move (record));
+            ++count;
+        }
+        notify = take_ready_locked ();
+    }
+    invoke_ready (notify);
+    return count;
 }
 
 std::optional<client_server_dispatch_queue_t::active_record_t>
@@ -135,9 +168,12 @@ client_server_dispatch_queue_t::try_pop (bool entering_drain)
             return std::nullopt;
         client_server_record_t front = std::move (_state->pending.front ());
         _state->pending.pop_front ();
-        ++_state->in_flight;
+        _state->in_flight.fetch_add (1, std::memory_order_relaxed);
         result.emplace (active_record_t{std::move (front), active_guard_t (_state)});
-        notify = take_ready_locked ();
+        // Avoid cascading wakes while draining a batch inside owner_time_budget.
+        // Only at drain entry may at most one extra worker be woken if eligible.
+        if (entering_drain)
+            notify = take_ready_locked (true);
     }
     invoke_ready (notify);
     return result;
@@ -152,7 +188,7 @@ client_server_dispatch_queue_t::try_pop_for_rejection () noexcept
         return std::nullopt;
     client_server_record_t front = std::move (_state->pending.front ());
     _state->pending.pop_front ();
-    ++_state->in_flight;
+    _state->in_flight.fetch_add (1, std::memory_order_relaxed);
     return active_record_t{std::move (front), active_guard_t (_state)};
 }
 
@@ -186,33 +222,44 @@ std::size_t client_server_dispatch_queue_t::pending_count () const noexcept
 
 std::size_t client_server_dispatch_queue_t::in_flight_count () const noexcept
 {
-    std::lock_guard lock (_state->mutex);
-    return _state->in_flight;
+    return _state->in_flight.load (std::memory_order_acquire);
 }
 
 bool client_server_dispatch_queue_t::wait_until_drained (
   std::chrono::steady_clock::time_point deadline) noexcept
 {
     std::unique_lock lock (_state->mutex);
+    _state->drain_waiters.fetch_add (1, std::memory_order_seq_cst);
+    struct waiter_guard_t
+    {
+        std::atomic<std::size_t> &count;
+        ~waiter_guard_t () noexcept { count.fetch_sub (1, std::memory_order_relaxed); }
+    } guard{_state->drain_waiters};
     return _state->settled.wait_until (lock, deadline, [this] {
-        return _state->pending.empty () && _state->in_flight == 0 && _state->receive_turns == 0;
+        return _state->pending.empty ()
+               && _state->in_flight.load (std::memory_order_seq_cst) == 0
+               && _state->receive_turns == 0;
     });
 }
 
 void client_server_dispatch_queue_t::finish_active (state_t &state) noexcept
 {
-    std::lock_guard lock (state.mutex);
-    if (state.in_flight != 0)
-        --state.in_flight;
-    if (state.pending.empty () && state.in_flight == 0 && state.receive_turns == 0)
-        state.settled.notify_all ();
+    const auto prev = state.in_flight.fetch_sub (1, std::memory_order_seq_cst);
+    if (prev == 1 && state.drain_waiters.load (std::memory_order_seq_cst) != 0) {
+        std::lock_guard lock (state.mutex);
+        if (state.pending.empty () && state.in_flight.load (std::memory_order_relaxed) == 0
+            && state.receive_turns == 0)
+            state.settled.notify_all ();
+    }
 }
 
 client_server_dispatch_queue_t::dispatch_ref_t
-client_server_dispatch_queue_t::take_ready_locked () noexcept
+client_server_dispatch_queue_t::take_ready_locked (bool extra_worker) noexcept
 {
     if (_state->pending.empty () || _state->receive_turns != 0 || _state->drain_scheduled
         || !_state->on_ready)
+        return {};
+    if (extra_worker && _state->can_wake_extra && !_state->can_wake_extra ())
         return {};
     auto notify = _state->on_ready;
     _state->drain_scheduled = true;

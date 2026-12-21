@@ -485,6 +485,7 @@ void offload_executor_t::add_idle_locked (worker_t &worker) noexcept
     if (_idle_head)
         _idle_head->previous_idle = &worker;
     _idle_head = &worker;
+    _idle_count.fetch_add (1, std::memory_order_relaxed);
 }
 
 void offload_executor_t::remove_idle_locked (worker_t &worker) noexcept
@@ -496,6 +497,7 @@ void offload_executor_t::remove_idle_locked (worker_t &worker) noexcept
     if (worker.next_idle)
         worker.next_idle->previous_idle = worker.previous_idle;
     worker.previous_idle = worker.next_idle = nullptr;
+    _idle_count.fetch_sub (1, std::memory_order_relaxed);
 }
 
 std::deque<offload_executor_t::work_item_t>::iterator

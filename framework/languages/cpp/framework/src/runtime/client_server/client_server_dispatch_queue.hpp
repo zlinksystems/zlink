@@ -6,6 +6,7 @@
 
 #include <zlink/Contracts/Messaging/received.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -14,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <vector>
 
 namespace zlink::framework::runtime::client_server
 {
@@ -78,21 +80,32 @@ class client_server_dispatch_queue_t
 
     using dispatch_callback_t = std::function<bool ()>;
     using reject_callback_t = std::function<void (client_server_record_t &)>;
+    using can_wake_extra_callback_t = std::function<bool ()>;
 
-    void bind_dispatch (dispatch_callback_t on_ready, reject_callback_t on_reject = {});
+    void bind_dispatch (dispatch_callback_t on_ready,
+                        reject_callback_t on_reject = {},
+                        can_wake_extra_callback_t can_wake_extra = {});
 
     void begin_receive_turn () noexcept;
     void end_receive_turn ();
 
-    // Atomically checks closed, stamps received_at if unset, marks permit queued,
-    // runs optional on_admitted hook before publication, and appends to FIFO.
-    // Returns false without modifying `record` when closed.
+    // Atomically checks closed, stamps received_at if unset (outside the mutex),
+    // marks permit queued, runs optional on_admitted hook before publication,
+    // and appends to FIFO. Returns false without modifying `record` when closed.
     bool try_enqueue (client_server_record_t &record,
                       const std::function<void (client_server_record_t &)> &on_admitted = {});
 
+    // Batch form of try_enqueue: stamps received_at outside the mutex, then commits
+    // all records under one lock and coalesces worker notification.
+    // Returns 0 without modifying `records` when closed.
+    std::size_t
+    try_enqueue_batch (std::vector<client_server_record_t> &records,
+                       const std::function<void (client_server_record_t &)> &on_admitted = {});
+
     // Atomically pops the front record and increments in_flight_count.
     // When entering_drain is true, clears the scheduled-drain flag and schedules
-    // at most one successor notification if more records remain.
+    // at most one successor notification if more records remain and an extra worker
+    // is eligible (can_wake_extra).
     std::optional<active_record_t> try_pop (bool entering_drain = false);
 
     // Schedules a drain if pending records remain when a worker yields at time budget.
@@ -111,7 +124,7 @@ class client_server_dispatch_queue_t
     using reject_ref_t = std::shared_ptr<const reject_callback_t>;
 
     std::optional<active_record_t> try_pop_for_rejection () noexcept;
-    dispatch_ref_t take_ready_locked () noexcept;
+    dispatch_ref_t take_ready_locked (bool extra_worker = false) noexcept;
     static void finish_active (state_t &state) noexcept;
     void invoke_ready (const dispatch_ref_t &notify);
 

@@ -148,6 +148,7 @@ class channel_host_service_t::server_loop_t
         _server_owners (std::move (server_owners)),
         _handler_executor (std::move (handler_executor))
     {
+        _receive_batch.reserve (static_cast<std::size_t> (dispatch_limits::receive_batch_messages));
         try {
             _source = _server_owners->start (channel, {}, &_runtime.state_executor ());
             bind_application_dispatch ();
@@ -174,7 +175,8 @@ class channel_host_service_t::server_loop_t
           },
           [this] (client_server::client_server_record_t &record) {
               report_dispatch_rejection (record);
-          });
+          },
+          [this] () -> bool { return _handler_executor->has_idle_worker (); });
     }
 
     ~server_loop_t ()
@@ -239,6 +241,7 @@ class channel_host_service_t::server_loop_t
             // Count publication of this batch alongside its queued and suspended handlers.
             _receive_turn = _handler_executor->retain_internal_work ();
             queue.begin_receive_turn ();
+            _receive_batch.clear ();
             try {
                 receive_batch_budget_t budget;
                 auto next_permit = (**permit).take ();
@@ -258,14 +261,20 @@ class channel_host_service_t::server_loop_t
                     budget.account (bytes);
                     if (_source->accept_manual_inbound (
                           incoming.received, &_runtime.dispatch_options_ref (), &incoming.header)) {
-                        enqueue_application (incoming, std::move (next_permit));
+                        incoming.permit = std::move (next_permit);
+                        _receive_batch.push_back (std::move (incoming));
                     } else {
                         incoming.received.close ();
                     }
                     next_permit = (**permit).take ();
                 }
+                if (!_receive_batch.empty ()) {
+                    enqueue_application_batch (_receive_batch);
+                    _receive_batch.clear ();
+                }
             }
             catch (...) {
+                _receive_batch.clear ();
                 queue.end_receive_turn ();
                 _receive_turn.reset ();
                 _runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
@@ -307,10 +316,8 @@ class channel_host_service_t::server_loop_t
           [registry = _server_owners, name = _channel_name] { registry->finish_stop (name); });
     }
 
-    void enqueue_application (client_server::client_server_record_t &record,
-                              application_job_queue_t::permit_t permit)
+    void enqueue_application_batch (std::vector<client_server::client_server_record_t> &batch)
     {
-        record.permit = std::move (permit);
         const auto on_admitted = [this] (client_server::client_server_record_t &admitted) {
             detail::message_flow_tracer_t flow (_runtime.dispatch_options_ref ());
             if (!flow.enabled_for (message_flow_outcome_t::received)
@@ -371,8 +378,10 @@ class channel_host_service_t::server_loop_t
                   });
             }
         };
-        if (!_source->queue ().try_enqueue (record, on_admitted))
-            report_dispatch_rejection (record);
+        if (_source->queue ().try_enqueue_batch (batch, on_admitted) == 0) {
+            for (auto &record : batch)
+                report_dispatch_rejection (record);
+        }
     }
 
     void drain_queue ()
@@ -605,6 +614,7 @@ class channel_host_service_t::server_loop_t
     std::optional<std::chrono::steady_clock::time_point> _shutdown_deadline;
     std::unique_ptr<offload_executor_t> _handler_executor;
     offload_executor_t::retained_work_t _receive_turn;
+    std::vector<client_server::client_server_record_t> _receive_batch;
 };
 
 manual_channel_server_test_access_t::manual_channel_server_test_access_t (
