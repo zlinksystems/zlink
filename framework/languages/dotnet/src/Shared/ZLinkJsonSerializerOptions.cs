@@ -39,6 +39,7 @@ internal static class ZLinkJsonSerializerOptions
         {
             PropertyNameCaseInsensitive = false,
             NumberHandling = JsonNumberHandling.Strict,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         };
         options.Converters.Add(new FrameworkSigned64JsonConverter());
         options.Converters.Add(new FrameworkUnsigned64JsonConverter());

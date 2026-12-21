@@ -377,6 +377,11 @@ internal static class ZLinkEnvelopeCodec
         return write(state, PrepareHeader(header, contentType), bodyMessage.AsReadOnlySpan());
     }
 
+    private const byte CorrelationIdWireTag = (byte)(
+        (ProtoChannelHeader.CorrelationIdFieldNumber << 3)
+        | (int)WireFormat.WireType.LengthDelimited
+    );
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static EncodedHeader PrepareHeader(ZLinkEnvelopeHeader header, string contentType)
     {
@@ -395,12 +400,38 @@ internal static class ZLinkEnvelopeCodec
         );
         if (prefix is null && prepared is not null)
             prefix = prepared.Encode(header, contentType);
+        if (
+            prefix is not null
+            && header.Deadline is null
+            && header.DeadlineText is null
+            && header.ErrorCode is null
+            && header.ErrorMessage is null
+            && header.Source is null
+            && header.Topic is null
+            && header.Metadata is null or { Count: 0 }
+            && flowId is null
+            && flowOrigin is null
+        )
+        {
+            return new EncodedHeader(
+                null,
+                prefix,
+                string.IsNullOrEmpty(header.CorrelationId) ? null : header.CorrelationId
+            );
+        }
         return new EncodedHeader(ToProto(header, contentType, flowId, flowOrigin, prefix), prefix);
     }
 
-    internal readonly struct EncodedHeader(ProtoChannelHeader protobuf, byte[]? prefix)
+    internal readonly struct EncodedHeader(
+        ProtoChannelHeader? protobuf,
+        byte[]? prefix,
+        string? directCorrelationId = null
+    )
     {
-        internal int Size => (prefix?.Length ?? 0) + protobuf.CalculateSize();
+        internal int Size =>
+            (prefix?.Length ?? 0)
+            + (protobuf?.CalculateSize() ?? 0)
+            + (directCorrelationId is null ? 0 : 2 + directCorrelationId.Length);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void WriteTo(Span<byte> destination)
@@ -410,7 +441,16 @@ internal static class ZLinkEnvelopeCodec
                 prefix.AsSpan().CopyTo(destination);
                 destination = destination[prefix.Length..];
             }
-            protobuf.WriteTo(destination);
+            if (directCorrelationId is not null)
+            {
+                destination[0] = CorrelationIdWireTag;
+                destination[1] = (byte)directCorrelationId.Length;
+                Encoding.ASCII.GetBytes(directCorrelationId, destination[2..]);
+            }
+            else if (protobuf is not null)
+            {
+                protobuf.WriteTo(destination);
+            }
         }
     }
 
