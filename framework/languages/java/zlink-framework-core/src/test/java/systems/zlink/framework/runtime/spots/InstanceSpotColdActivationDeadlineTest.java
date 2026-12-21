@@ -40,7 +40,6 @@ import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.time.Clock;
 import java.time.Instant;
@@ -387,16 +386,9 @@ final class InstanceSpotColdActivationDeadlineTest {
                             readySnapshot.storeVersion());
 
             clock.setMillis(AFTER_DEADLINE_MS);
-            Object spotNode = meshNode.spotNode();
-            Method recover =
-                    spotNode.getClass()
-                            .getDeclaredMethod(
-                                    "recoverInstanceSpot",
-                                    ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope.class,
-                                    ZLinkServiceM6BWireCodec.InstanceRouteFence.class);
-            recover.setAccessible(true);
-            @SuppressWarnings("unchecked")
-            var stage = (CompletionStage<Void>) recover.invoke(spotNode, envelope, readyRoute);
+            var stage =
+                    ZLinkJavaRawMeshNodeTestAccess.recoverInstanceSpot(
+                            meshNode, envelope, readyRoute);
             Throwable failure =
                     assertThrows(
                             ExecutionException.class,
