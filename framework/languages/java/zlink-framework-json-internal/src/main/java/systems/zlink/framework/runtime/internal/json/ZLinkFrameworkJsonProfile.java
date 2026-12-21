@@ -283,8 +283,14 @@ public final class ZLinkFrameworkJsonProfile {
     }
 
     private static final class ProfileParser extends JsonParserDelegate {
-        private ObjectScope[] objectScopes = new ObjectScope[4];
         private int objectDepth;
+        // Root object (depth 0) scope is inlined so flat JSON objects allocate neither
+        // ObjectScope[] nor ObjectScope; DupDetector and extra mask words are created on demand.
+        private Map<String, Integer> rootPropertyIndexes;
+        private long rootSeen;
+        private long[] rootSeenWords;
+        private DupDetector rootFallback;
+        private ObjectScope[] nestedScopes;
 
         ProfileParser(JsonParser parser) {
             super(parser);
@@ -294,19 +300,33 @@ public final class ZLinkFrameworkJsonProfile {
         public JsonToken nextToken() throws IOException {
             JsonToken token = super.nextToken();
             if (token == JsonToken.START_OBJECT) {
-                if (objectDepth == objectScopes.length) {
-                    objectScopes = Arrays.copyOf(objectScopes, objectScopes.length * 2);
+                if (objectDepth == 0) {
+                    rootPropertyIndexes = null;
+                    rootSeen = 0;
+                    if (rootSeenWords != null) Arrays.fill(rootSeenWords, 0L);
+                    if (rootFallback != null) rootFallback.reset();
+                } else {
+                    int nestedIndex = objectDepth - 1;
+                    if (nestedScopes == null) {
+                        nestedScopes = new ObjectScope[4];
+                    } else if (nestedIndex == nestedScopes.length) {
+                        nestedScopes = Arrays.copyOf(nestedScopes, nestedScopes.length * 2);
+                    }
+                    ObjectScope scope = nestedScopes[nestedIndex];
+                    if (scope == null) {
+                        scope = new ObjectScope();
+                        nestedScopes[nestedIndex] = scope;
+                    }
+                    scope.reset();
                 }
-                ObjectScope scope = objectScopes[objectDepth];
-                if (scope == null) {
-                    scope = new ObjectScope(this);
-                    objectScopes[objectDepth] = scope;
-                }
-                scope.reset();
                 objectDepth++;
             } else if (token == JsonToken.FIELD_NAME && objectDepth != 0) {
                 String name = currentName();
-                if (objectScopes[objectDepth - 1].isDuplicate(name)) {
+                boolean duplicate =
+                        objectDepth == 1
+                                ? isRootDuplicate(name)
+                                : nestedScopes[objectDepth - 2].isDuplicate(name, this);
+                if (duplicate) {
                     throw new JsonParseException(this, "Duplicate field '" + name + "'");
                 }
             } else if (token == JsonToken.END_OBJECT && objectDepth != 0) {
@@ -341,9 +361,54 @@ public final class ZLinkFrameworkJsonProfile {
 
         void usePropertyMask(Map<String, Integer> propertyIndexes) throws IOException {
             if (objectDepth == 0) return;
-            ObjectScope scope = objectScopes[objectDepth - 1];
+            if (objectDepth == 1) {
+                rootPropertyIndexes = propertyIndexes;
+                rootSeen = 0;
+                rootSeenWords = prepareSeenWords(rootSeenWords, propertyIndexes.size());
+                if (currentToken() == JsonToken.FIELD_NAME) markRoot(currentName());
+                return;
+            }
+            ObjectScope scope = nestedScopes[objectDepth - 2];
             scope.usePropertyMask(propertyIndexes);
             if (currentToken() == JsonToken.FIELD_NAME) scope.mark(currentName());
+        }
+
+        private boolean isRootDuplicate(String name) throws JsonParseException {
+            Integer index = rootPropertyIndexes == null ? null : rootPropertyIndexes.get(name);
+            if (index == null) {
+                if (rootFallback == null) rootFallback = DupDetector.rootDetector(this);
+                return rootFallback.isDup(name);
+            }
+            return markRoot(index);
+        }
+
+        private void markRoot(String name) {
+            Integer index = rootPropertyIndexes == null ? null : rootPropertyIndexes.get(name);
+            if (index != null) markRoot(index);
+        }
+
+        private boolean markRoot(int index) {
+            if (index < Long.SIZE) {
+                long bit = 1L << index;
+                boolean duplicate = (rootSeen & bit) != 0;
+                rootSeen |= bit;
+                return duplicate;
+            }
+            int word = index / Long.SIZE;
+            long bit = 1L << (index % Long.SIZE);
+            boolean duplicate = (rootSeenWords[word] & bit) != 0;
+            rootSeenWords[word] |= bit;
+            return duplicate;
+        }
+
+        private static long[] prepareSeenWords(long[] existing, int size) {
+            int words = (size + Long.SIZE - 1) / Long.SIZE;
+            if (words <= 1) return existing;
+            if (existing == null || existing.length < words) {
+                return new long[words];
+            }
+            Arrays.fill(existing, 0, words, 0L);
+            return existing;
         }
 
         @Override
@@ -361,38 +426,30 @@ public final class ZLinkFrameworkJsonProfile {
         }
 
         private static final class ObjectScope {
-            private final DupDetector fallback;
+            private DupDetector fallback;
             private Map<String, Integer> propertyIndexes;
             private long seen;
             private long[] seenWords;
-
-            private ObjectScope(JsonParser parser) {
-                fallback = DupDetector.rootDetector(parser);
-            }
 
             private void reset() {
                 propertyIndexes = null;
                 seen = 0;
                 if (seenWords != null) Arrays.fill(seenWords, 0L);
-                fallback.reset();
+                if (fallback != null) fallback.reset();
             }
 
             private void usePropertyMask(Map<String, Integer> indexes) {
                 propertyIndexes = indexes;
                 seen = 0;
-                int words = (indexes.size() + Long.SIZE - 1) / Long.SIZE;
-                if (words > 1) {
-                    if (seenWords == null || seenWords.length < words) {
-                        seenWords = new long[words];
-                    } else {
-                        Arrays.fill(seenWords, 0, words, 0L);
-                    }
-                }
+                seenWords = prepareSeenWords(seenWords, indexes.size());
             }
 
-            private boolean isDuplicate(String name) throws JsonParseException {
+            private boolean isDuplicate(String name, JsonParser parser) throws JsonParseException {
                 Integer index = propertyIndexes == null ? null : propertyIndexes.get(name);
-                if (index == null) return fallback.isDup(name);
+                if (index == null) {
+                    if (fallback == null) fallback = DupDetector.rootDetector(parser);
+                    return fallback.isDup(name);
+                }
                 return mark(index);
             }
 
