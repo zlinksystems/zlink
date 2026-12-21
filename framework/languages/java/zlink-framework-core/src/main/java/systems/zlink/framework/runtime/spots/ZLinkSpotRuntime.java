@@ -2498,6 +2498,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return primaryNode;
     }
 
+    void setClosingForTest(boolean value) {
+        closing = value;
+    }
+
     public ZLinkInternalSpotNode node(String nodeName) {
         ZLinkInternalSpotNode node = nodesByName.get(nodeName);
         if (node == null) {

@@ -244,6 +244,47 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
         return dispatchActorMessages(actorMessages, Supplier::get);
     }
 
+    final CompletionStage<Void> refuseActorMessagesWhileClosing(
+            List<ZLinkBackendActorReceived> actorMessages) {
+        int index = 0;
+        try {
+            while (index < actorMessages.size() || pendingActorHeader != null) {
+                ActorMessageRead read =
+                        host.readActorMessage(actorMessages, index, pendingActorHeader);
+                index = read.nextIndex();
+                pendingActorHeader = read.nextPendingHeader();
+                if (!read.complete()) {
+                    break;
+                }
+                boolean pendingHeader = read.fromPendingHeader();
+                ZLinkBackendActorReceived headerPart = read.headerPart();
+                try {
+                    ActorPacketFrames.Header packetHeader = ActorPacketFrames.decode(headerPart);
+                    if (packetHeader.requestSeq().isPresent()) {
+                        ZLinkBackendActorReceived headerCopy =
+                                pendingHeader ? headerPart : host.copyActorReceived(headerPart);
+                        host.replyActorDispatchError(
+                                context,
+                                packetHeader,
+                                headerCopy,
+                                headerPart.actor().actorId(),
+                                host.spotHostAdmissionFailure(context.spotId()));
+                    } else {
+                        host.closePendingActorHeader(headerPart, pendingHeader);
+                    }
+                } catch (RuntimeException invalidFrame) {
+                    host.closePendingActorHeader(headerPart, pendingHeader);
+                }
+            }
+        } catch (RuntimeException | Error failure) {
+            closePendingActorMessage();
+            actorMessages.forEach(ZLinkBackendActorReceived::close);
+            return CompletableFuture.failedFuture(failure);
+        }
+        actorMessages.forEach(ZLinkBackendActorReceived::close);
+        return CompletableFuture.completedFuture(null);
+    }
+
     final CompletionStage<Void> dispatchActorMessages(
             List<ZLinkBackendActorReceived> actorMessages,
             Function<Supplier<CompletionStage<Void>>, CompletionStage<Void>> admission) {
