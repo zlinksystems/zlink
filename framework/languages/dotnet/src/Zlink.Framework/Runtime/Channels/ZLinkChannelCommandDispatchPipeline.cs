@@ -10,7 +10,7 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
     TimeProvider? timeProvider = null
 )
 {
-    public async ValueTask DispatchAsync(
+    public ValueTask DispatchAsync(
         string channelName,
         ZLinkMultipartPayloadView parts,
         ZLinkEnvelopeHeader header,
@@ -43,7 +43,7 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
         )
         {
             scope.Dropped(dispatchErrors);
-            return;
+            return ValueTask.CompletedTask;
         }
 
         if (
@@ -57,12 +57,13 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
                 out var message
             )
         )
-            return;
+            return ValueTask.CompletedTask;
 
         var rawMessage = message as Message;
+        IZLinkMessageContext context;
         try
         {
-            IZLinkMessageContext context = sourceNodeRid is { } source
+            context = sourceNodeRid is { } source
                 ? new ZLinkRouteMessageContext(
                     meshName,
                     channelName,
@@ -84,28 +85,56 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
                     receivedAt,
                     timeProvider: timeProvider
                 );
-            try
+        }
+        catch
+        {
+            rawMessage?.Dispose();
+            throw;
+        }
+
+        try
+        {
+            var dispatchTask = dispatcher.DispatchAsync(
+                endpoint,
+                message,
+                context,
+                ZLinkHandlerDispatchKind.ChannelSend,
+                cancellationToken,
+                serverRid: serverRid
+            );
+            if (dispatchTask.IsCompletedSuccessfully)
             {
-                if (
-                    (
-                        await dispatcher
-                            .DispatchAsync(
-                                endpoint,
-                                message,
-                                context,
-                                ZLinkHandlerDispatchKind.ChannelSend,
-                                cancellationToken,
-                                serverRid: serverRid
-                            )
-                            .ConfigureAwait(false)
-                    ).HandlerInvoked
-                )
+                if (dispatchTask.GetAwaiter().GetResult().HandlerInvoked)
                     scope.Trace(dispatchErrors, ZLinkMessageFlowOutcome.Completed);
+                rawMessage?.Dispose();
+                return ValueTask.CompletedTask;
             }
-            catch (Exception ex)
-            {
-                scope.HandlerException(dispatchErrors, ZLinkDispatchErrorAction.Drop, ex);
-            }
+
+            return AwaitDispatchAsync(dispatchTask, scope, dispatchErrors, rawMessage);
+        }
+        catch (Exception ex)
+        {
+            scope.HandlerException(dispatchErrors, ZLinkDispatchErrorAction.Drop, ex);
+            rawMessage?.Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private static async ValueTask AwaitDispatchAsync(
+        ValueTask<ZLinkHandlerDispatchResult> dispatchTask,
+        ZLinkDispatchFlowScope scope,
+        ZLinkDispatchErrorReporter dispatchErrors,
+        Message? rawMessage
+    )
+    {
+        try
+        {
+            if ((await dispatchTask.ConfigureAwait(false)).HandlerInvoked)
+                scope.Trace(dispatchErrors, ZLinkMessageFlowOutcome.Completed);
+        }
+        catch (Exception ex)
+        {
+            scope.HandlerException(dispatchErrors, ZLinkDispatchErrorAction.Drop, ex);
         }
         finally
         {

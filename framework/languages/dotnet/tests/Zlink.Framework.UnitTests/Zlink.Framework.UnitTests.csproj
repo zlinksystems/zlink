@@ -248,6 +248,7 @@
         <Compile Include="Runtime/FanoutSubscriptionTests.cs"/>
         <Compile Include="Runtime/EnvelopeCodecTests.cs"/>
         <Compile Include="Runtime/ClientServerHotPathWave4Tests.cs"/>
+        <Compile Include="Runtime/ClientServerHotPathWave5Tests.cs"/>
         <Compile Include="Runtime/DotnetHotPathCodecTests.cs"/>
         <Compile Include="Runtime/ApplicationMetadataSizeTests.cs"/>
         <Compile Include="Runtime/ChannelHeaderGoldenConformanceTests.cs"/>

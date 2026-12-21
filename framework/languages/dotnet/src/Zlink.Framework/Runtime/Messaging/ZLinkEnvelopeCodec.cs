@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -247,12 +248,17 @@ internal static class ZLinkEnvelopeCodec
 
     private static Message WriteChannelRecord(EncodedHeader head, ReadOnlySpan<byte> payload)
     {
-        var message = ZLinkRecordCodec.Allocate(ZLinkRecordKind.Channel, head.Size, payload.Length);
+        var headSize = head.Size;
+        var message = Message.Allocate(
+            checked(ZLinkRecordCodec.PrefixSize + headSize + payload.Length)
+        );
         try
         {
-            var bytes = message.AsSpan()[ZLinkRecordCodec.PrefixSize..];
-            head.WriteTo(bytes[..head.Size]);
-            payload.CopyTo(bytes[head.Size..]);
+            var bytes = message.AsSpan();
+            bytes[0] = (byte)ZLinkRecordKind.Channel;
+            BinaryPrimitives.WriteUInt32BigEndian(bytes[1..], (uint)headSize);
+            head.WriteTo(bytes.Slice(ZLinkRecordCodec.PrefixSize, headSize));
+            payload.CopyTo(bytes[(ZLinkRecordCodec.PrefixSize + headSize)..]);
             return message;
         }
         catch
