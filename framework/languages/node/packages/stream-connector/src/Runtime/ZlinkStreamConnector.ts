@@ -268,6 +268,7 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
     handler: (message: ZlinkStreamMessage<TPayload>, signal?: AbortSignal) => Promise<void> | void,
     messageType?: Function
   ): Disposable {
+    const target = this.observedTarget(nameOrType);
     const encodedHandler = (
       message: ZlinkStreamMessage<ZlinkStreamEncodedPayload>,
       signal?: AbortSignal
@@ -276,15 +277,12 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
         {
           name: message.name,
           metadata: message.metadata,
-          payload: this.decodePayload<TPayload>(
-            message.payload,
-            messageType ?? (typeof nameOrType === 'function' ? nameOrType : undefined)
-          ),
+          payload: this.decodePayload<TPayload>(message.payload, messageType ?? target.messageType),
           actorId: message.actorId
         },
         signal
       );
-    return this.receivedMessages.on(this.observedName(nameOrType), encodedHandler);
+    return this.receivedMessages.on(target.name, encodedHandler);
   }
 
   sendForActor(
@@ -324,6 +322,7 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
     handler: (message: ZlinkStreamMessage<TPayload>, signal?: AbortSignal) => Promise<void> | void,
     messageType?: Function
   ): Disposable {
+    const target = this.observedTarget(nameOrType);
     const encodedHandler = (
       message: ZlinkStreamMessage<ZlinkStreamEncodedPayload>,
       signal?: AbortSignal
@@ -332,42 +331,46 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
         {
           name: message.name,
           metadata: message.metadata,
-          payload: this.decodePayload<TPayload>(
-            message.payload,
-            messageType ?? (typeof nameOrType === 'function' ? nameOrType : undefined)
-          ),
+          payload: this.decodePayload<TPayload>(message.payload, messageType ?? target.messageType),
           actorId: message.actorId
         },
         signal
       );
-    return this.receivedMessages.on(this.observedName(nameOrType), encodedHandler, actor);
+    return this.receivedMessages.on(target.name, encodedHandler, actor);
   }
 
   waitFor<TPayload = ZlinkStreamEncodedPayload>(
     nameOrType: string | Function
   ): ZlinkStreamWaitCall<TPayload> {
-    return new ZlinkStreamWaitBuilder<TPayload>(this, this.observedName(nameOrType));
+    const target = this.observedTarget(nameOrType);
+    return new ZlinkStreamWaitBuilder<TPayload>(this, target.name, target.messageType);
   }
 
   expectNone<TPayload = ZlinkStreamEncodedPayload>(
     nameOrType: string | Function
   ): ZlinkStreamExpectNoneCall<TPayload> {
-    return new ZlinkStreamExpectNoneBuilder<TPayload>(this, this.observedName(nameOrType));
+    const target = this.observedTarget(nameOrType);
+    return new ZlinkStreamExpectNoneBuilder<TPayload>(this, target.name, target.messageType);
   }
 
   waitForSequence<TPayload = ZlinkStreamEncodedPayload>(
     nameOrType: string | Function
   ): ZlinkStreamSequenceCall<TPayload> {
-    return new ZlinkStreamSequenceBuilder<TPayload>(this, this.observedName(nameOrType));
+    const target = this.observedTarget(nameOrType);
+    return new ZlinkStreamSequenceBuilder<TPayload>(this, target.name, target.messageType);
   }
 
   /**
-   * Spec stream-connector 32 §10.1: each wait surface offers both ways of
+   * Spec stream-connector 32 §10.1: each observed surface offers both ways of
    * naming a packet. A string is the name the caller states; a constructor
-   * goes through the options' `nameResolver`, which is the same resolver
-   * `send` and `request` use, so both paths land on one name for one type.
+   * goes through the options' `nameResolver` — the same resolver `send` and
+   * `request` use — and stays attached so decode receives that type.
    */
-  private observedName(nameOrType: string | Function): string {
+  private observedTarget(nameOrType: string | Function): {
+    name: string;
+    messageType?: Function;
+  } {
+    const messageType = typeof nameOrType === 'function' ? nameOrType : undefined;
     const name =
       typeof nameOrType === 'function' ? this.options.nameResolver.resolve(nameOrType) : nameOrType;
     if (typeof name !== 'string') {
@@ -377,7 +380,7 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
       );
     }
     validateName(name);
-    return name;
+    return { name, messageType };
   }
 
   /**
@@ -396,7 +399,8 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
     name: string,
     timeoutMs: number,
     predicate: (message: ZlinkStreamMessage<TPayload>) => boolean,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    messageType?: Function
   ): Promise<ZlinkStreamMessage<TPayload> | undefined> {
     validateName(name);
     if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
@@ -444,7 +448,7 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
             const decoded = {
               name: message.name,
               metadata: message.metadata,
-              payload: this.decodeWaitPayload<TPayload>(message.payload),
+              payload: this.decodePayload<TPayload>(message.payload, messageType, true),
               actorId: message.actorId
             };
             if (!predicate(decoded)) {
@@ -477,17 +481,16 @@ export class DefaultZlinkStreamConnector implements ZlinkStreamConnector {
 
   private decodePayload<TPayload>(
     payload: ZlinkStreamEncodedPayload,
-    messageType?: Function
+    messageType?: Function,
+    decodeUnconfiguredJson = false
   ): TPayload {
-    if (messageType === undefined && this.options.codec === undefined) {
-      return payload as TPayload;
+    if (this.options.codec !== undefined) {
+      return this.options.codec.decode<TPayload>(payload, messageType);
     }
-    return (this.options.codec ?? zlinkStreamJsonCodec).decode<TPayload>(payload, messageType);
-  }
-
-  private decodeWaitPayload<TPayload>(payload: ZlinkStreamEncodedPayload): TPayload {
-    if (this.options.codec !== undefined || payload.codec === ZlinkStreamCodec.Json) {
-      return (this.options.codec ?? zlinkStreamJsonCodec).decode<TPayload>(payload);
+    if (
+      decodeUnconfiguredJson ? payload.codec === ZlinkStreamCodec.Json : messageType !== undefined
+    ) {
+      return zlinkStreamJsonCodec.decode<TPayload>(payload, messageType);
     }
     return payload as TPayload;
   }

@@ -144,7 +144,8 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
                         {
                             return ZLinkActorReplyDecoder.Decode<TReply>(
                                 completion.Parts,
-                                runtime.Flow.CaptureEnabled
+                                runtime.Flow.CaptureEnabled,
+                                runtime.Registration.Codecs
                             );
                         }
                         finally
@@ -346,12 +347,13 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
     )
     {
         var captureFlow = runtime.Flow.CaptureEnabled;
+        var codecs = runtime.Registration.Codecs;
         _ = node.RequestToActorAsync<TReply>(
             actor,
             parts,
             timeout,
             cancellationToken,
-            reply => ZLinkActorReplyDecoder.Decode<TReply>(reply, captureFlow),
+            reply => ZLinkActorReplyDecoder.Decode<TReply>(reply, captureFlow, codecs),
             MapActorRequestFailure,
             requestAdmission,
             failure => DecideActorRouteInvalidation(actorId, route, failure),

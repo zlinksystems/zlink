@@ -7362,19 +7362,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         return source.Accepted;
     }
 
+    private static readonly HashSet<WireCommand> ApplicationIngressCommands = ServiceWireValidator
+        .Commands.Where(static command => command.Layer == "application")
+        .Select(static command => (WireCommand)command.Id)
+        .ToHashSet();
+
     internal static bool IsApplicationIngressCommand(WireCommand command) =>
-        command
-            is WireCommand.NodeSend
-                or WireCommand.NodeRequest
-                or WireCommand.ChannelSend
-                or WireCommand.ChannelRequest
-                or WireCommand.SpotSend
-                or WireCommand.SpotRequest
-                or WireCommand.ActorSend
-                or WireCommand.ActorRequest
-                or WireCommand.LogicalMulticast
-                or WireCommand.BoundSessionSend
-                or WireCommand.InstanceSpot;
+        ApplicationIngressCommands.Contains(command);
 
     internal static bool TryDecodeIngressRecord(
         IReadOnlyList<Message> parts,
@@ -9324,22 +9318,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     {
         var instanceReadyRoute = instanceFollow || stateful.ReadyInstanceRoute is not null;
         var received = ownership.Receipt;
-        var ingressRid = received.RoutingId!.Value;
-        var admitted = RunState(() =>
-        {
-            if (!_peersByRid.ContainsKey(ingressRid))
-            {
-                //  A request dropped here never reaches any staleness check and
-                //  simply times out at the caller.
-                ZLinkFrameworkDebugLog.SpotDiscovery(
-                    $"stateful_dropped reason=peer_not_admitted actor={stateful.TargetActor}"
-                );
-                return false;
-            }
-            return true;
-        });
-        if (!admitted)
-            return false;
         var request = stateful.Command is WireCommand.SpotRequest or WireCommand.ActorRequest;
         var nativeReply = request ? received.Reply() : null;
         var replied = 0;

@@ -15,9 +15,14 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.DealerSocket;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
+import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration;
+import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
 import systems.zlink.framework.runtime.internal.binding.spot.RecordKind;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceSpotFollow;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SpotRouteFence;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 
@@ -38,6 +43,28 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
             long ended = fixture.queueAndEndRoute();
             fixture.dispatch(ended);
             assertEquals(List.of("buffered"), fixture.channelPayloads);
+        }
+    }
+
+    @Test
+    void claimsBufferedInstanceSpotFollowAfterTheAdmittedRouteEnds() {
+        try (var fixture = new EndedRouteFixture()) {
+            var diagnostics =
+                    new ZLinkDispatchErrorReporter(
+                            new ZLinkDispatchOptionsRegistration(),
+                            ZLinkHandlerActivator.reflection(),
+                            Runnable::run);
+            fixture.node.setDispatchErrorReporter(diagnostics);
+            long ended = fixture.queueAndEndRoute(true);
+            try (var inbound = fixture.receive(ended)) {
+                var claimed = fixture.port.inStateLane(() -> fixture.node.claimRecord(inbound));
+                assertEquals(ServiceRecord.CommandCase.INSTANCE_SPOT_FOLLOW, claimed.command);
+                assertEquals(1L, claimed.applicationSourceLifecycle);
+            }
+            // The second buffered record reaches the Instance Spot dispatcher.
+            // Its target does not exist, so the dispatcher reports the rejected fence.
+            fixture.dispatch(ended);
+            assertEquals(1, diagnostics.reportedCount());
         }
     }
 
@@ -163,13 +190,31 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
         }
 
         long queueAndEndRoute() {
+            return queueAndEndRoute(false);
+        }
+
+        long queueAndEndRoute(boolean follow) {
             long generation;
             try (var source = connect()) {
                 generation = handshake(source, ServiceRecord.ADMIT_FIELD_NUMBER);
                 assertTrue(topology.isReady(sourceRid));
                 assertEquals(generation, port.routesSnapshot(target).getFirst().routeGeneration());
-                sendChannel(source, "buffered");
-                sendChannel(source, "buffered");
+                if (follow) {
+                    var fence = new SpotRouteFence("instance", 1, targetRid, 1, 1, 1);
+                    try (var packet = Message.from("Packet");
+                            var payload = Message.from("buffered")) {
+                        var frames =
+                                ZLinkJavaRawMeshNodeTestAccess.instanceSpotFollowFrames(
+                                        new InstanceSpotFollow(1, sourceRid, null, 0, fence),
+                                        fence,
+                                        List.of(packet, payload));
+                        send(source, frames);
+                        send(source, frames);
+                    }
+                } else {
+                    sendChannel(source, "buffered");
+                    sendChannel(source, "buffered");
+                }
                 sendAdmission(source, ServiceRecord.ADMIT_FIELD_NUMBER);
                 awaitReadable();
             }

@@ -11,6 +11,7 @@
 
 #include "api/socket/socket_api_internal.hpp"
 #include "api/socket/socket_request_reply_internal.hpp"
+#include "core/mailbox.hpp"
 #include "core/msg.hpp"
 #include "core/pipe.hpp"
 #include "sockets/common/socket_base.hpp"
@@ -18,6 +19,8 @@
 #include "utils/config.hpp"
 
 #include <atomic>
+#include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <thread>
 #include <vector>
@@ -27,6 +30,26 @@ SETUP_TEARDOWN_TESTCONTEXT
 namespace
 {
 const int test_timeout_ms = 2000;
+const int test_condition_timeout_ms = 5000;
+
+template <typename Predicate>
+bool wait_until_condition (Predicate pred_, int timeout_ms_)
+{
+    const auto deadline = std::chrono::steady_clock::now ()
+                          + std::chrono::milliseconds (timeout_ms_);
+    unsigned spins = 0;
+    while (!pred_ ()) {
+        if (std::chrono::steady_clock::now () >= deadline)
+            return false;
+        if (spins < 64u) {
+            ++spins;
+            std::this_thread::yield ();
+        } else {
+            std::this_thread::sleep_for (std::chrono::microseconds (200));
+        }
+    }
+    return true;
+}
 
 void configure_socket (void *sock_)
 {
@@ -501,6 +524,12 @@ void test_t1_recv_tick_counted_inside_receive_turn ()
       zlink_recv (receiver, NULL, rparts, 2, &rcount, ZLINK_RECV_FLAGS_NONE));
     zlink_multipart_close (rparts, rcount);
 
+    zlink::socket_base_t *const recv_core = as_socket_handle (receiver).socket;
+    TEST_ASSERT_NOT_NULL (recv_core);
+    // Wait until inproc connect's temporary async command processor detaches
+    // so in-turn periodic command polling runs on the public receive turn.
+    recv_core->request_unowned_async_command_processing_stop (true);
+
     // Queue inbound_poll_rate messages so every receive succeeds on first try.
     const int n = zlink::inbound_poll_rate;
     for (int i = 0; i != n; ++i) {
@@ -511,8 +540,6 @@ void test_t1_recv_tick_counted_inside_receive_turn ()
           zlink_send (sender, &msg, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
     }
 
-    zlink::socket_base_t *const recv_core = as_socket_handle (receiver).socket;
-    TEST_ASSERT_NOT_NULL (recv_core);
     uint64_t drains_before = 0;
     recv_core->test_receive_owner_snapshot (NULL, &drains_before, NULL);
     const uint64_t sync_before =
@@ -605,6 +632,7 @@ void test_l1a_seqlock_ledger_publish_consistent_and_credit_wake ()
     std::atomic<bool> writer_done (false);
     std::atomic<bool> torn_or_nonmonotonic (false);
     std::atomic<uint64_t> snapshots_taken (0);
+    std::atomic<uint64_t> snapshots_during_writes (0);
 
     std::thread reader ([&] () {
         uint64_t prev_msgs = 0;
@@ -612,23 +640,60 @@ void test_l1a_seqlock_ledger_publish_consistent_and_credit_wake ()
         while (!writer_done.load (std::memory_order_acquire)) {
             uint64_t sm = 0, rm = 0, sb = 0, rb = 0;
             pipes[0]->get_pending_snapshot (&sm, &rm, &sb, &rb);
-            snapshots_taken.fetch_add (1, std::memory_order_relaxed);
             if (sm < prev_msgs || sb < prev_bytes || sb != sm * frame_bytes) {
                 torn_or_nonmonotonic.store (true, std::memory_order_release);
                 break;
             }
             prev_msgs = sm;
             prev_bytes = sb;
+            if (sm > 1)
+                snapshots_during_writes.fetch_add (1, std::memory_order_acq_rel);
+            snapshots_taken.fetch_add (1, std::memory_order_acq_rel);
         }
     });
 
-    const uint64_t total_writes = 2000;
-    for (uint64_t i = 1; i != total_writes; ++i) {
+    // Wait until the reader has taken its first snapshot before starting writes.
+    TEST_ASSERT_TRUE (wait_until_condition (
+      [&] () {
+          return snapshots_taken.load (std::memory_order_acquire) >= 1
+                 || torn_or_nonmonotonic.load (std::memory_order_acquire);
+      },
+      test_condition_timeout_ms));
+
+    const uint64_t min_writes = 2000;
+    const uint64_t max_writes = 65536;
+    uint64_t total_writes = 1;
+    uint64_t overlap_confirmed_at_write = 0;
+    const auto write_deadline =
+      std::chrono::steady_clock::now ()
+      + std::chrono::milliseconds (test_condition_timeout_ms);
+    while (total_writes < max_writes
+           && !torn_or_nonmonotonic.load (std::memory_order_acquire)) {
         zlink::msg_t m;
         TEST_ASSERT_EQUAL_INT (0, m.init_size (64));
         memset (m.data (), 'M', 64);
         TEST_ASSERT_TRUE (
           pipes[0]->write_single_message_and_flush_no_recursive_hwm_check (&m));
+        ++total_writes;
+
+        if (overlap_confirmed_at_write == 0
+            && snapshots_during_writes.load (std::memory_order_acquire) > 0) {
+            overlap_confirmed_at_write = total_writes;
+        }
+        // Require at least min_writes AND at least one further write after the
+        // reader observed an in-progress write (proving 1 < sm < total_writes).
+        if (total_writes >= min_writes && overlap_confirmed_at_write != 0
+            && total_writes > overlap_confirmed_at_write) {
+            break;
+        }
+        if ((total_writes & 255u) == 0 && overlap_confirmed_at_write == 0) {
+            if (std::chrono::steady_clock::now () >= write_deadline)
+                break;
+            if (total_writes >= min_writes)
+                std::this_thread::sleep_for (std::chrono::microseconds (200));
+            else
+                std::this_thread::yield ();
+        }
     }
     writer_done.store (true, std::memory_order_release);
     reader.join ();
@@ -636,6 +701,10 @@ void test_l1a_seqlock_ledger_publish_consistent_and_credit_wake ()
     TEST_ASSERT_FALSE (torn_or_nonmonotonic.load (std::memory_order_acquire));
     TEST_ASSERT_GREATER_THAN_UINT64 (
       0, snapshots_taken.load (std::memory_order_acquire));
+    TEST_ASSERT_GREATER_THAN_UINT64 (
+      0, snapshots_during_writes.load (std::memory_order_acquire));
+    TEST_ASSERT_TRUE (overlap_confirmed_at_write > 1
+                      && overlap_confirmed_at_write < total_writes);
 
     pipes[0]->get_pending_snapshot (&snd_msgs, &rcv_msgs, &snd_bytes,
                                     &rcv_bytes);
@@ -802,9 +871,12 @@ void test_l1b_unified_outbound_accounting_no_double_count ()
 
     // 5. Concurrent multipart commit vs snapshot reader: never double-counts
     // the staged prefix during commit.
-    std::atomic<uint64_t> max_possible_total (3 * single_frame_bytes);
+    const uint64_t initial_committed = 3 * single_frame_bytes;
+    std::atomic<uint64_t> max_possible_total (initial_committed);
     std::atomic<bool> writer_done (false);
     std::atomic<bool> double_counted (false);
+    std::atomic<uint64_t> snapshots_taken (0);
+    std::atomic<uint64_t> snapshots_during_writes (0);
 
     std::thread reader ([&] () {
         while (!writer_done.load (std::memory_order_acquire)) {
@@ -818,11 +890,28 @@ void test_l1b_unified_outbound_accounting_no_double_count ()
                 double_counted.store (true, std::memory_order_release);
                 break;
             }
+            if (pr > 0 || cm > initial_committed)
+                snapshots_during_writes.fetch_add (1, std::memory_order_acq_rel);
+            snapshots_taken.fetch_add (1, std::memory_order_acq_rel);
         }
     });
 
-    const uint64_t rounds = 500;
-    for (uint64_t r = 0; r != rounds; ++r) {
+    TEST_ASSERT_TRUE (wait_until_condition (
+      [&] () {
+          return snapshots_taken.load (std::memory_order_acquire) >= 1
+                 || double_counted.load (std::memory_order_acquire);
+      },
+      test_condition_timeout_ms));
+
+    const uint64_t min_rounds = 500;
+    const uint64_t max_rounds = 16384;
+    uint64_t completed_rounds = 0;
+    uint64_t overlap_confirmed_at_round = 0;
+    const auto round_deadline =
+      std::chrono::steady_clock::now ()
+      + std::chrono::milliseconds (test_condition_timeout_ms);
+    while (completed_rounds < max_rounds
+           && !double_counted.load (std::memory_order_acquire)) {
         // Advance upper bound before writing the next 2-part record.
         max_possible_total.fetch_add (2 * single_frame_bytes,
                                       std::memory_order_release);
@@ -834,15 +923,40 @@ void test_l1b_unified_outbound_accounting_no_double_count ()
         TEST_ASSERT_TRUE (pipes[0]->write (&a));
         TEST_ASSERT_TRUE (pipes[0]->write (&b));
         pipes[0]->flush ();
+        ++completed_rounds;
+
+        if (overlap_confirmed_at_round == 0
+            && snapshots_during_writes.load (std::memory_order_acquire) > 0) {
+            overlap_confirmed_at_round = completed_rounds;
+        }
+        if (completed_rounds >= min_rounds && overlap_confirmed_at_round != 0
+            && completed_rounds > overlap_confirmed_at_round) {
+            break;
+        }
+        if ((completed_rounds & 127u) == 0 && overlap_confirmed_at_round == 0) {
+            if (std::chrono::steady_clock::now () >= round_deadline)
+                break;
+            if (completed_rounds >= min_rounds)
+                std::this_thread::sleep_for (std::chrono::microseconds (200));
+            else
+                std::this_thread::yield ();
+        }
     }
     writer_done.store (true, std::memory_order_release);
     reader.join ();
     TEST_ASSERT_FALSE (double_counted.load (std::memory_order_acquire));
+    TEST_ASSERT_GREATER_THAN_UINT64 (
+      0, snapshots_taken.load (std::memory_order_acquire));
+    TEST_ASSERT_GREATER_THAN_UINT64 (
+      0, snapshots_during_writes.load (std::memory_order_acquire));
+    TEST_ASSERT_TRUE (overlap_confirmed_at_round > 0
+                      && overlap_confirmed_at_round < completed_rounds);
 
     pipes[0]->test_snapshot_outbound_queue_accounting (
       pipes[1], &provisional, &committed);
     TEST_ASSERT_EQUAL_UINT64 (0, provisional);
-    TEST_ASSERT_EQUAL_UINT64 ((3 + 2 * rounds) * single_frame_bytes, committed);
+    TEST_ASSERT_EQUAL_UINT64 ((3 + 2 * completed_rounds) * single_frame_bytes,
+                              committed);
 
     pipes[0]->terminate (false);
     pipes[1]->terminate (false);
@@ -866,9 +980,23 @@ void test_t1_multiconn_dealer_tcp_4kb_no_stalled_pipe ()
 {
     const size_t k_clients = 8;
     const size_t k_payload_bytes = 4096;
+    const size_t poll_rate = static_cast<size_t> (zlink::inbound_poll_rate);
+    const size_t per_active_burst = (poll_rate / 2) + 1;
+    // One extra message sent after per_active_burst is decoded forces the
+    // session engine's post-decode flush() of the burst to complete before the
+    // next async_read decodes the confirming message.
+    const size_t per_active_total = per_active_burst + 1;
+    const uint64_t frame_accounted_bytes =
+      static_cast<uint64_t> (k_payload_bytes) + sizeof (zlink::msg_t);
+    const uint64_t required_rcvhwm =
+      static_cast<uint64_t> (per_active_total + 4) * frame_accounted_bytes;
 
     void *server = test_context_socket (ZLINK_SOCKET_DEALER);
     configure_socket (server);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (server, ZLINK_OPT_RCVHWM, &required_rcvhwm,
+                        sizeof (required_rcvhwm)));
     const int rcvtimeo_ms = 500;
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONFIG_OK,
@@ -884,10 +1012,17 @@ void test_t1_multiconn_dealer_tcp_4kb_no_stalled_pipe ()
       zlink_get_option (server, ZLINK_OPT_LAST_ENDPOINT, endpoint,
                         &endpoint_len));
 
+    char client_rids[k_clients][16];
     void *clients[k_clients];
     for (size_t i = 0; i < k_clients; ++i) {
+        snprintf (client_rids[i], sizeof (client_rids[i]), "T1-C%u",
+                  static_cast<unsigned> (i));
         clients[i] = test_context_socket (ZLINK_SOCKET_DEALER);
         configure_socket (clients[i]);
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK,
+          zlink_set_routing_id (clients[i], client_rids[i],
+                                strlen (client_rids[i])));
         TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
                                zlink_connect (clients[i], endpoint));
     }
@@ -911,16 +1046,18 @@ void test_t1_multiconn_dealer_tcp_4kb_no_stalled_pipe ()
         zlink_multipart_close (parts, two_part_ ? 2u : 1u);
     };
 
-    auto recv_tagged_4kb_flags = [] (void *sock_, zlink_recv_flags_t flags_,
-                                     uint32_t *client_id_out_,
-                                     uint32_t *seq_out_,
-                                     size_t *part_count_out_) {
+    auto try_recv_tagged_4kb_flags = [] (void *sock_, zlink_recv_flags_t flags_,
+                                         uint32_t *client_id_out_,
+                                         uint32_t *seq_out_,
+                                         size_t *part_count_out_)
+      -> zlink_recv_result_t {
         const zlink_routing_id_t *src = NULL;
         zlink_msg_t parts[2];
         size_t count = 0;
         const zlink_recv_result_t rc =
           zlink_recv (sock_, &src, parts, 2u, &count, flags_);
-        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
+        if (rc != ZLINK_RECV_OK)
+            return rc;
         TEST_ASSERT_NULL (src);
         TEST_ASSERT_TRUE (count >= 1u && count <= 2u);
         TEST_ASSERT_EQUAL_UINT64 (k_payload_bytes, zlink_msg_size (&parts[0]));
@@ -931,12 +1068,16 @@ void test_t1_multiconn_dealer_tcp_4kb_no_stalled_pipe ()
         if (part_count_out_)
             *part_count_out_ = count;
         zlink_multipart_close (parts, count);
+        return ZLINK_RECV_OK;
     };
 
     auto recv_tagged_4kb = [&] (void *sock_, uint32_t *client_id_out_,
                                 uint32_t *seq_out_, size_t *part_count_out_) {
-        recv_tagged_4kb_flags (sock_, ZLINK_RECV_FLAGS_NONE, client_id_out_,
-                               seq_out_, part_count_out_);
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          try_recv_tagged_4kb_flags (sock_, ZLINK_RECV_FLAGS_NONE,
+                                     client_id_out_, seq_out_,
+                                     part_count_out_));
     };
 
     // Warmup: ensure all 8 TCP count-1 pipes are attached and ready.
@@ -954,23 +1095,70 @@ void test_t1_multiconn_dealer_tcp_4kb_no_stalled_pipe ()
     for (size_t i = 0; i < k_clients; ++i)
         TEST_ASSERT_TRUE (ready_seen[i]);
 
+    zlink::socket_base_t *const server_core = as_socket_handle (server).socket;
+    TEST_ASSERT_NOT_NULL (server_core);
+    zlink::mailbox_t *const server_mailbox =
+      static_cast<zlink::mailbox_t *> (server_core->get_mailbox ());
+    TEST_ASSERT_NOT_NULL (server_mailbox);
+
+    zlink::pipe_t *server_pipes[k_clients] = {};
+    for (size_t i = 0; i < k_clients; ++i) {
+        uint64_t pair_id = 0;
+        uint64_t pair_gen = 0;
+        bool ready = false;
+        TEST_ASSERT_TRUE (server_core->test_pair_identity_for_peer (
+          reinterpret_cast<const unsigned char *> (client_rids[i]),
+          strlen (client_rids[i]), &pair_id, &pair_gen, &ready));
+        TEST_ASSERT_TRUE (ready);
+        server_pipes[i] =
+          server_core->test_retain_application_pipe (pair_id, pair_gen);
+        TEST_ASSERT_NOT_NULL (server_pipes[i]);
+        TEST_ASSERT_TRUE (server_pipes[i]->planned_in_hwm ()
+                          >= required_rcvhwm);
+    }
+
+    auto dump_server_pipe_state = [&] (const char *stage_, size_t round_,
+                                       size_t step_) {
+        fprintf (stderr,
+                 "[T1-DIAG] stage=%s round=%zu step=%zu mailbox_hint=%d\n",
+                 stage_, round_, step_,
+                 server_mailbox->has_command_pending_hint () ? 1 : 0);
+        for (size_t i = 0; i < k_clients; ++i) {
+            zlink::pipe_t *const p = server_pipes[i];
+            fprintf (stderr,
+                     "  pipe[%zu] (%s): pending_msgs=%llu pending_bytes=%llu "
+                     "planned_in_hwm=%llu applied_in_hwm=%llu msgs_read=%llu "
+                     "active=%d\n",
+                     i, client_rids[i],
+                     static_cast<unsigned long long> (
+                       p->get_rcv_pending_msgs_approx ()),
+                     static_cast<unsigned long long> (
+                       p->get_rcv_pending_bytes_approx ()),
+                     static_cast<unsigned long long> (p->planned_in_hwm ()),
+                     static_cast<unsigned long long> (p->applied_in_hwm ()),
+                     static_cast<unsigned long long> (p->get_msgs_read ()),
+                     p->public_receive_active_cached () ? 1 : 0);
+        }
+        fflush (stderr);
+    };
+
     // Phase 1: deterministic tick-collision trigger.
     // On every round:
     // 1. Drain server empty so all pipes sleep and recv_ticks == 0.
-    // 2. Push 129 x 4 KB (~516 KB, well below 1 MB HWM) on clients[0] and
-    //    129 x 4 KB on clients[1] (= 258 buffered messages total) and wait
-    //    until they arrive in P0/P1.
+    // 2. Push per_active_burst x 4 KB on clients[0] and clients[1], wait for
+    //    both server pipes to decode them, then push one confirming 4 KB
+    //    message per active client and wait for per_active_total so all
+    //    per_active_burst messages and both activate_read commands are flushed.
     // 3. Receive message 0 with DONTWAIT: attempt 1 sees EAGAIN, runs
     //    process_commands(0, false) to activate P0/P1, calls reset_recv_ticks()
     //    (exact recv_ticks == 0), and reads message 0 on the retry.
-    // 4. Receive 255 more messages with DONTWAIT (every one hits the fast path
-    //    without blocking, advancing recv_ticks from 0 to 255 exactly) while 2
-    //    messages remain buffered on P0/P1.
-    // 5. Send one 4 KB message on an idle client k >= 2 so activate_read(Pk)
-    //    waits in the server mailbox when receive #256 triggers
-    //    tick_recv_in_turn(256).
-    const size_t poll_rate = static_cast<size_t> (zlink::inbound_poll_rate);
-    const size_t per_active_burst = (poll_rate / 2) + 1;
+    // 4. Receive (poll_rate - 1) more messages with DONTWAIT (every one hits
+    //    the fast path without blocking, advancing recv_ticks from 0 to
+    //    poll_rate - 1 exactly) while tail messages remain buffered on P0/P1.
+    // 5. Send one 4 KB message on an idle client k >= 2 and wait until its
+    //    frame is queued and activate_read(Pk) is pending in the server
+    //    mailbox before receive #poll_rate triggers tick_recv_in_turn.
+    const size_t expected_active_tail = 2 * per_active_total - poll_rate;
     for (size_t round = 0; round < k_clients - 2; ++round) {
         const zlink_routing_id_t *src = NULL;
         zlink_msg_t dummy[2];
@@ -982,45 +1170,106 @@ void test_t1_multiconn_dealer_tcp_4kb_no_stalled_pipe ()
 
         for (size_t m = 0; m < per_active_burst; ++m) {
             send_tagged_4kb (clients[0], 0u,
-                             static_cast<uint32_t> (round * 1000 + m + 1),
+                             static_cast<uint32_t> (round * 2000 + m + 1),
                              false);
             send_tagged_4kb (clients[1], 1u,
-                             static_cast<uint32_t> (round * 1000 + m + 1),
+                             static_cast<uint32_t> (round * 2000 + m + 1),
                              false);
         }
-        msleep (30);
+        if (!wait_until_condition (
+              [&] () {
+                  return server_pipes[0]->get_rcv_pending_msgs_approx ()
+                           >= per_active_burst
+                         && server_pipes[1]->get_rcv_pending_msgs_approx ()
+                              >= per_active_burst;
+              },
+              test_condition_timeout_ms)) {
+            dump_server_pipe_state ("wait_active_burst", round, 0);
+            TEST_FAIL_MESSAGE (
+              "timed out waiting for active burst to arrive on P0/P1");
+        }
+
+        send_tagged_4kb (
+          clients[0], 0u,
+          static_cast<uint32_t> (round * 2000 + per_active_burst + 1), false);
+        send_tagged_4kb (
+          clients[1], 1u,
+          static_cast<uint32_t> (round * 2000 + per_active_burst + 1), false);
+        if (!wait_until_condition (
+              [&] () {
+                  return server_pipes[0]->get_rcv_pending_msgs_approx ()
+                           >= per_active_total
+                         && server_pipes[1]->get_rcv_pending_msgs_approx ()
+                              >= per_active_total
+                         && server_mailbox->has_command_pending_hint ();
+              },
+              test_condition_timeout_ms)) {
+            dump_server_pipe_state ("wait_active_flush_confirm", round, 0);
+            TEST_FAIL_MESSAGE (
+              "timed out waiting for flush confirmation on P0/P1");
+        }
 
         // Message 0 wakes P0/P1 via DONTWAIT timeout==0 drain and resets
-        // recv_ticks to 0; messages 1..255 advance recv_ticks to 255 exactly.
+        // recv_ticks to 0; messages 1..(poll_rate-1) advance recv_ticks to
+        // (poll_rate - 1) exactly.
         for (size_t m = 0; m < poll_rate; ++m) {
             uint32_t cid = 0;
             uint32_t seq = 0;
-            recv_tagged_4kb_flags (server, ZLINK_RECV_FLAGS_DONTWAIT, &cid,
-                                   &seq, NULL);
+            const zlink_recv_result_t rc = try_recv_tagged_4kb_flags (
+              server, ZLINK_RECV_FLAGS_DONTWAIT, &cid, &seq, NULL);
+            if (rc != ZLINK_RECV_OK) {
+                dump_server_pipe_state ("phase1_dontwait_recv", round, m);
+                TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
+            }
             TEST_ASSERT_TRUE (cid == 0u || cid == 1u);
+        }
+
+        if (server_mailbox->has_command_pending_hint ()) {
+            dump_server_pipe_state ("unexpected_mailbox_hint_before_wake",
+                                    round, poll_rate);
+            TEST_FAIL_MESSAGE (
+              "unexpected pending command in server mailbox before waking Pk");
         }
 
         const uint32_t woken_client = static_cast<uint32_t> (2 + round);
         const uint32_t woken_seq = static_cast<uint32_t> (900000 + round);
         send_tagged_4kb (clients[woken_client], woken_client, woken_seq, false);
-        // Allow the TCP I/O thread to deliver activate_read(Pk) to the server
-        // mailbox before receive #256 triggers tick_recv_in_turn(256).
-        msleep (20);
+        // Wait until the TCP I/O thread has queued the frame on Pk and
+        // delivered activate_read(Pk) to the server mailbox before receive
+        // #poll_rate triggers tick_recv_in_turn(poll_rate).
+        if (!wait_until_condition (
+              [&] () {
+                  return server_pipes[woken_client]
+                             ->get_rcv_pending_msgs_approx ()
+                           >= 1
+                         && server_mailbox->has_command_pending_hint ();
+              },
+              test_condition_timeout_ms)) {
+            dump_server_pipe_state ("wait_woken_mailbox", round, woken_client);
+            TEST_FAIL_MESSAGE (
+              "timed out waiting for activate_read(Pk) in server mailbox");
+        }
 
-        // Receive remaining 2 messages from P0/P1 plus the 1 woken message from
-        // client k. The very first receive here hits tick_recv_in_turn(256).
+        // Receive remaining tail messages from P0/P1 plus the 1 woken message
+        // from client k. The very first receive here hits
+        // tick_recv_in_turn(poll_rate).
         size_t active_tail_seen = 0;
         bool got_woken = false;
-        for (size_t m = 0; m < 3; ++m) {
+        for (size_t m = 0; m < expected_active_tail + 1; ++m) {
             uint32_t cid = 0;
             uint32_t seq = 0;
-            recv_tagged_4kb (server, &cid, &seq, NULL);
+            const zlink_recv_result_t rc = try_recv_tagged_4kb_flags (
+              server, ZLINK_RECV_FLAGS_NONE, &cid, &seq, NULL);
+            if (rc != ZLINK_RECV_OK) {
+                dump_server_pipe_state ("phase1_tail_recv", round, m);
+                TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
+            }
             if (cid == 0u || cid == 1u)
                 ++active_tail_seen;
             else if (cid == woken_client && seq == woken_seq)
                 got_woken = true;
         }
-        TEST_ASSERT_EQUAL_UINT64 (2u, active_tail_seen);
+        TEST_ASSERT_EQUAL_UINT64 (expected_active_tail, active_tail_seen);
         TEST_ASSERT_TRUE (got_woken);
     }
 
@@ -1042,7 +1291,12 @@ void test_t1_multiconn_dealer_tcp_4kb_no_stalled_pipe ()
         uint32_t cid = 0;
         uint32_t seq = 0;
         size_t part_count = 0;
-        recv_tagged_4kb (server, &cid, &seq, &part_count);
+        const zlink_recv_result_t rc = try_recv_tagged_4kb_flags (
+          server, ZLINK_RECV_FLAGS_NONE, &cid, &seq, &part_count);
+        if (rc != ZLINK_RECV_OK) {
+            dump_server_pipe_state ("phase2_recv", 0, n);
+            TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
+        }
         TEST_ASSERT_EQUAL_UINT64 (2u, part_count);
         TEST_ASSERT_TRUE (cid < k_clients);
         ++per_client_received[cid];
@@ -1052,6 +1306,8 @@ void test_t1_multiconn_dealer_tcp_4kb_no_stalled_pipe ()
     for (size_t i = 0; i < k_clients; ++i)
         TEST_ASSERT_EQUAL_UINT64 (k_per_client, per_client_received[i]);
 
+    for (size_t i = 0; i < k_clients; ++i)
+        server_core->test_release_pipe (server_pipes[i]);
     for (size_t i = 0; i < k_clients; ++i)
         test_context_socket_close (clients[i]);
     test_context_socket_close (server);

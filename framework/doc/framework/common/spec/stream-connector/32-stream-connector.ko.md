@@ -862,6 +862,10 @@ connector는 **테스트에서 push를 관측하는 대기 표면**을 공개 AP
 
 - **술어와 반환은 payload가 아니라 message를 다룬다.** payload만 주면 술어가 metadata와
   packet 이름을 보지 못한다. `T`는 message가 담은 payload의 타입이다.
+- **기다리는 타입을 알면 connector가 그 타입을 codec에 넘긴다.** 술어가 받는 payload와 돌려주는
+  payload는 같은 타입으로 푼 값이다. 이름만 주어 실행 중에 타입을 알 수 없으면(TypeScript의
+  `waitFor('name')`) 타입 없이 넘기고, 무엇으로 풀지는 codec이 정한다. Protobuf처럼 타입을 알아야
+  푸는 codec에서는 이름이 아니라 타입으로 기다린다.
 - **관측 조건이 어긋난 실패는 `ValidationFailed`다** — timeout 안에 오지 않음, 오지 않아야 할
   것이 도착함, 순서가 어긋남. **`RequestTimeout`은 이 표면의 코드가 아니다** — 그것은 §9가
   정한 대로 request의 reply를 기다리다 시간이 초과한 경우다. 두 표면이 같은 "시간이 지났다"를
