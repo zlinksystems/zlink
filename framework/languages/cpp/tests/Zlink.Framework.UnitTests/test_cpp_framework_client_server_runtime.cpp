@@ -1709,8 +1709,12 @@ std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
     for (std::size_t index = 0; index < records; ++index) {
         auto claimed = server->queue ().try_pop (index == 0);
         assert (claimed.has_value ());
-        const auto &payload = claimed->record.received.first_part ();
-        assert (payload.to_string () == std::to_string (index));
+        const auto wire = claimed->record.received.first_part ().bytes ();
+        const auto slice =
+          wire.subspan (claimed->record.payload_offset, claimed->record.payload_size);
+        const std::string_view payload (reinterpret_cast<const char *> (slice.data ()),
+                                        slice.size ());
+        assert (payload == std::to_string (index));
         claimed->record.permit.release_for_handler_entry ();
         claimed.reset ();
     }
