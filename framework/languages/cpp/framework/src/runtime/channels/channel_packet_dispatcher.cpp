@@ -397,9 +397,13 @@ task_t<void> await_pending_cs_request (
 {
     auto finish_result = [&] (const result_t<runtime::messaging::message_parts_t> &result) {
         auto finished_scope = std::exchange (scope, std::nullopt);
+        auto moved_routing_id = std::exchange (routing_id, std::nullopt);
+        auto moved_reply_token = std::exchange (reply_token, std::nullopt);
         if (sink.complete)
-            sink.complete (sink.context, std::move (routing_id), std::move (reply_token), result,
-                           header);
+            sink.complete (sink.context, std::move (moved_routing_id),
+                           std::move (moved_reply_token), result, header);
+        moved_reply_token.reset ();
+        moved_routing_id.reset ();
         active.reset ();
     };
     try {
@@ -437,9 +441,13 @@ task_t<void> await_pending_cs_send (
 {
     auto finish_result = [&] (const result_t<runtime::messaging::message_parts_t> &result) {
         auto finished_scope = std::exchange (scope, std::nullopt);
+        auto moved_routing_id = std::exchange (routing_id, std::nullopt);
+        auto moved_reply_token = std::exchange (reply_token, std::nullopt);
         if (sink.complete)
-            sink.complete (sink.context, std::move (routing_id), std::move (reply_token), result,
-                           header);
+            sink.complete (sink.context, std::move (moved_routing_id),
+                           std::move (moved_reply_token), result, header);
+        moved_reply_token.reset ();
+        moved_routing_id.reset ();
         active.reset ();
     };
     try {
@@ -480,9 +488,13 @@ void channel_packet_dispatcher_t::dispatch_client_server_message_in_handler (
     auto &invocation_services = scope ? scope->provider () : services;
     auto finish_sync = [&] (const result_t<runtime::messaging::message_parts_t> &result) {
         auto finished_scope = std::exchange (scope, std::nullopt);
+        auto moved_routing_id = std::exchange (routing_id, std::nullopt);
+        auto moved_reply_token = std::exchange (reply_token, std::nullopt);
         if (sink.complete)
-            sink.complete (sink.context, std::move (routing_id), std::move (reply_token), result,
-                           header);
+            sink.complete (sink.context, std::move (moved_routing_id),
+                           std::move (moved_reply_token), result, header);
+        moved_reply_token.reset ();
+        moved_routing_id.reset ();
         active.reset ();
     };
     try {
