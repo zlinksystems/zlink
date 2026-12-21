@@ -256,8 +256,8 @@ public sealed class ClientServerShutdownReplyTimeoutTests
 
         await probe.AllEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-        // Source-first disconnect: close client before server replies
-        await clientRuntime.StopAsync(CancellationToken.None);
+        // Source-first disconnect: force-stop client so it closes immediately while server holds replies
+        await clientRuntime.ForceStopAsync(CancellationToken.None);
         await client.DisposeAsync();
         foreach (var call in pending)
         {
