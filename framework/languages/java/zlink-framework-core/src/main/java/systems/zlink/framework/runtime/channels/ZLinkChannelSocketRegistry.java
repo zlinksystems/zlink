@@ -124,6 +124,17 @@ final class ZLinkChannelSocketRegistry {
         }
     }
 
+    void setClientServerSendTimeout(Duration timeout) {
+        Duration normalized = timeout == null || timeout.isNegative() ? Duration.ZERO : timeout;
+        List<ZLinkBackendRouterSocket> routers = inStateLane(() -> List.copyOf(servers.values()));
+        for (ZLinkBackendRouterSocket router : routers) {
+            Duration current = router.sendTimeout();
+            if (normalized.isZero() || current.isNegative() || current.compareTo(normalized) > 0) {
+                router.setSendTimeout(normalized);
+            }
+        }
+    }
+
     void onTopologyChanged(Runnable signal) {
         topologySignals.add(new TopologySignal(signal, () -> {}));
     }

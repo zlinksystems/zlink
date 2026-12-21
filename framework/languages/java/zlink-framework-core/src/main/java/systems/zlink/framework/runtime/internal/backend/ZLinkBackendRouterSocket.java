@@ -39,6 +39,12 @@ public interface ZLinkBackendRouterSocket
         return null;
     }
 
+    default Duration sendTimeout() {
+        return Duration.ofSeconds(1);
+    }
+
+    default void setSendTimeout(Duration timeout) {}
+
     default String lastEndpoint() {
         return "";
     }

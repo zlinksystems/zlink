@@ -1344,9 +1344,18 @@ public final class ZLinkChannelRuntime
         }
     }
 
+    /** Lowers ClientServer ROUTER send timeout to the remaining drain deadline. */
+    public void beginDrain(Duration remainingDeadline) {
+        sockets.setClientServerSendTimeout(remainingDeadline);
+    }
+
+    /** Disables blocking reply waits on ClientServer ROUTER sockets once drain ends. */
+    public void disableClientServerReplyWait() {
+        sockets.setClientServerSendTimeout(Duration.ZERO);
+    }
+
     /** Completes the channel teardown using the host's absolute shutdown deadline. */
     public CompletionStage<Void> closeAsync(long deadline) {
-
         CompletableFuture<Void> completion = new CompletableFuture<>();
         Thread.ofVirtual()
                 .name("zlink-java-channel-close")
@@ -1492,6 +1501,7 @@ public final class ZLinkChannelRuntime
 
     public void beginClose() {
         running = false;
+        sockets.setClientServerSendTimeout(Duration.ZERO);
         callRuntime.beginClose();
         sockets.rejectPendingAdmission();
         dispatchRegistry.sealClosingAdmission();
