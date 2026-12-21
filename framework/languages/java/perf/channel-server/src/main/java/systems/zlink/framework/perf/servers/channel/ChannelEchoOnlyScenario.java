@@ -318,27 +318,23 @@ public final class ChannelEchoOnlyScenario {
                     slot, () -> measurement.completeOperation(started, error, terminal));
             return true;
         }
+        // Like JavaComparison.runWindow: the reply callback validates and then reads the terminal
+        // tick; the loop thread only counts.
         stage.whenComplete(
                 (reply, error) -> {
+                    Throwable outcome = error;
+                    if (outcome == null) {
+                        try {
+                            PayloadPattern.validateIdentity(
+                                    sent, reply, expectedSequence, expectedCorrelationId);
+                            measurement.pattern().validate(reply.payload());
+                        } catch (RuntimeException invalid) {
+                            outcome = invalid;
+                        }
+                    }
                     long terminal = PerfClock.now();
-                    sink.enqueue(
-                            () -> {
-                                if (error == null) {
-                                    try {
-                                        PayloadPattern.validateIdentity(
-                                                sent,
-                                                reply,
-                                                expectedSequence,
-                                                expectedCorrelationId);
-                                        measurement.pattern().validate(reply.payload());
-                                        measurement.completeOperation(started, null, terminal);
-                                    } catch (RuntimeException invalid) {
-                                        measurement.completeOperation(started, invalid, terminal);
-                                    }
-                                } else {
-                                    measurement.completeOperation(started, error, terminal);
-                                }
-                            });
+                    Throwable result = outcome;
+                    sink.enqueue(() -> measurement.completeOperation(started, result, terminal));
                 });
         stage.admitted()
                 .handle(
