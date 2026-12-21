@@ -479,13 +479,14 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                                                 decoder,
                                                 metric,
                                                 startedNanos,
+                                                nanoTime,
                                                 ambientFlow,
                                                 terminalHook)));
         return ZLinkRequestStages.observeImmediatelyAdmitted(
                 ZLinkSerialExecutionQueue.manageCurrent(caller));
     }
 
-    private <TReply> void deliverImmediateReply(
+    static <TReply> void deliverImmediateReply(
             CompletableFuture<TReply> caller,
             AtomicBoolean terminalRecorded,
             List<Message> replyParts,
@@ -493,9 +494,10 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             Function<List<Message>, TReply> decoder,
             ZLinkRequestMetrics.Series metric,
             long startedNanos,
+            LongSupplier nanoTime,
             ZLinkFlowContext.State ambientFlow,
             BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
-        if (!terminalRecorded.compareAndSet(false, true)) {
+        if (caller.isDone()) {
             if (replyParts != null) {
                 ZLinkFrameworkMultipartView.closeAll(replyParts);
             }
@@ -506,8 +508,16 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                 ZLinkFrameworkMultipartView.closeAll(replyParts);
             }
             Throwable mapped = mapClientServerFailure(error);
-            recordRequestMetric(metric, startedNanos, mapped);
-            completeImmediateTerminal(caller, null, mapped, ambientFlow, terminalHook);
+            completeImmediateTerminal(
+                    caller,
+                    terminalRecorded,
+                    null,
+                    mapped,
+                    metric,
+                    startedNanos,
+                    nanoTime,
+                    ambientFlow,
+                    terminalHook);
             return;
         }
         TReply decoded;
@@ -515,44 +525,62 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             decoded = decoder.apply(replyParts);
         } catch (Throwable decodeFailure) {
             Throwable mapped = mapClientServerFailure(decodeFailure);
-            recordRequestMetric(metric, startedNanos, mapped);
-            completeImmediateTerminal(caller, null, mapped, ambientFlow, terminalHook);
+            completeImmediateTerminal(
+                    caller,
+                    terminalRecorded,
+                    null,
+                    mapped,
+                    metric,
+                    startedNanos,
+                    nanoTime,
+                    ambientFlow,
+                    terminalHook);
             return;
         } finally {
             if (replyParts != null) {
                 ZLinkFrameworkMultipartView.closeAll(replyParts);
             }
         }
-        recordRequestMetric(metric, startedNanos, null);
-        completeImmediateTerminal(caller, decoded, null, ambientFlow, terminalHook);
+        completeImmediateTerminal(
+                caller,
+                terminalRecorded,
+                decoded,
+                null,
+                metric,
+                startedNanos,
+                nanoTime,
+                ambientFlow,
+                terminalHook);
     }
 
     private static <TReply> void completeImmediateTerminal(
             CompletableFuture<TReply> caller,
+            AtomicBoolean terminalRecorded,
             TReply value,
             Throwable error,
+            ZLinkRequestMetrics.Series metric,
+            long startedNanos,
+            LongSupplier nanoTime,
             ZLinkFlowContext.State ambientFlow,
             BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
-        if (ambientFlow == null && terminalHook == null) {
-            if (error == null) {
-                caller.complete(value);
-            } else {
-                caller.completeExceptionally(error);
-            }
+        // Resolve the CompletableFuture first so only the actual winner records metrics and
+        // invokes terminalHook, keeping them consistent with caller cancellation.
+        boolean won =
+                error == null ? caller.complete(value) : caller.completeExceptionally(error);
+        if (!won || !terminalRecorded.compareAndSet(false, true)) {
+            return;
+        }
+        recordRequestMetric(metric, startedNanos, nanoTime, error);
+        if (terminalHook == null) {
             return;
         }
         try (var ignored =
                 ambientFlow == null
                         ? ZLinkFlowContext.suppress()
                         : ZLinkFlowContext.enter(ambientFlow)) {
-            if (terminalHook != null) {
-                terminalHook.accept(caller, error);
-            }
-            if (error == null) {
-                caller.complete(value);
-            } else {
-                caller.completeExceptionally(error);
-            }
+            terminalHook.accept(caller, error);
+        } catch (RuntimeException failure) {
+            LOGGER.log(Level.WARNING, "ClientServer immediate terminal hook failed", failure);
         }
     }
 
@@ -1386,6 +1414,14 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
 
     private void recordRequestMetric(
             ZLinkRequestMetrics.Series metric, long startedNanos, Throwable failure) {
+        recordRequestMetric(metric, startedNanos, nanoTime, failure);
+    }
+
+    private static void recordRequestMetric(
+            ZLinkRequestMetrics.Series metric,
+            long startedNanos,
+            LongSupplier nanoTime,
+            Throwable failure) {
         if (metric == null) {
             return;
         }
