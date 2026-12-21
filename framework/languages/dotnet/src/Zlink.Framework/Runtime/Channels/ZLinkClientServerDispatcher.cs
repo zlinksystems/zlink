@@ -19,7 +19,7 @@ internal sealed class ZLinkClientServerDispatcher(
 
     internal bool FlowCaptureEnabled => flowCaptureEnabled();
 
-    public async ValueTask DispatchAsync(
+    public ValueTask DispatchAsync(
         string channelName,
         IRouterSocket router,
         Received received,
@@ -65,7 +65,7 @@ internal sealed class ZLinkClientServerDispatcher(
                 protocolError.Message,
                 serverRidHex
             );
-            return;
+            return ValueTask.CompletedTask;
         }
 
         if (header.Kind == ZLinkMessageKind.Command && received.ReplyToken is not null)
@@ -79,7 +79,7 @@ internal sealed class ZLinkClientServerDispatcher(
                 "ClientServer command envelope cannot carry a reply token.",
                 serverRidHex
             );
-            return;
+            return ValueTask.CompletedTask;
         }
         if (header.Kind == ZLinkMessageKind.Request && received.ReplyToken is null)
         {
@@ -92,7 +92,7 @@ internal sealed class ZLinkClientServerDispatcher(
                 "ClientServer request envelope requires a reply token.",
                 serverRidHex
             );
-            return;
+            return ValueTask.CompletedTask;
         }
         if (header.Kind is not (ZLinkMessageKind.Command or ZLinkMessageKind.Request))
         {
@@ -105,7 +105,7 @@ internal sealed class ZLinkClientServerDispatcher(
                 $"ClientServer server cannot accept '{header.Kind}' envelopes.",
                 serverRidHex
             );
-            return;
+            return ValueTask.CompletedTask;
         }
 
         var payload = envelope.Payload;
@@ -113,7 +113,7 @@ internal sealed class ZLinkClientServerDispatcher(
         // Spec 27 §5: the ClientServer handler context preserves the inbound
         // flow pair, so downstream calls reuse it and the reply encoder finds
         // it in the ambient context. Off suppresses installation entirely (§4).
-        using var currentFlow = ZLinkFlowContext.Enter(
+        var currentFlow = ZLinkFlowContext.Enter(
             header.FlowId,
             header.FlowOrigin,
             flowCaptureEnabled(),
@@ -125,20 +125,7 @@ internal sealed class ZLinkClientServerDispatcher(
         var releaseAcceptedWorkHere = false;
         if (acceptedAtReceive is false)
         {
-            RejectNotAccepting(
-                channelName,
-                router,
-                received,
-                replyGate,
-                header,
-                identity?.IsFenced ?? false,
-                serverRidHex
-            );
-            return;
-        }
-        if (acceptedAtReceive is null && identity is not null)
-        {
-            if (!identity.TryBeginAcceptedWork())
+            try
             {
                 RejectNotAccepting(
                     channelName,
@@ -146,76 +133,160 @@ internal sealed class ZLinkClientServerDispatcher(
                     received,
                     replyGate,
                     header,
-                    identity.IsFenced,
+                    identity?.IsFenced ?? false,
                     serverRidHex
                 );
-                return;
+                return ValueTask.CompletedTask;
+            }
+            catch (Exception error)
+            {
+                return ValueTask.FromException(error);
+            }
+            finally
+            {
+                currentFlow.Dispose();
+            }
+        }
+        if (acceptedAtReceive is null && identity is not null)
+        {
+            if (!identity.TryBeginAcceptedWork())
+            {
+                try
+                {
+                    RejectNotAccepting(
+                        channelName,
+                        router,
+                        received,
+                        replyGate,
+                        header,
+                        identity.IsFenced,
+                        serverRidHex
+                    );
+                    return ValueTask.CompletedTask;
+                }
+                catch (Exception error)
+                {
+                    return ValueTask.FromException(error);
+                }
+                finally
+                {
+                    currentFlow.Dispose();
+                }
             }
             releaseAcceptedWorkHere = true;
         }
+        ValueTask pending;
         try
         {
-            switch (header.Kind)
+            pending = header.Kind switch
             {
-                case ZLinkMessageKind.Command:
-                    await commandPipeline
-                        .DispatchAsync(
-                            channelName,
-                            payload,
-                            header,
-                            cancellationToken,
-                            metadata,
-                            receivedAt: receivedAt,
-                            serverRid: serverRidHex
-                        )
-                        .ConfigureAwait(false);
-                    break;
-                case ZLinkMessageKind.Request:
-                    await requestPipeline
-                        .DispatchAsync(
-                            channelName,
-                            payload,
-                            header,
-                            (Self: this, replyGate, router, received, header),
-                            static (s, replyHeader, reply, replyType) =>
-                            {
-                                s.Self.Reply(
-                                    s.replyGate,
-                                    s.router,
-                                    s.received,
-                                    s.header,
-                                    replyHeader,
-                                    reply,
-                                    replyType
-                                );
-                                return ValueTask.CompletedTask;
-                            },
-                            static (s, errorHeader) =>
-                            {
-                                s.Self.Reply(
-                                    s.replyGate,
-                                    s.router,
-                                    s.received,
-                                    s.header,
-                                    errorHeader,
-                                    null,
-                                    null
-                                );
-                                return ValueTask.CompletedTask;
-                            },
-                            cancellationToken,
-                            metadata,
-                            receivedAt: receivedAt,
-                            serverRid: serverRidHex
-                        )
-                        .ConfigureAwait(false);
-                    break;
+                ZLinkMessageKind.Command => commandPipeline.DispatchAsync(
+                    channelName,
+                    payload,
+                    header,
+                    cancellationToken,
+                    metadata,
+                    receivedAt: receivedAt,
+                    serverRid: serverRidHex
+                ),
+                ZLinkMessageKind.Request => requestPipeline.DispatchAsync(
+                    channelName,
+                    payload,
+                    header,
+                    (Self: this, replyGate, router, received, header),
+                    static (s, replyHeader, reply, replyType) =>
+                    {
+                        s.Self.Reply(
+                            s.replyGate,
+                            s.router,
+                            s.received,
+                            s.header,
+                            replyHeader,
+                            reply,
+                            replyType
+                        );
+                        return ValueTask.CompletedTask;
+                    },
+                    static (s, errorHeader) =>
+                    {
+                        s.Self.Reply(
+                            s.replyGate,
+                            s.router,
+                            s.received,
+                            s.header,
+                            errorHeader,
+                            null,
+                            null
+                        );
+                        return ValueTask.CompletedTask;
+                    },
+                    cancellationToken,
+                    metadata,
+                    receivedAt: receivedAt,
+                    serverRid: serverRidHex
+                ),
+                _ => ValueTask.CompletedTask,
+            };
+        }
+        catch (Exception error)
+        {
+            try
+            {
+                if (releaseAcceptedWorkHere)
+                    identity!.EndAcceptedWork();
             }
+            finally
+            {
+                currentFlow.Dispose();
+            }
+            return ValueTask.FromException(error);
+        }
+
+        if (pending.IsCompletedSuccessfully)
+        {
+            pending.GetAwaiter().GetResult();
+            try
+            {
+                if (releaseAcceptedWorkHere)
+                    identity!.EndAcceptedWork();
+            }
+            finally
+            {
+                currentFlow.Dispose();
+            }
+            return ValueTask.CompletedTask;
+        }
+
+        return AwaitDispatchCompletionAsync(
+            pending,
+            currentFlow,
+            identity,
+            releaseAcceptedWorkHere
+        );
+    }
+
+    private static async ValueTask AwaitDispatchCompletionAsync(
+        ValueTask pending,
+        ZLinkFlowContext.Scope currentFlow,
+        ZLinkClientServerServerIdentity? identity,
+        bool releaseAcceptedWorkHere
+    )
+    {
+        try
+        {
+            await pending.ConfigureAwait(false);
         }
         finally
         {
-            if (releaseAcceptedWorkHere)
-                identity!.EndAcceptedWork();
+            try
+            {
+                if (releaseAcceptedWorkHere)
+                    identity!.EndAcceptedWork();
+            }
+            finally
+            {
+                currentFlow.Dispose();
+            }
         }
     }
 
@@ -227,10 +298,30 @@ internal sealed class ZLinkClientServerDispatcher(
     {
         try
         {
-            var payload = received.IsSinglePart
-                ? ZLinkEnvelopeCodec.DecodeChannelRecord(received.FirstPart())
-                : ZLinkEnvelopeCodec.DecodeChannelRecord(received.Parts);
-            return (ZLinkEnvelopeCodec.DecodeHeader(payload, flowCaptureEnabled()), null, payload);
+            ZLinkRecordView record;
+            ReadOnlySpan<byte> head;
+            var ok = received.IsSinglePart
+                ? ZLinkRecordCodec.TryRead(
+                    received.FirstPart(),
+                    ZLinkRecordKind.Channel,
+                    out record,
+                    out head,
+                    out _
+                )
+                : ZLinkRecordCodec.TryRead(
+                    received.Parts,
+                    ZLinkRecordKind.Channel,
+                    out record,
+                    out head,
+                    out _
+                );
+            if (!ok)
+                throw ZLinkEnvelopeCodec.MissingHeader();
+            return (
+                ZLinkEnvelopeCodec.DecodeHeader(head, flowCaptureEnabled()),
+                null,
+                record.AsChannelPayload()
+            );
         }
         catch (ZLinkEnvelopeProtocolException error)
         {
@@ -246,8 +337,21 @@ internal sealed class ZLinkClientServerDispatcher(
     {
         try
         {
-            var payload = ZLinkEnvelopeCodec.DecodeChannelRecord(parts);
-            return (ZLinkEnvelopeCodec.DecodeHeader(payload, flowCaptureEnabled()), null, payload);
+            if (
+                !ZLinkRecordCodec.TryRead(
+                    parts,
+                    ZLinkRecordKind.Channel,
+                    out var record,
+                    out var head,
+                    out _
+                )
+            )
+                throw ZLinkEnvelopeCodec.MissingHeader();
+            return (
+                ZLinkEnvelopeCodec.DecodeHeader(head, flowCaptureEnabled()),
+                null,
+                record.AsChannelPayload()
+            );
         }
         catch (ZLinkEnvelopeProtocolException error)
         {

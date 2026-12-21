@@ -1073,13 +1073,22 @@ internal static class ZLinkEnvelopeCodec
     )
     {
         EnsurePart(parts, 1, "body");
-        var body = parts.GetSpan(1);
+        return DecodeBody(parts.GetSpan(1), bodyType, contentType, codecs);
+    }
+
+    internal static object? DecodeBody(
+        ReadOnlySpan<byte> body,
+        Type bodyType,
+        string? contentType,
+        ZLinkCodecRegistryBuilder? codecs
+    )
+    {
         var serializer = ResolveReceivedSerializer(contentType, codecs);
 
         if (bodyType == typeof(Message))
             return Message.From(body);
         if (bodyType == typeof(ZLinkMessage))
-            return ZLinkMessage.FromEncoded(contentType, body.ToArray(), codecs);
+            return ZLinkMessage.FromEncoded(contentType ?? DefaultContentType, body.ToArray(), codecs);
         if (bodyType == typeof(ReadOnlyMemory<byte>))
             return (ReadOnlyMemory<byte>)body.ToArray();
         if (body.IsEmpty)

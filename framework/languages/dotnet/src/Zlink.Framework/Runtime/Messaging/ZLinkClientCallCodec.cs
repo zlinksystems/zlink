@@ -93,15 +93,20 @@ internal static class ZLinkClientCallCodec
         string? errorMessageArgument = null
     )
     {
+        _ = emptyMessage;
         try
         {
-            ZLinkMultipartPayloadView payload;
-            try
+            if (
+                !ZLinkRecordCodec.TryRead(
+                    reply,
+                    ZLinkRecordKind.Channel,
+                    out _,
+                    out var head,
+                    out var payload
+                )
+            )
             {
-                payload = ZLinkEnvelopeCodec.DecodeChannelRecord(reply);
-            }
-            catch (ZLinkEnvelopeProtocolException error)
-            {
+                var error = ZLinkEnvelopeCodec.MissingHeader();
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.ProtocolError,
                     error.Message,
@@ -109,13 +114,12 @@ internal static class ZLinkClientCallCodec
                 );
             }
 
-            return ZLinkEnvelopeReplyDecoder.Decode<TReply>(
-                reply,
-                emptyMessage,
+            return ZLinkEnvelopeReplyDecoder.DecodeFromSpans<TReply>(
+                head,
+                payload,
                 errorMessage,
                 codecs,
                 validateFlow,
-                payload,
                 errorMessageArgument
             );
         }
@@ -172,6 +176,62 @@ internal static class ZLinkClientCallCodec
 
 internal static class ZLinkEnvelopeReplyDecoder
 {
+    internal static TReply DecodeFromSpans<TReply>(
+        ReadOnlySpan<byte> head,
+        ReadOnlySpan<byte> body,
+        string errorMessage,
+        ZLinkCodecRegistryBuilder? codecs,
+        bool validateFlow = true,
+        string? errorMessageArgument = null
+    )
+    {
+        ZLinkEnvelopeHeader replyHeader;
+        try
+        {
+            replyHeader = ZLinkEnvelopeCodec.DecodeHeader(head, validateFlow);
+        }
+        catch (ZLinkFrameworkException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ProtocolError,
+                "Reply envelope is malformed.",
+                innerException: exception
+            );
+        }
+        ValidateReplyHeader(replyHeader, errorMessage, errorMessageArgument);
+
+        try
+        {
+            var decoded = ZLinkEnvelopeCodec.DecodeBody(
+                body,
+                typeof(TReply),
+                replyHeader.ContentType,
+                codecs
+            );
+            return (TReply?)decoded
+                ?? throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.ProtocolError,
+                    "Reply body is null."
+                );
+        }
+        catch (ZLinkFrameworkException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ProtocolError,
+                "Reply body could not be decoded.",
+                innerException: exception
+            );
+        }
+    }
+
     public static TReply Decode<TReply>(
         IReadOnlyList<Message> reply,
         string emptyMessage,
@@ -205,17 +265,7 @@ internal static class ZLinkEnvelopeReplyDecoder
                 innerException: exception
             );
         }
-        if (replyHeader.Kind == ZLinkMessageKind.Error)
-            throw ZLinkEnvelopeErrorMapper.CreateException(
-                replyHeader,
-                errorMessage,
-                errorMessageArgument
-            );
-        if (replyHeader.Kind != ZLinkMessageKind.Response)
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.ProtocolError,
-                $"Reply envelope kind '{replyHeader.Kind}' is not a response."
-            );
+        ValidateReplyHeader(replyHeader, errorMessage, errorMessageArgument);
         if (partCount < 2)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.ProtocolError,
@@ -255,6 +305,25 @@ internal static class ZLinkEnvelopeReplyDecoder
                 innerException: exception
             );
         }
+    }
+
+    private static void ValidateReplyHeader(
+        ZLinkEnvelopeHeader replyHeader,
+        string errorMessage,
+        string? errorMessageArgument
+    )
+    {
+        if (replyHeader.Kind == ZLinkMessageKind.Error)
+            throw ZLinkEnvelopeErrorMapper.CreateException(
+                replyHeader,
+                errorMessage,
+                errorMessageArgument
+            );
+        if (replyHeader.Kind != ZLinkMessageKind.Response)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ProtocolError,
+                $"Reply envelope kind '{replyHeader.Kind}' is not a response."
+            );
     }
 }
 

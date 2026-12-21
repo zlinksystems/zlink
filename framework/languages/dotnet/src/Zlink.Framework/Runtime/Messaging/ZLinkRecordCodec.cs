@@ -11,14 +11,13 @@ internal enum ZLinkRecordKind : byte
     Channel = 2,
 }
 
-internal readonly record struct ZLinkRecordView(Message Message, int HeadLength)
+internal readonly record struct ZLinkRecordView(Message Message, int HeadLength, int PayloadLength)
 {
     internal int PayloadOffset => ZLinkRecordCodec.PrefixSize + HeadLength;
     internal ReadOnlySpan<byte> Head =>
         Message.AsReadOnlySpan().Slice(ZLinkRecordCodec.PrefixSize, HeadLength);
     internal ReadOnlySpan<byte> Payload => Message.AsReadOnlySpan()[PayloadOffset..];
     internal bool HasPayload { get; init; }
-    internal int PayloadLength => Message.Size - PayloadOffset;
 
     internal ZLinkMultipartPayloadView AsChannelPayload() =>
         new(
@@ -38,30 +37,53 @@ internal static class ZLinkRecordCodec
         IReadOnlyList<Message> parts,
         ZLinkRecordKind expected,
         out ZLinkRecordView view
+    ) => TryRead(parts, expected, out view, out _, out _);
+
+    internal static bool TryRead(
+        IReadOnlyList<Message> parts,
+        ZLinkRecordKind expected,
+        out ZLinkRecordView view,
+        out ReadOnlySpan<byte> head,
+        out ReadOnlySpan<byte> payload
     )
     {
         if (parts.Count != 1)
         {
             view = default;
+            head = default;
+            payload = default;
             return false;
         }
-        return TryRead(parts[0], expected, out view);
+        return TryRead(parts[0], expected, out view, out head, out payload);
     }
 
     internal static bool TryRead(
         Message message,
         ZLinkRecordKind expected,
         out ZLinkRecordView view
+    ) => TryRead(message, expected, out view, out _, out _);
+
+    internal static bool TryRead(
+        Message message,
+        ZLinkRecordKind expected,
+        out ZLinkRecordView view,
+        out ReadOnlySpan<byte> head,
+        out ReadOnlySpan<byte> payload
     )
     {
         view = default;
+        head = default;
+        payload = default;
         var bytes = message.AsReadOnlySpan();
         if (bytes.Length < PrefixSize || bytes[0] != (byte)expected)
             return false;
         var headLength = BinaryPrimitives.ReadUInt32BigEndian(bytes[1..]);
         if (headLength > bytes.Length - PrefixSize)
             return false;
-        view = new(message, (int)headLength);
+        var headSize = (int)headLength;
+        head = bytes.Slice(PrefixSize, headSize);
+        payload = bytes[(PrefixSize + headSize)..];
+        view = new(message, headSize, payload.Length);
         return true;
     }
 
@@ -80,9 +102,12 @@ internal static class ZLinkRecordCodec
         ReadOnlySpan<byte> payload = default
     )
     {
-        var message = Allocate(kind, head.Length, payload.Length);
-        head.CopyTo(message.AsSpan()[PrefixSize..]);
-        payload.CopyTo(message.AsSpan()[(PrefixSize + head.Length)..]);
+        var message = Message.Allocate(checked(PrefixSize + head.Length + payload.Length));
+        var bytes = message.AsSpan();
+        bytes[0] = (byte)kind;
+        BinaryPrimitives.WriteUInt32BigEndian(bytes[1..], (uint)head.Length);
+        head.CopyTo(bytes[PrefixSize..]);
+        payload.CopyTo(bytes[(PrefixSize + head.Length)..]);
         return message;
     }
 

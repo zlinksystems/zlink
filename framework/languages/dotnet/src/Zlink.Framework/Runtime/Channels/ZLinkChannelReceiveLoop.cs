@@ -452,28 +452,49 @@ internal sealed class ZLinkChannelReceiveLoop(
             }
         }
 
-        internal async ValueTask DispatchAsync(
+        internal ValueTask DispatchAsync(
             ClientServerDispatchWork work,
             CancellationToken cancellationToken
         )
         {
+            var invocation = ZLinkApplicationJobQueueInvocation.Enter(work.Admission);
+            ValueTask pending;
             try
             {
-                using var invocation = ZLinkApplicationJobQueueInvocation.Enter(work.Admission);
-                await dispatcher
-                    .DispatchAsync(
-                        channelName,
-                        router,
-                        work.Received,
-                        replyGate,
-                        cancellationToken,
-                        work.Envelope,
-                        work.ReceivedAt,
-                        identity,
-                        _resolvePeerAddress,
-                        acceptedAtReceive: work.Accepted
-                    )
-                    .ConfigureAwait(false);
+                pending = dispatcher.DispatchAsync(
+                    channelName,
+                    router,
+                    work.Received,
+                    replyGate,
+                    cancellationToken,
+                    work.Envelope,
+                    work.ReceivedAt,
+                    identity,
+                    _resolvePeerAddress,
+                    acceptedAtReceive: work.Accepted
+                );
+            }
+            catch (Exception error)
+            {
+                FinishDispatch(invocation, work);
+                return ValueTask.FromException(error);
+            }
+
+            if (pending.IsCompletedSuccessfully)
+            {
+                pending.GetAwaiter().GetResult();
+                FinishDispatch(invocation, work);
+                return ValueTask.CompletedTask;
+            }
+
+            return AwaitDispatchAsync(pending, invocation, work);
+        }
+
+        private void FinishDispatch(IDisposable invocation, ClientServerDispatchWork work)
+        {
+            try
+            {
+                invocation.Dispose();
             }
             finally
             {
@@ -486,6 +507,22 @@ internal sealed class ZLinkChannelReceiveLoop(
                     if (work.Accepted)
                         identity.EndAcceptedWork();
                 }
+            }
+        }
+
+        private async ValueTask AwaitDispatchAsync(
+            ValueTask pending,
+            IDisposable invocation,
+            ClientServerDispatchWork work
+        )
+        {
+            try
+            {
+                await pending.ConfigureAwait(false);
+            }
+            finally
+            {
+                FinishDispatch(invocation, work);
             }
         }
     }
