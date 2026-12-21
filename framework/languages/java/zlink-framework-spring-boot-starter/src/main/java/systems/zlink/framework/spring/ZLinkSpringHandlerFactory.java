@@ -97,7 +97,9 @@ final class ZLinkSpringHandlerFactory
                     "org.springframework.context.annotation.CommonAnnotationBeanPostProcessor",
                     "org.springframework.beans.factory.annotation.AutowiredAnnotationBeanPostProcessor",
                     "org.springframework.context.annotation.ConfigurationClassPostProcessor$ImportAwareBeanPostProcessor",
-                    "org.springframework.beans.factory.annotation.InitDestroyAnnotationBeanPostProcessor");
+                    "org.springframework.beans.factory.annotation.InitDestroyAnnotationBeanPostProcessor",
+                    "org.springframework.boot.context.properties.ConfigurationPropertiesBindingPostProcessor",
+                    "org.springframework.aop.framework.autoproxy.InfrastructureAdvisorAutoProxyCreator");
     private static final ClassValue<HandlerMetadata> HANDLER_METADATA =
             new ClassValue<>() {
                 @Override
@@ -636,9 +638,12 @@ final class ZLinkSpringHandlerFactory
 
     private boolean isKnownSingletonDependency(String beanName, Class<?> dependencyType) {
         if (!(beanFactory instanceof ConfigurableListableBeanFactory configurable)
-                || !configurable.isSingleton(beanName)
-                || !configurable.containsBeanDefinition(beanName)) {
+                || !configurable.isSingleton(beanName)) {
             return false;
+        }
+        if (!configurable.containsBeanDefinition(beanName)) {
+            Class<?> candidateType = configurable.getType(beanName, false);
+            return candidateType != null && dependencyType.isAssignableFrom(candidateType);
         }
         var definition = configurable.getBeanDefinition(beanName);
         if (!(definition instanceof AbstractBeanDefinition abstractDefinition)) {

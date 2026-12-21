@@ -1547,11 +1547,134 @@ final class ZLinkSpringHandlerFactoryTest {
                 } finally {
                     java.nio.file.Files.deleteIfExists(jfrFile);
                 }
+        assertEquals(
+                0L,
+                beanWrapperAllocations,
+                "plain singleton handler must not allocate BeanWrapperImpl on each"
+                        + " dispatch");
+            }
+        }
+    }
+
+    @Test
+    void springBootStyleRegisterSingletonWithStandardBppsSkipsBeanWrapperImplAllocation()
+            throws Exception {
+        var javaBin =
+                ProcessHandle.current()
+                        .info()
+                        .command()
+                        .orElse(
+                                java.nio.file.Path.of(
+                                                System.getProperty("java.home"), "bin", "java")
+                                        .toString());
+        var process =
+                new ProcessBuilder(
+                                javaBin,
+                                "-XX:-UseTLAB",
+                                "-XX:-DoEscapeAnalysis",
+                                "-XX:ActiveProcessorCount=2",
+                                "-cp",
+                                System.getProperty("java.class.path"),
+                                SpringBootStyleBeanWrapperProbe.class.getName())
+                        .redirectErrorStream(true)
+                        .start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        int exitCode = process.waitFor();
+        assertEquals(0, exitCode, output);
+    }
+
+    public static final class SpringBootStyleBeanWrapperProbe {
+        public static void main(String[] args) throws Exception {
+            try (var context = new AnnotationConfigApplicationContext()) {
+                var dependency = new ActivationDependency();
+                context.getDefaultListableBeanFactory()
+                        .registerSingleton("activationDependency", dependency);
+                org.springframework.boot.context.properties
+                        .ConfigurationPropertiesBindingPostProcessor.register(
+                        context.getDefaultListableBeanFactory());
+                try {
+                    Class<?> autoProxy =
+                            Class.forName(
+                                    "org.springframework.aop.framework.autoproxy"
+                                            + ".InfrastructureAdvisorAutoProxyCreator");
+                    context.getDefaultListableBeanFactory()
+                            .registerBeanDefinition(
+                                    "org.springframework.aop.config.internalAutoProxyCreator",
+                                    new RootBeanDefinition(autoProxy));
+                } catch (ClassNotFoundException ignored) {
+                    // spring-aop is not on every standalone unit-test classpath.
+                }
+                context.refresh();
+                var services =
+                        ZLinkHandlerActivator.services(
+                                new ZLinkSpringHandlerFactory(context.getBeanFactory()));
+                services.prepare(PlainSingletonRequestHandler.class);
+
+                PlainSingletonRequestHandler previous = null;
+                for (int index = 0; index < 10; index++) {
+                    var activation =
+                            ZLinkHandlerInstanceOwner.openActivation(
+                                    services, PlainSingletonRequestHandler.class);
+                    var handler =
+                            (PlainSingletonRequestHandler)
+                                    ZLinkHandlerInstanceOwner.createSingle(
+                                            activation, PlainSingletonRequestHandler.class);
+                    assertSame(dependency, handler.dependency);
+                    if (previous != null) {
+                        assertNotSame(previous, handler);
+                    }
+                    ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
+                    previous = handler;
+                }
+
+                java.nio.file.Path jfrFile =
+                        java.nio.file.Files.createTempFile("zlink-sb-beanwrapper-", ".jfr");
+                long beanWrapperAllocations = 0L;
+                try {
+                    try (var recording = new jdk.jfr.Recording()) {
+                        recording.enable("jdk.ObjectAllocationOutsideTLAB");
+                        recording.start();
+                        try {
+                            for (int index = 0; index < 100; index++) {
+                                var activation =
+                                        ZLinkHandlerInstanceOwner.openActivation(
+                                                services, PlainSingletonRequestHandler.class);
+                                var handler =
+                                        (PlainSingletonRequestHandler)
+                                                ZLinkHandlerInstanceOwner.createSingle(
+                                                        activation,
+                                                        PlainSingletonRequestHandler.class);
+                                assertSame(dependency, handler.dependency);
+                                assertNotSame(previous, handler);
+                                ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
+                                previous = handler;
+                            }
+                        } finally {
+                            recording.stop();
+                            recording.dump(jfrFile);
+                        }
+                    }
+                    try (var reader = new jdk.jfr.consumer.RecordingFile(jfrFile)) {
+                        while (reader.hasMoreEvents()) {
+                            var event = reader.readEvent();
+                            if (event.getEventType()
+                                            .getName()
+                                            .equals("jdk.ObjectAllocationOutsideTLAB")
+                                    && event.getClass("objectClass")
+                                            .getName()
+                                            .equals("org.springframework.beans.BeanWrapperImpl")) {
+                                beanWrapperAllocations++;
+                            }
+                        }
+                    }
+                } finally {
+                    java.nio.file.Files.deleteIfExists(jfrFile);
+                }
                 assertEquals(
                         0L,
                         beanWrapperAllocations,
-                        "plain singleton handler must not allocate BeanWrapperImpl on each"
-                                + " dispatch");
+                        "Spring Boot registerSingleton + standard BPPs must not allocate"
+                                + " BeanWrapperImpl on each dispatch");
             }
         }
     }
