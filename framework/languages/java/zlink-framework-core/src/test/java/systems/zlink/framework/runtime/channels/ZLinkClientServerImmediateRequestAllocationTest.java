@@ -97,6 +97,9 @@ public final class ZLinkClientServerImmediateRequestAllocationTest {
 
                 String observeFrame =
                         ZLinkClientServerClientRuntime.class.getName() + ".observeImmediateRequest";
+                String acceptFrame =
+                        ZLinkClientServerClientRuntime.class.getName()
+                                + "$ImmediateRequestState.accept";
                 String stateClass =
                         ZLinkClientServerClientRuntime.class.getName() + "$ImmediateRequestState";
                 String forwardCancelFrame =
@@ -105,6 +108,24 @@ public final class ZLinkClientServerImmediateRequestAllocationTest {
                                 + ".forwardCancellation";
                 String uniWhenCompleteStageFrame =
                         CompletableFuture.class.getName() + ".uniWhenCompleteStage";
+                String replyFrame =
+                        ZLinkChannelDispatchReporter.class.getName()
+                                + ".replyRegisteredPayloadAndClose";
+                String headerEncodingClass =
+                        systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.class
+                                        .getName()
+                                + "$HeaderEncoding";
+                String envelopeClass =
+                        systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.class
+                                .getName();
+                String recordCodecClass =
+                        systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec.class
+                                .getName();
+                String invokerClass = ZLinkChannelHandlerInvoker.class.getName();
+                String invokeRequestFrame = invokerClass + ".invokeRequestHandler";
+                String runtimeClass = ZLinkClientServerClientRuntime.class.getName();
+                String messageClass = systems.zlink.contracts.messaging.Message.class.getName();
+
                 long stateAllocs =
                         JfrAllocations.count(
                                 events,
@@ -123,11 +144,67 @@ public final class ZLinkClientServerImmediateRequestAllocationTest {
                                                 && (e.frames().contains(uniWhenCompleteStageFrame)
                                                         || "java.util.concurrent.CompletableFuture$UniWhenComplete"
                                                                 .equals(e.type())));
+                long immediateAcceptLambdas =
+                        JfrAllocations.count(
+                                events,
+                                e ->
+                                        e.type().startsWith(runtimeClass)
+                                                && e.type().contains("$$Lambda")
+                                                && e.frames().contains(acceptFrame));
+                long replyMessageAllocs =
+                        JfrAllocations.count(
+                                events,
+                                e ->
+                                        messageClass.equals(e.type())
+                                                && e.frames().contains(replyFrame));
+                long replyHeaderEncodingAllocs =
+                        JfrAllocations.count(
+                                events,
+                                e ->
+                                        headerEncodingClass.equals(e.type())
+                                                && e.frames().contains(replyFrame));
+                long replyCodecLambdas =
+                        JfrAllocations.count(
+                                events,
+                                e ->
+                                        e.type().contains("$$Lambda")
+                                                && (e.type().startsWith(envelopeClass)
+                                                        || e.type().startsWith(recordCodecClass))
+                                                && e.frames().contains(replyFrame));
+                long invokeRequestCfAllocs =
+                        JfrAllocations.count(
+                                events,
+                                e ->
+                                        CompletableFuture.class.getName().equals(e.type())
+                                                && e.frames().contains(invokeRequestFrame));
+                long invokeRequestLambdas =
+                        JfrAllocations.count(
+                                events,
+                                e ->
+                                        e.type().startsWith(invokerClass)
+                                                && e.type().contains("$$Lambda")
+                                                && e.frames().contains(invokeRequestFrame));
+
                 System.out.printf(
                         "IMMEDIATE_REQ samples=%d immediateRequestState=%d"
                                 + " observeImmediateRequest_AtomicBoolean=%d"
-                                + " forwardCancellation_whenComplete=%d%n",
-                        SAMPLES, stateAllocs, atomicBooleanAllocs, forwardCancelWhenComplete);
+                                + " forwardCancellation_whenComplete=%d"
+                                + " immediateAcceptLambdas=%d"
+                                + " replyMessageAllocs=%d"
+                                + " replyHeaderEncodingAllocs=%d"
+                                + " replyCodecLambdas=%d"
+                                + " invokeRequestCfAllocs=%d"
+                                + " invokeRequestLambdas=%d%n",
+                        SAMPLES,
+                        stateAllocs,
+                        atomicBooleanAllocs,
+                        forwardCancelWhenComplete,
+                        immediateAcceptLambdas,
+                        replyMessageAllocs,
+                        replyHeaderEncodingAllocs,
+                        replyCodecLambdas,
+                        invokeRequestCfAllocs,
+                        invokeRequestLambdas);
                 assertTrue(
                         stateAllocs >= SAMPLES,
                         "expected at least "
@@ -142,6 +219,37 @@ public final class ZLinkClientServerImmediateRequestAllocationTest {
                         0,
                         forwardCancelWhenComplete,
                         "forwardCancellation must allocate 0 whenComplete fallback stages");
+                assertEquals(
+                        0,
+                        immediateAcceptLambdas,
+                        "ImmediateRequestState.accept must allocate 0 capturing lambdas");
+                assertTrue(
+                        replyMessageAllocs >= SAMPLES,
+                        "expected positive control reply Message allocations >= "
+                                + SAMPLES
+                                + ", got "
+                                + replyMessageAllocs);
+                assertEquals(
+                        0,
+                        replyHeaderEncodingAllocs,
+                        "replyRegisteredPayloadAndClose must allocate 0 HeaderEncoding instances");
+                assertEquals(
+                        0,
+                        replyCodecLambdas,
+                        "replyRegisteredPayloadAndClose must allocate 0 Envelope/RecordCodec"
+                                + " lambdas");
+                assertTrue(
+                        invokeRequestCfAllocs >= SAMPLES,
+                        "expected positive control invokeRequestHandler CompletableFuture"
+                                + " allocations >= "
+                                + SAMPLES
+                                + ", got "
+                                + invokeRequestCfAllocs);
+                assertEquals(
+                        0,
+                        invokeRequestLambdas,
+                        "invokeRequestHandler must allocate 0 ZLinkChannelHandlerInvoker lambdas"
+                                + " on sync completed futures");
             }
         }
     }

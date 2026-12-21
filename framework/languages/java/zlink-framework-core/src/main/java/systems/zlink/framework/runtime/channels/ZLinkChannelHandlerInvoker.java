@@ -191,18 +191,33 @@ final class ZLinkChannelHandlerInvoker {
                             contentTypeFor(registration.requestType(), wireContentType),
                             metadata,
                             receivedAt);
-            return this.<Object>invokeWithFilters(
+            CompletionStage<Object> stage =
+                    this.<Object>invokeWithFilters(
                             ZLinkHandlerDispatchKind.CHANNEL_REQUEST,
                             context,
                             registration.handlerType(),
                             registration.invocation(),
                             request,
                             beforeHandler,
-                            null)
-                    .thenApply(
-                            reply ->
-                                    ZLinkMessagePayloads.retained(
-                                            serializer, reply, registration.replyType()));
+                            null);
+            if (isCompletedExactFuture(stage)) {
+                CompletableFuture<Object> completed = (CompletableFuture<Object>) stage;
+                if (completed.isCompletedExceptionally()) {
+                    return (CompletionStage<ZLinkFrameworkMultipartView>)
+                            (CompletionStage<?>) completed;
+                }
+                try {
+                    return CompletableFuture.completedFuture(
+                            ZLinkMessagePayloads.retained(
+                                    serializer, completed.resultNow(), registration.replyType()));
+                } catch (RuntimeException | Error failure) {
+                    return CompletableFuture.failedFuture(failure);
+                }
+            }
+            return stage.thenApply(
+                    reply ->
+                            ZLinkMessagePayloads.retained(
+                                    serializer, reply, registration.replyType()));
         } catch (RuntimeException ex) {
             return CompletableFuture.failedFuture(ex);
         }
@@ -461,9 +476,7 @@ final class ZLinkChannelHandlerInvoker {
                 stage =
                         invokeHandlerCore(
                                 handler, invocation, message, context, beforeHandler, mapper);
-                if (!(stage != null
-                        && stage.getClass() == CompletableFuture.class
-                        && ((CompletableFuture<?>) stage).isDone())) {
+                if (!isCompletedExactFuture(stage)) {
                     return stage.whenComplete(
                             (ignored, failure) ->
                                     ZLinkHandlerInstanceOwner.closeSingle(activation, handler));
@@ -541,6 +554,12 @@ final class ZLinkChannelHandlerInvoker {
         } catch (RuntimeException ex) {
             return CompletableFuture.failedFuture(ex);
         }
+    }
+
+    private static boolean isCompletedExactFuture(CompletionStage<?> stage) {
+        return stage != null
+                && stage.getClass() == CompletableFuture.class
+                && ((CompletableFuture<?>) stage).isDone();
     }
 
     private static <T> CompletionStage<T> invokeHandlerCore(

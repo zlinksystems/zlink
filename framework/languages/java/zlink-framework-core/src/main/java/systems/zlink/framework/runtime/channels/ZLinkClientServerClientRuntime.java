@@ -460,7 +460,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
 
     private static final class ImmediateRequestState<TReply>
             extends ZLinkCompletionBridge.CancellationFuture<TReply>
-            implements BiConsumer<List<Message>, Throwable> {
+            implements BiConsumer<List<Message>, Throwable>, Runnable {
         private static final VarHandle TERMINAL_RECORDED;
 
         static {
@@ -481,6 +481,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         private final long startedNanos;
         private final ZLinkFlowContext.State ambientFlow;
         private final BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook;
+        private List<Message> replyParts;
+        private Throwable replyError;
         private volatile int terminalRecorded;
 
         private ImmediateRequestState(
@@ -560,7 +562,18 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
 
         @Override
         public void accept(List<Message> replyParts, Throwable error) {
-            ZLinkServiceCompletionDispatcher.execute(() -> deliver(replyParts, error));
+            this.replyParts = replyParts;
+            this.replyError = error;
+            ZLinkServiceCompletionDispatcher.execute(this);
+        }
+
+        @Override
+        public void run() {
+            List<Message> parts = replyParts;
+            Throwable error = replyError;
+            replyParts = null;
+            replyError = null;
+            deliver(parts, error);
         }
 
         private void deliver(List<Message> replyParts, Throwable error) {

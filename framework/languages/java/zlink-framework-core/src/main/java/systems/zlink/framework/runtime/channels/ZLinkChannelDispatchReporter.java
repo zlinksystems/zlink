@@ -54,10 +54,28 @@ final class ZLinkChannelDispatchReporter {
             ZLinkChannelEnvelope.PreparedNames channelNames,
             ZLinkChannelEnvelope.PreparedNames names,
             ZLinkDispatchErrorSurface surface) {
-        replyRawMessageAndClose(
-                received,
-                encodeReplyMessage(
-                        surface, replyParts(header, reply, channelNames, names, codecs)));
+        Message message;
+        if (surface == ZLinkDispatchErrorSurface.CHANNEL && header != null) {
+            try {
+                message =
+                        ZLinkChannelEnvelope.encodeChannelRecord(
+                                ZLinkChannelEnvelope.reply(header),
+                                reply,
+                                channelNames,
+                                names,
+                                codecs == null
+                                        ? null
+                                        : codecs.envelopeContentNamesFor(header.contentType()));
+            } catch (RuntimeException | Error failure) {
+                reply.close();
+                throw failure;
+            }
+        } else {
+            message =
+                    encodeReplyMessage(
+                            surface, replyParts(header, reply, channelNames, names, codecs));
+        }
+        replyRawMessageAndClose(received, message);
     }
 
     static void onAdmissionRejected(
