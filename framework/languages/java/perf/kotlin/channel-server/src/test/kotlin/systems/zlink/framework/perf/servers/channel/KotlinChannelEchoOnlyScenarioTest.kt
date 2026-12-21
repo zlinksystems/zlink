@@ -273,12 +273,17 @@ class KotlinChannelEchoOnlyScenarioTest {
             submitThreadNames.add(Thread.currentThread().name)
             val admitted = CompletableFuture<Void>()
             val reply = CompletableFuture<PerfEchoReply>()
+            val listenerAttached = CountDownLatch(1)
+            val stage = TestRequestStage(admitted, reply, listenerAttached)
             firstIssued.countDown()
             completionWorker.execute {
+                // Ensure reply.whenComplete is registered before completing so the callback runs
+                // on completionWorker rather than synchronously on the submitting thread.
+                listenerAttached.await(2, TimeUnit.SECONDS)
                 reply.completeExceptionally(probe)
                 admitted.complete(null)
             }
-            TestRequestStage(admitted, reply)
+            stage
         }
 
         try {
@@ -483,20 +488,44 @@ class KotlinChannelEchoOnlyScenarioTest {
     ) : RuntimeException("thread-probe") {
         override val message: String
             get() {
-                calls.incrementAndGet()
-                threads.add(Thread.currentThread().threadId())
+                // CompletableFuture.wrapInCompletionException calls toString()->getMessage() on the
+                // completing thread; only record the thread that actually classifies the error.
+                val inRecordError =
+                    WALKER.walk { frames ->
+                        frames.anyMatch {
+                            it.className == Measurement::class.java.name &&
+                                it.methodName == "recordError"
+                        }
+                    }
+                if (inRecordError) {
+                    calls.incrementAndGet()
+                    threads.add(Thread.currentThread().threadId())
+                }
                 return "thread-probe"
             }
+
+        companion object {
+            private val WALKER: StackWalker = StackWalker.getInstance()
+        }
     }
 
     private class TestRequestStage<T>(
         private val admitted: CompletableFuture<Void>,
         reply: CompletableFuture<T>,
+        private val onWhenCompleteRegistered: CountDownLatch? = null,
     ) : CompletableFuture<T>(), ZLinkRequestStage<T> {
         init {
             reply.whenComplete { value, error ->
                 if (error == null) complete(value) else completeExceptionally(error)
             }
+        }
+
+        override fun whenComplete(
+            action: java.util.function.BiConsumer<in T, in Throwable>
+        ): CompletableFuture<T> {
+            val registered = super.whenComplete(action)
+            onWhenCompleteRegistered?.countDown()
+            return registered
         }
 
         override fun admitted(): CompletionStage<Void> = admitted
