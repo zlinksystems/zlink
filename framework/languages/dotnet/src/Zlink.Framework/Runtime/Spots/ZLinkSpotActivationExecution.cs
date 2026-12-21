@@ -825,7 +825,7 @@ internal abstract partial class ZLinkSpotActivation
             ownerLeaseGeneration: ownerLeaseGeneration,
             sourceNodeGeneration: requestSource.NodeGeneration,
             requestSource: requestSource,
-            deadlineUnixMs: originalOperation.DeadlineUnixMs
+            deadlineUnixMs: request ? originalOperation.DeadlineUnixMs : 0
         );
         var state = new DurableActivationDispatch(received, completion, originalOperation);
         int acceptedJournalLength;
@@ -1093,7 +1093,11 @@ internal abstract partial class ZLinkSpotActivation
         );
         return state =>
             state is DurableActivationDispatch pending
-            && (pending.Operation is null || pending.Operation.Value.DeadlineUnixMs > now);
+            && (
+                pending.Operation is null
+                || !pending.Operation.Value.IsRequest
+                || pending.Operation.Value.DeadlineUnixMs > now
+            );
     }
 
     internal Task PendingApplicationCompletion => _serial.PendingApplicationCompletion;
@@ -1785,7 +1789,7 @@ internal abstract partial class ZLinkSpotActivation
     )
     {
         if (
-            originalOperation is { } operation
+            originalOperation is { IsRequest: true } operation
             && operation.DeadlineUnixMs
                 <= checked(
                     (ulong)_runtime.Registration.TimeProvider.GetUtcNow().ToUnixTimeMilliseconds()
