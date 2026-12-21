@@ -399,7 +399,7 @@ void zlink::socket_base_t::submit_via_send_fc (
   send_fc_node_t *node_)
 {
     socket_lifecycle_coordinator_t &lifecycle = lifecycle_coordinator ();
-    if (!lifecycle.enter_public_api ()) {
+    if (!lifecycle.enter_public_send (false, false, NULL, NULL)) {
         node_->rc = -1;
         node_->err = errno;
         node_->fallback = false;
@@ -445,7 +445,7 @@ void zlink::socket_base_t::submit_via_send_fc (
             ++attempt;
     }
 
-    lifecycle.leave_public_api ();
+    lifecycle.leave_public_send (false, false);
 }
 
 int zlink::socket_base_t::send_complete_record (

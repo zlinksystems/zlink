@@ -496,7 +496,7 @@ void zlink::socket_lifecycle_coordinator_t::lock_public_api_sync ()
 bool zlink::socket_lifecycle_coordinator_t::try_lock_public_api_sync ()
 {
     uint64_t old = public_api_state.load (std::memory_order_acquire);
-    while ((old & public_api_sync_bit) == 0) {
+    while ((old & (public_api_sync_bit | public_api_multipart_bit)) == 0) {
         const uint64_t desired = old | public_api_sync_bit;
         if (public_api_state.compare_exchange_weak (
               old, desired, std::memory_order_acq_rel,

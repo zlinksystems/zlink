@@ -473,6 +473,172 @@ void test_hwm_backpressure_and_blocking_fallback ()
     test_context_socket_close_zero_linger (dealer);
     test_context_socket_close_zero_linger (router);
 }
+
+// Test 5: An FC waiter holding complete-record admission must block a
+// concurrent multipart start with EINVAL, and an active suspended multipart
+// must reject FC/single sends with EINVAL without breaking part 2.
+struct socket_lifecycle_probe_t : zlink::socket_base_t
+{
+    static zlink::socket_lifecycle_coordinator_t &coordinator (zlink::socket_base_t *s_)
+    {
+        using fn_t = zlink::socket_lifecycle_coordinator_t &(zlink::socket_base_t::*) ();
+        const fn_t fn = &socket_lifecycle_probe_t::lifecycle_coordinator;
+        return (s_->*fn) ();
+    }
+};
+
+void test_fc_waiter_blocks_interleaved_multipart ()
+{
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_socket (router, 64u * 1024u * 1024u);
+    configure_socket (dealer, 64u * 1024u * 1024u);
+
+    zlink_routing_id_t dealer_rid;
+    wait_ready_pair_dealer_router (dealer, router, "inproc://fc-mp-block", &dealer_rid);
+
+    zlink::socket_base_t *const dealer_core = as_socket_handle (dealer).socket;
+    TEST_ASSERT_NOT_NULL (dealer_core);
+
+    std::atomic<int> waiter_rc (-99);
+    std::atomic<int> waiter_err (0);
+
+    // 1. Hold sync so thread B enters submit_via_send_fc() and parks.
+    dealer_core->test_lock_public_api_sync ();
+    std::thread waiter ([dealer_core, &waiter_rc, &waiter_err] () {
+        zlink::msg_t msg;
+        TEST_ASSERT_EQUAL_INT (0, msg.init_size (sizeof (payload_t)));
+        payload_t p;
+        p.tid = 1;
+        p.seq = 42;
+        p.checksum = compute_checksum (p.tid, p.seq);
+        memcpy (msg.data (), &p, sizeof (p));
+        const int rc = dealer_core->send_complete_record (&msg, ZLINK_DONTWAIT);
+        waiter_err.store (rc == 0 ? 0 : errno, std::memory_order_release);
+        waiter_rc.store (rc, std::memory_order_release);
+        TEST_ASSERT_EQUAL_INT (0, msg.close ());
+    });
+
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+    while (dealer_core->test_send_fc_enqueued_count () < 1) {
+        TEST_ASSERT_TRUE_MESSAGE (std::chrono::steady_clock::now () < deadline,
+                                  "waiter did not enqueue into FC queue");
+        std::this_thread::yield ();
+    }
+
+    // 2. While B is parked in FC, starting a multipart sequence must fail with
+    // EINVAL. Use needs_sync_=false so the RED case (buggy admission) fails the
+    // assertion deterministically instead of self-deadlocking on sync_bit.
+    {
+        errno = 0;
+        zlink::socket_public_send_scope_t blocked_mp (
+          socket_lifecycle_probe_t::coordinator (dealer_core), false,
+          zlink::socket_send_admission_multipart);
+        const bool mp_acquired = blocked_mp.acquired ();
+        const int mp_err = errno;
+        if (mp_acquired) {
+            dealer_core->test_unlock_public_api_sync ();
+        }
+        TEST_ASSERT_FALSE_MESSAGE (mp_acquired,
+                                   "multipart start must be rejected while FC waiter is queued");
+        TEST_ASSERT_EQUAL_INT (EINVAL, mp_err);
+    }
+
+    // 3. Releasing sync allows waiter B to complete without message loss.
+    dealer_core->test_unlock_public_api_sync ();
+    waiter.join ();
+    TEST_ASSERT_EQUAL_INT (0, waiter_rc.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (0, waiter_err.load (std::memory_order_acquire));
+
+    {
+        const zlink_routing_id_t *src_rid = NULL;
+        uint64_t req_seq = 0;
+        zlink_msg_t parts[2];
+        size_t part_count = 0;
+        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK,
+                               zlink_router_recv (router, &src_rid, &req_seq, parts, 2, &part_count,
+                                                  ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT64 (1, part_count);
+        TEST_ASSERT_EQUAL_UINT64 (sizeof (payload_t), zlink_msg_size (&parts[0]));
+        payload_t p;
+        memcpy (&p, zlink_msg_data (&parts[0]), sizeof (p));
+        TEST_ASSERT_EQUAL_UINT32 (1, p.tid);
+        TEST_ASSERT_EQUAL_UINT32 (42, p.seq);
+        TEST_ASSERT_EQUAL_UINT32 (compute_checksum (1, 42), p.checksum);
+        zlink_multipart_close (parts, part_count);
+    }
+
+    // 4. Conversely, when a multipart sequence is active and suspended,
+    // try_lock_public_api_sync() and send_complete_record() must be rejected
+    // immediately with EINVAL without disturbing part 2.
+    {
+        std::optional<zlink::socket_public_send_scope_t> mp_scope;
+        TEST_ASSERT_TRUE (dealer_core->begin_public_send_scope (&mp_scope));
+        TEST_ASSERT_TRUE (mp_scope && mp_scope->acquired ());
+
+        zlink::msg_t part1;
+        TEST_ASSERT_EQUAL_INT (0, part1.init_size (sizeof (payload_t)));
+        payload_t p1;
+        p1.tid = 2;
+        p1.seq = 1;
+        p1.checksum = compute_checksum (p1.tid, p1.seq);
+        memcpy (part1.data (), &p1, sizeof (p1));
+        TEST_ASSERT_EQUAL_INT (0, dealer_core->send_scoped (&part1, ZLINK_SNDMORE, *mp_scope));
+        TEST_ASSERT_EQUAL_INT (0, part1.close ());
+
+        mp_scope->suspend_multipart_call ();
+
+        TEST_ASSERT_FALSE_MESSAGE (
+          socket_lifecycle_probe_t::coordinator (dealer_core).try_lock_public_api_sync (),
+          "try_lock_public_api_sync must reject while multipart is active");
+
+        zlink::msg_t single;
+        TEST_ASSERT_EQUAL_INT (0, single.init_size (sizeof (payload_t)));
+        memset (single.data (), 0x33, sizeof (payload_t));
+        errno = 0;
+        const int single_rc = dealer_core->send_complete_record (&single, ZLINK_DONTWAIT);
+        const int single_err = errno;
+        TEST_ASSERT_EQUAL_INT (-1, single_rc);
+        TEST_ASSERT_EQUAL_INT (EINVAL, single_err);
+        TEST_ASSERT_EQUAL_INT (0, single.close ());
+
+        TEST_ASSERT_TRUE (mp_scope->resume_multipart_call ());
+
+        zlink::msg_t part2;
+        TEST_ASSERT_EQUAL_INT (0, part2.init_size (sizeof (payload_t)));
+        payload_t p2;
+        p2.tid = 2;
+        p2.seq = 2;
+        p2.checksum = compute_checksum (p2.tid, p2.seq);
+        memcpy (part2.data (), &p2, sizeof (p2));
+        TEST_ASSERT_EQUAL_INT (0, dealer_core->send_scoped (&part2, 0, *mp_scope));
+        TEST_ASSERT_EQUAL_INT (0, part2.close ());
+    }
+
+    {
+        const zlink_routing_id_t *src_rid = NULL;
+        uint64_t req_seq = 0;
+        zlink_msg_t parts[2];
+        size_t part_count = 0;
+        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK,
+                               zlink_router_recv (router, &src_rid, &req_seq, parts, 2, &part_count,
+                                                  ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT64 (2, part_count);
+        payload_t r1, r2;
+        memcpy (&r1, zlink_msg_data (&parts[0]), sizeof (r1));
+        memcpy (&r2, zlink_msg_data (&parts[1]), sizeof (r2));
+        TEST_ASSERT_EQUAL_UINT32 (2, r1.tid);
+        TEST_ASSERT_EQUAL_UINT32 (1, r1.seq);
+        TEST_ASSERT_EQUAL_UINT32 (compute_checksum (2, 1), r1.checksum);
+        TEST_ASSERT_EQUAL_UINT32 (2, r2.tid);
+        TEST_ASSERT_EQUAL_UINT32 (2, r2.seq);
+        TEST_ASSERT_EQUAL_UINT32 (compute_checksum (2, 2), r2.checksum);
+        zlink_multipart_close (parts, part_count);
+    }
+
+    test_context_socket_close_zero_linger (dealer);
+    test_context_socket_close_zero_linger (router);
+}
 }
 
 int main ()
@@ -484,5 +650,6 @@ int main ()
     RUN_TEST (test_contention_batches_combined);
     RUN_TEST (test_concurrent_send_close_lifetime_safety);
     RUN_TEST (test_hwm_backpressure_and_blocking_fallback);
+    RUN_TEST (test_fc_waiter_blocks_interleaved_multipart);
     return UNITY_END ();
 }
