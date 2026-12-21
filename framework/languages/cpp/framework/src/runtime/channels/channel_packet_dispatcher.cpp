@@ -326,8 +326,8 @@ task_t<runtime::messaging::message_parts_t> dispatch_decoded_channel_message (
                 const std::string_view topic =
                   header.topic ? std::string_view (*header.topic) : std::string_view{};
                 auto pending = runtime.dispatch_request_in_handler (
-                  channel_name, topic, std::string_view (header.message_name),
-                  invocation_services, serializers, handlers, std::move (body),
+                  channel_name, topic, std::string_view (header.message_name), invocation_services,
+                  serializers, handlers, std::move (body),
                   make_inbound_context (channel_name, header, before_application_handler,
                                         received_at));
                 if (!pending.await_ready ()) {
@@ -353,8 +353,8 @@ task_t<runtime::messaging::message_parts_t> dispatch_decoded_channel_message (
                 const std::string_view topic =
                   header.topic ? std::string_view (*header.topic) : std::string_view{};
                 auto pending = runtime.dispatch_send_in_handler (
-                  channel_name, topic, std::string_view (header.message_name),
-                  invocation_services, serializers, handlers, std::move (body),
+                  channel_name, topic, std::string_view (header.message_name), invocation_services,
+                  serializers, handlers, std::move (body),
                   make_inbound_context (channel_name, header, before_application_handler,
                                         received_at));
                 if (!pending.await_ready ()) {

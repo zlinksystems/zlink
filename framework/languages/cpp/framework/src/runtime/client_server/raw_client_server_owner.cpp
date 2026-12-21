@@ -606,9 +606,8 @@ raw_client_server_server_t::validate_inbound_record (zlink::received_t &received
         return result;
     }
     std::optional<messaging::envelope_header_t> rejection_context;
-    auto decoded = messaging::envelope_codec_t{}.decode_header_view (result.wire.head,
-                                                                     capture_flow,
-                                                                     &rejection_context);
+    auto decoded = messaging::envelope_codec_t{}.decode_header_view (
+      result.wire.head, capture_flow, &rejection_context);
     if (!decoded) {
         const bool can_reply = has_reply_token && received.routing_id () && rejection_context
                                && rejection_context->can_correlate_reply ();
@@ -794,12 +793,9 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
                + " client=" + received.routing_id ()->to_string () + " reply_token="
                + (received.reply_token () ? std::string ("present") : std::string ("-"));
     });
-    client_server_record_t record{std::move (received),
-                                  std::move (envelope),
-                                  payload_offset,
-                                  payload_size,
-                                  std::move (application_permit),
-                                  {}};
+    client_server_record_t record{
+      std::move (received), std::move (envelope),           payload_offset,
+      payload_size,         std::move (application_permit), {}};
     if (application_records) {
         application_records->push_back (std::move (record));
         co_return client_server_pump_result_t::application;
