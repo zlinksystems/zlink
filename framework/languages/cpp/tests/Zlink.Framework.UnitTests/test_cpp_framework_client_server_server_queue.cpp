@@ -1144,11 +1144,12 @@ TEST (ClientServerServerQueue, DispatchQueueClearsFlagAndRejectsWhenDispatchRetu
     {
         cs::client_server_dispatch_queue_t queue;
         std::vector<std::string> rejected;
-        queue.bind_dispatch ([] () -> bool { throw std::runtime_error ("injected submit failure"); },
-                             [&] (cs::client_server_record_t &record) {
-                                 rejected.emplace_back (record.header.correlation_id);
-                                 record.permit.release_without_handler ();
-                             });
+        queue.bind_dispatch (
+          [] () -> bool { throw std::runtime_error ("injected submit failure"); },
+          [&] (cs::client_server_record_t &record) {
+              rejected.emplace_back (record.header.correlation_id);
+              record.permit.release_without_handler ();
+          });
 
         auto r1 = make_record ("throw-1");
         EXPECT_THROW ((void) queue.try_enqueue (r1), std::runtime_error);
@@ -1187,11 +1188,10 @@ TEST (ClientServerServerQueue, StorePathHandlesDrainSubmitFailureWithoutStrandin
     auto *loc_rt = prov_s.get_service<cs::client_server_location_runtime_t> ();
     ASSERT_NE (nullptr, loc_rt);
     std::atomic_bool fail_next{true};
-    cs::client_server_location_runtime_test_access_t::set_before_drain_submit_hook (
-      *loc_rt, [&] {
-          if (fail_next.exchange (false, std::memory_order_acq_rel))
-              throw std::runtime_error ("injected store drain submit failure");
-      });
+    cs::client_server_location_runtime_test_access_t::set_before_drain_submit_hook (*loc_rt, [&] {
+        if (fail_next.exchange (false, std::memory_order_acq_rel))
+            throw std::runtime_error ("injected store drain submit failure");
+    });
 
     auto cli = fw::app_t::create ();
     cli.add_zlink_framework ([store] (fw::zlink_framework_options_t &options) {
