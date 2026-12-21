@@ -120,6 +120,10 @@ class PerfMultiRoutedRelayContractTest {
                 assertTrue(replies.pendingCount() > 0);
 
                 int receivedBlocked = 0;
+                // Like PerfMultiRoutedRelay while replies are pending: wait on completions only. The
+                // five unread burst messages keep POLLIN ready, so polling POLLIN as well would return
+                // at once every turn and spend the 16 turns before the writable completions arrive.
+                pollSet.setEvents(0, PollEventFlags.POLLCOMPLETION);
                 for (int turn = 0; turn < 16 && (receivedBlocked < 4 || replies.pendingCount() > 0); turn++) {
                     while (blocked.recv(echoed, RecvFlags.DONT_WAIT)) {
                         receivedBlocked++;
@@ -132,6 +136,7 @@ class PerfMultiRoutedRelayContractTest {
                 }
                 assertEquals(4, receivedBlocked);
                 assertEquals(0, replies.pendingCount());
+                pollSet.setEvents(0, PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION);
 
                 assertTrue(PerfMultiRoutedRelay.drainBurst(router, slot, replies, stopRequested));
             } finally {
