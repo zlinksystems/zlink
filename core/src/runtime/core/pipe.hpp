@@ -922,20 +922,15 @@ class pipe_t ZLINK_FINAL : public object_t,
 
     //  Number of messages read and written so far.
     uint64_t _msgs_read;
-    std::atomic<uint64_t> _msgs_written;
     uint64_t _bytes_read;
+    //  Outbound ledger fields updated by the sending thread.
+    alignas (64) std::atomic<uint64_t> _msgs_written;
     std::atomic<uint64_t> _bytes_written;
     //  Monitor status requires message and byte totals from one coherent
     //  publication in each direction. Even values are stable; odd values
     //  delimit the sole writer's two release stores without narrowing either
     //  64-bit counter.
     std::atomic<uint64_t> _outbound_ledger_sequence;
-    std::atomic<uint64_t> _inbound_ledger_sequence;
-    std::atomic<uint64_t> _published_msgs_read;
-    std::atomic<uint64_t> _published_bytes_read;
-    // Only multipart reads need this extra publication. Single-part traffic
-    // remains on the existing complete-message credit publication path.
-    std::atomic<uint64_t> _published_incomplete_bytes_read;
     // Committed outbound bytes are published once via _bytes_written
     // (publish_outbound_ledger_unlocked). Only in-flight multipart prefix bytes
     // use this separate provisional publication, cleared before _bytes_written
@@ -958,6 +953,14 @@ class pipe_t ZLINK_FINAL : public object_t,
     }
   private:
 #endif
+    //  Inbound ledger fields updated by the receiving thread, separated onto
+    //  their own cache line to avoid false sharing with outbound updates.
+    alignas (64) std::atomic<uint64_t> _inbound_ledger_sequence;
+    std::atomic<uint64_t> _published_msgs_read;
+    std::atomic<uint64_t> _published_bytes_read;
+    // Only multipart reads need this extra publication. Single-part traffic
+    // remains on the existing complete-message credit publication path.
+    std::atomic<uint64_t> _published_incomplete_bytes_read;
     uint64_t _last_credit_bytes_read;
     uint64_t _in_generation;
     std::atomic<uint64_t> _out_generation;
