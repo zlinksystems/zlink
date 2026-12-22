@@ -36,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /** The sender address follows Core ready edges, not the ready-count snapshots sent on departure. */
 class ZLinkClientServerSenderAddressTest {
@@ -69,7 +70,6 @@ class ZLinkClientServerSenderAddressTest {
                     event(MonitorEventType.CONNECTION_READY, "tcp://127.0.0.1:50001", 0, 10L));
 
             assertEquals("unknown", server.state.senderAddress(PEER));
-            assertEquals(0, server.state.peerAddressCount());
         }
     }
 
@@ -182,25 +182,29 @@ class ZLinkClientServerSenderAddressTest {
                 Context context = Zlink.createContext()) {
             ZLinkClientServerServerState state = runtime.clientServerServerState("orders");
             String endpoint = runtime.listenerEndpoint(ZLinkListenerKind.CLIENT_SERVER, "orders");
-            int peerCount = 8;
+            List<RoutingId> departing =
+                    IntStream.range(0, 8)
+                            .mapToObj(i -> RoutingId.from("departing-peer-" + i))
+                            .toList();
+            Predicate<RoutingId> unknown = rid -> "unknown".equals(state.senderAddress(rid));
             List<Peer> peers = new ArrayList<>();
             try {
-                for (int i = 0; i < peerCount; i++) {
-                    peers.add(new Peer(context, RoutingId.from("departing-peer-" + i), endpoint));
+                for (RoutingId rid : departing) {
+                    peers.add(new Peer(context, rid, endpoint));
                 }
-                await(() -> state.peerAddressCount() == peerCount, "every peer address is known");
+                await(() -> departing.stream().noneMatch(unknown), "every peer address is known");
             } finally {
                 for (Peer peer : peers) {
                     peer.close();
                 }
             }
-            await(() -> state.peerAddressCount() == 0, "departed peers leave no address");
+            await(() -> departing.stream().allMatch(unknown), "departed peers leave no address");
 
             // The receive loop applies monitor events in order, so a later peer's address shows
             // that the departures before it were applied and restored nothing.
             try (Peer later = new Peer(context, PEER, endpoint)) {
-                await(() -> !"unknown".equals(state.senderAddress(PEER)), "later peer is known");
-                assertEquals(1, state.peerAddressCount());
+                await(() -> !unknown.test(PEER), "later peer is known");
+                assertTrue(departing.stream().allMatch(unknown), "no address came back");
             }
         }
     }

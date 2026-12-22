@@ -137,10 +137,6 @@ final class ZLinkClientServerServerState {
         return entry == null ? UNKNOWN_ADDRESS : entry.address();
     }
 
-    int peerAddressCount() {
-        return peerAddresses.size();
-    }
-
     ZLinkBackendRouterSocket detachRouter() {
         return stateLane.awaitResult(
                 () -> {
