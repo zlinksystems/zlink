@@ -300,6 +300,101 @@ public sealed class CreationCommitSettlementTests
         Assert.False(await host.IsTrackedAsync());
     }
 
+    /// <summary>
+    /// Location runtime §5.1: during a Store outage the host keeps only the objects that were
+    /// Ready before it. An object that was still being created belongs to the ended lease.
+    /// </summary>
+    [Theory]
+    [InlineData(Actor)]
+    [InlineData(Spot)]
+    [InlineData(Instance)]
+    public async Task An_object_whose_lease_ends_in_a_store_outage_after_the_commit_is_discarded(
+        string kind
+    )
+    {
+        var time = new ControllableTimeProvider(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
+        await using var host = await SettlementHost.StartAsync(kind, time);
+        host.Store.OnReadyCommit = async (apply, _) =>
+        {
+            var applied = await apply();
+            await host.StartStoreOutageAsync();
+            await host.LoseLeaseAndReclaimAsync();
+            return applied;
+        };
+
+        if (kind == Instance)
+            Assert.Equal(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                (
+                    await Assert.ThrowsAsync<ZLinkFrameworkException>(() => host.GetOrCreateAsync())
+                ).Kind
+            );
+        else
+            Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
+
+        await host.DrainDiscardedAsync();
+        Assert.False(host.HasLocalObject);
+        await host.WaitForReleasedAdmissionAsync();
+        host.AssertFirstMessageNotHandled();
+        // §6.1 leaves a Ready record that still points at its first message to recovery.
+        if (kind == Instance)
+        {
+            Assert.Equal(1, host.StoredFirstMessages);
+            return;
+        }
+        await host.RenewAsync(host.RenewInterval);
+        host.PassReleaseWait();
+        await host.RenewAsync(host.RenewInterval);
+        Assert.False(await host.HasAuthorityAsync());
+        Assert.False(await host.IsTrackedAsync());
+
+        Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
+        await host.AssertServesAsync();
+    }
+
+    /// <summary>
+    /// Location runtime §7.1: a reservation that the Store has made points at the stored first
+    /// message, also when its answer was lost.
+    /// </summary>
+    [Fact]
+    public async Task A_lost_reservation_response_keeps_the_first_message()
+    {
+        await using var host = await SettlementHost.StartAsync(Instance);
+        host.Store.OnReserve = async (apply, _) =>
+        {
+            await apply();
+            throw new TimeoutException("The Store response was lost.");
+        };
+
+        _ = await Record.ExceptionAsync(() => host.GetOrCreateAsync());
+        await host.GetOrCreateAsync();
+
+        await host.AssertServesAsync();
+        await host.AssertFirstMessageHandledOnceAsync();
+        await host.WaitForReleasedAdmissionAsync();
+    }
+
+    [Fact]
+    public async Task A_request_cancelled_during_its_reservation_leaves_the_id_free()
+    {
+        await using var host = await SettlementHost.StartAsync(Instance);
+        using var request = new CancellationTokenSource();
+        host.Store.OnReserve = async (apply, cancellation) =>
+        {
+            await apply();
+            request.Cancel();
+            cancellation.ThrowIfCancellationRequested();
+            throw new TimeoutException("The Store response was lost.");
+        };
+        await Assert.ThrowsAnyAsync<Exception>(() => host.GetOrCreateAsync(request.Token));
+
+        await host.WaitUntilCreatedAsync();
+
+        await host.AssertServesAsync();
+        host.AssertFirstMessageNotHandled();
+        Assert.Equal(0, host.StoredFirstMessages);
+    }
+
     [Theory]
     [InlineData(Spot)]
     [InlineData(Instance)]
@@ -682,6 +777,29 @@ internal sealed class SettlementHost : IAsyncDisposable
         }
     }
 
+    /// <summary>One renewal fails, which opens the outage. The Store answers again after it.</summary>
+    internal async Task StartStoreOutageAsync()
+    {
+        Store.FailOwnerLease = true;
+        Assert.False(await _locations.RenewOwnerLeaseOnceAsync());
+        Store.FailOwnerLease = false;
+        Assert.NotNull(_locations.GetHealthSnapshot().StoreOutage);
+    }
+
+    /// <summary>
+    /// Repeats the creation until the host has settled the one before, whose request has left.
+    /// </summary>
+    internal async Task WaitUntilCreatedAsync()
+    {
+        using var deadline = new CancellationTokenSource(TestTimeouts.Hang);
+        while (await Record.ExceptionAsync(() => GetOrCreateAsync()) is { } failure)
+        {
+            if (deadline.IsCancellationRequested)
+                Assert.Fail($"The ID never became free: {failure}");
+            await Task.Delay(20);
+        }
+    }
+
     internal async Task LoseLeaseAndReclaimAsync()
     {
         var lost = _locations.OwnerToken;
@@ -726,12 +844,31 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
     );
 
     private ReadyCommit? _onReadyCommit;
+    private ReadyCommit? _onReserve;
+    private volatile bool _failOwnerLease;
     private int _terminalReadsToFail;
     private readonly SemaphoreSlim _failedTerminalReads = new(0);
 
     internal ReadyCommit? OnReadyCommit
     {
         set => Volatile.Write(ref _onReadyCommit, value);
+    }
+
+    /// <summary>Scripts the next write that reserves an ID.</summary>
+    internal ReadyCommit? OnReserve
+    {
+        set => Volatile.Write(ref _onReserve, value);
+    }
+
+    internal bool FailOwnerLease
+    {
+        set => _failOwnerLease = value;
+    }
+
+    private void ThrowIfOwnerLeaseFails(ZLinkStoreKey key)
+    {
+        if (_failOwnerLease && key.Value.StartsWith("owner-lease\0", StringComparison.Ordinal))
+            throw new TimeoutException("The Store is unavailable.");
     }
 
     internal void FailTerminalReads(int count) => Volatile.Write(ref _terminalReadsToFail, count);
@@ -759,6 +896,7 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
             _failedTerminalReads.Release();
             throw new TimeoutException("The Store read was lost.");
         }
+        ThrowIfOwnerLeaseFails(key);
         return await inner.ReadAsync(key, cancellationToken);
     }
 
@@ -767,21 +905,29 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
         CancellationToken cancellationToken = default
     )
     {
-        // Ready is the only write that keeps the authority and gives reserved capacity back.
+        foreach (var mutation in request.Mutations)
+            if (mutation is ZLinkStoreMutation.Put put)
+                ThrowIfOwnerLeaseFails(put.Key);
+        // Two writes keep the authority and change capacity. Reserve only takes capacity, and Ready
+        // gives the reserved part back.
+        var capacity = request.Mutations.OfType<ZLinkStoreMutation.Add>().ToArray();
         if (
-            request.Mutations.Any(static mutation =>
-                mutation is ZLinkStoreMutation.Add { Delta: < 0 }
-            )
+            capacity.Length != 0
             && request.Mutations.Any(static mutation =>
                 mutation is ZLinkStoreMutation.Put put
                 && put.Key.Value.StartsWith("authority\0", StringComparison.Ordinal)
             )
-            && Interlocked.Exchange(ref _onReadyCommit, null) is { } commit
         )
-            return await commit(
-                () => inner.WriteAsync(request, CancellationToken.None).AsTask(),
-                cancellationToken
-            );
+        {
+            var script = capacity.Any(static add => add.Delta < 0)
+                ? Interlocked.Exchange(ref _onReadyCommit, null)
+                : Interlocked.Exchange(ref _onReserve, null);
+            if (script is not null)
+                return await script(
+                    () => inner.WriteAsync(request, CancellationToken.None).AsTask(),
+                    cancellationToken
+                );
+        }
         return await inner.WriteAsync(request, cancellationToken);
     }
 
