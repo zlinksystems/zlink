@@ -133,7 +133,10 @@ public final class ZLinkRecordCodec {
 
     /** Writes a single-part CHANNEL record directly from header writer and single-part payload. */
     public static <A, B> Message channelRecordMessage(
-            int headBytes, A first, B second, HeaderWriter<A, B> headWriter,
+            int headBytes,
+            A first,
+            B second,
+            HeaderWriter<A, B> headWriter,
             ZLinkFrameworkMultipartView payload) {
         Message result = null;
         boolean handedOff = false;

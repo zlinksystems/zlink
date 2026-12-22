@@ -93,8 +93,7 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
         logicalArguments: Array<Any>,
     ): Any? = suspendCoroutine { continuation ->
         try {
-            val result =
-                invokeMethod(handler, method, logicalArguments, continuation)
+            val result = invokeMethod(handler, method, logicalArguments, continuation)
             if (result !== COROUTINE_SUSPENDED) {
                 continuation.resume(if (result === Unit) null else result)
             }

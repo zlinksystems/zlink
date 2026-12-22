@@ -19,7 +19,6 @@ import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
-import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
@@ -124,7 +123,8 @@ public final class ZLinkClientServerSyncHandlerAllocationTest {
         }
     }
 
-    public static final class ThrowingRequestHandler implements ZLinkRequestHandler<String, String> {
+    public static final class ThrowingRequestHandler
+            implements ZLinkRequestHandler<String, String> {
         @Override
         public CompletionStage<String> handle(String request, ZLinkMessageContext context) {
             throw new IllegalStateException("boom-req");
@@ -249,8 +249,7 @@ public final class ZLinkClientServerSyncHandlerAllocationTest {
     }
 
     @Test
-    void minimalStageCompletesWithoutUnsupportedOperationAndWaitsBeforeClosing()
-            throws Exception {
+    void minimalStageCompletesWithoutUnsupportedOperationAndWaitsBeforeClosing() throws Exception {
         IncompleteMinimalStageSendHandler.backing = null;
         var options = new ZLinkDispatchOptionsRegistration();
         options.messageFlow(ZLinkMessageFlowLogMode.OFF);
@@ -795,9 +794,7 @@ public final class ZLinkClientServerSyncHandlerAllocationTest {
     private static void dispatchSend(
             ZLinkChannelMessageDispatcher dispatcher, ZLinkApplicationJobQueue queue) {
         var permit =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
-                        .toCompletableFuture()
-                        .join();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
         Received received =
                 newReceived(
                         ZLinkChannelEnvelope.KIND_COMMAND,
@@ -812,9 +809,7 @@ public final class ZLinkClientServerSyncHandlerAllocationTest {
     private static void dispatchRequest(
             ZLinkChannelMessageDispatcher dispatcher, ZLinkApplicationJobQueue queue) {
         var permit =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
-                        .toCompletableFuture()
-                        .join();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
         Received received =
                 newReceived(
                         ZLinkChannelEnvelope.KIND_REQUEST,

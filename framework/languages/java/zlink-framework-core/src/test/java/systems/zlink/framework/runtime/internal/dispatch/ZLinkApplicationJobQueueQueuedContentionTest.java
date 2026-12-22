@@ -18,8 +18,8 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Verifies that concurrent {@link ZLinkApplicationJobQueue.Permit#queued()} calls do not contend
- * on the queue monitor lock.
+ * Verifies that concurrent {@link ZLinkApplicationJobQueue.Permit#queued()} calls do not contend on
+ * the queue monitor lock.
  */
 final class ZLinkApplicationJobQueueQueuedContentionTest {
     private static final int THREADS = 4;

@@ -1547,11 +1547,11 @@ final class ZLinkSpringHandlerFactoryTest {
                 } finally {
                     java.nio.file.Files.deleteIfExists(jfrFile);
                 }
-        assertEquals(
-                0L,
-                beanWrapperAllocations,
-                "plain singleton handler must not allocate BeanWrapperImpl on each"
-                        + " dispatch");
+                assertEquals(
+                        0L,
+                        beanWrapperAllocations,
+                        "plain singleton handler must not allocate BeanWrapperImpl on each"
+                                + " dispatch");
             }
         }
     }
@@ -1794,9 +1794,8 @@ final class ZLinkSpringHandlerFactoryTest {
             var dependency = new ActivationDependency();
             context.getDefaultListableBeanFactory()
                     .registerSingleton("activationDependency", dependency);
-            org.springframework.boot.context.properties
-                    .ConfigurationPropertiesBindingPostProcessor.register(
-                    context.getDefaultListableBeanFactory());
+            org.springframework.boot.context.properties.ConfigurationPropertiesBindingPostProcessor
+                    .register(context.getDefaultListableBeanFactory());
             context.refresh();
             var services =
                     ZLinkHandlerActivator.services(
@@ -1874,8 +1873,7 @@ final class ZLinkSpringHandlerFactoryTest {
             services.prepare(ProxiedRequestHandler.class);
 
             var activation =
-                    ZLinkHandlerInstanceOwner.openActivation(
-                            services, ProxiedRequestHandler.class);
+                    ZLinkHandlerInstanceOwner.openActivation(services, ProxiedRequestHandler.class);
             var handler =
                     (ProxiedRequestHandler)
                             ZLinkHandlerInstanceOwner.createSingle(
@@ -1920,8 +1918,7 @@ final class ZLinkSpringHandlerFactoryTest {
         }
     }
 
-    public static class ProxiedRequestHandler
-            implements ZLinkRequestHandler<String, String> {
+    public static class ProxiedRequestHandler implements ZLinkRequestHandler<String, String> {
         static final AtomicInteger adviceCalls = new AtomicInteger();
         final ActivationDependency dependency;
 
@@ -1966,8 +1963,7 @@ final class ZLinkSpringHandlerFactoryTest {
         }
     }
 
-    public static final class AutowiredFieldHandler
-            implements ZLinkRequestHandler<String, String> {
+    public static final class AutowiredFieldHandler implements ZLinkRequestHandler<String, String> {
         @Autowired ActivationDependency fieldDependency;
 
         @Override

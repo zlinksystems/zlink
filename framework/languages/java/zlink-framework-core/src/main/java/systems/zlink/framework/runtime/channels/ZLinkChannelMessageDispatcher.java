@@ -535,7 +535,8 @@ final class ZLinkChannelMessageDispatcher {
                                 case SUCCESS -> null;
                                 case FAILED -> cf.exceptionNow();
                                 case CANCELLED -> new CancellationException();
-                                default -> throw new AssertionError("unexpected state: " + cf.state());
+                                default ->
+                                        throw new AssertionError("unexpected state: " + cf.state());
                             };
                     try {
                         finishClientServerSend(packetName, channelName, error);
@@ -575,8 +576,9 @@ final class ZLinkChannelMessageDispatcher {
                     channelName,
                     null,
                     0L);
-            CompletionStage<systems.zlink.framework.runtime.internal.service
-                            .ZLinkFrameworkMultipartView>
+            CompletionStage<
+                            systems.zlink.framework.runtime.internal.service
+                                    .ZLinkFrameworkMultipartView>
                     stage;
             try {
                 stage =
@@ -737,26 +739,26 @@ final class ZLinkChannelMessageDispatcher {
                             }
                             return publishStage
                                     .whenComplete(
-                                                (ignored, error) -> {
-                                                    if (error != null) {
-                                                        errors.report(
-                                                                ZLinkDispatchErrorSurface
-                                                                        .CLASSIC_FANOUT,
-                                                                ZLinkDispatchMessageKind.PUBLISH,
-                                                                ZLinkChannelDispatchReporter
-                                                                        .reasonFrom(error),
-                                                                ZLinkDispatchErrorAction.DROP,
-                                                                packetName,
-                                                                channelName,
-                                                                topic,
-                                                                null,
-                                                                error);
-                                                    }
-                                                })
-                                        .whenComplete(
-                                                (ignored, error) -> {
-                                                    payload.close();
-                                                });
+                                            (ignored, error) -> {
+                                                if (error != null) {
+                                                    errors.report(
+                                                            ZLinkDispatchErrorSurface
+                                                                    .CLASSIC_FANOUT,
+                                                            ZLinkDispatchMessageKind.PUBLISH,
+                                                            ZLinkChannelDispatchReporter.reasonFrom(
+                                                                    error),
+                                                            ZLinkDispatchErrorAction.DROP,
+                                                            packetName,
+                                                            channelName,
+                                                            topic,
+                                                            null,
+                                                            error);
+                                                }
+                                            })
+                                    .whenComplete(
+                                            (ignored, error) -> {
+                                                payload.close();
+                                            });
                         },
                         admission);
                 ZLinkChannelDispatchReporter.onAdmissionRejected(admission, payload::close, null);

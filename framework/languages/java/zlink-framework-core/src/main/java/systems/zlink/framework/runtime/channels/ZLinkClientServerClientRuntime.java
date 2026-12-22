@@ -522,9 +522,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                 terminalHook.accept(this, failure);
             } catch (RuntimeException hookFailure) {
                 LOGGER.log(
-                        Level.WARNING,
-                        "ClientServer immediate terminal hook failed",
-                        hookFailure);
+                        Level.WARNING, "ClientServer immediate terminal hook failed", hookFailure);
             }
         }
 

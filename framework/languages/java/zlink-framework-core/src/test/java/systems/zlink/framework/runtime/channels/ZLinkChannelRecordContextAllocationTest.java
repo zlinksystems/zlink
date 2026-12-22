@@ -58,8 +58,7 @@ public final class ZLinkChannelRecordContextAllocationTest {
                             r -> {
                                 assertEquals(
                                         r,
-                                        ZLinkSuspendInvocationContext
-                                                .currentSerialExecutionTurn());
+                                        ZLinkSuspendInvocationContext.currentSerialExecutionTurn());
                                 assertEquals(
                                         innerPermit,
                                         ZLinkApplicationJobContext.current().orElseThrow());
@@ -86,10 +85,8 @@ public final class ZLinkChannelRecordContextAllocationTest {
                         outerPermit,
                         permitInFailure.get(),
                         "onFailure must see outer job permit after synchronous throw");
-                assertEquals(
-                        outerTurn, ZLinkSuspendInvocationContext.currentSerialExecutionTurn());
-                assertEquals(
-                        outerPermit, ZLinkApplicationJobContext.current().orElse(null));
+                assertEquals(outerTurn, ZLinkSuspendInvocationContext.currentSerialExecutionTurn());
+                assertEquals(outerPermit, ZLinkApplicationJobContext.current().orElse(null));
             } finally {
                 outerPermit.close();
             }
@@ -165,8 +162,7 @@ public final class ZLinkChannelRecordContextAllocationTest {
                             events,
                             e ->
                                     e.passesThrough(
-                                            ZLinkApplicationJobContext.class.getName(),
-                                            "enter"));
+                                            ZLinkApplicationJobContext.class.getName(), "enter"));
             System.out.printf(
                     "CHANNEL_RECORD_CONTEXT_ALLOC samples=%d suspendEnterAllocs=%d"
                             + " jobEnterAllocs=%d%n",
