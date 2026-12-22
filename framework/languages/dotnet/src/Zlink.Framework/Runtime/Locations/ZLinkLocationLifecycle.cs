@@ -27,11 +27,6 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
         _runtime.OwnershipLost += OnOwnershipLost;
         ActorOwnership = new ZLinkActorOwnershipCoordinator(runtime, resolver);
         SpotLocations = new ZLinkSpotLocationLifecycle(runtime);
-        runtime.CaptureRecoveryAuthoritiesAsync = async episode =>
-        {
-            await ActorOwnership.CaptureRecoveryAuthoritiesAsync(episode).ConfigureAwait(false);
-            await SpotLocations.CaptureRecoveryAuthoritiesAsync(episode).ConfigureAwait(false);
-        };
         runtime.ReadPreservedAuthorityAsync = execution =>
             execution switch
             {
@@ -56,8 +51,8 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
                     actor.RuntimeActorId,
                     snapshot
                 ),
-                ZLinkSpotActivation spot => SpotLocations.ApplyRecoveredAuthorityAsync(
-                    spot,
+                ZLinkSpotActivation spot => SpotLocations.RecordAuthorityWriteAsync(
+                    spot.RuntimeSpotId,
                     snapshot
                 ),
                 _ => ValueTask.CompletedTask,
@@ -67,6 +62,21 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
     internal ZLinkActorOwnershipCoordinator ActorOwnership { get; }
 
     internal ZLinkSpotLocationLifecycle SpotLocations { get; }
+
+    /// <summary>Records a confirmed authority write of this host with its object's owner.</summary>
+    internal ValueTask RecordAuthorityWriteAsync(
+        ZLinkAuthorityKey key,
+        ZLinkAuthoritySnapshot stored
+    ) =>
+        ZLinkAuthorityKeyCodec.TryDecodeSpot(key, out var spotId)
+            ? SpotLocations.RecordAuthorityWriteAsync(
+                ZLinkSpotId.FromBoundary(spotId, nameof(key)),
+                stored
+            )
+            : ActorOwnership.UpdateTrackedSnapshotAsync(
+                ZLinkAuthorityKeyCodec.DecodeActor(key),
+                stored
+            );
 
     internal ZLinkLocationOwnerToken OwnerToken => _runtime.AdmissionOwnerToken;
 

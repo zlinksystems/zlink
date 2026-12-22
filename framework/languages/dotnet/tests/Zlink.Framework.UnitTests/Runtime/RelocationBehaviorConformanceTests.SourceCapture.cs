@@ -16,6 +16,7 @@ public sealed partial class RelocationBehaviorConformanceTests
     [InlineData(true, false)]
     [InlineData(false, false)]
     [InlineData(true, true)]
+    [InlineData(false, true)]
     public async Task Spot_relocation_persists_source_capture_before_prepare(
         bool instanceSpot,
         bool rejectPrepare
@@ -31,6 +32,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         const string inventoryPrefix = "zlink:v11:";
         var timeout = TimeSpan.FromSeconds(10);
         var spotId = $"source-capture-{Guid.NewGuid():N}";
+        var actorId = $"member-{spotId}";
         var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId);
         var trace = new RelocationBehaviorTrace();
         trace.ReleaseTargetLifecycle.TrySetResult();
@@ -95,7 +97,6 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .InMesh(mesh)
                 .Timeout(timeout)
                 .Async();
-            var actorId = $"member-{spotId}";
             Assert.IsType<ZLinkActorCreateResult.Created>(
                 await source
                     .Services.GetRequiredService<IZLinkActorManager>()
@@ -218,7 +219,8 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.IsType<ZLinkStoreReadResult.Missing>(
                 await store.ReadAsync(ZLinkAggregateInventory.RootKey(inventoryPrefix, fence))
             );
-            await RequestInstanceAsync();
+            if (instanceSpot)
+                await RequestInstanceAsync();
         }
         else
         {
@@ -226,6 +228,10 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, outcome);
             Assert.Equal(target.LocalNodeRid, (await ReadSourceAsync()).Allocation.Descriptor.Rid);
         }
+        var owner = (rejectPrepare ? source : target).Runtime;
+        await WaitForRecordedSpotAuthorityAsync(owner, repository, spotId);
+        if (!instanceSpot)
+            await WaitForRecordedActorAuthorityAsync(owner, repository, actorId);
 
         async ValueTask<ZLinkAuthoritySnapshot> ReadSourceAsync() =>
             Assert
@@ -244,6 +250,51 @@ public sealed partial class RelocationBehaviorConformanceTests
                     .Async<string>()
             );
     }
+
+    // Recovery keeps an object only while its recorded version is still the Store version.
+    private static Task WaitForRecordedSpotAuthorityAsync(
+        ZLinkFrameworkRuntime runtime,
+        IZLinkLocationRepository repository,
+        string spotId
+    ) =>
+        WaitForRecordedAuthorityAsync(
+            repository,
+            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId),
+            async () =>
+                runtime
+                    .GetSpotNodeRuntime(RelocationBehaviorHost.MeshName)
+                    .Spots.SingleOrDefault(activation => activation.SpotId == spotId)
+                    is { } spot
+                    ? await runtime.LocationLifecycle!.SpotLocations.ReadPreservedAuthorityAsync(
+                        spot
+                    )
+                    : null
+        );
+
+    private static Task WaitForRecordedActorAuthorityAsync(
+        ZLinkFrameworkRuntime runtime,
+        IZLinkLocationRepository repository,
+        string actorId
+    )
+    {
+        Assert.True(runtime.TryGetActorState(actorId, out var actor));
+        return WaitForRecordedAuthorityAsync(
+            repository,
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId),
+            () => runtime.LocationLifecycle!.ActorOwnership.ReadPreservedAuthorityAsync(actor)
+        );
+    }
+
+    private static Task WaitForRecordedAuthorityAsync(
+        IZLinkLocationRepository repository,
+        ZLinkAuthorityKey key,
+        Func<ValueTask<ZLinkAuthoritySnapshot?>> readRecorded
+    ) =>
+        WaitUntilAsync(async () =>
+            await repository.ReadAuthorityAsync(key)
+                is ZLinkAuthorityReadResult.Found { Snapshot: { Relocation: null } current }
+            && (await readRecorded())?.StoreVersion == current.StoreVersion
+        );
 }
 
 internal sealed record CaptureInstanceSpotRequest;

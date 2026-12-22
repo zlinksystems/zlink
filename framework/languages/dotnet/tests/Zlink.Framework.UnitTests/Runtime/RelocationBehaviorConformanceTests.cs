@@ -3417,6 +3417,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Equal(2, Volatile.Read(ref normalizationAttempts));
             Assert.Equal(Pb.RelocationPhase.Activated, callback.Snapshot.Relocation?.Phase);
             await WaitForSteadyActorAuthorityAsync(locationStore, actorId);
+            await WaitForRecordedActorAuthorityAsync(target.Runtime, authorityStore, actorId);
             Assert.Single(trace.JoinCompletions);
             return;
         }
@@ -3433,6 +3434,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         Assert.Equal(2, Volatile.Read(ref normalizationAttempts));
         await saved.WaitAsync(TimeSpan.FromSeconds(15));
         await WaitForSteadyActorAuthorityAsync(locationStore, actorId);
+        await WaitForRecordedActorAuthorityAsync(target.Runtime, authorityStore, actorId);
         Assert.Single(trace.JoinCompletions);
         Assert.Equal(["saved"], trace.DeliveredMarkers);
     }

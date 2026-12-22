@@ -243,38 +243,34 @@ internal sealed class ZLinkSpotLocationLifecycle(ZLinkLocationRuntime runtime)
         });
     }
 
-    internal ValueTask CaptureRecoveryAuthoritiesAsync(ZLinkStoreOutageEpisode episode) =>
-        _lane.RunAsync(() =>
-        {
-            foreach (var spot in episode.Executions.OfType<ZLinkSpotActivation>())
-                if (
-                    _spots.TryGetValue(spot.RuntimeSpotId, out var tracked)
-                    && spot.ObjectGeneration == tracked.SpotGeneration
-                )
-                    tracked.PreservedSnapshot = tracked.Snapshot;
-        });
-
     internal ValueTask<ZLinkAuthoritySnapshot?> ReadPreservedAuthorityAsync(
         ZLinkSpotActivation spot
     ) =>
         _lane.RunAsync(() =>
             _spots.TryGetValue(spot.RuntimeSpotId, out var tracked)
             && spot.ObjectGeneration == tracked.SpotGeneration
-                ? tracked.PreservedSnapshot ?? tracked.Snapshot
+                ? tracked.Snapshot
                 : null
         );
 
-    internal ValueTask ApplyRecoveredAuthorityAsync(
-        ZLinkSpotActivation spot,
-        ZLinkAuthoritySnapshot snapshot
+    /// <summary>
+    /// Records the snapshot that a confirmed authority write of this host left in the Store.
+    /// Recovery compares that exact version (location runtime §5.1), so every such write to a
+    /// tracked Spot is recorded, including one that completes after an outage was observed.
+    /// StoreVersion is opaque and cannot be ordered: a writer awaits this call before its next
+    /// write to the same Spot.
+    /// </summary>
+    internal ValueTask RecordAuthorityWriteAsync(
+        ZLinkSpotId spotId,
+        ZLinkAuthoritySnapshot stored
     ) =>
         _lane.RunAsync(() =>
         {
             if (
-                _spots.TryGetValue(spot.RuntimeSpotId, out var tracked)
-                && tracked.SpotGeneration == snapshot.ObjectGeneration
+                _spots.TryGetValue(spotId, out var tracked)
+                && tracked.SpotGeneration == stored.ObjectGeneration
             )
-                _spots[spot.RuntimeSpotId] = tracked with { Snapshot = snapshot };
+                tracked.Snapshot = stored;
         });
 
     internal ValueTask ResetGenerationAsync() => _lane.RunAsync(_spots.Clear);
@@ -359,7 +355,7 @@ internal sealed class ZLinkSpotLocationLifecycle(ZLinkLocationRuntime runtime)
         Func<CancellationToken, ValueTask>? Deactivate
     )
     {
+        internal ZLinkAuthoritySnapshot? Snapshot { get; set; } = Snapshot;
         internal string? StoreVersion => Snapshot?.StoreVersion;
-        internal ZLinkAuthoritySnapshot? PreservedSnapshot { get; set; }
     }
 }
