@@ -13,6 +13,7 @@
 #include "runtime_failure_fixture.hpp"
 #include "scope_exit.hpp"
 #include "stateful_ingress_fixture.hpp"
+#include <atomic>
 #include <barrier>
 #include <future>
 
@@ -427,7 +428,7 @@ void check_channel_permit (channel_end_t end, bool request)
 
     auto jobs = std::make_shared<queue_t> (runtime::application_job_queue_configuration_t{
       application_job_queue_profile_t::balanced, std::uint32_t{2}, 1, 2});
-    // Another job stays queued throughout, so a second return of the measured permit would show.
+    // Another job stays queued throughout, so returning anything but the measured permit would show.
     auto waiting = jobs->try_reserve_supply ();
     ASSERT_TRUE (waiting);
     waiting->mark_queued ();
@@ -491,6 +492,8 @@ void check_channel_permit (channel_end_t end, bool request)
                        std::vector<zlink::message_t>{codec.encode_header (header)})
                    : codec.encode_raw_body_parts (header, zlink::message_t::from ("17"));
 
+    // A second call would return nothing more, because the permit is already released. Count calls.
+    auto entry_calls = std::make_shared<std::atomic<int>> (0);
     int completions = 0;
     std::uint32_t queued_at_completion = 0;
     std::optional<runtime::messaging::message_kind_t> reply_kind;
@@ -500,7 +503,11 @@ void check_channel_permit (channel_end_t end, bool request)
     const bool previous = detail::exchange_infrastructure_wait (true);
     auto pending = dispatcher.dispatch_server_message_in_handler (
       "manual", std::move (parts), provider, serializers, handlers,
-      [job = std::move (permit)] { job->release_for_handler_entry (); }, {}, nullptr,
+      [job = std::move (permit), entry_calls] {
+          ++*entry_calls;
+          job->release_for_handler_entry ();
+      },
+      {}, nullptr,
       [&] (const result_t<runtime::messaging::message_parts_t> &result,
            const runtime::messaging::message_parts_t &) {
           ++completions;
@@ -536,6 +543,9 @@ void check_channel_permit (channel_end_t end, bool request)
                    *reply_kind);
     }
     EXPECT_EQ (calls_handler ? 1 : 0, state->handler_calls);
+    // An abandoned next() enters after the outcome has already returned the permit.
+    const bool enters_with_permit = calls_handler && end != channel_end_t::filter_abandons_next;
+    EXPECT_EQ (enters_with_permit ? 1 : 0, entry_calls->load ());
     if (calls_handler)
         EXPECT_EQ (1u, state->queued_at_entry);
     // Every frame and callback that carried the permit is gone; only the other job remains.

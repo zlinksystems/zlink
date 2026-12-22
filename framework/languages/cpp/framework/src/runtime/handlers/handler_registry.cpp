@@ -557,7 +557,9 @@ result_t<zlink::message_t> normalize_handler_outcome (result_t<zlink::message_t>
 
 // Everything a filtered dispatch still needs while a filter is suspended. A filter may return while
 // a next() it did not await is still running on another thread, so the handler entry and an outcome
-// without entry take the callback through one exchange; only the first of them receives it.
+// without entry take the callback through one exchange; only the first of them receives it. Such a
+// filter already ends in an error, and that error may be published while the entry that won the
+// exchange is still calling back. A filter that awaits next() never overlaps the two.
 struct filtered_invocation_t
 {
     filtered_invocation_t (const service_provider_t &invocation_services,
