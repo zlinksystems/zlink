@@ -58,17 +58,33 @@ public final class ZLinkRecordCodec {
     }
 
     public static Ranges decode(ByteBuffer record) {
-        ByteBuffer input = record.slice().order(ByteOrder.BIG_ENDIAN);
-        if (input.remaining() < PREFIX_BYTES) throw invalid("record prefix is truncated");
-        int kind = Byte.toUnsignedInt(input.get());
+        int base = record.position();
+        int remaining = record.remaining();
+        if (remaining < PREFIX_BYTES) throw invalid("record prefix is truncated");
+        int kind = Byte.toUnsignedInt(record.get(base));
         if (kind != SERVICE && kind != CHANNEL) throw invalid("unknown record kind " + kind);
-        int headBytes = input.getInt();
-        if (headBytes < 0 || headBytes > input.remaining()) {
+        int headBytes = readBigEndianInt(record, base + 1);
+        if (headBytes < 0 || headBytes > remaining - PREFIX_BYTES) {
             throw invalid("record head length exceeds the part");
         }
-        ByteBuffer head = input.slice(input.position(), headBytes).asReadOnlyBuffer();
-        input.position(input.position() + headBytes);
-        return new Ranges(kind, head, input.slice().asReadOnlyBuffer());
+        int headOffset = base + PREFIX_BYTES;
+        int payloadOffset = headOffset + headBytes;
+        int payloadBytes = remaining - PREFIX_BYTES - headBytes;
+        boolean readOnly = record.isReadOnly();
+        ByteBuffer head = record.slice(headOffset, headBytes);
+        ByteBuffer payload = record.slice(payloadOffset, payloadBytes);
+        if (!readOnly) {
+            head = head.asReadOnlyBuffer();
+            payload = payload.asReadOnlyBuffer();
+        }
+        return new Ranges(kind, head, payload);
+    }
+
+    private static int readBigEndianInt(ByteBuffer buffer, int offset) {
+        return ((buffer.get(offset) & 0xFF) << 24)
+                | ((buffer.get(offset + 1) & 0xFF) << 16)
+                | ((buffer.get(offset + 2) & 0xFF) << 8)
+                | (buffer.get(offset + 3) & 0xFF);
     }
 
     public static byte[] serviceBytes(MessageLite head, ByteBuffer payload) {
@@ -109,18 +125,43 @@ public final class ZLinkRecordCodec {
         }
     }
 
+    /** Writes a pre-serialized record header using two caller-supplied inputs without capturing. */
+    @FunctionalInterface
+    public interface HeaderWriter<A, B> {
+        void write(A first, B second, ByteBuffer target);
+    }
+
     /** Writes a single-part CHANNEL record directly from header writer and single-part payload. */
-    public static Message channelRecordMessage(
-            int headBytes, Consumer<ByteBuffer> headWriter, ZLinkFrameworkMultipartView payload) {
+    public static <A, B> Message channelRecordMessage(
+            int headBytes,
+            A first,
+            B second,
+            HeaderWriter<A, B> headWriter,
+            ZLinkFrameworkMultipartView payload) {
+        Message result = null;
+        boolean handedOff = false;
+        boolean payloadClosed = false;
         try {
-            return message(
-                    CHANNEL,
-                    headBytes,
-                    headWriter,
-                    ZLinkFrameworkMultipartView.partSize(payload, 0),
-                    target -> ZLinkFrameworkMultipartView.writePart(payload, 0, target));
-        } finally {
+            int payloadBytes = ZLinkFrameworkMultipartView.partSize(payload, 0);
+            result = Message.allocate(recordSize(headBytes, payloadBytes));
+            ByteBuffer target = writePrefix(result.mutableDataBuffer(), CHANNEL, headBytes);
+            headWriter.write(first, second, target);
+            ZLinkFrameworkMultipartView.writePart(payload, 0, target);
+            payloadClosed = true;
             payload.close();
+            handedOff = true;
+            return result;
+        } catch (RuntimeException | Error failure) {
+            if (!payloadClosed) {
+                try {
+                    payload.close();
+                } catch (RuntimeException | Error closeFailure) {
+                    failure.addSuppressed(closeFailure);
+                }
+            }
+            throw failure;
+        } finally {
+            if (!handedOff && result != null) result.close();
         }
     }
 
@@ -150,9 +191,13 @@ public final class ZLinkRecordCodec {
             int headBytes,
             Consumer<ByteBuffer> head,
             Consumer<ByteBuffer> payload) {
-        target.order(ByteOrder.BIG_ENDIAN).put((byte) kind).putInt(headBytes);
+        writePrefix(target, kind, headBytes);
         head.accept(target);
         payload.accept(target);
+    }
+
+    private static ByteBuffer writePrefix(ByteBuffer target, int kind, int headBytes) {
+        return target.order(ByteOrder.BIG_ENDIAN).put((byte) kind).putInt(headBytes);
     }
 
     private static void writeProto(ByteBuffer target, MessageLite head) {

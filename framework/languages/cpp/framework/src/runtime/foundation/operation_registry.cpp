@@ -26,8 +26,9 @@ __attribute__ ((visibility ("default")))
 deadline_scheduler_t &
 deadline_scheduler_t::instance ()
 {
-    static deadline_scheduler_t scheduler;
-    return scheduler;
+    // Keep the worker and pending callbacks alive through CRT teardown.
+    static auto *scheduler = new deadline_scheduler_t ();
+    return *scheduler;
 }
 
 } // namespace zlink::framework::detail
