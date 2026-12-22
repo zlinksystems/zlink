@@ -5656,6 +5656,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             out var localAuthority
         );
         Func<Task<bool>>? targetAdmission = null;
+        Func<RequestResult, uint, SubmitResult>? instanceIntentTerminal =
+            request && operation is not null && readyRoute is { InstanceIntent: true }
+                ? (result, failureCode) =>
+                {
+                    _ = CompleteManagedOperationAsync(operation, result, (int)failureCode, []);
+                    return SubmitResult.Ok;
+                }
+                : null;
         if (
             !TryAcceptDirectSpot(
                 targetSpotId,
@@ -5674,7 +5682,19 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 || messageFollowRoute is not null
                 || readyRoute is not null
             )
-                return SubmitResult.NotFound;
+            {
+                if (instanceIntentTerminal is null)
+                    return SubmitResult.NotFound;
+                // The mailbox has not taken the request.
+                RefuseReadyInstanceSpot(
+                    targetSpotId,
+                    targetSpotGeneration,
+                    spot,
+                    _routingId,
+                    instanceIntentTerminal
+                );
+                return SubmitResult.Ok;
+            }
             targetAdmission = ConfirmSpotTargetIngress(
                 targetSpotId,
                 targetSpotGeneration,
@@ -5752,6 +5772,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         "Spot requests require an absolute deadline."
                     )
                 : 0,
+            terminalReply: instanceIntentTerminal,
             readyInstanceRoute: readyRoute
         );
         record.ApplicationPayloadBytes = SumParts(retained, 1);
@@ -9498,6 +9519,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             }
             return SubmitPreparedNativeReply(pending);
         }
+        SubmitResult ReplyTerminal(RequestResult result, uint failureCode) =>
+            Reply(result, failureCode, Array.Empty<Message>());
         if (!MatchesStatefulTarget(stateful))
         {
             ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -9620,18 +9643,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 );
                 if (instanceReadyRoute)
                 {
-                    var failureCode =
-                        hasTargetSpot && spot!.LifecycleGeneration < stateful.TargetSpotGeneration
-                            ? Pb.FrameworkErrorCode.SpotGenerationStale
-                            : Pb.FrameworkErrorCode.SpotMoving;
-                    ReportReadyInstanceSpotRejection(
+                    RefuseReadyInstanceSpot(
                         stateful.TargetSpotId,
+                        stateful.TargetSpotGeneration,
+                        spot,
                         sourceRid,
-                        request,
-                        failureCode
+                        request ? ReplyTerminal : null
                     );
-                    if (request)
-                        Reply(RequestResult.Conflict, (uint)failureCode, Array.Empty<Message>());
                     return false;
                 }
                 if (request)
@@ -9775,6 +9793,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ownerLeaseGeneration: stateful.OwnerLeaseGeneration,
             messageFollowHopCount: stateful.MessageFollowHopCount,
             replyRouteId: stateful.Correlation,
+            terminalReply: request && stateful.ReadyInstanceRoute is { InstanceIntent: true }
+                ? ReplyTerminal
+                : null,
             instanceIntent: instanceFollow,
             readyInstanceRoute: spotTargetAdmission is null ? stateful.ReadyInstanceRoute : null,
             applicationPayloadView: rawPayload,
@@ -9853,6 +9874,29 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             if (!scheduled)
                 admission!.Dispose();
         }
+    }
+
+    // This owner cannot take a Ready Instance route. A send ends in diagnostics.
+    private void RefuseReadyInstanceSpot(
+        string targetSpotId,
+        ulong targetSpotGeneration,
+        ZLinkManagedSpot? spot,
+        RoutingId sourceRid,
+        Func<RequestResult, uint, SubmitResult>? terminalReply
+    )
+    {
+        var failureCode =
+            spot is not null && spot.LifecycleGeneration < targetSpotGeneration
+                ? Pb.FrameworkErrorCode.SpotGenerationStale
+                : Pb.FrameworkErrorCode.SpotMoving;
+        ReportReadyInstanceSpotRejection(
+            targetSpotId,
+            sourceRid,
+            request: terminalReply is not null,
+            failureCode
+        );
+        if (terminalReply is not null)
+            ZLinkInstanceRouteRefusal.Reply(terminalReply, failureCode);
     }
 
     private void ReportReadyInstanceSpotRejection(

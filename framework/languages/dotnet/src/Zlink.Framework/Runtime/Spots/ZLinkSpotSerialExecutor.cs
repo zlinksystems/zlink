@@ -638,14 +638,19 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         ZLinkSpotCloseReason? closeReason = null
     )
     {
+        var idle = closeReason == ZLinkSpotCloseReason.IdleEvicted;
         var barrier = await TryBeginRelocationBarrierAsync(
-                ZLinkExecutionSealKind.Quiescent,
+                idle ? ZLinkExecutionSealKind.Idle : ZLinkExecutionSealKind.Quiescent,
                 allowActorClaims: false,
                 closeReason
             )
             .ConfigureAwait(false);
         if (barrier is null)
+        {
+            if (idle)
+                return false;
             throw new InvalidOperationException("SPOT execution lanes are already sealed.");
+        }
 
         try
         {
@@ -1219,6 +1224,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         {
             case ZLinkExecutionSealKind.Quiescent:
                 return (ZLinkAcceptedWorkAdmission.Closed, Task.CompletedTask);
+            case ZLinkExecutionSealKind.Idle:
+                return (ZLinkAcceptedWorkAdmission.IdleEvicting, Task.CompletedTask);
         }
         var callback = CreateAcceptedOperation(operation, relocationRelease);
         ZLinkAcceptedWorkAdmission admission;
@@ -1393,16 +1400,16 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         );
 
     // Advisory read for the idle-eviction sweep: a stale atomic read is
-    // tolerated because eviction re-validates before closing, and taking
-    // a state-lane turn here would contend with every message's claim/release.
+    // tolerated because the idle seal counts the work again before it is set, and
+    // taking a state-lane turn here would contend with every message's claim/release.
     internal bool HasPendingApplicationWork => Volatile.Read(ref _activeApplicationClaims) != 0;
 
-    internal int PendingApplicationCount =>
-        RunBarrierState(() =>
-            _queue.ApplicationPendingCount
-            + _actorLanes.Values.Sum(static lane => lane.ApplicationPendingCount)
-            + _timerLanes.Values.Sum(static lane => lane.ApplicationPendingCount)
-        );
+    internal int PendingApplicationCount => RunBarrierState(PendingApplicationCountOnLane);
+
+    private int PendingApplicationCountOnLane() =>
+        _queue.ApplicationPendingCount
+        + _actorLanes.Values.Sum(static lane => lane.ApplicationPendingCount)
+        + _timerLanes.Values.Sum(static lane => lane.ApplicationPendingCount);
 
     internal bool HasRelocationBarrier =>
         RunBarrierState(static owner => owner._relocationBarrier is not null, this);
@@ -1411,7 +1418,11 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     // not decide admission, which the queue entry decides under the seal.
     internal bool HasClosingSeal =>
         Volatile.Read(ref _relocationBarrier)
-            is { Kind: ZLinkExecutionSealKind.Close or ZLinkExecutionSealKind.Quiescent };
+            is {
+                Kind: ZLinkExecutionSealKind.Close
+                    or ZLinkExecutionSealKind.Quiescent
+                    or ZLinkExecutionSealKind.Idle
+            };
 
     internal long LastApplicationWorkCompletedAt =>
         Volatile.Read(ref _lastApplicationWorkCompletedAt);
@@ -2244,6 +2255,19 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             )
                 return null;
 
+            // Ingress admits messages in this lane, so no message can join the queue between
+            // this count and the seal. A first message still to come from the preparation
+            // counts as waiting (spec 01-spot-model, idle eviction).
+            if (
+                kind == ZLinkExecutionSealKind.Idle
+                && (
+                    _activeApplicationClaims != 0
+                    || Volatile.Read(ref _preparation) is not null
+                    || PendingApplicationCountOnLane() != 0
+                )
+            )
+                return null;
+
             var created = new ZLinkExecutionBarrierState(
                 _nextBarrierGeneration++,
                 allowActorClaims
@@ -2361,10 +2385,11 @@ internal sealed record ZLinkSpotExecutionRelocationSeal(
 
 // What a sealed Spot execution queue gives new ingress (spec 06 §9): a
 // relocation seal holds it, a Close seal answers Closing, and the quiescent
-// seal of operational cleanup answers Closed.
+// seal of operational cleanup answers Closed. An idle seal answers IdleEvicting.
 internal enum ZLinkExecutionSealKind
 {
     Relocation = 0,
     Close = 1,
     Quiescent = 2,
+    Idle = 3,
 }

@@ -3066,7 +3066,8 @@ internal sealed class SpotCloseHost : IAsyncDisposable
         int actorLimit = 100,
         bool actorRelocationEnabled = false,
         IZLinkRelocationStore? relocationStore = null,
-        bool relocateInstances = false
+        bool relocateInstances = false,
+        TimeSpan? instanceIdleTimeout = null
     )
     {
         var store =
@@ -3105,6 +3106,7 @@ internal sealed class SpotCloseHost : IAsyncDisposable
                 .SetRoutingIdPrefix("spot-close")
                 .SetActorLimit(actorLimit)
                 .SetSpotLimit(spotLimit)
+                .SetInstanceSpotIdleTimeout(instanceIdleTimeout ?? TimeSpan.Zero)
                 .Objects()
                 .Server()
                 .AddEntrySpot<SpotCloseEntrySpot>()
@@ -3171,14 +3173,20 @@ internal sealed class SpotCloseHost : IAsyncDisposable
     internal async Task<SpotRef> CreateSpotAsync() =>
         (await Manager.Create(SpotType).InMesh(MeshName).Async()).Spot;
 
-    internal async Task<SpotCloseInstanceReply> RequestInstanceAsync(
+    internal Task<SpotCloseInstanceReply> RequestInstanceAsync(
         string spotId,
         string marker = "initial",
+        TimeSpan? timeout = null
+    ) => RequestInstanceAsync(spotId, new SpotCloseProbeRequest(marker), timeout);
+
+    internal async Task<SpotCloseInstanceReply> RequestInstanceAsync(
+        string spotId,
+        SpotCloseProbeRequest request,
         TimeSpan? timeout = null
     ) =>
         await _provider
             .GetRequiredService<IZLinkSpotClient>()
-            .RequestToSpot(spotId, new SpotCloseProbeRequest(marker))
+            .RequestToSpot(spotId, request)
             .InstanceSpot(InstanceType)
             .InMesh(MeshName)
             .Timeout(timeout ?? TimeSpan.FromSeconds(10))
@@ -3338,6 +3346,9 @@ internal sealed class SpotCloseProbeState
     internal ConcurrentQueue<string> InstanceHandlerMarkers { get; } = new();
     internal Action<IZLinkInstanceSpotContext>? OnInstanceConstructed { get; set; }
 
+    // Runs while a Spot releases its scope, after its native Spot is gone.
+    internal Func<Task>? OnScopeDisposing { get; set; }
+
     internal TaskCompletionSource OnClosingEntered { get; } = Signal();
     internal TaskCompletionSource ReleaseOnClosing { get; } = Signal();
     internal TaskCompletionSource JoinEntered { get; } = Signal();
@@ -3354,7 +3365,22 @@ internal sealed class SpotCloseProbeState
 
 internal sealed class SpotCloseProbeFailure() : Exception("OnClosing probe failure.");
 
-internal sealed record SpotCloseProbeRequest(string Marker);
+internal sealed record SpotCloseProbeRequest(string Marker)
+{
+    private readonly string _marker = Marker;
+
+    // Runs when the body is encoded, after the caller resolved its route.
+    internal Action? OnEncoding { get; init; }
+
+    public string Marker
+    {
+        get
+        {
+            OnEncoding?.Invoke();
+            return _marker;
+        }
+    }
+}
 
 internal sealed record SpotCloseProbeSignal(string Marker);
 
@@ -3364,8 +3390,13 @@ internal sealed record SpotCloseInstanceReply(string Marker, ulong Generation);
 
 internal sealed class SpotCloseInstance : IZLinkInstanceSpot
 {
-    public SpotCloseInstance(IZLinkInstanceSpotContext context, SpotCloseProbeState state)
+    public SpotCloseInstance(
+        IZLinkInstanceSpotContext context,
+        SpotCloseProbeState state,
+        SpotCloseScopedResource resource
+    )
     {
+        _ = resource;
         Context = context;
         State = state;
         state.OnInstanceConstructed?.Invoke(context);
@@ -3970,7 +4001,7 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
 }
 
 // A scoped resource of the Spot activation scope.
-internal sealed class SpotCloseScopedResource : IAsyncDisposable
+internal sealed class SpotCloseScopedResource(SpotCloseProbeState state) : IAsyncDisposable
 {
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    public ValueTask DisposeAsync() => new(state.OnScopeDisposing?.Invoke() ?? Task.CompletedTask);
 }

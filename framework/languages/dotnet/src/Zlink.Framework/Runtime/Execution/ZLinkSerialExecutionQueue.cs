@@ -2492,6 +2492,7 @@ internal enum ZLinkAcceptedWorkAdmission
     Closed = 1,
     RelocationMoving = 2,
     Closing = 3,
+    IdleEvicting = 4,
 }
 
 internal static class ZLinkAcceptedWorkAdmissionErrors
@@ -2506,6 +2507,7 @@ internal static class ZLinkAcceptedWorkAdmissionErrors
             ZLinkAcceptedWorkAdmission.Closed => ZLinkFrameworkErrorKind.ShuttingDown,
             ZLinkAcceptedWorkAdmission.RelocationMoving => ZLinkFrameworkErrorKind.Unavailable,
             ZLinkAcceptedWorkAdmission.Closing => ZLinkFrameworkErrorKind.NotFound,
+            ZLinkAcceptedWorkAdmission.IdleEvicting => ZLinkFrameworkErrorKind.ShuttingDown,
         };
 #pragma warning restore CS8524
 }

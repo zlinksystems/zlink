@@ -829,7 +829,20 @@ internal abstract partial class ZLinkSpotActivation
             ownerLeaseGeneration: ownerLeaseGeneration,
             sourceNodeGeneration: requestSource.NodeGeneration,
             requestSource: requestSource,
-            deadlineUnixMs: request ? originalOperation.DeadlineUnixMs : 0
+            deadlineUnixMs: request ? originalOperation.DeadlineUnixMs : 0,
+            terminalReply: (_, failureCode) =>
+            {
+                completion.TrySetException(
+                    new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.Unavailable,
+                        "The Instance Spot incarnation released its authority."
+                    )
+                    {
+                        FrameworkFailureCode = (int)failureCode,
+                    }
+                );
+                return SubmitResult.Ok;
+            }
         );
         var state = new DurableActivationDispatch(received, completion, originalOperation);
         int acceptedJournalLength;
@@ -881,23 +894,14 @@ internal abstract partial class ZLinkSpotActivation
                         operationAdmission,
                         admission =>
                         {
+                            if (TryRefuseInstanceIntent(received, admission))
+                                return;
                             received.Dispose();
                             completion.TrySetException(
-                                admission == ZLinkAcceptedWorkAdmission.Closing
-                                    // Close released this incarnation's authority: the
-                                    // owner fence refusal is made before admission.
-                                    ? new ZLinkFrameworkException(
-                                        ZLinkFrameworkErrorKind.Unavailable,
-                                        "The Instance Spot incarnation released its authority."
-                                    )
-                                    {
-                                        FrameworkFailureCode = (int)
-                                            Pb.FrameworkErrorCode.SpotMoving,
-                                    }
-                                    : new ZLinkFrameworkException(
-                                        ZLinkFrameworkErrorKind.ShuttingDown,
-                                        "The Instance Spot activation queue stopped before admission."
-                                    )
+                                new ZLinkFrameworkException(
+                                    ZLinkFrameworkErrorKind.ShuttingDown,
+                                    "The Instance Spot activation queue stopped before admission."
+                                )
                             );
                         },
                         state.ReleaseForRelocation,
@@ -1372,12 +1376,6 @@ internal abstract partial class ZLinkSpotActivation
                     //  actor를 옮긴 뒤 닫으므로 가드를 그대로 유지한다.
                     if (requireNoActors && activation._actors.Count > 0)
                         return false;
-                    if (
-                        reason == ZLinkSpotCloseReason.IdleEvicted
-                        && activation._serial.HasPendingApplicationWork
-                    )
-                        return false;
-
                     if (activation.TryBeginClosing())
                         await activation.RunClosingAsync(reason, deadline).ConfigureAwait(false);
                     return true;
@@ -1773,7 +1771,10 @@ internal abstract partial class ZLinkSpotActivation
             received.Dispose
         );
 
-        void RejectAdmission(ZLinkAcceptedWorkAdmission admission) =>
+        void RejectAdmission(ZLinkAcceptedWorkAdmission admission)
+        {
+            if (TryRefuseInstanceIntent(received, admission))
+                return;
             ZLinkSpotActivationDispatcher.RejectApplicationRouteForDrain(
                 received,
                 ChannelName,
@@ -1784,6 +1785,26 @@ internal abstract partial class ZLinkSpotActivation
                     ? null
                     : CommittedClose
             );
+        }
+    }
+
+    // The queue returned this admission instead of taking the message, so it never ran.
+    // Only the end of this incarnation sends the caller back to the authority; a drain or
+    // relocation keeps its own result. An idle one-way send keeps its own result too.
+    private static bool TryRefuseInstanceIntent(
+        ZLinkBackendRouteReceived received,
+        ZLinkAcceptedWorkAdmission admission
+    )
+    {
+        if (
+            received.TerminalReply is not { } terminalReply
+            || admission != ZLinkAcceptedWorkAdmission.Closing
+                && (admission != ZLinkAcceptedWorkAdmission.IdleEvicting || !received.CanReply)
+        )
+            return false;
+        using (received)
+            ZLinkInstanceRouteRefusal.Reply(terminalReply);
+        return true;
     }
 
     private async ValueTask DispatchQueuedApplicationRouteAsync(

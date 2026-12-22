@@ -436,6 +436,7 @@
         <Compile Include="Runtime/SpotCloseInLeave4432Tests.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.Closing.cs"/>
+        <Compile Include="Runtime/SpotCloseConformanceTests.InstanceIntent.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.JoinFailures.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.Shutdown.cs"/>
         <Compile Include="Runtime/SpotCloseConformanceTests.SuccessorAdmission.cs"/>

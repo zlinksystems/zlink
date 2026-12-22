@@ -904,6 +904,17 @@ internal sealed class MeshClaim(bool singleReceive = false) : IDisposable
     }
 }
 
+// The one refusal of an Instance route its target queue has not admitted (spec
+// 06-spot-address-messaging §9). The message has not run, so the caller resolves
+// the authority again within the original deadline.
+internal static class ZLinkInstanceRouteRefusal
+{
+    internal static void Reply(
+        Func<RequestResult, uint, SubmitResult> terminalReply,
+        Pb.FrameworkErrorCode failureCode = Pb.FrameworkErrorCode.SpotMoving
+    ) => _ = terminalReply(RequestResult.Conflict, (uint)failureCode);
+}
+
 internal struct MeshReceiveRecord
 {
     // An application reply has either a local callback or a captured native route.
@@ -1026,6 +1037,9 @@ internal struct MeshReceiveRecord
 
     internal ZLinkManagedMeshNode.NativeApplicationReply? NativeApplicationReply =>
         _replyRoute as ZLinkManagedMeshNode.NativeApplicationReply;
+
+    // On a Spot request, present only when the request carries an Instance intent.
+    internal Func<RequestResult, uint, SubmitResult>? TerminalReply => _terminalReply;
 
     internal Func<IReadOnlyList<Message>, SubmitResult>? CaptureReplyRoute() =>
         _replyRoute switch
