@@ -150,6 +150,53 @@ test('D5 successful spot route reply carries no origin marker', async () => {
   assert.equal(Object.prototype.hasOwnProperty.call(header.metadata ?? {}, ORIGIN_KEY), false);
 });
 
+test('a direct Spot envelope whose name has an unpaired surrogate is handled as malformed', async () => {
+  const unpaired = 'a\ud800b';
+  const observe = async (overrides) => {
+    const envelope = {
+      marker: 'zlink.framework.spot-direct.v1',
+      kind: 1, // Request
+      channelName: 'mesh',
+      packetName: 'Direct',
+      correlationId: 'corr-direct-1',
+      payload: { v: 1 },
+      metadata: {},
+      ...overrides
+    };
+    const json = JSON.stringify(envelope);
+    assert.equal(json.includes('\\ud800'), Object.values(overrides).includes(unpaired));
+    let handled = 0;
+    class DirectHandler {
+      handle() {
+        handled += 1;
+        return { ok: true };
+      }
+    }
+    // The unpaired name has a handler too, so only its text can keep that handler from running.
+    const dispatch = createDispatch(new Map([
+      ['Direct', [{ handlerType: DirectHandler }]],
+      [unpaired, [{ handlerType: DirectHandler }]]
+    ]));
+    const { received, replies } = createReceived([fakePart(json)]);
+    const result = await dispatch.dispatch(received);
+    return { result, handled, replies: replies.length };
+  };
+
+  const accepted = await observe({});
+  assert.equal(accepted.result, true);
+  assert.equal(accepted.handled, 1);
+  assert.ok(accepted.replies > 0);
+
+  const malformed = await observe({ kind: 4 });
+  assert.equal(malformed.result, false);
+  assert.equal(malformed.handled, 0);
+  assert.equal(malformed.replies, 0);
+  for (const kind of [1, 3]) {
+    assert.deepEqual(await observe({ kind, channelName: unpaired }), malformed);
+    assert.deepEqual(await observe({ kind, packetName: unpaired }), malformed);
+  }
+});
+
 // D5 (client side of the same contract): the route requester's completion
 // path decodes the server-written reply above via decodeChannelReply, which
 // must surface `.origin` classified as 'framework' (marker present) or

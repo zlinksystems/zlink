@@ -1,3 +1,4 @@
+import { requireWellFormedText } from '../../contracts/Common/WellFormedText';
 import type { zlink } from '../protocol/generated/service-wire-v1';
 import {
   BOUNDS,
@@ -15,7 +16,11 @@ export function createServiceMetadata(
   entries: ReadonlyMap<string, string>
 ): ServiceMetadataWire | undefined {
   if (entries.size === 0) return undefined;
-  const items = Array.from(entries, ([key, value]) => ({ key, value }));
+  const items = Array.from(entries, ([key, value]) => {
+    requireWellFormedText(key, 'Application metadata key');
+    requireWellFormedText(value, 'Application metadata value');
+    return { key, value };
+  });
   if (applicationMetadataInvalid(items)) {
     throw new RangeError(`Invalid application metadata (maximum ${BOUNDS.metadataBytes} bytes).`);
   }

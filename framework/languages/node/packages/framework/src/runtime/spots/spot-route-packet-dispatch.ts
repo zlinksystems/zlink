@@ -1,3 +1,4 @@
+import { isWellFormedText } from '../../contracts/Common/WellFormedText';
 import {
   type Type,
   type ZLinkMessageSerializer,
@@ -361,6 +362,9 @@ function decodeSpotDirectEnvelope(parts: readonly Message[]): ZLinkSpotDirectEnv
     ) {
       return undefined;
     }
+    const messageName = typeof decoded.packetName === 'string' ? decoded.packetName : '';
+    // A JSON escape can carry an unpaired surrogate, and a reply could not repeat such a name.
+    if (!isWellFormedText(decoded.channelName) || !isWellFormedText(messageName)) return undefined;
     const correlationId = typeof decoded.correlationId === 'string' ? decoded.correlationId : null;
     if (
       decoded.kind === ZLinkChannelMessageKind.Request &&
@@ -379,7 +383,7 @@ function decodeSpotDirectEnvelope(parts: readonly Message[]): ZLinkSpotDirectEnv
     return {
       kind: decoded.kind,
       channelName: decoded.channelName,
-      messageName: typeof decoded.packetName === 'string' ? decoded.packetName : '',
+      messageName,
       contentType: ZlinkStreamContentType.Json,
       correlationId,
       deadline: null,

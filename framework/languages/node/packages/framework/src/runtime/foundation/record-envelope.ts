@@ -23,31 +23,19 @@ export function materializeRecordPayload(payload: Uint8Array | RecordPayloadWrit
 
 export type RecordPayload = Uint8Array | string | RecordPayloadWriter;
 
-export function recordByteLength(head: Uint8Array, payload?: RecordPayload): number {
+/** The only place that lays out a record: kind, head length, head, payload in one exact buffer. */
+export function encodeRecord(kind: RecordKind, head: Uint8Array, payload?: RecordPayload): Buffer {
+  const headEnd = PREFIX_BYTES + head.byteLength;
   const payloadLength =
     typeof payload === 'string' ? Buffer.byteLength(payload) : (payload?.byteLength ?? 0);
-  return PREFIX_BYTES + head.byteLength + payloadLength;
-}
-
-export function writeRecord(
-  bytes: Buffer,
-  kind: RecordKind,
-  head: Uint8Array,
-  payload?: RecordPayload,
-  offset = 0
-): Buffer {
-  const bodyOffset = offset + PREFIX_BYTES + head.byteLength;
-  bytes[offset] = kind;
-  bytes.writeUInt32BE(head.byteLength, offset + 1);
-  bytes.set(head, offset + PREFIX_BYTES);
-  if (typeof payload === 'string') bytes.write(payload, bodyOffset, 'utf8');
-  else if (payload instanceof Uint8Array) bytes.set(payload, bodyOffset);
-  else payload?.writeTo(bytes, bodyOffset);
+  const bytes = Buffer.allocUnsafe(headEnd + payloadLength);
+  bytes[0] = kind;
+  bytes.writeUInt32BE(head.byteLength, 1);
+  bytes.set(head, PREFIX_BYTES);
+  if (typeof payload === 'string') bytes.write(payload, headEnd, 'utf8');
+  else if (payload instanceof Uint8Array) bytes.set(payload, headEnd);
+  else payload?.writeTo(bytes, headEnd);
   return bytes;
-}
-
-export function encodeRecord(kind: RecordKind, head: Uint8Array, payload?: RecordPayload): Buffer {
-  return writeRecord(Buffer.allocUnsafe(recordByteLength(head, payload)), kind, head, payload);
 }
 
 export function decodeRecordKind<T extends Uint8Array | { data(): Uint8Array }>(

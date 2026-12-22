@@ -1,5 +1,7 @@
 'use strict';
 
+const assert = require('node:assert/strict');
+
 // Representative channel-header and service-wire encodes. The wire-bytes test
 // compares this output with golden bytes captured from origin/main; the capture
 // script runs the same function against a main build (never regenerate the
@@ -38,9 +40,20 @@ function buildCases(dist, forService = false, canonicalService = false) {
   const views = (parts) => parts.map((part) => (typeof part === 'string' ? part : bytes(part)));
   const cases = [];
 
+  // A 'record' build returns one ClientServer record; its head and payload are the two parts.
+  function recordFields(parts) {
+    if (forService !== 'record') return parts;
+    assert.equal(parts.length, 1, 'a record is one part');
+    const [record] = parts;
+    assert.equal(record[0], 2, 'record kind');
+    const headEnd = 5 + record.readUInt32BE(1);
+    assert.ok(headEnd > 5 && headEnd <= record.length, `head end ${headEnd} of ${record.length}`);
+    return [record.subarray(5, headEnd), record.subarray(headEnd)];
+  }
+
   function add(name, makeParts, packet = ['multipart', 'x']) {
-    const parts = makeParts();
-    const packed = forService ? wire.borrowPackedMultipartApplicationFrame(parts) : undefined;
+    const parts = recordFields(makeParts());
+    const packed = forService === true ? wire.borrowPackedMultipartApplicationFrame(parts) : undefined;
     const frame = packed ?? (canonicalService
       ? wire.encodeMultipartPayload(views(parts))
       : wire.encodeMultipartApplicationPayload(views(parts), packet[0], packet[1]));
@@ -74,8 +87,11 @@ function buildCases(dist, forService = false, canonicalService = false) {
     new Map([['b', '2'], ['a', '1']]))));
   add('send-no-flow-deadline', request(KIND.Command, 'echo', 'Echo', { body: 'send' }, DEADLINES[8][1], undefined, undefined, false));
   add('publish-topic', request(KIND.Publish, 'events', 'Evt', { v: 1 }, undefined, 'topic/a', undefined, false));
-  add('publish-topic-flow', withFlow(FLOW, () =>
-    env.encodeChannelPublishEnvelopeParts('events', 'topic/b', 'Evt', { v: 2 }, undefined, true, new Map([['m', 'v']]))));
+  // The publish entry point has no record form; the shared one takes the same fields.
+  const publishMetadata = new Map([['m', 'v']]);
+  add('publish-topic-flow', withFlow(FLOW, forService === 'record'
+    ? request(KIND.Publish, 'events', 'Evt', { v: 2 }, undefined, 'topic/b', undefined, true, publishMetadata)
+    : () => env.encodeChannelPublishEnvelopeParts('events', 'topic/b', 'Evt', { v: 2 }, undefined, true, publishMetadata)));
   add('request-one-letter-channel', request(KIND.Request, 'x', 'Echo', { body: 1 }, undefined, undefined, 'c', false));
   for (const [label, deadline] of DEADLINES) {
     add(`deadline-${label}`, request(KIND.Request, 'echo', 'Echo', { body: 'd' }, deadline, undefined, CORRELATION, false));

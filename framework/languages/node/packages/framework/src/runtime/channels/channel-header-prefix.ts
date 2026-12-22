@@ -1,3 +1,5 @@
+import { requireWellFormedText } from '../../contracts/Common/WellFormedText';
+
 /**
  * The first four ChannelHeader fields (kind, channelName, messageName,
  * contentType) are identical for every message of one channel, packet type
@@ -37,7 +39,10 @@ export class ChannelHeaderPrefixes {
 
   constructor(private readonly encodePrefix: EncodeChannelHeaderPrefix) {}
 
-  /** Outbound: the prefix of a header with these four fields. */
+  /**
+   * Outbound: the prefix of a header with these four fields. Only names that UTF-8 represents
+   * exactly are encoded and remembered, so an entry's bytes always decode to its strings.
+   */
   forFields(
     kind: number,
     channelName: string,
@@ -56,6 +61,9 @@ export class ChannelHeaderPrefixes {
         return entry;
       }
     }
+    requireWellFormedText(channelName, 'Channel name');
+    requireWellFormedText(messageName, 'Message name');
+    requireWellFormedText(contentType, 'Content type');
     return this.remember({
       kind,
       channelName,
@@ -81,7 +89,8 @@ export class ChannelHeaderPrefixes {
   /**
    * Inbound, after a full decode: remembers the four decoded fields when the
    * header really starts with their canonical encoding (a header that encodes
-   * them differently is simply never matched by prefix).
+   * them differently is simply never matched by prefix). Strings decoded from
+   * valid UTF-8 are well-formed, so they need no check.
    */
   learn(
     header: Uint8Array,
