@@ -1,3 +1,4 @@
+const { recordBytes, serviceRecord, serviceHead } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const zlink = require('@zlink-systems/zlink');
@@ -21,7 +22,7 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/raw-service-mesh-runtime');
 const { encodeMultipartPayload } =
   require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
-const { decodeNodeRequestHeader, decodeRouteMeshIngress, encodeReplyHeader } =
+const { decodeNodeRequestHeader, decodeRouteMeshRecord, encodeReplyHeader } =
   require('./helpers/route-mesh-wire');
 const creationPayloadCodec =
   require('../../packages/framework/dist/runtime/messaging/creation-payload-codec');
@@ -162,6 +163,7 @@ test('native received binary payload has one retained view across completion and
 
 test('generic channel send writes one valid multipart application frame before source close', async () => {
   let replyFrame;
+  let replyRecord;
   const replyDescriptor = { packetName: 'reply', contentType: 'application/octet-stream' };
   let sentParts;
   const router = {
@@ -185,10 +187,9 @@ test('generic channel send writes one valid multipart application frame before s
       return { result: SubmitResult.Ok, admitted: Promise.resolve() };
     },
     request: (_target, parts, _timeout, onReply, onFailed) =>
-      Promise.resolve([encodeReplyHeader(decodeNodeRequestHeader(parts[0]), 0, 0, replyDescriptor), replyFrame]).then(
-        onReply,
-        onFailed
-      )
+      Promise.resolve(replyRecord = serviceRecord([
+        encodeReplyHeader(decodeNodeRequestHeader(serviceHead(parts)), 0, 0, replyDescriptor), replyFrame
+      ])).then(onReply, onFailed)
   };
   const raw = new RawServiceMeshRuntime({
     descriptor: descriptor('source-node', [{ name: 'orders', weight: 100 }]),
@@ -223,10 +224,12 @@ test('generic channel send writes one valid multipart application frame before s
   }
   try {
     assert.ok(sentParts);
-    const application = decodeRouteMeshIngress(sentParts, false);
+    assert.equal(sentParts.length, 1);
+    const { record: application } = decodeRouteMeshRecord(sentParts, false);
     assert.equal(application.wire.channelSend.payloadDescriptor.packetName, 'ZLinkFrameworkMultipart');
     assert.equal(application.wire.channelSend.payloadDescriptor.contentType, 'application/x-zlink-multipart');
-    assert.strictEqual(application.payload, sentParts[1]);
+    assert.strictEqual(application.payload.buffer, recordBytes(sentParts[0]).buffer);
+    assert.strictEqual(application.payload.byteOffset, recordBytes(sentParts[0]).byteOffset + 5 + recordBytes(sentParts[0]).readUInt32BE(1));
     assert.deepEqual(
       multipartParts(application.payload).map((part) => part.toString()),
       ['first', 'second']
@@ -243,7 +246,8 @@ test('generic channel send writes one valid multipart application frame before s
       100
     );
     const reply = await request.promise;
-    assert.strictEqual(reply.payload.payload.buffer, replyFrame.buffer);
+    assert.strictEqual(reply.payload.payload.buffer, replyRecord[0].buffer);
+    assert.strictEqual(reply.payload.payload.byteOffset, replyRecord[0].byteOffset + replyRecord[0].length - replyFrame.length);
     assert.equal(reply.payload.payload.toString(), 'view');
   } finally {
     raw.close();

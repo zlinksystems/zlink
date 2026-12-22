@@ -457,7 +457,7 @@ public sealed class ActorRelocationProtocolTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Canonical_actor_join_multipart_decodes_and_reuses_store_admission(
+    public async Task Canonical_actor_join_record_decodes_and_reuses_store_admission(
         bool withPayload
     )
     {
@@ -479,9 +479,14 @@ public sealed class ActorRelocationProtocolTests
             ? new("JoinRequest", "application/json", new byte[] { 1, 2, 3 })
             : null;
         var head = ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request, application);
-        Message[] parts = application is { } payload
-            ? [Message.From(head), Message.From(payload.Payload)]
-            : [Message.From(head)];
+        Message[] parts =
+        [
+            ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                head,
+                application is { } payload ? payload.Payload.Span : default
+            ),
+        ];
         try
         {
             var canonical = ZLinkMeshRecordAdapters.TryDecodeCanonicalActorJoin(parts, "mesh");
@@ -507,9 +512,12 @@ public sealed class ActorRelocationProtocolTests
     }
 
     [Fact]
-    public void Malformed_canonical_actor_join_falls_back_without_dropping_legacy_dispatch()
+    public void Malformed_canonical_actor_join_head_is_rejected()
     {
-        using var malformed = Message.From(new byte[] { 0xe2, 0x01, 0x02, 0x08 });
+        using var malformed = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            new byte[] { 0xe2, 0x01, 0x02, 0x08 }
+        );
 
         Assert.Null(ZLinkMeshRecordAdapters.TryDecodeCanonicalActorJoin([malformed], "mesh"));
     }

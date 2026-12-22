@@ -306,6 +306,7 @@ Framework의 `MaxMessageSize = 0`은 Framework가 transport 기본값보다 작�
 ClientServer application listener의 `MaxMessageSize` 기본값은 `16,777,216` bytes(16 MiB)다.
 `MaxMessageSize`는 Core memory budget과 Application job queue capacity에서 독립된 단일 message
 상한이다. `0`은 Framework가 별도 상한을 두지 않는다는 뜻이며 다른 HWM 또는 queue 설정과 결합 검증하지 않는다.
+이 값은 그 listener가 받는 message에 적용한다. 보내는 client에 더 작은 값을 설정해도 보내는 message는 막지 않는다.
 
 이 일반 application listener 규칙은 ClientServer에 적용하고 RouteMesh ServerServer에는 적용하지 않는다.
 RouteMesh SS는 Framework-level message-size 설정이나 상한을 제공하지 않는다.
@@ -364,13 +365,14 @@ client 하나를 선택한다. 선택 결과는 이 절이 정한다. RID를 직
 - Index에 없는 이름은 `NotFound`로 끝내고 다른 MeshNode나 ClientServer client를 검색하거나 relay하지 않는다.
 - RouteMesh 송신 경로는 기다리지 않는다. [ready target](02-glossary.ko.md#ready-target) snapshot 자체가 없으면
   `NotFound`, ready target pipe가 없으면 `Unavailable`로 끝난다.
-- ClientServer 송신 경로는 ready target이 없으면 ready target이 생길 때까지 기다린다
+- ClientServer 송신 경로는 ready target이 없으면 ready target이 생길 때까지 기다린다. 연결된 Server가 모두
+  weight `0`이거나 draining인 경우도 같다
   ([Channel messaging](../02-channel-transport/02-channel-messaging.ko.md#clientserver-ready-wait)). Send의 대기 종료는
   [Submit과 완료 §7](../01-execution/01-submit-and-completion.ko.md#7-one-way-send의-대기-종료와-classic-fanout-send-timeout), request의 대기 종료는 [Submit과 완료 §9](../01-execution/01-submit-and-completion.ko.md#9-request-completion--완료-경쟁과-timeout-budget)를 따른다.
 
 <a id="no-eligible-select-one-member"></a>
-[Select-one](02-glossary.ko.md#select-one) ChannelName에 ready target이 있지만 eligibility와 drain 조건을 적용한
-뒤 남은 member가 하나도 없으면 두 경로 모두 기다리지 않고 `Unavailable`로 끝난다. Request와 one-way send가 같은 kind로 끝난다.
+RouteMesh [select-one](02-glossary.ko.md#select-one) ChannelName에 ready target이 있지만 eligibility와 drain 조건을 적용한
+뒤 남은 member가 하나도 없으면 기다리지 않고 `Unavailable`로 끝난다. Request와 one-way send가 같은 kind로 끝난다.
 [Weight](02-glossary.ko.md#weight)가 `0`이거나 draining이어서 후보에서 빠진 경우가 여기에 해당하며,
 송신 경로와 connection은 그대로 있으므로 `NotFound`가 아니다. 후보 집합은 weight를 다시 높이거나
 drain이 끝나면 채워진다.

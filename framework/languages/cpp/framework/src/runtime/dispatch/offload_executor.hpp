@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -22,6 +23,7 @@ namespace zlink::framework::runtime
 class offload_executor_t
 {
   public:
+    using turns_t = std::vector<std::function<void ()>>;
     class role_t
     {
       public:
@@ -31,6 +33,43 @@ class offload_executor_t
         virtual bool run () = 0;
         // Publication returns before worker assignment or application entry.
         virtual bool publish () { return false; }
+        virtual turns_t *completions () { return nullptr; }
+        virtual void dispatch_remaining () {}
+
+      private:
+        friend class offload_executor_t;
+        // A role is unannounced until its first receive_pause_t.
+        enum class receive_state_t
+        {
+            unannounced,
+            receiving,
+            paused
+        };
+        // Shared with the batches the role handed over, which may outlive it.
+        // Written by the thread holding the role, under the pool mutex.
+        std::shared_ptr<receive_state_t> _receive_state =
+          std::make_shared<receive_state_t> (receive_state_t::unannounced);
+    };
+
+    // Surrounds whatever may hold a receive role: its blocking wait and calls
+    // into application code. Outside such a pause the role ends its rotations
+    // without outside help, so no idle worker is woken for the continuations it
+    // handed over. Each rotation end brings one worker to the unclaimed items,
+    // by handoff or by a wake, and so does entering a pause. The batches of a
+    // role that never uses this scope always have a worker on its way. Scopes
+    // nest: the role receives again when the outermost one ends.
+    class receive_pause_t
+    {
+      public:
+        receive_pause_t (offload_executor_t &executor, role_t &role) noexcept;
+        ~receive_pause_t ();
+        receive_pause_t (const receive_pause_t &) = delete;
+        receive_pause_t &operator= (const receive_pause_t &) = delete;
+
+      private:
+        offload_executor_t &_executor;
+        role_t &_role;
+        const role_t::receive_state_t _entered;
     };
 
     template <typename Work> static void run_application_turn (Work &&work) noexcept
@@ -80,6 +119,11 @@ class offload_executor_t
     // Internal scheduling retains its separate entry point because shutdown
     // handling differs from public worker submission.
     virtual bool try_submit_internal (std::function<void ()> work);
+    // Native continuations: an escaping exception is a delivery defect and
+    // terminates, as the former noexcept pool post did. The batch form queues
+    // each item separately under one lock and clears the vector on success.
+    bool try_submit_native (std::function<void ()> work);
+    bool try_submit_native_batch (turns_t &work);
     // Retains already-started asynchronous work in the existing drain count
     // without retaining a worker. The caller releases it at physical terminal.
     class retained_work_t
@@ -102,6 +146,8 @@ class offload_executor_t
     retained_work_t retain_internal_work () noexcept;
     // Initial placement uses the workers already created by the constructor.
     bool start_role (std::shared_ptr<role_t> role);
+    // A transport contributes its former dedicated poller thread to this pool.
+    void start_transport (std::shared_ptr<role_t> role);
     // Seals submission and drains application work while receive roles keep
     // progressing.
     void drain_application ();
@@ -109,15 +155,14 @@ class offload_executor_t
     void request_stop () noexcept;
     void drain ();
     bool drain_until (std::chrono::steady_clock::time_point deadline);
+    bool wait_for_application_until (std::chrono::steady_clock::time_point deadline);
     bool wait_for_idle_until (std::chrono::steady_clock::time_point deadline);
     bool drained () const;
     std::size_t live_worker_count () const;
     // Threads this executor still owns: running workers and returned workers
     // that the next worker start or drain joins.
     std::size_t owned_thread_count () const;
-#ifdef ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD
     static const offload_executor_t *current_worker_executor () noexcept;
-#endif
 
   private:
     friend struct offload_executor_test_access_t;
@@ -125,16 +170,42 @@ class offload_executor_t
     bool wait_for_idle_locked_until (std::unique_lock<std::mutex> &lock,
                                      std::chrono::steady_clock::time_point deadline);
 
-#ifdef ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD
     static thread_local const offload_executor_t *_current_worker_executor;
-#endif
+    // A receive rotation's continuations. Workers claim items with one atomic
+    // increment each; the queue lock is taken per claimer, not per item.
+    // While items are unclaimed, either the role that handed the batch over is
+    // between its pauses or one idle worker is on its way: an arriving worker
+    // wakes the next one before it runs an item. A blocked continuation never
+    // holds the others.
+    struct native_batch_t
+    {
+        native_batch_t (turns_t &&work,
+                        std::shared_ptr<const role_t::receive_state_t> receive_state_) :
+            items (std::move (work)), receive_state (std::move (receive_state_))
+        {
+        }
+        std::size_t unclaimed () const noexcept
+        {
+            const auto claimed = next.load (std::memory_order_relaxed);
+            return claimed < items.size () ? items.size () - claimed : 0;
+        }
+        turns_t items;
+        std::atomic<std::size_t> next{0};
+        // Workers that were woken for the batch and have not arrived yet.
+        // Protected by the pool mutex.
+        std::size_t assigned = 0;
+        // Empty for a batch that no receive role handed over.
+        std::shared_ptr<const role_t::receive_state_t> receive_state;
+    };
     using work_t = std::variant<std::function<void ()>,
                                 std::function<void (std::stop_token)>,
-                                std::shared_ptr<role_t>>;
+                                std::shared_ptr<role_t>,
+                                std::shared_ptr<native_batch_t>>;
     struct work_item_t
     {
         work_t work;
         std::optional<std::stop_source> cancellation;
+        bool native = false;
     };
 
     struct worker_t : std::enable_shared_from_this<worker_t>
@@ -142,6 +213,7 @@ class offload_executor_t
         std::thread thread;
         std::condition_variable ready;
         std::optional<work_item_t> assignment;
+        std::size_t first_batch_index = 0;
         worker_t *previous_idle = nullptr;
         worker_t *next_idle = nullptr;
     };
@@ -151,14 +223,21 @@ class offload_executor_t
     bool idle_workers_exceed_locked (std::size_t count) const noexcept;
     void add_idle_locked (worker_t &worker) noexcept;
     void remove_idle_locked (worker_t &worker) noexcept;
-    std::shared_ptr<worker_t> assign_worker_locked (worker_t *current);
+    std::shared_ptr<worker_t> assign_worker_locked (worker_t *current, bool rotation_ended = false);
+    std::shared_ptr<worker_t> assign_after_rotation (const role_t &role);
+    void drop_exhausted_batches_locked () noexcept;
+    std::deque<work_item_t>::iterator next_assignable_locked (bool rotating = false) noexcept;
+    void begin_batch_locked (worker_t &worker) noexcept;
+    role_t::receive_state_t pause_receiving (role_t &role);
+    void push_batch_locked (turns_t &work,
+                            std::shared_ptr<const role_t::receive_state_t> receive_state = {});
     void dispatch_pending ();
     void wake_workers ();
     std::shared_ptr<worker_t> try_handoff (worker_t &worker);
     void worker_loop (worker_t &worker);
     bool application_queue_empty_locked () const noexcept;
     void complete_work_locked ();
-    void start_worker_locked ();
+    void start_worker_locked (std::shared_ptr<role_t> role = {});
     void retire_current_worker_locked ();
     void join_retired_workers_locked ();
 

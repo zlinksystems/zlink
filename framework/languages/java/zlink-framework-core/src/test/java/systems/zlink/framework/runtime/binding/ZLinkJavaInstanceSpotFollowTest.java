@@ -24,6 +24,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatch
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalAsyncSpotDispatchHandler;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceRouteFence;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceSpotFollow;
@@ -193,8 +194,12 @@ final class ZLinkJavaInstanceSpotFollowTest {
                         assertThrows(
                                 IllegalArgumentException.class,
                                 () ->
-                                        ZLinkServiceM6AWireCodec.validateRecord(
-                                                invalid, 2, valid.get(1).length));
+                                        ZLinkServiceM6AWireCodec.validatePayload(
+                                                invalid,
+                                                ZLinkServiceM6AWireCodec.serviceBytes(valid)
+                                                        .payload()
+                                                        .remaining(),
+                                                ServiceWireValidator.NO_CONTEXT));
                 assertEquals(true, failure.getMessage().contains("messageFollowHopCount"));
             } else {
                 var reserved =
@@ -213,7 +218,14 @@ final class ZLinkJavaInstanceSpotFollowTest {
                                 .build()
                                 .toByteArray();
             }
-            var frames = List.of(head, valid.get(1));
+            var frames =
+                    List.of(
+                            systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(
+                                    head,
+                                    com.google.protobuf.ByteString.copyFrom(
+                                                    ZLinkServiceM6AWireCodec.serviceBytes(valid)
+                                                            .payload())
+                                            .toByteArray()));
             var records = new LinkedBlockingQueue<LogRecord>();
             var logger = Logger.getLogger(ZLinkJavaRawMeshNode.class.getName());
             var handler =

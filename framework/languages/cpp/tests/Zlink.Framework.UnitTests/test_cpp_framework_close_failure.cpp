@@ -799,10 +799,11 @@ int main (int argc, char **argv)
             rt::client_server::raw_client_server_client_options_t client_options;
             client_options.runtime_failures = failures;
             client_options.client_routing_id = {'c'};
-            client_options.admission = {"close-lane", "default", 16 * 1024 * 1024};
-            client_options.expected_server = server.descriptor ();
+            client_options.channel_name = "close-lane";
+            client_options.max_message_bytes = 16 * 1024 * 1024;
             rt::client_server::raw_client_server_client_t client (client_options);
             client.start ();
+            client.connect_endpoint (server.descriptor ().advertised_endpoint);
             if (owner == "client-close-retry")
                 retry_close (client);
             else

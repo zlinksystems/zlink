@@ -12,6 +12,7 @@ import com.google.protobuf.CodedOutputStream;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
@@ -29,15 +30,13 @@ final class ZLinkCanonicalRelocationControlCodecTest {
     @Test
     void sharedCanonicalControlsRoundTripByteForByte() throws Exception {
         var fixture = fixture();
-        assertEquals(10, fixture.path("canonical").size());
+        assertEquals(11, fixture.path("canonical").size());
         for (var entry : fixture.path("canonical")) {
             var frames = frames(entry);
             var name = entry.path("name").asText();
             var encoded = reencode(frames);
-            assertEquals(frames.size(), encoded.size(), name);
-            for (int index = 0; index < frames.size(); index++) {
-                assertArrayEquals(frames.get(index), encoded.get(index), name);
-            }
+            assertEquals(1, encoded.size(), name);
+            assertArrayEquals(wireBytes(frames), encoded.getFirst(), name);
             var truncated = new ArrayList<>(frames);
             var head = frames.getFirst();
             truncated.set(0, Arrays.copyOf(head, head.length - 1));
@@ -48,7 +47,7 @@ final class ZLinkCanonicalRelocationControlCodecTest {
     @Test
     void sharedMalformedVectorsAreRejected() throws Exception {
         var fixture = fixture();
-        assertEquals(6, fixture.path("reject").size());
+        assertEquals(5, fixture.path("reject").size());
         for (var entry : fixture.path("reject")) {
             var failure =
                     assertThrows(
@@ -153,7 +152,9 @@ final class ZLinkCanonicalRelocationControlCodecTest {
                     ZLinkCanonicalRelocationProtocolTest.encodeData(
                             ZLinkCanonicalRelocationProtocol.projectData(
                                     record.getRelocationData(),
-                                    frames.size() == 2 ? frames.get(1) : null,
+                                    ZLinkServiceM6AWireCodec.hasPayloadDescriptor(record)
+                                            ? payload(frames)
+                                            : null,
                                     ZLinkServiceM6AWireCodec.relocationFrozenField(
                                             ByteBuffer.wrap(frames.getFirst()))));
             case RELOCATION_CUTOVER ->
@@ -175,10 +176,18 @@ final class ZLinkCanonicalRelocationControlCodecTest {
         };
     }
 
+    private static byte[] wireBytes(List<byte[]> frames) {
+        return ZLinkWireFiles.serviceRecord(frames.getFirst(), payload(frames));
+    }
+
+    private static byte[] payload(List<byte[]> frames) {
+        return frames.size() == 2 ? frames.get(1) : new byte[0];
+    }
+
     private static ServiceWireV1.ServiceRecord parse(List<byte[]> frames) {
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(frames.getFirst()));
-        ZLinkServiceM6AWireCodec.validateRecord(
-                record, frames.size(), frames.size() == 2 ? frames.get(1).length : -1);
+        var record = ZLinkServiceM6AWireCodec.parseHead(ByteBuffer.wrap(frames.getFirst()));
+        ZLinkServiceM6AWireCodec.validatePayload(
+                record, payload(frames).length, ServiceWireValidator.NO_CONTEXT);
         return record;
     }
 

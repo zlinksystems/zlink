@@ -8,6 +8,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
@@ -167,7 +168,8 @@ final class ZLinkJavaRawMeshNodeAdmissionSourceTest {
                                 var reject =
                                         ZLinkJavaRawMeshNodeTesting.record(
                                                 rejection.frames().getFirst());
-                                ZLinkServiceM6AWireCodec.validateRecord(reject, 1, -1);
+                                ZLinkServiceM6AWireCodec.validatePayload(
+                                        reject, 0, ServiceWireValidator.NO_CONTEXT);
                                 break;
                             }
                         }

@@ -9,7 +9,7 @@
 namespace zlink::framework::runtime::mesh
 {
 
-std::array<zlink::message_t, 2> raw_mesh_node_owner_t::prepare_logical_multicast (
+zlink::message_t raw_mesh_node_owner_t::prepare_logical_multicast (
   const std::string &channel_name,
   const std::string &topic,
   const std::string &source_spot_id,
@@ -29,16 +29,16 @@ std::array<zlink::message_t, 2> raw_mesh_node_owner_t::prepare_logical_multicast
         entry.set_key (key);
         entry.set_value (value);
     }
-    auto body = protocol::encode_service_payload_frame (application_payload);
-    auto head = protocol::encode_service_record_frame (record, body.size ());
-    return {std::move (head), std::move (body)};
+    return protocol::encode_service_application_record (
+      application_payload,
+      [&] (std::size_t size) { return protocol::encode_service_record_frame (record, size); });
 }
 
 task_t<zlink::submit_result_t>
 raw_mesh_node_owner_t::send_logical_multicast (const std::vector<std::uint8_t> &target_routing_id,
-                                               const std::array<zlink::message_t, 2> &prepared)
+                                               const zlink::message_t &prepared)
 {
-    std::array parts{prepared[0].copy (), prepared[1].copy ()};
+    std::array parts{prepared.copy ()};
     return submit_owned_send_result (target_routing_id, parts, {});
 }
 

@@ -1035,7 +1035,12 @@ final class ZLinkJavaRawMeshNodePumpTest {
                         ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(packet))
                                 .payload();
                 sourcePort
-                        .send(source, targetRid, List.of(head.toByteArray(), payload))
+                        .send(
+                                source,
+                                targetRid,
+                                List.of(
+                                        systems.zlink.framework.testfixtures.ZLinkWireFiles
+                                                .serviceRecord(head.toByteArray(), payload)))
                         .toCompletableFuture()
                         .get(5, TimeUnit.SECONDS);
             }
@@ -1123,9 +1128,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                 List<byte[]> frames, long correlation) {
             var reply =
                     ZLinkServiceM6AWireCodec.readReply(
-                            ByteBuffer.wrap(frames.getFirst()),
-                            frames.size(),
-                            frames.size() == 2 ? frames.get(1).length : -1,
+                            ZLinkServiceM6AWireCodec.serviceBytes(frames),
                             ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE,
                             correlation);
             return ZLinkServiceM6AWireCodec.replyStatus(reply);
@@ -1135,11 +1138,11 @@ final class ZLinkJavaRawMeshNodePumpTest {
                 throws Exception {
             sourcePort.waitForReadable(source, Duration.ofMillis(100));
             var frames = result.get(5, TimeUnit.SECONDS);
+            assertEquals(1, frames.size());
+            var ranges = ZLinkServiceM6AWireCodec.serviceBytes(frames);
             var body =
                     ZLinkServiceM6AWireCodec.readReply(
-                            ByteBuffer.wrap(frames.getFirst()),
-                            frames.size(),
-                            frames.get(1).length,
+                            ranges,
                             ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE,
                             correlation);
             var reply = ZLinkServiceM6AWireCodec.replyStatus(body);
@@ -1148,7 +1151,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
             assertEquals(FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, reply.failureCode());
             try (var decodedParts =
                     ZLinkRouteMeshApplicationWire.parts(
-                            body.getPayloadDescriptor(), ByteBuffer.wrap(frames.get(1)))) {
+                            body.getPayloadDescriptor(), ranges.payload())) {
                 assertEquals("reply-" + correlation, decodedParts.getFirst().toUtf8String());
             }
         }

@@ -1,6 +1,6 @@
 import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import {
-  decodeServiceWireRecord,
+  decodeServiceWireFields,
   type ServiceWireValue
 } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import { goldenPath } from '../../scripts/wire-paths';
@@ -141,12 +141,12 @@ import {
 import { ZLINK_INTERNAL_RELOCATION_INTEGRITY_FAULT_GATE } from '../../packages/framework/src/runtime/host/relocation-integrity-fault-gate';
 
 const readSessionSealed = (bytes: Uint8Array) =>
-  projectSessionRelocationSealed(decodeServiceWireRecord([bytes]).value);
+  projectSessionRelocationSealed(decodeServiceWireFields([bytes]).value);
 const readSessionRoute = (bytes: Uint8Array) =>
-  projectSessionRelocationRoute(decodeServiceWireRecord([bytes]).value);
+  projectSessionRelocationRoute(decodeServiceWireFields([bytes]).value);
 function readRelocationControl(frame: Uint8Array | readonly Uint8Array[]) {
   const frames = frame instanceof Uint8Array ? [frame] : frame;
-  const { value, payload } = decodeServiceWireRecord(frames);
+  const { value, payload } = decodeServiceWireFields(frames);
   return projectMaintenanceRelocationControl(value, payload);
 }
 
@@ -4358,7 +4358,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         try {
           await canonicalIngress!({
             command: 28,
-            wire: decodeServiceWireRecord(parts).value,
+            wire: decodeServiceWireFields(parts).value,
             sourceRoutingId: 'source',
             sourceNodeGeneration: 2n,
             requestSequence: 1n,
@@ -5965,7 +5965,7 @@ function deliverControl(
   record: Parameters<ZLinkHostServiceRelocationRuntime['tryHandleControl']>[1]
 ) {
   const parts = record.parts.map((part) => part.data());
-  const { value: wire } = decodeServiceWireRecord(parts);
+  const { value: wire } = decodeServiceWireFields(parts);
   const command = serviceRecordCommand(wire);
   assert.ok(command !== undefined);
   return runtime.tryHandleControl(meshName, {

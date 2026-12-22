@@ -21,6 +21,7 @@ using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
@@ -815,7 +816,8 @@ public sealed partial class RelocationBehaviorConformanceTests
         monitorPoller.Add(monitor, PollEventFlags.PollIn, 1);
         Assert.NotEqual(0, monitorPoller.Wait(events, TimeSpan.FromSeconds(2)));
         using (
-            var hello = Message.From(
+            var hello = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
                     WireCommand.Hello,
                     RelocationBehaviorHost.MeshName,
@@ -845,7 +847,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             }
             Assert.True(
                 ZLinkServiceWireCodec.TryDecodeRouteAdmission(
-                    received.FirstPart().AsSpan(),
+                    RawMeshPeerAdmission.ServiceHead(received.Parts),
                     out var command,
                     out _,
                     out _
@@ -872,7 +874,10 @@ public sealed partial class RelocationBehaviorConformanceTests
             SessionRid = ByteString.CopyFrom(RoutingId.From("bind-before-admit-session").ToBytes()),
             Binding = new() { Case1 = new() { BindingGeneration = 1 } },
         };
-        using var head = Message.From(ZLinkServiceWireCodec.EncodeBoundSessionBind(request));
+        using var head = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            ZLinkServiceWireCodec.EncodeBoundSessionBind(request)
+        );
         var pending = peer.Request().Message(head).Timeout(TimeSpan.FromSeconds(2)).Async().Reply;
         await PumpAsync(pending, drainHello: true);
         var reply = await pending;
@@ -880,7 +885,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         {
             Assert.True(
                 ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(
-                    Assert.Single(reply).AsReadOnlyMemory().Span,
+                    RawMeshPeerAdmission.ServiceHead(reply),
                     Zlink.Framework.Runtime.Protocol.ServiceWireV1.MeshOperationKind.StreamBind,
                     out var terminal
                 )
@@ -914,7 +919,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 {
                     Assert.True(
                         ZLinkServiceWireCodec.TryDecodeRouteAdmission(
-                            control.FirstPart().AsSpan(),
+                            RawMeshPeerAdmission.ServiceHead(control.Parts),
                             out var command,
                             out _,
                             out _

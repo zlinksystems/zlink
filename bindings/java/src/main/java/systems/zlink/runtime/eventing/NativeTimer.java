@@ -21,9 +21,12 @@ import java.util.Objects;
 public final class NativeTimer implements ZlinkTimer {
     private final boolean ownsHandle;
     private volatile MemorySegment handle;
-    // Core releases a handle once; one owner at a time runs the native close
-    // and later callers observe its outcome.
+    // Core forbids concurrent start/stop/recv/destroy on the same timer handle.
+    // closeLock serializes start/stop/close directly and tracks in-flight recv
+    // calls via activeOps so close() waits for them before calling destroy.
     private final Object closeLock = new Object();
+    private boolean closing;
+    private int activeOps;
 
     static {
         InternalAccess.register(
@@ -62,8 +65,10 @@ public final class NativeTimer implements ZlinkTimer {
     }
 
     MemorySegment handle() {
-        ensureOpen();
-        return handle;
+        synchronized (closeLock) {
+            ensureOpenLocked();
+            return handle;
+        }
     }
 
     public void start(Duration interval, long repeatCount) {
@@ -71,30 +76,46 @@ public final class NativeTimer implements ZlinkTimer {
     }
 
     void startNanos(long intervalNs, long repeatCount) {
-        ensureOpen();
-        int rc = Native.timerStart(handle, intervalNs, repeatCount);
+        int rc;
+        synchronized (closeLock) {
+            ensureOpenLocked();
+            rc = Native.timerStart(handle, intervalNs, repeatCount);
+        }
         if (rc != 0) {
             throw new ZlinkConfigException(ConfigResult.INVALID_ARGUMENT);
         }
     }
 
     public void stop() {
-        ensureOpen();
-        int rc = Native.timerStop(handle);
+        int rc;
+        synchronized (closeLock) {
+            ensureOpenLocked();
+            rc = Native.timerStop(handle);
+        }
         if (rc != 0) {
             throw new ZlinkConfigException(ConfigResult.INVALID_HANDLE);
         }
     }
 
     public long recv() {
-        ensureOpen();
+        MemorySegment timerHandle;
+        synchronized (closeLock) {
+            ensureOpenLocked();
+            activeOps++;
+            timerHandle = handle;
+        }
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment fireCount = arena.allocate(ValueLayout.JAVA_LONG);
-            int rc = Native.timerRecv(handle, fireCount);
+            int rc = Native.timerRecv(timerHandle, fireCount);
             if (rc == 0) {
                 return fireCount.get(ValueLayout.JAVA_LONG, 0);
             }
             throw new ZlinkRecvException(RecvResult.NO_DATA);
+        } finally {
+            synchronized (closeLock) {
+                activeOps--;
+                closeLock.notifyAll();
+            }
         }
     }
 
@@ -109,23 +130,52 @@ public final class NativeTimer implements ZlinkTimer {
 
     @Override
     public void close() {
-        synchronized (closeLock) {
-            if (handle == null || handle.address() == 0) {
-                return;
-            }
-            if (ownsHandle) {
-                int result = Native.timerDestroy(handle);
-                if (result != CloseResult.OK.value()) {
-                    throw new ZlinkCloseException(CloseResult.fromValue(result), Native.errno());
+        boolean interrupted = false;
+        try {
+            synchronized (closeLock) {
+                if (isNull(handle)) {
+                    return;
                 }
+                closing = true;
+                if (activeOps > 0) {
+                    Native.timerStop(handle);
+                    while (activeOps > 0) {
+                        try {
+                            closeLock.wait();
+                        } catch (InterruptedException ex) {
+                            interrupted = true;
+                        }
+                    }
+                    if (isNull(handle)) {
+                        return;
+                    }
+                }
+                if (ownsHandle) {
+                    int result = Native.timerDestroy(handle);
+                    if (result != CloseResult.OK.value()) {
+                        closing = false;
+                        closeLock.notifyAll();
+                        throw new ZlinkCloseException(
+                                CloseResult.fromValue(result), Native.errno());
+                    }
+                }
+                handle = MemorySegment.NULL;
+                closeLock.notifyAll();
             }
-            handle = MemorySegment.NULL;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
-    private void ensureOpen() {
-        if (handle == null || handle.address() == 0) {
+    private void ensureOpenLocked() {
+        if (closing || isNull(handle)) {
             throw new IllegalStateException("timer is closed");
         }
+    }
+
+    private static boolean isNull(MemorySegment segment) {
+        return segment == null || segment.address() == 0;
     }
 }

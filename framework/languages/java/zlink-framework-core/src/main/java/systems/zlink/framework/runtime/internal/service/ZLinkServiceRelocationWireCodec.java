@@ -19,6 +19,22 @@ import java.util.List;
 public final class ZLinkServiceRelocationWireCodec {
     public List<byte[]> encodeReplyRelayFrames(StoredReply reply) {
         if (reply.receivedFrames != null) return reply.receivedFrames;
+        return List.of(
+                ZLinkServiceM6AWireCodec.encodeRecord(relayRecord(reply), relayPayload(reply)));
+    }
+
+    public Message encodeReplyRelayMessage(StoredReply reply) {
+        if (reply.receivedFrames != null) return Message.from(reply.receivedFrames.getFirst());
+        return ZLinkServiceM6AWireCodec.encodeRecordMessage(
+                relayRecord(reply), relayPayload(reply));
+    }
+
+    private static ByteBuffer relayPayload(StoredReply reply) {
+        byte[] body = reply.payload();
+        return body == null ? ByteBuffer.allocate(0) : ByteBuffer.wrap(body);
+    }
+
+    private static ServiceWireV1.ServiceRecord relayRecord(StoredReply reply) {
         var value = reply.relay();
         var relay =
                 ServiceWireV1.ReplyRelay.newBuilder()
@@ -45,21 +61,19 @@ public final class ZLinkServiceRelocationWireCodec {
         }
         if (reply.payloadDescriptor() != null)
             relay.setPayloadDescriptor(reply.payloadDescriptor());
-        var record = ServiceWireV1.ServiceRecord.newBuilder().setReplyRelay(relay).build();
-        byte[] body = reply.payload();
-        ZLinkServiceM6AWireCodec.validateRecord(
-                record, body == null ? 1 : 2, body == null ? -1 : body.length);
-        return body == null ? List.of(record.toByteArray()) : List.of(record.toByteArray(), body);
+        return ServiceWireV1.ServiceRecord.newBuilder().setReplyRelay(relay).build();
     }
 
     public StoredReply decodeReplyRelayFrames(List<byte[]> frames) {
-        if (frames.isEmpty()) throw invalid("missing command 33 head");
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(frames.getFirst()));
-        byte[] payload = frames.size() == 2 ? frames.get(1) : null;
-        ZLinkServiceM6AWireCodec.validateRecord(
-                record, frames.size(), payload == null ? -1 : payload.length);
+        var ranges = ZLinkServiceM6AWireCodec.serviceBytes(frames);
+        var record = ZLinkServiceM6AWireCodec.parseHead(ranges.head());
+        ZLinkServiceM6AWireCodec.validatePayload(
+                record, ranges.payload().remaining(), ServiceWireValidator.NO_CONTEXT);
         if (!record.hasReplyRelay()) throw invalid("expected command 33");
-        return projectReplyRelay(record.getReplyRelay(), payload, List.copyOf(frames));
+        return projectReplyRelay(
+                record.getReplyRelay(),
+                record.getReplyRelay().hasPayloadDescriptor() ? ranges.copyPayload() : null,
+                List.copyOf(frames));
     }
 
     public StoredReply projectReplyRelay(ServiceWireV1.ReplyRelay value, byte[] payload) {

@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { test } = require('node:test');
+const { serviceRecord } = require('./helpers/framework-record');
 const { goldenPath } = require('../../scripts/wire-paths');
 const {
   decodeServiceWireRecord,
@@ -20,26 +21,24 @@ function fixture(file, group, name) {
     .framesHex.map((hex) => Buffer.from(hex, 'hex'));
 }
 
-test('relocationData keeps an empty payload frame present and re-encodes the exact head', () => {
-  const frames = fixture(
-    'relocation-control-v2.json',
-    'canonical',
-    'relocationDataEmptyPayloadFrame'
+test('relocationData projects an empty declared payload from the record boundary', () => {
+  const [head, empty] = fixture(
+    'relocation-control-v2.json', 'canonical', 'relocationDataEmptyPayloadFrame'
   );
-  const { value, payload } = decodeServiceWireRecord(frames);
-  assert.equal(value.command, 'relocationData');
-  assert.equal(payload, frames[1]);
-  assert.equal(payload.byteLength, 0);
-  assert.deepEqual(encodeServiceWireMessage('ServiceRecord', value), frames[0]);
+  for (const fields of [[head], [head, empty]]) {
+    const [record] = serviceRecord(fields);
+    const { value, payload } = decodeServiceWireRecord([record]);
+    assert.equal(value.command, 'relocationData');
+    assert.equal(payload.byteLength, 0);
+    assert.equal(payload.buffer, record.buffer);
+    assert.equal(payload.byteOffset, record.byteOffset + record.length);
+    assert.deepEqual(encodeServiceWireMessage('ServiceRecord', value), head);
+  }
 });
 
-test('relocationData rejects a missing payload frame by rule name', () => {
-  const frames = fixture(
-    'relocation-control-v2.json',
-    'reject',
-    'relocationDataDescriptorWithoutFrame'
-  );
-  assert.throws(() => decodeServiceWireRecord(frames), {
+test('livenessProbe rejects payload bytes without a descriptor by rule name', () => {
+  const head = Buffer.from('2a020801', 'hex');
+  assert.throws(() => decodeServiceWireRecord(serviceRecord([head, Buffer.from([1])])), {
     name: ServiceWireValidationError.name,
     rule: 'payload-descriptor-frame'
   });
@@ -62,7 +61,7 @@ test('opaque uint64 values keep all bits through the protobufjs boundary', () =>
 test('the parser skips unknown fields and merges repeated occurrences of a singular message', () => {
   // Two LivenessProbe submessages and an unknown ServiceRecord field.
   const bytes = Buffer.from('2a0208012a020802a00601', 'hex');
-  const { value } = decodeServiceWireRecord([bytes]);
+  const value = parseServiceWireMessage('ServiceRecord', bytes);
   assert.equal(value.command, 'livenessProbe');
   assert.equal(value.livenessProbe.probeId, 2n);
   assert.equal(encodeServiceWireMessage('ServiceRecord', value).toString('hex'), '2a020802');

@@ -74,6 +74,16 @@ if (received.routingId && received.replyToken) {
 }
 
 stream.options.recvMode = zlink.StreamRecvMode.Packet;
+dealer.options.tcpKeepalive = 1;
+dealer.options.tcpKeepaliveIdle = 5;
+dealer.options.tcpKeepaliveInterval = 5;
+dealer.options.tcpKeepaliveCount = 2;
+dealer.options.tcpMaxrt = 15000;
+router.options.tcpKeepalive = 1;
+router.options.tcpKeepaliveIdle = 5;
+router.options.tcpKeepaliveInterval = 5;
+router.options.tcpKeepaliveCount = 2;
+router.options.tcpMaxrt = 15000;
 const packet = new zlink.StreamPacket();
 const packetReceived: boolean = stream.recvPacket(packet, zlink.RecvFlags.DontWait);
 packet.routingId;

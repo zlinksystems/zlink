@@ -46,10 +46,15 @@ final class ColdActivationDeadlineProbeTest {
                                     + ROUTE
                                     + "2803320b09010000000000000010013a020801"
                                     + DESCRIPTOR);
-            assertArrayEquals(expected, frames.getFirst());
+            byte[] body = hex.parseHex("00000001000000027b7d");
+            assertEquals(1, frames.size());
+            assertArrayEquals(
+                    systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(
+                            expected, body),
+                    frames.getFirst());
             var record =
                     assertDoesNotThrow(
-                            () -> read(expected, frames.get(1).length),
+                            () -> read(expected, body),
                             "target decoder must accept canonical route case 2 carrying the activation deadline");
             assertEquals(
                     deadline, record.getInstanceSpot().getRoute().getCase2().getDeadlineUnixMs());
@@ -64,8 +69,7 @@ final class ColdActivationDeadlineProbeTest {
                     hex.parseHex(
                             "ba029301" + ROUTE + "2802320b0901000000000000001001" + DESCRIPTOR);
             var decodedSend =
-                    ZLinkRouteMeshApplicationWire.instance(
-                            read(send, frames.get(1).length).getInstanceSpot());
+                    ZLinkRouteMeshApplicationWire.instance(read(send, body).getInstanceSpot());
             assertFalse(decodedSend.request());
             assertEquals(1, decodedSend.operationHigh());
             assertEquals(1, decodedSend.operationLow());
@@ -75,14 +79,15 @@ final class ColdActivationDeadlineProbeTest {
                             "ba029301" + ROUTE + "2802320b0900000000000000001000" + DESCRIPTOR);
             assertThrows(
                     ZLinkServiceWireException.class,
-                    () -> read(invalid, frames.get(1).length),
+                    () -> read(invalid, body),
                     "cold send must retain a nonzero operation identity");
         }
     }
 
-    private static ServiceWireV1.ServiceRecord read(byte[] bytes, int payloadLength) {
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(bytes));
-        ZLinkServiceM6AWireCodec.validateRecord(record, 2, payloadLength);
-        return record;
+    private static ServiceWireV1.ServiceRecord read(byte[] protobuf, byte[] payload) {
+        return ZLinkServiceM6AWireCodec.decodeRecord(
+                ByteBuffer.wrap(
+                        systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(
+                                protobuf, payload)));
     }
 }

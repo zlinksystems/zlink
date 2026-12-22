@@ -48,27 +48,22 @@ internal sealed class ZLinkClientServerRuntimeService(
                 .ToList()
             ?? [];
 
-        if (state.Server is { } localServer)
+        if (!state.HasClient && state.Server is { } localServer)
         {
             var local = AwaitStateLane(localServer.ReadAsync());
-            var existing = servers.FindIndex(entry =>
-                entry.ServerRid == localServer.ServerRid
-                && entry.LifecycleGeneration == localServer.LifecycleGeneration
+            servers.Add(
+                new ZLinkClientServerServerSnapshot(
+                    localServer.ServerRid,
+                    localServer.LifecycleGeneration,
+                    local.Revision,
+                    local.AdvertisedEndpoint,
+                    local.Weight,
+                    local.State == ZLinkFrameworkRuntimeState.Serving,
+                    Map(local.State),
+                    "manual",
+                    LastFailure: null
+                )
             );
-            if (existing < 0)
-                servers.Add(
-                    new ZLinkClientServerServerSnapshot(
-                        localServer.ServerRid,
-                        localServer.LifecycleGeneration,
-                        local.Revision,
-                        local.AdvertisedEndpoint,
-                        local.Weight,
-                        local.State == ZLinkFrameworkRuntimeState.Serving && local.Weight > 0,
-                        Map(local.State),
-                        "manual",
-                        LastFailure: null
-                    )
-                );
         }
 
         servers.Sort(
@@ -89,7 +84,11 @@ internal sealed class ZLinkClientServerRuntimeService(
                 ? Zlink.Framework.Contracts.Configuration.ZLinkClientServerRole.ClientAndServer
             : state.HasClient ? Zlink.Framework.Contracts.Configuration.ZLinkClientServerRole.Client
             : Zlink.Framework.Contracts.Configuration.ZLinkClientServerRole.Server;
+        // Spec 01-runtime-monitoring §5: ReadyTargetCount counts every target with
+        // state == Ready including weight 0; IsReady requires host Serving and at least
+        // one ready target with weight > 0.
         var readyCount = servers.Count(static entry => entry.Ready);
+        var hasPositiveReadyTarget = servers.Any(static entry => entry.Ready && entry.Weight > 0);
         ulong sequence;
         lock (_gate)
             sequence = _statuses.GetValueOrDefault(channel)?.Sequence ?? 0;
@@ -98,9 +97,9 @@ internal sealed class ZLinkClientServerRuntimeService(
             role,
             IsReady: _hostLifecycle.State == ZLinkFrameworkRuntimeState.Serving
                 && _runtime.IsStarted
-                && readyCount > 0,
+                && hasPositiveReadyTarget,
             readyCount,
-            state.Client?.ConnectionIntentCount ?? 0,
+            state.Client?.ConnectedEndpointCount ?? 0,
             sequence,
             DateTimeOffset.UtcNow,
             servers,

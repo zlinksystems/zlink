@@ -12,6 +12,16 @@ template <typename T> class has_common_socket_options_facade_t
     static auto test (int)
       -> decltype (std::declval<U &> ().linger (),
                    std::declval<U &> ().linger (std::chrono::milliseconds (0)),
+                   std::declval<U &> ().tcp_keepalive (),
+                   std::declval<U &> ().tcp_keepalive (zlink::tcp_keepalive_mode_t::on),
+                   std::declval<U &> ().tcp_keepalive_count (),
+                   std::declval<U &> ().tcp_keepalive_count (2),
+                   std::declval<U &> ().tcp_keepalive_idle (),
+                   std::declval<U &> ().tcp_keepalive_idle (std::chrono::seconds (5)),
+                   std::declval<U &> ().tcp_keepalive_interval (),
+                   std::declval<U &> ().tcp_keepalive_interval (std::chrono::seconds (5)),
+                   std::declval<U &> ().tcp_max_rt (),
+                   std::declval<U &> ().tcp_max_rt (std::chrono::milliseconds (15000)),
                    std::declval<U &> ().submit_retry_mode (),
                    std::declval<U &> ().submit_retry_mode (
                      zlink::submit_retry_mode_t::local_failure),
@@ -297,6 +307,28 @@ void test_socket_common_and_router_options ()
     assert (common.recv_hwm ().bytes () == 0);
     common.linger (std::chrono::milliseconds (0));
     assert (common.linger () == std::chrono::milliseconds (0));
+    common.tcp_keepalive (zlink::tcp_keepalive_mode_t::on);
+    common.tcp_keepalive_idle (std::chrono::seconds (5));
+    common.tcp_keepalive_interval (std::chrono::seconds (5));
+    common.tcp_keepalive_count (2);
+    common.tcp_max_rt (std::chrono::milliseconds (15000));
+    assert (common.tcp_keepalive () == zlink::tcp_keepalive_mode_t::on);
+    assert (common.tcp_keepalive_idle () == std::chrono::seconds (5));
+    assert (common.tcp_keepalive_interval () == std::chrono::seconds (5));
+    assert (common.tcp_keepalive_count () == 2);
+    assert (common.tcp_max_rt () == std::chrono::milliseconds (15000));
+    router.options ().peer_weight (zlink::peer_weight_t::value (10000));
+    assert (router.options ().peer_weight ().value () == 10000u);
+    router.options ().peer_weight (zlink::peer_weight_t::value (0));
+    assert (router.options ().peer_weight ().value () == 0u);
+    bool rejected_over_max = false;
+    try {
+        (void) zlink::peer_weight_t::value (10001);
+    }
+    catch (const std::invalid_argument &) {
+        rejected_over_max = true;
+    }
+    assert (rejected_over_max);
     assert (common.submit_retry_mode () == zlink::submit_retry_mode_t::off);
     assert (common.submit_retry_timeout () == std::chrono::milliseconds (0));
     assert (common.submit_retry_attempts () == 0);

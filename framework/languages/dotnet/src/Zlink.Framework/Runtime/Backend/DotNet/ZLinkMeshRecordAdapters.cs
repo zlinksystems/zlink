@@ -26,6 +26,23 @@ internal static class ZLinkMeshRecordAdapters
     internal static byte[] EncodeCanonicalActorJoinHead(
         ActorJoinRequest request,
         ZLinkApplicationPayloadEnvelope? application = null
+    ) =>
+        EncodeCanonicalActorJoinHead(
+            request,
+            application is { } payload
+                ? new Pb.PayloadDescriptor
+                {
+                    PacketName = payload.PacketName,
+                    ContentType = payload.ContentType,
+                }
+                : null,
+            application?.Payload.Length ?? 0
+        );
+
+    internal static byte[] EncodeCanonicalActorJoinHead(
+        ActorJoinRequest request,
+        Pb.PayloadDescriptor? descriptor,
+        long payloadBytes
     )
     {
         var wire = new Pb.ServiceRecord
@@ -52,16 +69,10 @@ internal static class ZLinkMeshRecordAdapters
                     ExpectedAuthorityOwnerGeneration = request.TargetAuthorityOwnerGeneration,
                     ExpectedOwnerLeaseGeneration = request.TargetOwnerLeaseGeneration,
                 },
-                PayloadDescriptor = application is { } payload
-                    ? new() { PacketName = payload.PacketName, ContentType = payload.ContentType }
-                    : null,
+                PayloadDescriptor = descriptor,
             },
         };
-        var context = new ValidatorContext
-        {
-            FrameCount = application is null ? 1 : 2,
-            PayloadBytes = application?.Payload.Length,
-        };
+        var context = new ValidatorContext { PayloadBytes = payloadBytes };
         if (ServiceWireValidator.Validate(wire, context) is { } error)
             throw new ArgumentException($"Invalid Actor Join at {error.Field} ({error.Rule}).");
         return wire.ToByteArray();
@@ -106,21 +117,14 @@ internal static class ZLinkMeshRecordAdapters
     )
     {
         if (
-            parts.Count == 0
-            || !ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                parts[0].AsReadOnlySpan(),
-                parts.Count,
-                out var wire,
-                out _,
-                parts.Count == 2 ? parts[1].Size : null
-            )
+            !ZLinkServiceWireCodec.TryDecodeWireRecord(parts, out var wire, out var record, out _)
             || wire.ActorJoin is not { } body
             || !TryProjectCanonicalActorJoin(body, meshName, out var request)
         )
             return null;
 
         ZLinkApplicationPayloadEnvelope? application = body.PayloadDescriptor is { } descriptor
-            ? new(descriptor.PacketName, descriptor.ContentType, parts[1].AsReadOnlyMemory())
+            ? new(descriptor.PacketName, descriptor.ContentType, record.Payload.ToArray())
             : null;
         return new(request, application);
     }

@@ -19,6 +19,7 @@
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/utils/poll_interval_wait.hpp"
 #include <algorithm>
+#include <atomic>
 #include <csignal>
 #include <cstdlib>
 #include <exception>
@@ -187,11 +188,12 @@ void app_state_t::stop_hosted_services (const std::vector<hosted_service_t *> &s
 namespace
 {
 
-volatile std::sig_atomic_t g_stop_signal_requested = 0;
+static_assert (std::atomic<std::sig_atomic_t>::is_always_lock_free);
+std::atomic<std::sig_atomic_t> g_stop_signal_requested{0};
 
 void handle_process_signal (int) noexcept
 {
-    g_stop_signal_requested = 1;
+    g_stop_signal_requested.store (1, std::memory_order_relaxed);
 }
 
 } // namespace
@@ -413,7 +415,7 @@ try {
         detail::serializer_registry_access_t::freeze (_state->serializers);
         _state->handlers.bind_codecs (_state->serializers);
         _state->config.model ().set ("host.signal_handlers", "installed");
-        g_stop_signal_requested = 0;
+        g_stop_signal_requested.store (0, std::memory_order_relaxed);
         std::signal (SIGINT, handle_process_signal);
         std::signal (SIGTERM, handle_process_signal);
 #ifdef _WIN32
@@ -445,8 +447,8 @@ try {
                 }
             }
             _state->delays.reap_completed ();
-            if (g_stop_signal_requested != 0) {
-                g_stop_signal_requested = 0;
+            if (g_stop_signal_requested.load (std::memory_order_relaxed) != 0) {
+                g_stop_signal_requested.store (0, std::memory_order_relaxed);
                 (void) shutdown ();
             }
             zlink::framework::runtime::wait_poll_interval (std::chrono::milliseconds (1));

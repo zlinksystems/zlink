@@ -7,7 +7,7 @@ const {
   SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME: packetName,
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE: contentType
 } = require(foundation + 'service-wire-constants');
-const { decodeRouteMeshIngress, encodeRouteMeshAdmission, routeMeshDescriptor, serviceRecordCommand } =
+const { decodeRouteMeshRecord, decodeRouteMeshIngress, encodeRouteMeshAdmission, routeMeshDescriptor, serviceRecordCommand } =
   require(foundation + 'route-mesh-service-wire');
 const { encodeServiceRecord, parseServiceWireMessage } = require(foundation + 'service-wire-protobuf');
 const { encodeStatefulReply } = require(foundation + 'service-stateful-wire-codec');
@@ -41,6 +41,7 @@ function encodeReplyHeader(correlation, terminalResult = 0, failureCode = 0, des
 }
 
 module.exports = {
+  decodeRouteMeshRecord,
   decodeRouteMeshIngress,
   encodeRouteMeshAdmission,
   decodeRouteMeshAdmission(head, command, rid) {

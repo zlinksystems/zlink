@@ -179,8 +179,8 @@ class peer_weight_t
   public:
     static peer_weight_t value (uint32_t value_)
     {
-        if (value_ > 100u)
-            throw std::invalid_argument ("peer_weight_t must be in range 0..100");
+        if (value_ > 10000u)
+            throw std::invalid_argument ("peer_weight_t must be in range 0..10000");
         return peer_weight_t (value_);
     }
 

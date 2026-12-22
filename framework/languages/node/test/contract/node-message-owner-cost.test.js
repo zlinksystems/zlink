@@ -82,7 +82,7 @@ test('node-direct role and readiness read topology ownership without snapshots',
   assert.equal(runtime.isObjectClientNodeDirectTarget('missing'), false);
   assert.equal(runtime.isPeerRouteReady('target', 1n), true);
   assert.equal(runtime.isPeerRouteReady('target', 2n), false);
-  assert.equal(runtime.requestService('target', [], 10), reply);
+  assert.equal(runtime.requestService('target', [wire.encodeNodeRequestHeader(1n)], 10), reply);
   assert.equal(topology.disconnect('target', 'route'), true);
   assert.equal(runtime.isPeerRouteReady('target'), false);
   runtime.close();

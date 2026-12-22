@@ -91,11 +91,7 @@ internal static partial class ZLinkServiceWireCodec
             relay.FailureCode = record.FailureCode;
 
         var wire = new Pb.ServiceRecord { ReplyRelay = relay };
-        var context = new ValidatorContext
-        {
-            FrameCount = payloadBytes.HasValue ? 2 : 1,
-            PayloadBytes = payloadBytes,
-        };
+        var context = new ValidatorContext { PayloadBytes = payloadBytes ?? 0 };
         if (ServiceWireValidator.Validate(wire, context) is { } error)
             throw new ArgumentOutOfRangeException(nameof(record), $"{error.Rule}: {error.Field}");
         return wire.ToByteArray();
@@ -109,15 +105,7 @@ internal static partial class ZLinkServiceWireCodec
     )
     {
         record = default;
-        if (
-            !TryDecodeServiceRecord(
-                bytes,
-                payloadBytes.HasValue ? 2 : 1,
-                out var wire,
-                out error,
-                payloadBytes
-            )
-        )
+        if (!TryDecodeServiceRecord(bytes, out var wire, out error, payloadBytes))
             return false;
         if (wire.ReplyRelay is not { } relay || !TryProjectReplyRelay(relay, out record))
         {
@@ -179,10 +167,7 @@ internal static partial class ZLinkServiceWireCodec
                 ),
             },
         };
-        if (
-            ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is
-            { } error
-        )
+        if (ServiceWireValidator.Validate(wire, new ValidatorContext()) is { } error)
             throw new ArgumentOutOfRangeException(nameof(record), $"{error.Rule}: {error.Field}");
         return wire.ToByteArray();
     }

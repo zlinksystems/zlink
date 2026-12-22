@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.CanonicalRelocationPacket;
@@ -50,13 +51,19 @@ final class ZLinkCanonicalRelocationProtocolTest {
             if (!entry.path("name").asText().equals("relocationPrepareRestore")) continue;
             byte[] bytes = HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());
             var record = ServiceWireV1.ServiceRecord.parseFrom(bytes);
-            var decoded = ZLinkCanonicalRelocationProtocolTest.decodePrepare(bytes);
+            var decoded =
+                    ZLinkCanonicalRelocationProtocolTest.decodePrepare(
+                            ZLinkWireFiles.serviceRecord(bytes));
             assertEquals(1_700_000_000_000L, decoded.deadlineUnixMs());
-            assertArrayEquals(bytes, ZLinkCanonicalRelocationProtocolTest.encodePrepare(decoded));
+            assertArrayEquals(
+                    ZLinkWireFiles.serviceRecord(bytes),
+                    ZLinkCanonicalRelocationProtocolTest.encodePrepare(decoded));
             byte[] truncated = java.util.Arrays.copyOf(bytes, bytes.length - 1);
             assertThrows(
                     IllegalArgumentException.class,
-                    () -> ZLinkCanonicalRelocationProtocolTest.decodePrepare(truncated));
+                    () ->
+                            ZLinkCanonicalRelocationProtocolTest.decodePrepare(
+                                    ZLinkWireFiles.serviceRecord(truncated)));
             byte[] zero =
                     record.toBuilder()
                             .setRelocationPrepare(
@@ -65,7 +72,9 @@ final class ZLinkCanonicalRelocationProtocolTest {
                             .toByteArray();
             assertThrows(
                     IllegalArgumentException.class,
-                    () -> ZLinkCanonicalRelocationProtocolTest.decodePrepare(zero));
+                    () ->
+                            ZLinkCanonicalRelocationProtocolTest.decodePrepare(
+                                    ZLinkWireFiles.serviceRecord(zero)));
             return;
         }
         throw new AssertionError("shared command 40 vector is missing");
@@ -155,32 +164,40 @@ final class ZLinkCanonicalRelocationProtocolTest {
 
         assertEquals(
                 ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
-                ServiceWireV1.ServiceRecord.parseFrom(
-                                ZLinkCanonicalRelocationProtocolTest.encodePrepare(prepare))
+                ZLinkServiceM6AWireCodec.parseRecord(
+                                ByteBuffer.wrap(
+                                        ZLinkCanonicalRelocationProtocolTest.encodePrepare(
+                                                prepare)))
                         .getCommandCase()
                         .getNumber());
         assertEquals(
                 ServiceRecord.RELOCATION_READY_FIELD_NUMBER,
-                ServiceWireV1.ServiceRecord.parseFrom(
-                                ZLinkCanonicalRelocationProtocolTest.encodeReady(ready))
+                ZLinkServiceM6AWireCodec.parseRecord(
+                                ByteBuffer.wrap(
+                                        ZLinkCanonicalRelocationProtocolTest.encodeReady(ready)))
                         .getCommandCase()
                         .getNumber());
         assertEquals(
                 ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER,
-                ServiceWireV1.ServiceRecord.parseFrom(
-                                ZLinkCanonicalRelocationProtocolTest.encodeFailed(failed))
+                ZLinkServiceM6AWireCodec.parseRecord(
+                                ByteBuffer.wrap(
+                                        ZLinkCanonicalRelocationProtocolTest.encodeFailed(failed)))
                         .getCommandCase()
                         .getNumber());
         assertEquals(
                 ServiceRecord.RELOCATION_DATA_FIELD_NUMBER,
-                ServiceWireV1.ServiceRecord.parseFrom(
-                                ZLinkCanonicalRelocationProtocolTest.encodeData(data).getFirst())
+                ZLinkServiceM6AWireCodec.parseRecord(
+                                ByteBuffer.wrap(
+                                        ZLinkCanonicalRelocationProtocolTest.encodeData(data)
+                                                .getFirst()))
                         .getCommandCase()
                         .getNumber());
         assertEquals(
                 ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER,
-                ServiceWireV1.ServiceRecord.parseFrom(
-                                ZLinkCanonicalRelocationProtocolTest.encodeCutover(cutover))
+                ZLinkServiceM6AWireCodec.parseRecord(
+                                ByteBuffer.wrap(
+                                        ZLinkCanonicalRelocationProtocolTest.encodeCutover(
+                                                cutover)))
                         .getCommandCase()
                         .getNumber());
     }
@@ -221,26 +238,34 @@ final class ZLinkCanonicalRelocationProtocolTest {
             for (var frame : entry.path("framesHex")) {
                 frames.add(HexFormat.of().parseHex(frame.asText()));
             }
-            records.add(ZLinkCanonicalRelocationProtocolTest.decodeData(frames));
+            records.add(
+                    ZLinkCanonicalRelocationProtocolTest.decodeData(
+                            List.of(
+                                    ZLinkWireFiles.serviceRecord(
+                                            frames.getFirst(), frames.get(1)))));
         }
         return records;
     }
 
     static CompletionStage<Void> deliverControl(
             ZLinkCanonicalRelocationStateMachine receiver, RoutingId source, List<byte[]> frames) {
-        var parsed =
-                ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(frames.getFirst()));
-        byte[] payload = frames.size() == 2 ? frames.get(1) : null;
-        ZLinkServiceM6AWireCodec.validateRecord(
-                parsed, frames.size(), payload == null ? -1 : payload.length);
+        var ranges = ZLinkServiceM6AWireCodec.serviceBytes(frames);
+        var parsed = ZLinkServiceM6AWireCodec.parseHead(ranges.head());
+        byte[] payload =
+                ZLinkServiceM6AWireCodec.hasPayloadDescriptor(parsed)
+                        ? com.google.protobuf.ByteString.copyFrom(ranges.payload()).toByteArray()
+                        : null;
+        ZLinkServiceM6AWireCodec.validatePayload(
+                parsed,
+                ranges.payload().remaining(),
+                systems.zlink.framework.runtime.internal.service.ServiceWireValidator.NO_CONTEXT);
         try {
             return receiver.applyRecord(
                     source,
                     parsed,
                     payload,
                     parsed.hasRelocationData()
-                            ? ZLinkServiceM6AWireCodec.relocationFrozenField(
-                                    java.nio.ByteBuffer.wrap(frames.getFirst()))
+                            ? ZLinkServiceM6AWireCodec.relocationFrozenField(ranges.head())
                             : com.google.protobuf.ByteString.EMPTY);
         } catch (RuntimeException failure) {
             return java.util.concurrent.CompletableFuture.failedFuture(failure);
@@ -254,14 +279,20 @@ final class ZLinkCanonicalRelocationProtocolTest {
     }
 
     static byte[] prepareHead(Object value) {
-        return ServiceWireV1.ServiceRecord.newBuilder()
-                .setRelocationPrepare((ServiceWireV1.RelocationPrepare) value)
-                .build()
-                .toByteArray();
+        return ZLinkServiceM6AWireCodec.encodeRecord(
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setRelocationPrepare((ServiceWireV1.RelocationPrepare) value)
+                        .build());
     }
 
     static List<byte[]> wireFrames(Object[] args) {
-        return ((CanonicalRelocationPacket) args[1]).frames();
+        return wireFrames((CanonicalRelocationPacket) args[1]);
+    }
+
+    private static List<byte[]> wireFrames(CanonicalRelocationPacket packet) {
+        try (var message = packet.message()) {
+            return List.of(message.toByteArray());
+        }
     }
 
     static ServiceWireV1.ServiceRecord replyRecord(byte[] bytes) {
@@ -287,7 +318,7 @@ final class ZLinkCanonicalRelocationProtocolTest {
             byte[] bytes) {
         try {
             var record = ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(bytes));
-            ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
+            ZLinkServiceM6AWireCodec.validatePayload(record, 0, ServiceWireValidator.NO_CONTEXT);
             assertEquals(expected, record.getCommandCase().getNumber());
             return receiver.receiveCanonicalRecord(
                             () ->
@@ -298,7 +329,11 @@ final class ZLinkCanonicalRelocationProtocolTest {
                                             sequence == null
                                                     ? null
                                                     : receiver.prepareArrivalTime()))
-                    .thenApply(reply -> reply == null ? null : reply.toByteArray());
+                    .thenApply(
+                            reply ->
+                                    reply == null
+                                            ? null
+                                            : ZLinkServiceM6AWireCodec.encodeRecord(reply));
         } catch (RuntimeException failure) {
             return java.util.concurrent.CompletableFuture.failedFuture(failure);
         }
@@ -318,7 +353,7 @@ final class ZLinkCanonicalRelocationProtocolTest {
     static ServiceWireV1.ServiceRecord read(
             byte[] bytes, ServiceWireV1.ServiceRecord.CommandCase expected) {
         var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(bytes));
-        ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
+        ZLinkServiceM6AWireCodec.validatePayload(record, 0, ServiceWireValidator.NO_CONTEXT);
         if (record.getCommandCase() != expected) {
             throw new IllegalArgumentException("unexpected relocation command");
         }
@@ -350,23 +385,27 @@ final class ZLinkCanonicalRelocationProtocolTest {
     static List<byte[]> encodeData(Data value) {
         var head = ZLinkCanonicalRelocationProtocol.buildData(value);
         var frozen = value.frozen();
-        return frozen.payload() == null
-                ? List.of(head.toByteArray())
-                : List.of(head.toByteArray(), frozen.payload());
+        return wireFrames(new CanonicalRelocationPacket(head, frozen.payload()));
     }
 
     static Data decodeData(List<byte[]> frames) {
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(frames.getFirst()));
-        byte[] payload = frames.size() == 2 ? frames.get(1) : null;
-        ZLinkServiceM6AWireCodec.validateRecord(
-                record, frames.size(), payload == null ? -1 : payload.length);
+        var ranges = ZLinkServiceM6AWireCodec.serviceBytes(frames);
+        var record = ZLinkServiceM6AWireCodec.parseHead(ranges.head());
+        byte[] payload =
+                ZLinkServiceM6AWireCodec.hasPayloadDescriptor(record)
+                        ? com.google.protobuf.ByteString.copyFrom(ranges.payload()).toByteArray()
+                        : null;
+        ZLinkServiceM6AWireCodec.validatePayload(
+                record,
+                ranges.payload().remaining(),
+                systems.zlink.framework.runtime.internal.service.ServiceWireValidator.NO_CONTEXT);
         if (!record.hasRelocationData()) {
             throw new IllegalArgumentException("unexpected relocation data command");
         }
         return ZLinkCanonicalRelocationProtocol.projectData(
                 record.getRelocationData(),
                 payload,
-                ZLinkServiceM6AWireCodec.relocationFrozenField(ByteBuffer.wrap(frames.getFirst())));
+                ZLinkServiceM6AWireCodec.relocationFrozenField(ranges.head()));
     }
 
     static byte[] encodeCutover(Cutover value) {

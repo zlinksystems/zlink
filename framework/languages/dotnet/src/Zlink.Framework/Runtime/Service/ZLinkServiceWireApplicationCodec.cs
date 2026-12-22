@@ -85,7 +85,6 @@ internal static partial class ZLinkServiceWireCodec
     {
         var context = new ValidatorContext
         {
-            FrameCount = 2,
             PayloadBytes = payloadBytes,
             MaxPayloadBytes = maxPayloadBytes,
         };

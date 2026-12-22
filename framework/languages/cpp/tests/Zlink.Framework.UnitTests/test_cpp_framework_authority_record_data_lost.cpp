@@ -390,7 +390,8 @@ int main ()
             return 2;
         const auto owned_payload = encode_user_spot_authority_payload (
           {user_spot_authority_state_t::ready, "room", "spot", owner.owner_id,
-           owner.lease_generation, "mesh", node_rid_t::from_string ("node"), 3});
+           static_cast<std::uint64_t> (owner.lease_generation), "mesh",
+           node_rid_t::from_string ("node"), 3});
         object_reserve_request_t reserve;
         reserve.key = {placement_object_kind_t::user_spot, "spot"};
         reserve.intent.stable_type = "room";

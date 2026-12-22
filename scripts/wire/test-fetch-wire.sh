@@ -21,4 +21,26 @@ sed -i 's/^commit=./commit=x/' "$LOCK"; expect "commit 불일치는 2" "$(run)" 
 cp "$T/ok.lock" "$LOCK"; sed -i 's/^sha256=./sha256=x/' "$LOCK"; expect "sha256 불일치는 3" "$(run)" 3
 cp "$T/ok.lock" "$LOCK"; sed -i 's/^tag=.*/tag=v9.9.9/' "$LOCK"; expect "없는 tag는 4" "$(run)" 4
 cp "$T/ok.lock" "$LOCK"; sed -i '/^sha256=/d' "$LOCK"; expect "값 누락은 1" "$(run)" 1
+
+# 앞부분만 읽고 닫는 tar(macOS bsdtar SIGPIPE 141 재현): 파이프로 넘기면 141, 파일로 풀면 0.
+cp "$T/ok.lock" "$LOCK"
+dd if=/dev/zero bs=1024 count=256 of="$T/repo/generated/pad.bin" 2>/dev/null
+g add -A; g commit -q -m pad; g tag v1.1.0
+expect "pad update" "$(run --update v1.1.0)" 0
+REAL_TAR="$(command -v tar)"
+mkdir -p "$T/fakebin"
+cat > "$T/fakebin/tar" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  case "\$arg" in
+    -f|-*f*) exec "$REAL_TAR" "\$@" ;;
+  esac
+done
+dd bs=1 count=1 >/dev/null 2>&1 || true
+exit 0
+EOF
+chmod +x "$T/fakebin/tar"
+rm -rf "$T/work/framework/runtime/wire"
+expect "조기 종료 tar에서도 SIGPIPE 없이 성공" "$(PATH="$T/fakebin:$PATH" run)" 0
+[ -f "$T/work/framework/runtime/wire/generated/pad.bin" ] || { echo "FAIL pad.bin 미추출"; exit 1; }
 echo "PASS"

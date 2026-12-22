@@ -166,7 +166,7 @@ class stream_metadata_t
     const std::map<std::string, std::string> &values () const noexcept;
 
   private:
-    std::map<std::string, std::string> _values;
+    std::optional<std::map<std::string, std::string>> _values;
 };
 
 /* The Actor binding issues every generation (always from 1). Zero is written only by a send

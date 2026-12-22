@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "runtime/protocol/record_envelope.hpp"
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -68,6 +69,7 @@
 #include "../support/channel_messaging_handler_fixture.hpp"
 
 using namespace framework_channel_messaging_fixture;
+namespace wire = zlink::framework::runtime::protocol;
 
 namespace
 {
@@ -182,17 +184,18 @@ int verify_hosted_dispatch (
             if (native_bus_server.recv (native_received) != 0 || !native_received.reply_token ()) {
                 return 80;
             }
+            const auto incoming =
+              wire::decode_record (native_received.parts (), wire::record_kind_t::channel);
+            std::vector<zlink::message_t> logical;
+            logical.push_back (zlink::message_t::from (incoming.head));
+            logical.push_back (zlink::message_t::from (incoming.payload));
             const auto native_dispatch_reply = packet_dispatcher.dispatch_server_message (
-              "local", copy_message_parts (native_received.parts ()), provider, serializers,
-              handlers);
-            if (!native_dispatch_reply || native_dispatch_reply.value ().size () != 2) {
+              "local", zlink::framework::runtime::messaging::message_parts_t (std::move (logical)),
+              provider, serializers, handlers);
+            if (!native_dispatch_reply || native_dispatch_reply.value ().size () != 1)
                 return 81;
-            }
-            zlink::message_t reply_header =
-              zlink::message_t::from (native_dispatch_reply.value ()[0].to_string ());
-            zlink::message_t reply_body =
-              zlink::message_t::from (native_dispatch_reply.value ()[1].to_string ());
-            native_received.reply ().message (reply_header).message (reply_body).submit ();
+            auto record = native_dispatch_reply.value ()[0].copy ();
+            native_received.reply ().message (record).submit ();
         }
         return 0;
     });
@@ -369,11 +372,10 @@ int verify_hosted_dispatch (
     bool routed_request_completed = false;
     for (int attempt = 0; attempt < 50 && !routed_request_completed; ++attempt) {
         try {
-            auto attempt_header = zlink::message_t::from (hosted_parts[0].to_string ());
-            auto attempt_body = zlink::message_t::from (hosted_parts[1].to_string ());
+            auto record =
+              wire::encode_record_parts (wire::record_kind_t::channel, hosted_parts.items ());
             auto pending = peer_router.request (hosted_server_rid)
-                             .message (attempt_header)
-                             .message (attempt_body)
+                             .message (record)
                              .timeout (std::chrono::milliseconds (200))
                              .async ()
                              .reply;
@@ -384,11 +386,14 @@ int verify_hosted_dispatch (
             std::this_thread::sleep_for (std::chrono::milliseconds (20));
         }
     }
-    if (routed_hosted_reply.size () != 2) {
+    if (routed_hosted_reply.size () != 1) {
         hosted_service.stop ();
         return 85;
     }
-    auto routed_reply_parts = copy_message_parts (routed_hosted_reply);
+    auto routed_wire = wire::decode_record (routed_hosted_reply, wire::record_kind_t::channel);
+    wire::retain_record_fields (routed_hosted_reply, routed_wire, true);
+    zlink::framework::runtime::messaging::message_parts_t routed_reply_parts (
+      std::move (routed_hosted_reply));
     const auto routed_reply_header = envelope_codec.decode_header (routed_reply_parts);
     const auto routed_reply_body = envelope_codec.decode_body (routed_reply_parts);
     if (!routed_reply_header

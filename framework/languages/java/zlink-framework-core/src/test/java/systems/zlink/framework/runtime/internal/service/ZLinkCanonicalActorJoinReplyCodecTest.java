@@ -35,10 +35,9 @@ final class ZLinkCanonicalActorJoinReplyCodecTest {
             String name = entry.path("name").asText();
             var legacy = byName(previous, name);
             long correlation = Long.parseUnsignedLong(legacy.path("correlation").asText());
-            byte[] bytes = head(entry);
+            byte[] bytes = ZLinkWireFiles.serviceRecord(head(entry));
             var reply =
-                    ZLinkServiceM6AWireCodec.readReply(
-                            ByteBuffer.wrap(bytes), 1, -1, JOIN, correlation);
+                    ZLinkServiceM6AWireCodec.readReply(ByteBuffer.wrap(bytes), JOIN, correlation);
             var fields = legacy.path("decoded");
             var join = reply.getTail().getCase2().getJoin();
             assertEquals(
@@ -91,14 +90,16 @@ final class ZLinkCanonicalActorJoinReplyCodecTest {
         byte[] head =
                 HexFormat.of()
                         .parseHex("a2011a08071001221412120a100a0e0a0673706f742d37100118012000");
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head));
+        var record = ZLinkServiceM6AWireCodec.parseHead(ByteBuffer.wrap(head));
         var accepted = record.getReply().getTail().getCase2().getJoin().getCase1();
         assertEquals(0, accepted.getReceiveChunkLimitBytes());
         assertEquals(1, accepted.getMembershipEpoch());
         assertEquals("spot-7", accepted.getSpotId());
         assertEquals(1, accepted.getSpotObjectGeneration());
         assertArrayEquals(head, record.toByteArray());
-        assertThrows(IllegalArgumentException.class, () -> readReply(head));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> readReply(ZLinkWireFiles.serviceRecord(head)));
     }
 
     @Test
@@ -106,7 +107,7 @@ final class ZLinkCanonicalActorJoinReplyCodecTest {
         var fixture = fixture("actor-join-reply-v2.json");
         assertEquals(6, fixture.path("reject").size());
         for (var entry : fixture.path("reject")) {
-            byte[] bytes = head(entry);
+            byte[] bytes = ZLinkWireFiles.serviceRecord(head(entry));
             var failure =
                     assertThrows(
                             IllegalArgumentException.class,
@@ -120,7 +121,11 @@ final class ZLinkCanonicalActorJoinReplyCodecTest {
                 IllegalArgumentException.class,
                 () ->
                         ZLinkServiceM6AWireCodec.readReply(
-                                ByteBuffer.wrap(valid), 2, 0, JOIN, correlation));
+                                ZLinkServiceM6AWireCodec.serviceBytes(
+                                        java.util.List.of(
+                                                ZLinkWireFiles.serviceRecord(valid), new byte[0])),
+                                JOIN,
+                                correlation));
         var message = ServiceWireV1.ServiceRecord.parseFrom(valid).getReply().toByteArray();
         var encoded = new ByteArrayOutputStream();
         var output = CodedOutputStream.newInstance(encoded);
@@ -128,15 +133,18 @@ final class ZLinkCanonicalActorJoinReplyCodecTest {
         output.writeUInt32NoTag(message.length + 1);
         output.writeRawBytes(message);
         output.flush();
-        assertThrows(IllegalArgumentException.class, () -> readReply(encoded.toByteArray()));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> readReply(ZLinkWireFiles.serviceRecord(encoded.toByteArray())));
     }
 
     private static ServiceWireV1.Reply readReply(byte[] head) {
         long correlation =
-                ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head))
+                ZLinkServiceM6AWireCodec.parseHead(
+                                ZLinkRecordCodec.decode(ByteBuffer.wrap(head)).head())
                         .getReply()
                         .getCorrelation();
-        return ZLinkServiceM6AWireCodec.readReply(ByteBuffer.wrap(head), 1, -1, JOIN, correlation);
+        return ZLinkServiceM6AWireCodec.readReply(ByteBuffer.wrap(head), JOIN, correlation);
     }
 
     private static byte[] head(JsonNode entry) {

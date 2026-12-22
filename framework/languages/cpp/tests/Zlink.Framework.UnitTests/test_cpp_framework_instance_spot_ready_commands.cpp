@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "runtime/protocol/record_envelope.hpp"
 #include "../support/instance_spot_host_relocation_fixture.hpp"
 #include "../support/scope_exit.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -83,8 +84,8 @@ class ready_request_peer_t
                     return route.routing_id == node.rid && route.route_generation != 0;
                 });
             }));
-            auto frame = zlink::message_t::from (
-              wire::encode_route_mesh_admission (wire::service_command_t::kAdmit, hello));
+            auto frame = zlink::message_t::from (wire::encode_control_record (
+              wire::encode_route_mesh_admission (wire::service_command_t::kAdmit, hello)));
             _socket.send (node.rid).message (frame).submit ();
         }
     }
@@ -118,8 +119,8 @@ class ready_request_peer_t
         auto encoded = zlink::message_t::from (wire::encode_instance_spot_service_record (
           header, {}, application.packet_name (), application.content_type (), body.size ()));
         return _socket.request (peer)
-          .message (encoded)
-          .message (body)
+          .message (
+            wire::encode_record (wire::record_kind_t::service, encoded.bytes (), body.bytes ()))
           .timeout (wait_budget)
           .submit ();
     }
@@ -245,7 +246,8 @@ void InstanceSpotHostRelocation::check_ready_command_during_restore (bool commit
         ASSERT_EQ (original.size (), 1u);
         const auto terminal = wire::decode_route_mesh_reply (
           wire::service_command_t::kInstanceSpot, ready_request_peer_t::reply_route,
-          wire::message_bytes (original.front ()), original.size (), {});
+          wire::record_octets (wire::decode_record (original, wire::record_kind_t::service).head),
+          {});
         EXPECT_EQ (terminal.correlation, ready_request_peer_t::reply_route);
         EXPECT_EQ (
           messaging::request_failure_mapper_t{}
@@ -302,10 +304,11 @@ void InstanceSpotHostRelocation::check_ready_command_during_restore (bool commit
         EXPECT_EQ (target_spot->tagged_requests.load (), 1u);
         ASSERT_TRUE (wire_retry);
         const auto replay = wire_retry->request (current);
-        ASSERT_EQ (replay.size (), 2u);
+        ASSERT_EQ (replay.size (), 1u);
+        const auto envelope = wire::decode_record (replay, wire::record_kind_t::service);
         const auto terminal = wire::decode_route_mesh_reply (
           wire::service_command_t::kInstanceSpot, ready_request_peer_t::reply_route,
-          wire::message_bytes (replay.front ()), replay.size (), replay[1].size ());
+          wire::record_octets (envelope.head), envelope.payload.size ());
         EXPECT_EQ (terminal.correlation, ready_request_peer_t::reply_route);
         EXPECT_EQ (terminal.terminal_result,
                    ::zlink::framework::service::v1::REQUEST_TERMINAL_RESULT_OK);
