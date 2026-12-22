@@ -124,7 +124,7 @@ def target_handling_fields(args, target):
     """The structure the target reports, which must be the requested one."""
     if args.target_handling is None:
         return {}
-    fields = {key: target.get(key) for key in ("targetHandling", "targetWorkers", "targetQueueLimit")}
+    fields = {key: target[key] for key in ("targetHandling", "targetWorkers", "targetQueueLimit")}
     if fields["targetHandling"] != args.target_handling:
         raise ValueError("artifact targetHandling does not match the requested cell")
     workers, limit = fields["targetWorkers"], fields["targetQueueLimit"]

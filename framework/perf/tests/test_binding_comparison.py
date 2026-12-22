@@ -354,6 +354,10 @@ class BindingComparisonTests(unittest.TestCase):
         ):
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, error):
                 self.result(language="dotnet", handling=handling, **changes)
+        # A missing limit must not read as the null of receive-thread.
+        with patch.dict(self.HANDLED, {"receive-thread": {"targetHandling": "receive-thread", "targetWorkers": 0}}), \
+                self.assertRaisesRegex(KeyError, "targetQueueLimit"):
+            self.result(language="dotnet", handling="receive-thread")
 
     def test_missing_hwm_fields_rejected(self):
         for key in HWM_FIELDS:

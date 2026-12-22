@@ -132,7 +132,7 @@ def check_request_source(launcher, handling, env=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("launcher", type=Path)
-    parser.add_argument("--language", choices=LANGUAGES,
+    parser.add_argument("--language", choices=LANGUAGES, required=True,
                         help="drive both target structures when target_handling.json lists this language")
     args = parser.parse_args()
     takes_handling = configured_target_handling(args.language, "send") is not None
