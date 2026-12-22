@@ -214,6 +214,12 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     /// <summary>Raised when recovery reopens a preserved execution's gate; held work resumes.</summary>
     internal event Action<object>? ExecutionResumed;
 
+    /// <summary>
+    /// Raised when owner admission transitions between open and fenced, independent
+    /// of any in-flight Store call or lifecycle gate.
+    /// </summary>
+    internal event Action<bool>? OwnerAdmissionChanged;
+
     private IReadOnlySet<object> CaptureSteadyExecutionsOnLane()
     {
         var candidates = CaptureExecutions?.Invoke() ?? new HashSet<object>();
@@ -1647,7 +1653,11 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             var current = Volatile.Read(ref _health);
             var next = update(current);
             if (ReferenceEquals(Interlocked.CompareExchange(ref _health, next, current), current))
+            {
+                if (current.AdmissionOpen != next.AdmissionOpen)
+                    OwnerAdmissionChanged?.Invoke(next.AdmissionOpen);
                 return;
+            }
         }
     }
 }

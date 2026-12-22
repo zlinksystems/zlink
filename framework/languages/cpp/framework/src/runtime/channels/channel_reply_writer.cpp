@@ -44,6 +44,18 @@ channel_reply_writer_t::create_error_header (std::string_view channel_name,
 }
 
 runtime::messaging::message_parts_t
+channel_reply_writer_t::reply_error_record (std::string_view channel_name,
+                                            const runtime::messaging::envelope_header_t &request,
+                                            const framework_exception_t &error) const
+{
+    std::vector<zlink::message_t> parts;
+    parts.push_back (runtime::messaging::envelope_codec_t{}.encode_channel_record (
+      create_error_header (channel_name, request, error),
+      std::as_bytes (std::span (std::string_view ("null")))));
+    return runtime::messaging::message_parts_t (std::move (parts));
+}
+
+runtime::messaging::message_parts_t
 channel_reply_writer_t::reply_raw_envelope (const runtime::messaging::envelope_header_t &header,
                                             zlink::message_t body) const
 {

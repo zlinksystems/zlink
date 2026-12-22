@@ -441,7 +441,12 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                                 .build()
                                 .toByteArray();
                 remotePort
-                        .send(remoteRouter, localRid, List.of(invalid))
+                        .send(
+                                remoteRouter,
+                                localRid,
+                                List.of(
+                                        systems.zlink.framework.testfixtures.ZLinkWireFiles
+                                                .serviceRecord(invalid)))
                         .toCompletableFuture()
                         .get(2, java.util.concurrent.TimeUnit.SECONDS);
                 dispatchNext(local, localPort, localRouter, ServiceRecord.ADMIT_FIELD_NUMBER);

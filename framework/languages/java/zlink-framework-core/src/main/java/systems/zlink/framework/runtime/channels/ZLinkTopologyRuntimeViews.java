@@ -173,10 +173,14 @@ final class ZLinkClientServerRuntimeView implements ZLinkClientServerRuntime {
                 Math.toIntExact(
                         targets.stream()
                                 .filter(target -> target.state() == ZLinkPeerState.READY)
-                                .filter(target -> target.weight() > 0)
                                 .count());
+        long positiveWeightReadyCount =
+                targets.stream()
+                        .filter(target -> target.state() == ZLinkPeerState.READY)
+                        .filter(target -> target.weight() > 0)
+                        .count();
         boolean hostServing = currentHostState == ZLinkFrameworkRuntimeState.SERVING;
-        boolean ready = hostServing && readyTargetCount > 0;
+        boolean ready = hostServing && positiveWeightReadyCount > 0;
         return new ZLinkClientServerStatus(
                 channelName,
                 role,

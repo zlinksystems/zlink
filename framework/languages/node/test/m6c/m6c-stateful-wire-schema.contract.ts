@@ -7,11 +7,12 @@ import {
 } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
 import {
   encodeServiceRecord,
+  encodeServiceWireFields,
+  ServiceWireParseError,
   serviceApplicationPayload,
-  ServiceWireValidationError,
   type ServiceWireValue
 } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
-import { decodeRouteMeshIngress } from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
+import { decodeRouteMeshRecord } from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
 
 import {
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
@@ -78,12 +79,11 @@ test('stateful commands 21, 22, 24, and 25 use generated wire bytes', () => {
     ]
   ] as const;
   for (const [command, head] of cases) {
-    const decoded = decodeRouteMeshIngress(
-      [head, application.payload],
-      command.endsWith('Request')
-    );
+    const parts = encodeServiceWireFields([head, application.payload]);
+    const { record: decoded } = decodeRouteMeshRecord(parts, command.endsWith('Request'));
     assert.equal(decoded.wire.command, command);
-    assert.equal(decoded.payload, application.payload);
+    assert.equal(decoded.payload!.buffer, parts[0].buffer);
+    assert.equal(decoded.payload!.byteOffset, parts[0].byteOffset + 5 + head.length);
     const body = decoded.wire[command] as ServiceWireValue;
     assert.deepEqual(serviceApplicationPayload(body, decoded.payload!), application);
     assert.equal(Object.hasOwn(body, 'remainingDeadlineMs'), false);
@@ -123,8 +123,10 @@ test('Spot request retains application metadata, operation and Follow hop throug
     contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
   };
   const head = encodeSpotHeader('spotRequest', 'source', spot, 13n, operation, 2, descriptor);
-  const ingress = decodeRouteMeshIngress([head, multipart], true);
-  assert.equal(ingress.payload, multipart);
+  const parts = encodeServiceWireFields([head, multipart]);
+  const { record: ingress } = decodeRouteMeshRecord(parts, true);
+  assert.equal(ingress.payload!.buffer, parts[0].buffer);
+  assert.equal(ingress.payload!.byteOffset, parts[0].byteOffset + 5 + head.length);
   const body = ingress.wire.spotRequest as ServiceWireValue;
   const request = decodeStatefulHeader(ingress.wire);
   assert.equal(request.kind, 'spotRequest');
@@ -146,11 +148,16 @@ test('Spot request retains application metadata, operation and Follow hop throug
   assert.deepEqual(payload, Buffer.from('{}'));
 });
 
-test('Spot request rejects absent and surplus payload frames', () => {
+test('Spot request accepts an empty declared payload and rejects a surplus Core part', () => {
   const head = encodeSpotHeader('spotRequest', 'source', spot, 13n, operation, 2, application);
-  assert.throws(() => decodeRouteMeshIngress([head], true), ServiceWireValidationError);
+  const empty = decodeRouteMeshRecord(encodeServiceWireFields([head]), true);
+  assert.equal(empty.record.payload!.byteLength, 0);
   assert.throws(
-    () => decodeRouteMeshIngress([head, application.payload, Buffer.alloc(0)], true),
-    ServiceWireValidationError
+    () =>
+      decodeRouteMeshRecord(
+        [...encodeServiceWireFields([head, application.payload]), Buffer.alloc(0)],
+        true
+      ),
+    ServiceWireParseError
   );
 });

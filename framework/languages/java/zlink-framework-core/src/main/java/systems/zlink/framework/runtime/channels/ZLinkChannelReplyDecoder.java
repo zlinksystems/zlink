@@ -20,6 +20,10 @@ final class ZLinkChannelReplyDecoder {
         this.serializer = serializer;
     }
 
+    <TReply> TReply decodePayload(java.nio.ByteBuffer payload, Class<TReply> replyType) {
+        return ZLinkMessagePayloads.deserialize(serializer, payload, replyType);
+    }
+
     <TReply> TReply decode(List<Message> replies, Class<TReply> replyType, String failurePrefix) {
         return decode(
                 replies,

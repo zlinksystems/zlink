@@ -436,6 +436,23 @@ internal static class ZLinkRequestFailureMapper
         return CreateSubmitException(error, operationName);
     }
 
+    // Spec 06-wire-protocol §4 scopes EMSGSIZE -> Rejected strictly to ClientServer;
+    // STREAM, RouteMesh, Spot, Actor, and Fanout keep the shared InvalidOperation mapping.
+    public static Exception CreateClientServerSubmitException(
+        ZlinkSubmitException error,
+        string operationName
+    )
+    {
+        if (error.IsMessageTooLarge)
+            return new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Rejected,
+                $"{operationName} failed because the message exceeds the socket maximum size.",
+                ZLinkRetryAdvice.DoNotRetry,
+                error
+            );
+        return CreateChannelSubmitException(error, operationName);
+    }
+
     public static Exception CreateSubmitException(
         ZlinkSubmitException error,
         string operationName,

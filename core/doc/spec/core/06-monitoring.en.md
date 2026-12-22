@@ -350,6 +350,10 @@ typedef enum zlink_monitor_transport_lane_e {
 typedef zlink_monitor_event_t zlink_socket_monitor_event_t;
 ```
 
+On the side that started the connection, `remote_addr` is the endpoint passed to `zlink_connect`. It stays the same
+after a reconnect and is never replaced by the resolved address, so an application can use it to find the endpoint it
+connected.
+
 ### 7.3 Enums Used by `value`
 
 The `ZLINK_DISCONNECT_*` macros are ABI-preserving aliases for the corresponding

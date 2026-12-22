@@ -1,3 +1,4 @@
+import { materializeRecordPayload, type RecordPayloadWriter } from './record-envelope';
 import { COMMANDS } from '../protocol/generated/service_wire_validator.generated';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { ZLinkStateLane, startOutsideStateLane } from '../execution/state-lane';
@@ -55,6 +56,7 @@ import { ZLINK_NATIVE_CORRELATION_OPERATION_NAMESPACE } from './operation-identi
 import {
   type RawServiceIngressRecord,
   type RawServiceMeshRuntime,
+  type ServiceApplicationPayloadInput,
   type RawServicePumpResult
 } from './raw-service-mesh-runtime';
 import { decodeRouteMeshIngress } from './route-mesh-service-wire';
@@ -1682,7 +1684,7 @@ export class ServiceStatefulRuntime {
   async sendToSpot(
     sourceSpotId: string,
     requested: ServiceDirectSpotRouteFence | undefined,
-    payload: ServiceApplicationPayload
+    payload: ServiceApplicationPayloadInput
   ): Promise<number> {
     const target = requested === undefined ? undefined : this.acceptSpotAuthority(requested);
     if (target === undefined) {
@@ -1702,7 +1704,7 @@ export class ServiceStatefulRuntime {
     );
     return this.submitOneWay(
       target.targetNodeRid,
-      [header, payloadView(payload.payload)],
+      [header, payload.payload],
       target.targetNodeGeneration
     );
   }
@@ -1759,7 +1761,7 @@ export class ServiceStatefulRuntime {
 
   async sendToActor(
     target: ServiceActorRef,
-    payload: ServiceApplicationPayload,
+    payload: ServiceApplicationPayloadInput,
     sourceActor?: ServiceActorRef,
     boundSession?: {
       readonly sessionRid: string;
@@ -1786,11 +1788,7 @@ export class ServiceStatefulRuntime {
       relay?.hopCount ?? 0,
       payload
     );
-    return this.submitOneWay(
-      target.nodeRid,
-      [header, payloadView(payload.payload)],
-      route.targetNodeGeneration
-    );
+    return this.submitOneWay(target.nodeRid, [header, payload.payload], route.targetNodeGeneration);
   }
 
   requestToActor(
@@ -1865,7 +1863,7 @@ export class ServiceStatefulRuntime {
 
   async sendToInstanceSpot(
     route: ServiceInstanceRouteFence,
-    payload: ServiceApplicationPayload,
+    payload: ServiceApplicationPayloadInput,
     sourceSpotId?: string,
     metadataFrame?: ServiceMetadataWire,
     instanceIntent = false
@@ -1883,13 +1881,13 @@ export class ServiceStatefulRuntime {
         instanceIntent,
         payload
       ),
-      payloadView(payload.payload)
+      payload.payload
     ]);
   }
 
   async sendToMissingInstanceSpot(
     target: ServiceInstanceColdActivationTarget,
-    payload: ServiceApplicationPayload,
+    payload: ServiceApplicationPayloadInput,
     deadlineUnixMs: bigint,
     sourceSpotId?: string,
     metadataFrame?: ServiceMetadataWire
@@ -1908,7 +1906,7 @@ export class ServiceStatefulRuntime {
         metadataFrame,
         payload
       ),
-      payloadView(payload.payload)
+      payload.payload
     ]);
   }
 
@@ -2496,7 +2494,7 @@ export class ServiceStatefulRuntime {
   async sendBoundSession(
     actor: ServiceActorRef,
     expectedBindingGeneration: bigint,
-    payload: ServiceApplicationPayload
+    payload: ServiceApplicationPayloadInput
   ): Promise<number> {
     // Session–Actor binding §5: the Actor owner selects the registered route by
     // binding generation. The Session owner decides whether to submit the push.
@@ -2509,7 +2507,7 @@ export class ServiceStatefulRuntime {
       if (!routingIdsEqual(binding.sessionOwnerNodeRid, this.nodeRid)) {
         return this.submitOneWay(binding.sessionOwnerNodeRid, [
           encodeBoundSessionSendHeader(actorFence, expectedBindingGeneration, payload),
-          payloadView(payload.payload)
+          payload.payload
         ]);
       }
     }
@@ -2519,7 +2517,7 @@ export class ServiceStatefulRuntime {
         this.nodeRid,
         actor.actorId,
         expectedBindingGeneration,
-        payload,
+        { ...payload, payload: materializeRecordPayload(payload.payload) },
         binding === undefined ? undefined : this.sessionDeliveries.get(actorKey(actor))
       );
       return delivered ? SubmitResult.Ok : SubmitResult.NotConnected;
@@ -5178,7 +5176,24 @@ export class ServiceStatefulRuntime {
   ): Promise<readonly Buffer[]> {
     return new Promise((resolve, reject) => {
       const finish: NonNullable<ServiceMailboxRecord['reply']> = (parts) => {
-        resolve(parts.map((part) => Buffer.from(part)));
+        try {
+          resolve(
+            parts.map((part) => {
+              if (part instanceof Uint8Array || typeof part === 'string') {
+                return Buffer.from(part);
+              }
+              return Buffer.from(part.data());
+            })
+          );
+        } catch (error) {
+          reject(error);
+        } finally {
+          for (const part of parts) {
+            if (!(part instanceof Uint8Array) && typeof part !== 'string') {
+              part.close();
+            }
+          }
+        }
       };
       void (async () => {
         const applicationJobOwner = await this.raw.reserveLocalIngress();
@@ -5209,12 +5224,12 @@ export class ServiceStatefulRuntime {
 
   private async submitOneWay(
     targetNodeRid: string,
-    parts: readonly Buffer[],
+    parts: readonly (Uint8Array | RecordPayloadWriter)[],
     targetNodeGeneration?: bigint
   ): Promise<number> {
     this.requireOpen();
     if (targetNodeRid === this.nodeRid) {
-      parts = copyRetainedServiceFrames(parts);
+      const localParts = copyRetainedServiceFrames(parts);
       const applicationJobOwner = await this.raw.reserveLocalIngress();
       if (captureZLinkExecutionTurn() !== undefined) {
         //  The sender is inside a Spot serial turn. Running ingress inline
@@ -5228,10 +5243,10 @@ export class ServiceStatefulRuntime {
         void ServiceStatefulRuntime.detachedIngressScope(async () => {
           try {
             await this.ingress({
-              ...decodeRouteMeshIngress(parts, false),
+              ...decodeRouteMeshIngress(localParts, false),
               sourceRoutingId: this.nodeRid,
               sourceNodeGeneration: this.nodeGeneration,
-              parts,
+              parts: localParts,
               applicationJobOwner
             });
           } catch {
@@ -5246,10 +5261,10 @@ export class ServiceStatefulRuntime {
       }
       try {
         const result = await this.ingress({
-          ...decodeRouteMeshIngress(parts, false),
+          ...decodeRouteMeshIngress(localParts, false),
           sourceRoutingId: this.nodeRid,
           sourceNodeGeneration: this.nodeGeneration,
-          parts,
+          parts: localParts,
           applicationJobOwner
         });
         return result === 'application' || result === 'infrastructure'
@@ -7205,8 +7220,13 @@ function emptyPayload(): ServiceApplicationPayload {
   };
 }
 
-function copyRetainedServiceFrames(parts: readonly Buffer[]): Buffer[] {
-  return parts.map((part) => copyPayloadBytes(part));
+function copyRetainedServiceFrames(parts: readonly (Uint8Array | RecordPayloadWriter)[]): Buffer[] {
+  return parts.map((part) => {
+    if (part instanceof Uint8Array) return copyPayloadBytes(part);
+    const bytes = Buffer.allocUnsafeSlow(part.byteLength);
+    part.writeTo(bytes, 0);
+    return bytes;
+  });
 }
 
 function payloadView(payload: Uint8Array): Buffer {

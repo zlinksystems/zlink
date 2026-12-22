@@ -1,3 +1,4 @@
+const { recordBytes, serviceRecord, serviceHead } = require('./helpers/framework-record');
 const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { createRelayHost } = require('./fixtures/relay-host');
 const assert = require('node:assert/strict');
@@ -38,7 +39,7 @@ test('discovery sends HELLO while Location Store admission is closed', async (t)
       { routingId: 'peer', routeGeneration: 1n }
     ]);
     t.mock.method(raw.router, 'submitSend', (_target, parts) => {
-      sent.push(wire.decodeHeader(parts[0]).command);
+      sent.push(wire.decodeHeader(serviceHead(parts)).command);
       return { result: SubmitResult.Ok, admitted: Promise.resolve() };
     });
     const discovered = {
@@ -91,12 +92,15 @@ for (const withChannel of [true, false]) {
         { routingId: 'new-peer', routeGeneration: 1n }
       ]);
       t.mock.method(raw.router, 'send', async (target, parts) => {
-        sent.push({ target, parts: parts.map((part) => Buffer.from(part)) });
-        if (wire.decodeHeader(parts[0]).command === generatedServiceCommand.update)
+        const copied = parts.map((part) => Buffer.from(recordBytes(part)));
+        sent.push({ target, parts: copied });
+        for (const part of parts) part.close?.();
+        if (wire.decodeHeader(serviceHead(copied)).command === generatedServiceCommand.update)
           resolvePublished();
       });
       t.mock.method(raw.router, 'submitSend', (target, parts) => {
-        sent.push({ target, parts: parts.map((part) => Buffer.from(part)) });
+        sent.push({ target, parts: parts.map((part) => Buffer.from(recordBytes(part))) });
+        for (const part of parts) part.close?.();
         return { result: SubmitResult.Ok, admitted: Promise.resolve() };
       });
       const local = raw.topology.localDescriptor();
@@ -111,7 +115,7 @@ for (const withChannel of [true, false]) {
         advertisedEndpoint: 'inproc://new-peer'
       };
       const receive = async (peer, parts) => {
-        incoming.push({ sourceRid: peer.nodeRoutingId, routeGeneration: 1n, parts, close() {} });
+        incoming.push({ sourceRid: peer.nodeRoutingId, routeGeneration: 1n, parts: parts[0]?.length ? serviceRecord(parts) : parts, close() {} });
         return raw.pumpOne();
       };
       await raw.observeSelectedRoutes();
@@ -122,7 +126,7 @@ for (const withChannel of [true, false]) {
         'infrastructure'
       );
       assert.equal(
-        wire.decodeHeader(sent.at(-1).parts[0]).command,
+        wire.decodeHeader(serviceHead(sent.at(-1).parts)).command,
         generatedServiceCommand.admit
       );
       assert(raw.topology.peer(admitted.nodeRoutingId));
@@ -132,7 +136,7 @@ for (const withChannel of [true, false]) {
         sent.filter(
           (record) =>
             record.target === newcomer.nodeRoutingId &&
-            wire.decodeHeader(record.parts[0]).command === generatedServiceCommand.hello
+            wire.decodeHeader(serviceHead(record.parts)).command === generatedServiceCommand.hello
         ).length,
         1
       );
@@ -166,7 +170,7 @@ for (const withChannel of [true, false]) {
       assert.equal(sent.length, 1, 'shutdown publishes one descriptor even without channels');
       assert.equal(sent[0].target, admitted.nodeRoutingId);
       const update = wire.decodeRouteMeshAdmission(
-        sent[0].parts[0],
+        serviceHead(sent[0].parts),
         generatedServiceCommand.update,
         local.nodeRoutingId
       );

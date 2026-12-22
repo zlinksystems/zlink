@@ -195,9 +195,26 @@ interface PreparedNodeRequest {
   readonly submit: ZLinkRequestSubmitter;
 }
 
+interface PreparedChannelSend {
+  readonly validate: () => void;
+  readonly submit: (
+    packetName: string | undefined,
+    metadata: ReadonlyMap<string, string>,
+    message?: unknown
+  ) => ZLinkSubmitResult | Promise<ZLinkSubmitResult>;
+}
+
+interface PreparedChannelRequest {
+  readonly validate: () => void;
+  readonly submit: ZLinkRequestSubmitter;
+  readonly defaultRequestTimeoutMs: number;
+}
+
 export class DefaultZLinkRouteClient implements ZLinkRouteClient {
   private readonly nodeSends = new Map<string, Map<string, PreparedNodeSend>>();
   private readonly nodeRequests = new Map<string, Map<string, PreparedNodeRequest>>();
+  private readonly channelSends = new Map<string, PreparedChannelSend>();
+  private readonly channelRequests = new Map<string, PreparedChannelRequest>();
   constructor(
     private readonly registration: ZLinkFrameworkRegistration,
     private readonly transport?: ZLinkRouteClientTransport,
@@ -259,65 +276,161 @@ export class DefaultZLinkRouteClient implements ZLinkRouteClient {
   }
 
   sendToChannel(channelName: string, message: unknown): ZLinkSendCall {
-    return new DefaultZLinkSendCall(
-      () => this.requireChannelRoute(channelName),
-      (packetName, metadata) => {
-        const route = this.requireChannelRoute(channelName);
-        if (route.kind === 'route-mesh') {
-          return normalizeSubmitResult(
-            this.requireTransport().submitToChannel(
-              route.meshName,
-              channelName,
-              packetName,
-              message,
-              metadata
-            )
-          );
-        }
-        return normalizeSubmitResult(
-          this.requireChannelTransport().send(channelName, packetName, message, metadata)
+    let prepared = this.channelSends.get(channelName);
+    if (prepared === undefined) {
+      const resolved = this.tryResolveValidChannelRoute(channelName);
+      if (resolved === undefined) {
+        return new DefaultZLinkSendCall(
+          () => this.requireChannelRoute(channelName),
+          (packetName, metadata, payload) => {
+            const route = this.requireChannelRoute(channelName);
+            if (route.kind === 'route-mesh') {
+              return normalizeSubmitResult(
+                this.requireTransport().submitToChannel(
+                  route.meshName,
+                  channelName,
+                  packetName,
+                  payload,
+                  metadata
+                )
+              );
+            }
+            return normalizeSubmitResult(
+              this.requireChannelTransport().send(channelName, packetName, payload, metadata)
+            );
+          },
+          message,
+          this.admission
         );
-      },
-      undefined,
+      }
+      prepared =
+        resolved.kind === 'route-mesh'
+          ? {
+              validate: NOOP_VALIDATE,
+              submit: (packetName, metadata, payload) =>
+                normalizeSubmitResult(
+                  this.requireTransport().submitToChannel(
+                    resolved.meshName,
+                    channelName,
+                    packetName,
+                    payload,
+                    metadata
+                  )
+                )
+            }
+          : {
+              validate: NOOP_VALIDATE,
+              submit: (packetName, metadata, payload) =>
+                normalizeSubmitResult(
+                  this.requireChannelTransport().send(channelName, packetName, payload, metadata)
+                )
+            };
+      this.channelSends.set(channelName, prepared);
+    }
+    return new DefaultZLinkSendCall(prepared.validate, prepared.submit, message, this.admission);
+  }
+
+  requestToChannel(channelName: string, request: unknown): ZLinkChannelRequestCall {
+    let prepared = this.channelRequests.get(channelName);
+    if (prepared === undefined) {
+      const resolved = this.tryResolveValidChannelRoute(channelName);
+      if (resolved === undefined) {
+        return new DefaultZLinkRequestCall(
+          () => this.requireChannelRoute(channelName),
+          (payload, timeoutMs, metadata, onAdmitted, options) => {
+            const route = this.requireChannelRoute(channelName);
+            if (route.kind === 'route-mesh') {
+              return this.requireTransport().requestToChannel(
+                route.meshName,
+                channelName,
+                undefined,
+                payload,
+                timeoutMs,
+                options.signal,
+                metadata,
+                onAdmitted,
+                undefined,
+                options.replyType
+              );
+            }
+            return this.requireChannelTransport().request(
+              channelName,
+              undefined,
+              payload,
+              timeoutMs,
+              options.signal,
+              metadata,
+              onAdmitted,
+              undefined,
+              options.replyType
+            );
+          },
+          this.defaultRequestTimeoutForChannel(channelName),
+          request,
+          this.admission
+        );
+      }
+      const defaultRequestTimeoutMs =
+        (resolved.kind === 'client-server'
+          ? resolved.channel.requestTimeoutMs
+          : resolved.mesh.requestTimeoutMs) ??
+        this.registration.requestTimeoutMs ??
+        DEFAULT_REQUEST_TIMEOUT_MS;
+      prepared =
+        resolved.kind === 'route-mesh'
+          ? {
+              validate: NOOP_VALIDATE,
+              defaultRequestTimeoutMs,
+              submit: (payload, timeoutMs, metadata, onAdmitted, options) =>
+                this.requireTransport().requestToChannel(
+                  resolved.meshName,
+                  channelName,
+                  undefined,
+                  payload,
+                  timeoutMs,
+                  options.signal,
+                  metadata,
+                  onAdmitted,
+                  undefined,
+                  options.replyType
+                )
+            }
+          : {
+              validate: NOOP_VALIDATE,
+              defaultRequestTimeoutMs,
+              submit: (payload, timeoutMs, metadata, onAdmitted, options) =>
+                this.requireChannelTransport().request(
+                  channelName,
+                  undefined,
+                  payload,
+                  timeoutMs,
+                  options.signal,
+                  metadata,
+                  onAdmitted,
+                  undefined,
+                  options.replyType
+                )
+            };
+      this.channelRequests.set(channelName, prepared);
+    }
+    return new DefaultZLinkRequestCall(
+      prepared.validate,
+      prepared.submit,
+      prepared.defaultRequestTimeoutMs,
+      request,
       this.admission
     );
   }
 
-  requestToChannel(channelName: string, request: unknown): ZLinkChannelRequestCall {
-    return new DefaultZLinkRequestCall(
-      () => this.requireChannelRoute(channelName),
-      (request, timeoutMs, metadata, onAdmitted, options) => {
-        const route = this.requireChannelRoute(channelName);
-        if (route.kind === 'route-mesh') {
-          return this.requireTransport().requestToChannel(
-            route.meshName,
-            channelName,
-            undefined,
-            request,
-            timeoutMs,
-            options.signal,
-            metadata,
-            onAdmitted,
-            undefined,
-            options.replyType
-          );
-        }
-        return this.requireChannelTransport().request(
-          channelName,
-          undefined,
-          request,
-          timeoutMs,
-          options.signal,
-          metadata,
-          onAdmitted,
-          undefined,
-          options.replyType
-        );
-      },
-      this.defaultRequestTimeoutForChannel(channelName),
-      request,
-      this.admission
-    );
+  private tryResolveValidChannelRoute(channelName: string): ResolvedChannelRoute | undefined {
+    const resolution = resolveChannelRoute(this.registration, channelName);
+    if (resolution === undefined) return undefined;
+    if (resolution.kind === 'client-server') {
+      return resolution.channel.client === undefined ? undefined : resolution;
+    }
+    return resolution.matches.length === 1
+      ? { kind: 'route-mesh', ...resolution.matches[0]! }
+      : undefined;
   }
 
   sendToSpot(spot: SpotHandle, message: unknown): ZLinkSendCall {
@@ -544,6 +657,7 @@ function ensureNotExecuted(executed: boolean): void {
 
 const EMPTY_CALL_METADATA: ReadonlyMap<string, string> = new Map();
 const completedOneWaySend = Promise.resolve();
+const NOOP_VALIDATE = (): void => {};
 
 function completeOneWaySend(result: ZLinkSubmitResult): void {
   requireOneWayCompletion(result, 'One-way send');

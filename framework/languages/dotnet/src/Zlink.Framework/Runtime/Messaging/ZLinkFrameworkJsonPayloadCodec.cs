@@ -68,7 +68,7 @@ internal static class ZLinkFrameworkJsonPayloadCodec
     internal static PooledJsonBufferWriter SerializePooled(object? value, Type type)
     {
         var options = ZLinkJsonSerializerOptions.FrameworkPayload;
-        var buffer = new PooledJsonBufferWriter();
+        var buffer = PooledJsonBufferWriter.TakeScratch();
         try
         {
             using var writer = new Utf8JsonWriter(
@@ -129,10 +129,29 @@ internal static class ZLinkFrameworkJsonPayloadCodec
 
     internal sealed class PooledJsonBufferWriter : IBufferWriter<byte>, IDisposable
     {
-        private byte[] _buffer = ArrayPool<byte>.Shared.Rent(256);
+        private const int DefaultScratchCapacity = 256;
+        private const int MaxRetainedScratchCapacity = 64 * 1024;
+
+        [ThreadStatic]
+        private static PooledJsonBufferWriter? _scratch;
+
+        private byte[] _buffer = ArrayPool<byte>.Shared.Rent(DefaultScratchCapacity);
         private int _written;
+        private bool _active;
 
         internal ReadOnlySpan<byte> WrittenSpan => _buffer.AsSpan(0, _written);
+
+        internal static PooledJsonBufferWriter TakeScratch()
+        {
+            var writer = _scratch;
+            if (writer is not null)
+                _scratch = null;
+            else
+                writer = new PooledJsonBufferWriter();
+            writer._active = true;
+            writer._written = 0;
+            return writer;
+        }
 
         public void Advance(int count)
         {
@@ -155,6 +174,15 @@ internal static class ZLinkFrameworkJsonPayloadCodec
 
         public void Dispose()
         {
+            if (!_active)
+                return;
+            _active = false;
+            if (_buffer.Length <= MaxRetainedScratchCapacity && _scratch is null)
+            {
+                _written = 0;
+                _scratch = this;
+                return;
+            }
             ReturnBuffer();
             _buffer = [];
             _written = 0;

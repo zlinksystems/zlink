@@ -48,15 +48,12 @@ std::shared_ptr<offload_executor_t> infrastructure_executor ()
     return executor;
 }
 
-#ifdef ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD
 thread_local const offload_executor_t *offload_executor_t::_current_worker_executor = nullptr;
 
 const offload_executor_t *offload_executor_t::current_worker_executor () noexcept
 {
     return _current_worker_executor;
 }
-
-#endif
 
 offload_executor_t::offload_executor_t (std::size_t worker_count,
                                         std::string thread_name,
@@ -133,6 +130,108 @@ bool offload_executor_t::try_submit_internal (std::function<void ()> work)
     if (!publishing_role ())
         dispatch_pending ();
     return true;
+}
+
+namespace
+{
+void run_native_turn (std::function<void ()> &work) noexcept
+{
+    if (work)
+        work ();
+}
+
+void run_native_batch (offload_executor_t::turns_t &items,
+                       std::atomic<std::size_t> &next,
+                       std::size_t index) noexcept
+{
+    for (; index < items.size (); index = next.fetch_add (1, std::memory_order_relaxed)) {
+        auto work = std::move (items[index]);
+        run_native_turn (work);
+    }
+}
+} // namespace
+
+offload_executor_t::receive_pause_t::receive_pause_t (offload_executor_t &executor,
+                                                      role_t &role) noexcept :
+    _executor (executor), _role (role), _entered (executor.pause_receiving (role))
+{
+}
+
+offload_executor_t::receive_pause_t::~receive_pause_t ()
+{
+    if (_entered == role_t::receive_state_t::paused)
+        return;
+    std::lock_guard lock (_executor._mutex);
+    *_role._receive_state = role_t::receive_state_t::receiving;
+}
+
+offload_executor_t::role_t::receive_state_t offload_executor_t::pause_receiving (role_t &role)
+{
+    // Only the thread holding the role writes the state.
+    const auto entered = *role._receive_state;
+    if (entered == role_t::receive_state_t::paused)
+        return entered;
+    {
+        std::lock_guard lock (_mutex);
+        *role._receive_state = role_t::receive_state_t::paused;
+    }
+    if (entered == role_t::receive_state_t::receiving)
+        dispatch_pending ();
+    return entered;
+}
+
+bool offload_executor_t::try_submit_native (std::function<void ()> work)
+{
+    {
+        retired_worker_joiner_t retired;
+        std::lock_guard lock (_mutex);
+        if (_stopping && _active == _role_active && application_queue_empty_locked ()) {
+            return false;
+        }
+        maybe_start_non_role_worker_locked (retired.workers);
+        _queue.push_back (work_item_t{std::move (work), std::nullopt, true});
+    }
+    if (!publishing_role ())
+        dispatch_pending ();
+    return true;
+}
+
+bool offload_executor_t::try_submit_native_batch (turns_t &work)
+{
+    {
+        retired_worker_joiner_t retired;
+        std::lock_guard lock (_mutex);
+        if (_stopping && _active == _role_active && application_queue_empty_locked ()) {
+            return false;
+        }
+        push_batch_locked (work, retired.workers);
+    }
+    if (!publishing_role ())
+        dispatch_pending ();
+    return true;
+}
+
+void offload_executor_t::push_batch_locked (
+  turns_t &work,
+  std::vector<std::shared_ptr<worker_t>> &retired_workers,
+  std::shared_ptr<const role_t::receive_state_t> receive_state)
+{
+    maybe_start_non_role_worker_locked (retired_workers);
+    _queue.push_back (
+      work_item_t{std::make_shared<native_batch_t> (std::move (work), std::move (receive_state)),
+                  std::nullopt});
+    work.clear ();
+}
+
+void offload_executor_t::drop_exhausted_batches_locked () noexcept
+{
+    // A running callback does not reserve an unclaimed item.
+    while (!_queue.empty ()) {
+        auto *batch = std::get_if<std::shared_ptr<native_batch_t>> (&_queue.front ().work);
+        if (!batch || (*batch)->assigned != 0 || (*batch)->unclaimed () != 0)
+            return;
+        _queue.pop_front ();
+    }
 }
 
 offload_executor_t::retained_work_t::retained_work_t (offload_executor_t &executor) noexcept :
@@ -288,6 +387,14 @@ bool offload_executor_t::drain_until (std::chrono::steady_clock::time_point dead
     return true;
 }
 
+bool offload_executor_t::wait_for_application_until (std::chrono::steady_clock::time_point deadline)
+{
+    std::unique_lock lock (_mutex);
+    return _empty.wait_until (lock, deadline, [this] {
+        return application_queue_empty_locked () && _active == _role_active;
+    });
+}
+
 bool offload_executor_t::wait_for_idle_until (std::chrono::steady_clock::time_point deadline)
 {
     std::unique_lock lock (_mutex);
@@ -325,12 +432,28 @@ offload_executor_t::retired_worker_joiner_t::~retired_worker_joiner_t ()
             worker->thread.join ();
 }
 
+void offload_executor_t::start_transport (std::shared_ptr<role_t> role)
+{
+    retired_worker_joiner_t retired;
+    std::lock_guard lock (_mutex);
+    if (_stopping)
+        throw std::runtime_error ("transport executor is stopped");
+    _workers.reserve (_live_workers + 1);
+    start_worker_locked (retired.workers, false, std::move (role));
+    ++_active;
+    ++_role_active;
+}
+
 void offload_executor_t::start_worker_locked (
-  std::vector<std::shared_ptr<worker_t>> &retired_workers, bool budget_claimed)
+  std::vector<std::shared_ptr<worker_t>> &retired_workers,
+  bool budget_claimed,
+  std::shared_ptr<role_t> role)
 {
     take_retired_workers_locked (retired_workers);
     auto worker = std::make_shared<worker_t> ();
     worker->budget_claimed = budget_claimed;
+    if (role)
+        worker->assignment.emplace (work_item_t{std::move (role), std::nullopt});
     auto *slot = worker.get ();
     worker->thread = std::thread ([this, slot] { worker_loop (*slot); });
     _workers.push_back (std::move (worker));
@@ -435,19 +558,50 @@ void offload_executor_t::remove_idle_locked (worker_t &worker) noexcept
     worker.previous_idle = worker.next_idle = nullptr;
 }
 
-std::shared_ptr<offload_executor_t::worker_t>
-offload_executor_t::assign_worker_locked (worker_t *current)
+std::deque<offload_executor_t::work_item_t>::iterator
+offload_executor_t::next_assignable_locked (bool rotating) noexcept
 {
-    if (_queue.empty ())
+    return std::find_if (_queue.begin (), _queue.end (), [this, rotating] (const auto &item) {
+        const auto *batch = std::get_if<std::shared_ptr<native_batch_t>> (&item.work);
+        if (!batch)
+            return true;
+        // The role that handed the batch over ends its rotation or pauses soon
+        // and then looks here itself.
+        if (rotating && (*batch)->receive_state
+            && *(*batch)->receive_state == role_t::receive_state_t::receiving)
+            return false;
+        // Workers do not return to the idle set of a stopping pool, so each
+        // of them takes an item first.
+        const auto unclaimed = (*batch)->unclaimed ();
+        return (*batch)->assigned < (_stopping ? unclaimed : std::min<std::size_t> (unclaimed, 1));
+    });
+}
+
+void offload_executor_t::begin_batch_locked (worker_t &worker) noexcept
+{
+    if (auto *batch = std::get_if<std::shared_ptr<native_batch_t>> (&worker.assignment->work)) {
+        // Release the reservation before claiming. The pool mutex keeps the
+        // wake decision from seeing the two operations out of order.
+        --(*batch)->assigned;
+        worker.first_batch_index = (*batch)->next.fetch_add (1, std::memory_order_relaxed);
+        drop_exhausted_batches_locked ();
+    }
+}
+
+std::shared_ptr<offload_executor_t::worker_t>
+offload_executor_t::assign_worker_locked (worker_t *current, bool rotation_ended)
+{
+    drop_exhausted_batches_locked ();
+    const auto work = next_assignable_locked (!current && !rotation_ended);
+    if (work == _queue.end ())
         return nullptr;
     // An assigned current worker is the receiver returning from publication;
     // an unassigned current worker has just registered its idle membership.
     auto *receiver = current && current->assignment ? current : nullptr;
-    if (receiver
-        && (_stopping || std::holds_alternative<std::shared_ptr<role_t>> (_queue.front ().work)))
+    if (receiver && (_stopping || std::holds_alternative<std::shared_ptr<role_t>> (work->work)))
         return nullptr;
     const bool next_is_role =
-      std::holds_alternative<std::shared_ptr<role_t>> (_queue.front ().work);
+      std::holds_alternative<std::shared_ptr<role_t>> (work->work);
     if (!next_is_role && !_stopping && !receiver && _running_non_role >= _max_batch_parallelism)
         return nullptr;
     auto *available = current && !receiver ? current : _idle_head;
@@ -461,9 +615,19 @@ offload_executor_t::assign_worker_locked (worker_t *current)
         receiver->assignment.reset ();
         queue_worker = receiver;
     }
-    queue_worker->assignment.emplace (std::move (_queue.front ()));
-    _queue.pop_front ();
-    // Moving a role preserves its credit. Only the queue head acquires a credit.
+    if (auto *batch = std::get_if<std::shared_ptr<native_batch_t>> (&work->work)) {
+        ++(*batch)->assigned;
+        queue_worker->assignment.emplace (work_item_t{*batch, std::nullopt});
+    } else {
+        queue_worker->assignment.emplace (std::move (*work));
+        if (work == _queue.begin ())
+            _queue.pop_front ();
+        else
+            _queue.erase (work);
+    }
+    if (receiver)
+        begin_batch_locked (*receiver);
+    // Moving a role preserves its credit. Only newly assigned work acquires a credit.
     ++_active;
     if (std::holds_alternative<std::shared_ptr<role_t>> (queue_worker->assignment->work))
         ++_role_active;
@@ -498,10 +662,36 @@ void offload_executor_t::wake_workers ()
 
 std::shared_ptr<offload_executor_t::worker_t> offload_executor_t::try_handoff (worker_t &worker)
 {
+    retired_worker_joiner_t retired;
     std::unique_lock lock (_mutex, std::try_to_lock);
     if (!lock.owns_lock ())
         return nullptr;
+    auto &role = std::get<std::shared_ptr<role_t>> (worker.assignment->work);
+    if (auto *turns = role ? role->completions () : nullptr) {
+        // Only a pool whose other workers run continuations takes the rotation;
+        // a pool holding just its receivers leaves it to dispatch_remaining.
+        if (turns->empty () || _stopping || _live_workers <= _role_active)
+            return nullptr;
+        // Publish the whole rotation under this lock. Each continuation stays
+        // separately claimable by any worker of the pool (§4.4).
+        push_batch_locked (*turns, retired.workers, role->_receive_state);
+        // Without an idle worker the receiver keeps its role and busy workers
+        // take the queued continuations when their current item returns.
+        if (!_idle_head)
+            return nullptr;
+    }
     return assign_worker_locked (&worker);
+}
+
+std::shared_ptr<offload_executor_t::worker_t>
+offload_executor_t::assign_after_rotation (const role_t &role)
+{
+    // Without a handoff no worker joined the batches in this rotation, and the
+    // role may not pause for long. One more worker passes a blocked item.
+    if (*role._receive_state != role_t::receive_state_t::receiving)
+        return nullptr;
+    std::lock_guard lock (_mutex);
+    return assign_worker_locked (nullptr, true);
 }
 
 void offload_executor_t::worker_loop (worker_t &worker)
@@ -511,9 +701,6 @@ void offload_executor_t::worker_loop (worker_t &worker)
     (void) pthread_setname_np (pthread_self (), _thread_name.substr (0, 15).c_str ());
 #elif defined(__APPLE__)
     (void) pthread_setname_np (_thread_name.substr (0, 15).c_str ());
-#endif
-#ifdef ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD
-    const auto previous_executor = std::exchange (_current_worker_executor, this);
 #endif
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
     const bool trace_enabled = trace_value != nullptr && std::string_view (trace_value) != "0"
@@ -531,9 +718,10 @@ void offload_executor_t::worker_loop (worker_t &worker)
             const auto ready = [&] {
                 if (worker.assignment || _stopping)
                     return true;
-                if (_queue.empty ())
+                const auto next = next_assignable_locked ();
+                if (next == _queue.end ())
                     return false;
-                if (std::holds_alternative<std::shared_ptr<role_t>> (_queue.front ().work))
+                if (std::holds_alternative<std::shared_ptr<role_t>> (next->work))
                     return true;
                 return _running_non_role < _max_batch_parallelism;
             };
@@ -551,13 +739,19 @@ void offload_executor_t::worker_loop (worker_t &worker)
                                  << _thread_name << " executor=" << this;
                         });
                     }
-#ifdef ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD
-                    _current_worker_executor = previous_executor;
-#endif
                     return;
                 }
                 continue;
             }
+            begin_batch_locked (worker);
+            // The next worker is on its way before this one can block.
+            const auto following =
+              std::holds_alternative<std::shared_ptr<native_batch_t>> (worker.assignment->work)
+                ? assign_worker_locked (nullptr)
+                : nullptr;
+            lock.unlock ();
+            if (following)
+                following->ready.notify_one ();
         }
         auto &item = *worker.assignment;
         if (auto *role = std::get_if<std::shared_ptr<role_t>> (&item.work)) {
@@ -573,35 +767,54 @@ void offload_executor_t::worker_loop (worker_t &worker)
                     } publication{std::exchange (_publishing_executor, this)};
                     published = (*role)->publish ();
                 }
-                auto successor = try_handoff (worker);
-                if (successor)
-                    successor->ready.notify_one ();
-                if (published || successor)
+                auto woken = try_handoff (worker);
+                if (!woken) {
+                    (*role)->dispatch_remaining ();
+                    woken = assign_after_rotation (**role);
+                }
+                if (woken)
+                    woken->ready.notify_one ();
+                if (published || woken)
                     dispatch_pending ();
                 continue;
             }
+            pause_receiving (**role);
         } else {
-            run_application_turn ([&] {
-                std::visit (
-                  [&] (auto &callback) {
-                      if constexpr (std::is_same_v<std::decay_t<decltype (callback)>,
-                                                   std::shared_ptr<role_t>>) {
-                          // Receive roles never enter this boundary.
-                      } else if (callback) {
-                          if constexpr (std::is_invocable_v<decltype (callback), std::stop_token>)
-                              callback (item.cancellation ? item.cancellation->get_token ()
-                                                          : std::stop_token{});
-                          else
-                              callback ();
-                      }
-                  },
-                  item.work);
-            });
+            // A receiver must never be mistaken for a reusable application
+            // worker, including while running management turns before wait.
+            const auto previous_executor = std::exchange (_current_worker_executor, this);
+            if (auto *batch = std::get_if<std::shared_ptr<native_batch_t>> (&item.work)) {
+                run_native_batch ((*batch)->items, (*batch)->next, worker.first_batch_index);
+            } else if (item.native) {
+                run_native_turn (std::get<std::function<void ()>> (item.work));
+            } else {
+                run_application_turn ([&] {
+                    std::visit (
+                      [&] (auto &callback) {
+                          using callback_t = std::decay_t<decltype (callback)>;
+                          if constexpr (std::is_same_v<callback_t, std::shared_ptr<role_t>>
+                                        || std::is_same_v<callback_t,
+                                                          std::shared_ptr<native_batch_t>>) {
+                              // Receive roles and batches never enter this boundary.
+                          } else if (callback) {
+                              if constexpr (std::is_invocable_v<decltype (callback),
+                                                                std::stop_token>)
+                                  callback (item.cancellation ? item.cancellation->get_token ()
+                                                              : std::stop_token{});
+                              else
+                                  callback ();
+                          }
+                      },
+                      item.work);
+                });
+            }
+            _current_worker_executor = previous_executor;
         }
         const bool was_role = std::holds_alternative<std::shared_ptr<role_t>> (item.work);
         item.work = std::function<void ()>{};
         {
             std::lock_guard lock (_mutex);
+            drop_exhausted_batches_locked ();
             if (item.cancellation) {
                 const auto active = std::find (_active_cancellations.begin (),
                                                _active_cancellations.end (), &*item.cancellation);
@@ -614,6 +827,10 @@ void offload_executor_t::worker_loop (worker_t &worker)
             else
                 --_running_non_role;
             complete_work_locked ();
+            if (was_role && _live_workers > _max_worker_count) {
+                retire_current_worker_locked ();
+                return;
+            }
         }
     }
 }

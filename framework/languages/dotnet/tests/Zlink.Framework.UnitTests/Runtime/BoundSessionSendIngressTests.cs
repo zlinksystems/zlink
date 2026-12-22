@@ -204,7 +204,8 @@ public sealed partial class BoundSessionSendIngressTests
             raw.Connect(endpoint);
             var advertised = $"inproc://bound-send-raw-{id}";
             using (
-                var hello = Message.From(
+                var hello = ZLinkRecordCodec.Encode(
+                    ZLinkRecordKind.Service,
                     ZLinkServiceWireCodec.EncodeRouteAdmission(
                         WireCommand.Hello,
                         "bound-send",
@@ -233,13 +234,17 @@ public sealed partial class BoundSessionSendIngressTests
 
         internal async Task SendAsync(byte[] head)
         {
-            using var wireHead = Message.From(head);
             using var payload = Message.From(
                 ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
                     new ReadOnlyMemory<byte>[] { SampleStreamFrame }
                 )
             );
-            await _raw.Send().Messages([wireHead, payload]).Async(CancellationToken.None).Admitted;
+            using var wire = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                head,
+                payload.AsReadOnlySpan()
+            );
+            await _raw.Send().Message(wire).Async(CancellationToken.None).Admitted;
         }
 
         internal static async Task<int> WaitStartedAsync(Func<int> started, int expected)

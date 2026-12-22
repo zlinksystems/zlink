@@ -128,6 +128,7 @@ zlink_close_result_t zlink_timer_destroy (void **timer_p_)
     }
     scheduler->cv.notify_all ();
 
+    timer->tag = 0;
     delete timer;
     *timer_p_ = NULL;
     return ZLINK_CLOSE_OK;
@@ -149,7 +150,10 @@ zlink_timer_start (void *timer_, uint64_t interval_ns_, uint64_t repeat_count_)
     scheduler_state_t *scheduler = timer->scheduler;
     std::unique_lock<std::mutex> scheduler_lock (scheduler->mutex);
     std::lock_guard<std::mutex> lock (timer->mutex);
-    timer->destroyed = false;
+    if (timer->destroyed) {
+        errno = EFAULT;
+        return ZLINK_CONFIG_INVALID_HANDLE;
+    }
     timer->stop_requested = false;
     timer->running = true;
     timer->interval_ns = interval_ns_;

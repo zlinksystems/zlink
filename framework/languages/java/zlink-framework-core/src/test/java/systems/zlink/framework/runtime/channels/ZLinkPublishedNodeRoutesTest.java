@@ -39,7 +39,6 @@ final class ZLinkPublishedNodeRoutesTest {
                                                 "orders",
                                                 null,
                                                 null,
-                                                (client, timeout) -> fail("unexpected client"),
                                                 (node, timeout) -> fail("unexpected node"),
                                                 failure -> {}));
                 awaitQueued(sockets.operationLane());

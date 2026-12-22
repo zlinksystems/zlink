@@ -23,7 +23,6 @@ public sealed class StatefulWireSchemaConformanceTests
             Assert.True(
                 ZLinkServiceWireCodec.TryDecodeServiceRecord(
                     vector.Header,
-                    2,
                     out var parsed,
                     out var error,
                     vector.PayloadLength
@@ -73,7 +72,7 @@ public sealed class StatefulWireSchemaConformanceTests
             if (vector.GetProperty("commandId").GetInt32() != commandId)
                 continue;
             var head = Convert.FromHexString(vector.GetProperty("framesHex")[0].GetString()!);
-            Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(head, 2, out _, out _));
+            Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(head, out _, out _));
         }
     }
 
@@ -141,7 +140,6 @@ public sealed class StatefulWireSchemaConformanceTests
                     expected,
                     ZLinkServiceWireCodec.TryDecodeServiceRecord(
                         head,
-                        2,
                         out var decoded,
                         out _,
                         vector.PayloadLength
@@ -229,7 +227,6 @@ public sealed class StatefulWireSchemaConformanceTests
                     Assert.True(
                         ZLinkServiceWireCodec.TryDecodeServiceRecord(
                             encoded,
-                            2,
                             out var parsed,
                             out _,
                             vector.PayloadLength
@@ -257,7 +254,6 @@ public sealed class StatefulWireSchemaConformanceTests
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 vector.Header,
-                2,
                 out _,
                 out _,
                 vector.PayloadLength
@@ -269,7 +265,6 @@ public sealed class StatefulWireSchemaConformanceTests
         Assert.False(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 vector.Header,
-                2,
                 out _,
                 out _,
                 vector.PayloadLength
@@ -324,7 +319,6 @@ public sealed class StatefulWireSchemaConformanceTests
             Assert.True(
                 ZLinkServiceWireCodec.TryDecodeServiceRecord(
                     actorWithUnknownField,
-                    2,
                     out var decoded,
                     out _,
                     actorPayload,
@@ -340,7 +334,6 @@ public sealed class StatefulWireSchemaConformanceTests
                 Assert.False(
                     ZLinkServiceWireCodec.TryDecodeServiceRecord(
                         [.. spotHead, 0],
-                        2,
                         out _,
                         out _,
                         spotPayload,
@@ -373,7 +366,6 @@ public sealed class StatefulWireSchemaConformanceTests
                 Assert.True(
                     ZLinkServiceWireCodec.TryDecodeServiceRecord(
                         spotHead,
-                        2,
                         out var decoded,
                         out _,
                         spotPayload,
@@ -414,13 +406,7 @@ public sealed class StatefulWireSchemaConformanceTests
     )
     {
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                header,
-                2,
-                out var wire,
-                out _,
-                payloadLength
-            )
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(header, out var wire, out _, payloadLength)
         );
         Assert.Equal(header, ZLinkServiceWireCodec.EncodeApplicationRecord(wire, payloadLength));
         return (
@@ -437,7 +423,6 @@ public sealed class StatefulWireSchemaConformanceTests
                 if (
                     !ZLinkServiceWireCodec.TryDecodeServiceRecord(
                         header,
-                        2,
                         out var received,
                         out _,
                         payloadLength,

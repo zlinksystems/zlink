@@ -272,6 +272,13 @@ TEST (ActorHeaderAllocations, BoundSessionIngressRejectsPartCountWithoutHeadAllo
                                                protocol::framework_multipart_content_type_text (),
                                                {0, 0, 0, 0}};
     const auto two = protocol::application_payload_t::from_parts ({body.copy (), body.copy ()});
+    const auto wire_error_throw_allocations = count_allocations ([&] {
+        try {
+            throw protocol::service_wire_error_t ("framework multipart part count is invalid");
+        }
+        catch (const protocol::service_wire_error_t &) {
+        }
+    });
     for (const auto *input : {&zero, &two}) {
         const auto raw_frame =
           input == &zero
@@ -290,7 +297,7 @@ TEST (ActorHeaderAllocations, BoundSessionIngressRejectsPartCountWithoutHeadAllo
                 rejected = true;
             }
         });
-        EXPECT_EQ (allocations, input == &zero ? 1u : 0u);
+        EXPECT_EQ (allocations, input == &zero ? wire_error_throw_allocations : 0u);
         EXPECT_TRUE (rejected || count != 1u);
     }
 

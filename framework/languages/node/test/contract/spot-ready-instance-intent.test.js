@@ -9,7 +9,7 @@ const protocol = require('../../packages/framework/dist/runtime/channels/channel
 const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
 const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 const { ZLinkRuntimeRouteTransport } = require('../../packages/framework/dist/runtime/channels/channel-transports');
-const { decodeServiceWireRecord, parseServiceWireMessage, ServiceWireValidationError } =
+const { decodeServiceWireFields, parseServiceWireMessage, ServiceWireValidationError } =
   require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const payload = { packetName: 'Ping', contentType: 'application/json', payload: Buffer.from('{}') };
 
@@ -26,7 +26,7 @@ for (const instanceIntent of [false, true]) {
       'request', { high: 1n, low: 2n }, 2n, undefined, instanceIntent, payload);
     const golden = readyInstance[String(instanceIntent)];
     assert.equal(header.toString('hex'), golden.head);
-    const decoded = wire.decodeStatefulHeader(decodeServiceWireRecord([
+    const decoded = wire.decodeStatefulHeader(decodeServiceWireFields([
       Buffer.from(golden.head, 'hex'), payload.payload
     ]).value);
     assert.equal(decoded.activation, 'ready');
@@ -35,7 +35,7 @@ for (const instanceIntent of [false, true]) {
     const missingIntent = (error) =>
       error instanceof ServiceWireValidationError && error.message.includes('instanceIntent');
     assert.throws(
-      () => decodeServiceWireRecord([Buffer.from(readyInstance.absent.head, 'hex'), payload.payload]),
+      () => decodeServiceWireFields([Buffer.from(readyInstance.absent.head, 'hex'), payload.payload]),
       missingIntent
     );
     const frozen = wire.freezeReadyInstanceSpot({

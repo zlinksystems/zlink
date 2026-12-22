@@ -126,8 +126,8 @@ public final class CompletionLoop {
     /**
      * One issuing thread submits each free slot. A slot becomes free after its request echo
      * validation or send admission (§11.4). Submissions may block on the Framework state lane, so
-     * they never run on the common pool that the reply path needs (10,000 blocked slots exhausted
-     * it on ws1, z56java).
+     * they never run on the common pool that the reply path needs (large blocked slot counts can
+     * exhaust it).
      */
     private static <T> void runSlots(
             CompletableFuture<Void> done, int streams, IntFunction<Optional<Iteration<T>>> next) {

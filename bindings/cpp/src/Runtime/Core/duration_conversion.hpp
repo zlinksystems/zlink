@@ -31,10 +31,28 @@ uint32_t native_timeout_ms (const std::chrono::duration<Rep, Period> &duration_)
     return checked_milliseconds_count<uint32_t> (duration_);
 }
 
+template <typename Target, typename Rep, typename Period>
+Target checked_seconds_count (const std::chrono::duration<Rep, Period> &duration_)
+{
+    const std::chrono::seconds secs =
+      std::chrono::duration_cast<std::chrono::seconds> (duration_);
+    const int64_t value = static_cast<int64_t> (secs.count ());
+    if (value < static_cast<int64_t> (std::numeric_limits<Target>::min ())
+        || value > static_cast<int64_t> (std::numeric_limits<Target>::max ()))
+        throw config_error_t (config_result_t::invalid_argument, EINVAL);
+    return static_cast<Target> (value);
+}
+
 template <typename Rep, typename Period>
 int native_option_ms (const std::chrono::duration<Rep, Period> &duration_)
 {
     return checked_milliseconds_count<int> (duration_);
+}
+
+template <typename Rep, typename Period>
+int native_option_seconds (const std::chrono::duration<Rep, Period> &duration_)
+{
+    return checked_seconds_count<int> (duration_);
 }
 
 template <typename Rep, typename Period>

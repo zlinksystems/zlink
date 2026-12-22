@@ -282,10 +282,10 @@ void verify_unadmitted_request_is_dropped_without_framework_queue ()
 
     const protocol::application_payload_t payload{"DeferredRequest", "application/json",
                                                   bytes ("request")};
-    auto body = protocol::encode_service_payload_frame (payload);
-    auto header = protocol::encode_route_mesh_send ({}, payload, body.size (), 1);
-    auto request =
-      std::move (source.request ().message (header).message (body)).timeout (5s).async ().reply;
+    auto wire = protocol::encode_service_application_record (payload, [&] (std::size_t size) {
+        return protocol::encode_route_mesh_send ({}, payload, size, 1);
+    });
+    auto request = source.request ().message (wire).timeout (5s).async ().reply;
 
     mesh::raw_mesh_pump_result_t pumped = mesh::raw_mesh_pump_result_t::no_data;
     const auto deadline = std::chrono::steady_clock::now () + 2s;
@@ -302,8 +302,10 @@ void verify_unadmitted_request_is_dropped_without_framework_queue ()
     assert (source.recv (hello) == 0);
     assert (hello.parts ().size () == 1);
     service::v1::ServiceRecord record;
-    assert (protocol::parse_service_record_head (protocol::message_bytes (hello.parts ().front ()),
-                                                 record));
+    assert (protocol::parse_service_record_head (
+      protocol::record_octets (
+        protocol::decode_record (hello.parts (), protocol::record_kind_t::service).head),
+      record));
     assert (record.has_hello ());
 
     // MeshNode §7.1: admission rejection is silent; only the original native deadline ends it.

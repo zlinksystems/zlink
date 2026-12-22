@@ -1,6 +1,17 @@
 using System.Reflection;
+using Microsoft.Extensions.DependencyInjection;
+using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Service;
+#if DEBUG
+using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Execution;
+#endif
+
+#if DEBUG
+using Zlink.Framework.UnitTests.Runtime;
+#endif
 
 namespace Zlink.Framework.UnitTests;
 
@@ -123,6 +134,427 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
             $"claim={allocated}B, routes + claim-sized list={baselineBytes}B, excess={allocated - baselineBytes}B/window"
         );
     }
+
+    [Fact]
+    public async Task ClientServer_ServerRecv_UsesInlineRoutingIdWithoutExtraAllocation()
+    {
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        using var router = context.CreateRouterSocket();
+        router.Bind("tcp://127.0.0.1:0");
+        var endpoint = router.Options.LastEndpoint!;
+
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(options =>
+            options.AddClientServerChannel("work").Client().Connect(endpoint)
+        );
+        await using var client = services.BuildServiceProvider();
+        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+        await clientRuntime.StartAsync(CancellationToken.None);
+        try
+        {
+            var transport = clientRuntime.GetClientServerClientRuntime("work");
+            var readyDeadline = DateTime.UtcNow.AddSeconds(5);
+            while (transport.ReadyCount == 0 && DateTime.UtcNow < readyDeadline)
+                await Task.Delay(5);
+            Assert.True(transport.ReadyCount > 0);
+
+            var routeClient = client.GetRequiredService<IZLinkRouteClient>();
+            await routeClient.SendToChannel("work", new InlineRidPayload(0)).Async();
+            using var firstRecord = await WaitForRecordAsync(router, TimeSpan.FromSeconds(5));
+            var clientRid = firstRecord.RoutingId;
+            Assert.NotNull(clientRid);
+
+            using var baselineDealer = context.CreateDealerSocket();
+            baselineDealer.SetRoutingId(RoutingId.From(Guid.NewGuid()));
+            baselineDealer.Connect(endpoint);
+            // Blocking Submit waits until Core admits the record, so the dealer is writable
+            // before the measured Async sends; the router then confirms it received the record.
+            using (var primeMsg = Message.From([1]))
+                baselineDealer.Send().Message(primeMsg).Submit();
+            using (var warmupRecord = await WaitForRecordAsync(router, TimeSpan.FromSeconds(5))) { }
+
+            var pool = new ZLinkReceivedStoragePool();
+            const int warmup = 16;
+            const int measured = 256;
+            var baselineMin = await MeasureRecvAsync(
+                router,
+                pool,
+                async () =>
+                {
+                    using var msg = Message.From([1]);
+                    await baselineDealer.Send().Message(msg).Async().EnsureAcceptedAsync();
+                },
+                warmup,
+                measured
+            );
+            var clientMin = await MeasureRecvAsync(
+                router,
+                pool,
+                () => routeClient.SendToChannel("work", new InlineRidPayload(1)).Async().AsTask(),
+                warmup,
+                measured
+            );
+            output.WriteLine(
+                $"ClientServer RID size={clientRid.Value.Size}B, server recv min: baseline(16B)={baselineMin}B, client={clientMin}B, excess={clientMin - baselineMin}B"
+            );
+            Assert.True(
+                clientMin == baselineMin,
+                $"ClientServer RID size={clientRid.Value.Size}B allocated {clientMin}B vs baseline 16B RID {baselineMin}B (excess={clientMin - baselineMin}B)."
+            );
+            Assert.InRange(clientRid.Value.Size, 1, 16);
+        }
+        finally
+        {
+            await clientRuntime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private static async Task<Received> WaitForRecordAsync(IRouterSocket router, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            var received = Received.Create();
+            if (router.Recv(received, RecvFlags.DontWait))
+                return received;
+            received.Dispose();
+            await Task.Delay(5);
+        }
+        throw new TimeoutException("Did not receive ClientServer record.");
+    }
+
+    private static async Task<long> MeasureRecvAsync(
+        IRouterSocket router,
+        ZLinkReceivedStoragePool pool,
+        Func<Task> sendOne,
+        int warmup,
+        int measured
+    )
+    {
+        var samples = new List<long>(measured);
+        for (var i = 0; i < warmup + measured; i++)
+        {
+            await sendOne();
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            Received received;
+            while (true)
+            {
+                received = pool.Rent();
+                var collections = PerCallAllocation.CollectionCounts();
+                var before = GC.GetAllocatedBytesForCurrentThread();
+                if (router.Recv(received, RecvFlags.DontWait))
+                {
+                    _ = received.RoutingId;
+                    var alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+                    if (i >= warmup && PerCallAllocation.CollectionCountsUnchanged(collections))
+                        samples.Add(alloc);
+                    pool.Return(received);
+                    break;
+                }
+                pool.Return(received);
+                if (DateTime.UtcNow >= deadline)
+                    throw new TimeoutException("Did not receive expected record.");
+                await Task.Delay(1);
+            }
+        }
+        Assert.NotEmpty(samples);
+        return samples.Min();
+    }
+
+    private sealed record InlineRidPayload(int Value);
+
+#if DEBUG
+    [Fact]
+    public async Task ClientServer_ServerReceiveLoop_DefersHeaderDecodeAndBatchesMarkQueued()
+    {
+        const int batchCount = ZLinkReceiveBatchBudget.MaximumRecords;
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        using var router = context.CreateRouterSocket();
+        var endpoint = $"inproc://c10-batch-{Guid.NewGuid():N}";
+        router.Bind(endpoint);
+        using var dealer = context.CreateDealerSocket();
+        dealer.SetRoutingId(RoutingId.From(Guid.NewGuid()));
+        dealer.Connect(endpoint);
+
+        var identity = new ZLinkClientServerServerIdentity(
+            "work",
+            RoutingId.From("c10-server"),
+            1,
+            "plaintext",
+            100,
+            endpoint
+        );
+
+        for (var i = 0; i < batchCount; i++)
+        {
+            var header = new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Command,
+                "work",
+                nameof(BatchCommand),
+                ZLinkEnvelopeCodec.DefaultContentType,
+                null,
+                null,
+                null,
+                null,
+                null
+            );
+            var encoded = ZLinkEnvelopeCodec.EncodeChannelRecord(
+                header,
+                new BatchCommand(i),
+                typeof(BatchCommand),
+                null
+            );
+            try
+            {
+                await dealer.Send().Message(encoded[0]).Async().EnsureAcceptedAsync();
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(encoded);
+            }
+        }
+
+        // Wait until all 64 records sit in the router queue so one receive batch can drain them.
+        await Task.Delay(25);
+
+        var handled = 0;
+        var allHandled = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var services = new ServiceCollection();
+        services.AddSingleton(
+            new BatchCommandProbe(() =>
+            {
+                if (Interlocked.Increment(ref handled) == batchCount)
+                    allHandled.TrySetResult();
+            })
+        );
+        services.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .AddSendHandler<BatchCommandHandler, BatchCommand>();
+        });
+        await using var provider = services.BuildServiceProvider();
+        var registration = provider.GetRequiredService<ZLinkFrameworkRegistration>();
+        var handlerRegistry = provider.GetRequiredService<ZLinkHandlerRegistry>();
+        var handlerDispatcher = provider.GetRequiredService<ZLinkHandlerDispatcher>();
+        var dispatchErrors = new ZLinkDispatchErrorReporter(
+            registration.DispatchOptions,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance
+        );
+        var commandPipeline = new ZLinkChannelCommandDispatchPipeline(
+            null,
+            handlerRegistry,
+            handlerDispatcher,
+            static _ => new HashSet<string>(StringComparer.Ordinal),
+            dispatchErrors,
+            registration.Codecs
+        );
+        var requestPipeline = new ZLinkChannelRequestDispatchPipeline(
+            null,
+            handlerRegistry,
+            handlerDispatcher,
+            static _ => new HashSet<string>(StringComparer.Ordinal),
+            registration.Codecs,
+            dispatchErrors
+        );
+
+        var receiveThreadId = 0;
+        var flowChecksOnReceiveThread = 0;
+        var totalFlowChecks = 0;
+        var dispatcher = new ZLinkClientServerDispatcher(
+            commandPipeline,
+            requestPipeline,
+            registration.Codecs,
+            () =>
+            {
+                Interlocked.Increment(ref totalFlowChecks);
+                var recTid = Volatile.Read(ref receiveThreadId);
+                if (recTid != 0 && Environment.CurrentManagedThreadId == recTid)
+                    Interlocked.Increment(ref flowChecksOnReceiveThread);
+                return false;
+            },
+            dispatchErrors
+        );
+        var jobQueue = new ZLinkApplicationJobQueue(
+            ZLinkApplicationJobQueueCapacityResolver.Resolve(
+                ZLinkApplicationJobQueueProfile.Balanced,
+                128,
+                1
+            )
+        );
+        ZLinkStateLane? jobQueueLane = null;
+        ZLinkStateLane? identityLane = null;
+        ZLinkStateLane.WorkObserver.Value = (_, lane) => jobQueueLane = lane;
+        try
+        {
+            _ = jobQueue.GetStatus();
+        }
+        finally
+        {
+            ZLinkStateLane.WorkObserver.Value = null;
+        }
+        ZLinkStateLane.WorkObserver.Value = (_, lane) => identityLane = lane;
+        try
+        {
+            _ = await identity.ReadAsync();
+        }
+        finally
+        {
+            ZLinkStateLane.WorkObserver.Value = null;
+        }
+        Assert.NotNull(jobQueueLane);
+        Assert.NotNull(identityLane);
+
+        var jobQueueLaneEntries = 0;
+        ZLinkStateLane.WorkObserver.Value = (stage, lane) =>
+        {
+            if (stage != "lane-entry")
+                return;
+            if (ReferenceEquals(lane, identityLane))
+                Volatile.Write(ref receiveThreadId, Environment.CurrentManagedThreadId);
+            else if (ReferenceEquals(lane, jobQueueLane))
+                Interlocked.Increment(ref jobQueueLaneEntries);
+        };
+        using var stop = new CancellationTokenSource();
+        var receiveLoop = new ZLinkChannelReceiveLoop(null!, dispatcher);
+        var loopTask = receiveLoop
+            .RunClientServerLoop(
+                "work",
+                router,
+                identity,
+                jobQueue,
+                new AuditRuntimeFailureReporter(),
+                stop.Token,
+                CancellationToken.None
+            )
+            .AsTask();
+        try
+        {
+            await allHandled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            stop.Cancel();
+            await loopTask.WaitAsync(TimeSpan.FromSeconds(5));
+            ZLinkStateLane.WorkObserver.Value = null;
+        }
+        var status = jobQueue.GetStatus();
+        output.WriteLine(
+            $"C10 64-record batch: jobQueueLaneEntries={jobQueueLaneEntries}, flowChecksOnReceiveThread={flowChecksOnReceiveThread}, totalFlowChecks={totalFlowChecks}, permitsInUse={status.PermitsInUse}"
+        );
+        Assert.Equal(0UL, status.PermitsInUse);
+        Assert.Equal(0UL, status.ReservedSupplyPermits);
+        Assert.Equal(0UL, status.QueuedApplicationJobs);
+        // Before C10: 64 MarkQueued lane entries + 1 AcquireBatchAsync = >= 65.
+        // After C10: MarkQueuedBatch executes once per batch (<= 2 per batch).
+        Assert.True(
+            jobQueueLaneEntries < batchCount / 2,
+            $"Expected batched MarkQueued (< {batchCount / 2} job-queue lane entries), got {jobQueueLaneEntries}."
+        );
+        // Before C10: ReadHeader + TraceAdmission run per record on the receive thread (>= 64 checks).
+        // After C10: ReadHeader is deferred to handler threads and FlowCaptureEnabled is read once per batch.
+        Assert.True(
+            flowChecksOnReceiveThread < batchCount / 2,
+            $"Expected deferred header decode on receive thread (< {batchCount / 2} flow checks), got {flowChecksOnReceiveThread}."
+        );
+    }
+
+    private sealed record BatchCommand(int Index);
+
+    private sealed class BatchCommandProbe(Action onHandled)
+    {
+        public void Notify() => onHandled();
+    }
+
+    private sealed class BatchCommandHandler(BatchCommandProbe probe)
+        : IZLinkSendHandler<BatchCommand>
+    {
+        public ValueTask HandleAsync(
+            BatchCommand message,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            probe.Notify();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task MarkQueuedBatch_MovesAllPermitsInOneLaneTurn_AndNeverDoubleCounts()
+    {
+        const int count = 64;
+        var jobQueue = new ZLinkApplicationJobQueue(
+            ZLinkApplicationJobQueueCapacityResolver.Resolve(
+                ZLinkApplicationJobQueueProfile.Balanced,
+                128,
+                1
+            )
+        );
+        ZLinkStateLane? jobQueueLane = null;
+        ZLinkStateLane.WorkObserver.Value = (_, lane) => jobQueueLane = lane;
+        try
+        {
+            _ = jobQueue.GetStatus();
+        }
+        finally
+        {
+            ZLinkStateLane.WorkObserver.Value = null;
+        }
+        Assert.NotNull(jobQueueLane);
+
+        var reservation = await jobQueue.AcquireBatchAsync(
+            count,
+            CancellationToken.None,
+            ZLinkApplicationJobOrigin.Remote
+        );
+        var leases = new List<ZLinkApplicationJobQueueLease>(count);
+        while (reservation.Count != 0)
+            leases.Add(reservation.Claim()!);
+        reservation.Dispose();
+
+        var laneEntries = 0;
+        ZLinkStateLane.WorkObserver.Value = (stage, lane) =>
+        {
+            if (stage == "lane-entry" && ReferenceEquals(lane, jobQueueLane))
+                Interlocked.Increment(ref laneEntries);
+        };
+        try
+        {
+            jobQueue.MarkQueuedBatch(leases);
+        }
+        finally
+        {
+            ZLinkStateLane.WorkObserver.Value = null;
+        }
+        Assert.Equal(1, laneEntries);
+
+        var queuedStatus = jobQueue.GetStatus();
+        Assert.Equal((ulong)count, queuedStatus.PermitsInUse);
+        Assert.Equal(0UL, queuedStatus.ReservedSupplyPermits);
+        Assert.Equal((ulong)count, queuedStatus.QueuedApplicationJobs);
+
+        // Calling MarkQueuedBatch a second time or releasing each lease twice must never double-count.
+        jobQueue.MarkQueuedBatch(leases);
+        var afterRepeat = jobQueue.GetStatus();
+        Assert.Equal((ulong)count, afterRepeat.QueuedApplicationJobs);
+        Assert.Equal(0UL, afterRepeat.ReservedSupplyPermits);
+
+        for (var i = 0; i < count; i++)
+        {
+            await leases[i].ReleaseForHandlerStartAsync();
+            leases[i].Dispose();
+        }
+        var drained = jobQueue.GetStatus();
+        Assert.Equal(0UL, drained.PermitsInUse);
+        Assert.Equal(0UL, drained.ReservedSupplyPermits);
+        Assert.Equal(0UL, drained.QueuedApplicationJobs);
+    }
+#endif
 
     private class ClaimedNode : DispatchProxy
     {

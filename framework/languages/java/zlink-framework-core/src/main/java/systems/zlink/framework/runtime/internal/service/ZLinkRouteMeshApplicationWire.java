@@ -21,23 +21,15 @@ public final class ZLinkRouteMeshApplicationWire {
     private ZLinkRouteMeshApplicationWire() {}
 
     public static List<Message> messages(ServiceRecord record, List<Message> parts) {
-        Message payload = ZLinkServiceM6AWireCodec.encodeMultipartPayload(parts);
-        try {
-            ZLinkServiceM6AWireCodec.validateRecord(record, 2, payload.size());
-            return List.of(Message.from(record.toByteArray()), payload);
-        } catch (RuntimeException | Error failure) {
-            payload.close();
-            throw failure;
-        }
+        return List.of(ZLinkServiceM6AWireCodec.encodeMultipartMessage(record, parts));
     }
 
     public static List<byte[]> bytes(ServiceRecord record, List<Message> parts) {
-        return bytes(record, ZLinkServiceM6AWireCodec.encodeMultipartPayloadBytes(parts));
+        return List.of(ZLinkServiceM6AWireCodec.encodeMultipartRecord(record, parts));
     }
 
     public static List<byte[]> bytes(ServiceRecord record, byte[] payload) {
-        ZLinkServiceM6AWireCodec.validateRecord(record, 2, payload.length);
-        return List.of(record.toByteArray(), payload);
+        return List.of(ZLinkServiceM6AWireCodec.encodeRecord(record, ByteBuffer.wrap(payload)));
     }
 
     public static List<Message> channelMessages(
@@ -457,8 +449,18 @@ public final class ZLinkRouteMeshApplicationWire {
     }
 
     public static ZLinkFrameworkMultipartView ownedParts(
-            PayloadDescriptor descriptor, Message payload) {
-        return ZLinkServiceM6AWireCodec.decodeOwnedApplicationPayloadView(descriptor, payload);
+            ServiceWireV1.PayloadDescriptor descriptor, Message owner) {
+        try {
+            return ownedParts(descriptor, owner.dataBuffer(), owner);
+        } catch (RuntimeException | Error failure) {
+            owner.close();
+            throw failure;
+        }
+    }
+
+    public static ZLinkFrameworkMultipartView ownedParts(
+            PayloadDescriptor descriptor, ByteBuffer payload, AutoCloseable owner) {
+        return ZLinkServiceM6AWireCodec.decodeApplicationPayloadView(descriptor, payload, owner);
     }
 
     public static ZLinkServiceM6AWireCodec.ApplicationPayload application(

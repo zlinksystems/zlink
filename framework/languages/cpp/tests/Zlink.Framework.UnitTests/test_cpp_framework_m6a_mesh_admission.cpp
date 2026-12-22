@@ -545,19 +545,17 @@ void verify_application_ingress_after_local_admit ()
         auto frames = mesh::raw_mesh_node_owner_t::prepare_logical_multicast (
           "alpha", "ingress", "source-spot", {"Ingress", "application/json", std::move (payload)},
           {});
-        const auto head = protocol::message_bytes (frames[0]);
-        const auto body = protocol::message_bytes (frames[1]);
-        assert (await_task (port.send (
-          local.node_routing_id, {{head.begin (), head.end ()}, {body.begin (), body.end ()}})));
+        assert (await_task (port.send (local.node_routing_id, {frames.to_bytes ()})));
     };
     constexpr auto application = mesh::service_mailbox_domain_t::application;
     send_multicast (bytes ("\"before HELLO\""));
     assert (pump_record () == mesh::raw_mesh_pump_result_t::infrastructure);
     assert (target.mailbox ().pending_messages (application) == 0);
 
-    assert (await_task (port.send (
-      local.node_routing_id,
-      {protocol::encode_route_mesh_admission (protocol::service_command_t::kHello, remote)})));
+    assert (await_task (
+      port.send (local.node_routing_id,
+                 {protocol::encode_control_record (protocol::encode_route_mesh_admission (
+                   protocol::service_command_t::kHello, remote))})));
     assert (pump_record () == mesh::raw_mesh_pump_result_t::infrastructure);
     const auto admitted = target.topology ().peer (remote.node_routing_id);
     assert (admitted && !admitted->ready);
@@ -602,7 +600,9 @@ void verify_unadmitted_route (bool repeat_hello)
         service::v1::ServiceRecord record;
         assert (!received.parts ().empty ());
         assert (protocol::parse_service_record_head (
-          protocol::message_bytes (received.parts ().front ()), record));
+          protocol::record_octets (
+            protocol::decode_record (received.parts (), protocol::record_kind_t::service).head),
+          record));
         return record.command_case ();
     };
     if (repeat_hello) {
@@ -647,9 +647,10 @@ void verify_unadmitted_route (bool repeat_hello)
         assert (next_activity && *next_activity > started);
         assert (*next_activity <= started + probe_interval);
         const auto remote = descriptor ("unadmitted-source");
-        assert (await_task (port.send (
-          bytes ("unadmitted-target"),
-          {protocol::encode_route_mesh_admission (protocol::service_command_t::kHello, remote)})));
+        assert (await_task (
+          port.send (bytes ("unadmitted-target"),
+                     {protocol::encode_control_record (protocol::encode_route_mesh_admission (
+                       protocol::service_command_t::kHello, remote))})));
         while (!target.topology ().peer (remote.node_routing_id)
                && std::chrono::steady_clock::now () < deadline)
             (void) await_task (target.pump_one (std::chrono::steady_clock::now ()));
@@ -664,9 +665,10 @@ void verify_unadmitted_route (bool repeat_hello)
         assert (admit_received);
         (void) await_task (target.tick_liveness (std::chrono::steady_clock::now ()));
         assert (receive_hello ());
-        assert (await_task (port.send (
-          bytes ("unadmitted-target"),
-          {protocol::encode_route_mesh_admission (protocol::service_command_t::kAdmit, remote)})));
+        assert (await_task (
+          port.send (bytes ("unadmitted-target"),
+                     {protocol::encode_control_record (protocol::encode_route_mesh_admission (
+                       protocol::service_command_t::kAdmit, remote))})));
         while (!target.topology ().peer (remote.node_routing_id)->ready
                && std::chrono::steady_clock::now () < deadline)
             (void) await_task (target.pump_one (std::chrono::steady_clock::now ()));
@@ -687,8 +689,8 @@ void verify_unadmitted_route (bool repeat_hello)
             }
         assert (data_received);
     } else {
-        const auto update = protocol::encode_route_mesh_admission (
-          protocol::service_command_t::kUpdate, descriptor ("unadmitted-source"));
+        const auto update = protocol::encode_control_record (protocol::encode_route_mesh_admission (
+          protocol::service_command_t::kUpdate, descriptor ("unadmitted-source")));
         assert (await_task (port.send (bytes ("unadmitted-target"), {update})));
         auto update_result = mesh::raw_mesh_pump_result_t::no_data;
         while (update_result == mesh::raw_mesh_pump_result_t::no_data
@@ -697,11 +699,11 @@ void verify_unadmitted_route (bool repeat_hello)
         assert (update_result == mesh::raw_mesh_pump_result_t::infrastructure);
         assert (!target.topology ().peer (bytes ("unadmitted-source")));
         const protocol::application_payload_t payload{"Silent", "application/json", bytes ("{}")};
-        auto pending = port.request (
-          bytes ("unadmitted-target"),
-          {protocol::encode_route_mesh_send (std::nullopt, payload, 2, 91).to_bytes (),
-           protocol::encode_service_payload_frame (payload).to_bytes ()},
-          100ms);
+        const auto wire =
+          protocol::encode_service_application_record (payload, [&] (std::size_t size) {
+              return protocol::encode_route_mesh_send (std::nullopt, payload, size, 91);
+          });
+        auto pending = port.request (bytes ("unadmitted-target"), {wire.to_bytes ()}, 100ms);
         while (!pending.await_ready () && std::chrono::steady_clock::now () < deadline) {
             (void) await_task (target.pump_one (std::chrono::steady_clock::now ()));
             (void) port.poll (0ms);

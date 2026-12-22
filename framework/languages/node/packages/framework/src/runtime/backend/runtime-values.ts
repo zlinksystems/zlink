@@ -113,6 +113,8 @@ export interface ZLinkBackendReplyBuilder {
 
 export interface ZLinkBackendReceived {
   readonly parts: readonly Message[];
+  /** JS-owned payload Buffer for single-part native receives; avoids parts/Message wrappers. */
+  readonly payload?: Buffer;
   readonly routingId: unknown | null;
   readonly spotId?: unknown;
   readonly replyToken: unknown | null;

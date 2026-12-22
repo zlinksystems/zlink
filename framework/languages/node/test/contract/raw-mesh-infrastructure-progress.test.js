@@ -1,3 +1,4 @@
+const { serviceRecord } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setImmediate: turn } = require('node:timers/promises');
@@ -159,7 +160,7 @@ test('backpressured control submission stays submitted when route absence settle
         sourceRid: 'peer',
         sourceRoute: Buffer.from('peer'),
         routeGeneration,
-        parts: [encodeServiceRecord('livenessProbe', { probeId: 1n })],
+        parts: serviceRecord([encodeServiceRecord('livenessProbe', { probeId: 1n })]),
         close() {}
       });
       const result = await h.runtime.pumpOne(0);
@@ -264,7 +265,7 @@ test('pending reverse liveness SEND leaves another record receivable and bounds 
     assert.equal(completed, true);
     h.records.push({
       sourceRid: 'other-peer',
-      parts: [Buffer.from(encodeServiceRecord('reject', { reason: 2 }))],
+      parts: serviceRecord([encodeServiceRecord('reject', { reason: 2 })]),
       close() {}
     });
     let observed = 0;

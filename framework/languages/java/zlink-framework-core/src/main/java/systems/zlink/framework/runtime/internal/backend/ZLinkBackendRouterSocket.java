@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.internal.backend;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.sockets.ReceiveFlowState;
 
 import java.time.Duration;
@@ -13,6 +14,8 @@ import java.util.function.BiConsumer;
 public interface ZLinkBackendRouterSocket
         extends ZLinkBackendConnectableSocket, ZLinkBackendReceiveSocket {
     void setChannelName(String channelName);
+
+    default void configureClientServerTcpLiveness() {}
 
     void setRoutingId(RoutingId routingId);
 
@@ -28,11 +31,25 @@ public interface ZLinkBackendRouterSocket
 
     void setPeerWeight(int weight);
 
+    default void setLinger(Duration linger) {}
+
+    default void enableClientServerMonitor() {}
+
+    default ZLinkBackendSocketMonitorEvent recvMonitorDontWait() {
+        return null;
+    }
+
+    default Duration sendTimeout() {
+        return Duration.ofSeconds(1);
+    }
+
+    default void setSendTimeout(Duration timeout) {}
+
     default String lastEndpoint() {
         return "";
     }
 
-    ZLinkBackendReceived recv(ZLinkBackendRecvMode mode);
+    boolean recv(Received target, ZLinkBackendRecvMode mode);
 
     CompletionStage<Void> send(RoutingId routingId, List<Message> parts);
 

@@ -74,7 +74,8 @@ class ZLinkSessionOwnerIdentityContractTest {
 
         // The Actor owner encodes the stored identity unchanged.
         assertArrayEquals(
-                HEX.parseHex(ACCEPTED.get(0)),
+                systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(
+                        HEX.parseHex(ACCEPTED.get(0))),
                 codec.encodeBoundSessionReplaced(
                         new ZLinkServiceM6BWireCodec.BoundSessionReplaced(
                                 new ZLinkServiceM6BWireCodec.ActorRouteFence(
@@ -84,7 +85,8 @@ class ZLinkSessionOwnerIdentityContractTest {
                                         actor.get("ownerLeaseGeneration").asLong()),
                                 retired)));
         assertArrayEquals(
-                HEX.parseHex(ACCEPTED.get(1)),
+                systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(
+                        HEX.parseHex(ACCEPTED.get(1))),
                 codec.encodeBoundSessionClose(
                         new ZLinkServiceM6BWireCodec.BoundSessionClose(
                                 fixture.get("correlation").asLong(),
@@ -126,7 +128,7 @@ class ZLinkSessionOwnerIdentityContractTest {
             ZLinkServiceM6BWireCodec codec,
             String hex,
             boolean replaced) {
-        byte[] frame = HEX.parseHex(hex);
+        byte[] frame = ZLinkWireFiles.serviceRecord(HEX.parseHex(hex));
         var fence =
                 replaced
                         ? ZLinkControlWireTestDecoder.decodeBoundSessionReplaced(codec, frame)

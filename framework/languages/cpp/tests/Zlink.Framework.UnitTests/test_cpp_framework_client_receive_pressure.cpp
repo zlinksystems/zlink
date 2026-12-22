@@ -30,12 +30,12 @@ TEST (ClientReceivePressure, OnlyServerReceivesHostPressure)
     auto failures = std::make_shared<runtime_failure_collector_t> ();
     client_server::raw_client_server_client_options_t options;
     options.client_routing_id = {'c'};
-    options.admission.channel_name = "pressure";
-    options.expected_server.advertised_endpoint = "inproc://client-receive-pressure";
+    options.channel_name = "pressure";
     options.runtime_failures = failures;
     client_server::raw_client_server_client_t client (options, context);
     flow_calls = 0;
     client.start ();
+    client.connect_endpoint ("inproc://client-receive-pressure");
     auto permit = jobs->try_reserve_supply ();
     ASSERT_TRUE (permit);
     EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::paused,

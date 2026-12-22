@@ -159,13 +159,17 @@ public sealed partial class BoundSessionSendIngressTests
     {
         internal async Task SendPartsAsync(byte[] head, params byte[][] parts)
         {
-            using var wireHead = Message.From(head);
             using var payload = Message.From(
                 ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
                     parts.Select(part => (ReadOnlyMemory<byte>)part).ToArray()
                 )
             );
-            await _raw.Send().Messages([wireHead, payload]).Async(CancellationToken.None).Admitted;
+            using var wire = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                head,
+                payload.AsReadOnlySpan()
+            );
+            await _raw.Send().Message(wire).Async(CancellationToken.None).Admitted;
         }
     }
 }

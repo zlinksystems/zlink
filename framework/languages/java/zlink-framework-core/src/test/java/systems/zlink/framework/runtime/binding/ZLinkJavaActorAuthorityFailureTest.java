@@ -265,8 +265,8 @@ final class ZLinkJavaActorAuthorityFailureTest {
                             throw replyFailure;
                         }
                         var record = ZLinkServiceM6AWireCodec.parseRecord(message.dataBuffer());
-                        ZLinkServiceM6AWireCodec.validateRecord(
-                                record, 1, -1, operationKind.getNumber());
+                        ZLinkServiceM6AWireCodec.validatePayload(
+                                record, 0, operationKind.getNumber());
                         assertTrue(record.hasReply());
                         replies.add(ZLinkServiceM6AWireCodec.replyStatus(record.getReply()));
                         return submit;

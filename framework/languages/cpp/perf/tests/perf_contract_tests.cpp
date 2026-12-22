@@ -425,6 +425,248 @@ void test_public_error_classification ()
              "Framework InvalidOperation and unrelated errors must stay failed");
 }
 
+void test_multithreaded_accounting_exact_sum ()
+{
+    auto cfg = config ();
+    cfg.workload.warmup_seconds = 0.01;
+    cfg.workload.duration_seconds = 5.0;
+    measurement_t measurement (cfg, true);
+    require (measurement.start (trigger ("warmup", "0"), {}).accepted, "warmup did not start");
+    measurement.wait_phase ();
+    const auto [reset, status] =
+      measurement.reset (reset_request_t{"test-run", "cpp-perf-contract-test", "1"}, {});
+    require (status == 200 && reset.at ("ok").get<bool> (), "mt reset failed");
+    require (measurement.start (trigger ("measured", "1"), {}).accepted, "mt measured failed");
+
+    constexpr int threads = 8;
+    constexpr int ops_per_thread = 2000;
+    std::atomic<std::uint64_t> accepted_starts{0};
+    std::atomic<std::uint64_t> counted_completes{0};
+    std::atomic<std::uint64_t> expected_sum_ns{0};
+    std::atomic<std::uint64_t> expected_max_ns{0};
+    std::vector<std::thread> workers;
+    workers.reserve (threads);
+    for (int t = 0; t < threads; ++t) {
+        workers.emplace_back ([&, t] {
+            std::uint64_t local_sum = 0;
+            std::uint64_t local_max = 0;
+            const auto req = measurement.request (t, 1);
+            for (int i = 0; i < ops_per_thread; ++i) {
+                std::int64_t started = 0;
+                const auto dir = (i % 2 == 0) ? direction_t::request : direction_t::send;
+                if (!measurement.begin_operation (started, dir))
+                    continue;
+                accepted_starts.fetch_add (1, std::memory_order_relaxed);
+                {
+                    const handler_scope_t scope (measurement);
+                    measurement.record_reply (req);
+                }
+                const std::uint64_t elapsed = static_cast<std::uint64_t> ((t * 100 + i % 1000) * 100 + 1);
+                const std::int64_t completed = std::min (started + static_cast<std::int64_t> (elapsed),
+                                                         measurement.end_ticks () - 1);
+                if (measurement.complete_operation (started, nullptr, completed)) {
+                    counted_completes.fetch_add (1, std::memory_order_relaxed);
+                    const auto actual_elapsed = static_cast<std::uint64_t> (completed - started);
+                    local_sum += actual_elapsed;
+                    local_max = std::max (local_max, actual_elapsed);
+                }
+            }
+            expected_sum_ns.fetch_add (local_sum, std::memory_order_relaxed);
+            auto cur = expected_max_ns.load (std::memory_order_relaxed);
+            while (local_max > cur
+                   && !expected_max_ns.compare_exchange_weak (cur, local_max,
+                                                              std::memory_order_relaxed)) {
+            }
+        });
+    }
+    for (auto &w : workers)
+        w.join ();
+
+    const auto expected = static_cast<std::uint64_t> (threads) * ops_per_thread;
+    require (accepted_starts.load () == expected, "mt test window ended too early");
+    require (counted_completes.load () == expected, "not all mt operations counted");
+    const auto snapshot = measured_snapshot (measurement);
+    const auto &metrics = snapshot.at ("metrics");
+    const auto &hist = snapshot.at ("histograms").at ("latencyMs");
+    require (metrics.at ("messages.sent") == dec (expected), "mt sent mismatch");
+    require (metrics.at ("messages.completed") == dec (expected), "mt completed mismatch");
+    require (metrics.at ("messages.inflightAtEnd") == "0", "mt inflightAtEnd must be 0");
+    require (metrics.at ("applicationMessages.request") == dec (expected / 2),
+             "mt request direction mismatch");
+    require (metrics.at ("applicationMessages.send") == dec (expected / 2),
+             "mt send direction mismatch");
+    require (metrics.at ("applicationMessages.reply") == dec (expected),
+             "mt reply direction mismatch");
+    require (hist.at ("count") == dec (expected), "mt histogram count mismatch");
+    require (hist.at ("sumNs") == dec (expected_sum_ns.load ()), "mt histogram sumNs mismatch");
+    require (hist.at ("maxNs") == dec (expected_max_ns.load ()), "mt histogram maxNs mismatch");
+    const auto peak = parse_u64 (metrics.at ("load.inflight.max").get<std::string> ());
+    require (peak >= 1 && peak <= threads, "mt inflight.max out of bounds");
+    const auto mean = metrics.at ("load.inflight.mean").get<double> ();
+    require (mean > 0 && mean <= threads, "mt inflight.mean out of bounds");
+    require (snapshot.at ("runtimeMetrics").at ("activeHandlers").at ("value") == "0",
+             "mt activeHandlers must be 0");
+}
+
+void test_boundary_completion_not_lost_or_double_counted ()
+{
+    auto cfg = config ();
+    cfg.workload.warmup_seconds = 0.01;
+    cfg.workload.duration_seconds = 0.08;
+    measurement_t measurement (cfg, true);
+    require (measurement.start (trigger ("warmup", "0"), {}).accepted, "warmup did not start");
+    measurement.wait_phase ();
+    const auto [reset, status] =
+      measurement.reset (reset_request_t{"test-run", "cpp-perf-contract-test", "1"}, {});
+    require (status == 200, "boundary reset failed");
+    require (measurement.start (trigger ("measured", "1"), {}).accepted,
+             "boundary measured failed");
+
+    constexpr int threads = 6;
+    std::atomic<std::uint64_t> returned_true{0};
+    std::vector<std::thread> workers;
+    workers.reserve (threads);
+    for (int t = 0; t < threads; ++t) {
+        workers.emplace_back ([&] {
+            while (true) {
+                std::int64_t started = 0;
+                if (!measurement.begin_operation (started))
+                    break;
+                std::this_thread::yield ();
+                if (measurement.complete_operation (started))
+                    returned_true.fetch_add (1, std::memory_order_relaxed);
+            }
+        });
+    }
+    measurement.wait_phase ();
+    for (auto &w : workers)
+        w.join ();
+
+    const auto snapshot = measured_snapshot (measurement);
+    const auto &metrics = snapshot.at ("metrics");
+    const auto &hist = snapshot.at ("histograms").at ("latencyMs");
+    const auto sent = parse_u64 (metrics.at ("messages.sent").get<std::string> ());
+    const auto completed = parse_u64 (metrics.at ("messages.completed").get<std::string> ());
+    const auto failed = parse_u64 (metrics.at ("messages.failed").get<std::string> ());
+    const auto timeout = parse_u64 (metrics.at ("messages.timeout").get<std::string> ());
+    const auto cancelled = parse_u64 (metrics.at ("messages.cancelled").get<std::string> ());
+    const auto inflight = parse_u64 (metrics.at ("messages.inflightAtEnd").get<std::string> ());
+    require (sent > 0, "boundary test must send operations");
+    require (completed == returned_true.load (),
+             "completed count must exactly match true returns from complete_operation");
+    require (sent == completed + failed + timeout + cancelled + inflight,
+             "cohort balance broken across phase end");
+    require (parse_u64 (hist.at ("count").get<std::string> ()) == completed,
+             "histogram count must match completed");
+    std::uint64_t bucket_sum = parse_u64 (hist.at ("overflow").get<std::string> ());
+    for (const auto &c : hist.at ("counts"))
+        bucket_sum += parse_u64 (c.get<std::string> ());
+    require (bucket_sum == completed, "histogram bucket sum must equal completed");
+}
+
+void test_drain_waiter_always_wakes_on_last_completion ()
+{
+    for (int round = 0; round < 16; ++round) {
+        auto cfg = config ();
+        cfg.workload.warmup_seconds = 0.01;
+        measurement_t measurement (cfg, true);
+        constexpr int threads = 4;
+        std::promise<void> started_all;
+        std::atomic<int> ready{0};
+        std::vector<std::int64_t> starts (threads, 0);
+        require (measurement
+                   .start (trigger ("warmup", "0"),
+                           [&] (const loops_t &) {
+                               for (int t = 0; t < threads; ++t) {
+                                   measurement.handler_enter ();
+                                   require (measurement.begin_operation (starts[t]),
+                                            "drain op did not start");
+                               }
+                               started_all.set_value ();
+                           })
+                   .accepted,
+                 "drain warmup did not start");
+        started_all.get_future ().get ();
+        std::this_thread::sleep_for (std::chrono::milliseconds (25));
+        std::vector<std::thread> finishers;
+        for (int t = 0; t < threads; ++t) {
+            finishers.emplace_back ([&, t, round] {
+                if ((t + round) % 2 == 0) {
+                    measurement.complete_operation (starts[t]);
+                    std::this_thread::yield ();
+                    measurement.handler_exit ();
+                } else {
+                    measurement.handler_exit ();
+                    std::this_thread::yield ();
+                    measurement.complete_operation (starts[t]);
+                }
+                ready.fetch_add (1, std::memory_order_release);
+            });
+        }
+        measurement.wait_phase ();
+        for (auto &f : finishers)
+            f.join ();
+        require (ready.load (std::memory_order_acquire) == threads, "drain woke early");
+        require (
+          measurement.reset (reset_request_t{"test-run", "cpp-perf-contract-test", "1"}, {}).second
+            == 200,
+          "reset after drain failed");
+        require (measurement.active_handlers () == 0, "active_handlers not zero after drain");
+    }
+}
+
+void test_histogram_matches_linear_scan_with_boundaries ()
+{
+    const auto &bounds_ns = histogram_bounds_ns ();
+    require (!bounds_ns.empty (), "bounds must not be empty");
+    std::vector<std::int64_t> samples{0, 1};
+    for (const auto b : bounds_ns) {
+        if (b > 0)
+            samples.push_back (b - 1);
+        samples.push_back (b);
+        samples.push_back (b + 1);
+    }
+    samples.push_back (bounds_ns.back () + 1000);
+
+    std::vector<std::uint64_t> expected_counts (bounds_ns.size (), 0);
+    std::uint64_t expected_overflow = 0, expected_count = 0, expected_max = 0;
+    unsigned __int128 expected_sum = 0;
+    histogram_t actual, part_a, part_b;
+    for (std::size_t i = 0; i < samples.size (); ++i) {
+        const auto s = samples[i];
+        actual.record (s);
+        if (i % 2 == 0)
+            part_a.record (s);
+        else
+            part_b.record (s);
+        ++expected_count;
+        std::size_t bucket = 0;
+        while (bucket < bounds_ns.size () && s > bounds_ns[bucket])
+            ++bucket;
+        if (bucket == bounds_ns.size ())
+            ++expected_overflow;
+        else
+            ++expected_counts[bucket];
+        expected_sum += static_cast<unsigned __int128> (s);
+        expected_max = std::max (expected_max, static_cast<std::uint64_t> (s));
+    }
+
+    part_a.merge (part_b);
+    for (const auto &h : {actual.snapshot (), part_a.snapshot ()}) {
+        require (h.at ("count") == dec (expected_count), "hist count mismatch");
+        require (h.at ("overflow") == dec (expected_overflow), "hist overflow mismatch");
+        require (h.at ("sumNs") == dec (expected_sum), "hist sumNs mismatch");
+        require (h.at ("maxNs") == dec (expected_max), "hist maxNs mismatch");
+        const auto &counts = h.at ("counts");
+        require (counts.size () == expected_counts.size (), "hist bucket size mismatch");
+        for (std::size_t i = 0; i < expected_counts.size (); ++i)
+            require (counts.at (i) == dec (expected_counts[i]), "hist bucket mismatch");
+    }
+    part_a.clear ();
+    require (part_a.count () == 0 && part_a.snapshot ().at ("maxNs").is_null (),
+             "hist clear failed");
+}
+
 void test_histogram_percentile_cap ()
 {
     histogram_t histogram;
@@ -719,6 +961,10 @@ int main ()
         test_driver_latency_uses_result_window ();
         test_public_error_classification ();
         test_histogram_percentile_cap ();
+        test_histogram_matches_linear_scan_with_boundaries ();
+        test_multithreaded_accounting_exact_sum ();
+        test_boundary_completion_not_lost_or_double_counted ();
+        test_drain_waiter_always_wakes_on_last_completion ();
         test_removed_unique_delivery_metric ();
         test_return_spot_address ();
         test_subscriber_entry_time_survives_snapshot ();

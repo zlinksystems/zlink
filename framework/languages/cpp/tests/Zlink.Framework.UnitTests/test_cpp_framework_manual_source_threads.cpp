@@ -51,9 +51,9 @@ try {
                   << " after=" << after << '\n';
         return 1;
     }
-    // Occupying the borrowed executor must not occupy the receive owner's
-    // private liveness state. This uses the same pre-existing task API in RED
-    // and GREEN, without opening a socket.
+    // Occupying the borrowed executor must not block the receive owner's
+    // monitor event observation (Spec 05-transport-liveness.ko.md §3.1 removes
+    // ClientServer liveness timers; monitor observation stays lock-free of the state lane).
     {
         std::promise<void> entered;
         std::promise<void> release;
@@ -67,11 +67,13 @@ try {
         auto terminal = finished->get_future ();
         receive_executor.submit ([&, finished] {
             try {
-                (void) owner
-                  ->tick_liveness (fw::runtime::mesh::service_liveness_registry_t::clock_t::now ())
-                  .result ()
-                  .value ();
-                (void) owner->next_liveness_activity_task ().result ().value ();
+                zlink::monitor_event_t event{};
+                event.event = zlink::monitor_event::connection_ready;
+                event.flags =
+                  static_cast<std::uint32_t> (zlink::monitor_event_flag_t::connection_ready_edge);
+                event.routing_id = zlink::routing_id_t::from ("peer-a");
+                event.remote_addr = "tcp://127.0.0.1:41000";
+                owner->observe_monitor_event (event);
                 finished->set_value ();
             }
             catch (...) {
@@ -86,11 +88,6 @@ try {
             return 5;
         }
     }
-    // The automatic API delegates to the same synchronous owner state body.
-    if (owner->next_liveness_activity_task ().result ().value ()) {
-        std::cerr << "empty owner reported a next liveness activity\n";
-        return 2;
-    }
     const auto before_revision = owner->descriptor ();
     const auto revised =
       owner->revise_descriptor_task (before_revision.state, 37).result ().value ();
@@ -100,9 +97,6 @@ try {
         std::cerr << "descriptor revision did not commit the new weight and revision\n";
         return 3;
     }
-    (void) owner->tick_liveness (fw::runtime::mesh::service_liveness_registry_t::clock_t::now ())
-      .result ()
-      .value ();
     const auto settled_threads = threads ();
     if (settled_threads != before) {
         std::cerr << "owner operations changed thread count: expected=" << before

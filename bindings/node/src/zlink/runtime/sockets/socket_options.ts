@@ -133,6 +133,14 @@ export class CommonSocketOptions {
   set tcpNoDelay(value: boolean) { this.writeBool(SocketOption.TCP_NODELAY, value); }
   get tcpKeepalive(): number { return this.readInt32(SocketOption.TCP_KEEPALIVE, 'tcpKeepalive'); }
   set tcpKeepalive(value: number) { this.writeInt32(SocketOption.TCP_KEEPALIVE, value, 'tcpKeepalive'); }
+  get tcpKeepaliveIdle(): number { return this.readInt32(SocketOption.TCP_KEEPALIVE_IDLE, 'tcpKeepaliveIdle'); }
+  set tcpKeepaliveIdle(value: number) { this.writeInt32(SocketOption.TCP_KEEPALIVE_IDLE, value, 'tcpKeepaliveIdle'); }
+  get tcpKeepaliveInterval(): number { return this.readInt32(SocketOption.TCP_KEEPALIVE_INTVL, 'tcpKeepaliveInterval'); }
+  set tcpKeepaliveInterval(value: number) { this.writeInt32(SocketOption.TCP_KEEPALIVE_INTVL, value, 'tcpKeepaliveInterval'); }
+  get tcpKeepaliveCount(): number { return this.readInt32(SocketOption.TCP_KEEPALIVE_CNT, 'tcpKeepaliveCount'); }
+  set tcpKeepaliveCount(value: number) { this.writeInt32(SocketOption.TCP_KEEPALIVE_CNT, value, 'tcpKeepaliveCount'); }
+  get tcpMaxrt(): number { return this.readInt32(SocketOption.TCP_MAXRT, 'tcpMaxrt'); }
+  set tcpMaxrt(value: number) { this.writeInt32(SocketOption.TCP_MAXRT, value, 'tcpMaxrt'); }
   get maxMsgSize(): bigint { return readInt64Option(this._socket.getSockOptRaw(SocketOption.MAXMSGSIZE), 'maxMsgSize'); }
   set maxMsgSize(value: bigint) { this._socket.setSockOptRaw(SocketOption.MAXMSGSIZE, int64Buffer(value, 'maxMsgSize')); }
   get lastEndpoint(): string { return readStringOption(this._socket.getSockOptRaw(SocketOption.LAST_ENDPOINT)); }

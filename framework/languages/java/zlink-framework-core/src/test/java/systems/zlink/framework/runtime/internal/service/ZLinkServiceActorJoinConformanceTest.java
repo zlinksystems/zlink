@@ -26,19 +26,18 @@ final class ZLinkServiceActorJoinConformanceTest {
     @Test
     void generatedEncoderMatchesEveryCanonicalGoldenVector() throws Exception {
         var canonical = fixture().path("canonical");
-        assertEquals(3, canonical.size());
+        assertEquals(4, canonical.size());
         for (var entry : canonical) {
             String name = entry.path("name").asText();
             List<byte[]> expected = frames(entry.path("framesHex"));
             List<byte[]> actual = encodeFixture(name);
-            assertEquals(expected.size(), actual.size(), name);
-            for (int index = 0; index < expected.size(); index++) {
-                assertArrayEquals(expected.get(index), actual.get(index), name + " frame " + index);
-            }
-            var decoded =
-                    ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(expected.getFirst()));
-            ZLinkServiceM6AWireCodec.validateRecord(
-                    decoded, expected.size(), expected.size() == 2 ? expected.get(1).length : -1);
+            assertEquals(1, actual.size(), name);
+            byte[] bytes = expected.size() == 2 ? expected.get(1) : new byte[0];
+            assertArrayEquals(
+                    ZLinkWireFiles.serviceRecord(expected.getFirst(), bytes),
+                    actual.getFirst(),
+                    name);
+            var decoded = ZLinkServiceM6AWireCodec.decodeRecord(ByteBuffer.wrap(actual.getFirst()));
             assertEquals(
                     ServiceWireV1.ServiceRecord.CommandCase.ACTOR_JOIN, decoded.getCommandCase());
         }
@@ -47,19 +46,15 @@ final class ZLinkServiceActorJoinConformanceTest {
     @Test
     void generatedDecoderRejectsEveryMalformedGoldenVector() throws Exception {
         var reject = fixture().path("reject");
-        assertEquals(3, reject.size());
+        assertEquals(2, reject.size());
         for (var entry : reject) {
             List<byte[]> malformed = frames(entry.path("framesHex"));
-            var record =
-                    ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(malformed.getFirst()));
+            byte[] payload = malformed.size() == 2 ? malformed.get(1) : new byte[0];
+            byte[] record = ZLinkWireFiles.serviceRecord(malformed.getFirst(), payload);
             var failure =
                     assertThrows(
                             ZLinkServiceWireException.class,
-                            () ->
-                                    ZLinkServiceM6AWireCodec.validateRecord(
-                                            record,
-                                            malformed.size(),
-                                            malformed.size() == 2 ? malformed.get(1).length : -1),
+                            () -> ZLinkServiceM6AWireCodec.decodeRecord(ByteBuffer.wrap(record)),
                             entry.path("name").asText());
             assertTrue(
                     failure.getMessage().startsWith(entry.path("rule").asText() + " "),
@@ -93,11 +88,12 @@ final class ZLinkServiceActorJoinConformanceTest {
         byte[] payload =
                 switch (name) {
                     case "no-payload" -> null;
-                    case "json-payload" -> {
+                    case "json-payload", "descriptorWithZeroTrailingBytes" -> {
                         join.setPayloadDescriptor(
                                 ServiceWireV1.PayloadDescriptor.newBuilder()
                                         .setPacketName("actor.join")
                                         .setContentType("application/json"));
+                        if (name.equals("descriptorWithZeroTrailingBytes")) yield new byte[0];
                         yield "{\"name\":\"Ada\"}"
                                 .getBytes(java.nio.charset.StandardCharsets.UTF_8);
                     }
@@ -111,11 +107,9 @@ final class ZLinkServiceActorJoinConformanceTest {
                     default -> throw new AssertionError("Unknown Actor Join golden " + name);
                 };
         var record = ServiceWireV1.ServiceRecord.newBuilder().setActorJoin(join).build();
-        ZLinkServiceM6AWireCodec.validateRecord(
-                record, payload == null ? 1 : 2, payload == null ? -1 : payload.length);
-        return payload == null
-                ? List.of(record.toByteArray())
-                : List.of(record.toByteArray(), payload);
+        return List.of(
+                ZLinkServiceM6AWireCodec.encodeRecord(
+                        record, ByteBuffer.wrap(payload == null ? new byte[0] : payload)));
     }
 
     private static List<byte[]> frames(JsonNode hexFrames) {

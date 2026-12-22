@@ -1,3 +1,9 @@
+import {
+  decodeRecord,
+  encodeRecord,
+  RecordKind,
+  type RecordPayloadWriter
+} from './record-envelope';
 import type { ServiceWireCommand } from './service-wire-constants';
 import { ServiceWireProtocolError, type ServiceApplicationPayload } from './service-wire-m6a-codec';
 import { Reader, type IConversionOptions, Writer } from 'protobufjs/minimal';
@@ -250,21 +256,73 @@ export function validateServiceWireMessage(
   if (error !== null) throw new ServiceWireValidationError(error, record);
 }
 
-export function decodeServiceWireRecord(
+export function decodeServiceWireFields(
   parts: readonly Uint8Array[],
-  context: Omit<ValidatorContext, 'frameCount' | 'payloadBytes'> = {}
+  context: Omit<ValidatorContext, 'payloadBytes'> = {}
 ): { value: ServiceWireValue; payload: Uint8Array | undefined } {
   const head = parts.at(0);
-  const payload = parts.at(1);
-  if (head === undefined) throw new ServiceWireParseError('ServiceRecord', 'Missing head frame.');
+  if (head === undefined) throw new ServiceWireParseError('ServiceRecord', 'Missing head.');
+  return decodeServiceWireContent(head, parts.at(1), context);
+}
+
+export function decodeServiceWireRecord<T extends Uint8Array | { data(): Uint8Array }>(
+  parts: readonly T[],
+  context: Omit<ValidatorContext, 'payloadBytes'> = {}
+): {
+  value: ServiceWireValue;
+  head: Buffer;
+  payload: Buffer | undefined;
+} {
+  const { head, payload } = decodeServiceWireEnvelope(parts);
+  const decoded = decodeServiceWireContent(head, payload, context);
+  return { value: decoded.value, head, payload: decoded.payload };
+}
+
+function decodeServiceWireContent<T extends Uint8Array>(
+  head: Uint8Array,
+  bytes: T | undefined,
+  context: ValidatorContext
+): { value: ServiceWireValue; payload: T | undefined } {
   const value = parseServiceWireMessage('ServiceRecord', head);
+  const body = value[value.command as string] as ServiceWireValue | undefined;
+  const frozen = body?.record as ServiceWireValue | undefined;
+  const fields = frozen?.body as ServiceWireValue | undefined;
+  const frozenBody = fields?.[fields.selectedCase as string] as ServiceWireValue | undefined;
+  const payload =
+    bytes?.byteLength === 0 &&
+    body?.payloadDescriptor == null &&
+    frozenBody?.payloadDescriptor == null
+      ? undefined
+      : bytes;
   validateServiceWireMessage(
     'ServiceRecord',
     value,
-    { ...context, frameCount: parts.length, payloadBytes: payload?.byteLength },
+    { ...context, payloadBytes: bytes?.byteLength ?? 0 },
     value
   );
   return { value, payload };
+}
+
+export function decodeServiceWireEnvelope<T extends Uint8Array | { data(): Uint8Array }>(
+  parts: readonly T[]
+): {
+  head: Buffer;
+  payload: Buffer;
+} {
+  try {
+    return decodeRecord(parts, RecordKind.Service);
+  } catch (error) {
+    throw new ServiceWireParseError('ServiceRecord', error);
+  }
+}
+
+export function encodeServiceWireFields(
+  parts: readonly (Uint8Array | string | RecordPayloadWriter)[]
+): readonly [Buffer] {
+  const head = parts.at(0);
+  if (!(head instanceof Uint8Array))
+    throw new TypeError('ServiceRecord requires protobuf head bytes.');
+  return [encodeRecord(RecordKind.Service, head, parts.at(1))];
 }
 
 export function encodeServiceRecord(

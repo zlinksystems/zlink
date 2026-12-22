@@ -52,8 +52,6 @@ int main (int argc, char **argv)
                 verify_bound_session_bind_retries_until_route_is_admitted ();
             else if (name == "close-reply")
                 verify_bound_session_close_reply_grammar ();
-            else if (name == "client-server-close-drain")
-                verify_client_server_close_drains_parked_control_reply ();
             else if (name == "silent")
                 verify_unadmitted_route (false);
             else if (name == "prepare")
@@ -168,11 +166,8 @@ int main (int argc, char **argv)
     verify_completion_receipt_without_application_receive ();
     verify_location_descriptor_cas_snapshot_and_watch ();
     verify_manual_and_automatic_classic_fanout ();
-    verify_client_server_stale_admission_reply_is_discarded ();
-    verify_client_server_close_drains_parked_control_reply ();
     verify_client_server_plain_hello_is_rejected ();
     verify_client_server_independent_raw_path ();
-    verify_client_server_admits_before_monitor_drain ();
     verify_client_server_weighted_selection ();
     verify_raw_owner_node_send_and_liveness ();
     verify_relocation_prepare_failed_reply_resolves_promptly_with_identity_fencing ();

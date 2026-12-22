@@ -7,7 +7,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.binding.ZLinkJavaDurableRequest;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
@@ -146,28 +145,6 @@ final class ZLinkChannelCallRuntime {
         }
     }
 
-    <R> CompletionStage<R> requestClient(
-            ZLinkBackendDealerSocket client,
-            List<Message> requestParts,
-            Duration timeout,
-            CompletableFuture<Void> admission,
-            ZLinkServiceOperationRegistry.Operation<R> receiver) {
-        UUID id = receiver.id();
-        operations.<ZLinkBackendReceived>submitTerminal(
-                id,
-                timeout,
-                terminal ->
-                        client.requestTo(
-                                requestParts,
-                                operations.remainingTimeout(id),
-                                client.receiveAdmission(),
-                                admission,
-                                terminal),
-                ZLinkBackendReceived::close,
-                receiver);
-        return receiver;
-    }
-
     <R> CompletionStage<R> requestRoute(
             UUID id,
             ZLinkBackendRouterSocket router,
@@ -273,6 +250,23 @@ final class ZLinkChannelCallRuntime {
         if (errorReply != null) throw errorReply;
         return replyDecoder.decode(
                 reply.parts(), header, replyType, "route mesh reply decode failed");
+    }
+
+    <TReply> TReply decodeClientServerReply(List<Message> parts, Class<TReply> replyType) {
+        var record = ZLinkChannelEnvelope.decodeRecord(parts, false);
+        var error = ZLinkFrameworkErrorReply.failure(record.header());
+        if (error != null) throw error;
+        return replyDecoder.decodePayload(record.payload(), replyType);
+    }
+
+    <TReply> TReply decodeClientServerReply(ZLinkBackendReceived reply, Class<TReply> replyType) {
+        if (reply.result() != ZLinkBackendRequestResult.OK) {
+            throw ZLinkFrameworkErrorOrigin.framework(
+                    reply.result().toFrameworkErrorKind(reply.failureCode()),
+                    "channel request failed: " + reply.result(),
+                    reply.failureCode());
+        }
+        return decodeClientServerReply(reply.parts(), replyType);
     }
 
     <TReply> TReply decodeSpotReply(List<Message> replies, Class<TReply> replyType) {
