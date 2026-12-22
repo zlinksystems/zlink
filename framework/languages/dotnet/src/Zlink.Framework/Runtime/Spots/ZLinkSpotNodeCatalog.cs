@@ -1230,9 +1230,10 @@ internal sealed class ZLinkSpotNodeCatalog(
 
     /// <summary>
     /// Opens the Spot whose Ready authority is committed. Nothing here can refuse it any more: a
-    /// lease that ended since the commit discards the Spot like any other one (§5.1).
+    /// lease that ended since the commit discards the Spot like any other one (§5.1), and false
+    /// is returned. An Instance Spot runs nothing before the message that activated it.
     /// </summary>
-    internal async ValueTask PublishReservedAsync(
+    internal async ValueTask<bool> PublishReservedAsync(
         PreparedReservedSpot prepared,
         string stableType,
         ZLinkAuthoritySnapshot committed
@@ -1240,7 +1241,8 @@ internal sealed class ZLinkSpotNodeCatalog(
     {
         try
         {
-            await PublishReservedCoreAsync(prepared, stableType, committed).ConfigureAwait(false);
+            return await PublishReservedCoreAsync(prepared, stableType, committed)
+                .ConfigureAwait(false);
         }
         finally
         {
@@ -1248,14 +1250,15 @@ internal sealed class ZLinkSpotNodeCatalog(
         }
     }
 
-    private async ValueTask PublishReservedCoreAsync(
+    private async ValueTask<bool> PublishReservedCoreAsync(
         PreparedReservedSpot prepared,
         string stableType,
         ZLinkAuthoritySnapshot committed
     )
     {
         if (prepared.Existing)
-            return;
+            return true;
+        var instanceType = prepared.InstanceStableType;
         var activation = prepared.Activation;
         if (lifecycle is not null)
             await lifecycle
@@ -1264,6 +1267,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                     ZLinkMeshName.FromBoundary(_spotChannelName.Value, nameof(_spotChannelName)),
                     activation.RuntimeSpotId,
                     stableType,
+                    instanceType is null ? ZLinkSpotKind.User : ZLinkSpotKind.Instance,
                     node.RoutingId,
                     node.MeshStatus().LifecycleGeneration,
                     deactivate: _ => runtime.DiscardLocationExecutionAsync(activation)
@@ -1279,6 +1283,8 @@ internal sealed class ZLinkSpotNodeCatalog(
                     );
                 _preparedSpotTypes.Remove(activation.SpotId);
                 AddActivationLocked(activation);
+                if (instanceType is not null)
+                    _instanceSpotTypes.Add(activation.SpotId, instanceType);
             })
             .ConfigureAwait(false);
         // A lease loss discards the Spots it can see. One that came before this Spot was added
@@ -1291,10 +1297,18 @@ internal sealed class ZLinkSpotNodeCatalog(
         )
         {
             await runtime.DiscardLocationExecutionAsync(activation).ConfigureAwait(false);
-            return;
+            return false;
         }
-        ZLinkRuntimeMetrics.RecordSpotCreated(registration.SpotNodeName, "user");
-        await activation._serial.FinishPublishedUserPreparationAsync().ConfigureAwait(false);
+        ZLinkRuntimeMetrics.RecordSpotCreated(
+            registration.SpotNodeName,
+            instanceType is null ? "user" : "instance"
+        );
+        await (
+            instanceType is null
+                ? activation._serial.FinishPublishedUserPreparationAsync()
+                : activation._serial.FinishActivationPreparation(waitForFirstTerminal: true)
+        ).ConfigureAwait(false);
+        return true;
     }
 
     internal ValueTask ValidateRelocatedReservedAsync(
@@ -1393,75 +1407,6 @@ internal sealed class ZLinkSpotNodeCatalog(
     //  itself stays lane-backed.
     internal void PublishRelocatedReserved(PreparedReservedSpot prepared) =>
         AwaitStateLane(PublishRelocatedReservedAsync(prepared));
-
-    internal async ValueTask PublishInstanceReservedAsync(
-        PreparedReservedSpot prepared,
-        ulong objectGeneration,
-        ulong authorityOwnerGeneration,
-        CancellationToken cancellationToken,
-        ZLinkInstanceSpotActivationRecoveryPointer? recovery = null
-    )
-    {
-        try
-        {
-            await PublishInstanceReservedCoreAsync(
-                    prepared,
-                    objectGeneration,
-                    authorityOwnerGeneration,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            await prepared
-                .Activation._serial.FinishActivationPreparation(
-                    waitForFirstTerminal: recovery is not null
-                )
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            prepared.Admission?.Release();
-        }
-    }
-
-    private async ValueTask PublishInstanceReservedCoreAsync(
-        PreparedReservedSpot prepared,
-        ulong objectGeneration,
-        ulong authorityOwnerGeneration,
-        CancellationToken cancellationToken
-    )
-    {
-        if (prepared.Existing)
-            return;
-        await ClaimSpotLocationAsync(
-                prepared.Activation,
-                prepared.InstanceStableType,
-                objectGeneration,
-                authorityOwnerGeneration,
-                ZLinkSpotKind.Instance,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        await _lane
-            .RunAsync(() =>
-            {
-                if (_spots.ContainsKey(prepared.Activation.SpotId))
-                    throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.Unavailable,
-                        $"Instance Spot '{prepared.Activation.SpotId}' became visible before publication."
-                    );
-                _preparedSpotTypes.Remove(prepared.Activation.SpotId);
-                PublishActivationLocked(prepared.Activation);
-                _instanceSpotTypes.Add(
-                    prepared.Activation.SpotId,
-                    prepared.InstanceStableType
-                        ?? throw new InvalidOperationException(
-                            "Instance Spot stable type is missing."
-                        )
-                );
-            })
-            .ConfigureAwait(false);
-        ZLinkRuntimeMetrics.RecordSpotCreated(registration.SpotNodeName, "instance");
-    }
 
     internal ValueTask<ZLinkSpotActivation?> TryGetInstanceActivationAsync(
         string spotId,

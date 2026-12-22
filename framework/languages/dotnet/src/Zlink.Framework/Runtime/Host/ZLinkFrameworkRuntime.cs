@@ -1521,14 +1521,14 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     /// <summary>
     /// Follows a Ready commit of unknown outcome until the Store settles it, then concludes the
-    /// prepared object once: with its committed authority, or with null when there is none. This
-    /// belongs to the host. A request that no longer waits does not end it.
+    /// prepared object once, with null when the host stops before it knows. This belongs to the
+    /// host. A request that no longer waits does not end it.
     /// </summary>
     internal Task<ZLinkCreationSettlement> SettleCreationAsync(
         IZLinkLocationRepository store,
         ZLinkObjectReservation reservation,
         ZLinkCreationOperationId operation,
-        Func<ZLinkAuthoritySnapshot?, ValueTask> conclude
+        Func<ZLinkCreationSettlement?, ValueTask> conclude
     )
     {
         var outcome = new TaskCompletionSource<ZLinkCreationSettlement>(
@@ -1558,7 +1558,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                     await conclude(null).ConfigureAwait(false);
                     throw;
                 }
-                await conclude(settled.Committed).ConfigureAwait(false);
+                await conclude(settled).ConfigureAwait(false);
                 outcome.TrySetResult(settled);
             }
             catch (Exception failure)

@@ -287,7 +287,12 @@ internal sealed class ZLinkActorOperationTarget(
         }
 
         var settled = await runtime
-            .SettleCreationAsync(authorityStore, reservation, operationId, ConcludeAsync)
+            .SettleCreationAsync(
+                authorityStore,
+                reservation,
+                operationId,
+                outcome => ConcludeAsync(outcome?.Committed)
+            )
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
         if (settled.Terminal is { } retained)

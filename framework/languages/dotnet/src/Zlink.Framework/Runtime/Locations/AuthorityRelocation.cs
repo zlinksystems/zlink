@@ -388,22 +388,21 @@ internal sealed record ZLinkObjectReservation(
 
         async ValueTask<ZLinkCreationSettlement> SettleOnceAsync(CancellationToken token)
         {
-            var (settled, open) = await ReadAsync(token).ConfigureAwait(false);
-            if (
-                !open
-                || await repository.AbortAsync(this, token).ConfigureAwait(false)
-                    is ZLinkObjectAbortResult.Aborted
-                        or ZLinkObjectAbortResult.AlreadyAborted
-            )
+            var settled = await ReadAsync(token).ConfigureAwait(false);
+            if (!settled.ReservationStands)
                 return settled;
+            if (
+                await repository.AbortAsync(this, token).ConfigureAwait(false)
+                is ZLinkObjectAbortResult.Aborted
+                    or ZLinkObjectAbortResult.AlreadyAborted
+            )
+                return default;
             // The commit took effect first. If the reservation is open even now, the Store refuses
             // to end it because its owner lease or descriptor ended, and a commit needs both too.
-            return (await ReadAsync(token).ConfigureAwait(false)).Settled;
+            return await ReadAsync(token).ConfigureAwait(false);
         }
 
-        async ValueTask<(ZLinkCreationSettlement Settled, bool Open)> ReadAsync(
-            CancellationToken token
-        )
+        async ValueTask<ZLinkCreationSettlement> ReadAsync(CancellationToken token)
         {
             var terminal = (
                 await repository.ReadCreationTerminalAsync(operation, token).ConfigureAwait(false)
@@ -413,11 +412,9 @@ internal sealed record ZLinkObjectReservation(
                 await repository.ReadAuthorityAsync(Key, token).ConfigureAwait(false)
                 as ZLinkAuthorityReadResult.Found
             )?.Snapshot;
-            return (
-                new ZLinkCreationSettlement(
-                    terminal,
-                    authority is not null && IsCommitted(authority) ? authority : null
-                ),
+            return new ZLinkCreationSettlement(
+                terminal,
+                authority is not null && IsCommitted(authority) ? authority : null,
                 terminal is null
                     && authority?.ReservedCreation is { } pending
                     && pending.ReservationId == ReservationVersion
@@ -436,11 +433,13 @@ internal sealed record ZLinkObjectReservation(
 
 /// <summary>
 /// The known outcome of a Ready commit: the result the Store retains for the operation, if any,
-/// and the authority of the created object while it still exists on the reserved node.
+/// and the authority of the created object while it still exists on the reserved node. A
+/// reservation whose owner ended stands until the Store releases it (§6.1).
 /// </summary>
 internal readonly record struct ZLinkCreationSettlement(
     ZLinkCreationTerminalRecord? Terminal,
-    ZLinkAuthoritySnapshot? Committed
+    ZLinkAuthoritySnapshot? Committed,
+    bool ReservationStands
 );
 
 internal readonly record struct ZLinkCreationOperationId(

@@ -18,10 +18,12 @@ public sealed class CreationCommitSettlementTests
 {
     private const string Actor = "actor";
     private const string Spot = "spot";
+    private const string Instance = "instance";
 
     [Theory]
     [InlineData(Actor)]
     [InlineData(Spot)]
+    [InlineData(Instance)]
     public async Task A_lost_ready_response_still_opens_the_object(string kind)
     {
         await using var host = await SettlementHost.StartAsync(kind);
@@ -35,11 +37,13 @@ public sealed class CreationCommitSettlementTests
 
         await host.AssertServesAsync();
         Assert.Equal(0, host.ActiveAdmissions);
+        await host.AssertFirstMessageHandledOnceAsync();
     }
 
     [Theory]
     [InlineData(Actor)]
     [InlineData(Spot)]
+    [InlineData(Instance)]
     public async Task A_lost_ready_response_and_a_failed_read_still_open_the_object(string kind)
     {
         await using var host = await SettlementHost.StartAsync(kind);
@@ -54,11 +58,13 @@ public sealed class CreationCommitSettlementTests
 
         await host.AssertServesAsync();
         Assert.Equal(0, host.ActiveAdmissions);
+        await host.AssertFirstMessageHandledOnceAsync();
     }
 
     [Theory]
     [InlineData(Actor)]
     [InlineData(Spot)]
+    [InlineData(Instance)]
     public async Task A_ready_commit_that_was_not_applied_leaves_the_id_free(string kind)
     {
         await using var host = await SettlementHost.StartAsync(kind);
@@ -67,14 +73,18 @@ public sealed class CreationCommitSettlementTests
 
         await Assert.ThrowsAnyAsync<Exception>(() => host.GetOrCreateAsync());
         Assert.Equal(0, host.ActiveAdmissions);
+        host.AssertFirstMessageNotHandled();
+        Assert.Equal(0, host.StoredFirstMessages);
 
         Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
         await host.AssertServesAsync();
+        host.AssertFirstMessageNotHandled();
     }
 
     [Theory]
     [InlineData(Actor)]
     [InlineData(Spot)]
+    [InlineData(Instance)]
     public async Task A_commit_found_after_the_request_was_cancelled_opens_the_object(string kind)
     {
         await using var host = await SettlementHost.StartAsync(kind);
@@ -99,12 +109,14 @@ public sealed class CreationCommitSettlementTests
         Assert.Equal(CreatedAs.Existing, await host.GetOrCreateAsync());
         // MeshNode §5.1: the activation is over only when its outcome is known.
         Assert.Equal(1, heldWhileUnknown);
-        Assert.Equal(0, host.ActiveAdmissions);
+        await host.WaitForReleasedAdmissionAsync();
+        await host.AssertFirstMessageHandledOnceAsync();
     }
 
     [Theory]
     [InlineData(Actor)]
     [InlineData(Spot)]
+    [InlineData(Instance)]
     public async Task A_request_cancelled_after_the_commit_does_not_cancel_the_publication(
         string kind
     )
@@ -122,12 +134,14 @@ public sealed class CreationCommitSettlementTests
 
         await host.WaitUntilServesAsync();
         Assert.Equal(CreatedAs.Existing, await host.GetOrCreateAsync());
-        Assert.Equal(0, host.ActiveAdmissions);
+        await host.WaitForReleasedAdmissionAsync();
+        await host.AssertFirstMessageHandledOnceAsync();
     }
 
     [Theory]
     [InlineData(Actor)]
     [InlineData(Spot)]
+    [InlineData(Instance)]
     public async Task Stopping_the_host_ends_the_search_for_an_unknown_outcome(string kind)
     {
         await using var host = await SettlementHost.StartAsync(kind);
@@ -145,11 +159,47 @@ public sealed class CreationCommitSettlementTests
         await host.StopAsync().WaitAsync(TimeSpan.FromSeconds(20));
 
         Assert.Equal(0, host.ActiveAdmissions);
+        host.AssertFirstMessageNotHandled();
+    }
+
+    /// <summary>
+    /// Object lifecycle §3: only the same node run resumes a stored creation. The caller has seen
+    /// its first message fail, so a later run must not handle it.
+    /// </summary>
+    [Fact]
+    public async Task A_new_host_does_not_handle_a_first_message_whose_commit_stayed_unknown()
+    {
+        await using var host = await SettlementHost.StartAsync(Instance);
+        using var request = new CancellationTokenSource();
+        host.Store.OnReadyCommit = async (apply, _) =>
+        {
+            await apply();
+            host.Store.FailTerminalReads(int.MaxValue);
+            request.Cancel();
+            throw new TimeoutException("The Store response was lost.");
+        };
+        await Assert.ThrowsAnyAsync<Exception>(() => host.GetOrCreateAsync(request.Token));
+        await host.Store.WaitForFailedTerminalReadsAsync(4);
+        // Ready may point at the stored message, so it stays while nobody knows.
+        var storedWhileUnknown = host.StoredFirstMessages;
+
+        await host.StopAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        var storedAfterStop = host.StoredFirstMessages;
+        host.Store.FailTerminalReads(0);
+        await using var next = await host.StartNextAsync();
+
+        Assert.Equal(CreatedAs.Created, await next.GetOrCreateAsync());
+        await next.AssertServesAsync();
+        host.AssertFirstMessageNotHandled();
+        next.AssertFirstMessageNotHandled();
+        Assert.Equal(1, storedWhileUnknown);
+        Assert.Equal(1, storedAfterStop);
     }
 
     [Theory]
     [InlineData(Actor)]
     [InlineData(Spot)]
+    [InlineData(Instance)]
     public async Task An_object_created_while_admission_closes_serves_after_the_renewal(string kind)
     {
         var time = new ControllableTimeProvider(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
@@ -166,6 +216,7 @@ public sealed class CreationCommitSettlementTests
 
         await host.AssertServesAsync();
         Assert.Equal(0, host.ActiveAdmissions);
+        await host.AssertFirstMessageHandledOnceAsync();
     }
 
     /// <summary>
@@ -175,6 +226,7 @@ public sealed class CreationCommitSettlementTests
     [Theory]
     [InlineData(Actor)]
     [InlineData(Spot)]
+    [InlineData(Instance)]
     public async Task An_object_whose_lease_ends_after_the_commit_is_discarded(string kind)
     {
         var time = new ControllableTimeProvider(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
@@ -186,11 +238,25 @@ public sealed class CreationCommitSettlementTests
             return applied;
         };
 
-        _ = await Record.ExceptionAsync(() => host.GetOrCreateAsync());
+        var failure = await Record.ExceptionAsync(() => host.GetOrCreateAsync());
+        // Nobody handles the first message any more, so its sender has to hear about it.
+        if (kind == Instance)
+            Assert.Equal(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                Assert.IsType<ZLinkFrameworkException>(failure).Kind
+            );
 
         await host.DrainDiscardedAsync();
         Assert.False(host.HasLocalObject);
         Assert.Equal(0, host.ActiveAdmissions);
+        host.AssertFirstMessageNotHandled();
+        // §6.1 leaves a Ready record that still points at its first message to recovery, so the ID
+        // of an Instance Spot is not free at this point.
+        if (kind == Instance)
+        {
+            Assert.Equal(1, host.StoredFirstMessages);
+            return;
+        }
         await host.BeginReleaseWaitAsync();
         host.PassReleaseWait();
         Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
@@ -204,12 +270,17 @@ internal enum CreatedAs
     Existing,
 }
 
-/// <summary>One host with one Actor type and one User Spot type on a scripted Store.</summary>
+/// <summary>
+/// One host with an Actor type, a User Spot type and an Instance Spot type on a scripted Store. An
+/// Instance Spot has no creation call, so here its creation is the message that activates it.
+/// </summary>
 internal sealed class SettlementHost : IAsyncDisposable
 {
     private const string Id = "settled-object";
     private readonly SpotCloseHost _host;
-    private readonly bool _actor;
+    private readonly string _kind;
+    private readonly InMemoryRelocationStore _relocations;
+    private int _messages;
     private readonly ControllableTimeProvider? _time;
     private readonly ZLinkLocationRuntime _locations;
     private readonly ZLinkLocationOptions _options;
@@ -218,12 +289,14 @@ internal sealed class SettlementHost : IAsyncDisposable
     private SettlementHost(
         SpotCloseHost host,
         ReadyCommitStore store,
-        bool actor,
+        InMemoryRelocationStore relocations,
+        string kind,
         ControllableTimeProvider? time
     )
     {
         _host = host;
-        _actor = actor;
+        _kind = kind;
+        _relocations = relocations;
         _time = time;
         Store = store;
         _admission = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).ActivationAdmission;
@@ -237,33 +310,99 @@ internal sealed class SettlementHost : IAsyncDisposable
 
     internal int ActiveAdmissions => _admission.Active;
 
+    /// <summary>
+    /// Without a request that waits for it, the host releases the admission just after the object
+    /// has started to serve.
+    /// </summary>
+    internal async Task WaitForReleasedAdmissionAsync()
+    {
+        using var deadline = new CancellationTokenSource(TestTimeouts.Hang);
+        while (ActiveAdmissions != 0 && !deadline.IsCancellationRequested)
+            await Task.Delay(20);
+        Assert.Equal(0, ActiveAdmissions);
+    }
+
     internal bool HasLocalObject =>
-        _actor
+        _kind == "actor"
             ? _host.Runtime.TryGetActorState(Id, out var state) && state.Actor is not null
             : _host
                 .Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName)
                 .Spots.Any(static spot => spot.SpotId == Id);
 
-    internal static async Task<SettlementHost> StartAsync(
+    /// <summary>First messages kept for recovery.</summary>
+    internal int StoredFirstMessages => _relocations.Payloads.Count;
+
+    internal static Task<SettlementHost> StartAsync(
         string kind,
         ControllableTimeProvider? time = null
+    ) =>
+        StartAsync(
+            kind,
+            new ReadyCommitStore(
+                time is null
+                    ? new ZLinkInMemoryProviderLocationStore()
+                    : new ZLinkInMemoryProviderLocationStore(time)
+            ),
+            new InMemoryRelocationStore(),
+            time,
+            messages: 0
+        );
+
+    /// <summary>Starts another run on the same Stores.</summary>
+    internal Task<SettlementHost> StartNextAsync() =>
+        StartAsync(_kind, Store, _relocations, _time, _messages);
+
+    private static async Task<SettlementHost> StartAsync(
+        string kind,
+        ReadyCommitStore store,
+        InMemoryRelocationStore relocations,
+        ControllableTimeProvider? time,
+        int messages
     )
     {
-        var store = new ReadyCommitStore(
-            time is null
-                ? new ZLinkInMemoryProviderLocationStore()
-                : new ZLinkInMemoryProviderLocationStore(time)
-        );
         var host = await SpotCloseHost.StartAsync(
             new SpotCloseFaultStore(store),
-            timeProvider: time
+            timeProvider: time,
+            relocationStore: relocations
         );
-        return new SettlementHost(host, store, kind == "actor", time);
+        return new SettlementHost(host, store, relocations, kind, time) { _messages = messages };
     }
+
+    internal void AssertFirstMessageNotHandled() => Assert.Equal(0, FirstMessageHandled);
+
+    /// <summary>Also waits until the Store no longer keeps the message for recovery.</summary>
+    internal async Task AssertFirstMessageHandledOnceAsync()
+    {
+        if (_kind != "instance")
+            return;
+        using var deadline = new CancellationTokenSource(TestTimeouts.Hang);
+        while (StoredFirstMessages != 0 && !deadline.IsCancellationRequested)
+            await Task.Delay(20);
+        Assert.Equal(0, StoredFirstMessages);
+        Assert.Equal(1, FirstMessageHandled);
+    }
+
+    private int FirstMessageHandled =>
+        _host.State.InstanceHandlerMarkers.Count(static marker => marker == "message-1");
 
     internal async Task<CreatedAs> GetOrCreateAsync(CancellationToken cancellationToken = default)
     {
-        if (_actor)
+        if (_kind == "instance")
+        {
+            var initialized = _host.State.InitializedGenerations.Count;
+            _ = await _host
+                .Runtime.Services.GetRequiredService<IZLinkSpotClient>()
+                .RequestToSpot(Id, new SpotCloseProbeRequest($"message-{++_messages}"))
+                .InstanceSpot(SpotCloseHost.InstanceType)
+                .InMesh(SpotCloseHost.MeshName)
+                // The activation deadline follows the controlled clock, which skips a whole lease.
+                .Timeout(_time is null ? TimeSpan.FromSeconds(10) : TimeSpan.FromMinutes(5))
+                .Async<SpotCloseInstanceReply>(cancellationToken);
+            return _host.State.InitializedGenerations.Count > initialized
+                ? CreatedAs.Created
+                : CreatedAs.Existing;
+        }
+        if (_kind == "actor")
             return await _host
                 .Runtime.Services.GetRequiredService<IZLinkActorManager>()
                 .GetOrCreate(Id, SpotCloseHost.ActorType)
@@ -308,9 +447,17 @@ internal sealed class SettlementHost : IAsyncDisposable
 
     private async Task<Exception?> RequestAsync()
     {
-        if (!_actor)
+        if (_kind == "actor")
+            return await Record.ExceptionAsync(() => _host.GetEntrySpotIdAsync(Id));
+        if (_kind == "spot")
             return await _host.RequestAsync(Id) as Exception;
-        return await Record.ExceptionAsync(() => _host.GetEntrySpotIdAsync(Id));
+        return await Record.ExceptionAsync(async () =>
+            await _host
+                .Runtime.Services.GetRequiredService<IZLinkSpotClient>()
+                .RequestToSpot(Id, new SpotCloseProbeRequest("probe"))
+                .Timeout(TimeSpan.FromSeconds(5))
+                .Async<SpotCloseInstanceReply>()
+        );
     }
 
     internal void CloseAdmission()
@@ -420,11 +567,10 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
         CancellationToken cancellationToken = default
     )
     {
-        // Ready is the only write that ends the creation request and keeps the authority.
+        // Ready is the only write that keeps the authority and gives reserved capacity back.
         if (
             request.Mutations.Any(static mutation =>
-                mutation is ZLinkStoreMutation.Delete delete
-                && delete.Key.Value.StartsWith("creation-request\0", StringComparison.Ordinal)
+                mutation is ZLinkStoreMutation.Add { Delta: < 0 }
             )
             && request.Mutations.Any(static mutation =>
                 mutation is ZLinkStoreMutation.Put put

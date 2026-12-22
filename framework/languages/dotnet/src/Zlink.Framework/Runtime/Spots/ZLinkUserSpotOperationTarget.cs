@@ -268,7 +268,7 @@ internal sealed class ZLinkUserSpotOperationTarget(
                     authorityStore,
                     reservation,
                     operationId,
-                    ConcludeAsync
+                    outcome => ConcludeAsync(outcome?.Committed)
                 )
                 .WaitAsync(cancellationToken)
                 .ConfigureAwait(false);
@@ -287,10 +287,15 @@ internal sealed class ZLinkUserSpotOperationTarget(
             prepared.Response?.Reply
         );
 
-        ValueTask ConcludeAsync(ZLinkAuthoritySnapshot? authority) =>
-            authority is null
-                ? catalog.DiscardReservedAsync(prepared)
-                : catalog.PublishReservedAsync(prepared, operation.StableType, authority);
+        async ValueTask ConcludeAsync(ZLinkAuthoritySnapshot? authority)
+        {
+            if (authority is null)
+                await catalog.DiscardReservedAsync(prepared).ConfigureAwait(false);
+            else
+                await catalog
+                    .PublishReservedAsync(prepared, operation.StableType, authority)
+                    .ConfigureAwait(false);
+        }
     }
 
     public async ValueTask<UserSpotOperationTerminal> CloseAsync(

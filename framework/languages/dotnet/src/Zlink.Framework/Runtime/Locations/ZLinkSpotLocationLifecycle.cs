@@ -81,12 +81,13 @@ internal sealed class ZLinkSpotLocationLifecycle(ZLinkLocationRuntime runtime)
         return ZLinkLocationWriteStatus.Stored;
     }
 
-    /// <summary>Tracks the User Spot whose authority the caller has just committed.</summary>
+    /// <summary>Tracks the Spot whose authority the caller has just committed.</summary>
     internal ValueTask TrackCommittedAsync(
         ZLinkAuthoritySnapshot committed,
         ZLinkMeshName meshName,
         ZLinkSpotId spotId,
         string stableType,
+        ZLinkSpotKind spotKind,
         RoutingId nodeRid,
         ulong nodeGeneration,
         Func<CancellationToken, ValueTask>? deactivate
@@ -100,7 +101,7 @@ internal sealed class ZLinkSpotLocationLifecycle(ZLinkLocationRuntime runtime)
             stableType,
             nodeRid,
             nodeGeneration,
-            ZLinkSpotLifecycleKind.FromBoundary(ZLinkSpotKind.User),
+            ZLinkSpotLifecycleKind.FromBoundary(spotKind),
             deactivate
         );
 
