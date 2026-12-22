@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <cerrno>
 #include <cstring>
 #include <type_traits>
 #include <vector>
@@ -124,7 +125,23 @@ class msg_t
     int init_delimiter ();
     int init_subscribe (const size_t size_, const unsigned char *topic);
     int init_cancel (const size_t size_, const unsigned char *topic);
-    int close ();
+    ZLINK_MSG_INLINE int close ()
+    {
+        //  Check the validity of the message.
+        if (unlikely (!check ())) {
+            errno = EFAULT;
+            return -1;
+        }
+        const unsigned char type = _u.base.type;
+        if (type == type_lmsg || type == type_zclmsg
+            || _u.base.auxiliary.bytes[0] == auxiliary_group_long)
+            return close_slow ();
+        _u.base.auxiliary.bytes[0] = auxiliary_none;
+        std::memset (_u.base.validity_signature, 0,
+                     sizeof (_u.base.validity_signature));
+        _u.base.type = 0;
+        return 0;
+    }
     int move (msg_t &src_);
     int copy (msg_t &src_);
     int init_copy (msg_t &src_)
@@ -284,6 +301,7 @@ class msg_t
     void invalidate ();
     void initialize_auxiliary ();
     void clear_auxiliary ();
+    int close_slow ();
 
     enum auxiliary_type_t : unsigned char
     {

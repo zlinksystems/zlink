@@ -440,6 +440,19 @@ void zlink::socket_base_t::start_reaping (poller_t *poller_)
     check_destroy ();
 }
 
+int zlink::socket_base_t::process_throttled_commands_with_api_turn ()
+{
+    if (!async_mailbox_owns_commands ()) {
+        const uint64_t tsc = zlink::clock_t::rdtsc ();
+        if (tsc && command_runtime ().should_skip_throttled_command_poll (tsc))
+            return 0;
+        // Throttle already passed (or rdtsc unavailable); drain directly so
+        // the updated last_command_tsc does not cause a second check to skip.
+        return process_commands (0, false);
+    }
+    return process_commands (0, true);
+}
+
 int zlink::socket_base_t::process_commands (int timeout_,
                                             bool throttle_,
                                             bool force_if_command_pending_,
