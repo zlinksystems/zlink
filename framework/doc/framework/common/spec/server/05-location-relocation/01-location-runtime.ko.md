@@ -2089,7 +2089,8 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   callback의 종료를 기다리지 않고 진행한다.
 - Admission 기한이 지나지 않은 장애에서는 복구를 확인하는 동안에도 새 operation을 받고, 확인 도중
   기한이 지나면 그때 닫는다.
-- 만료 전 복구는 검증·renew 뒤 같은 token으로 gate를 다시 열고, 정상 만료 뒤에만 교체 CAS를 한다.
+- 만료 전 복구는 검증·renew 뒤 닫은 gate가 있으면 같은 token으로 다시 열고, 정상 만료 뒤에만 교체 CAS를
+  한다.
   교체 CAS의 요청 시작 + renew timeout은 원래 `T` 이하여야 한다. 새 claim은 admission 기한을
   다시 계산하고, gate 재개는 교체 CAS 성공과 새 descriptor의 Store 반영을 원래 `T` 전에 모두
   확인해야 한다. 게시 지연·불확정·확정 거절에서도 기존 폐기·정리 규칙을 검사한다.

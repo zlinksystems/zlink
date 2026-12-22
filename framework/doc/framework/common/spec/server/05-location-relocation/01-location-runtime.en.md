@@ -956,8 +956,9 @@ retention does not shorten §6.1's release wait.
   renewal of the same token reopens it.
   At `T`, immediately record (latch) discard regardless of mesh state or whether any turn starts.
   Do not defer the decision until the next turn. The existing execution gate reads that record
-  to block new execution of previous objects. Clean queues, timers, bindings, and delayed
-  completions, discard retained memory, and rejoin empty. Peer recovery or a successful new
+  to block new execution of previous objects. Queued work and timers that have not started end with
+  loss of execution rights (`NotFound`) without running their callbacks, and the progress of
+  cleanup does not change that result. Clean queues, timers, bindings, and delayed completions, discard retained memory, and rejoin empty. Peer recovery or a successful new
   claim never reopens or restores discarded state. Detected Store rollback triggers the same
   cleanup regardless of `T`. This does not authorize deleting other owners' Store records or
   flushing the namespace. When a User Spot is discarded, the incoming Join attempts it accepted as
@@ -2366,7 +2367,8 @@ store record golden fixture. Each item maps to one test.
   rejected, and the reclaim proceeds without waiting for that callback to finish.
 - In an outage during which the admission deadline has not passed, new operations are accepted
   while recovery is validated; if the deadline passes during validation, the gate closes then.
-- Recovery before expiry reopens the gate with the same token after validation and renewal;
+- Recovery before expiry reopens the gate, if it was closed, with the same token after validation
+  and renewal;
   replacement CAS is only for normal expiry. Its request start plus renew timeout must not
   exceed the original `T`. A new claim recomputes the admission deadline. Gate reopening requires
   both replacement CAS success and new descriptor publication in the Store confirmed before the
