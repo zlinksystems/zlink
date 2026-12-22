@@ -5,6 +5,7 @@ using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
@@ -762,7 +763,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         ) =>
             Node.RequestDirectWireAsync(
                 _target,
-                new Message[] { Message.From("request") },
+                [ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, "request"u8)],
                 timeout,
                 token,
                 requestAdmission: requestAdmission
@@ -1186,7 +1187,8 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         Assert.Equal(1, fixture.Node.PendingOperationCount);
         Assert.False(second.IsCompleted);
         var ready = expectedReady;
-        using var firstReply = Message.From(
+        using var firstReply = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
             malformed
                 ? Enumerable.Repeat((byte)0xff, 1024).ToArray()
                 : ZLinkServiceWireCodec.EncodeRelocationReady(ready)
@@ -1203,7 +1205,10 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         else
             Assert.Equal(ready, await second.WaitAsync(TimeSpan.FromSeconds(5)));
         // Settle the second physical leg even when the shared READY already won.
-        using var secondReply = Message.From(ZLinkServiceWireCodec.EncodeRelocationReady(ready));
+        using var secondReply = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            ZLinkServiceWireCodec.EncodeRelocationReady(ready)
+        );
         using var secondPayload = secondReply.Copy();
         Assert.Equal(2, secondPayload.RefCount);
         secondReceived.Reply().Message(secondReply).Submit();
@@ -1384,7 +1389,8 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             Pb.FrameworkErrorCode.RelocationDataLost
         );
         var protocolErrors = monitor.Status().ProtocolErrors;
-        using var rawTerminal = Message.From(
+        using var rawTerminal = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
             failed
                 ? ZLinkServiceWireCodec.EncodeRelocationFailed(failure)
                 : ZLinkServiceWireCodec.EncodeRelocationReady(ready)
@@ -1394,7 +1400,10 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         Assert.False(request.IsCompleted);
         Assert.Equal(protocolErrors + 1, monitor.Status().ProtocolErrors);
 
-        using var nativeTerminal = Message.From(ZLinkServiceWireCodec.EncodeRelocationReady(ready));
+        using var nativeTerminal = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            ZLinkServiceWireCodec.EncodeRelocationReady(ready)
+        );
         received.Reply().Message(nativeTerminal).Submit();
         Assert.Equal(ready, await request.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(0, fixture.Node.PendingOperationCount);
@@ -1439,7 +1448,10 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
                 fixture.Prepare.Object,
                 ZLinkRelocationRole.Target
             );
-            ReplyPayload = Message.From(ZLinkServiceWireCodec.EncodeRelocationReady(Ready));
+            ReplyPayload = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                ZLinkServiceWireCodec.EncodeRelocationReady(Ready)
+            );
             _ready = new(!withholdReady);
             // The server has no poller after construction. Join transfers it back before chunks.
             _thread = new Thread(() =>
@@ -1696,7 +1708,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
                     continue;
                 if (
                     ServiceWireIngressTestDecoders.TryDecodeRelocationState(
-                        chunk.Parts[0].AsReadOnlySpan(),
+                        RawMeshPeerAdmission.ServiceHead(chunk.Parts),
                         out var state,
                         out _
                     )
@@ -1721,7 +1733,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             if (
                 received.MessageType != ReceivedMessageType.Request
                 || !ServiceWireIngressTestDecoders.TryDecodeRelocationPrepare(
-                    received.Parts[0].AsReadOnlySpan(),
+                    RawMeshPeerAdmission.ServiceHead(received.Parts),
                     out _,
                     out _
                 )
@@ -1736,7 +1748,8 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
 
         internal async Task AdmitTransportPeerAsync()
         {
-            using var head = Message.From(
+            using var head = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
                     WireCommand.Admit,
                     MeshName,
@@ -1810,7 +1823,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
                     _chunk =
                         owner.ChunkGate is not null
                         && ServiceWireIngressTestDecoders.TryDecodeRelocationState(
-                            message.AsReadOnlySpan(),
+                            RawMeshPeerAdmission.ServiceHead([message]),
                             out _,
                             out _
                         );
@@ -2706,7 +2719,8 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         try
         {
             using (
-                var hello = Message.From(
+                var hello = ZLinkRecordCodec.Encode(
+                    ZLinkRecordKind.Service,
                     ZLinkServiceWireCodec.EncodeRouteAdmission(
                         WireCommand.Hello,
                         MeshName,
@@ -3176,7 +3190,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         {
             try
             {
-                using var message = Message.From(head);
+                using var message = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, head);
                 await socket.Send().Message(message).Async(CancellationToken.None).Admitted;
                 return;
             }
@@ -3207,7 +3221,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             {
                 if (
                     ZLinkServiceWireCodec.TryDecodeRouteAdmission(
-                        received.FirstPart().AsSpan(),
+                        RawMeshPeerAdmission.ServiceHead(received.Parts),
                         out var command,
                         out _,
                         out _
@@ -3231,7 +3245,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             {
                 if (
                     ZLinkServiceWireCodec.TryDecodeRouteAdmission(
-                        received.FirstPart().AsSpan(),
+                        RawMeshPeerAdmission.ServiceHead(received.Parts),
                         out var command,
                         out _,
                         out _

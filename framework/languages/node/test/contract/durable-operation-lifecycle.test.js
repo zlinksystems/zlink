@@ -1,3 +1,4 @@
+const { serviceRecord } = require('./helpers/framework-record');
 const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { ServiceWireProtocolError: WireProtocolError } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
@@ -46,14 +47,16 @@ function fixture(request, disconnectOnFailure = true) {
     connectionAttemptsSnapshot: () => connectionRows,
     routesSnapshot: () => [...routes].map(([routingId, routeGeneration]) => ({ routingId, routeGeneration })),
     request: (rid, parts, timeoutMs, onReply, onFailed, _recordReceived, onAdmitted, existing) => (async () => {
-      const record = wire.decodeStatefulHeader(meshWire.decodeRouteMeshIngress(parts, true).wire);
-      const attempt = { rid, parts, timeoutMs, record, existing };
+      const received = meshWire.decodeRouteMeshRecord(parts, true);
+      const record = wire.decodeStatefulHeader(received.record.wire);
+      const attempt = { rid, parts: received.fields, timeoutMs, record, existing };
       attempts.push(attempt);
 
       try {
         const result = request(attempt, attempts.length);
         onAdmitted?.();
-        return await Promise.race([result, new Promise((_resolve, reject) => { bindingFailures.add(reject); })]);
+        const reply = await Promise.race([result, new Promise((_resolve, reject) => { bindingFailures.add(reject); })]);
+        return serviceRecord(reply);
       } catch (error) {
         if (disconnectOnFailure && error instanceof ZLinkBackendResultError) {
           routes.delete(target.nodeRoutingId);
@@ -89,7 +92,7 @@ function fixture(request, disconnectOnFailure = true) {
       routes.set(target.nodeRoutingId, routeGeneration);
       await raw.observeSelectedRoutes();
       incoming.push({ sourceRid: target.nodeRoutingId, routeGeneration,
-        parts: [meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit, target)], close() {} });
+        parts: serviceRecord([meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit, target)]), close() {} });
       assert.equal(await raw.pumpOne(), 'infrastructure');
     },
     async disconnectTransport() {
@@ -491,13 +494,13 @@ test('Raw Promise request preserves the physical Promise and rejected-Promise su
   try {
     await f.admit();
     t.mock.method(f.router, 'request', () => physical);
-    const reply = f.raw.requestService('target-node', [], 80, undefined, undefined, undefined, () => hooks++);
+    const reply = f.raw.requestService('target-node', [wire.encodeStatefulReply(1n, RequestResult.Ok, 0)], 80, undefined, undefined, undefined, () => hooks++);
     assert.equal(reply, physical);
     assert.equal(hooks, 1);
     resolve([]); await reply;
     t.mock.method(f.router, 'request', () => { throw cause; });
     let refused;
-    assert.doesNotThrow(() => { refused = f.raw.requestService('target-node', [], 80, undefined, undefined, undefined, () => hooks++); });
+    assert.doesNotThrow(() => { refused = f.raw.requestService('target-node', [wire.encodeStatefulReply(1n, RequestResult.Ok, 0)], 80, undefined, undefined, undefined, () => hooks++); });
     await assert.rejects(refused, error => error === cause);
     assert.equal(hooks, 1);
   } finally { f.runtime.close(); f.raw.close(); }
@@ -518,7 +521,7 @@ for (const mode of ['sync', 'async', 'cancel-at-creation']) {
       await f.admit();
       t.mock.method(f.router, 'request', () => { submitted++; if (mode === 'cancel-at-creation') controller.abort(cause); return physical; });
       const caller = requests.run(pending, receiver => {
-        void requestDurableService(f.raw, 'target-node', [], pending, 'test', controller.signal, signal => {
+        void requestDurableService(f.raw, 'target-node', [wire.encodeStatefulReply(1n, RequestResult.Ok, 0)], pending, 'test', controller.signal, signal => {
           hooks++;
           if (mode === 'sync') throw cause;
           if (mode === 'cancel-at-creation') { assert.equal(signal.aborted, true); return Promise.resolve(); }
@@ -528,7 +531,7 @@ for (const mode of ['sync', 'async', 'cancel-at-creation']) {
       assert.equal(hooks, 1, 'start bookkeeping runs before an async callback boundary');
       await assert.rejects(caller, error => error === cause);
       assert.equal(decoded, 0);
-      resolve([Buffer.from('late physical reply')]);
+      resolve(serviceRecord([wire.encodeStatefulReply(1n, RequestResult.Ok, 0)]));
       await turn();
       assert.equal(decoded, 1);
       assert.equal(hooks, 1);

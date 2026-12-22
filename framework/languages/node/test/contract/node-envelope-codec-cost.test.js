@@ -1,3 +1,4 @@
+const { encodeRecord, decodeRecord } = require('../../packages/framework/dist/runtime/foundation/record-envelope');
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -273,9 +274,11 @@ test('application reply gives its prepared multipart buffer to the original requ
       assert.strictEqual(originalReply.mock.calls[0].arguments[0], input);
       assert.equal(reply.mock.callCount(), 1);
       const [frames] = reply.mock.calls[0].arguments;
-      assert.equal(decodeStatefulReply(frames, 2n, 'nodeRequest').correlation, 2n);
-      assert.strictEqual(frames[1], packed[0]);
-      assert.deepEqual(frames[1].subarray(-bytes.length), bytes);
+      const record = decodeRecord(frames, 1);
+      assert.equal(decodeStatefulReply([record.head, record.payload], 2n, 'nodeRequest').correlation, 2n);
+      assert.equal(packed[0].buffer, record.payload.buffer);
+      assert.equal(packed[0].byteOffset, record.payload.byteOffset);
+      assert.deepEqual(record.payload.subarray(-bytes.length), bytes);
     } finally {
       for (const record of result.records) for (const part of record.parts) part.close();
       claim.release();
@@ -745,10 +748,10 @@ test('custom JSON replacement preserves holder, key order and strict value valid
 });
 
 function nativeReplyParts(header, payload) {
-  return [header, payload];
+  return [encodeRecord(1, header, payload)];
 }
 
-test('service reply allocates only its final multipart array', async (t) => {
+test('service reply allocates its final record and part array', async (t) => {
   if (runAllocationTest(t)) return;
   const { fixture } = require('./fixtures/raw-mesh-close');
   const wire = require('./helpers/route-mesh-wire');
@@ -778,8 +781,9 @@ test('service reply allocates only its final multipart array', async (t) => {
     const actual = allocationTotal(allocations);
     const expected = baseline.get('nativeReplyParts')?.objects ?? 0;
     t.diagnostic(`1000 calls: final-array=${expected}, reply=${actual} objects`);
-    assert.deepEqual(captured[0], header);
-    assert.equal(captured[1], payload);
+    const record = decodeRecord(captured, 1);
+    assert.deepEqual(record.head, header);
+    assert.deepEqual(record.payload, payload);
     assert.ok(actual <= expected, `${actual} allocations exceed the final array's ${expected}`);
     const unreadablePayload = new Proxy(
       {},
@@ -794,7 +798,8 @@ test('service reply allocates only its final multipart array', async (t) => {
     } = require('../../packages/framework/dist/runtime/backend/runtime-values');
     f.runtime.reply(request, unreadablePayload, RequestResult.TimedOut, 0);
     assert.equal(captured.length, 1);
-    assert.deepEqual(captured[0], wire.encodeReplyHeader(1n, RequestResult.TimedOut, 0));
+    assert.deepEqual(decodeRecord(captured, 1).head, wire.encodeReplyHeader(1n, RequestResult.TimedOut, 0));
+    assert.equal(decodeRecord(captured, 1).payload.byteLength, 0);
   } finally {
     await f.backend.close();
   }

@@ -77,7 +77,8 @@ class EndedRouteClaim : public testing::Test
     void send_admission (zlink::dealer_socket_t &source, wire::service_command_t kind)
     {
         source.send ()
-          .message (zlink::message_t::from (wire::encode_route_mesh_admission (kind, remote)))
+          .message (zlink::message_t::from (
+            wire::encode_control_record (wire::encode_route_mesh_admission (kind, remote))))
           .submit ();
     }
 
@@ -92,9 +93,10 @@ class EndedRouteClaim : public testing::Test
         auto application =
           wire::application_payload_t::from_parts (std::move (parts).take_items ());
         auto payload = wire::encode_service_payload_frame (application);
+        const auto head = wire::encode_route_mesh_send ("orders", application, payload.size ());
         source.send ()
-          .message (wire::encode_route_mesh_send ("orders", application, payload.size ()))
-          .message (std::move (payload))
+          .message (
+            wire::encode_record (wire::record_kind_t::service, head.bytes (), payload.bytes ()))
           .submit ();
     }
 
@@ -332,8 +334,8 @@ TEST_F (EndedRouteClaim, DropsHandshakeFromEndedRoute)
     send_admission (source, wire::service_command_t::kHello);
     send_admission (source, wire::service_command_t::kAdmit);
     source.send ()
-      .message (zlink::message_t::from (
-        wire::encode_service_reject (framework::service::v1::REJECT_REASON_TOPOLOGY_MISMATCH)))
+      .message (zlink::message_t::from (wire::encode_control_record (
+        wire::encode_service_reject (framework::service::v1::REJECT_REASON_TOPOLOGY_MISMATCH))))
       .submit ();
     ASSERT_NO_FATAL_FAILURE (end (source));
 
@@ -353,8 +355,7 @@ TEST_F (EndedRouteClaim, DropsReplyRelayFromEndedAdmittedRoute)
     const wire::application_payload_t reply{"Reply", "application/json", {'1'}};
     const auto frames = wire::encode_reply_relay_service_record (relay, &reply);
     source.send ()
-      .message (zlink::message_t::from (frames[0]))
-      .message (zlink::message_t::from (frames[1]))
+      .message (wire::encode_record_parts (wire::record_kind_t::service, frames))
       .submit ();
     ASSERT_NO_FATAL_FAILURE (end (source));
 

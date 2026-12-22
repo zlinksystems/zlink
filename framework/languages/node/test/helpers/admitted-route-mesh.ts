@@ -9,6 +9,7 @@ import {
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireCommand
 } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
+import { encodeServiceWireFields } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import {
   ApplicationJobQueue,
   resolveApplicationJobQueueConfiguration
@@ -73,7 +74,7 @@ export function admittedRouteMesh(
         sourceRoute: Buffer.from(sourceRid),
         routeGeneration,
         requestSeq,
-        parts,
+        parts: encodeServiceWireFields(parts),
         reply,
         close() {}
       };

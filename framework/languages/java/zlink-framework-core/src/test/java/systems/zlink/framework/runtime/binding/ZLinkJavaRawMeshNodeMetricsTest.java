@@ -534,18 +534,15 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                 Pair pair = new Pair()) {
             byte[] invalidPayload = {0};
             pair.send(
-                    List.of(
+                    ZLinkRouteMeshApplicationWire.bytes(
                             ZLinkRouteMeshApplicationWire.node(
-                                            null, MetadataFrame.getDefaultInstance())
-                                    .toByteArray(),
+                                    null, MetadataFrame.getDefaultInstance()),
                             invalidPayload));
             sink.expectDrop("node", "decode_error");
             pair.send(
-                    List.of(
+                    ZLinkRouteMeshApplicationWire.bytes(
                             ZLinkRouteMeshApplicationWire.channel(
-                                            com.google.protobuf.ByteString.copyFromUtf8("orders"),
-                                            null)
-                                    .toByteArray(),
+                                    com.google.protobuf.ByteString.copyFromUtf8("orders"), null),
                             invalidPayload));
             sink.expectDrop("channel", "decode_error");
             var fence =
@@ -557,11 +554,10 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                             1,
                             1);
             pair.send(
-                    List.of(
+                    ZLinkRouteMeshApplicationWire.bytes(
                             ZLinkRouteMeshApplicationWire.spot(
-                                            new ZLinkServiceM6BWireCodec.SpotMessage(
-                                                    false, null, 1, 1, 0, "source-spot", fence))
-                                    .toByteArray(),
+                                    new ZLinkServiceM6BWireCodec.SpotMessage(
+                                            false, null, 1, 1, 0, "source-spot", fence)),
                             invalidPayload));
             sink.expectDrop("spot", "decode_error");
             assertTrue(sink.events.isEmpty());
@@ -579,10 +575,9 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                             .request(
                                     pair.router(),
                                     pair.target.routingId(),
-                                    List.of(
+                                    ZLinkRouteMeshApplicationWire.bytes(
                                             ZLinkRouteMeshApplicationWire.node(
-                                                            41L, MetadataFrame.getDefaultInstance())
-                                                    .toByteArray(),
+                                                    41L, MetadataFrame.getDefaultInstance()),
                                             new byte[] {0}),
                                     Duration.ofSeconds(2),
                                     null)
@@ -593,30 +588,26 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                     ZLinkServiceM6AWireCodec.replyStatus(
                                     ZLinkServiceM6AWireCodec.readReply(
                                             java.nio.ByteBuffer.wrap(reply.getFirst()),
-                                            1,
-                                            -1,
                                             zlink.framework.service.v1.ServiceWireV1
                                                     .MeshOperationKind
                                                     .MESH_OPERATION_KIND_NODE_REQUEST_VALUE,
                                             41))
                             .terminalResult());
             pair.send(
-                    List.of(
+                    ZLinkRouteMeshApplicationWire.bytes(
                             ZLinkRouteMeshApplicationWire.multicast(
-                                            "orders",
-                                            "topic",
-                                            "source-spot",
-                                            MetadataFrame.getDefaultInstance())
-                                    .toByteArray(),
+                                    "orders",
+                                    "topic",
+                                    "source-spot",
+                                    MetadataFrame.getDefaultInstance()),
                             new byte[] {0}));
             pair.port()
                     .request(
                             pair.router(),
                             pair.target.routingId(),
-                            List.of(
+                            ZLinkRouteMeshApplicationWire.bytes(
                                     ZLinkRouteMeshApplicationWire.node(
-                                                    42L, MetadataFrame.getDefaultInstance())
-                                            .toByteArray(),
+                                            42L, MetadataFrame.getDefaultInstance()),
                                     new byte[] {0}),
                             Duration.ofSeconds(2),
                             null)
@@ -746,7 +737,6 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
         org.junit.jupiter.api.Assertions.assertNull(
                 ZLinkServiceM6AWireCodec.recordViolation(
                         head,
-                        2,
                         payload.length,
                         systems.zlink.framework.runtime.internal.service.ServiceWireValidator
                                 .NO_CONTEXT));
@@ -771,7 +761,10 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                             throw new AssertionError("Expected remote Node dispatch");
                         }
                     });
-            pair.send(List.of(head.toByteArray(), payload));
+            pair.send(
+                    List.of(
+                            ZLinkServiceM6AWireCodec.encodeRecord(
+                                    head, java.nio.ByteBuffer.wrap(payload))));
             var parts = delivered.get(2, TimeUnit.SECONDS);
             org.junit.jupiter.api.Assertions.assertArrayEquals(
                     "Packet".getBytes(java.nio.charset.StandardCharsets.UTF_8), parts.get(0));

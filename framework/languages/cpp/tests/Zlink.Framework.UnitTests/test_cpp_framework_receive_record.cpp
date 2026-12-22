@@ -142,6 +142,14 @@ __wrap__ZN5zlink9framework7runtime4mesh21raw_mesh_node_owner_t5replyENS2_28servi
 
 namespace
 {
+std::vector<std::uint8_t> record_bytes (std::span<const std::uint8_t> head,
+                                        std::span<const std::uint8_t> payload)
+{
+    return wire::encode_record (wire::record_kind_t::service, std::as_bytes (head),
+                                std::as_bytes (payload))
+      .to_bytes ();
+}
+
 std::string_view fault ()
 {
     const auto value = std::getenv ("ZLINK_RECEIVE_RECORD_NEGATIVE");
@@ -153,15 +161,16 @@ class probe_scope_t
   public:
     explicit probe_scope_t (observation_t &observation) : _probe{.context = &observation}
     {
-        _probe.received = [] (void *context, mesh::service_mailbox_record_t &record) {
+        _probe.received = [] (void *context, mesh::service_mailbox_record_t &record,
+                              std::span<const std::byte> wire_payload) {
             auto &observation = *static_cast<observation_t *> (context);
             if (observation.records >= observation.originals.size ()
                 || record.parts ().size () != 2)
                 return;
             const auto &body = record.parts ().back ();
             observation.originals[observation.records++] = {
-              body.data (), body.size (), record.routing_id (), record.reply_token (),
-              record.route_generation ()};
+              wire_payload.data (), wire_payload.size (), record.routing_id (),
+              record.reply_token (), record.route_generation ()};
             if (observation.records != 1)
                 return;
             if (observation.fault == "copy") {
@@ -346,13 +355,16 @@ TEST_F (ReceiveRecord, CallerWrapperDestructionKeepsQueuedNativeStorage)
         zlink::received_t caller_wrapper;
         ASSERT_TRUE (
           turn.port->receive_if_ready (caller_wrapper, zlink::poll_event_flag_t::pollin));
-        original_body = caller_wrapper.parts ().back ().data ();
+        const auto view =
+          wire::decode_record (caller_wrapper.parts (), wire::record_kind_t::service);
+        original_body = view.payload.data ();
         original_token = caller_wrapper.reply_token ();
+        wire::retain_record_fields (caller_wrapper.parts (), view, true);
         auto record = mesh::service_mailbox_record_t::from_received (
           "node", mesh::service_mailbox_domain_t::application, std::move (caller_wrapper));
         wire::route_mesh_ingress_t ingress;
         wire::read_route_mesh_ingress (wire::message_bytes (record.parts ().front ()),
-                                       record.parts ().size (), record.parts ().back ().size (),
+                                       record.parts ().back ().size (),
                                        record.reply_token ().has_value (), ingress);
         ASSERT_TRUE (ingress.reply);
         ASSERT_EQ (ingress.reply->first, wire::service_command_t::kNodeRequest);
@@ -631,8 +643,8 @@ TEST (ReceiveRecordClassification, WholePartsReplacementReclassifiesAndBodyEdits
     // A free-standing mailbox record lacks the original request context.
     EXPECT_THROW ((void) record.service_header (), wire::service_wire_validation_error_t);
     const auto head = wire::message_bytes (record.parts ().front ());
-    const auto terminal = wire::decode_route_mesh_reply (wire::service_command_t::kNodeRequest, 17,
-                                                         head, 1, std::nullopt);
+    const auto terminal =
+      wire::decode_route_mesh_reply (wire::service_command_t::kNodeRequest, 17, head, std::nullopt);
     EXPECT_EQ (terminal.terminal_result, wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR);
     EXPECT_FALSE (record.classified_command ());
     EXPECT_EQ (probe.classifications, 3u);
@@ -755,7 +767,7 @@ TEST_F (ReceiveRecord, InstanceSpotFollowRejectsInvalidHopsAndReservedCommands)
     const auto port = mesh::raw_mesh_node_owner_test_access_t::lease (source);
     const auto reject = [&] (std::vector<std::uint8_t> invalid) {
         ASSERT_TRUE (
-          port->send (remote.node_routing_id, {std::move (invalid), body}).result ().value ());
+          port->send (remote.node_routing_id, {record_bytes (invalid, body)}).result ().value ());
         const auto turn = target.begin_receive_turn ();
         EXPECT_EQ (target.receive_next (turn, now ()),
                    mesh::raw_mesh_pump_result_t::protocol_error);
@@ -773,7 +785,8 @@ TEST_F (ReceiveRecord, InstanceSpotFollowRejectsInvalidHopsAndReservedCommands)
                0u);
     EXPECT_EQ (target.mailbox ().pending_messages (mesh::service_mailbox_domain_t::application),
                0u);
-    ASSERT_TRUE (port->send (remote.node_routing_id, {head, body}).result ().value ());
+    ASSERT_TRUE (
+      port->send (remote.node_routing_id, {record_bytes (head, body)}).result ().value ());
     const auto turn = target.begin_receive_turn ();
     EXPECT_EQ (target.receive_next (turn, now ()), mesh::raw_mesh_pump_result_t::infrastructure);
     EXPECT_EQ (target.mailbox ().pending_messages (mesh::service_mailbox_domain_t::infrastructure),
@@ -785,51 +798,72 @@ TEST_F (ReceiveRecord, MalformedPrefixTruncationAndPartCountsKeepProtocolError)
     const auto body = wire::encode_service_payload_frame (payload ()).to_bytes ();
     const auto good_header =
       wire::encode_route_mesh_send (std::nullopt, payload (), body.size (), 17).to_bytes ();
-    std::array<backend::raw_message_t, 5> bad{
+    const auto valid = record_bytes (good_header, body);
+    const std::array<backend::raw_message_t, 5> bad{
+      backend::raw_message_t{{3, 0, 0, 0, 0}}, backend::raw_message_t{{1, 0, 0, 0}},
+      backend::raw_message_t{{1, 0xff, 0xff, 0xff, 0xff}},
       backend::raw_message_t{
-        {0, 0, 1, static_cast<std::uint8_t> (wire::service_command_t::kNodeRequest), 0}, body},
-      backend::raw_message_t{{'Z', 'M'}, body},
-      backend::raw_message_t{
-        std::vector<std::uint8_t> (good_header.begin (), good_header.end () - 1), body},
-      backend::raw_message_t{good_header}, backend::raw_message_t{good_header, body, body}};
+        record_bytes (std::span (good_header).first (good_header.size () - 1), body)},
+      backend::raw_message_t{valid, body}};
     const auto port = mesh::raw_mesh_node_owner_test_access_t::lease (source);
     std::vector<zlink::framework::task_t<backend::raw_request_completion_t>> pending;
     for (const auto &parts : bad) {
-        pending.push_back (port->request (
-          target.startup_descriptor ().node_routing_id,
-          fault () == "malformed" ? backend::raw_message_t{good_header, body} : parts, 3s));
+        pending.push_back (
+          port->request (target.startup_descriptor ().node_routing_id,
+                         fault () == "malformed" ? backend::raw_message_t{valid} : parts, 3s));
         const auto turn = target.begin_receive_turn ();
         EXPECT_EQ (target.receive_next (turn, now ()),
                    mesh::raw_mesh_pump_result_t::protocol_error);
         EXPECT_EQ (target.mailbox ().pending_messages (mesh::service_mailbox_domain_t::application),
                    0u);
     }
-    // A recoverable request with the wrong count still gets the same wire terminal.
-    auto &request = pending.back ();
     const auto deadline = now () + 3s;
-    while (!request.await_ready () && now () < deadline)
+    while (std::ranges::any_of (pending, [] (auto &request) { return !request.await_ready (); })
+           && now () < deadline)
         (void) port->poll (10ms);
-    ASSERT_TRUE (request.await_ready ());
-    const auto &reply = request.result ().value ();
+    for (auto &request : pending) {
+        ASSERT_TRUE (request.await_ready ());
+        EXPECT_EQ (request.result ().value ().terminal, zlink::request_result_t::timed_out);
+    }
+
+    wire::pb::ServiceRecord malformed;
+    ASSERT_TRUE (
+      malformed.ParseFromArray (good_header.data (), static_cast<int> (good_header.size ())));
+    // A valid envelope with a parseable request can still carry a protocol error terminal.
+    auto invalid_descriptor = malformed;
+    invalid_descriptor.mutable_node_request ()->clear_payload_descriptor ();
+    const auto serialized = invalid_descriptor.SerializeAsString ();
+    auto recoverable = port->request (
+      target.startup_descriptor ().node_routing_id,
+      {record_bytes (
+        {reinterpret_cast<const std::uint8_t *> (serialized.data ()), serialized.size ()}, body)},
+      3s);
+    EXPECT_EQ (target.receive_next (target.begin_receive_turn (), now ()),
+               mesh::raw_mesh_pump_result_t::protocol_error);
+    const auto reply_deadline = now () + 3s;
+    while (!recoverable.await_ready () && now () < reply_deadline)
+        (void) port->poll (10ms);
+    ASSERT_TRUE (recoverable.await_ready ());
+    const auto &reply = recoverable.result ().value ();
     ASSERT_EQ (reply.terminal, zlink::request_result_t::ok);
     ASSERT_EQ (reply.parts.size (), 1u);
+    const auto reply_view = wire::decode_record (reply.parts, wire::record_kind_t::service);
+    EXPECT_TRUE (reply_view.payload.empty ());
     const auto terminal = wire::decode_route_mesh_reply (wire::service_command_t::kNodeRequest, 17,
-                                                         wire::message_bytes (reply.parts.front ()),
-                                                         reply.parts.size (), std::nullopt);
+                                                         wire::record_octets (reply_view.head), {});
     EXPECT_EQ (terminal.correlation, 17u);
     EXPECT_EQ (terminal.terminal_result,
                static_cast<std::uint32_t> (wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR));
     EXPECT_EQ (terminal.failure_code,
                static_cast<std::uint32_t> (wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR));
-    wire::pb::ServiceRecord malformed;
-    ASSERT_TRUE (
-      malformed.ParseFromArray (good_header.data (), static_cast<int> (good_header.size ())));
     for (const auto invalid : {std::uint64_t{0}, std::uint64_t{1} << 63}) {
         malformed.mutable_node_request ()->set_correlation (invalid);
         const auto bytes = malformed.SerializeAsString ();
-        auto invalid_request =
-          port->request (target.startup_descriptor ().node_routing_id,
-                         {std::vector<std::uint8_t> (bytes.begin (), bytes.end ()), body}, 1s);
+        auto invalid_request = port->request (
+          target.startup_descriptor ().node_routing_id,
+          {record_bytes ({reinterpret_cast<const std::uint8_t *> (bytes.data ()), bytes.size ()},
+                         body)},
+          1s);
         const auto turn = target.begin_receive_turn ();
         EXPECT_EQ (target.receive_next (turn, now ()),
                    mesh::raw_mesh_pump_result_t::protocol_error);

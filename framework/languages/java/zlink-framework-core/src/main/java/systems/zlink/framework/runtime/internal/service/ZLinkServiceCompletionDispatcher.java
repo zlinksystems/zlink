@@ -32,6 +32,31 @@ public final class ZLinkServiceCompletionDispatcher {
         return Boolean.TRUE.equals(CURRENT_COMPLETION.get());
     }
 
+    /**
+     * Runs {@code task} in an independent completion pool turn with {@link #isCurrentCompletion()}
+     * set (spec 01 §11), without requiring operation registry or WorkItem registration.
+     */
+    public static void execute(Runnable task) {
+        INSTANCE.pool.execute(
+                () -> {
+                    Boolean previous = CURRENT_COMPLETION.get();
+                    CURRENT_COMPLETION.set(true);
+                    try {
+                        task.run();
+                    } catch (RuntimeException | Error failure) {
+                        ZLinkTelemetryOwner.log(
+                                null,
+                                LOGGER,
+                                Level.SEVERE,
+                                () -> "service completion dispatch failed",
+                                failure);
+                    } finally {
+                        if (previous == null) CURRENT_COMPLETION.remove();
+                        else CURRENT_COMPLETION.set(previous);
+                    }
+                });
+    }
+
     /** Reuses an existing completion turn; other sources start an independent pool turn. */
     public static <T> CompletionStage<T> deliver(CompletionStage<T> source) {
         if (source.toCompletableFuture().isDone()) return source;

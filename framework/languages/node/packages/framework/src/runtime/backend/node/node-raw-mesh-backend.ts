@@ -135,6 +135,8 @@ import {
 import {
   decodeMultipartParts,
   borrowPackedMultipartApplicationFrame,
+  packedMultipartWriter,
+  prepareMultipartPayload,
   encodeMultipartPayload,
   ServiceWireProtocolError,
   type ServiceApplicationPayload
@@ -385,7 +387,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   ): Promise<SubmitResult> {
     const result = await this.requireStateful().sendToMissingInstanceSpot(
       target,
-      encodeMultipartApplicationFrame(parts),
+      prepareMultipartApplicationFrame(parts),
       deadlineUnixMs,
       sourceSpotId,
       metadata === undefined ? undefined : createServiceMetadata(metadata)
@@ -783,7 +785,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   ): SubmitResultValue | Promise<SubmitResultValue> {
     const submitted = this.requireRuntime().sendToNode(
       String(targetRid),
-      encodeMultipartApplicationFrame(parts)
+      prepareMultipartApplicationFrame(parts)
     );
     return submitted instanceof Promise
       ? submitted.then(nodeSendResult)
@@ -873,7 +875,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   ): MeshOperationId {
     const pending = this.requireRuntime().requestToNode(
       String(targetRid),
-      encodeMultipartApplicationFrame(parts),
+      prepareMultipartApplicationFrame(parts),
       options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
       options?.onAdmitted,
       this.requestObserverFor(completion),
@@ -889,7 +891,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   ): Promise<SubmitResultValue> {
     try {
       return Promise.resolve(
-        this.requireRuntime().sendToChannel(channelName, encodeMultipartApplicationFrame(parts))
+        this.requireRuntime().sendToChannel(channelName, prepareMultipartApplicationFrame(parts))
       );
     } catch (error) {
       return Promise.reject(error);
@@ -908,7 +910,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   ): MeshOperationId {
     const pending = this.requireRuntime().requestToChannel(
       channelName,
-      encodeMultipartApplicationFrame(parts),
+      prepareMultipartApplicationFrame(parts),
       options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
       options?.onAdmitted,
       this.requestObserverFor(completion),
@@ -1547,7 +1549,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   ): Promise<SubmitResult> {
     const result = await this.requireStateful().sendToInstanceSpot(
       route,
-      encodeMultipart(parts),
+      prepareMultipartApplicationFrame(parts),
       sourceSpotId,
       metadata === undefined ? undefined : createServiceMetadata(metadata),
       instanceIntent
@@ -1713,7 +1715,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   ): Promise<SubmitResultValue> {
     return this.requireStateful().sendToActor(
       actor,
-      encodeMultipart(parts),
+      prepareMultipartApplicationFrame(parts),
       undefined,
       options?.boundSession,
       options?.routeFence,
@@ -1762,7 +1764,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   ): Promise<SubmitResultValue> {
     return (await this.requireStateful().sendToActor(
       target,
-      encodeMultipart(parts),
+      prepareMultipartApplicationFrame(parts),
       source
     )) as SubmitResultValue;
   }
@@ -1800,7 +1802,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     return (await this.requireStateful().sendBoundSession(
       actor,
       expectedBindingGeneration,
-      encodeMultipart(parts)
+      prepareMultipartApplicationFrame(parts)
     )) as SubmitResultValue;
   }
 
@@ -1848,7 +1850,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     return (await this.requireStateful().sendToSpot(
       source.ref.spotId,
       target,
-      encodeMultipart(parts)
+      prepareMultipartApplicationFrame(parts)
     )) as SubmitResultValue;
   }
 
@@ -2920,7 +2922,7 @@ function decodeMultipartRecord(
     parts,
     reply(parts) {
       if (record.correlation === undefined) return SubmitResult.InvalidState;
-      runtime.reply(record, encodeMultipartApplicationFrame(parts));
+      runtime.reply(record, prepareMultipartApplicationFrame(parts));
       return SubmitResult.Ok;
     },
     replyActorJoin: replyActorJoinNotSupported
@@ -3246,6 +3248,16 @@ function encodeMultipartApplicationFrame(
   return packed === undefined
     ? encodeMultipart(parts)
     : { packetName: MULTIPART_PACKET_NAME, contentType: MULTIPART_CONTENT_TYPE, payload: packed };
+}
+
+function prepareMultipartApplicationFrame(parts: MessageLike | readonly MessageLike[]) {
+  const values = Array.isArray(parts) ? parts : [parts];
+  return {
+    packetName: MULTIPART_PACKET_NAME,
+    contentType: MULTIPART_CONTENT_TYPE,
+    payload:
+      packedMultipartWriter(values) ?? prepareMultipartPayload(values.map(messagePayloadView))
+  };
 }
 
 function decodeApplicationParts(

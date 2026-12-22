@@ -437,7 +437,8 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                         .path("canonical")) {
             byte[] head =
                     java.util.HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());
-            if (ServiceWireV1.ServiceRecord.parseFrom(head).hasRelocationPrepare()) return head;
+            if (ServiceWireV1.ServiceRecord.parseFrom(head).hasRelocationPrepare())
+                return systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(head);
         }
         throw new IllegalStateException("PREPARE golden missing");
     }

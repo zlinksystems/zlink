@@ -4,6 +4,7 @@
 #include <zlink/Contracts/Messaging/message.hpp>
 #include <zlink/framework/contracts/dispatch/execution.hpp>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -16,10 +17,12 @@ class envelope_codec_t;
 
 namespace zlink::framework::runtime::protocol
 {
+using service_head_writer_t = std::function<zlink::message_t (std::size_t)>;
+
 class application_envelope_encoder_t
 {
   public:
-    zlink::message_t encode_service_payload () const;
+    zlink::message_t encode_service_payload (const service_head_writer_t &write_head = {}) const;
 
   private:
     friend class messaging::envelope_codec_t;

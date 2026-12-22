@@ -12,9 +12,6 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
-import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterOptions;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendPublisherSocket;
@@ -22,16 +19,11 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscriberSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapter;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
-import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
-import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceLivenessRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 
-import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -39,7 +31,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -51,23 +42,12 @@ final class ZLinkChannelShutdownInFlightTest {
 
     @Test
     void closeObservesInFlightBeaconPublishBeforeClosingNativeResources() throws Exception {
-        assertCloseObservesBinding(false);
-    }
-
-    @Test
-    void closeObservesInFlightClientServerDealerLivenessBeforeClosingNativeResources()
-            throws Exception {
-        assertCloseObservesBinding(true);
-    }
-
-    private void assertCloseObservesBinding(boolean dealerLiveness) throws Exception {
         List<String> events = new CopyOnWriteArrayList<>();
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         BlockingChannelBackend backend = new BlockingChannelBackend(events, entered, release);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        if (!dealerLiveness)
-            options.addFanoutChannel("fanout").enablePublisher("inproc://c1876-beacon");
+        options.addFanoutChannel("fanout").enablePublisher("inproc://c1876-beacon");
 
         var scheduler =
                 Executors.newSingleThreadScheduledExecutor(
@@ -96,75 +76,6 @@ final class ZLinkChannelShutdownInFlightTest {
                         java.util.concurrent.locks.LockSupport::parkNanos,
                         scheduler,
                         observeExecutor(executor, waiting, false));
-        if (dealerLiveness) {
-            var sockets = runtime.sockets;
-            var descriptor =
-                    new ZLinkClientServerServerDescriptor(
-                            "orders",
-                            RoutingId.from("server"),
-                            1,
-                            1,
-                            "inproc://c1876-dealer",
-                            100,
-                            ZLinkFrameworkRuntimeState.SERVING,
-                            "default",
-                            "owner",
-                            1,
-                            Instant.EPOCH);
-            var dealer =
-                    (ZLinkBackendDealerSocket)
-                            Proxy.newProxyInstance(
-                                    ZLinkBackendDealerSocket.class.getClassLoader(),
-                                    new Class<?>[] {ZLinkBackendDealerSocket.class},
-                                    (proxy, method, args) -> {
-                                        if (method.isDefault()
-                                                && method.getName().equals("requestTo"))
-                                            return java.lang.reflect.InvocationHandler
-                                                    .invokeDefault(proxy, method, args);
-                                        return switch (method.getName()) {
-                                            case "send" -> {
-                                                @SuppressWarnings("unchecked")
-                                                var parts = (List<Message>) args[0];
-                                                assertInstanceOf(
-                                                        ZLinkClientServerServiceWire.LivenessProbe
-                                                                .class,
-                                                        ZLinkClientServerServiceWire.decode(parts));
-                                                backend.publisher.publish(
-                                                        "liveness", List.of(), SendFlags.DONT_WAIT);
-                                                yield CompletableFuture.completedFuture(null);
-                                            }
-                                            case "close" -> {
-                                                backend.publisher.close();
-                                                yield null;
-                                            }
-                                            case "name" -> "dealer";
-                                            case "equals" -> proxy == args[0];
-                                            case "hashCode" -> System.identityHashCode(proxy);
-                                            default -> {
-                                                if (method.isDefault())
-                                                    yield InvocationHandler.invokeDefault(
-                                                            proxy, method, args);
-                                                yield null;
-                                            }
-                                        };
-                                    });
-            sockets.addClientServerConnection("liveness", descriptor, dealer);
-            assertTrue(
-                    sockets.admitClientServerConnection(
-                            "liveness",
-                            descriptor,
-                            sockets.clientServerTransportReady("liveness")));
-            installLocationOwner(
-                    runtime, backend, sockets, executor, scheduler, descriptor, dealer);
-            // Advance the liveness input, without a timer or wall-clock wait, on the same
-            // infrastructure executor used by the production periodic source.
-            executor.execute(
-                    () ->
-                            sockets.tickClientServerLiveness(
-                                    System.nanoTime()
-                                            + ZLinkServiceLivenessRegistry.DEFAULT_PROBE_INTERVAL
-                                                    .toNanos()));
-        }
         CompletableFuture<Void> closing = null;
         try {
             assertTrue(entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
@@ -197,58 +108,6 @@ final class ZLinkChannelShutdownInFlightTest {
                 0,
                 backend.publisher.useAfterClose.get(),
                 "released beacon publish touched an already closed publisher/context");
-    }
-
-    private static void installLocationOwner(
-            ZLinkChannelRuntime runtime,
-            BlockingChannelBackend backend,
-            ZLinkChannelSocketRegistry sockets,
-            ExecutorService executor,
-            ScheduledExecutorService scheduler,
-            ZLinkClientServerServerDescriptor descriptor,
-            ZLinkBackendDealerSocket dealer)
-            throws Exception {
-        var repository =
-                (ZLinkLocationRepository)
-                        Proxy.newProxyInstance(
-                                ZLinkLocationRepository.class.getClassLoader(),
-                                new Class<?>[] {ZLinkLocationRepository.class},
-                                (proxy, method, args) -> {
-                                    throw new AssertionError(
-                                            "unexpected store call: " + method.getName());
-                                });
-        var provider =
-                (ZLinkBackendAdapterProvider)
-                        Proxy.newProxyInstance(
-                                ZLinkBackendAdapterProvider.class.getClassLoader(),
-                                new Class<?>[] {ZLinkBackendAdapterProvider.class},
-                                (proxy, method, args) -> {
-                                    if (method.getName().equals("createChannelAdapter"))
-                                        return backend;
-                                    throw new AssertionError(
-                                            "unexpected adapter: " + method.getName());
-                                });
-        var location =
-                new ZLinkClientServerLocationRuntime(
-                        repository,
-                        systems.zlink.framework.runtime.locations.ZLinkLiveLocationRows.create(
-                                systems.zlink.framework.runtime.locations
-                                        .ZLinkRegisteredLocationStores.fromUnified(repository),
-                                new systems.zlink.framework.locations.ZLinkLocationOptions()),
-                        () -> null,
-                        provider,
-                        backend.context,
-                        new ZLinkBackendAdapterOptions(Duration.ofSeconds(WAIT_SECONDS)),
-                        sockets,
-                        scheduler,
-                        executor,
-                        Duration.ofSeconds(WAIT_SECONDS),
-                        1);
-        location.running = true;
-        location.connections.put(
-                "liveness",
-                new ZLinkClientServerLocationRuntime.Connection("liveness", descriptor, dealer));
-        runtime.clientServerLocationRuntime = location;
     }
 
     @Test

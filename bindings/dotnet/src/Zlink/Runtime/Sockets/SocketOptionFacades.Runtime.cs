@@ -36,30 +36,6 @@ public partial class CommonSocketOptions
         set => Socket.SetOption(SocketOptions.MulticastHops, value);
     }
 
-    internal int TcpKeepAliveCount
-    {
-        get => Socket.GetOption(SocketOptions.TcpKeepaliveCnt);
-        set => Socket.SetOption(SocketOptions.TcpKeepaliveCnt, value);
-    }
-
-    internal int TcpKeepAliveIdleSeconds
-    {
-        get => Socket.GetOption(SocketOptions.TcpKeepaliveIdle);
-        set => Socket.SetOption(SocketOptions.TcpKeepaliveIdle, value);
-    }
-
-    internal int TcpKeepAliveIntervalSeconds
-    {
-        get => Socket.GetOption(SocketOptions.TcpKeepaliveIntvl);
-        set => Socket.SetOption(SocketOptions.TcpKeepaliveIntvl, value);
-    }
-
-    internal int TcpMaxRetransmitTimeout
-    {
-        get => Socket.GetOption(SocketOptions.TcpMaxRt);
-        set => Socket.SetOption(SocketOptions.TcpMaxRt, value);
-    }
-
     internal int TypeOfService
     {
         get => Socket.GetOption(SocketOptions.Tos);
@@ -171,7 +147,7 @@ public partial class CommonSocketOptions
 
     internal static int EncodePeerWeight(int value, string paramName)
     {
-        if (value < 0 || value > 100)
+        if (value < 0 || value > 10_000)
             throw new ArgumentOutOfRangeException(paramName);
         return value;
     }

@@ -17,7 +17,14 @@ import java.util.function.Function;
 
 /** Connects observations to the existing request and admission owners. */
 public final class ZLinkRequestStages {
+    private static final CompletableFuture<Void> COMPLETED_ADMISSION =
+            CompletableFuture.completedFuture(null);
+
     private ZLinkRequestStages() {}
+
+    public static <T> ZLinkRequestStage<T> observeImmediatelyAdmitted(CompletionStage<T> reply) {
+        return new RequestStage<>(reply, COMPLETED_ADMISSION, COMPLETED_ADMISSION);
+    }
 
     public static void forwardAdmission(
             CompletableFuture<Void> caller, CompletionStage<Void> owner) {

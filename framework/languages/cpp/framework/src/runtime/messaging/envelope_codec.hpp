@@ -292,6 +292,9 @@ class envelope_codec_t
                                 std::move (encoded));
     }
 
+    zlink::message_t encode_channel_record (const envelope_header_t &header,
+                                            std::span<const std::byte> payload) const;
+
     zlink::message_t encode_header (const envelope_header_t &header) const;
     /* capture_flow gates the observation-only flow pair (flow-correlation §4):
      * at Off the decoder neither validates nor retains flowId/flowOrigin, so
@@ -316,6 +319,10 @@ class envelope_codec_t
     // header_text_t owns its text; do not retain an uncopied view past the input lifetime or a
     // co_await.
     result_t<envelope_header_t>
+    decode_header_view (std::span<const std::byte> bytes,
+                        bool capture_flow = true,
+                        std::optional<envelope_header_t> *rejection_context = nullptr) const;
+    result_t<envelope_header_t>
     decode_header_view (const zlink::message_t &message,
                         bool capture_flow = true,
                         std::optional<envelope_header_t> *rejection_context = nullptr) const;
@@ -325,6 +332,9 @@ class envelope_codec_t
                         std::optional<envelope_header_t> *rejection_context = nullptr) const;
     result_t<encoded_payload_t> decode_body_view (const message_parts_t &parts) const;
     result_t<zlink::message_t> decode_body (const message_parts_t &parts) const;
+    // Moves the body part out when parts owns a vector, leaving part 0 (header) intact for error
+    // reporting; falls back to copying when parts borrows external storage.
+    result_t<zlink::message_t> take_body (message_parts_t &parts) const;
 
   private:
     friend class client_call_codec_t;
@@ -340,5 +350,9 @@ class envelope_codec_t
                              std::shared_ptr<const detail::request_type_plan_t> type,
                              std::shared_ptr<const std::string> channel_fields) const;
 };
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+std::size_t envelope_header_decode_count_for_tests () noexcept;
+#endif
 
 } // namespace zlink::framework::runtime::messaging

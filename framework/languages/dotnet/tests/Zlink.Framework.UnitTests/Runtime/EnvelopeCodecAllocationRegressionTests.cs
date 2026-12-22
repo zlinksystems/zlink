@@ -189,9 +189,7 @@ public sealed class EnvelopeCodecAllocationRegressionTests(ITestOutputHelper out
             payloadBytes: 0
         );
         Assert.Equal(expected, encoded);
-        Assert.True(
-            ZLinkServiceWireCodec.TryDecodeServiceRecord(expected, 2, out var wire, out _, 0)
-        );
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(expected, out var wire, out _, 0));
         var decoded = ZLinkMeshMetadataCodec.ProjectWireMetadata(wire.NodeSend.Metadata);
         Assert.Equal("한글", decoded.Find("키"));
         Assert.Equal("", decoded.Find("empty"));

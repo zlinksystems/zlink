@@ -176,20 +176,21 @@ for (const kind of ['client-server', 'source-spot']) {
     let transport;
     if (kind === 'client-server') {
       const { ZLinkChannelRuntimeManager } = require('../../packages/framework/dist/runtime/channels/channel-runtime-manager');
-transport = new ZLinkChannelRuntimeManager(
-        framework.createFrameworkRegistration(),
-        {},
-        {},
-        undefined,
-        {
-          requests: {
-            begin() {
-              throw error;
+      transport = new ZLinkChannelRuntimeManager(
+        framework.createFrameworkRegistration({
+          channels: {
+            channel: {
+              client: { manualConnections: ['tcp://127.0.0.1:1'] }
             }
           }
-        }
+        }),
+        {
+          createDealerSocket() {
+            throw error;
+          }
+        },
+        {}
       );
-
     } else {
       transport = new framework.ZLinkRuntimeRouteTransport(() => { throw error; });
     }

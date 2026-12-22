@@ -3,6 +3,7 @@ using System.Text;
 using Zlink.Framework.Codecs;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Codecs;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using StringValue = Google.Protobuf.WellKnownTypes.StringValue;
@@ -191,7 +192,9 @@ public sealed class MessagingHotPathWireTests
         );
         try
         {
-            var payloadBytes = native[1].Size;
+            Assert.Single(native);
+            Assert.True(ZLinkRecordCodec.TryRead(native, ZLinkRecordKind.Service, out var record));
+            var payloadBytes = record.PayloadLength;
             Assert.Equal(
                 expected,
                 ZLinkServiceWireCodec.EncodeApplicationRecord(
@@ -202,11 +205,10 @@ public sealed class MessagingHotPathWireTests
                     payloadBytes
                 )
             );
-            Assert.Equal(expected, native[0].ToArray());
+            Assert.Equal(expected, record.Head.ToArray());
             Assert.True(
                 ZLinkServiceWireCodec.TryDecodeServiceRecord(
                     expected,
-                    2,
                     out var decoded,
                     out _,
                     payloadBytes
@@ -229,7 +231,7 @@ public sealed class MessagingHotPathWireTests
             {
                 Assert.True(
                     ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
-                        native[1],
+                        record,
                         out var view
                     )
                 );
@@ -244,7 +246,6 @@ public sealed class MessagingHotPathWireTests
                 Assert.False(
                     ZLinkServiceWireCodec.TryDecodeServiceRecord(
                         expected.AsSpan(0, length),
-                        2,
                         out _,
                         out _,
                         payloadBytes
@@ -253,7 +254,6 @@ public sealed class MessagingHotPathWireTests
             Assert.False(
                 ZLinkServiceWireCodec.TryDecodeServiceRecord(
                     [.. expected, 0],
-                    2,
                     out _,
                     out _,
                     payloadBytes
@@ -311,11 +311,15 @@ public sealed class MessagingHotPathWireTests
             Pb.MeshOperationKind.NodeRequest
         );
         Assert.Equal(expected, encoded);
-        using var native = Message.From(encoded);
-        Assert.Equal(expected, native.ToArray());
+        using var native = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            encoded,
+            payload is null ? default : payload.AsReadOnlySpan()
+        );
+        Assert.True(RawMeshPeerAdmission.ServiceHead([native]).SequenceEqual(expected));
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeInstanceSpotReply(
-                payload is null ? [native] : [native, payload],
+                [native],
                 out var decoded,
                 Pb.MeshOperationKind.NodeRequest
             )
@@ -329,7 +333,6 @@ public sealed class MessagingHotPathWireTests
             Assert.False(
                 ZLinkServiceWireCodec.TryDecodeServiceRecord(
                     expected.AsSpan(0, length),
-                    hasPayload ? 2 : 1,
                     out _,
                     out _,
                     payload?.Size,
@@ -442,7 +445,10 @@ public sealed class MessagingHotPathWireTests
                 Pb.MeshOperationKind.NodeRequest
             )
         );
-        using var invalid = Message.From(Convert.FromHexString(goldenHex));
+        using var invalid = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            Convert.FromHexString(goldenHex)
+        );
         Assert.False(
             ZLinkServiceWireCodec.TryDecodeInstanceSpotReply(
                 [invalid],

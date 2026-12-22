@@ -343,8 +343,7 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     protocol::route_mesh_ingress_t node_ingress;
     assert (record.parts ().size () == 2);
     protocol::read_route_mesh_ingress (protocol::message_bytes (record.parts ().front ()),
-                                       record.parts ().size (), record.parts ().back ().size (),
-                                       false, node_ingress);
+                                       record.parts ().back ().size (), false, node_ingress);
     assert (node_ingress.record.has_node_send ());
     const auto &descriptor = node_ingress.record.node_send ().payload_descriptor ();
     assert (protocol::application_payload_t::from_service_frame (
@@ -392,8 +391,7 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     const auto &channel_parts = channel_claim->records.front ()->parts ();
     protocol::route_mesh_ingress_t channel_ingress;
     protocol::read_route_mesh_ingress (protocol::message_bytes (channel_parts.front ()),
-                                       channel_parts.size (), channel_parts.back ().size (), false,
-                                       channel_ingress);
+                                       channel_parts.back ().size (), false, channel_ingress);
     assert (channel_ingress.record.has_channel_send ()
             && channel_ingress.record.channel_send ().channel_name () == "alpha");
     assert (second.mailbox ().release (*channel_claim));
@@ -426,9 +424,9 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     assert (request_record.reply_token ());
     assert (request_record.correlation);
     protocol::route_mesh_ingress_t request_ingress;
-    protocol::read_route_mesh_ingress (
-      protocol::message_bytes (request_record.parts ().front ()), request_record.parts ().size (),
-      request_record.parts ().back ().size (), true, request_ingress);
+    protocol::read_route_mesh_ingress (protocol::message_bytes (request_record.parts ().front ()),
+                                       request_record.parts ().back ().size (), true,
+                                       request_ingress);
     assert (request_ingress.reply
             && request_ingress.reply->first == protocol::service_command_t::kNodeRequest
             && request_ingress.reply->second == *request_record.correlation);
@@ -656,8 +654,7 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
               const auto &parts = record->parts ();
               protocol::route_mesh_ingress_t ingress;
               protocol::read_route_mesh_ingress (protocol::message_bytes (parts.front ()),
-                                                 parts.size (), parts.back ().size (), false,
-                                                 ingress);
+                                                 parts.back ().size (), false, ingress);
               assert (ingress.record.has_node_send ());
               assert (ingress.record.node_send ().payload_descriptor ().packet_name ()
                       == "SaturatedControl");

@@ -4,6 +4,7 @@ import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEW
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgress;
 
@@ -422,6 +423,26 @@ public class ZLinkBackendReceived implements AutoCloseable {
     public void closeParts() {
         systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView.closeAll(
                 parts);
+    }
+
+    public static ZLinkBackendReceived fromReceived(Received received) {
+        boolean hasReplyToken = received.replyToken().isPresent();
+        return new ZLinkBackendReceived(
+                received.getRoutingId(),
+                Optional.empty(),
+                Optional.empty(),
+                systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView
+                        .received(received),
+                hasReplyToken ? replyParts -> submitReply(received, replyParts) : null,
+                () -> {});
+    }
+
+    private static void submitReply(Received received, List<Message> parts) {
+        var submit = received.reply().message(parts.get(0));
+        for (int i = 1; i < parts.size(); i++) {
+            submit.message(parts.get(i));
+        }
+        submit.submit();
     }
 
     @Override

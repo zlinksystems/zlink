@@ -168,7 +168,7 @@ handler 실패로 이어지면 handler 쪽 기록(`handler_exception`)은 별도
 | `channel_name` | 논리 Channel 주소가 있을 때 포함한다. |
 | `channel_route_kind` | `surface=channel`에만 포함한다. `classic_fanout`에는 포함하지 않는다. |
 | `mesh_name` | Node direct 또는 RouteMesh 범위가 있을 때 포함한다. |
-| `server_rid` | ClientServer target을 선택했을 때 포함한다. |
+| `server_rid` | ClientServer Server가 message를 받은 뒤의 기록에 자기 RID를 포함한다. Client의 기록에는 없다. Core가 Server를 고르고 그 결과를 알리지 않기 때문이다. |
 | `source_rid`, `target_rid` | Routed hop에 해당 identity가 있을 때 포함한다. |
 | `packet_name` | Typed handler를 찾는 [packet name](../00-foundation/02-glossary.ko.md#packet-name)이 있을 때 포함한다. |
 | `topic`, `spot_id`, `actor_id` | 해당 surface가 논리 target을 사용할 때 포함한다. |

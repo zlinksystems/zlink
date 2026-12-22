@@ -121,9 +121,7 @@ public sealed class RouteCodecTests
             payloadBytes: 0
         );
 
-        Assert.True(
-            ZLinkServiceWireCodec.TryDecodeServiceRecord(encoded, 2, out var wire, out _, 0)
-        );
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(encoded, out var wire, out _, 0));
         var decoded = ZLinkMeshMetadataCodec.ProjectWireMetadata(wire.NodeSend.Metadata);
         Assert.Equal("last", decoded.Find("trace-id"));
         Assert.Equal("sample", decoded.Find("tenant"));
@@ -136,7 +134,7 @@ public sealed class RouteCodecTests
         // A NodeSend with a truncated MetadataEntry key.
         var malformed = Convert.FromHexString("8201070a050a030a026b");
 
-        Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(malformed, 2, out _, out _, 0));
+        Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(malformed, out _, out _, 0));
     }
 
     [Fact]
@@ -263,7 +261,6 @@ public sealed class RouteCodecTests
             .Reply;
         using var received = await ReceiveAsync(router, TimeSpan.FromSeconds(2));
         ZLinkChannelReplyWriter.ReplyRequest(
-            router,
             received,
             ZLinkChannelReplyWriter.CreateReplyHeader(
                 ZLinkMessageKind.Response,
@@ -280,12 +277,12 @@ public sealed class RouteCodecTests
         var parts = await replyTask;
         try
         {
-            Assert.Equal(
-                "application/route-test",
-                ZLinkEnvelopeCodec.DecodeHeader(parts).ContentType
-            );
-            Assert.Equal("ROUTE:reply", Encoding.UTF8.GetString(parts[1].AsReadOnlyMemory().Span));
-            Assert.Equal(string.Empty, ZLinkEnvelopeCodec.DecodeHeader(parts).MessageName);
+            Assert.Single(parts);
+            var view = ZLinkEnvelopeCodec.DecodeChannelRecord(parts);
+            var header = ZLinkEnvelopeCodec.DecodeHeader(view);
+            Assert.Equal("application/route-test", header.ContentType);
+            Assert.Equal("ROUTE:reply", Encoding.UTF8.GetString(view.GetSpan(1)));
+            Assert.Equal(string.Empty, header.MessageName);
         }
         finally
         {
