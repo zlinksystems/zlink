@@ -14,6 +14,7 @@ import { currentApplicationJobOrigin } from '../application-jobs/application-job
 import { listAllMeshNodeDescriptors } from '../locations/location-store-pages';
 import { ZLinkDescriptorPublicationUnconfirmedError } from '../locations/descriptor-publication';
 import { ZLinkOwnerLeaseReleaseDelayPendingError } from '../locations/owner-lease-release-delay';
+import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
 import { ZLinkMeshNodeDescriptorConflictException } from '../spots/spot-node-runtime-manager';
 import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
 import { randomUUID } from 'node:crypto';
@@ -355,6 +356,10 @@ export class ZLinkFrameworkRuntimeHost
   };
   private telemetryLease = openTelemetryLease();
   private readonly diagnosticLease = () => this.telemetryLease;
+  private readonly recordAuthorityWrite: ZLinkLocationLifecycle['recordAuthorityWrite'] = (
+    key,
+    stored
+  ) => this.locationOwner.currentLifecycle?.recordAuthorityWrite(key, stored);
   private dispatchErrorReporters = new WeakMap<
     ZLinkDispatchErrorSink,
     ZLinkDispatchErrorReporter
@@ -931,8 +936,9 @@ export class ZLinkFrameworkRuntimeHost
         clear: () => this.boundSessionRelay.boundSessions.clearServiceWireSessionRelocations()
       },
       trackInstanceSpot: (input) => this.locationOwner.currentLifecycle?.trackInstanceSpot(input),
-      observeSpotAuthorityVersion: (spotId, storeVersion) =>
-        this.cachedLocationSpotRouteResolver?.observeAuthorityVersion?.(spotId, storeVersion),
+      confirmAuthority: (key, authority) =>
+        this.locationOwner.currentLifecycle?.confirmAuthority(key, authority),
+      recordAuthorityWrite: this.recordAuthorityWrite,
       observeActorAuthorityVersion: (actorId, storeVersion) =>
         this.actorClientLocationResolver?.observeActorAuthorityVersion(actorId, storeVersion),
       runtimeEventPublisher: this.runtimeEventPublisher,
@@ -2178,6 +2184,7 @@ export class ZLinkFrameworkRuntimeHost
           meshName,
           owner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
           metrics: this.metrics,
+          recordAuthorityWrite: this.recordAuthorityWrite,
           onReady: (target, route) => {
             activationNode.registerInstanceIntent(target.stableType, route);
             const activation = spotManager?.activations.activationForClose(
@@ -2779,6 +2786,7 @@ export class ZLinkFrameworkRuntimeHost
           signal,
           record.target.expectedStoreVersion
         ),
+      recordAuthorityWrite: this.recordAuthorityWrite,
       publishReadyRoute: (meshName, route, authority) => {
         this.locationOwner.currentLifecycle?.confirmAuthority(
           encodeAuthorityKey('user_spot', String(route.spot.spotId)),

@@ -39,6 +39,7 @@ import type {
 } from '../foundation/service-stateful-wire-codec';
 import { routingIdsEqual } from '../routing-id';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
+import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
 import { putNewRelocationBlob, relocationBlobReference } from '../locations/relocation-blob';
 
 import {
@@ -69,6 +70,7 @@ export interface ZLinkInstanceActivationAuthorityOptions {
     target: ServiceInstanceActivationTarget,
     route: ServiceInstanceRouteFence
   ) => void;
+  readonly recordAuthorityWrite?: ZLinkLocationLifecycle['recordAuthorityWrite'];
 }
 
 export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceActivationAuthority {
@@ -463,6 +465,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       }
       const { kind: _, ...snapshot } = cursorStored;
       completed = { kind: 'snapshot', ...snapshot };
+      this.options.recordAuthorityWrite?.(key, completed);
     }
     const completedPayload = decodeServiceReadySpotAuthority(completed.payload);
     const completedRecovery = completedPayload?.activationRecovery;
@@ -490,9 +493,10 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     if (stored.kind !== 'stored') {
       throw new Error(`Instance activation inbox release failed: ${stored.kind}.`);
     }
+    const released: ZLinkAuthoritySnapshot = { ...stored, kind: 'snapshot' };
+    this.options.recordAuthorityWrite?.(key, released);
     await this.deleteOrphan(relocationBlobReference(recovery.reference));
-    const { kind: _, ...snapshot } = stored;
-    return routeFromSnapshot({ kind: 'snapshot', ...snapshot });
+    return routeFromSnapshot(released);
   }
 
   async abort(

@@ -651,6 +651,11 @@ export class DefaultZLinkSpotManager {
     );
     await beforeAdmission?.();
     this.activations.publish(activation.meshName, activation.spotId);
+    this.options.locationLifecycle?.bindSpotExecution(
+      activation.meshName,
+      activation.spotId,
+      activation.spot
+    );
     await activation.serialExecutor.finishPreparation();
     await activation.timers.publishRelocation();
   }

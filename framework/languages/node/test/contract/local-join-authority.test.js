@@ -1499,7 +1499,7 @@ for (const outcome of ['stored', 'same-version conflict', 'new-version conflict'
         ['player'],
         'the same confirmed version stays cached'
       );
-      claims.confirmAuthority('player', f.snapshot, 'unmatched-version');
+      claims.recordAuthorityWrite('player', { ...f.snapshot, objectGeneration: 2n });
       assert.deepEqual(
         resolver[inspectRuntime]().directActorRouteKeys,
         ['player'],

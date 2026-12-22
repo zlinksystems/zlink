@@ -363,19 +363,22 @@ export class ZLinkActorLocationClaims {
     return tracked === undefined ? undefined : { ...tracked.row };
   }
 
-  confirmAuthority(
-    actorId: string,
-    authority: ZLinkAuthoritySnapshot,
-    expectedStoreVersion?: string
-  ): void {
+  recordAuthorityWrite(actorId: string, stored: ZLinkAuthoritySnapshot): void {
     const tracked = this.actors.get(
       ZLinkLocationKeyCodec.encodeActorKey({ meshName: this.entryMeshName, actorId })
     );
+    const authority = tracked?.authority;
     if (
-      expectedStoreVersion !== undefined &&
-      tracked?.authority?.storeVersion.value !== expectedStoreVersion
+      authority?.objectGeneration === stored.objectGeneration &&
+      stored.authorityOwnerGeneration >= authority.authorityOwnerGeneration
     )
-      return;
+      this.confirmAuthority(actorId, stored);
+  }
+
+  confirmAuthority(actorId: string, authority: ZLinkAuthoritySnapshot): void {
+    const tracked = this.actors.get(
+      ZLinkLocationKeyCodec.encodeActorKey({ meshName: this.entryMeshName, actorId })
+    );
     if (tracked !== undefined) tracked.authority = authority;
     else {
       const identity = decodeActorAuthorityIdentity(authority.payload, authority.objectGeneration);

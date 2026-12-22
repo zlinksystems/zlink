@@ -42,6 +42,7 @@ import {
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import type { ZLinkUserSpotClosingAuthority } from '../locations/spot-location-claims';
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
+import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
 import type {
   ZLinkAuthoritySnapshot,
   ZLinkCreationOperationIdentity,
@@ -97,6 +98,7 @@ export interface ZLinkUserSpotCreationCoordinatorOptions {
   ) => void;
   /** Removes the committed Ready fence after the authority is deleted. */
   readonly forgetReadyRoute?: (meshName: string, route: ServiceDirectSpotRouteFence) => void;
+  readonly recordAuthorityWrite?: ZLinkLocationLifecycle['recordAuthorityWrite'];
   readonly joinPendingClose?: (
     record: ServiceUserSpotCloseRecord,
     signal?: AbortSignal
@@ -842,8 +844,9 @@ export class ZLinkUserSpotCreationCoordinator {
       undefined
     );
     if (closing.kind === 'stored') {
-      const { kind: _kind, ...snapshot } = closing;
-      return { kind: 'snapshot', ...snapshot };
+      const snapshot: ZLinkAuthoritySnapshot = { ...closing, kind: 'snapshot' };
+      this.options.recordAuthorityWrite?.(key, snapshot);
+      return snapshot;
     }
     throw createInternalFrameworkException(
       ZLinkFrameworkInternalErrorKind.SpotMoving,

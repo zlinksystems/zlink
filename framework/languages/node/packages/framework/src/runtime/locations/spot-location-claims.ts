@@ -88,6 +88,8 @@ export class ZLinkSpotLocationClaims {
       }),
       { kind: 'authority', ...input }
     );
+    const owner = input.executionOwner?.deref();
+    if (owner !== undefined) this.bindExecution(input.meshName, input.spotId, owner);
     this.observeSpotAuthorityVersion?.(input.spotId, input.storeVersion);
   }
 
@@ -164,7 +166,7 @@ export class ZLinkSpotLocationClaims {
     if (result.kind !== 'stored') {
       return undefined;
     }
-    tracked.storeVersion = result.storeVersion.value;
+    this.recordAuthorityWrite(meshName, spotId, { ...result, kind: 'snapshot' });
     onCommitted();
     return {
       release: () => this.release(meshName, spotId),
@@ -204,11 +206,9 @@ export class ZLinkSpotLocationClaims {
               `Instance Spot '${String(spotId)}' reincarnation authority changed before initialization completed.`
             );
           }
-          const latest = this.spots.get(canonical);
-          if (latest?.kind === 'authority' && latest.objectGeneration === ready.objectGeneration) {
-            latest.storeVersion = ready.storeVersion.value;
-          }
-          return { ...ready, kind: 'snapshot', stableType: tracked.stableType };
+          const snapshot = { ...ready, kind: 'snapshot' as const };
+          this.recordAuthorityWrite(meshName, spotId, snapshot);
+          return { ...snapshot, stableType: tracked.stableType };
         } catch (error) {
           await this.release(meshName, spotId, reincarnated.objectGeneration);
           throw error;
@@ -217,26 +217,24 @@ export class ZLinkSpotLocationClaims {
     };
   }
 
-  confirmAuthority(
-    meshName: string,
-    spotId: RoutingId,
-    authority: ZLinkAuthoritySnapshot,
-    expectedStoreVersion?: string
-  ): void {
+  recordAuthorityWrite(meshName: string, spotId: RoutingId, stored: ZLinkAuthoritySnapshot): void {
+    const tracked = this.spots.get(ZLinkLocationKeyCodec.encodeSpotKey({ meshName, spotId }));
+    const authority = tracked?.kind === 'legacy' ? tracked.authority : tracked;
+    if (
+      authority?.objectGeneration === stored.objectGeneration &&
+      stored.authorityOwnerGeneration >= authority.authorityOwnerGeneration
+    )
+      this.confirmAuthority(meshName, spotId, stored);
+  }
+
+  confirmAuthority(meshName: string, spotId: RoutingId, authority: ZLinkAuthoritySnapshot): void {
     const tracked = this.spots.get(ZLinkLocationKeyCodec.encodeSpotKey({ meshName, spotId }));
     if (tracked?.kind === 'legacy') {
-      if (
-        expectedStoreVersion !== undefined &&
-        tracked.authority?.storeVersion.value !== expectedStoreVersion
-      )
-        return;
       tracked.authority = authority;
     } else if (tracked?.kind === 'authority') {
-      if (expectedStoreVersion !== undefined && tracked.storeVersion !== expectedStoreVersion)
-        return;
       tracked.storeVersion = authority.storeVersion.value;
       tracked.ownerLeaseGeneration = authority.ownerLeaseGeneration;
-    } else if (expectedStoreVersion === undefined) {
+    } else {
       const spot = decodeServiceReadySpotAuthority(authority.payload);
       if (spot === undefined || spot.kind !== 'user_spot') return;
       this.spots.set(ZLinkLocationKeyCodec.encodeSpotKey({ meshName, spotId }), {
@@ -256,8 +254,6 @@ export class ZLinkSpotLocationClaims {
           updatedAt: authority.storeNow
         }
       });
-    } else {
-      return;
     }
     this.observeSpotAuthorityVersion?.(spotId, authority.storeVersion.value);
   }

@@ -1,8 +1,17 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { Module } = require('@nestjs/common');
+const { NestFactory } = require('@nestjs/core');
 const { RoutingId } = require('@zlink-systems/zlink');
 const internal = require('../../packages/framework/dist/internal');
+const nest = require('../../packages/nestjs/dist');
+const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
+const {
+  fixedRidHostClock,
+  finishFixedRidHostStartup,
+  waitForNextHostOwnerRecovery
+} = require('../helpers/fixed-rid-host-clock');
 const { ReceiveKind } = internal;
 const { ZLinkRuntimeAdmissionGate } = require('../../packages/framework/dist/runtime/admission');
 const {
@@ -1027,6 +1036,34 @@ for (const provider of [false, true]) {
   }
 }
 
+for (const provider of [false, true]) {
+  for (const kind of ['actor', 'user_spot', 'instance_spot']) {
+    for (const expired of [false, true]) {
+      const name = `Preserve follows an own write that completes during the outage (${provider}/${kind}/expired=${expired})`;
+      test(name, async (t) => {
+        const s = await fixture(t, provider, kind);
+        await s.outage();
+        const stored = await s.cas(s.key, s.authority.storeVersion, {
+          kind: 'put',
+          generationTransition: 'preserve',
+          payload: s.authority.payload
+        });
+        assert.equal(stored.kind, 'stored');
+        s.lifecycle.confirmAuthority(s.key, { ...stored, kind: 'snapshot' });
+        assert.equal(await s.renew(expired), true);
+        await s.publish();
+        await s.lifecycle.reclaimOwnerRows();
+        assert.equal(s.runtime.executionAllowed(s.execution), true);
+        assert.equal(s.discarded(), 0);
+        assert.deepEqual(
+          s.writes.map(([, version]) => version.value),
+          expired ? [stored.storeVersion.value] : []
+        );
+      });
+    }
+  }
+}
+
 async function addScaleSpot(s, index, kind) {
   const id = `scale-spot-${index}`;
   const owner = s.runtime.currentOwnerToken;
@@ -1726,3 +1763,364 @@ test('a discarded Store outage does not block a new Instance Spot request', asyn
   assert.equal(runtime.executionDecision(execution), 'lost');
   assert.equal(admission.pending('play'), 0);
 });
+
+// Two real hosts over one injected Store. Location runtime §5.1: a failed renewal followed by a
+// successful one with the same token keeps every steady object whose Store record still carries
+// this host's own last write.
+async function retainedHosts(t) {
+  const clock = fixedRidHostClock(t);
+  const meshName = 'retained';
+  const provider = new internal.ZLinkInMemoryProviderLocationStore();
+  const repository = new internal.ZLinkLocationStoreRepository(provider);
+  const relocations = new MemoryRelocationStore();
+  const apps = [];
+  const joins = [];
+  let onClosing;
+  const objects = [];
+  class Count {}
+  class Join {
+    constructor(spotId) {
+      this.spotId = spotId;
+    }
+  }
+  const count = (object) => ({ object: object.identity, value: ++object.value });
+  class Counted {
+    identity = objects.push(this);
+    value = 0;
+  }
+  class Player extends Counted {
+    constructor(context) {
+      super();
+      this.context = context;
+    }
+    async onJoinCompleted(completion) {
+      joins.shift()?.resolve(completion);
+    }
+  }
+  class PlayerFactory {
+    create(context) {
+      return new Player(context);
+    }
+  }
+  class Entry {}
+  class Room extends Counted {
+    async onActorJoin() {
+      return { accepted: true };
+    }
+    async onJoinedActor() {}
+    async onLeaveActor() {}
+    async onClosing() {
+      await onClosing?.();
+    }
+  }
+  class Cell extends Counted {}
+  class ActorCount {
+    handle(_spot, actor) {
+      return count(actor);
+    }
+  }
+  class EntryActorCount extends ActorCount {}
+  class ActorMove {
+    handle(_spot, actor, _context, { spotId }) {
+      (spotId === undefined
+        ? actor.context.joinEntrySpot()
+        : actor.context.joinSpot(spotId)
+      ).defer();
+    }
+  }
+  class EntryActorMove extends ActorMove {}
+  class RoomCount {
+    handle(spot) {
+      return count(spot);
+    }
+  }
+  class CellCount extends RoomCount {}
+  const actor = () => Player;
+  nest.zlinkSpotPacketHandler({ spot: () => Room, packetName: 'Count' })(RoomCount);
+  nest.zlinkSpotPacketHandler({ spot: () => Cell, packetName: 'Count' })(CellCount);
+  nest.zlinkSpotActorRequestHandler({ spot: () => Room, actor, packetName: 'Count' })(ActorCount);
+  nest.zlinkSpotActorSendHandler({ spot: () => Room, actor, packetName: 'Join' })(ActorMove);
+  nest.zlinkEntrySpotActorRequestHandler({ entrySpot: () => Entry, actor, packetName: 'Count' })(
+    EntryActorCount
+  );
+  nest.zlinkEntrySpotActorSendHandler({ entrySpot: () => Entry, actor, packetName: 'Join' })(
+    EntryActorMove
+  );
+  t.after(async () => {
+    for (const app of apps.reverse()) await app.close();
+  });
+
+  async function start(rid) {
+    const builder = nest
+      .zlinkFramework()
+      .addLocationStore(provider)
+      .addRelocationStore(relocations);
+    builder
+      .configureLocations()
+      .pollingIntervalMs(20)
+      .ownerLeaseTtlMs(60_000)
+      .ownerLeaseRenewIntervalMs(20_000)
+      .ownerLeaseFencingMarginMs(1);
+    const route = builder.addRouteMesh(meshName).listen('tcp://127.0.0.1:0').routingId(rid);
+    route.channel(meshName).server();
+    route
+      .objects()
+      .server()
+      .addEntrySpot(Entry, 'Player')
+      .addActorFactory('Player', PlayerFactory, (factory) => factory.recreateOnRelocation())
+      .addSpotFactory('Room', Room, (factory) => factory.recreateOnRelocation())
+      .addInstanceSpotFactory('Cell', Cell, (factory) => factory.recreateOnRelocation());
+    class App {}
+    Module({
+      imports: [nest.ZLinkModule.forRoot(builder.build())],
+      providers: [
+        Room,
+        Cell,
+        RoomCount,
+        CellCount,
+        ActorCount,
+        EntryActorCount,
+        ActorMove,
+        EntryActorMove
+      ]
+    })(App);
+    const app = await NestFactory.createApplicationContext(App, {
+      logger: false,
+      abortOnError: false
+    });
+    apps.push(app);
+    const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
+    await finishFixedRidHostStartup(host, clock, internal.ZLinkFrameworkRuntimeState.Preparing);
+    return { app, host };
+  }
+
+  return {
+    start,
+    repository,
+    onClosing(callback) {
+      onClosing = callback;
+    },
+    decision: ({ host }, object) =>
+      host.locationOwner.currentRuntime.executionDecision(objects[object - 1]),
+    async populate(node, ...units) {
+      const all = units.length === 0;
+      const created = [];
+      if (all || units.includes('room')) {
+        await this.createRoom(node, 'room');
+        await this.createActor(node, 'member');
+        await this.join(node, 'member', 'room');
+        created.push(['user_spot', 'room'], ['actor', 'member']);
+      }
+      if (all || units.includes('cell')) created.push(['instance_spot', 'cell']);
+      if (all || units.includes('entry')) {
+        await this.createActor(node, 'entry');
+        created.push(['actor', 'entry']);
+      }
+      for (const [kind, id] of created) await this[counted[kind]](node, id);
+      return created;
+    },
+    async connect(...nodes) {
+      for (const { app } of nodes)
+        for await (const { status } of app
+          .get(nest.ZLINK_ROUTE_MESH_RUNTIME)
+          .observe(meshName, 64, t.signal))
+          if (status.isReady && status.readyPeerCount >= nodes.length - 1) break;
+    },
+    createRoom: ({ app }, id) =>
+      app.get(nest.ZLINK_SPOT_MANAGER).getOrCreate(id, 'Room').inMesh(meshName).submit(),
+    createActor: ({ app }, id) =>
+      app.get(nest.ZLINK_ACTOR_MANAGER).create(id, 'Player').inMesh(meshName).submit(),
+    countRoom: ({ app }, id) =>
+      app.get(nest.ZLINK_SPOT_OUTBOUND).requestToSpot(id, new Count()).submit(),
+    countCell: ({ app }, id) =>
+      app
+        .get(nest.ZLINK_SPOT_OUTBOUND)
+        .requestToSpot(id, new Count())
+        .instanceSpot('Cell')
+        .inMesh(meshName)
+        .submit(),
+    countActor: ({ app }, id) =>
+      app.get(nest.ZLINK_ACTOR_CLIENT).requestToActor(id, new Count()).submit(),
+    async join({ app }, id, spotId) {
+      const completion = deferred();
+      joins.push(completion);
+      await app.get(nest.ZLINK_ACTOR_CLIENT).sendToActor(id, new Join(spotId)).submit();
+      assert.equal((await completion.promise).status, 'accepted');
+    },
+    async relocate(source, target) {
+      const result = await source.host.relocate({
+        mode: internal.ZLinkFrameworkRelocationMode.PlannedMaintenance,
+        deadlineMs: 15_000
+      });
+      // The source returns at the committed owner; the target may still normalize its records.
+      await Promise.all(
+        [...target.host.serviceRelocation.targetStages.values()].map(({ terminal }) => terminal)
+      );
+      return result.outcome;
+    },
+    async failThenRenew({ host }, during) {
+      const runtime = host.locationOwner.currentRuntime;
+      const renewal = t.mock.method(runtime.stores.ownerLeaseStore, 'renewOwnerLease', async () => {
+        throw new Error('Store unavailable');
+      });
+      assert.equal(await runtime.renewOwnerLeaseOnce(), false);
+      renewal.mock.restore();
+      await during?.();
+      const owner = runtime.currentOwnerToken;
+      const recovered = waitForNextHostOwnerRecovery(host);
+      assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+      await recovered;
+      assert.deepEqual(runtime.currentOwnerToken, owner);
+    }
+  };
+}
+
+const counted = {
+  user_spot: 'countRoom',
+  instance_spot: 'countCell',
+  actor: 'countActor'
+};
+
+/** Counts once on every object, then proves which of the same objects still execute. */
+async function countObjects(hosts, node, objects) {
+  const counts = {};
+  for (const [kind, id] of objects) counts[id] = await hosts[counted[kind]](node, id);
+  return {
+    counts,
+    decisions: () =>
+      Object.fromEntries(
+        Object.entries(counts).map(([id, { object }]) => [id, hosts.decision(node, object)])
+      ),
+    async assertRetained() {
+      assert.deepEqual(this.decisions(), everyObject(objects, 'allowed'));
+      for (const [kind, id] of objects) {
+        const { object, value } = counts[id];
+        const next = await hosts[counted[kind]](node, id);
+        assert.deepEqual(next, { object, value: value + 1 }, id);
+      }
+    }
+  };
+}
+const everyObject = (objects, decision) =>
+  Object.fromEntries(objects.map(([, id]) => [id, decision]));
+async function rewriteUnchanged(hosts, objects) {
+  for (const [kind, id] of objects) {
+    const key = encodeAuthorityKey(kind, id);
+    const { storeVersion, payload } = await hosts.repository.readAuthority(key);
+    const mutation = { kind: 'put', generationTransition: 'preserve', payload };
+    const result = await hosts.repository.compareExchangeAuthority(key, storeVersion, mutation);
+    assert.equal(result.kind, 'stored');
+  }
+}
+
+for (const foreignWrite of [false, true]) {
+  const outcome = foreignWrite ? 'discards versions this host did not write' : 'keeps the object';
+  test(`recovery after the first Instance message ${outcome}`, { timeout: 15_000 }, async (t) => {
+    const hosts = await retainedHosts(t);
+    const node = await hosts.start('node');
+    const objects = [['instance_spot', 'cell']];
+    const before = await countObjects(hosts, node, objects);
+    await hosts.failThenRenew(node, async () => {
+      if (foreignWrite) await rewriteUnchanged(hosts, objects);
+    });
+    if (foreignWrite) assert.deepEqual(before.decisions(), everyObject(objects, 'lost'));
+    else await before.assertRetained();
+  });
+
+  test(`recovery after relocation ${outcome}`, { timeout: 15_000 }, async (t) => {
+    const hosts = await retainedHosts(t);
+    const source = await hosts.start('source');
+    const objects = await hosts.populate(source);
+    const target = await hosts.start('target');
+    await hosts.connect(source, target);
+    assert.equal(
+      await hosts.relocate(source, target),
+      internal.ZLinkFrameworkRelocationOutcome.Relocated
+    );
+    const before = await countObjects(hosts, target, objects);
+    await hosts.failThenRenew(target, async () => {
+      if (foreignWrite) await rewriteUnchanged(hosts, objects);
+    });
+    if (foreignWrite) assert.deepEqual(before.decisions(), everyObject(objects, 'lost'));
+    else await before.assertRetained();
+  });
+}
+
+test(
+  'recovery keeps Actors that joined and left during the outage',
+  { timeout: 15_000 },
+  async (t) => {
+    const hosts = await retainedHosts(t);
+    const node = await hosts.start('node');
+    await hosts.createRoom(node, 'room');
+    for (const id of ['joins', 'leaves']) await hosts.createActor(node, id);
+    await hosts.join(node, 'leaves', 'room');
+    const before = await countObjects(hosts, node, [
+      ['user_spot', 'room'],
+      ['actor', 'joins'],
+      ['actor', 'leaves']
+    ]);
+    await hosts.failThenRenew(node, async () => {
+      await hosts.join(node, 'joins', 'room');
+      await hosts.join(node, 'leaves', undefined);
+    });
+    await before.assertRetained();
+  }
+);
+
+test(
+  'recovery leaves a User Spot whose Closing was committed to its own close',
+  { timeout: 15_000 },
+  async (t) => {
+    const hosts = await retainedHosts(t);
+    const node = await hosts.start('node');
+    const [entered, release] = [deferred(), deferred()];
+    const { spot } = await hosts.createRoom(node, 'room');
+    const before = await countObjects(hosts, node, [['user_spot', 'room']]);
+    hosts.onClosing(async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    const closing = node.app.get(nest.ZLINK_SPOT_MANAGER).close(spot);
+    await entered.promise;
+    try {
+      await hosts.failThenRenew(node);
+      assert.deepEqual(before.decisions(), { room: 'allowed' });
+    } finally {
+      release.resolve();
+      await closing;
+    }
+  }
+);
+
+for (const [refused, units] of [
+  ['before', ['room', 'cell', 'entry']],
+  ['after', ['cell', 'entry']]
+]) {
+  for (const unit of units) {
+    const name = `recovery keeps the source ${unit} refused ${refused} target preparation`;
+    test(name, { timeout: 15_000 }, async (t) => {
+      const hosts = await retainedHosts(t);
+      const source = await hosts.start('source');
+      const objects = await hosts.populate(source, unit);
+      const before = await countObjects(hosts, source, objects);
+      const target = await hosts.start('target');
+      await hosts.connect(source, target);
+      const relocation = target.host.serviceRelocation;
+      const refuse = () => {
+        throw new Error('PREPARE refused');
+      };
+      const refusal =
+        refused === 'before'
+          ? t.mock.method(relocation, 'reserveTargetForPrepare', refuse)
+          : t.mock.method(relocation.targetStages, 'set', refuse);
+      assert.notEqual(
+        await hosts.relocate(source, target),
+        internal.ZLinkFrameworkRelocationOutcome.Relocated
+      );
+      assert.notEqual(refusal.mock.callCount(), 0);
+      await hosts.failThenRenew(source);
+      await before.assertRetained();
+    });
+  }
+}
