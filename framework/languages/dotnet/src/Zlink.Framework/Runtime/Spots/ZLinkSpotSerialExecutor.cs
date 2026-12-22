@@ -304,14 +304,6 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         Func<ZLinkSpotActivation, TState, CancellationToken, ValueTask> operation,
         TState state,
         CancellationToken cancellationToken
-    ) => ExecuteActorAsync(actorId, operation, state, transferred: false, cancellationToken);
-
-    internal ValueTask ExecuteActorAsync<TState>(
-        string actorId,
-        Func<ZLinkSpotActivation, TState, CancellationToken, ValueTask> operation,
-        TState state,
-        bool transferred,
-        CancellationToken cancellationToken
     )
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(actorId);
@@ -323,7 +315,6 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             ct => ExecuteActorOperationAsync(actorId, operation, state, ct),
             claim,
             cancellationToken,
-            transferred,
             executionState: state
         );
     }
@@ -1951,7 +1942,6 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         Func<CancellationToken, ValueTask> operation,
         ZLinkExecutionClaim claim,
         CancellationToken cancellationToken,
-        bool transferred = false,
         Func<bool>? ready = null,
         object? executionState = null
     )
@@ -1974,7 +1964,7 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                             await claim.ReleaseAsync().ConfigureAwait(false);
                         }
                     },
-                    transferred,
+                    transferred: false,
                     cancellationToken,
                     ready,
                     executionState,

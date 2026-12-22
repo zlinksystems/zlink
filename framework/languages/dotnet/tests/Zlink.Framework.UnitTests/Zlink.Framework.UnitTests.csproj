@@ -76,6 +76,7 @@
         <Compile Include="Runtime/EntrySpotActorDispatchTests.DrainDropLevel.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.StalePushDrop.cs"/>
         <Compile Include="Runtime/SessionBindingAdmissionAllocationTests.cs"/>
+        <Compile Include="Runtime/EntrySpotActorDispatchTests.ActorQueueOrder.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.CreationTerminals.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionSendAdmission.cs"/>
         <Compile Include="Runtime/ActorCreateLateStoreReplyTests.cs"/>
@@ -165,6 +166,7 @@
         <Compile Include="Runtime/PerActorShellClosingTests.cs"/>
         <Compile Include="Runtime/ActorRemoteJoinRecoveryCodecBoundaryTests.cs"/>
         <Compile Include="Runtime/ActorHandoffTests.cs"/>
+        <Compile Include="Runtime/ActorQueueRemoteOrderTests.cs"/>
         <Compile Include="Runtime/ActorHandoffDrainTests.cs"/>
         <Compile Include="Runtime/JoinCallbackSendTests.cs"/>
         <Compile Include="Runtime/JoinPostCommitCallbackFailureTests.cs"/>

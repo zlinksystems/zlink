@@ -7149,12 +7149,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             new ThrowingRuntimeErrorSink(),
             CancellationToken.None
         );
-        await using var pump = new ZLinkEntrySpotDispatchPump(
-            runtime,
-            activation: null,
-            runner,
-            "entry"
-        );
+        var pump = new ZLinkEntrySpotDispatchPump(runtime, activation: null, runner, "entry");
         pump.Attach(spot);
         var parts = CreateActorRequestParts(
             actorRef,
@@ -7193,7 +7188,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task EntrySpotActorLane_PreservesCoreOwnerUntilTerminalAndSiblingProgress()
+    public async Task EntrySpotActorQueue_PreservesCoreOwnerUntilTerminalAndSiblingProgress()
     {
         var probe = new DispatchProbe();
         var node = new CapturingSpotNode();
@@ -7206,12 +7201,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             new ThrowingRuntimeErrorSink(),
             CancellationToken.None
         );
-        await using var pump = new ZLinkEntrySpotDispatchPump(
-            runtime,
-            activation: null,
-            runner,
-            "entry"
-        );
+        var pump = new ZLinkEntrySpotDispatchPump(runtime, activation: null, runner, "entry");
         pump.Attach(spot);
 
         await spot.RaiseDispatch(
@@ -7298,12 +7288,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             new ThrowingRuntimeErrorSink(),
             CancellationToken.None
         );
-        await using var pump = new ZLinkEntrySpotDispatchPump(
-            runtime,
-            activation: null,
-            runner,
-            "entry"
-        );
+        var pump = new ZLinkEntrySpotDispatchPump(runtime, activation: null, runner, "entry");
         pump.Attach(spot);
         var firstBatch = new[] { "first", "second" }
             .SelectMany(value =>
@@ -7365,14 +7350,14 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         finally
         {
             probe.ReleaseActorAFirst.TrySetResult();
-            await pump.DisposeAsync();
+            pump.RequestStop();
             await runner.StopAsync();
             await runtime.StopAsync(CancellationToken.None);
         }
     }
 
     [Fact]
-    public async Task EntrySpotActorLane_ConsecutiveBatches_KeepAcceptanceOrderAcrossHandlerAwait()
+    public async Task EntrySpotActorQueue_ConsecutiveBatches_KeepAcceptanceOrderAcrossHandlerAwait()
     {
         var probe = new DispatchProbe();
         var node = new CapturingSpotNode();
@@ -7384,12 +7369,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             new ThrowingRuntimeErrorSink(),
             CancellationToken.None
         );
-        await using var pump = new ZLinkEntrySpotDispatchPump(
-            runtime,
-            activation: null,
-            runner,
-            "entry"
-        );
+        var pump = new ZLinkEntrySpotDispatchPump(runtime, activation: null, runner, "entry");
         pump.Attach(spot);
         var firstBatch = Parts("first", "first").Concat(Parts("second", "second")).ToArray();
         var secondBatch = Parts("second", "third").Concat(Parts("second", "fourth")).ToArray();
@@ -7426,7 +7406,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         finally
         {
             probe.ReleaseActorAFirst.TrySetResult();
-            await pump.DisposeAsync();
+            pump.RequestStop();
             await runner.StopAsync();
             await runtime.StopAsync(CancellationToken.None);
         }
@@ -7575,7 +7555,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             new ThrowingRuntimeErrorSink(),
             CancellationToken.None
         );
-        await using var pump = new ZLinkEntrySpotDispatchPump(runtime, activation, runner, "entry");
+        var pump = new ZLinkEntrySpotDispatchPump(runtime, activation, runner, "entry");
         pump.Attach(spot);
         var first = CreateRoutedReceived("first");
         if (!alreadyDrained)
@@ -7633,7 +7613,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             new ThrowingRuntimeErrorSink(),
             new CancellationToken(canceled: true)
         );
-        await using var pump = new ZLinkEntrySpotDispatchPump(runtime, activation, runner, "entry");
+        var pump = new ZLinkEntrySpotDispatchPump(runtime, activation, runner, "entry");
         pump.Attach(spot);
         using var first = CreateRoutedReceived("first");
         using var second = CreateRoutedReceived("second");
@@ -14762,6 +14742,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     {
         public Exception? SecondSendFailure { get; init; }
 
+        public Action<string>? HandlerStarted { get; set; }
+
         public ConcurrentQueue<string> Events { get; } = new();
 
         public TaskCompletionSource ActorAFirstStarted { get; } =
@@ -14782,6 +14764,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             CancellationToken cancellationToken
         )
         {
+            HandlerStarted?.Invoke(message);
             Events.Enqueue($"{actor.ActorId}:{message}:start");
 
             if (actor.ActorId == "actor-a" && message == "first")
@@ -15093,6 +15076,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             Context.Handlers.AddHandler<ProbeActorFlowJoinRequestHandler>("flow-join");
             Context.Handlers.AddHandler<ProbeActorDestroyRequestHandler>("destroy-request");
             Context.Handlers.AddHandler<ProbeActorThrowingRequestHandler>("throw");
+            Context.Handlers.AddHandler<ActorQueueEntryRequestHandler>("ask");
         }
     }
 

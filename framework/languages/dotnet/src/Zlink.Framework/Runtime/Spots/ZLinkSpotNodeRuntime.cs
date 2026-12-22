@@ -1002,8 +1002,6 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 }
             })
             .ConfigureAwait(false);
-        if (_entryDispatchPump is { } entryDispatchPump)
-            await CaptureAsync(entryDispatchPump.DisposeAsync).ConfigureAwait(false);
         await CaptureAsync(_taskRunner.StopAsync).ConfigureAwait(false);
         await CaptureAsync(() => _spots.DisposeAsync(deadline)).ConfigureAwait(false);
         await CaptureAsync(_bundles.DisposeAsync).ConfigureAwait(false);

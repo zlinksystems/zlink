@@ -5,6 +5,18 @@ using Zlink.Framework.Runtime.Identifiers;
 
 namespace Zlink.Framework.Runtime.Actors;
 
+/// <summary>The execution turns the caller of an Actor dispatch already owns.</summary>
+internal enum ZLinkActorTurnClaim
+{
+    None,
+
+    /// <summary>The Actor FIFO turn. The joined Spot still orders its own handlers.</summary>
+    Actor,
+
+    /// <summary>The Actor FIFO turn and the joined Spot's turn (relocation replay).</summary>
+    ActorAndSpot,
+}
+
 internal sealed class ZLinkActorDispatchRouter(
     ZLinkFrameworkRuntime runtime,
     ZLinkActorSessionRegistry actorSessions,
@@ -200,6 +212,49 @@ internal sealed class ZLinkActorDispatchRouter(
         }
     }
 
+    // The caller owns this Actor's FIFO turn; only the placement and the handler remain.
+    internal async ValueTask SubmitInTurnAsync(
+        IZLinkActor actor,
+        ZLinkActorRuntimeState state,
+        ZLinkSpotActorFrame frame,
+        CancellationToken cancellationToken
+    )
+    {
+        ensureActorContext(actor, state);
+        var shouldPrune = await SubmitByCurrentLocationAsync(
+                actor,
+                state,
+                frame.Header,
+                frame.Body,
+                relocationReplay: false,
+                replayAdmission: null,
+                cancellationToken,
+                frame.SourceSessionRid
+            )
+            .ConfigureAwait(false);
+        // Pruning waits for this turn to end.
+        if (shouldPrune)
+            runtime.RunDetached("prune-session-actor", _ => PruneAsync(state));
+    }
+
+    internal ValueTask<ZLinkActorReply> SubmitInTurnForReplyAsync(
+        IZLinkActor actor,
+        ZLinkActorRuntimeState state,
+        ZLinkSpotActorFrame frame,
+        CancellationToken cancellationToken
+    ) =>
+        SubmitByCurrentLocationForReplyAsync(
+            actor,
+            state,
+            frame.Header,
+            frame.Body,
+            relocationReplay: false,
+            replayAdmission: null,
+            cancellationToken,
+            frame.SourceSessionRid,
+            registerReply: null
+        );
+
     private ValueTask PruneAsync(ZLinkActorRuntimeState state) =>
         actorSessions.TryRemove(state.RuntimeActorId, state)
             ? state.InvalidateRuntimeGenerationAfterDispatchesAsync()
@@ -218,7 +273,7 @@ internal sealed class ZLinkActorDispatchRouter(
     public async ValueTask NotifyDisconnectedByIdAsync(
         string actorId,
         CancellationToken cancellationToken = default,
-        bool callerOwnsDispatchTurn = false
+        ZLinkActorTurnClaim claim = ZLinkActorTurnClaim.None
     )
     {
         using var flow = ZLinkFlowContext.Enter(
@@ -237,13 +292,13 @@ internal sealed class ZLinkActorDispatchRouter(
                 $"Actor '{actorId}' is not active."
             );
 
-        if (callerOwnsDispatchTurn)
+        if (claim != ZLinkActorTurnClaim.None)
         {
             await NotifyDisconnectedByCurrentLocationAsync(
                     actor,
                     state,
                     cancellationToken,
-                    callerOwnsDispatchTurn: true
+                    callerOwnsDispatchTurn: claim == ZLinkActorTurnClaim.ActorAndSpot
                 )
                 .ConfigureAwait(false);
             return;

@@ -1441,6 +1441,20 @@ internal static class ZLinkApplicationJobQueueInvocation
         return scope;
     }
 
+    // The scope outlives this activation: its owner enters it to post queued work and again to run
+    // that work, and disposes it at the terminal.
+    internal static Activation Enter(Scope? scope)
+    {
+        var activation = new Activation(Current.Value);
+        Current.Value = scope;
+        return activation;
+    }
+
+    internal readonly struct Activation(Scope? previous) : IDisposable
+    {
+        public void Dispose() => Current.Value = previous;
+    }
+
     internal static ValueTask ReleaseForHandlerStartAsync()
     {
         var scope = Current.Value;

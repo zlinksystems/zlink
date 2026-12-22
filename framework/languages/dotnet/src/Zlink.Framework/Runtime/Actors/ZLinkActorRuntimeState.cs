@@ -1942,6 +1942,35 @@ internal sealed class ZLinkActorRuntimeState(
         );
     }
 
+    // The operation makes its own checks inside the frame's turn, so a sealed Actor captures the
+    // queued frames in the order it accepted them.
+    internal void AdmitFrame(
+        Func<CancellationToken, ValueTask> operation,
+        Action<Exception?> release
+    )
+    {
+        EnsureDispatchNotBlocked();
+        EnsureJoinCompletionAvailable();
+        AwaitStateLane(
+            _dispatchMailbox.AdmitDispatchAsync(
+                ct =>
+                {
+                    _dispatchMailbox.ReleaseSharedGate();
+                    return operation(ct);
+                },
+                release,
+                CancellationToken.None
+            )
+        );
+    }
+
+    // The caller already owns this Actor's FIFO turn.
+    internal DispatchScope EnterOwnedDispatch()
+    {
+        EnsureDispatchAvailable();
+        return EnterDispatch();
+    }
+
     public async ValueTask ExecuteDispatchAsync(
         Func<CancellationToken, ValueTask> operation,
         CancellationToken cancellationToken

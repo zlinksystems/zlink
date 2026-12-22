@@ -146,6 +146,14 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
         });
     }
 
+    // The running record keeps its FIFO claim but not the gate it shares with a joined Spot.
+    // The placement it dispatches to takes that gate for the handler.
+    internal void ReleaseSharedGate()
+    {
+        if (_queue.HasSharedConsumer)
+            ZLinkSerialTurn.Current!.SignalSuspended();
+    }
+
     private void EnsureAdmissionOpen()
     {
         if (_admissionClosed)
@@ -478,11 +486,7 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
             {
                 return;
             }
-            if (_owner._queue.HasSharedConsumer)
-            {
-                var turn = ZLinkSerialTurn.Current!;
-                turn.SignalSuspended();
-            }
+            _owner.ReleaseSharedGate();
             await _released.Task.ConfigureAwait(false);
         }
 

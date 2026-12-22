@@ -60,7 +60,7 @@ internal sealed class ZLinkSpotActivationDispatcher
         );
         _actorPipeline = new ZLinkActorInboundPipeline(
             runtime,
-            new ZLinkUserSpotActorInboundEndpoint(actors, _actorPacketDispatcher),
+            new ZLinkUserSpotActorInboundEndpoint(runtime, actors, _actorPacketDispatcher),
             channelName
         );
         _actorJoinDispatcher = new ZLinkSpotActorJoinDispatcher(
@@ -139,21 +139,8 @@ internal sealed class ZLinkSpotActivationDispatcher
         return false;
     }
 
-    public void AdmitActorFrames(
-        ZLinkSpotActorFrameBatch frames,
-        Func<ZLinkSpotActorFrameBatch, ZLinkInboundOperationAdmission, bool> enqueue
-    ) => _actorPipeline.AdmitInbound(frames, enqueue);
-
-    public async ValueTask DispatchActorFramesAsync(
-        ZLinkSpotActorFrameBatch frames,
-        ZLinkSpotSerialExecutor executor,
-        CancellationToken cancellationToken
-    )
-    {
-        await _actorPipeline
-            .DispatchAsync(frames, executor, cancellationToken)
-            .ConfigureAwait(false);
-    }
+    public void AdmitActorFrames(ZLinkSpotActorFrameBatch frames, bool open) =>
+        _actorPipeline.AdmitInbound(frames, open);
 
     internal Task DispatchOwnedActorFrameAsync(
         ZLinkSpotActorFrameBatch frames,

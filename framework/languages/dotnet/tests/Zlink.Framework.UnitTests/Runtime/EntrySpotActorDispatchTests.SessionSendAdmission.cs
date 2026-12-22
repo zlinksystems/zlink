@@ -509,10 +509,11 @@ public sealed partial class EntrySpotActorDispatchTests
         DispatchProbe probe,
         CapturingMessageFlowObserver? observer = null,
         ZLinkUserSpotExecutionMode? userSpotMode = null,
-        Func<ZLinkFrameworkRuntime, ValueTask<ZLinkSessionContext>>? createContext = null
+        Func<ZLinkFrameworkRuntime, ValueTask<ZLinkSessionContext>>? createContext = null,
+        CapturingSpotNode? spotNode = null
     )
     {
-        var node = new CapturingSpotNode();
+        var node = spotNode ?? new CapturingSpotNode();
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(
             node,
             messageFlowObserver: observer,
@@ -620,6 +621,7 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             Context.Handlers.AddHandler<SessionSendSpotHandler>("first");
             Context.Handlers.AddHandler<SessionSendSpotHandler>("second");
+            Context.Handlers.AddHandler<ActorQueueSpotRequestHandler>("ask");
         }
 
         public ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(

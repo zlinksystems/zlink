@@ -559,14 +559,28 @@ internal sealed partial class ZLinkActorSessionManager(
         );
     }
 
+    internal ValueTask SubmitActorInTurnAsync(
+        IZLinkActor actor,
+        ZLinkActorRuntimeState state,
+        ZLinkSpotActorFrame frame,
+        CancellationToken cancellationToken
+    ) => DispatchRouter.SubmitInTurnAsync(actor, state, frame, cancellationToken);
+
+    internal ValueTask<ZLinkActorReply> SubmitActorInTurnForReplyAsync(
+        IZLinkActor actor,
+        ZLinkActorRuntimeState state,
+        ZLinkSpotActorFrame frame,
+        CancellationToken cancellationToken
+    ) => DispatchRouter.SubmitInTurnForReplyAsync(actor, state, frame, cancellationToken);
+
     public async ValueTask NotifyDisconnectedByIdAsync(
         string actorId,
         CancellationToken cancellationToken = default,
-        bool callerOwnsDispatchTurn = false
+        ZLinkActorTurnClaim claim = ZLinkActorTurnClaim.None
     )
     {
         await DispatchRouter
-            .NotifyDisconnectedByIdAsync(actorId, cancellationToken, callerOwnsDispatchTurn)
+            .NotifyDisconnectedByIdAsync(actorId, cancellationToken, claim)
             .ConfigureAwait(false);
     }
 

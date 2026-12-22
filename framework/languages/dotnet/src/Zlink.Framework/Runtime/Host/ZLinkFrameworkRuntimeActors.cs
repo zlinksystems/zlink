@@ -3571,6 +3571,21 @@ internal sealed partial class ZLinkFrameworkRuntime
         );
     }
 
+    internal ValueTask SubmitActorInTurnAsync(
+        IZLinkActor actor,
+        ZLinkActorRuntimeState state,
+        ZLinkSpotActorFrame frame,
+        CancellationToken cancellationToken
+    ) => _actorSessionManager.SubmitActorInTurnAsync(actor, state, frame, cancellationToken);
+
+    internal ValueTask<ZLinkActorReply> SubmitActorInTurnForReplyAsync(
+        IZLinkActor actor,
+        ZLinkActorRuntimeState state,
+        ZLinkSpotActorFrame frame,
+        CancellationToken cancellationToken
+    ) =>
+        _actorSessionManager.SubmitActorInTurnForReplyAsync(actor, state, frame, cancellationToken);
+
     internal ValueTask<CreateActorResult> CreateLocalActorAsync(
         string actorId,
         string actorType,
@@ -3876,14 +3891,10 @@ internal sealed partial class ZLinkFrameworkRuntime
     internal ValueTask NotifyActorDisconnectedByIdAsync(
         string actorId,
         CancellationToken cancellationToken = default,
-        bool callerOwnsDispatchTurn = false
+        ZLinkActorTurnClaim claim = ZLinkActorTurnClaim.None
     )
     {
-        return _actorSessionManager.NotifyDisconnectedByIdAsync(
-            actorId,
-            cancellationToken,
-            callerOwnsDispatchTurn
-        );
+        return _actorSessionManager.NotifyDisconnectedByIdAsync(actorId, cancellationToken, claim);
     }
 
     internal async ValueTask NotifyActorDisconnectedAsync(
