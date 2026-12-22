@@ -37,8 +37,9 @@ internal sealed class RouterPeer(
         && request.ClientId >= 0
         && request.ClientId < streams
         && ulong.TryParse(request.Sequence, NumberStyles.None, CultureInfo.InvariantCulture, out _)
-        // Sequences start at 1 and are written without leading zeros.
+        // Sequences start at 1 and are written without leading zeros; TryParse ignores trailing NULs.
         && request.Sequence[0] != '0'
+        && request.Sequence[^1] != '\0'
         && request.CorrelationId == $"{cellId}/{phase}/{request.ClientId}/{request.Sequence}"
         && Comparison.ValidTicks(request.SentTicks)
         && !string.IsNullOrEmpty(request.ClockDomainId)
