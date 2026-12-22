@@ -15,15 +15,13 @@
 
 #include <cstddef>
 #include <memory>
-#include <type_traits>
 
 namespace zlink
 {
 
 //  Recycling allocator for async handlers.
-//  Provides a 256-byte inline buffer to avoid heap allocations for
-//  common read/write completion ops (TCP async_read_some/async_write_some
-//  = 192 B, boost::asio::async_write = 232 B with asio_op_handler_t).
+//  Provides an inline buffer to avoid heap allocations for common read/write
+//  completion ops.
 //
 //  Thread-safety: Each handler_allocator should be used by a single
 //  engine's async operation slot. No synchronization is needed
@@ -57,10 +55,10 @@ class handler_allocator
     }
 
   private:
-    //  Inline storage for small allocations. 256 B covers Boost.Asio's
-    //  TCP async_read_some/async_write_some (192 B) and async_write (232 B)
-    //  op nodes (sizeof(handler_allocator) = 272 B, 816 B/conn for 3 slots).
-    typename std::aligned_storage<256>::type _storage;
+    //  The size holds one Boost.Asio op node of a TCP async_read_some or
+    //  async_write. A larger composed operation (TLS, WebSocket) falls back to
+    //  the heap instead of making every connection carry its size.
+    alignas (std::max_align_t) unsigned char _storage[256];
     bool _in_use;
 };
 
@@ -140,6 +138,10 @@ template <typename T> class handler_alloc_std_allocator
 
     pointer allocate (size_type n)
     {
+        //  Both the inline storage and ::operator new guarantee only this
+        //  alignment.
+        static_assert (alignof (T) <= alignof (std::max_align_t),
+                       "over-aligned handler allocation is not supported");
         const std::size_t bytes = n * sizeof (T);
         if (_allocator)
             return static_cast<pointer> (_allocator->allocate (bytes));

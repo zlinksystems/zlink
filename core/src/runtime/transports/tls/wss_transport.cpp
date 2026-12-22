@@ -85,11 +85,15 @@ void wss_transport_t::close ()
         _connection->stream.next_layer ().next_layer ().cancel (ec);
 
         //  Avoid blocking WebSocket/SSL shutdown; just close the TCP layer.
-        //  Pending operations still use _connection (see i_asio_transport).
+        //  Pending operations complete later, with operation_aborted or with a
+        //  result that was already decided, and use _connection until then
+        //  (see i_asio_transport).
         _connection->stream.next_layer ().next_layer ().shutdown (
           boost::asio::ip::tcp::socket::shutdown_both, ec);
         _connection->stream.next_layer ().next_layer ().close (ec);
         _connection->read_message_state.reset ();
+        _connection->ssl_handshake_complete = false;
+        _connection->ws_handshake_complete = false;
     }
 }
 
@@ -144,7 +148,7 @@ std::size_t wss_transport_t::write_some (const std::uint8_t *data, std::size_t l
 
 void wss_transport_t::async_handshake (int handshake_type, completion_callback_t handler)
 {
-    if (!_connection) {
+    if (!is_open ()) {
         if (handler) {
             handler (boost::asio::error::not_connected, 0);
         }
@@ -185,6 +189,11 @@ void wss_transport_t::async_handshake (int handshake_type, completion_callback_t
                 cb (ec, 0);
                 return;
             }
+            //  close() may have run after the SSL result was decided.
+            if (!self->is_open ()) {
+                cb (boost::asio::error::operation_aborted, 0);
+                return;
+            }
 
             self->_connection->ssl_handshake_complete = true;
             ASIO_DBG ("WSS", "SSL handshake complete, continuing with WebSocket");
@@ -201,11 +210,6 @@ void wss_transport_t::async_handshake (int handshake_type, completion_callback_t
 void wss_transport_t::continue_ws_handshake (completion_callback_t handler)
 {
     connection_generation_t *const connection = _connection.get ();
-    if (!connection) {
-        if (handler)
-            handler (boost::asio::error::not_connected, 0);
-        return;
-    }
 
     struct ws_handshake_handler_t
     {
@@ -219,7 +223,9 @@ void wss_transport_t::continue_ws_handshake (completion_callback_t handler)
         void operator() (const boost::system::error_code &ec) const
         {
             if (!ec) {
-                connection->ws_handshake_complete = true;
+                //  close() may have run after the result was decided.
+                connection->ws_handshake_complete =
+                  connection->stream.next_layer ().next_layer ().is_open ();
                 ASIO_DBG ("WSS", "WebSocket %s handshake complete", side);
             } else {
                 ASIO_DBG ("WSS", "WebSocket %s handshake failed: %s", side,

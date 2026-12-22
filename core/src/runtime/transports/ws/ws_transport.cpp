@@ -73,16 +73,16 @@ void ws_transport_t::close ()
     if (_connection) {
         boost::system::error_code ec;
 
-        //  Close the underlying socket first - this cancels all pending async ops
-        //  The socket close will cause pending async_read/async_write to complete
-        //  with operation_aborted error. They still use _connection until then
-        //  (see i_asio_transport).
+        //  Closing the socket cancels the pending operations. They complete
+        //  later, with operation_aborted or with a result that was already
+        //  decided, and use _connection until then (see i_asio_transport).
         if (_connection->stream.next_layer ().is_open ()) {
             _connection->stream.next_layer ().shutdown (
               boost::asio::ip::tcp::socket::shutdown_both, ec);
             _connection->stream.next_layer ().close (ec);
         }
         _connection->read_message_state.reset ();
+        _connection->handshake_complete = false;
     }
 }
 
@@ -133,13 +133,13 @@ std::size_t ws_transport_t::write_some (const std::uint8_t *data, std::size_t le
 
 void ws_transport_t::async_handshake (int handshake_type, completion_callback_t handler)
 {
-    connection_generation_t *const connection = _connection.get ();
-    if (!connection) {
+    if (!is_open ()) {
         if (handler) {
             handler (boost::asio::error::not_connected, 0);
         }
         return;
     }
+    connection_generation_t *const connection = _connection.get ();
 
     ASIO_DBG_WS ("starting handshake, type=%s", handshake_type == 0 ? "client" : "server");
 
@@ -155,7 +155,9 @@ void ws_transport_t::async_handshake (int handshake_type, completion_callback_t 
         void operator() (const boost::system::error_code &ec) const
         {
             if (!ec) {
-                connection->handshake_complete = true;
+                //  close() may have run after the result was decided.
+                connection->handshake_complete =
+                  connection->stream.next_layer ().is_open ();
                 ASIO_DBG ("WS", "%s handshake complete", side);
             } else {
                 ASIO_DBG ("WS", "%s handshake failed: %s", side, ec.message ().c_str ());

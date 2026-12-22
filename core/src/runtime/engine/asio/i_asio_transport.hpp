@@ -48,8 +48,9 @@ class asio_transport_read_opcode_state_t
 //  - Uses boost::asio::mutable_buffer/const_buffer for efficient buffer handling
 //  - Completion callbacks use a non-allocating trivially copyable struct
 //    carrying a raw function pointer, context pointer, and optional handler_allocator
-//  - Every started operation calls its callback exactly once. close() makes
-//    pending operations complete with an error instead of dropping them.
+//  - Every started operation calls its callback exactly once. close() cancels
+//    pending operations instead of dropping them: each still completes later,
+//    with an error or with a result that was already decided.
 //  - The caller keeps the transport, the buffers and the callback context
 //    alive until every started operation has called back, so an
 //    implementation holds no ownership of its own across an operation

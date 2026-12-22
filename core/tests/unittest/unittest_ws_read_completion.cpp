@@ -2,6 +2,7 @@
 
 #include "../testutil_unity.hpp"
 
+#include "transports/ws/ws_transport.hpp"
 #include "transports/ws/ws_transport_common_internal.hpp"
 
 #include <unity.h>
@@ -14,9 +15,12 @@
 #include <boost/asio/ssl.hpp>
 #include <boost/beast/websocket/ssl.hpp>
 #include "../certs/test_certs.hpp"
+#include "transports/tls/wss_transport.hpp"
 #endif
 
+#include <cerrno>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -376,7 +380,6 @@ void test_buffered_reads_stop_until_resubmitted ()
     TEST_ASSERT_TRUE (reader.binary_and_ordered);
 }
 
-#if defined ZLINK_HAVE_ASIO_WSS
 void connect_pair (common::socket_t &receiver_, common::socket_t &sender_,
                    net::io_context &io_)
 {
@@ -384,6 +387,146 @@ void connect_pair (common::socket_t &receiver_, common::socket_t &sender_,
     tcp::acceptor acceptor (io_, tcp::endpoint (net::ip::address_v4::loopback (), 0));
     sender_.connect (acceptor.local_endpoint ());
     acceptor.accept (receiver_);
+}
+
+struct completion_t
+{
+    completion_t () : count (0) {}
+    static void on_complete (void *ctx_, const error_t &ec_, size_t)
+    {
+        completion_t *const self = static_cast<completion_t *> (ctx_);
+        ++self->count;
+        self->error = ec_;
+    }
+    zlink::i_asio_transport::completion_callback_t callback ()
+    {
+        return zlink::i_asio_transport::completion_callback_t (&on_complete, this);
+    }
+    size_t count;
+    error_t error;
+};
+
+//  Every operation on a closed transport completes before the call returns.
+void assert_closed_transport_is_not_connected (zlink::i_asio_transport &transport_)
+{
+    unsigned char byte = 0;
+    const net::const_buffer buffers[] = {net::buffer (&byte, 1), net::buffer (&byte, 1)};
+    completion_t read, empty_read, write, writev, handshake;
+    transport_.async_read_some (&byte, 1, read.callback ());
+    transport_.async_read_some (&byte, 0, empty_read.callback ());
+    transport_.async_write_some (&byte, 1, write.callback ());
+    transport_.async_writev (buffers, 2, writev.callback ());
+    transport_.async_handshake (1, handshake.callback ());
+    completion_t *const all[] = {&read, &empty_read, &write, &writev, &handshake};
+    for (size_t i = 0; i != sizeof (all) / sizeof (all[0]); ++i) {
+        TEST_ASSERT_EQUAL_UINT64 (1, all[i]->count);
+        TEST_ASSERT_TRUE (all[i]->error == net::error::not_connected);
+    }
+    TEST_ASSERT_EQUAL_UINT64 (0, transport_.read_some (&byte, 1));
+    TEST_ASSERT_EQUAL_INT (ENOTCONN, errno);
+    TEST_ASSERT_EQUAL_UINT64 (0, transport_.write_some (&byte, 1));
+    TEST_ASSERT_EQUAL_INT (ENOTCONN, errno);
+}
+
+struct close_result_t
+{
+    bool handshake_finished;
+    uint32_t stage_at_close;
+    error_t error;
+};
+
+//  Run steps_ handlers of the server's handshake, then close the server. The
+//  server has its own io_context, so its handlers are one chain and the step
+//  number names the same point of the handshake in every run.
+template <typename MakeTransport>
+close_result_t close_server_after_steps (MakeTransport make_transport_, size_t steps_)
+{
+    net::io_context server_io, client_io;
+    const auto server = make_transport_ (true);
+    const auto client = make_transport_ (false);
+    {
+        net::io_context connect_io;
+        common::socket_t server_socket (connect_io), client_socket (connect_io);
+        connect_pair (server_socket, client_socket, connect_io);
+        TEST_ASSERT_TRUE (server->open (server_io, server_socket.release ()));
+        TEST_ASSERT_TRUE (client->open (client_io, client_socket.release ()));
+    }
+    completion_t server_done, client_done;
+    client->async_handshake (0, client_done.callback ());
+    server->async_handshake (1, server_done.callback ());
+    for (size_t i = 0; i != steps_ && server_done.count == 0; ++i)
+        TEST_ASSERT_TRUE (zlink_test_wait_until (10000, [&] {
+            client_io.poll ();
+            return server_io.poll_one () != 0;
+        }));
+
+    close_result_t result;
+    result.handshake_finished = server_done.count != 0;
+    result.stage_at_close = server->connection_attempt_handshake_stage ();
+    server->close ();
+    assert_closed_transport_is_not_connected (*server);
+
+    //  The handshake that was still pending completes once and does not make
+    //  the closed transport usable again.
+    server_io.restart ();
+    server_io.run ();
+    TEST_ASSERT_EQUAL_UINT64 (1, server_done.count);
+    assert_closed_transport_is_not_connected (*server);
+    if (result.stage_at_close == ZLINK_CONNECTION_STAGE_TLS)
+        TEST_ASSERT_EQUAL_UINT32 (ZLINK_CONNECTION_STAGE_TLS,
+                                  server->connection_attempt_handshake_stage ());
+    result.error = server_done.error;
+
+    client->close ();
+    client_io.restart ();
+    client_io.run ();
+    TEST_ASSERT_EQUAL_UINT64 (1, client_done.count);
+    return result;
+}
+
+void test_ws_close_rejects_io_at_every_handshake_step ()
+{
+    size_t steps = 0;
+    while (!close_server_after_steps (
+              [] (bool) { return std::make_unique<zlink::ws_transport_t> (); }, steps)
+              .handshake_finished)
+        ++steps;
+    TEST_ASSERT_GREATER_THAN_UINT64 (0, steps);
+}
+
+#if defined ZLINK_HAVE_ASIO_WSS
+void test_wss_close_rejects_io_at_every_handshake_step ()
+{
+    namespace ssl = net::ssl;
+    //  With TLS 1.2 the server's last TLS step is a write. Closing right after
+    //  that write leaves its successful completion queued.
+    ssl::context server_context (ssl::context::tlsv12_server);
+    ssl::context client_context (ssl::context::tlsv12_client);
+    const auto cert = zlink::test_certs::server_cert_pem;
+    const auto key = zlink::test_certs::server_key_pem;
+    server_context.use_certificate_chain (net::buffer (cert, std::strlen (cert)));
+    server_context.use_private_key (net::buffer (key, std::strlen (key)), ssl::context::pem);
+
+    bool websocket_stage_seen = false;
+    error_t previous_error;
+    for (size_t steps = 0;; ++steps) {
+        const close_result_t result = close_server_after_steps (
+          [&] (bool server_) {
+              return std::make_unique<zlink::wss_transport_t> (server_ ? server_context
+                                                                       : client_context);
+          },
+          steps);
+        if (!websocket_stage_seen && result.stage_at_close == ZLINK_CONNECTION_STAGE_WEBSOCKET) {
+            //  The previous run closed with the TLS success queued. It must
+            //  report the close and not start the WebSocket stage.
+            websocket_stage_seen = true;
+            TEST_ASSERT_TRUE (previous_error == net::error::operation_aborted);
+        }
+        if (result.handshake_finished)
+            break;
+        previous_error = result.error;
+    }
+    TEST_ASSERT_TRUE (websocket_stage_seen);
 }
 
 void test_wss_buffered_reads_yield_at_quantum ()
@@ -460,8 +603,10 @@ int main ()
     RUN_SELECTED (test_ping_and_close_preserve_beast_control_path);
     RUN_SELECTED (test_pending_lower_read_cancels_after_turn_returns);
     RUN_SELECTED (test_buffered_reads_stop_until_resubmitted);
+    RUN_SELECTED (test_ws_close_rejects_io_at_every_handshake_step);
 #if defined ZLINK_HAVE_ASIO_WSS
     RUN_SELECTED (test_wss_buffered_reads_yield_at_quantum);
+    RUN_SELECTED (test_wss_close_rejects_io_at_every_handshake_step);
 #endif
 #undef RUN_SELECTED
     const bool matched = !selected || Unity.NumberOfTests == 1;
