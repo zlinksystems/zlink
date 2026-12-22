@@ -1222,6 +1222,12 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         return _monitoringSnapshots.MonitorStatus();
     }
 
+    internal void DeleteReleasedFirstMessage(string spotId, ZLinkAuthoritySnapshot released) =>
+        _instanceSpotActivationTarget?.DeleteReleasedMessage(
+            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId),
+            released
+        );
+
     internal IReadOnlyList<ZLinkInstanceSpotTypeSnapshot> GetInstanceSpotMonitoringSnapshots()
     {
         if (Registration.InstanceSpotFactories.Count == 0)

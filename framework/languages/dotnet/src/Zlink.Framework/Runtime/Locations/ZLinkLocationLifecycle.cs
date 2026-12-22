@@ -44,10 +44,7 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
             execution switch
             {
                 ZLinkActorRuntimeState actor => ActorOwnership.ForgetTrackedAsync(actor, snapshot),
-                ZLinkSpotActivation spot => SpotLocations.ForgetTrackedAsync(
-                    spot.RuntimeSpotId,
-                    snapshot.ObjectGeneration
-                ),
+                ZLinkSpotActivation spot => ForgetDiscardedSpotAsync(spot, snapshot),
                 _ => ValueTask.CompletedTask,
             };
         runtime.ApplyRecoveredAuthorityAsync = (execution, snapshot) =>
@@ -63,6 +60,17 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
                 ),
                 _ => ValueTask.CompletedTask,
             };
+    }
+
+    private async ValueTask ForgetDiscardedSpotAsync(
+        ZLinkSpotActivation spot,
+        ZLinkAuthoritySnapshot snapshot
+    )
+    {
+        await SpotLocations
+            .ForgetTrackedAsync(spot.RuntimeSpotId, snapshot.ObjectGeneration)
+            .ConfigureAwait(false);
+        spot.DeleteReleasedFirstMessage(snapshot);
     }
 
     internal ZLinkActorOwnershipCoordinator ActorOwnership { get; }

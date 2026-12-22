@@ -622,7 +622,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             )
             .ConfigureAwait(false);
 
-        string? savedReference = null;
+        ZLinkAuthoritySnapshot? savedHere = null;
         if (
             read is ZLinkAuthorityReadResult.Found saved
             && saved.Snapshot.Allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
@@ -671,61 +671,62 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                         .ConfigureAwait(false);
             }
 
-            savedReference =
-                saved.Snapshot.ReservedCreation?.RequestContentReference
-                ?? savedAuthority?.ActivationRecovery?.Reference;
+            savedHere = saved.Snapshot;
         }
 
         // One-way activation deadline applies only to recovery and reservation
         // work, not to admission against an already-Ready owner (spec §5).
         return operation.IsRequest
-            ? await ActivateColdAsync(
-                    operation,
-                    key,
-                    requestSource,
-                    savedReference,
-                    metadata,
-                    payload,
-                    cancellationToken
-                )
-                .ConfigureAwait(false)
+            ? await ActivateReleasedAsync(cancellationToken).ConfigureAwait(false)
             : await RunBeforeDeadlineAsync(
-                    deadlineToken =>
-                        ActivateColdAsync(
-                            operation,
-                            key,
-                            requestSource,
-                            savedReference,
-                            metadata,
-                            payload,
-                            deadlineToken
-                        ),
+                    ActivateReleasedAsync,
                     operation.DeadlineUnixMs,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
+
+        // Reserve releases an ended authority first; the message that it kept goes with it.
+        async Task<Task<InstanceSpotActivationTerminal>> ActivateReleasedAsync(
+            CancellationToken activationToken
+        )
+        {
+            try
+            {
+                return await ActivateColdAsync(
+                        operation,
+                        key,
+                        requestSource,
+                        savedHere,
+                        metadata,
+                        payload,
+                        activationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                if (read is ZLinkAuthorityReadResult.Found { Snapshot: var previous })
+                    DeleteReleasedMessage(key, previous);
+            }
+        }
     }
 
     private async Task<Task<InstanceSpotActivationTerminal>> ActivateColdAsync(
         InstanceSpotActivationOperation operation,
         ZLinkAuthorityKey key,
         ZLinkServiceWireCodec.RequestSourceFence requestSource,
-        string? reference,
+        ZLinkAuthoritySnapshot? savedHere,
         Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
         CancellationToken cancellationToken
     )
     {
-        if (reference is not null)
+        if (
+            savedHere is not null
+            && await ReadSavedMessageAsync(key, savedHere, cancellationToken).ConfigureAwait(false)
+                is { } savedRoot
+        )
         {
-            var root = await relocationStore
-                .GetRelocationAsync(reference, cancellationToken)
-                .ConfigureAwait(false);
-            if (root is not ZLinkRelocationReadResult.Found savedRoot)
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.DataLost,
-                    "Stored Instance activation is missing."
-                );
             Pb.InstanceActivationRecoveryV2 prior;
             try
             {
@@ -806,7 +807,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         }
         catch
         {
-            await DeleteStoredMessageAsync().ConfigureAwait(false);
+            await DeleteStoredMessageAsync(stored.Reference).ConfigureAwait(false);
             throw;
         }
         if (reserve is not ZLinkObjectReserveResult.Reserved { Reservation: var reservation })
@@ -817,7 +818,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                     operation.Target.StableType,
                     "spot_type"
                 );
-            await DeleteStoredMessageAsync().ConfigureAwait(false);
+            await DeleteStoredMessageAsync(stored.Reference).ConfigureAwait(false);
             throw ReserveFailure(operation, reserve);
         }
 
@@ -858,7 +859,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 is ZLinkObjectAbortResult.Aborted
                     or ZLinkObjectAbortResult.AlreadyAborted
             )
-                await DeleteStoredMessageAsync().ConfigureAwait(false);
+                await DeleteStoredMessageAsync(stored.Reference).ConfigureAwait(false);
             throw;
         }
 
@@ -928,7 +929,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             // §7.1: Ready keeps the stored message until it is handled, and a reservation until it
             // is released. It goes only when the Store says that neither can point at it.
             if (outcome is { ReservationStands: false })
-                await DeleteStoredMessageAsync().ConfigureAwait(false);
+                await DeleteStoredMessageAsync(stored.Reference).ConfigureAwait(false);
         }
 
         // Ready is committed: the Spot opens and the stored message becomes its first record.
@@ -949,11 +950,81 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 )
                 .ConfigureAwait(false);
         }
+    }
 
-        async ValueTask DeleteStoredMessageAsync() =>
+    private async ValueTask DeleteStoredMessageAsync(string reference) =>
+        await relocationStore
+            .DeleteRelocationAsync(reference, CancellationToken.None)
+            .ConfigureAwait(false);
+
+    /// <summary>
+    /// Location runtime §6.1: deletes the first message that <paramref name="released"/> kept once
+    /// the Store says that this incarnation is gone. Nobody waits for it, because a request and the
+    /// lease renewal call this: a message that stays goes when its retention ends.
+    /// </summary>
+    internal void DeleteReleasedMessage(ZLinkAuthorityKey key, ZLinkAuthoritySnapshot released)
+    {
+        if (StoredMessageReference(released) is { } reference)
+            _ = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
+                Task.Run(() => DeleteReleasedMessageAsync(key, released, reference))
+            );
+    }
+
+    private async Task DeleteReleasedMessageAsync(
+        ZLinkAuthorityKey key,
+        ZLinkAuthoritySnapshot released,
+        string reference
+    )
+    {
+        try
+        {
+            if (await HasEndedAsync(key, released, CancellationToken.None).ConfigureAwait(false))
+                await DeleteStoredMessageAsync(reference).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            ZLinkFrameworkDebugLog.TaskFailure("instance-released-message-delete", error);
+        }
+    }
+
+    private static string? StoredMessageReference(ZLinkAuthoritySnapshot authority) =>
+        authority.Allocation.ObjectKind != ZLinkPlacementObjectKind.InstanceSpot ? null
+        : authority.ReservedCreation is { } pending ? pending.RequestContentReference
+        : ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(authority.Payload.Span, out var payload)
+            ? payload.ActivationRecovery?.Reference
+        : null;
+
+    private async ValueTask<bool> HasEndedAsync(
+        ZLinkAuthorityKey key,
+        ZLinkAuthoritySnapshot incarnation,
+        CancellationToken cancellationToken
+    ) =>
+        await authorityStore.ReadAuthorityAsync(key, cancellationToken).ConfigureAwait(false)
+            is not ZLinkAuthorityReadResult.Found { Snapshot: var current }
+        || current.ObjectGeneration != incarnation.ObjectGeneration;
+
+    // Null when no message is stored. A release may delete it after the authority was read.
+    private async ValueTask<ZLinkRelocationReadResult.Found?> ReadSavedMessageAsync(
+        ZLinkAuthorityKey key,
+        ZLinkAuthoritySnapshot saved,
+        CancellationToken cancellationToken
+    )
+    {
+        if (StoredMessageReference(saved) is not { } reference)
+            return null;
+        if (
             await relocationStore
-                .DeleteRelocationAsync(stored.Reference, CancellationToken.None)
-                .ConfigureAwait(false);
+                .GetRelocationAsync(reference, cancellationToken)
+                .ConfigureAwait(false)
+            is ZLinkRelocationReadResult.Found found
+        )
+            return found;
+        return await HasEndedAsync(key, saved, cancellationToken).ConfigureAwait(false)
+            ? null
+            : throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DataLost,
+                "Stored Instance activation is missing."
+            );
     }
 
     private async ValueTask PublishAsync(
@@ -1378,9 +1449,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 $"Instance Spot '{completedPayload.SpotId}' activation recovery release conflicted.",
                 ZLinkRetryAdvice.RetryAfterBackoff
             );
-        await relocationStore
-            .DeleteRelocationAsync(recoveryReference, CancellationToken.None)
-            .ConfigureAwait(false);
+        await DeleteStoredMessageAsync(recoveryReference).ConfigureAwait(false);
     }
 
     private ZLinkInstanceSpotAuthorityPayload AuthorityPayload(

@@ -2077,6 +2077,9 @@ internal abstract partial class ZLinkSpotActivation
                 : "spot_wide"
         );
 
+    internal void DeleteReleasedFirstMessage(ZLinkAuthoritySnapshot released) =>
+        _runtime.TryGetSpotNodeRuntime(NodeRid)?.DeleteReleasedFirstMessage(SpotId, released);
+
     internal ulong SourceNodeLifecycleGeneration =>
         _runtime.GetSpotNodeRuntime(NodeRid).Node.MeshStatus().LifecycleGeneration;
 

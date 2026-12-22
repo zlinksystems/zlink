@@ -250,17 +250,12 @@ public sealed class CreationCommitSettlementTests
         Assert.False(host.HasLocalObject);
         Assert.Equal(0, host.ActiveAdmissions);
         host.AssertFirstMessageNotHandled();
-        // §6.1 leaves a Ready record that still points at its first message to recovery, so the ID
-        // of an Instance Spot is not free at this point.
-        if (kind == Instance)
-        {
-            Assert.Equal(1, host.StoredFirstMessages);
-            return;
-        }
         await host.BeginReleaseWaitAsync();
         host.PassReleaseWait();
         Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
         await host.AssertServesAsync();
+        await host.WaitForNoStoredFirstMessageAsync();
+        host.AssertFirstMessageNotHandled();
     }
 }
 
@@ -375,11 +370,16 @@ internal sealed class SettlementHost : IAsyncDisposable
     {
         if (_kind != "instance")
             return;
+        await WaitForNoStoredFirstMessageAsync();
+        Assert.Equal(1, FirstMessageHandled);
+    }
+
+    internal async Task WaitForNoStoredFirstMessageAsync()
+    {
         using var deadline = new CancellationTokenSource(TestTimeouts.Hang);
         while (StoredFirstMessages != 0 && !deadline.IsCancellationRequested)
             await Task.Delay(20);
         Assert.Equal(0, StoredFirstMessages);
-        Assert.Equal(1, FirstMessageHandled);
     }
 
     private int FirstMessageHandled =>
