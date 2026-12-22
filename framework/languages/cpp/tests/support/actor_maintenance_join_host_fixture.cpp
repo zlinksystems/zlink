@@ -3,6 +3,7 @@
 #include "actor_maintenance_join_host_fixture.hpp"
 #include "actor_maintenance_join_actors.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include <zlink/framework.hpp>
 #include <gtest/gtest.h>
@@ -89,9 +90,9 @@ release_callbacks_t::~release_callbacks_t ()
     {
         std::lock_guard lock (e.mutex);
         e.release_replay_post = true;
-        e.release_replay_prefix = true;
     }
     e.changed.notify_all ();
+    e.release_replay_prefix.complete (fw::result_t<void>::success ());
     e.joined_send_captured.complete (fw::result_t<void>::success ());
     e.release_leave.complete (fw::result_t<void>::success ());
     e.release_join_admission.complete (fw::result_t<void>::success ());
@@ -154,7 +155,8 @@ void configure (host_t &host,
                 int spot_limit,
                 bool application_signaled,
                 entry_kind_t entry,
-                std::optional<int> placement_weight)
+                std::optional<int> placement_weight,
+                std::chrono::milliseconds owner_lease_renew_interval)
 {
     auto &options = host.app.add_zlink_framework ();
     if (follow_duration != default_follow_duration) {
@@ -194,7 +196,11 @@ void configure (host_t &host,
           }
           obs->changed.notify_all ();
       });
-    options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
+    options.configure_locations ().owner_lease_renew_interval = owner_lease_renew_interval;
+    if (owner_lease_renew_interval >= std::chrono::seconds (10)) {
+        options.configure_locations ().owner_lease_ttl =
+          owner_lease_renew_interval * 2 + options.configure_locations ().owner_lease_renew_timeout;
+    }
     options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
     options.add_location_store (store);
     options.add_relocation_store (relocations);
@@ -265,15 +271,6 @@ void configure (host_t &host,
                           hold->release.task ().result ().value ();
                       }
                   }
-                  if (obs->hold_replay_prefix && spot == local_spot
-                      && packet == probe_t::packet_name) {
-                      std::unique_lock lock (obs->mutex);
-                      if (!obs->replay_prefix_entered) {
-                          obs->replay_prefix_entered = true;
-                          obs->changed.notify_all ();
-                          obs->changed.wait (lock, [obs] { return obs->release_replay_prefix; });
-                      }
-                  }
               } else if (obs->joined_sender && !obs->send_after_close
                          && packet == move_t::packet_name && spot == local_spot) {
                   std::unique_lock lock (obs->mutex);
@@ -287,6 +284,24 @@ bool ready (host_t &host)
     const auto deadline = std::chrono::steady_clock::now () + wait_budget;
     while (!host.app.is_ready () && std::chrono::steady_clock::now () < deadline)
         std::this_thread::yield ();
+    return host.app.is_ready ();
+}
+
+bool ready_with_manual_lease_renewal (host_t &host)
+{
+    const auto deadline = std::chrono::steady_clock::now () + wait_budget;
+    while (!host.app.is_ready () && std::chrono::steady_clock::now () < deadline) {
+        auto services = host.app.advanced ().services ().build_provider ();
+        if (auto location = services.get<fw::runtime::location_runtime_t> ();
+            location && location->get ().current_owner_token ().has_value ()) {
+            try {
+                (void) location->get ().renew_owner_lease_once ();
+            }
+            catch (...) {
+            }
+        }
+        std::this_thread::sleep_for (std::chrono::milliseconds (2));
+    }
     return host.app.is_ready ();
 }
 

@@ -862,7 +862,7 @@ Logical Multicast의 remote·local target 수와 target별 결과는 publish 전
 - Source는 자신을 owner로 먼저 기록하지 않고 최초 message가 포함된 activation
   envelope를 선택한 target에 제출한다.
 
-Reserved authority의 process 재시작 후 복원, durable inbox 확정과 Serving gate 개방
+Process 종료 뒤 Reserved authority의 정리, 같은 실행에서의 복원, durable inbox 확정과 Serving gate 개방
 순서의 검증 요구는 [Spot 주소 메시징](06-spot-address-messaging.ko.md)이 소유한다.
 
 ### 8.3 Spot에서 시작한 Channel 호출
