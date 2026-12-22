@@ -902,8 +902,7 @@ test('schema errors name bracketed and empty property names like any other prope
   const int32 = { type: 'int32' };
   const record = { type: 'record', values: int32 };
   const nested = { type: 'record', values: record };
-  const message = (path) =>
-    `framework-json-v1 value '${path}' must be an int32 JSON number.`;
+  const message = (path) => `framework-json-v1 value '${path}' must be an int32 JSON number.`;
   const vectors = [
     [{ '[0': { b: 'x' } }, nested, message('$.[0.b')],
     [{ '': 'x' }, record, message('$.')],
@@ -954,7 +953,10 @@ test('the browser stringifier unboxes primitives of every realm and leaves plain
     Number.prototype.valueOf = valueOf;
   }
   const items = { type: 'array', items: record };
-  assert.equal(loaded.exports.stringifyFrameworkJsonV1([{ a: 1 }, { a: 2 }], items), '[{"a":1},{"a":2}]');
+  assert.equal(
+    loaded.exports.stringifyFrameworkJsonV1([{ a: 1 }, { a: 2 }], items),
+    '[{"a":1},{"a":2}]'
+  );
   assert.equal(calls, 0);
   loaded.exports.stringifyFrameworkJsonV1(new Number(3), number);
   assert.equal(calls, 1);
@@ -1131,7 +1133,8 @@ function legacyRegexParseObjectNumber(token) {
     throw new TypeError('framework-json-v1 only accepts finite JSON numbers.');
   }
   index += match[0].length;
-  const delimiter = text[index++];
+  const delimiter = text[index];
+  if (delimiter === ',' || delimiter === '}') index++;
   if (delimiter !== '}') {
     if (delimiter !== ',') {
       throw new SyntaxError(
@@ -1246,7 +1249,7 @@ test('scanNumber matches legacy NUMBER_TOKEN_PATTERN acceptance, rejection, erro
   assert.deepEqual(mismatches, []);
 });
 
-test('scanner key Set handling isolates deep nesting, consecutive parses, and post-exception reuse', () => {
+test('duplicate name tracking isolates deep nesting, consecutive parses, and post-exception reuse', () => {
   // 1. Deep nesting within a single scan sharing identical property names at every depth
   const deepText = JSON.stringify({
     shared: {
@@ -1274,16 +1277,13 @@ test('scanner key Set handling isolates deep nesting, consecutive parses, and po
     new SyntaxError("framework-json-v1 duplicate property 'dup'.")
   );
 
-  // Inner duplicate detected with exact path via onDuplicateProperty
-  const observedDuplicates = [];
-  wireJson.parseFrameworkJsonV1('{"a":{"b":[{"c":1,"c":2}]}}', {
-    onDuplicateProperty(name, path) {
-      observedDuplicates.push({ name, path });
-    }
-  });
-  assert.deepEqual(observedDuplicates, [{ name: 'c', path: ['a', 'b', '[]'] }]);
+  // Inner duplicate below an array
+  assert.throws(
+    () => wireJson.parseFrameworkJsonV1('{"a":{"b":[{"c":1,"c":2}]}}'),
+    new SyntaxError("framework-json-v1 duplicate property 'c'.")
+  );
 
-  // Schema with >32 properties (indices 32+ have mask === 0 and use the name Set)
+  // Schema with many properties
   const manyProperties = {};
   const manyPayloadEntries = [];
   for (let i = 0; i < 40; i++) {
@@ -1340,7 +1340,7 @@ test('scanner key Set handling isolates deep nesting, consecutive parses, and po
     new SyntaxError("framework-json-v1 property 'poisonCallback' is not allowed.")
   );
 
-  // Every key that was live when an exception unwound scanObject must succeed cleanly now
+  // Every key that was live when an exception unwound the decoder must succeed cleanly now
   assert.deepEqual(
     wireJson.parseFrameworkJsonV1(
       '{"poisonDup":10,"keep":20,"poisonInf":30,"poisonSyntax":40,"poisonCallback":50}'

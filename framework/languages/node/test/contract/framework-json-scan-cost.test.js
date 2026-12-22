@@ -2,38 +2,85 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const frameworkJson = require('../../packages/stream-wire/dist/internal/framework-json-v1');
 
-// The strict pre-scan exists for duplicate property names, finite numbers and
-// the property callback (spec Payload ownership §4). It reads the document
-// through a String wrapper here so every per-character JavaScript read is
-// counted; native searches, slices and the outer JSON.parse are not.
-function parseCountingCharacterReads(text) {
-  let reads = 0;
-  const source = new String(text);
-  const counted = new Proxy(source, {
-    get(target, key) {
-      if (typeof key === 'string' && /^[0-9]+$/u.test(key)) reads += 1;
-      const value = Reflect.get(target, key);
-      return typeof value === 'function' ? value.bind(target) : value;
-    }
-  });
-  const value = frameworkJson.parseFrameworkJsonV1(counted);
-  return { value, reads };
+// The decoder reads a text once (spec Payload ownership §6). JSON.parse may decide a single string
+// token, but it never receives the text again.
+function decodeRecordingJsonParse(t, text, ...args) {
+  const parse = t.mock.method(JSON, 'parse');
+  try {
+    const value = frameworkJson.parseFrameworkJsonV1(text, ...args);
+    return { value, parsed: parse.mock.calls.map((call) => call.arguments[0]) };
+  } finally {
+    parse.mock.restore();
+  }
 }
 
-test('an escape-free string value costs the scan no per-character reads', () => {
-  const short = parseCountingCharacterReads(JSON.stringify({ body: 'x'.repeat(1024) }));
-  const long = parseCountingCharacterReads(JSON.stringify({ body: 'x'.repeat(4096) }));
+test('decoding hands no text to JSON.parse a second time', (t) => {
+  const long = 'x'.repeat(64);
+  const text = `{"id":"7","bodyOfTheLongMessage":"${long}","note":"a\\nb","items":[1,-2.5,1e3,true,null]}`;
+  const schema = {
+    type: 'object',
+    required: ['id'],
+    properties: {
+      id: { type: 'int64' },
+      bodyOfTheLongMessage: { type: 'string' },
+      note: { type: 'string' }
+    }
+  };
+  const wire = {
+    id: '7',
+    bodyOfTheLongMessage: long,
+    note: 'a\nb',
+    items: [1, -2.5, 1000, true, null]
+  };
+  const tokens = [`"${long}"`, '"a\\nb"'];
 
-  assert.deepEqual(short.value, { body: 'x'.repeat(1024) });
-  assert.deepEqual(long.value, { body: 'x'.repeat(4096) });
-  // Only structural tokens are read one by one, so value length does not matter.
-  assert.equal(long.reads, short.reads);
+  const plain = decodeRecordingJsonParse(t, text);
+  assert.deepEqual(plain.value, wire);
+  assert.deepEqual(plain.parsed, tokens);
+
+  const typed = decodeRecordingJsonParse(t, text, {}, schema);
+  assert.deepEqual(typed.value, { id: 7n, bodyOfTheLongMessage: long, note: 'a\nb' });
+  assert.deepEqual(typed.parsed, tokens);
+
+  const revived = decodeRecordingJsonParse(t, text, {}, undefined, (_key, value) => value);
+  assert.deepEqual(revived.value, wire);
+  assert.deepEqual(revived.parsed, tokens);
 });
 
-test('strings after the first backslash still walk their escapes', () => {
-  const escaped = parseCountingCharacterReads('{"a":"x","b":"\\"q\\"","c":"\\u0061"}');
+test('a text costs at most one JSON.parse error for unescaped control characters', (t) => {
+  const parse = t.mock.method(JSON, 'parse');
+  assert.throws(
+    () => frameworkJson.parseFrameworkJsonV1(`[${Array(50).fill('"\n"').join(',')}]`),
+    SyntaxError
+  );
+  assert.equal(parse.mock.callCount(), 1);
+});
 
-  assert.deepEqual(escaped.value, { a: 'x', b: '"q"', c: 'a' });
+test('a long string value costs no per-character reads', (t) => {
+  const reads = (length) => {
+    const body = 'x'.repeat(length);
+    const text = JSON.stringify({ body });
+    const charCodeAt = t.mock.method(String.prototype, 'charCodeAt');
+    let value;
+    try {
+      value = frameworkJson.parseFrameworkJsonV1(text);
+    } finally {
+      charCodeAt.mock.restore();
+    }
+    assert.deepEqual(value, { body });
+    return charCodeAt.mock.callCount();
+  };
+
+  // Only structural tokens and short names are read one by one, so value length does not matter.
+  assert.equal(reads(4096), reads(1024));
+});
+
+test('strings with escapes keep their value and their name', () => {
+  assert.deepEqual(frameworkJson.parseFrameworkJsonV1('{"a":"x","b":"\\"q\\"","c":"\\u0061"}'), {
+    a: 'x',
+    b: '"q"',
+    c: 'a'
+  });
   assert.throws(
     () => frameworkJson.parseFrameworkJsonV1('{"a":"x","b":"\\"","\\u0062":1}'),
     /duplicate property 'b'/
@@ -41,7 +88,7 @@ test('strings after the first backslash still walk their escapes', () => {
   assert.throws(() => frameworkJson.parseFrameworkJsonV1('{"a":"x","b":"\\u"}'), SyntaxError);
 });
 
-test('schema-known properties use no duplicate-name Set, including escaped names', (t) => {
+test('declared properties need no name collection besides the object being built', (t) => {
   const schema = {
     type: 'object',
     required: ['items'],
@@ -55,15 +102,24 @@ test('schema-known properties use no duplicate-name Set, including escaped names
       }
     }
   };
-  const OriginalSet = Set;
   let allocations = 0;
-  t.mock.method(globalThis, 'Set', class extends OriginalSet {
-    constructor(...args) {
-      super(...args);
-      allocations++;
-    }
-  });
-  const value = frameworkJson.parseFrameworkJsonV1('{"items":[{"\\u0069d":1},null,{"id":2}]}', {}, schema);
+  for (const name of ['Set', 'Map']) {
+    t.mock.method(
+      globalThis,
+      name,
+      class extends globalThis[name] {
+        constructor(...args) {
+          super(...args);
+          allocations++;
+        }
+      }
+    );
+  }
+  const value = frameworkJson.parseFrameworkJsonV1(
+    '{"items":[{"\\u0069d":1},null,{"id":2}]}',
+    {},
+    schema
+  );
   assert.equal(allocations, 0);
   assert.deepEqual(value, { items: [{ id: 1 }, null, { id: 2 }] });
   assert.throws(
