@@ -1,5 +1,7 @@
 package systems.zlink.framework.execution;
 
+import systems.zlink.framework.runtime.internal.execution.ZLinkDefaultWorkerBudget;
+
 import java.time.Duration;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -21,9 +23,6 @@ import java.util.concurrent.atomic.AtomicInteger;
  * can run it.
  */
 public final class ZLinkWorkerPool implements AutoCloseable {
-    public static final int DEFAULT_CORE_IO_THREADS = 1;
-    public static final int MIN_DEFAULT_TOTAL_WORKERS = 2;
-    public static final int MIN_DEFAULT_SPLIT_POOL_THREADS = 2;
     private static final AtomicInteger POOL_SEQUENCE = new AtomicInteger();
 
     private final ThreadPoolExecutor executor;
@@ -70,32 +69,8 @@ public final class ZLinkWorkerPool implements AutoCloseable {
         queue.bind(executor, inFlightTasks);
     }
 
-    public static int defaultTotalWorkerBudget(int availableCpus, int coreIoThreads) {
-        return Math.max(MIN_DEFAULT_TOTAL_WORKERS, availableCpus - Math.max(0, coreIoThreads));
-    }
-
-    public static int defaultCompletionThreads(int availableCpus, int coreIoThreads) {
-        int budget = defaultTotalWorkerBudget(availableCpus, coreIoThreads);
-        return Math.max(
-                MIN_DEFAULT_SPLIT_POOL_THREADS,
-                Math.min(budget - MIN_DEFAULT_SPLIT_POOL_THREADS, budget / 4));
-    }
-
-    public static int defaultCompletionThreads() {
-        return defaultCompletionThreads(
-                Runtime.getRuntime().availableProcessors(), DEFAULT_CORE_IO_THREADS);
-    }
-
-    public static int defaultMaxThreads(int availableCpus, int coreIoThreads) {
-        int budget = defaultTotalWorkerBudget(availableCpus, coreIoThreads);
-        return Math.max(
-                MIN_DEFAULT_SPLIT_POOL_THREADS,
-                budget - defaultCompletionThreads(availableCpus, coreIoThreads));
-    }
-
     public static int defaultMaxThreads() {
-        return defaultMaxThreads(
-                Runtime.getRuntime().availableProcessors(), DEFAULT_CORE_IO_THREADS);
+        return ZLinkDefaultWorkerBudget.defaultMaxThreads();
     }
 
     /** Submits a task for execution after any work already waiting for a worker. */
