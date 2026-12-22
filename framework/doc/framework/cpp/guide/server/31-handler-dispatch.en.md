@@ -156,7 +156,7 @@ object with a lifetime of its own, such as a Spot or an Actor.
 | Logical Multicast subscription registered by a Spot | Does not run |
 | STREAM session handler | Does not run |
 
-To treat paths differently, read `context.DispatchKind`. `ChannelSend` and `ChannelRequest`
+To treat paths differently, read `context.DispatchKind`. `channel_send` and `channel_request`
 cover RouteMesh and ClientServer together, so when you need to tell those two apart, read
 `context.MeshName` alongside it — RouteMesh and Node direct provide a MeshName; ClientServer and
 Fanout do not.
