@@ -164,10 +164,23 @@ template <typename Case> struct connecter_fixture_t
         context ().stop ();
         run_commands ();
     }
+    //  Deliver until the expected state is reached. The OS may deliver the
+    //  completion of a closed socket later than close() returns (Windows IOCP).
+    template <typename Predicate> void deliver_until (Predicate expected_)
+    {
+        TEST_ASSERT_TRUE (zlink_test_wait_until (delivery_timeout_ms, [&] {
+            deliver ();
+            return expected_ ();
+        }));
+    }
     //  Let the connect succeed, but leave its successful completion queued.
     void succeed_without_delivery ()
     {
         peer.accept ();
+#if defined ZLINK_HAVE_WINDOWS
+        //  The kernel queues the decided success in the completion port, so
+        //  running any handler here would deliver it.
+#else
         //  A local-socket connect succeeds, and queues its completion, at once.
         if (std::string (Case::protocol ()) == "ipc")
             return;
@@ -181,6 +194,7 @@ template <typename Case> struct connecter_fixture_t
         context ().stop ();
         run_commands ();
         TEST_ASSERT_EQUAL_UINT (0, connected);
+#endif
     }
     void run_timer ()
     {
@@ -196,6 +210,7 @@ template <typename Case> struct connecter_fixture_t
         run_commands ();
     }
 
+    static constexpr int delivery_timeout_ms = 3000;
     Case peer;
     zlink::address_t address;
     zlink::socket_base_t *core;
@@ -225,7 +240,7 @@ template <typename Fixture> void terminate_with_connect_outstanding (Fixture &fi
     fixture_.terminate ();
     TEST_ASSERT_EQUAL_UINT (closed + 1, fixture_.closed);
     TEST_ASSERT_TRUE (fixture_.alive);
-    fixture_.deliver ();
+    fixture_.deliver_until ([&] { return !fixture_.alive; });
 }
 
 template <typename Case> void connecting (connecter_fixture_t<Case> &fixture_)
@@ -239,7 +254,7 @@ template <typename Case> void after_timeout (connecter_fixture_t<Case> &fixture_
     TEST_ASSERT_EQUAL_UINT (1, fixture_.closed);
     fixture_.terminate ();
     TEST_ASSERT_TRUE (fixture_.alive);
-    fixture_.deliver ();
+    fixture_.deliver_until ([&] { return !fixture_.alive; });
     TEST_ASSERT_EQUAL_UINT (0, fixture_.retried);
 }
 
@@ -251,7 +266,7 @@ template <typename Case> void reconnecting (connecter_fixture_t<Case> &fixture_)
     fixture_.run_timer ();
     TEST_ASSERT_EQUAL_UINT (1, fixture_.closed);
     TEST_ASSERT_EQUAL_UINT (0, fixture_.retried);
-    fixture_.deliver ();
+    fixture_.deliver_until ([&] { return fixture_.retried != 0; });
     TEST_ASSERT_EQUAL_UINT (0, fixture_.connected);
     TEST_ASSERT_EQUAL_UINT (1, fixture_.retried);
     fixture_.run_timer ();
@@ -263,11 +278,11 @@ template <typename Case> void reconnecting (connecter_fixture_t<Case> &fixture_)
 template <typename Case> void connected (connecter_fixture_t<Case> &fixture_)
 {
     fixture_.succeed_without_delivery ();
-    fixture_.deliver ();
+    fixture_.deliver_until ([&] { return fixture_.connected != 0; });
     TEST_ASSERT_EQUAL_UINT (1, fixture_.connected);
     TEST_ASSERT_EQUAL_UINT (0, fixture_.closed);
     fixture_.terminate ();
-    fixture_.deliver ();
+    fixture_.deliver_until ([&] { return !fixture_.alive; });
 }
 }
 
