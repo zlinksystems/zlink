@@ -336,13 +336,13 @@ sequenceDiagram
     R-->>R: Expose RID, reply token, and payload through router_recv_part
     R->>R: Resolve internal sequence N from reply token
     R->>R: Attach reply kind and sequence N to first reply payload
-    R->>R: Select reply pipe by routing_id and peer type (local key)
+    R->>R: Select reply pipe by the token's transport pair and peer type
     R->>D: [REPLY + sequence N][application reply payload]
     D->>D: Match pending[seq=N] → enqueue REQUEST completion
 ```
 
 In this diagram, the header layout visible on the wire is the contract defined by the kind and sequence
-rules above. `routing_id` is a local selection key, not a reply wire part. Source-RID reply routing and current-pipe selection follow [Socket Request and reply](../socket/README.en.md#request-and-reply). Pending matching and completion enqueue are implementation details in [§9 Internals](#9-internal-structure).
+rules above. `routing_id` is not a reply wire part; it is used to validate the token. The transport pair a reply goes to follows [Socket Request and reply](../socket/README.en.md#request-and-reply). Pending matching and completion enqueue are implementation details in [§9 Internals](#9-internal-structure).
 
 ## 6. Relationship to transport routing_id
 
@@ -492,7 +492,7 @@ removes the pending correlation enqueues the REQUEST completion; the late loser 
 
 An inbound request stores its reply target according to the public receive role.
 
-- `ROUTER`: socket-local public reply token → source logical RID and wire sequence
+- `ROUTER`: socket-local public reply token → source logical RID, transport pair, and wire sequence
 
 [§10 Verification requirements](#10-implementation-and-contract-test-verification-requirements)
 owns the completion rules: completion by the first reply, timeout, ignoring duplicate
