@@ -252,7 +252,7 @@ def fanout_aggregate(cell: Path, config: dict, originals: dict, owners: list[str
 
 
 def aggregate(cell: Path, config: dict, client_files: list[str], server_files: list[str], issues: list[dict], owners: list[str],
-              aggregation: str = "echo", binding: dict | None = None) -> dict:
+              aggregation: str = "echo", binding: dict | None = None, deferred: bool = False) -> dict:
     originals = {}
     templates = {}
     for name in client_files + server_files:
@@ -390,6 +390,8 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
     }
     if binding is not None:
         attach_binding_comparison(result, binding)
+    if deferred:
+        result["bindingComparisonDeferred"] = True
     write_json(cell / "result.json", result)
     summary = {key: result[key] for key in ("schemaVersion", "runId", "cellId", "scenario", "status", "baselineEligible", "reasons", "metricOwners", "ownerWindows")}
     summary.update({"payloadSize": config["workload"]["payloadSize"], "topology": config["topology"],
@@ -402,6 +404,8 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
                     "nullReasons": {key: value for key, value in reasons.items() if key.startswith("/metrics/latency.")}})
     if binding is not None:
         summary["bindingComparison"] = result["bindingComparison"]
+    if deferred:
+        summary["bindingComparisonDeferred"] = True
     write_json(cell / "summary.json", summary)
     head = f"{config['scenario']} payload={config['workload']['payloadSize']} topology={config['topology']} status={status} baselineEligible={result['baselineEligible']}"
     tail = (f"publishOps/s={metrics.get('fanout.publishOpsPerSec')} deliveryOps/s={metrics.get('fanout.deliveryOpsPerSec')} deliveryRatio={metrics.get('fanout.deliveryRatio')}" if ps else

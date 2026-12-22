@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from itertools import groupby
 
 from perf_stream_contract import await_line, process, test_env
 
@@ -55,12 +56,15 @@ def main():
         assert markers == b"BQV", markers
         print("backpressured reply preserved routing id, token, multipart payload and queue order")
     if scenario == "timeouts":
+        order = bytes(event for event, _ in groupby(event for event in events
+                                                    if event in b"APFRXY"))
         print(f"300 ms delay: active successes={before.count(b'S')}, "
-              f"active timeouts={before.count(b'T')}, paced timeouts={after.count(b'T')}")
-        assert b"X" in before and b"Y" in after
+              f"active timeouts={before.count(b'T')}, paced timeouts={after.count(b'T')}, "
+              f"markers={order!r}")
+        assert b"X" in before and b"Y" in after, f"markers={order!r}"
         assert b"T" in after
         assert b"S" in before and b"T" not in before
-    assert bool(paced) and (b"D" in events) == (scenario == "delay")
+    assert events.count(b"P") == 1 and (b"D" in events) == (scenario == "delay")
     assert b"A" not in after
     assert before.count(b"F") == before.count(b"R") == 1
     assert b"F" not in after and b"R" not in after
