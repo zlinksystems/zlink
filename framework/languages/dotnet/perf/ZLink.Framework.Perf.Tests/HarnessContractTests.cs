@@ -318,7 +318,7 @@ public sealed class HarnessContractTests
         Assert.True(measurement.Start(Trigger(measurement, "warmup", "0"), scenario.RunAsync).accepted);
         await firstIssued.Task.WaitAsync(TimeSpan.FromSeconds(2));
         var advanced =
-            await Task.WhenAny(secondIssued.Task, Task.Delay(200)) == secondIssued.Task;
+            await Task.WhenAny(secondIssued.Task, Task.Delay(5_000)) == secondIssued.Task;
         try
         {
             Assert.True(
@@ -592,7 +592,7 @@ public sealed class HarnessContractTests
         Assert.True(measurement.Start(Trigger(measurement, "warmup", "0"), scenario.RunAsync).accepted);
         await firstIssued.Task.WaitAsync(TimeSpan.FromSeconds(2));
         var advanced =
-            await Task.WhenAny(secondIssued.Task, Task.Delay(200)) == secondIssued.Task;
+            await Task.WhenAny(secondIssued.Task, Task.Delay(5_000)) == secondIssued.Task;
         try
         {
             Assert.True(
