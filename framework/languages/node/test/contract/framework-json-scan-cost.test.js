@@ -75,6 +75,22 @@ test('a long string value costs no per-character reads', (t) => {
   assert.equal(reads(4096), reads(1024));
 });
 
+test('values that do not match an enum join its names once, for the reported failure', () => {
+  const names = ['first', 'second'];
+  const schema = { type: 'array', items: { type: 'enum', names } };
+  let joins = 0;
+  names.join = (separator) => {
+    joins++;
+    return Array.prototype.join.call(names, separator);
+  };
+
+  assert.throws(
+    () => frameworkJson.parseFrameworkJsonV1(JSON.stringify(Array(50).fill('other')), {}, schema),
+    new TypeError("framework-json-v1 value '$[0]' must be one of first, second.")
+  );
+  assert.equal(joins, 1);
+});
+
 test('strings with escapes keep their value and their name', () => {
   assert.deepEqual(frameworkJson.parseFrameworkJsonV1('{"a":"x","b":"\\"q\\"","c":"\\u0061"}'), {
     a: 'x',
@@ -102,25 +118,17 @@ test('declared properties need no name collection besides the object being built
       }
     }
   };
-  let allocations = 0;
-  for (const name of ['Set', 'Map']) {
-    t.mock.method(
-      globalThis,
-      name,
-      class extends globalThis[name] {
-        constructor(...args) {
-          super(...args);
-          allocations++;
-        }
-      }
-    );
-  }
+  // The decoder records names in an object without a prototype, and only names that are not declared.
+  const create = t.mock.method(Object, 'create');
   const value = frameworkJson.parseFrameworkJsonV1(
     '{"items":[{"\\u0069d":1},null,{"id":2}]}',
     {},
     schema
   );
-  assert.equal(allocations, 0);
+  assert.equal(create.mock.callCount(), 0);
+  frameworkJson.parseFrameworkJsonV1('{"items":[{"id":1,"x":1,"y":2}]}', {}, schema);
+  assert.equal(create.mock.callCount(), 1);
+  create.mock.restore();
   assert.deepEqual(value, { items: [{ id: 1 }, null, { id: 2 }] });
   assert.throws(
     () => frameworkJson.parseFrameworkJsonV1('{"items":[{"id":1,"\\u0069d":2}]}', {}, schema),

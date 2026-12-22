@@ -588,13 +588,14 @@ class JsonDecoder {
     const expected = withoutNullable(schema);
     const failure = checkJsonWireValue(value, expected);
     if (failure !== undefined) {
-      const description =
-        failure === ENUM_WIRE_FAILURE
-          ? `one of ${(expected as Extract<JsonWireSchema, { type: 'enum' }>).names.join(', ')}`
-          : failure;
-      this.failure = new SchemaFailure(
-        (path) => new TypeError(`framework-json-v1 value '${path}' must be ${description}.`)
-      );
+      // Only the first failure of a text is thrown, so the names are joined only for that one.
+      this.failure = new SchemaFailure((path) => {
+        const description =
+          failure === ENUM_WIRE_FAILURE
+            ? `one of ${(expected as Extract<JsonWireSchema, { type: 'enum' }>).names.join(', ')}`
+            : failure;
+        return new TypeError(`framework-json-v1 value '${path}' must be ${description}.`);
+      });
       return value;
     }
     switch (expected.type) {

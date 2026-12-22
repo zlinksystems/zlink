@@ -134,6 +134,23 @@ test('__proto__ and constructor become own properties and keep the prototype', (
   );
 });
 
+test('numbers around the limit of exact digits have the value JSON.parse gives them', () => {
+  for (const text of [
+    '99999999999999.9',
+    '999999999999999',
+    '9999999999999999',
+    '9007199254740993',
+    '9007199254740993.3',
+    '0.1234567890123',
+    '0.12345678901234567',
+    '0.1234567890123456789',
+    '-0.000000000000123',
+    '123456789.123456789'
+  ]) {
+    assert.ok(Object.is(frameworkJson.parseFrameworkJsonV1(text), JSON.parse(text)), text);
+  }
+});
+
 test('a lone surrogate is kept and an unescaped control character is rejected', () => {
   assert.equal(frameworkJson.parseFrameworkJsonV1('"\\ud800"'), '\ud800');
   assert.equal(frameworkJson.parseFrameworkJsonV1('"\ud800"'), '\ud800');

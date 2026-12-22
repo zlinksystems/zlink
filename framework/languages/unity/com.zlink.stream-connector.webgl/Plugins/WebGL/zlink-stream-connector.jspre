@@ -1256,10 +1256,10 @@ var ZlinkStreamConnectorBundle = (() => {
       const expected = withoutNullable(schema);
       const failure = checkJsonWireValue(value, expected);
       if (failure !== void 0) {
-        const description = failure === ENUM_WIRE_FAILURE ? `one of ${expected.names.join(", ")}` : failure;
-        this.failure = new SchemaFailure(
-          (path) => new TypeError(`framework-json-v1 value '${path}' must be ${description}.`)
-        );
+        this.failure = new SchemaFailure((path) => {
+          const description = failure === ENUM_WIRE_FAILURE ? `one of ${expected.names.join(", ")}` : failure;
+          return new TypeError(`framework-json-v1 value '${path}' must be ${description}.`);
+        });
         return value;
       }
       switch (expected.type) {
