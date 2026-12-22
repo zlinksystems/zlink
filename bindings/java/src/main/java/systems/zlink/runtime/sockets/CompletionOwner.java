@@ -237,67 +237,32 @@ final class CompletionOwner implements AutoCloseable {
 
     void submitReply(RoutingId target, long token, List<Message> parts) {
         MemorySegment handle = core.submitHandle();
-        SubmitAttempt attempt = submitPartsAttempt(handle, target, parts,
-            SendFlags.NONE.value(), 0, MemorySegment.NULL, false, false, token);
+        SubmitAttempt attempt = submitPartsAttempt(handle, target, null, null,
+            parts, SendFlags.NONE.value(), 0, MemorySegment.NULL, false, false,
+            token);
         requireSuccess(attempt);
         closeParts(parts);
     }
 
     void submitReplyBytes(byte[] targetBytes, long token, List<Message> parts) {
-        validateRoutingIdBytes(targetBytes);
-        validateParts(parts);
+        Objects.requireNonNull(targetBytes, "value");
         MemorySegment handle = core.submitHandle();
-        NativeScratch scratch = NATIVE_SCRATCH.get();
-        MemorySegment nativeTarget = scratch.target;
-        NativeRoutingIds.writeBytes(nativeTarget, targetBytes);
-        long partSize = NativeLayouts.MESSAGE_LAYOUT.byteSize();
-        MemorySegment nativeParts = scratch.parts(parts.size());
-        int initialized = 0;
-        boolean submitted = false;
-        SubmitAttempt attempt;
-        try {
-            for (; initialized < parts.size(); initialized++) {
-                InternalAccess.messageCopyTo(parts.get(initialized),
-                    nativeParts.asSlice(partSize * initialized, partSize));
-            }
-            submitted = true;
-            attempt = submitNativeReply(handle, nativeTarget, token,
-                nativeParts, parts.size());
-        } finally {
-            if (!submitted && initialized != 0) {
-                NativeMessage.multipartClose(nativeParts, initialized);
-            }
-        }
+        SubmitAttempt attempt = submitPartsAttempt(handle, null, targetBytes,
+            null, parts, SendFlags.NONE.value(), 0, MemorySegment.NULL, false,
+            false, token);
         requireSuccess(attempt);
         closeParts(parts);
     }
 
     void submitReplyBytes(byte[] targetBytes, long token, Message part) {
-        validateRoutingIdBytes(targetBytes);
+        Objects.requireNonNull(targetBytes, "value");
         Objects.requireNonNull(part, "part");
         MemorySegment handle = core.submitHandle();
-        NativeScratch scratch = NATIVE_SCRATCH.get();
-        MemorySegment nativeTarget = scratch.target;
-        NativeRoutingIds.writeBytes(nativeTarget, targetBytes);
-        long partSize = NativeLayouts.MESSAGE_LAYOUT.byteSize();
-        MemorySegment nativeParts = scratch.parts(1);
-        InternalAccess.messageCopyTo(part, nativeParts.asSlice(0, partSize));
-        SubmitAttempt attempt = submitNativeReply(handle, nativeTarget, token,
-            nativeParts, 1);
+        SubmitAttempt attempt = submitPartsAttempt(handle, null, targetBytes,
+            part, null, SendFlags.NONE.value(), 0, MemorySegment.NULL, false,
+            false, token);
         requireSuccess(attempt);
         part.close();
-    }
-
-    private static SubmitAttempt submitNativeReply(
-            MemorySegment handle, MemorySegment nativeTarget, long replyToken,
-            MemorySegment nativeParts, int partCount) {
-        int rc = Native.reply(handle, nativeTarget, replyToken, nativeParts,
-            partCount);
-        if (rc != SubmitResult.OK.value()) {
-            return classifyFailure(SubmitResult.fromValue(rc), Native.errno(),
-                0L);
-        }
-        return IMMEDIATE_OK;
     }
 
     private static void validateRoutingIdBytes(byte[] targetBytes) {
@@ -335,12 +300,33 @@ final class CompletionOwner implements AutoCloseable {
             MemorySegment handle, RoutingId target, List<Message> originals, int flags,
             int timeoutMs, MemorySegment userContext, boolean completion,
             boolean request, long replyToken) {
-        validateParts(originals);
+        return submitPartsAttempt(handle, target, null, null, originals, flags,
+            timeoutMs, userContext, completion, request, replyToken);
+    }
+
+    private SubmitAttempt submitPartsAttempt(
+            MemorySegment handle, RoutingId target, byte[] targetBytes,
+            Message singlePart, List<Message> originals, int flags,
+            int timeoutMs, MemorySegment userContext, boolean completion,
+            boolean request, long replyToken) {
+        int partCount;
+        if (singlePart != null) {
+            partCount = 1;
+        } else {
+            validateParts(originals);
+            partCount = originals.size();
+        }
         NativeScratch scratch = NATIVE_SCRATCH.get();
-        MemorySegment nativeTarget = target == null ? MemorySegment.NULL
-            : scratch.target;
+        MemorySegment nativeTarget;
         if (target != null) {
+            nativeTarget = scratch.target;
             NativeRoutingIds.write(nativeTarget, target);
+        } else if (targetBytes != null) {
+            validateRoutingIdBytes(targetBytes);
+            nativeTarget = scratch.target;
+            NativeRoutingIds.writeBytes(nativeTarget, targetBytes);
+        } else {
+            nativeTarget = MemorySegment.NULL;
         }
         MemorySegment idOut = completion ? scratch.id : MemorySegment.NULL;
         if (completion) {
@@ -350,30 +336,36 @@ final class CompletionOwner implements AutoCloseable {
         // Stage native headers together. zlink_msg_copy shares large
         // payload storage by refcount and avoids a Message/Arena pair per
         // part; Core consumes each staged header when it is submitted.
-        MemorySegment nativeParts = scratch.parts(originals.size());
+        MemorySegment nativeParts = scratch.parts(partCount);
         int initialized = 0;
         boolean submitted = false;
         try {
-            for (; initialized < originals.size(); initialized++) {
-                InternalAccess.messageCopyTo(originals.get(initialized),
-                    nativeParts.asSlice(partSize * initialized, partSize));
+            if (singlePart != null) {
+                InternalAccess.messageCopyTo(singlePart,
+                    nativeParts.asSlice(0, partSize));
+                initialized = 1;
+            } else {
+                for (; initialized < partCount; initialized++) {
+                    InternalAccess.messageCopyTo(originals.get(initialized),
+                        nativeParts.asSlice(partSize * initialized, partSize));
+                }
             }
             submitted = true;
             int rc;
             if (!request && replyToken == 0L) {
-                rc = target == null
+                rc = nativeTarget.equals(MemorySegment.NULL)
                     ? Native.send(handle, nativeParts,
-                        originals.size(), flags, userContext, idOut)
+                        partCount, flags, userContext, idOut)
                     : Native.sendRid(handle, nativeTarget,
-                        nativeParts, originals.size(), flags, userContext,
+                        nativeParts, partCount, flags, userContext,
                         idOut);
             } else if (request) {
                 rc = Native.request(handle, nativeTarget,
-                    nativeParts, originals.size(), flags, timeoutMs,
+                    nativeParts, partCount, flags, timeoutMs,
                     userContext, idOut);
             } else {
                 rc = Native.reply(handle, nativeTarget,
-                    replyToken, nativeParts, originals.size());
+                    replyToken, nativeParts, partCount);
             }
             if (rc != SubmitResult.OK.value()) {
                 int errno = Native.errno();
