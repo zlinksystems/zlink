@@ -16,6 +16,7 @@ import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.actors.ZLinkActorManager;
+import systems.zlink.framework.configuration.ZLinkMeshObjectServerBuilder;
 import systems.zlink.framework.handlers.ZLinkPacket;
 import systems.zlink.framework.handlers.ZLinkSpotActorRequest;
 import systems.zlink.framework.handlers.ZLinkSpotActorSend;
@@ -62,6 +63,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 
 final class StreamSessionTest {
@@ -783,6 +785,12 @@ final class StreamSessionTest {
     }
 
     static ZLinkFrameworkRuntime startActorRelayRuntime(Class<? extends ZLinkSession> sessionType) {
+        return startActorRelayRuntime(sessionType, (options, objects) -> {});
+    }
+
+    static ZLinkFrameworkRuntime startActorRelayRuntime(
+            Class<? extends ZLinkSession> sessionType,
+            BiConsumer<DefaultZLinkFrameworkOptions, ZLinkMeshObjectServerBuilder> additions) {
         Zlink.version();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch()
@@ -800,6 +808,7 @@ final class StreamSessionTest {
                             PlayerActor.class,
                             PlayerActorFactory.class,
                             factory -> factory.disableRelocation());
+            additions.accept(options, node.objects().server());
         }
         {
             var stream = options.addStreamNode("gateway");
