@@ -129,8 +129,8 @@ void spot_context_state_t::close_now (
     // The Close ends its reservation in the same lane turn that takes the
     // merged requests, so every merged request receives this result.
     const auto token = start.token;
-    auto settle = [self = shared_from_this (), owner, done, token,
-                   kind = start.kind] (result_t<bool> result) {
+    auto settle = [self = shared_from_this (), owner, done, token, reason,
+                   kind = start.kind] (result_t<bool> result, bool closing_failed = false) {
         auto merged = owner->lane
                         .run ([&] {
                             self->clear_close_reservation_core (token);
@@ -143,7 +143,12 @@ void spot_context_state_t::close_now (
                 metrics.updown ("zlink.spot.count", "{spot}", -1,
                                 {{"mesh_name", owner->snapshot.name}, {"spot_kind", kind}});
         }
-        done (result);
+        // A failed OnClosing does not change the Close result (Spot address
+        // messaging §7 step 2), but Host shutdown ends with TeardownFailed
+        // (Spot-Actor membership §5), so only its own request receives false.
+        const bool shutdown_failed =
+          closing_failed && result && reason == spot_close_reason_t::host_shutdown;
+        done (shutdown_failed ? result_t<bool>::success (false) : result);
         for (auto &waiter : merged)
             waiter (result);
     };
@@ -179,7 +184,7 @@ void spot_context_state_t::run_local_close_steps (
   std::function<task_t<bool> ()> release,
   std::function<task_t<authority_snapshot_t> ()> reincarnate,
   std::function<task_t<bool> (const authority_snapshot_t &)> discard_reincarnation,
-  runtime::host::spot_close_done_t done,
+  local_close_done_t done,
   detail::task_scheduler_t resume,
   spot_close_reason_t reason,
   std::shared_ptr<spot_serial_executor_t::preparation_t> operation,
@@ -241,9 +246,10 @@ void spot_context_state_t::run_local_close_steps (
     };
     // Steps 3 and 4: OnClosing once, local cleanup, then the fenced release.
     auto finish = [self = shared_from_this (), owner, token, release = std::move (release),
-                   reincarnate = std::move (reincarnate), done,
+                   reincarnate = std::move (reincarnate),
                    discard_reincarnation = std::move (discard_reincarnation), resume, reason,
-                   operation, deadline, cleanup_cancellation] () mutable {
+                   operation, deadline,
+                   cleanup_cancellation] (runtime::host::spot_close_done_t done) mutable {
         const bool sealed =
           owner->lane.run ([&] { return self->close_reservation == token && self->closed; }).get ();
         if (!sealed) {
@@ -409,9 +415,12 @@ void spot_context_state_t::run_local_close_steps (
           });
     };
     auto after_closing = [self = shared_from_this (), owner, reason, finish, done, resume,
-                          member_disposal] () mutable {
+                          member_disposal] (bool closing_failed) mutable {
+        runtime::host::spot_close_done_t report = [done, closing_failed] (result_t<bool> result) {
+            done (std::move (result), closing_failed);
+        };
         if (reason != spot_close_reason_t::host_shutdown) {
-            finish ();
+            finish (std::move (report));
             return;
         }
         // Host relocation §14: keep membership through OnClosing, then use
@@ -446,16 +455,17 @@ void spot_context_state_t::run_local_close_steps (
                 co_return true;
             },
             resume),
-          resume, [finish, done] (result_t<bool> result) mutable {
+          resume, [finish, report] (result_t<bool> result) mutable {
               if (!result) {
-                  done (std::move (result));
+                  report (std::move (result));
                   return;
               }
-              finish ();
+              finish (std::move (report));
           });
     };
     owner->lane.run ([&] { closed = reason; }).get ();
     cancel_timers ();
+    bool closing_failed = false;
     try {
         const auto instance = spot_instance;
         auto on_closing =
@@ -470,16 +480,17 @@ void spot_context_state_t::run_local_close_steps (
                   if (!result)
                       report_spot_close_diagnostic (owner, std::string (self->spot_id),
                                                     "on_closing_failed", result.exception ());
-                  after_closing ();
+                  after_closing (!result);
               });
             return;
         }
     }
     catch (...) {
+        closing_failed = true;
         report_spot_close_diagnostic (owner, std::string (spot_id), "on_closing_failed",
                                       std::current_exception ());
     }
-    after_closing ();
+    after_closing (closing_failed);
 }
 
 void report_spot_close_diagnostic (const std::shared_ptr<spot_node_builder_state_t> &owner,

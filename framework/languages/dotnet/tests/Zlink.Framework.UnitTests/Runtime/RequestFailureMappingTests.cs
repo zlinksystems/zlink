@@ -131,8 +131,17 @@ public sealed class RequestFailureMappingTests
     {
         var parts = ZLinkSpotReplyEnvelope.EncodeErrorParts(
             "spot",
-            "Lookup",
-            "correlation",
+            new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Request,
+                "spot",
+                "Lookup",
+                ZLinkEnvelopeCodec.DefaultContentType,
+                "correlation",
+                null,
+                null,
+                null,
+                null
+            ),
             new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Rejected, "draining")
         );
         try

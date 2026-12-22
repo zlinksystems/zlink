@@ -120,7 +120,7 @@ capacity를 기다린다는 사실뿐이며, 대기 시간만으로 어디에서
 한 상대와 연결하면 두 개의 경로를 만든다.
 
 **Application 연결**은 일반 message와 request뿐 아니라 Framework heartbeat, topology,
-relocation과 service-wire `sendReady` kind `12`를 나른다. 이 Framework control은 이 연결의 FIFO에
+relocation과 service-wire `SendReady` kind `12`를 나른다. 이 Framework control은 이 연결의 FIFO에
 남는다.
 
 **Reply 연결**은 이미 보낸 request의 최종 reply와 error reply를 나르며 Framework의
