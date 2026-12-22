@@ -478,7 +478,10 @@ test('sending before start fails InvalidOperation, after dispose fails ShuttingD
   assert.equal(hostRouterCreations, 1, 'no ROUTER recreated after dispose');
 });
 
-test('router monitor drains once per wakeup batch (not per message) and drains in maintenance drainSocketMonitors', async () => {
+test('router monitor drains once per wakeup batch (not per message) and drains in maintenance drainSocketMonitors', async (t) => {
+  // A receive batch also ends after 2 ms; a stopped clock leaves the ten messages in one batch.
+  const now = performance.now();
+  t.mock.method(performance, 'now', () => now);
   let nativeMonitorRecvCalls = 0;
   const monitor = wrapMonitorSocket({
     close() {},

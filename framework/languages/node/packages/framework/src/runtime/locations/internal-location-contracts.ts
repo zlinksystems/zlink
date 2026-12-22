@@ -39,6 +39,7 @@ import type { AuthorityAggregateMarker, AuthorityRelocation } from './authority-
 export type { AuthorityRelocation } from './authority-relocation-record';
 
 export type ZLinkAuthoritySnapshot = AuthorityContract.ZLinkAuthoritySnapshot & {
+  /** Present only while the aggregate that holds this record is Preparing or Prepared. */
   readonly aggregateMarker?: Pick<AuthorityAggregateMarker, 'aggregateId' | 'aggregateGeneration'>;
   readonly relocation?: AuthorityRelocation;
 };
