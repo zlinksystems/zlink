@@ -648,38 +648,29 @@ public final class Received implements AutoCloseable {
         return new ReplyBuilder();
     }
 
-    private void submitReply(List<Message> parts, SendFlags flags) {
+    private void submitReply(Message singlePart, List<Message> parts,
+                             SendFlags flags) {
         Objects.requireNonNull(flags, "flags");
+        if (singlePart == null) {
+            Objects.requireNonNull(parts, "parts");
+        }
         if (!hasReplyToken
             || (replySender == null && routedReplySender == null)) {
             throw new ZlinkSubmitException(SubmitResult.INVALID_STATE);
         }
         try {
             if (routedReplySender != null && routingIdBytes != null) {
-                routedReplySender.submit(routingIdBytes, replyTokenValue,
-                    Objects.requireNonNull(parts, "parts"));
+                if (singlePart != null) {
+                    routedReplySender.submit(routingIdBytes, replyTokenValue,
+                        singlePart);
+                } else {
+                    routedReplySender.submit(routingIdBytes, replyTokenValue,
+                        parts);
+                }
                 return;
             }
-            replySender.accept(Objects.requireNonNull(parts, "parts"),
-                flags);
-        } catch (IllegalStateException ex) {
-            throw new ZlinkSubmitException(SubmitResult.TERMINATED);
-        }
-    }
-
-    private void submitReplySingle(Message part, SendFlags flags) {
-        Objects.requireNonNull(flags, "flags");
-        Objects.requireNonNull(part, "part");
-        if (!hasReplyToken
-            || (replySender == null && routedReplySender == null)) {
-            throw new ZlinkSubmitException(SubmitResult.INVALID_STATE);
-        }
-        try {
-            if (routedReplySender != null && routingIdBytes != null) {
-                routedReplySender.submit(routingIdBytes, replyTokenValue, part);
-                return;
-            }
-            replySender.accept(List.of(part), flags);
+            replySender.accept(
+                singlePart != null ? List.of(singlePart) : parts, flags);
         } catch (IllegalStateException ex) {
             throw new ZlinkSubmitException(SubmitResult.TERMINATED);
         }
@@ -794,11 +785,7 @@ public final class Received implements AutoCloseable {
             if (singlePart == null && (parts == null || parts.isEmpty()))
                 throw new IllegalArgumentException("at least one message required");
             submitted = true;
-            if (parts == null) {
-                submitReplySingle(singlePart, SendFlags.NONE);
-            } else {
-                submitReply(parts, SendFlags.NONE);
-            }
+            submitReply(singlePart, parts, SendFlags.NONE);
         }
 
         private void ensureNotSubmitted() {
