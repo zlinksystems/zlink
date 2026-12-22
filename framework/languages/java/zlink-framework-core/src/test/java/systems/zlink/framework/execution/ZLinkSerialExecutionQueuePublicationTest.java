@@ -123,7 +123,7 @@ final class ZLinkSerialExecutionQueuePublicationTest {
                                         task -> {
                                             posting.countDown();
                                             try {
-                                                assertTrue(proceed.await(5, TimeUnit.SECONDS));
+                                                assertTrue(proceed.await(30, TimeUnit.SECONDS));
                                             } catch (InterruptedException interrupted) {
                                                 Thread.currentThread().interrupt();
                                                 throw new IllegalStateException(interrupted);
@@ -146,42 +146,36 @@ final class ZLinkSerialExecutionQueuePublicationTest {
                             }
                         });
         assertTrue(posting.await(5, TimeUnit.SECONDS));
-        Thread receiver =
-                Thread.ofPlatform()
-                        .daemon(true)
-                        .start(
-                                () -> {
-                                    try {
-                                        if (terminal) {
-                                            Runnable drain = tasks.poll(5, TimeUnit.SECONDS);
-                                            assertTrue(drain != null);
-                                            drain.run();
-                                        } else {
-                                            try (var ignored =
-                                                    ZLinkApplicationJobContext.enter(ingress)) {
-                                                serial.enqueue(
-                                                        () ->
-                                                                CompletableFuture.completedFuture(
-                                                                        null),
-                                                        null);
-                                            }
-                                        }
-                                        enqueued.complete(null);
-                                    } catch (InterruptedException interrupted) {
-                                        Thread.currentThread().interrupt();
-                                        enqueued.completeExceptionally(interrupted);
-                                    } catch (RuntimeException | Error failure) {
-                                        enqueued.completeExceptionally(failure);
+        Thread.ofPlatform()
+                .daemon(true)
+                .start(
+                        () -> {
+                            try {
+                                if (terminal) {
+                                    Runnable drain = tasks.poll(5, TimeUnit.SECONDS);
+                                    assertTrue(drain != null);
+                                    drain.run();
+                                } else {
+                                    try (var ignored = ZLinkApplicationJobContext.enter(ingress)) {
+                                        serial.enqueue(
+                                                () -> CompletableFuture.completedFuture(null),
+                                                null);
                                     }
-                                });
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (receiver.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
-            Thread.onSpinWait();
-        }
-        assertEquals(Thread.State.BLOCKED, receiver.getState());
+                                }
+                                enqueued.complete(null);
+                            } catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                                enqueued.completeExceptionally(interrupted);
+                            } catch (RuntimeException | Error failure) {
+                                enqueued.completeExceptionally(failure);
+                            }
+                        });
+        // The publisher is still stopped inside its publication here. The receiver finishes only
+        // if it needs nothing that the publisher holds.
+        enqueued.get(5, TimeUnit.SECONDS);
+        assertFalse(posted.isDone());
         proceed.countDown();
         posted.get(5, TimeUnit.SECONDS);
-        enqueued.get(5, TimeUnit.SECONDS);
         var quiescent = serial.awaitQuiescence().toCompletableFuture();
         while (!quiescent.isDone()) {
             Runnable task = tasks.poll(5, TimeUnit.SECONDS);
