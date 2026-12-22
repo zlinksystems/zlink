@@ -43,20 +43,19 @@ std::atomic<const host_state_t *> &published_state ()
 }
 
 // Readers may still hold a state or executor pointer they loaded before a
-// shutdown; both stay allocated (drained, without threads) for the process.
-// On ws2 (glibc, tcache disabled), 256 open/close cycles after warmup
-// retained about 1433, 1501, or 1656 heap bytes per cycle with 1, 4, or
-// 12 workers, including retained container capacity and dispatcher state.
+// shutdown; both stay allocated (drained, without threads) for the process
+// lifetime so LIFO atexit destruction on Windows cannot destroy them before
+// callers or static-storage owners finish.
 std::vector<std::unique_ptr<host_state_t>> &retired_states ()
 {
-    static std::vector<std::unique_ptr<host_state_t>> states;
-    return states;
+    static auto *states = new std::vector<std::unique_ptr<host_state_t>> ();
+    return *states;
 }
 
 std::vector<std::unique_ptr<coroutine_executor_t>> &retired_executors ()
 {
-    static std::vector<std::unique_ptr<coroutine_executor_t>> executors;
-    return executors;
+    static auto *executors = new std::vector<std::unique_ptr<coroutine_executor_t>> ();
+    return *executors;
 }
 
 std::unique_ptr<coroutine_executor_t> &executor_instance ()
@@ -238,7 +237,6 @@ void configure_handler_coroutine_executor (std::size_t worker_count,
     std::unique_ptr<coroutine_executor_t> stopped_executor;
     {
         std::lock_guard lock (executor_mutex ());
-        ++executor_owner_count ();
         auto &executor = executor_instance ();
         if (executor_shutdown_requested () && executor) {
             executor_fast_path ().store (nullptr, std::memory_order_release);
@@ -252,6 +250,7 @@ void configure_handler_coroutine_executor (std::size_t worker_count,
             auto &configured = ensure_executor_locked ();
             configured.bind_completion_dispatcher (std::move (dispatcher));
         }
+        ++executor_owner_count ();
         publish_state_locked ();
     }
     retire_executor (std::move (stopped_executor));
