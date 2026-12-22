@@ -102,8 +102,10 @@ struct offload_executor_test_access_t
 {
     static std::size_t assign_and_wake (offload_executor_t &pool, offload_executor_t::turns_t work)
     {
+        // Declared before the lock so that retired workers join outside the mutex.
+        offload_executor_t::retired_worker_joiner_t retired;
         std::lock_guard lock (pool._mutex);
-        pool.push_batch_locked (work);
+        pool.push_batch_locked (work, retired.workers);
         std::size_t woken = 0;
         while (auto worker = pool.assign_worker_locked (nullptr)) {
             worker->ready.notify_one ();
@@ -114,10 +116,11 @@ struct offload_executor_test_access_t
 
     static void verify_work_after_reserved_batch (offload_executor_t &pool)
     {
+        offload_executor_t::retired_worker_joiner_t retired;
         std::lock_guard lock (pool._mutex);
         offload_executor_t::turns_t work;
         work.emplace_back ([] {});
-        pool.push_batch_locked (work);
+        pool.push_batch_locked (work, retired.workers);
         auto batch_worker = pool.assign_worker_locked (nullptr);
         assert (batch_worker);
         pool._queue.push_back ({std::function<void ()> ([] {}), std::nullopt, true});

@@ -20,6 +20,8 @@ if _RUNNER_DIR not in sys.path:
 from cpuset import CpusetMismatchError, parse_role_cpusets, taskset_command, verify_process_cpuset  # noqa: E402
 
 LANGUAGES = ("cpp", "dotnet", "node", "java", "kotlin")
+TARGET_HANDLINGS = ("receive-thread", "workers")
+TARGET_HANDLING_FILE = Path(__file__).with_name("target_handling.json")
 PEER_METRIC_FIELDS = ("peerMeasurementSeconds", "peerCpuCores", "peerFramesReceived",
                       "peerFramesTotal",
                       "peerBytesReceived", "peerFramesPerSecond", "peerBytesPerSecond")
@@ -33,6 +35,12 @@ def drain_timeout_ms():
     return int(match.group(1))
 
 
+def configured_target_handling(language, mode):
+    """The structure fixed for this language and mode; None when its target takes no handling argument."""
+    modes = json.loads(TARGET_HANDLING_FILE.read_text()).get(language)
+    return None if modes is None else modes[mode]
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--language", choices=LANGUAGES, required=True)
@@ -41,6 +49,8 @@ def parse_args(argv=None):
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--build-provenance", type=Path, required=True)
     parser.add_argument("--mode", choices=("send", "request"), required=True)
+    parser.add_argument("--target-handling", choices=TARGET_HANDLINGS,
+                        help=f"target structure (default: {TARGET_HANDLING_FILE.name})")
     parser.add_argument("--payload-size", type=int, choices=(1024, 4096), required=True)
     parser.add_argument("--concurrency", type=int, required=True)
     parser.add_argument("--warmup-seconds", type=int, required=True)
@@ -56,6 +66,10 @@ def parse_args(argv=None):
     for path in (args.launcher, args.binary, args.build_provenance, args.peer_binary):
         if not path.is_file():
             parser.error(f"missing executable or provenance: {path}")
+    configured = configured_target_handling(args.language, args.mode)
+    if configured is None and args.target_handling is not None:
+        parser.error(f"the {args.language} target takes no handling argument")
+    args.target_handling = args.target_handling or configured
     return args
 
 
@@ -104,6 +118,36 @@ def runtime_provenance(args, build, ready):
 
 def role_provenance(artifact, runtime):
     return {**runtime, "sourceFile": str(artifact.resolve()), "artifactSha256": sha256(artifact)}
+
+
+def target_handling_fields(args, target):
+    """The structure the target reports, which must be the requested one."""
+    if args.target_handling is None:
+        return {}
+    fields = {key: target[key] for key in ("targetHandling", "targetWorkers", "targetQueueLimit")}
+    if fields["targetHandling"] != args.target_handling:
+        raise ValueError("artifact targetHandling does not match the requested cell")
+    workers, limit = fields["targetWorkers"], fields["targetQueueLimit"]
+    if args.target_handling == "receive-thread":
+        valid = type(workers) is int and workers == 0 and limit is None
+    else:
+        valid = type(workers) is int and workers > 0 and type(limit) is int and limit > 0
+    if not valid:
+        raise ValueError("artifact targetWorkers or targetQueueLimit does not fit targetHandling")
+    return fields
+
+
+def cpu_seconds_per_operation(observation, target):
+    """Each role's CPU seconds in its measured span, per message it finished in that span."""
+    source_cpu = observation.get("sourceCpuSeconds")
+    if type(source_cpu) not in (int, float) or not 0 <= source_cpu < float("inf"):
+        raise ValueError("artifact sourceCpuSeconds must be finite and nonnegative")
+    if target["peerFramesReceived"] <= 0:
+        raise ValueError("artifact peerFramesReceived must be positive")
+    return {"cpuSecondsPerOperation": {
+        "source": source_cpu / observation["completed"],
+        "target": target["peerCpuCores"] * target["peerMeasurementSeconds"] / target["peerFramesReceived"],
+    }}
 
 
 def result_from_artifacts(args, command, source_artifact, target_artifact, source_runtime, target_runtime):
@@ -170,6 +214,8 @@ def result_from_artifacts(args, command, source_artifact, target_artifact, sourc
     result["targetSendHwmBytes"] = target["sendHwmBytes"]
     result["sourceAppliedHwmBytes"] = observation["appliedHwmBytes"]
     result["targetAppliedHwmBytes"] = target["appliedHwmBytes"]
+    result.update(target_handling_fields(args, target))
+    result.update(cpu_seconds_per_operation(observation, target))
     return result
 
 
@@ -214,6 +260,8 @@ def run(args, build, source_artifact, target_artifact):
         peer_command.insert(0, str(args.launcher.resolve()))
     identity = [args.run_id, args.cell_id]
     peer_command += [args.mode, str(args.payload_size), *identity]
+    if args.target_handling is not None:
+        peer_command.append(args.target_handling)
     launch_peer_command = taskset_command(peer_command, "target", role_cpusets)
     environment = os.environ.copy()
     environment.pop("ZLINK_LIBRARY_PATH", None)

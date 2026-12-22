@@ -917,6 +917,36 @@ It creates no separate executable, CLI scenario, result or second completion cou
 Its question, roles, per-language public calls, completion, Store and null conditions all refer to
 that same §10.7 cell.
 
+The binding target of `stream-clientserver-comparison` runs one of the two structures below, fixed per language and
+mode. The Framework handles received messages on several threads. If the binding target handled them on one thread,
+that thread would fill up first, and the difference between the two measurements would mix the cost of the Framework
+layer with the effect of using more threads.
+
+| `targetHandling` | Receive | Decode, validate, reply |
+|---|---|---|
+| `receive-thread` | One thread | The same thread, right after it receives |
+| `workers` | One thread | As many handling threads as the process has CPUs |
+
+- **`bindings/perf/comparison/target_handling.json` fixes the structure.** The two structures are measured in pairs and
+  the faster one is written there; the comparison itself uses only that one. Picking a structure from the comparison
+  results would pick values that came out high by chance. Node.js handles messages on its single JavaScript thread in
+  both measurements, so the file does not list it.
+- **With `workers`, at most 128 messages per handling thread are received but not yet handled.** This equals the
+  Framework's default Application job queue limit. At the limit the target stops receiving and leaves the rest to the
+  Core HWM. Without a limit, send would measure how fast messages are received, not how fast they are handled.
+- **The number of handling threads does not follow the Framework's worker count.** If the Framework lowered that count
+  and became slower, the binding would become slower with it and hide the regression.
+- **The binding source takes completions once for every logical-stream count of messages it submits.** If it took them
+  only when it had nothing to submit, replies would pile up uncounted until the Core HWM blocked it, as long as
+  admissions complete at once. Taking them after every message would add that cost to the binding side only.
+- **The target moves from warmup to measured only after it has handled every message it received.** No message of one
+  phase is validated by the rules of the next or counted in it.
+
+The binding result records `targetHandling`, `targetWorkers` (0 for `receive-thread`), `targetQueueLimit` (null for
+`receive-thread`), and `cpuSecondsPerOperation` for `source` and `target`: the CPU seconds the process used in the
+measured window divided by the messages it finished in that window. It shows which process limits the throughput. When
+the source uses all of its CPUs, changing the target's structure hardly changes the throughput.
+
 The ratio (`bindingComparison.ratio`) is reported only when the two measurements compare the throughput of the
 Framework layer alone under the same conditions. Otherwise `ratio` and `meets95Percent` are null and
 `ratioNullReason` states why.

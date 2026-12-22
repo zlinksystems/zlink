@@ -46,8 +46,6 @@ detached_async_task_t acknowledge (source_state_t &source,
     --source.streams_running;
 }
 
-constexpr auto poll_wait = std::chrono::milliseconds (10);
-
 void run_source (const std::string &mode,
                  int size,
                  int streams,
@@ -79,9 +77,9 @@ void run_source (const std::string &mode,
     for (int stream = 0; stream < streams; ++stream)
         source.requests.emplace_back (identity_t{source.run, source.cell, "warmup", stream, 0},
                                       source.payload);
-    const auto wait_events = [&poller] {
+    const auto wait_events = [&poller] (std::chrono::milliseconds wait) {
         zlink::poll_event_t event;
-        poller.wait (&event, 1, poll_wait);
+        poller.wait (&event, 1, wait);
     };
     const auto drain = static_cast<int64_t> (drain_timeout_ms) * 1000000;
     const auto barrier = [&] (const std::string &command) {
@@ -89,14 +87,10 @@ void run_source (const std::string &mode,
         drive (source, wait_events, ticks () + drain);
     };
     const auto window = [&] (std::string_view phase, int span) {
-        source.completed = 0;
-        source.depth_area = 0;
-        source.window_peak = 0;
         const std::string_view reset = identity_t{source.run, source.cell, phase, 0, 0}.reset ();
         for (auto &request : source.requests)
             request.set_phase (phase, reset);
-        source.start = ticks ();
-        source.end = source.start + static_cast<int64_t> (span) * 1000000000;
+        source.open_window (static_cast<int64_t> (span) * 1000000000);
         const auto applied_hwm = context.core_hwm_budget_snapshot ().total_applied_hwm_bytes ();
         for (int stream = 0; stream < streams; ++stream)
             submit_stream (source, stream, phase, submitter);
@@ -123,6 +117,7 @@ void run_source (const std::string &mode,
     result.number ("appliedHwmBytes", applied_hwm);
     result.number ("errors", 0);
     result.real ("measuredSeconds", measured);
+    result.real ("sourceCpuSeconds", source.cpu_end.value () - source.cpu_start);
     result.text ("completionBoundary", mode == "request" ? "typed-echo" : "send-admission");
     json_t metrics;
     metrics.text ("load.inflight.max", std::to_string (source.window_peak));
@@ -138,11 +133,12 @@ int main (int argc, char **argv)
 {
     using namespace perf::comparison;
     try {
-        if ((argc != 5 && argc != 10) || !*argv[argc - 2] || !*argv[argc - 1])
-            throw std::runtime_error (
-              "expected target or source workload arguments with run and cell IDs");
-        if (argc == 5)
-            run_peer (argv[1], decimal<int> (argv[2]), argv[3], argv[4]);
+        const bool target = argc == 6;
+        if ((!target && argc != 10) || !*argv[target ? 3 : 8] || !*argv[target ? 4 : 9])
+            throw std::runtime_error ("expected target or source workload arguments with run and "
+                                      "cell IDs, and the handling for a target");
+        if (target)
+            run_peer (argv[1], decimal<int> (argv[2]), argv[3], argv[4], argv[5]);
         else
             run_source (argv[1], decimal<int> (argv[2]), decimal<int> (argv[3]),
                         decimal<int> (argv[4]), decimal<int> (argv[5]), decimal<int> (argv[6]),
