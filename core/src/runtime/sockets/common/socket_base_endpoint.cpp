@@ -987,51 +987,61 @@ void zlink::socket_base_t::add_endpoint (const endpoint_uri_pair_t &endpoint_pai
 }
 
 void zlink::socket_base_t::begin_inproc_pipe_termination (
-  pipe_t *pipe_, std::vector<pipe_t *> *peer_progress_pipes_)
+  pipe_t *pipe_, std::vector<socket_base_t *> *progress_peers_)
 {
     if (!pipe_)
         return;
 
-    pipe_t *peer = pipe_->retain_peer_snapshot ();
     const int saved_errno = errno;
     const bool paired_transport =
       options.type == ZLINK_CORE_SOCKET_DEALER
       || options.type == ZLINK_CORE_SOCKET_ROUTER;
-    if (paired_transport && peer
-        && !peer->is_session_pipe () && peer->published_event_sink ()) {
-        //  The peer's delay flag belongs to this socket's turn and must be
-        //  published before the termination handshake starts; once
-        //  terminate() below is visible the peer's own owner reads it.
-        peer->set_nodelay ();
-        peer_progress_pipes_->push_back (peer);
-        peer = NULL;
+    if (paired_transport) {
+        pipe_t *peer = NULL;
+        socket_base_t *peer_socket = NULL;
+        {
+            //  The peer socket cannot be destroyed before this pipe sends its
+            //  final acknowledgement, and the pipe sends it only under this
+            //  lock. Pin the socket here, because finish runs after this
+            //  socket's turn is released and another executor can acknowledge.
+            //  A peer already acknowledged is ending its side by itself.
+            scoped_lock_t lock (pipe_->_out_sync);
+            peer = pipe_->retain_unacknowledged_peer_unlocked ();
+            if (peer && !peer->is_session_pipe ())
+                peer_socket =
+                  static_cast<socket_base_t *> (peer->published_event_sink ());
+            if (peer_socket && !peer_socket->try_inc_mailbox_ref ())
+                peer_socket = NULL;
+        }
+        if (peer_socket) {
+            //  The peer's delay flag belongs to this socket's turn and must be
+            //  published before the termination handshake starts; once
+            //  terminate() below is visible the peer's own owner reads it.
+            peer->set_nodelay ();
+            progress_peers_->push_back (peer_socket);
+        }
+        if (peer)
+            peer->release_lifetime_ref ();
     }
 
     pipe_->send_disconnect_msg ();
     // Explicit endpoint disconnect should not defer pipe teardown. The
     // non-inproc term_endpoint path also uses terminate(false).
     pipe_->terminate (false);
-
-    if (peer)
-        peer->release_lifetime_ref ();
     errno = saved_errno;
 }
 
 void zlink::socket_base_t::finish_inproc_endpoint_termination (
   std::vector<pipe_t *> *terminating_pipes_,
-  std::vector<pipe_t *> *peer_progress_pipes_)
+  std::vector<socket_base_t *> *progress_peers_)
 {
-    for (size_t i = 0; i != peer_progress_pipes_->size (); ++i) {
-        pipe_t *const peer = (*peer_progress_pipes_)[i];
-        i_pipe_events *const sink = peer->published_event_sink ();
-        socket_base_t *const peer_socket =
-          sink ? static_cast<socket_base_t *> (sink) : NULL;
-        if (peer_socket
-            && peer_socket->ensure_async_command_processing () == 0)
+    for (size_t i = 0; i != progress_peers_->size (); ++i) {
+        socket_base_t *const peer_socket = (*progress_peers_)[i];
+        if (peer_socket->ensure_async_command_processing () == 0)
             peer_socket->request_unowned_async_command_processing_stop ();
-        peer->release_lifetime_ref ();
+        peer_socket->dec_mailbox_ref ();
     }
-    peer_progress_pipes_->clear ();
+    progress_peers_->clear ();
 
     const int disconnect_errno = errno;
     // The endpoint and local routes are already removed. Existing command
@@ -1044,7 +1054,7 @@ void zlink::socket_base_t::finish_inproc_endpoint_termination (
 
 int zlink::socket_base_t::term_endpoint_internal (
   const char *endpoint_uri_, std::vector<pipe_t *> *terminating_pipes_,
-  std::vector<pipe_t *> *peer_progress_pipes_,
+  std::vector<socket_base_t *> *progress_peers_,
   std::vector<own_t *> *bound_children_,
   endpoint_type_t endpoint_filter_)
 {
@@ -1121,7 +1131,7 @@ int zlink::socket_base_t::term_endpoint_internal (
                          == endpoint_type_bind) {
                     if (pipe->retain_lifetime_ref ())
                         terminating_pipes_->push_back (pipe);
-                    begin_inproc_pipe_termination (pipe, peer_progress_pipes_);
+                    begin_inproc_pipe_termination (pipe, progress_peers_);
                 }
             }
             // The caller starts the peer executor after releasing this
@@ -1134,7 +1144,7 @@ int zlink::socket_base_t::term_endpoint_internal (
         std::lock_guard<std::recursive_mutex> attempt_lock (endpoint_runtime ().attempts_sync);
         const auto removed_attempt = endpoint_runtime ().inprocs.has_endpoint (endpoint_uri_str);
         const int rc = endpoint_runtime ().inprocs.erase_pipes (
-          endpoint_uri_str, this, terminating_pipes_, peer_progress_pipes_);
+          endpoint_uri_str, this, terminating_pipes_, progress_peers_);
         if (rc == 0 && removed_attempt) {
             endpoint_runtime ().attempt_revision.fetch_add (1, std::memory_order_release);
             static_cast<mailbox_t *> (get_mailbox ())->signal ();
@@ -1227,7 +1237,7 @@ int zlink::socket_base_t::term_endpoint (const char *endpoint_uri_,
         return -1;
 
     std::vector<pipe_t *> terminating_pipes;
-    std::vector<pipe_t *> peer_progress_pipes;
+    std::vector<socket_base_t *> progress_peers;
     std::vector<own_t *> bound_children;
     int term_rc = 0;
     int term_errno = 0;
@@ -1237,7 +1247,7 @@ int zlink::socket_base_t::term_endpoint (const char *endpoint_uri_,
         if (unlikely (rc != 0))
             return -1;
         term_rc = term_endpoint_internal (endpoint_uri_, &terminating_pipes,
-                                          &peer_progress_pipes,
+                                          &progress_peers,
                                           &bound_children,
                                           endpoint_filter_);
         term_errno = errno;
@@ -1253,7 +1263,7 @@ int zlink::socket_base_t::term_endpoint (const char *endpoint_uri_,
     }
 
     finish_inproc_endpoint_termination (&terminating_pipes,
-                                        &peer_progress_pipes);
+                                        &progress_peers);
     if (term_rc != 0) {
         errno = term_errno;
         return -1;
@@ -1296,7 +1306,7 @@ int zlink::socket_base_t::term_peer_rid (const zlink_routing_id_t *peer_rid_)
     }
 
     std::vector<pipe_t *> terminating_pipes;
-    std::vector<pipe_t *> peer_progress_pipes;
+    std::vector<socket_base_t *> progress_peers;
     int term_rc = 0;
     int term_errno = 0;
     {
@@ -1329,7 +1339,7 @@ int zlink::socket_base_t::term_peer_rid (const zlink_routing_id_t *peer_rid_)
             if (inproc) {
                 terminating_pipes.push_back (target);
                 begin_inproc_pipe_termination (target,
-                                               &peer_progress_pipes);
+                                               &progress_peers);
             } else {
                 target->terminate (delay);
                 target->release_lifetime_ref ();
@@ -1338,7 +1348,7 @@ int zlink::socket_base_t::term_peer_rid (const zlink_routing_id_t *peer_rid_)
     }
 
     finish_inproc_endpoint_termination (&terminating_pipes,
-                                        &peer_progress_pipes);
+                                        &progress_peers);
     if (term_rc != 0) {
         errno = term_errno;
         return -1;

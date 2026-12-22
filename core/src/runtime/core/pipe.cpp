@@ -716,6 +716,14 @@ zlink::pipe_t *zlink::pipe_t::retain_peer_snapshot_unlocked () const
     return peer && peer->retain_lifetime_ref () ? peer : NULL;
 }
 
+zlink::pipe_t *zlink::pipe_t::retain_unacknowledged_peer_unlocked () const
+{
+    const lifecycle_state_t state = _state.load (std::memory_order_acquire);
+    return state == term_ack_sent || state == term_req_sent2
+             ? NULL
+             : retain_peer_snapshot_unlocked ();
+}
+
 void zlink::pipe_t::set_peer_routing_id (const unsigned char *data_, size_t size_)
 {
     blob_t routing_id;

@@ -771,6 +771,9 @@ class pipe_t ZLINK_FINAL : public object_t,
     void apply_peer_credit_unlocked (uint64_t msgs_read_,
                                      uint64_t bytes_read_);
     pipe_t *retain_peer_snapshot_unlocked () const;
+    //  Same snapshot, but NULL once this endpoint has acknowledged the peer's
+    //  termination. Until then the socket owning the peer cannot be destroyed.
+    pipe_t *retain_unacknowledged_peer_unlocked () const;
     void account_inbound_frame (const msg_t *msg_,
                                 bool prefetched_batch_exhausted_);
     void snapshot_outbound_queue_accounting (const pipe_t *reader_,
@@ -986,6 +989,9 @@ class pipe_t ZLINK_FINAL : public object_t,
 
     //  Sink to send events to.
     i_pipe_events *_sink;
+    //  Same value for the socket on the other side: it can end the connection
+    //  while this pipe's own socket is still assigning the sink. The owner
+    //  keeps the plain member because every message reads it.
     std::atomic<i_pipe_events *> _published_sink;
 
     //  Lifecycle state. Written only by the pipe's own owner (every write
