@@ -58,6 +58,15 @@ unsigned phase (zlink_msg_t *part)
     return header.phase;
 }
 
+void observe_paced (unsigned value)
+{
+    static bool paced = false;
+    if (value == perf_metric::phase_latency && !paced) {
+        paced = true;
+        record ('P');
+    }
+}
+
 void observe_send (unsigned value, zlink_submit_result_t result)
 {
     if (result != ZLINK_SUBMIT_OK)
@@ -65,11 +74,6 @@ void observe_send (unsigned value, zlink_submit_result_t result)
     if (value == perf_metric::phase_active) {
         // Keep admission possible while the server is stalled.
         std::this_thread::sleep_for (1ms);
-    } else if (value == perf_metric::phase_latency) {
-        static bool paced = false;
-        if (!paced)
-            record ('P');
-        paced = true;
     } else if (value == 4) {
         record ('F');
     }
@@ -88,6 +92,7 @@ zlink_submit_result_t zlink_request (void *socket,
     static const auto request =
       reinterpret_cast<decltype (&zlink_request)> (dlsym (RTLD_NEXT, "zlink_request"));
     const unsigned value = phase (parts);
+    observe_paced (value);
     const auto result = request (socket, target, parts, count, flags, timeout, context, completion);
     observe_send (value, result);
     return result;
@@ -103,6 +108,7 @@ zlink_submit_result_t zlink_send (void *socket,
     static const auto send =
       reinterpret_cast<decltype (&zlink_send)> (dlsym (RTLD_NEXT, "zlink_send"));
     const unsigned value = phase (parts);
+    observe_paced (value);
     const auto result = send (socket, parts, count, flags, context, completion);
     observe_send (value, result);
     return result;
