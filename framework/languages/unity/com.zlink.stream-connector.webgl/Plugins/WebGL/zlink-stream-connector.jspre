@@ -1081,7 +1081,7 @@ var ZlinkStreamConnectorBundle = (() => {
     return item;
   }
   function parseFrameworkJsonV1(text, options = {}, schema, reviver, decodeBytes = decodeBase64) {
-    if (text.charCodeAt(0) === 65279) {
+    if (charCodeAt(text, 0) === 65279) {
       throw new SyntaxError("framework-json-v1 does not allow a UTF-8 BOM.");
     }
     const decoder2 = new JsonDecoder(text, options, decodeBytes);
@@ -1148,6 +1148,7 @@ var ZlinkStreamConnectorBundle = (() => {
     return typeof value === "object" && value !== null && !Array.isArray(value);
   }
   var hasOwn = Object.prototype.hasOwnProperty;
+  var charCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
   function withoutNullable(schema) {
     while ((schema == null ? void 0 : schema.type) === "nullable") schema = schema.value;
     return schema;
@@ -1387,7 +1388,7 @@ var ZlinkStreamConnectorBundle = (() => {
       const text = this.text;
       const start = this.index + 1;
       for (let index = start; index < text.length; index++) {
-        const code = text.charCodeAt(index);
+        const code = charCodeAt(text, index);
         if (code === QUOTE) {
           this.index = index + 1;
           return text.slice(start, index);
@@ -1423,35 +1424,35 @@ var ZlinkStreamConnectorBundle = (() => {
     readNumber() {
       const text = this.text;
       const start = this.index;
-      const negative = text.charCodeAt(start) === MINUS;
+      const negative = charCodeAt(text, start) === MINUS;
       let index = negative ? start + 1 : start;
-      let code = text.charCodeAt(index);
+      let code = charCodeAt(text, index);
       if (!isDigit(code)) this.fail("JSON value");
       const digitsStart = index;
       let digits = code - 48;
       let scale = 1;
-      code = text.charCodeAt(++index);
+      code = charCodeAt(text, ++index);
       if (digits !== 0) {
         while (isDigit(code)) {
           digits = digits * 10 + (code - 48);
-          code = text.charCodeAt(++index);
+          code = charCodeAt(text, ++index);
         }
       }
-      if (code === 46 && isDigit(text.charCodeAt(index + 1))) {
-        code = text.charCodeAt(++index);
+      if (code === 46 && isDigit(charCodeAt(text, index + 1))) {
+        code = charCodeAt(text, ++index);
         do {
           digits = digits * 10 + (code - 48);
           scale *= 10;
-          code = text.charCodeAt(++index);
+          code = charCodeAt(text, ++index);
         } while (isDigit(code));
       }
       const digitsEnd = index;
       if (code === 101 || code === 69) {
-        const sign = text.charCodeAt(index + 1);
+        const sign = charCodeAt(text, index + 1);
         const exponent = sign === 43 || sign === MINUS ? index + 2 : index + 1;
-        if (isDigit(text.charCodeAt(exponent))) {
+        if (isDigit(charCodeAt(text, exponent))) {
           index = exponent + 1;
-          while (isDigit(text.charCodeAt(index))) index++;
+          while (isDigit(charCodeAt(text, index))) index++;
         }
       }
       this.index = index;
@@ -1477,7 +1478,7 @@ var ZlinkStreamConnectorBundle = (() => {
      */
     nextToken() {
       while (this.index < this.text.length) {
-        const code = this.text.charCodeAt(this.index);
+        const code = charCodeAt(this.text, this.index);
         if (code !== 32 && code !== 10 && code !== 13 && code !== 9) return code;
         this.index++;
       }
@@ -1492,7 +1493,7 @@ var ZlinkStreamConnectorBundle = (() => {
   }
   function isEscaped(text, quote) {
     let index = quote;
-    while (text.charCodeAt(index - 1) === BACKSLASH) index--;
+    while (charCodeAt(text, index - 1) === BACKSLASH) index--;
     return (quote - index) % 2 === 1;
   }
   function revive(holder, key, reviver) {
