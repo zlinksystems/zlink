@@ -227,16 +227,16 @@ void local_join_backlog (backlog_case_t scenario)
         auto ordinary = client.request (fw::actor_id_t (actor_id), probe_t{3}).async<probe_t> ();
         {
             std::unique_lock lock (evidence.mutex);
-            ASSERT_TRUE (evidence.changed.wait_for (lock, wait_budget, [&] {
-                return evidence.ordinary_posts == posts_before_request + 1;
-            }));
+            ASSERT_TRUE (evidence.changed.wait_for (
+              lock, wait_budget,
+              [&] { return evidence.ordinary_posts == posts_before_request + 1; }))
+              << "ordinary request: "
+              << (!ordinary.await_ready () ? "still pending"
+                  : ordinary.result ()     ? "succeeded without an admission event"
+                                           : ordinary.result ().error ()->what ());
             EXPECT_TRUE (evidence.handled_payloads.empty ());
         }
-        {
-            std::lock_guard lock (evidence.mutex);
-            evidence.release_replay_prefix = true;
-        }
-        evidence.changed.notify_all ();
+        evidence.release_replay_prefix.complete (fw::result_t<void>::success ());
         const auto replied = ordinary.result ();
         ASSERT_TRUE (replied);
         EXPECT_EQ (replied.value ().value, 3);
