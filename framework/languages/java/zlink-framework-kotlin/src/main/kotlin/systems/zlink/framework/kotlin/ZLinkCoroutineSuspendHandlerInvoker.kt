@@ -28,6 +28,7 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
     private val dispatcher: CoroutineDispatcher
     private val isDefaultScope: Boolean
     private val methodHandles = ConcurrentHashMap<Method, MethodHandle>()
+    private val unreflectable: MethodHandle = MethodHandles.constant(Any::class.java, Any())
 
     @JvmOverloads
     constructor(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
@@ -149,16 +150,14 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
                 try {
                     MethodHandles.lookup().unreflect(target)
                 } catch (_: IllegalAccessException) {
-                    UNREFLECTABLE
+                    unreflectable
                 }
             }
-            .takeUnless { it === UNREFLECTABLE }
+            .takeUnless { it === unreflectable }
 }
 
-// Private top-level declarations compile to package-private JVM classes/members,
+// Private top-level class compiles to a package-private JVM class without a *Kt facade,
 // keeping the Kotlin public API snapshot unchanged.
-private val UNREFLECTABLE: MethodHandle = MethodHandles.constant(Any::class.java, Any())
-
 private class UnconfinedContinuation(
     override val context: CoroutineContext,
     private val job: CompletableJob,
