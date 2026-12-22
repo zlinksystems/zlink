@@ -866,19 +866,20 @@ class scenario_client_t final : public zf::hosted_service_t
             return;
         }
         if (act == "shutdownWithOtherRooms") {
-            // One OnClosing or one Close fails; its member, the other room of its MeshNode
-            // and the room of the next MeshNode still close before owner cleanup.
+            // One OnClosing or one Close fails; the other room of its MeshNode and the room
+            // of the next MeshNode still close before owner cleanup.
             const bool close_fails = given.value ("closeFails", false);
             const auto room_state = current ().room_state;
             const auto other_id = spot_id + "-other";
             const auto annex_id = spot_id + "-annex";
             (void) create_room (services, other_id);
             (void) create_room (services, annex_id, "annex", annex_mesh_name);
-            std::atomic_int closed_before_owner_cleanup{0};
-            current ().lifecycle_close_probe = [&] (zf::spot_context_t &,
-                                                    std::string_view phase) -> zf::task_t<void> {
+            const auto closed_before_owner_cleanup = std::make_shared<std::atomic_int> (0);
+            current ().lifecycle_close_probe =
+              [&store, closed_before_owner_cleanup] (zf::spot_context_t &,
+                                                     std::string_view phase) -> zf::task_t<void> {
                 if (phase == "closing" && !store.owner_lease_released.load ())
-                    ++closed_before_owner_cleanup;
+                    ++*closed_before_owner_cleanup;
                 co_return;
             };
             if (close_fails) {
@@ -907,7 +908,8 @@ class scenario_client_t final : public zf::hosted_service_t
               result.outcome == zf::termination_outcome_t::force_stopped
               && result.reason == zf::termination_reason_t::teardown_failed;
             current ().lifecycle_close_probe = {};
-            actual["closedBeforeOwnerCleanup"] = closed_before_owner_cleanup.load ();
+            actual["closedBeforeOwnerCleanup"] = closed_before_owner_cleanup->load ();
+            zf::test::acknowledge_delivery (std::chrono::steady_clock::now () + 3s);
             zf::runtime::provider_location_repository_t repository (store);
             actual["authority"] = authority_state (repository, spot_id);
             actual["otherAuthority"] = authority_state (repository, other_id);

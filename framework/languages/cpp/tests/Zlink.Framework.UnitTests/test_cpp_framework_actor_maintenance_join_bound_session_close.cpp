@@ -479,8 +479,8 @@ class accepted_work_probe_t final : public fw::hosted_service_t,
     settled_t _settled;
 };
 
-// A session handler starts a request through a service that shutdown has already
-// checked. The session stays open until that request ends and the reply is sent.
+// A session handler is still running when shutdown has already checked the service it
+// waits for. The session stays open until the handler ends and its reply is sent.
 TEST (BoundSessionDisconnect, HostShutdownDrainsSessionAfterItsHandlerReplies)
 {
     const auto held = std::make_shared<held_reply_t> ();
@@ -504,7 +504,7 @@ TEST (BoundSessionDisconnect, HostShutdownDrainsSessionAfterItsHandlerReplies)
         return replied.wait_until (deadline) == std::future_status::ready;
     }));
     app.add_hosted_service (std::make_unique<accepted_work_probe_t> ([&] (auto deadline) {
-        if (response.valid ())
+        if (!client || response.valid ())
             return true;
         response = std::async (std::launch::async, [&] {
             const auto result = client

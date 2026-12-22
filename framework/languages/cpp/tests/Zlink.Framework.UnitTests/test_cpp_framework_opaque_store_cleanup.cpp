@@ -581,11 +581,11 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, ShutdownAwaitsWorkSentThroughAnAlready
 {
     for (const bool during_session_drain : {false, true}) {
         SCOPED_TRACE (during_session_drain);
-        auto app = app_t::create ();
         int earlier_checks = 0;
         bool sent = false;
         bool settled = false;
         bool settled_at_session_drain = false;
+        auto app = app_t::create ();
         // The accepted handler sends through the earlier service, then ends.
         const auto send = [&] {
             EXPECT_GE (earlier_checks, 1);

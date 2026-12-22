@@ -1057,7 +1057,8 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
     const auto accepted_work_settled = [&] {
         bool pending = outbound_pending ();
         while (pending && std::chrono::steady_clock::now () < deadline_at) {
-            std::this_thread::sleep_for (std::chrono::milliseconds (50));
+            std::this_thread::sleep_until (std::min (
+              deadline_at, std::chrono::steady_clock::now () + std::chrono::milliseconds (50)));
             pending = outbound_pending ();
         }
         return !pending && std::ranges::all_of (state.hosted_services, [&] (const auto &service) {
