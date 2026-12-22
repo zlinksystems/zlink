@@ -25,7 +25,6 @@ import type { ZLinkChannelDispatchServices } from './channel-dispatch-services';
 /** Owns the caller-visible terminal of one ClientServer request. */
 export class ChannelRequestTerminal<TReply> {
   private settled = false;
-  private decodeFailed = false;
 
   constructor(
     private readonly channelName: string,
@@ -41,41 +40,47 @@ export class ChannelRequestTerminal<TReply> {
     if (counter !== undefined) counter.count += 1;
   }
 
-  succeed = (raw: unknown): TReply => {
-    const parts = raw as readonly Message[];
-    if (!this.finish()) {
-      closeMessages(parts);
-      return undefined as TReply;
-    }
+  /** Decodes and always closes the reply; a reply later than the terminal is only closed. */
+  decode(parts: readonly Message[]): TReply {
     try {
-      const value = decodeChannelReply<TReply>(parts, this.codecs, this.replyType, undefined, true);
-      this.trace('succeeded');
-      return value;
-    } catch (error) {
-      this.decodeFailed = true;
-      if (!isRemoteChannelErrorReply(error)) this.trace(requestTerminalResult(error, this.signal));
-      throw error;
+      if (this.settled) return undefined as TReply;
+      return decodeChannelReply<TReply>(parts, this.codecs, this.replyType, undefined, true);
     } finally {
       closeMessages(parts);
     }
-  };
+  }
 
-  fail = (error: unknown, translateFailure = true): TReply => {
-    if (!this.finish()) {
-      // RequestRuntime reports the decode failure of `succeed` back here on its way to the caller.
-      if (this.decodeFailed) throw error;
-      return undefined as TReply;
+  succeed(value: TReply): TReply {
+    if (this.finish()) this.trace('succeeded');
+    return value;
+  }
+
+  /** Settles the request with `error`; the caller still has to be given the error. */
+  end(error: unknown): void {
+    if (this.finish() && !isRemoteChannelErrorReply(error))
+      this.trace(requestTerminalResult(error, this.signal));
+  }
+
+  /** Always throws `error`: the caller must receive it even if the request already ended. */
+  fail(error: unknown): never {
+    this.end(error);
+    throw error;
+  }
+
+  /** The terminal of a request that has no registered operation: decodes and settles at once. */
+  receive(parts: readonly Message[]): TReply {
+    let value: TReply;
+    try {
+      value = this.decode(parts);
+    } catch (error) {
+      return this.fail(error);
     }
-    const mapped = translateFailure
-      ? mapClientServerRequestError(this.channelName, error, this.signal)
-      : error;
-    if (!isRemoteChannelErrorReply(mapped)) this.trace(requestTerminalResult(mapped, this.signal));
-    throw mapped;
-  };
+    return this.succeed(value);
+  }
 
-  cancel = (): void => {
+  cancel(): void {
     if (this.finish()) this.trace('cancelled');
-  };
+  }
 
   private finish(): boolean {
     if (this.settled) return false;
@@ -124,7 +129,7 @@ export function isRemoteChannelErrorReply(error: unknown): boolean {
   );
 }
 
-function mapClientServerRequestError(
+export function mapClientServerRequestError(
   channelName: string,
   error: unknown,
   signal: AbortSignal | undefined

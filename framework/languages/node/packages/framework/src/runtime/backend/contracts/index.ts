@@ -656,8 +656,7 @@ export interface ZLinkBackendDealerSocket extends ZLinkBackendConnectableSocket 
   submitRequest(
     message: MessageLike | readonly MessageLike[],
     timeoutMs: number | undefined,
-    deadlineMs?: number,
-    operationName?: string
+    deadlineMs?: number
   ): ZLinkBackendRequestSubmission;
   request(
     message: MessageLike | readonly MessageLike[],

@@ -6,6 +6,7 @@ import {
   createInternalFrameworkException,
   internalFrameworkErrorKind
 } from '../framework-errors-internal';
+import { remainingRequestTimeout } from '../messaging/request-deadline';
 import { SubmitResult, isZLinkBackendResultError } from '../backend/runtime-values';
 import type { Message } from '../../contracts/Common/Message';
 import {
@@ -47,6 +48,7 @@ import { currentFlowContext, runWithFlow, runWithOutboundFlow } from '../diagnos
 import {
   ChannelRequestTerminal,
   isRemoteChannelErrorReply,
+  mapClientServerRequestError,
   requestTerminalResult
 } from './channel-request-terminal';
 
@@ -221,7 +223,6 @@ export class ZLinkChannelOutboundOperations {
     let correlationId: string | undefined;
     const ambientFlow = flowEnabled ? currentFlowContext() : undefined;
     let terminal: ChannelRequestTerminal<TReply> | undefined;
-    let failedAtSubmit = false;
     try {
       if (signal?.aborted === true) {
         throw signal.reason ?? createAbortError();
@@ -256,17 +257,15 @@ export class ZLinkChannelOutboundOperations {
         packetName,
         correlationId
       });
+      const submitTimeoutMs = remainingRequestTimeout(
+        `Channel request '${channelName}'`,
+        deadlineMs
+      );
       let submission: import('../backend/contracts').ZLinkBackendRequestSubmission;
       try {
-        submission = dealer.submitRequest(
-          payload,
-          undefined,
-          deadlineMs,
-          `Channel request '${channelName}'`
-        );
+        submission = dealer.submitRequest(payload, submitTimeoutMs, deadlineMs);
       } catch (error) {
-        failedAtSubmit = true;
-        throw error;
+        throw mapClientServerRequestError(channelName, error, signal);
       }
       if (submission.result !== SubmitResult.Backpressured && existing === undefined) {
         // Immediate Ok: zero OperationRegistry registration, zero timer, zero AbortController.
@@ -280,7 +279,7 @@ export class ZLinkChannelOutboundOperations {
           consumeAbandonedSubmission(submission);
           throw signal!.reason ?? createAbortError();
         }
-        terminal = new ChannelRequestTerminal<TReply>(
+        const settled = (terminal = new ChannelRequestTerminal<TReply>(
           channelName,
           packetName,
           correlationId,
@@ -290,12 +289,15 @@ export class ZLinkChannelOutboundOperations {
           this.dispatchServices,
           ambientFlow,
           this.pendingCounter(channelName)
+        ));
+        const decodedReply = submission.reply.then(
+          (parts) => settled.receive(parts),
+          (error) => settled.fail(mapClientServerRequestError(channelName, error, signal))
         );
-        const decodedReply = submission.reply.then(terminal.succeed, terminal.fail);
         const pending =
           signal === undefined
             ? decodedReply
-            : raceWithAbortSignal(decodedReply, signal, terminal.cancel);
+            : raceWithAbortSignal(decodedReply, signal, () => settled.cancel());
         return {
           immediatelyAdmitted: true,
           pending,
@@ -312,7 +314,7 @@ export class ZLinkChannelOutboundOperations {
         consumeAbandonedSubmission(submission);
         throw error;
       }
-      terminal = new ChannelRequestTerminal<TReply>(
+      const settled = (terminal = new ChannelRequestTerminal<TReply>(
         channelName,
         packetName,
         correlationId,
@@ -322,8 +324,11 @@ export class ZLinkChannelOutboundOperations {
         this.dispatchServices,
         ambientFlow,
         operation.isPending() ? this.pendingCounter(channelName) : undefined
+      ));
+      operation.mapCaller(
+        (value) => settled.succeed(value as TReply),
+        (error) => settled.fail(error)
       );
-      operation.mapCaller(identityRequestReply, terminal.fail);
       const pending = this.requests.run<TReply>(
         operation,
         (receiver) => {
@@ -335,8 +340,8 @@ export class ZLinkChannelOutboundOperations {
             onAdmitted
           );
         },
-        terminal.succeed,
-        identityRequestReply
+        (raw) => settled.decode(raw as readonly Message[]),
+        (error) => mapClientServerRequestError(channelName, error, signal)
       );
       return {
         pending,
@@ -355,11 +360,7 @@ export class ZLinkChannelOutboundOperations {
         this.dispatchServices,
         ambientFlow
       );
-      try {
-        terminal.fail(error, failedAtSubmit);
-      } catch (mapped) {
-        error = mapped;
-      }
+      terminal.end(error);
       if (existing !== undefined && existing.isPending()) {
         const pending = this.requests.run<TReply>(
           existing,
