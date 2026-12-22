@@ -24,6 +24,74 @@ function captureOutcome(fn) {
   }
 }
 
+test('schema projection emits the value read and validated once', () => {
+  const int32 = { type: 'int32' };
+  const cases = [
+    {
+      schema: {
+        type: 'object',
+        properties: { a: int32 },
+        required: ['a'],
+        additionalProperties: false
+      },
+      make: (value) => value,
+      expected: '{"a":1}'
+    },
+    {
+      schema: { type: 'array', items: int32 },
+      make: (value) => [value],
+      expected: '[{"a":1}]',
+      nested: true
+    },
+    { schema: { type: 'record', values: int32 }, make: (value) => value, expected: '{"a":1}' },
+    {
+      schema: { type: 'object', properties: {}, required: [], additionalProperties: true },
+      make: (value) => value,
+      expected: '{"a":1}'
+    }
+  ];
+  for (const vector of cases) {
+    let reads = 0;
+    const value = {};
+    Object.defineProperty(value, 'a', {
+      enumerable: true,
+      get() {
+        return ++reads === 1 ? 1 : 'x';
+      }
+    });
+    const schema = vector.nested
+      ? {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { a: int32 },
+            required: ['a'],
+            additionalProperties: false
+          }
+        }
+      : vector.schema;
+    assert.equal(nodeJson.stringifyFrameworkJsonV1(vector.make(value), schema), vector.expected);
+    assert.equal(reads, 1);
+  }
+  let reads = 0;
+  const array = [0];
+  Object.defineProperty(array, 0, {
+    enumerable: true,
+    get() {
+      return ++reads === 1 ? 1 : 'x';
+    }
+  });
+  assert.equal(nodeJson.stringifyFrameworkJsonV1(array, { type: 'array', items: int32 }), '[1]');
+  assert.equal(reads, 1);
+});
+
+test('own __proto__ key retains legacy output', () => {
+  const value = Object.create(null);
+  Object.defineProperty(value, '__proto__', { enumerable: true, value: 1 });
+  const schema = { type: 'record', values: { type: 'int32' } };
+  assert.equal(nodeJson.stringifyFrameworkJsonV1(value, schema), '{"__proto__":1}');
+});
+
 test('stringifyWithSchema fast path and frame replacer path produce identical output and errors across all schema vectors', () => {
   const nullableInt32 = { type: 'nullable', value: { type: 'int32' } };
   const deepNullableInt64 = {
@@ -714,7 +782,7 @@ test('scanNumber matches legacy NUMBER_TOKEN_PATTERN acceptance, rejection, erro
   assert.deepEqual(mismatches, []);
 });
 
-test('scanner key Set pool isolates deep nesting, consecutive parses, and post-exception reuse', () => {
+test('scanner key Set handling isolates deep nesting, consecutive parses, and post-exception reuse', () => {
   // 1. Deep nesting within a single scan sharing identical property names at every depth
   const deepText = JSON.stringify({
     shared: {
@@ -733,7 +801,7 @@ test('scanner key Set pool isolates deep nesting, consecutive parses, and post-e
   assert.equal(deepParsed.shared.shared.shared.shared.leaf, 1);
   assert.equal(deepParsed.sibling, 6);
 
-  // Outer duplicate detected after inner nested objects acquired and released pooled Sets
+  // Outer duplicate detected after inner nested objects tracked their own names
   assert.throws(
     () =>
       wireJson.parseFrameworkJsonV1(
@@ -754,7 +822,7 @@ test('scanner key Set pool isolates deep nesting, consecutive parses, and post-e
   );
   assert.deepEqual(observedDuplicates, [{ name: 'c', path: ['a', 'b', '[]'] }]);
 
-  // Schema with >32 properties (indices 32+ have mask === 0 and use pooled Set)
+  // Schema with >32 properties (indices 32+ have mask === 0 and use the name Set)
   const manyProperties = {};
   const manyPayloadEntries = [];
   for (let i = 0; i < 40; i++) {
@@ -774,7 +842,7 @@ test('scanner key Set pool isolates deep nesting, consecutive parses, and post-e
     new SyntaxError("framework-json-v1 duplicate property 'p35'.")
   );
 
-  // 2. Consecutive parses reusing the same pooled Set without stale keys
+  // 2. Consecutive parses never see names of an earlier parse
   for (let round = 0; round < 5; round++) {
     const parsed = wireJson.parseFrameworkJsonV1(
       `{"alpha":${round},"beta":"ok","\\u0067amma":[true,false]}`

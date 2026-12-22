@@ -143,7 +143,7 @@ function projectForStringifyWithSchema(
   switch (expected.type) {
     case 'array': {
       const input = projected as unknown[];
-      let copy: unknown[] | undefined;
+      const copy: unknown[] = new Array(input.length);
       for (let index = 0; index < input.length; index++) {
         const rawItem = input[index];
         const nextItem = projectForStringifyWithSchema(
@@ -154,18 +154,16 @@ function projectForStringifyWithSchema(
           depth + 1
         );
         if (nextItem === NEEDS_REPLACER_FALLBACK) return NEEDS_REPLACER_FALLBACK;
-        if (nextItem !== rawItem) {
-          copy ??= input.slice();
-          copy[index] = nextItem;
-        }
+        if (index in input) copy[index] = nextItem;
       }
-      return copy ?? input;
+      return copy;
     }
     case 'record': {
       const input = projected as Record<string, unknown>;
-      let copy: Record<string, unknown> | undefined;
+      const copy: Record<string, unknown> = {};
       for (const name in input) {
         if (!Object.prototype.hasOwnProperty.call(input, name)) continue;
+        if (name === '__proto__') return NEEDS_REPLACER_FALLBACK;
         const rawItem = input[name];
         if (hasCallableToJsonOnFunction(rawItem)) return NEEDS_REPLACER_FALLBACK;
         if (rawItem === undefined || typeof rawItem === 'function' || typeof rawItem === 'symbol') {
@@ -179,18 +177,15 @@ function projectForStringifyWithSchema(
           depth + 1
         );
         if (nextItem === NEEDS_REPLACER_FALLBACK) return NEEDS_REPLACER_FALLBACK;
-        if (nextItem !== rawItem) {
-          copy ??= { ...input };
-          copy[name] = nextItem;
-        }
+        copy[name] = nextItem;
       }
-      return copy ?? input;
+      return copy;
     }
     case 'object': {
       const input = projected as Record<string, unknown>;
       const properties = expected.properties;
       const required = expected.required;
-      let copy: Record<string, unknown> | undefined;
+      const copy: Record<string, unknown> = {};
       for (let index = 0; index < required.length; index++) {
         const name = required[index]!;
         if (!Object.prototype.propertyIsEnumerable.call(input, name)) {
@@ -199,6 +194,7 @@ function projectForStringifyWithSchema(
       }
       for (const name in input) {
         if (!Object.prototype.hasOwnProperty.call(input, name)) continue;
+        if (name === '__proto__') return NEEDS_REPLACER_FALLBACK;
         const rawItem = input[name];
         if (hasCallableToJsonOnFunction(rawItem)) return NEEDS_REPLACER_FALLBACK;
         if (rawItem === undefined || typeof rawItem === 'function' || typeof rawItem === 'symbol') {
@@ -218,10 +214,7 @@ function projectForStringifyWithSchema(
             depth + 1
           );
           if (nextUnknown === NEEDS_REPLACER_FALLBACK) return NEEDS_REPLACER_FALLBACK;
-          if (nextUnknown !== rawItem) {
-            copy ??= { ...input };
-            copy[name] = nextUnknown;
-          }
+          copy[name] = nextUnknown;
           continue;
         }
         const nextItem = projectForStringifyWithSchema(
@@ -232,12 +225,9 @@ function projectForStringifyWithSchema(
           depth + 1
         );
         if (nextItem === NEEDS_REPLACER_FALLBACK) return NEEDS_REPLACER_FALLBACK;
-        if (nextItem !== rawItem) {
-          copy ??= { ...input };
-          copy[name] = nextItem;
-        }
+        copy[name] = nextItem;
       }
-      return copy ?? input;
+      return copy;
     }
     default:
       return projected;
@@ -263,22 +253,20 @@ function projectWithoutSchema(
   );
   if (projected === null || typeof projected !== 'object') return projected;
   if (Array.isArray(projected)) {
-    let copy: unknown[] | undefined;
+    const copy: unknown[] = new Array(projected.length);
     for (let index = 0; index < projected.length; index++) {
       const rawItem = projected[index];
       const nextItem = projectWithoutSchema(rawItem, encodeBytes, primitiveBrands, depth + 1);
       if (nextItem === NEEDS_REPLACER_FALLBACK) return NEEDS_REPLACER_FALLBACK;
-      if (nextItem !== rawItem) {
-        copy ??= projected.slice();
-        copy[index] = nextItem;
-      }
+      if (index in projected) copy[index] = nextItem;
     }
-    return copy ?? projected;
+    return copy;
   }
   const input = projected as Record<string, unknown>;
-  let copy: Record<string, unknown> | undefined;
+  const copy: Record<string, unknown> = {};
   for (const name in input) {
     if (!Object.prototype.hasOwnProperty.call(input, name)) continue;
+    if (name === '__proto__') return NEEDS_REPLACER_FALLBACK;
     const rawItem = input[name];
     if (hasCallableToJsonOnFunction(rawItem)) return NEEDS_REPLACER_FALLBACK;
     if (rawItem === undefined || typeof rawItem === 'function' || typeof rawItem === 'symbol') {
@@ -286,12 +274,9 @@ function projectWithoutSchema(
     }
     const nextItem = projectWithoutSchema(rawItem, encodeBytes, primitiveBrands, depth + 1);
     if (nextItem === NEEDS_REPLACER_FALLBACK) return NEEDS_REPLACER_FALLBACK;
-    if (nextItem !== rawItem) {
-      copy ??= { ...input };
-      copy[name] = nextItem;
-    }
+    copy[name] = nextItem;
   }
-  return copy ?? input;
+  return copy;
 }
 
 function stringifyWithSchema(
@@ -686,20 +671,6 @@ function knownProperties(
   return plan;
 }
 
-const MAX_SCANNER_KEY_SET_POOL = 64;
-const scannerKeySetPool: Set<string>[] = [];
-
-function acquireScannerKeySet(): Set<string> {
-  return scannerKeySetPool.pop() ?? new Set<string>();
-}
-
-function releaseScannerKeySet(set: Set<string>): void {
-  set.clear();
-  if (scannerKeySetPool.length < MAX_SCANNER_KEY_SET_POOL) {
-    scannerKeySetPool.push(set);
-  }
-}
-
 class JsonPropertyScanner {
   private index = 0;
   private readonly firstEscape: number;
@@ -748,46 +719,42 @@ class JsonPropertyScanner {
     const recordValue = schema?.type === 'record' ? schema.values : undefined;
     let seen = 0;
     let other: Set<string> | undefined;
-    try {
-      for (;;) {
-        if (this.text[this.index] !== '"') this.fail('object property name');
-        const property = this.scanString(true)!;
-        const known = plan?.get(property);
-        const mask = known?.mask ?? 0;
-        let duplicate: boolean;
-        if (mask === 0) {
-          other ??= acquireScannerKeySet();
-          duplicate = other.has(property);
-          other.add(property);
-        } else {
-          duplicate = (seen & mask) !== 0;
-          seen |= mask;
-        }
-        if (duplicate) {
-          if (this.options.onDuplicateProperty !== undefined) {
-            this.options.onDuplicateProperty(property, path ?? []);
-          } else {
-            throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
-          }
-        }
-        if (this.options.rejectPropertyName?.(property) === true) {
-          throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
-        }
-        this.skipWhitespace();
-        if (this.text[this.index] !== ':') this.fail("':' after object property");
-        this.index++;
-        this.scanValue(
-          path === undefined ? undefined : [...path, property],
-          known?.schema ?? recordValue
-        );
-        this.skipWhitespace();
-        const delimiter = this.text[this.index++];
-        if (delimiter === '}') return;
-        if (delimiter !== ',') this.fail("',' or '}' after object property");
-        this.skipWhitespace();
+    for (;;) {
+      if (this.text[this.index] !== '"') this.fail('object property name');
+      const property = this.scanString(true)!;
+      const known = plan?.get(property);
+      const mask = known?.mask ?? 0;
+      let duplicate: boolean;
+      if (mask === 0) {
+        other ??= new Set<string>();
+        duplicate = other.has(property);
+        other.add(property);
+      } else {
+        duplicate = (seen & mask) !== 0;
+        seen |= mask;
       }
-    } finally {
-      if (other !== undefined) releaseScannerKeySet(other);
+      if (duplicate) {
+        if (this.options.onDuplicateProperty !== undefined) {
+          this.options.onDuplicateProperty(property, path ?? []);
+        } else {
+          throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
+        }
+      }
+      if (this.options.rejectPropertyName?.(property) === true) {
+        throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
+      }
+      this.skipWhitespace();
+      if (this.text[this.index] !== ':') this.fail("':' after object property");
+      this.index++;
+      this.scanValue(
+        path === undefined ? undefined : [...path, property],
+        known?.schema ?? recordValue
+      );
+      this.skipWhitespace();
+      const delimiter = this.text[this.index++];
+      if (delimiter === '}') return;
+      if (delimiter !== ',') this.fail("',' or '}' after object property");
+      this.skipWhitespace();
     }
   }
 
