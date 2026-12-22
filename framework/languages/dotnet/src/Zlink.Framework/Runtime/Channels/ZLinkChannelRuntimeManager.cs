@@ -27,10 +27,7 @@ internal sealed class ZLinkChannelRuntimeManager(
             LowerClientServerReplySendTimeout((IRouterSocket)bundle.Socket, remaining);
     }
 
-    internal static void LowerClientServerReplySendTimeout(
-        IRouterSocket router,
-        TimeSpan remaining
-    )
+    internal static void LowerClientServerReplySendTimeout(IRouterSocket router, TimeSpan remaining)
     {
         ArgumentNullException.ThrowIfNull(router);
         var options = router.Options;
