@@ -3557,7 +3557,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           const key = decodeAuthorityKey({ value: primaryKey(envelope) } as ZLinkAuthorityKey);
           if (preserved.allocation.objectKind !== 'actor') {
             const node = this.requireMeshNode(preserved.allocation.descriptor.meshName);
-            publishRelocatedSpotRoutes(node, key.globalId, preserved);
+            publishOwnedSpotRoutes(node, key.globalId, preserved);
           }
           return 'source';
         }
@@ -6151,7 +6151,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   }
 }
 
-function publishRelocatedSpotRoutes(
+/** Installs the route this node serves for a Spot it owns, from the authority of that Spot. */
+export function publishOwnedSpotRoutes(
   node: ZLinkBackendMeshNode | undefined,
   spotId: string,
   authority: Pick<
@@ -6526,7 +6527,7 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
             }
           : undefined
       );
-      publishRelocatedSpotRoutes(node, String(hidden.activation.spotId), authority);
+      publishOwnedSpotRoutes(node, String(hidden.activation.spotId), authority);
     }
     hidden.initialized = true;
   }

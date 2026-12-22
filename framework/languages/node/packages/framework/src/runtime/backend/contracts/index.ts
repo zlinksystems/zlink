@@ -110,6 +110,10 @@ export interface ZLinkBackendMeshNode {
   setSessionOwnerDescriptors?(
     source: import('../../foundation/service-stateful-runtime').ServiceSessionOwnerDescriptors
   ): void;
+  /** Takes the current lease of each Session owner from the polled live descriptors. */
+  refreshSessionOwnerLeases?(
+    descriptors: readonly import('../../../contracts/Locations/Rows').ZLinkMeshNodeDescriptor[]
+  ): void;
   setRoutingId(routingId: unknown): void;
   setBind(endpoint: string): void;
   setAdvertiseHost(host: string): void;

@@ -659,6 +659,12 @@ export class ServiceStatefulRuntime {
     this.sessionOwnerDescriptors = source;
   }
 
+  refreshSessionOwnerLeases(
+    ...args: Parameters<ServiceStatefulRegistry['refreshSessionOwnerLeases']>
+  ): void {
+    this.registry.refreshSessionOwnerLeases(...args);
+  }
+
   /** §4: this host's Session owner identity, taken from its own descriptor. */
   private localSessionOwner(): ServiceSessionOwnerIdentity | undefined {
     const token = this.sessionOwnerDescriptors?.local();
@@ -903,9 +909,11 @@ export class ServiceStatefulRuntime {
         return;
       }
       if (current.route.authorityOwnerGeneration === route.authorityOwnerGeneration) {
-        if (!sameInstanceOwnerIdentity(current.route, route)) {
+        if (!sameInstanceOwnerLifecycle(current.route, route)) {
           throw new ServiceStaleGenerationError('spot', route.targetSpotId);
         }
+        // The same rule as rememberSpotRoute: a token replacement raises the lease.
+        if (current.route.leaseGeneration > route.leaseGeneration) return;
         if (current.route.storeVersion === route.storeVersion) {
           throw new ServiceStaleGenerationError('spot', route.targetSpotId);
         }
@@ -1354,18 +1362,15 @@ export class ServiceStatefulRuntime {
         return;
       }
       if (current.authorityOwnerGeneration === route.authorityOwnerGeneration) {
-        // StoreVersion is the mutable CAS fence for the same object and
-        // owner. A Preserve or membership update can advance it without
-        // changing the route identity. Keep the exact fence used by the
-        // latest authority projection instead of treating that update as a
-        // new object generation.
-        if (sameDirectSpotOwnerIdentity(current, route)) {
-          const next = freezeDirectSpotRoute(route);
-          this.directSpotRoutes.set(key, next);
-          this.spotRoutes.set(spotKey(route.spot), next);
-          return;
-        }
-        throw new ServiceStaleGenerationError('spot', route.spot.spotId);
+        // One owner generation belongs to one node lifecycle. StoreVersion is the
+        // mutable CAS fence, and a token replacement (location runtime §5.1) raises
+        // only the lease: the route follows both, and never returns to an older lease.
+        if (
+          current.targetNodeRid !== route.targetNodeRid ||
+          current.targetNodeGeneration !== route.targetNodeGeneration
+        )
+          throw new ServiceStaleGenerationError('spot', route.spot.spotId);
+        if (current.ownerLeaseGeneration > route.ownerLeaseGeneration) return;
       }
     }
     const next = freezeDirectSpotRoute(route);
@@ -4403,7 +4408,6 @@ export class ServiceStatefulRuntime {
         sessionOwnerNodeRid: this.nodeRid,
         sessionOwnerNodeGeneration: record.retiredSession.sessionOwnerNodeGeneration,
         sessionOwnerId: record.retiredSession.sessionOwnerId,
-        sessionOwnerLeaseGeneration: record.retiredSession.sessionOwnerLeaseGeneration,
         bindingGeneration: record.retiredSession.retiredBindingGeneration
       })
     );
@@ -6875,7 +6879,6 @@ function sessionDeliveryKey(
     | 'sessionOwnerNodeRid'
     | 'sessionOwnerNodeGeneration'
     | 'sessionOwnerId'
-    | 'sessionOwnerLeaseGeneration'
     | 'bindingGeneration'
   >
 ): string {
@@ -6883,11 +6886,11 @@ function sessionDeliveryKey(
     `${actorKey(binding.actor)}\0${binding.sessionOwnerNodeRid}\0${encodeRoutingIdStorageHex(binding.sessionRid)}` +
     `\0${binding.sessionOwnerNodeGeneration ?? ''}` +
     `\0${binding.sessionOwnerId ?? ''}` +
-    `\0${binding.sessionOwnerLeaseGeneration ?? ''}` +
     `\0${binding.bindingGeneration}`
   );
 }
 
+/** Matches the binding only. sessionOwnerFenceMatches fences the lease against the current token. */
 function exactRetiredDelivery(
   binding: ServiceSessionBinding,
   retired: ServiceRetiredBoundSessionRouteFence
@@ -6897,7 +6900,6 @@ function exactRetiredDelivery(
     routingIdsEqual(binding.sessionOwnerNodeRid, retired.sessionOwnerNodeRid) &&
     binding.sessionOwnerNodeGeneration === retired.sessionOwnerNodeGeneration &&
     binding.sessionOwnerId === retired.sessionOwnerId &&
-    binding.sessionOwnerLeaseGeneration === retired.sessionOwnerLeaseGeneration &&
     binding.bindingGeneration === retired.retiredBindingGeneration
   );
 }
@@ -7003,16 +7005,7 @@ function sameInstanceRoute(
   left: ServiceInstanceRouteFence,
   right: ServiceInstanceRouteFence
 ): boolean {
-  return (
-    left.targetNodeRid === right.targetNodeRid &&
-    left.targetNodeGeneration === right.targetNodeGeneration &&
-    left.targetSpotId === right.targetSpotId &&
-    left.objectGeneration === right.objectGeneration &&
-    left.ownerId === right.ownerId &&
-    left.authorityOwnerGeneration === right.authorityOwnerGeneration &&
-    left.leaseGeneration === right.leaseGeneration &&
-    left.storeVersion === right.storeVersion
-  );
+  return sameInstanceOwnerIdentity(left, right) && left.storeVersion === right.storeVersion;
 }
 
 function sameInstanceOwnerIdentity(
@@ -7020,13 +7013,9 @@ function sameInstanceOwnerIdentity(
   right: ServiceInstanceRouteFence
 ): boolean {
   return (
-    left.targetNodeRid === right.targetNodeRid &&
-    left.targetNodeGeneration === right.targetNodeGeneration &&
-    left.targetSpotId === right.targetSpotId &&
+    sameInstanceApplicationOwner(left, right) &&
     left.objectGeneration === right.objectGeneration &&
-    left.ownerId === right.ownerId &&
-    left.authorityOwnerGeneration === right.authorityOwnerGeneration &&
-    left.leaseGeneration === right.leaseGeneration
+    left.authorityOwnerGeneration === right.authorityOwnerGeneration
   );
 }
 
@@ -7034,12 +7023,18 @@ function sameInstanceApplicationOwner(
   left: ServiceInstanceRouteFence,
   right: ServiceInstanceRouteFence
 ): boolean {
+  return sameInstanceOwnerLifecycle(left, right) && left.leaseGeneration === right.leaseGeneration;
+}
+
+function sameInstanceOwnerLifecycle(
+  left: ServiceInstanceRouteFence,
+  right: ServiceInstanceRouteFence
+): boolean {
   return (
     left.targetNodeRid === right.targetNodeRid &&
     left.targetNodeGeneration === right.targetNodeGeneration &&
     left.targetSpotId === right.targetSpotId &&
-    left.ownerId === right.ownerId &&
-    left.leaseGeneration === right.leaseGeneration
+    left.ownerId === right.ownerId
   );
 }
 
@@ -7159,15 +7154,8 @@ function sameDirectSpotRouteIdentity(
   left: ServiceSpotRouteFence,
   right: ServiceSpotRouteFence
 ): boolean {
-  return sameDirectSpotOwnerIdentity(left, right) && left.spot.generation === right.spot.generation;
-}
-
-function sameDirectSpotOwnerIdentity(
-  left: ServiceSpotRouteFence,
-  right: ServiceSpotRouteFence
-): boolean {
   return (
-    left.spot.spotId === right.spot.spotId &&
+    sameSpotRef(left.spot, right.spot) &&
     left.targetNodeRid === right.targetNodeRid &&
     left.targetNodeGeneration === right.targetNodeGeneration &&
     left.authorityOwnerGeneration === right.authorityOwnerGeneration &&

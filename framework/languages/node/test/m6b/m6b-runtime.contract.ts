@@ -2200,7 +2200,59 @@ test('a new Instance incarnation outranks a reset authority owner generation', a
       }),
     ServiceStaleGenerationError
   );
+
+  // Location runtime §5.1: a token replacement keeps the object and its owner. The routes follow
+  // the newer lease, and a late projection of the older one does not take them back.
+  const replacedDirect = { ...newDirect, ownerLeaseGeneration: 2n, storeVersion: 'store-v3' };
+  const replacedIntent = { ...newIntent, leaseGeneration: 2n, storeVersion: 'store-v3' };
+  for (const [direct, intent] of [
+    [replacedDirect, replacedIntent],
+    [newDirect, newIntent]
+  ] as const) {
+    runtime.rememberSpotRoute(direct);
+    runtime.registerInstanceIntent('TenantWorker', intent);
+    assert.deepEqual(
+      runtime[inspectRuntime]().directSpotRoute(newDirect.spot.spotId),
+      replacedDirect
+    );
+    assert.deepEqual(
+      runtime[inspectRuntime]().instanceRoute(newIntent.targetSpotId),
+      replacedIntent
+    );
+  }
   runtime.close();
+});
+
+test('a token replacement refreshes only the bindings of that exact Session owner lifecycle', () => {
+  const registry = new ServiceStatefulRegistry('node-a', 1n);
+  const actor = registry.createActor('actor-a');
+  const binding = registry.installSessionBinding({
+    actor: actor.ref,
+    sessionRid: 'session-a',
+    sessionOwnerNodeRid: 'node-session',
+    sessionOwnerNodeGeneration: 3n,
+    sessionOwnerId: 'session-host',
+    sessionOwnerLeaseGeneration: 4n,
+    bindingGeneration: 1n,
+    membershipEpoch: actor.membershipEpoch
+  });
+  const owner = {
+    rid: 'node-session' as never,
+    lifecycleGeneration: 3n,
+    ownerId: 'session-host',
+    leaseGeneration: 9n
+  };
+  for (const other of [
+    { ...owner, rid: 'node-other' as never },
+    { ...owner, lifecycleGeneration: 5n },
+    { ...owner, ownerId: 'other-host' },
+    { ...owner, leaseGeneration: 3n }
+  ]) {
+    registry.refreshSessionOwnerLeases([other]);
+    assert.equal(registry.binding(actor.ref), binding);
+  }
+  registry.refreshSessionOwnerLeases([owner]);
+  assert.deepEqual(registry.binding(actor.ref), { ...binding, sessionOwnerLeaseGeneration: 9n });
 });
 
 test('a Ready Instance terminal forgets its route after local close releases authority', async () => {
@@ -5589,6 +5641,25 @@ test('a Node Actor owner stores the Session owner descriptor identity at bind an
     );
     assert.equal(closed, 1);
 
+    // §5: the Session owner replaced its token. Its fence stays exact, so the Actor owner first
+    // takes the new lease from the live descriptor of that owner.
+    tokens.set('session-node', { ownerId: 'session-host-7f3a', leaseGeneration: 8n });
+    const closeBound = async () =>
+      (await actorRuntime.closeBoundSession(actor, actorBinding.bindingGeneration, 1_000).promise)
+        .terminalResult;
+    assert.notEqual(await closeBound(), RequestResult.Ok);
+    assert.equal(closed, 1);
+    actorRuntime.refreshSessionOwnerLeases([
+      {
+        rid: 'session-node' as never,
+        lifecycleGeneration: 5n,
+        ownerId: 'session-host-7f3a',
+        leaseGeneration: 8n
+      }
+    ]);
+    assert.equal(await closeBound(), RequestResult.Ok);
+    assert.equal(closed, 2);
+
     // Command 51 to the retired Session owner echoes the same stored identity.
     const rebound = await nextSessionRuntime.bindSession(
       'session-b',
@@ -5600,7 +5671,7 @@ test('a Node Actor owner stores the Session owner descriptor identity at bind an
     for (let turn = 0; turn < 10 && replaced.length === 0; turn += 1) {
       await new Promise((resolve) => setImmediate(resolve));
     }
-    assert.deepEqual(replaced, [{ ownerId: 'session-host-7f3a', lease: 6n }]);
+    assert.deepEqual(replaced, [{ ownerId: 'session-host-7f3a', lease: 8n }]);
   } finally {
     nextSessionRuntime.close();
     sessionRuntime.close();

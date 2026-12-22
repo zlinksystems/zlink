@@ -232,6 +232,7 @@ import {
 import { DefaultZLinkRouteMeshRuntimeOptions } from './route-mesh-runtime-options';
 import { rollbackRuntimeStart, stopRuntimeParts } from './runtime-shutdown';
 import {
+  publishOwnedSpotRoutes,
   ZLinkHostServiceRelocationRuntime,
   ZLinkRelocationStateIncompatibleError
 } from './service-relocation-host-runtime';
@@ -528,7 +529,13 @@ export class ZLinkFrameworkRuntimeHost
       observeActorAuthorityVersion: (actorId, storeVersion) =>
         this.actorClientLocationResolver?.observeActorAuthorityVersion(actorId, storeVersion),
       observeSpotAuthorityVersion: (spotId, storeVersion) =>
-        this.cachedLocationSpotRouteResolver?.observeAuthorityVersion?.(spotId, storeVersion)
+        this.cachedLocationSpotRouteResolver?.observeAuthorityVersion?.(spotId, storeVersion),
+      publishSpotRoute: (spotId, authority) =>
+        publishOwnedSpotRoutes(
+          this.spotNodeRuntime?.meshNode(authority.allocation.descriptor.meshName),
+          String(spotId),
+          authority
+        )
     });
     this.streamBindingRuntime = new ZLinkStreamBindingRuntime({
       diagnosticLease: this.diagnosticLease,

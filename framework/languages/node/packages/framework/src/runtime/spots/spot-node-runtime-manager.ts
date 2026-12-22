@@ -226,7 +226,9 @@ export class ZLinkSpotNodeRuntimeManager {
       runtime,
       stores,
       options,
-      events
+      events,
+      (meshName, descriptors) =>
+        this.meshNodes.get(meshName)?.refreshSessionOwnerLeases?.(descriptors)
     );
   }
 

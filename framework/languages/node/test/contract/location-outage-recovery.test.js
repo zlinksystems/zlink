@@ -6,6 +6,9 @@ const { NestFactory } = require('@nestjs/core');
 const { RoutingId } = require('@zlink-systems/zlink');
 const internal = require('../../packages/framework/dist/internal');
 const nest = require('../../packages/nestjs/dist');
+const connector = require('../../packages/stream-connector/dist');
+const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
+const { createBrowserSafeStreamApp } = require('./helpers/browser-safe-stream-app');
 const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const {
   fixedRidHostClock,
@@ -1973,7 +1976,9 @@ async function retainedHosts(t, fencingMarginMs = 1) {
       return new Player(context);
     }
   }
-  class Entry {}
+  class Entry {
+    async onLeaveActor() {}
+  }
   class Room extends Counted {
     async onActorJoin() {
       return { accepted: true };
@@ -2002,6 +2007,12 @@ async function retainedHosts(t, fencingMarginMs = 1) {
     }
   }
   class EntryActorMove extends ActorMove {}
+  class EntryActorDrop {
+    async handle(_spot, actor) {
+      await actor.context.boundSession.disconnect();
+      return {};
+    }
+  }
   class RoomCount {
     handle(spot) {
       return count(spot);
@@ -2026,11 +2037,26 @@ async function retainedHosts(t, fencingMarginMs = 1) {
   nest.zlinkEntrySpotActorSendHandler({ entrySpot: () => Entry, actor, packetName: 'Join' })(
     EntryActorMove
   );
+  nest.zlinkEntrySpotActorRequestHandler({ entrySpot: () => Entry, actor, packetName: 'Drop' })(
+    EntryActorDrop
+  );
+  let boundActor;
+  class SessionFactory {
+    create(context) {
+      return {
+        context,
+        async onDispatch() {
+          await context.actors.bindOrGet(boundActor);
+          await context.client.reply({}).submit();
+        }
+      };
+    }
+  }
   t.after(async () => {
     for (const app of apps.reverse()) await app.close();
   });
 
-  async function start(rid) {
+  async function start(rid, { sessions = false } = {}) {
     const builder = nest
       .zlinkFramework()
       .addLocationStore(provider)
@@ -2052,6 +2078,12 @@ async function retainedHosts(t, fencingMarginMs = 1) {
       .addActorFactory('Player', PlayerFactory, (factory) => factory.recreateOnRelocation())
       .addSpotFactory('Room', Room, (factory) => factory.recreateOnRelocation())
       .addInstanceSpotFactory('Cell', Cell, (factory) => factory.recreateOnRelocation());
+    if (sessions)
+      builder
+        .addStreamNode('clients')
+        .bind('ws://127.0.0.1:*')
+        .enableActorDispatch()
+        .registerSession(SessionFactory);
     class App {}
     Module({
       imports: [nest.ZLinkModule.forRoot(builder.build())],
@@ -2064,13 +2096,14 @@ async function retainedHosts(t, fencingMarginMs = 1) {
         ActorCount,
         EntryActorCount,
         ActorMove,
-        EntryActorMove
+        EntryActorMove,
+        EntryActorDrop,
+        SessionFactory
       ]
     })(App);
-    const app = await NestFactory.createApplicationContext(App, {
-      logger: false,
-      abortOnError: false
-    });
+    const create = () =>
+      NestFactory.createApplicationContext(App, { logger: false, abortOnError: false });
+    const app = await (sessions ? createBrowserSafeStreamApp(create, 'clients') : create());
     apps.push(app);
     const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
     await finishFixedRidHostStartup(
@@ -2088,6 +2121,7 @@ async function retainedHosts(t, fencingMarginMs = 1) {
     onClosing(callback) {
       onClosing = callback;
     },
+    stateful: ({ host }) => host.spotNodeRuntime.meshNode(meshName).stateful,
     decision: ({ host }, object) =>
       host.locationOwner.currentRuntime.executionDecision(objects[object - 1]),
     async populate(node, ...units) {
@@ -2132,6 +2166,25 @@ async function retainedHosts(t, fencingMarginMs = 1) {
         .submit(),
     countActor: ({ app }, id) =>
       app.get(nest.ZLINK_ACTOR_CLIENT).requestToActor(id, new Count()).submit(),
+    /** Binds a client Session of `node` to the Actor; `closed` resolves when it disconnects. */
+    async bindSession(node, id) {
+      boundActor = await node.app.get(nest.ZLINK_ACTOR_MANAGER).find(id);
+      const client = connector.zlinkStreamConnectorFactory.create({
+        endpoint: node.host.getListenerStatus('stream', 'clients').endpoint,
+        dispatchMode: connector.ZlinkStreamDispatchMode.Immediate
+      });
+      t.after(() => client.close());
+      const { promise: closed, resolve } = deferred();
+      client.onDisconnected(() => resolve());
+      await client.connect();
+      await client.request({}).packetName('Bind').submit();
+      return { closed };
+    },
+    /** The Actor in the Entry Spot closes its bound Session. */
+    dropSession: ({ app }, id) =>
+      app.get(nest.ZLINK_ACTOR_CLIENT).requestToActor(id, {}).packetName('Drop').submit(),
+    /** One scheduled discovery of a host: it reads the live descriptors of its mesh. */
+    poll: ({ host }) => host.spotNodeRuntime.autoConnectLoops[0].tick(),
     /** Resolves when the Join is submitted, with the promise of its completion. */
     async requestJoin({ app }, id, spotId) {
       const { promise: completion, resolve } = deferred();
@@ -2175,6 +2228,35 @@ async function retainedHosts(t, fencingMarginMs = 1) {
       await this.renew(node);
       assert.deepEqual(runtime.currentOwnerToken, owner);
     },
+    /** Lets the lease of `node` expire during an outage and claims a new one. Others keep theirs. */
+    async replaceToken(node, { during, others = [] } = {}) {
+      const runtime = node.host.locationOwner.currentRuntime;
+      const { ownerId, leaseGeneration } = runtime.currentOwnerToken;
+      // Starting another host advances the clock, and the retention limit follows the last renewal.
+      assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+      await this.failRenewal(node);
+      await during?.();
+      // Only the Store is unreachable. The clock jumps below are not silence of a mesh peer.
+      for (const host of [node, ...others])
+        for (const { descriptor } of this.stateful(host).raw.topology.peers())
+          this.stateful(host)
+            .raw.topology.admittedPeer(descriptor.nodeRoutingId)
+            .liveness.recordReceived(performance.now() + 66_000);
+      // Past the lease and its margin, and before the retention limit.
+      for (let step = 0; step < 3; step++) {
+        this.advance(22_000);
+        for (const { host } of others)
+          assert.equal(await host.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
+      }
+      await this.renew(node);
+      const token = runtime.currentOwnerToken;
+      assert.equal(token.ownerId, ownerId);
+      assert.ok(token.leaseGeneration > leaseGeneration);
+      // The others dropped this host when its lease expired. They find it again.
+      for (const host of [node, ...others]) await this.poll(host);
+      if (others.length !== 0) await this.connect(node, ...others);
+      return token;
+    },
     advance(milliseconds) {
       clock.advance(milliseconds);
       storeAdvanceMs += milliseconds;
@@ -2189,9 +2271,9 @@ const counted = {
 };
 
 /** Counts once on every object, then proves which of the same objects still execute. */
-async function countObjects(hosts, node, objects) {
+async function countObjects(hosts, node, objects, caller = node) {
   const counts = {};
-  for (const [kind, id] of objects) counts[id] = await hosts[counted[kind]](node, id);
+  for (const [kind, id] of objects) counts[id] = await hosts[counted[kind]](caller, id);
   return {
     counts,
     decisions: () =>
@@ -2202,7 +2284,7 @@ async function countObjects(hosts, node, objects) {
       assert.deepEqual(this.decisions(), everyObject(objects, 'allowed'));
       for (const [kind, id] of objects) {
         const { object, value } = counts[id];
-        const next = await hosts[counted[kind]](node, id);
+        const next = await hosts[counted[kind]](caller, id);
         assert.deepEqual(next, { object, value: value + 1 }, id);
       }
     }
@@ -2279,26 +2361,114 @@ test(
     const node = await hosts.start('node');
     const objects = await hosts.populate(node);
     const before = await countObjects(hosts, node, objects);
-    const { ownerId, leaseGeneration } = node.host.locationOwner.currentRuntime.currentOwnerToken;
-    await hosts.failRenewal(node);
-    await hosts.join(node, 'entry', 'room');
-    // Past the lease and its margin, and before the retention limit.
-    hosts.advance(66_000);
-    await hosts.renew(node);
-    const token = node.host.locationOwner.currentRuntime.currentOwnerToken;
-    assert.equal(token.ownerId, ownerId);
-    assert.ok(token.leaseGeneration > leaseGeneration);
-    assert.deepEqual(before.decisions(), everyObject(objects, 'allowed'));
-    // The member handler runs under the gate of its User Spot.
-    for (const id of ['member', 'entry'])
-      assert.deepEqual(await hosts.countActor(node, id), { ...before.counts[id], value: 3 }, id);
+    const stateful = hosts.stateful(node);
+    const remember = stateful.rememberSpotRoute.bind(stateful);
+    const { ownerLeaseGeneration } = stateful[inspectRuntime]().directSpotRoute('room');
+    const gates = [];
+    t.mock.method(stateful, 'rememberSpotRoute', (route, ...rest) => {
+      const { spotId } = route.spot;
+      if (route.ownerLeaseGeneration !== ownerLeaseGeneration)
+        gates.push([spotId, before.decisions()[spotId]]);
+      remember(route, ...rest);
+    });
+    const token = await hosts.replaceToken(node, {
+      during: () => hosts.join(node, 'entry', 'room')
+    });
+    // Each route took the new lease while the gate of its Spot was still closed.
+    assert.deepEqual(gates.sort(), [
+      ['cell', 'paused'],
+      ['room', 'paused']
+    ]);
+    await before.assertRetained();
     await hosts.join(node, 'member', undefined);
     for (const [kind, id] of objects) {
       const authority = await hosts.repository.readAuthority(encodeAuthorityKey(kind, id));
       assert.equal(authority.ownerLeaseGeneration, token.leaseGeneration, id);
     }
+    // Close forgets the route by the exact StoreVersion of the authority it closes.
+    await hosts.join(node, 'entry', undefined);
+    const spots = node.app.get(nest.ZLINK_SPOT_MANAGER);
+    const route = () => stateful[inspectRuntime]().directSpotRoute('room');
+    assert.equal(route().ownerLeaseGeneration, token.leaseGeneration);
+    assert.equal(await spots.close(await spots.find('room')), true);
+    assert.equal(route(), undefined);
   }
 );
+
+test(
+  'recovery with a replaced token serves the requests of another host',
+  { timeout: 15_000 },
+  async (t) => {
+    const hosts = await retainedHosts(t, 5_000);
+    const node = await hosts.start('node');
+    const objects = await hosts.populate(node);
+    const caller = await hosts.start('caller');
+    await hosts.connect(node, caller);
+    const before = await countObjects(hosts, node, objects, caller);
+    const resolver = caller.host.cachedLocationSpotRouteResolver;
+    const resolve = resolver.resolve.bind(resolver);
+    const cached = new Map([
+      ['room', await resolve('room')],
+      ['cell', await resolve('cell', undefined, true)]
+    ]);
+    const token = await hosts.replaceToken(node, { others: [caller] });
+    for (const { ownerLeaseGeneration } of cached.values())
+      assert.ok(ownerLeaseGeneration < token.leaseGeneration);
+    // The first call for each Spot still uses the route that was cached under the old token.
+    t.mock.method(resolver, 'resolve', async (spotId, ...rest) => {
+      const route = cached.get(String(spotId));
+      cached.delete(String(spotId));
+      return route ?? (await resolve(spotId, ...rest));
+    });
+    // The owner fence refuses it. Without an Instance intent the call ends there (Spot address
+    // messaging §9) and the next one reads the authority; with one, the same request follows it.
+    await assert.rejects(hosts.countRoom(caller, 'room'), {
+      kind: internal.ZLinkFrameworkErrorKind.Unavailable
+    });
+    await before.assertRetained();
+    assert.equal(cached.size, 0);
+    // An Actor of the other host joins under the new token.
+    let visitor;
+    let visitors = 0;
+    do {
+      await hosts.createActor(caller, `visitor-${++visitors}`);
+      visitor = await caller.app.get(nest.ZLINK_ACTOR_MANAGER).find(`visitor-${visitors}`);
+    } while (String(visitor.nodeRid) !== 'caller');
+    await hosts.join(caller, visitor.actorId, 'room');
+    assert.equal((await hosts.countActor(caller, visitor.actorId)).value, 1);
+  }
+);
+
+for (const sessionHost of ['node', 'gateway'])
+  for (const action of ['closes', 'moves with']) {
+    const name = `an Actor ${action} its Session on ${sessionHost}`;
+    test(`recovery with a replaced token: ${name}`, { timeout: 15_000 }, async (t) => {
+      const hosts = await retainedHosts(t, 5_000);
+      const node = await hosts.start('node', { sessions: sessionHost === 'node' });
+      await hosts.populate(node, 'entry');
+      const others = [];
+      if (sessionHost !== 'node') others.push(await hosts.start(sessionHost, { sessions: true }));
+      if (action !== 'closes') others.push(await hosts.start('target'));
+      if (others.length !== 0) await hosts.connect(node, ...others);
+      const owner = sessionHost === 'node' ? node : others[0];
+      const { closed } = await hosts.bindSession(owner, 'entry');
+      await hosts.replaceToken(owner, {
+        others: [node, ...others].filter((host) => host !== owner)
+      });
+      // The Actor owner takes the new Session fence from its scheduled discovery.
+      await hosts.poll(node);
+      if (action === 'closes') {
+        await hosts.dropSession(node, 'entry');
+        await closed;
+        return;
+      }
+      let room;
+      let rooms = 0;
+      do room = (await hosts.createRoom(node, `room-${++rooms}`)).spot;
+      while (String(room.nodeRid) !== 'target');
+      await hosts.join(node, 'entry', room.spotId);
+    });
+  }
 
 for (const unit of ['room', 'cell', 'entry']) {
   for (const phase of ['cleaning', 'completed']) {
