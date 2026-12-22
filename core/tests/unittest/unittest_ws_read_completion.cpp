@@ -15,6 +15,7 @@
 #include <boost/asio/ssl.hpp>
 #include <boost/beast/websocket/ssl.hpp>
 #include "../certs/test_certs.hpp"
+#include "transports/tls/ssl_transport.hpp"
 #include "transports/tls/wss_transport.hpp"
 #endif
 
@@ -415,10 +416,13 @@ void assert_closed_transport_is_not_connected (zlink::i_asio_transport &transpor
     transport_.async_read_some (&byte, 1, read.callback ());
     transport_.async_read_some (&byte, 0, empty_read.callback ());
     transport_.async_write_some (&byte, 1, write.callback ());
-    transport_.async_writev (buffers, 2, writev.callback ());
     transport_.async_handshake (1, handshake.callback ());
-    completion_t *const all[] = {&read, &empty_read, &write, &writev, &handshake};
-    for (size_t i = 0; i != sizeof (all) / sizeof (all[0]); ++i) {
+    std::vector<completion_t *> all = {&read, &empty_read, &write, &handshake};
+    if (transport_.supports_gather_write ()) {
+        transport_.async_writev (buffers, 2, writev.callback ());
+        all.push_back (&writev);
+    }
+    for (size_t i = 0; i != all.size (); ++i) {
         TEST_ASSERT_EQUAL_UINT64 (1, all[i]->count);
         TEST_ASSERT_TRUE (all[i]->error == net::error::not_connected);
     }
@@ -495,25 +499,50 @@ void test_ws_close_rejects_io_at_every_handshake_step ()
 }
 
 #if defined ZLINK_HAVE_ASIO_WSS
+//  With TLS 1.2 the server's last TLS step is a write. Closing right after that
+//  write leaves its successful completion queued.
+struct tls12_contexts_t
+{
+    tls12_contexts_t () :
+        server (net::ssl::context::tlsv12_server), client (net::ssl::context::tlsv12_client)
+    {
+        const auto cert = zlink::test_certs::server_cert_pem;
+        const auto key = zlink::test_certs::server_key_pem;
+        server.use_certificate_chain (net::buffer (cert, std::strlen (cert)));
+        server.use_private_key (net::buffer (key, std::strlen (key)), net::ssl::context::pem);
+    }
+    net::ssl::context server, client;
+};
+
+void test_ssl_close_rejects_io_at_every_handshake_step ()
+{
+    tls12_contexts_t contexts;
+    bool success_after_close = false;
+    for (size_t steps = 0;; ++steps) {
+        const close_result_t result = close_server_after_steps (
+          [&] (bool server_) {
+              return std::make_unique<zlink::ssl_transport_t> (server_ ? contexts.server
+                                                                       : contexts.client);
+          },
+          steps);
+        if (result.handshake_finished)
+            break;
+        success_after_close = success_after_close || !result.error;
+    }
+    //  The run that closes right before the last step gets the queued success.
+    TEST_ASSERT_TRUE (success_after_close);
+}
+
 void test_wss_close_rejects_io_at_every_handshake_step ()
 {
-    namespace ssl = net::ssl;
-    //  With TLS 1.2 the server's last TLS step is a write. Closing right after
-    //  that write leaves its successful completion queued.
-    ssl::context server_context (ssl::context::tlsv12_server);
-    ssl::context client_context (ssl::context::tlsv12_client);
-    const auto cert = zlink::test_certs::server_cert_pem;
-    const auto key = zlink::test_certs::server_key_pem;
-    server_context.use_certificate_chain (net::buffer (cert, std::strlen (cert)));
-    server_context.use_private_key (net::buffer (key, std::strlen (key)), ssl::context::pem);
-
+    tls12_contexts_t contexts;
     bool websocket_stage_seen = false;
     error_t previous_error;
     for (size_t steps = 0;; ++steps) {
         const close_result_t result = close_server_after_steps (
           [&] (bool server_) {
-              return std::make_unique<zlink::wss_transport_t> (server_ ? server_context
-                                                                       : client_context);
+              return std::make_unique<zlink::wss_transport_t> (server_ ? contexts.server
+                                                                       : contexts.client);
           },
           steps);
         if (!websocket_stage_seen && result.stage_at_close == ZLINK_CONNECTION_STAGE_WEBSOCKET) {
@@ -606,6 +635,7 @@ int main ()
     RUN_SELECTED (test_ws_close_rejects_io_at_every_handshake_step);
 #if defined ZLINK_HAVE_ASIO_WSS
     RUN_SELECTED (test_wss_buffered_reads_yield_at_quantum);
+    RUN_SELECTED (test_ssl_close_rejects_io_at_every_handshake_step);
     RUN_SELECTED (test_wss_close_rejects_io_at_every_handshake_step);
 #endif
 #undef RUN_SELECTED

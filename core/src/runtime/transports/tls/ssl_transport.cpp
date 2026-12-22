@@ -227,7 +227,7 @@ std::size_t ssl_transport_t::write_some (const std::uint8_t *data, std::size_t l
 
 void ssl_transport_t::async_handshake (int handshake_type, completion_callback_t handler)
 {
-    if (!_ssl_stream) {
+    if (!is_open ()) {
         if (handler) {
             handler (boost::asio::error::not_connected, 0);
         }
@@ -248,7 +248,7 @@ void ssl_transport_t::async_handshake (int handshake_type, completion_callback_t
 
     struct handshake_handler_t
     {
-        bool *handshake_complete;
+        ssl_transport_t *self;
         completion_callback_t cb;
 
         using allocator_type = handler_alloc_std_allocator<void>;
@@ -257,14 +257,15 @@ void ssl_transport_t::async_handshake (int handshake_type, completion_callback_t
         void operator() (const boost::system::error_code &ec) const
         {
             if (!ec) {
-                *handshake_complete = true;
+                //  close() may have run after the result was decided.
+                self->_handshake_complete = self->is_open ();
             }
             cb (ec, 0);
         }
     };
 
     _ssl_stream->async_handshake (hs_type,
-                                  handshake_handler_t{&_handshake_complete, handler});
+                                  handshake_handler_t{this, handler});
 }
 
 } // namespace zlink

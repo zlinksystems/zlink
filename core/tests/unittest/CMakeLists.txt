@@ -85,6 +85,7 @@ set(unittests
     unittest_auto_hwm_policy
     unittest_flow_state_frame
     unittest_pipe_byte_charge
+    unittest_asio_connecter_connect_drain
     unittest_asio_listener_accept_drain
     unittest_accepted_handshake_term
     unittest_asio_write_turn_policy
