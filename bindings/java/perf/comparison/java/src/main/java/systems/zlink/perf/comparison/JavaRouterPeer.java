@@ -26,7 +26,7 @@ final class JavaRouterPeer {
                 var window = new Comparison.PeerWindow(size, runId);
                 String payload = Comparison.payload(size);
                 while (socket.recv(envelope, RecvFlags.NONE)) {
-                    String received = Long.toString(System.nanoTime());
+                    String received = mode.equals("request") ? Long.toString(System.nanoTime()) : null;
                     byte[] body = envelope.singlePartOrThrow().data();
                     var token = envelope.replyToken();
                     if (body.length > 0 && body[0] == '!') {

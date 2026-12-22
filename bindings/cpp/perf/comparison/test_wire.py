@@ -34,6 +34,9 @@ def main():
             assert result["peerFramesTotal"] == result["submitted"]
             assert result["peerBytesReceived"] == result["peerFramesReceived"] * 1024
             assert result["transport"] == "DEALER-ROUTER"
+            if mode == "request":
+                source = json.loads(Path(f"{output}.source.json").read_bytes())
+                assert int(source["metrics"]["load.inflight.max"]) > 4
 
 
 if __name__ == "__main__":

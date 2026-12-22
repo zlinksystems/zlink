@@ -172,14 +172,18 @@ public sealed class ActorReplyCodecTests
             : null;
 
         var actorId = $"reply-codec-actor-{Guid.NewGuid():N}";
-        _ = await actorHost
+        var creation = await actorHost
             .Services.GetRequiredService<IZLinkActorManager>()
             .Create(actorId, ActorType)
             .InMesh(MeshName)
             .Request(new CreateReplyCodecActor())
             .Async();
 
-        var caller = callerHost ?? actorHost;
+        // Either host may own the actor: the creator does not choose the node, placement picks one
+        // by weight (actor model 6.3). The remote caller is the host that did not get it.
+        var owner = Assert.IsType<ZLinkActorCreateResult.Created>(creation).Actor.NodeRid;
+        var caller =
+            callerHost is not null && owner == actorHost.LocalNodeRid ? callerHost : actorHost;
         var resolvers = caller.Services.GetRequiredService<ZLinkStoreLocationResolvers>();
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
         ZLinkResolvedActorLocation? row = null;
