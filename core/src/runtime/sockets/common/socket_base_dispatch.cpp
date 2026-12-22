@@ -353,11 +353,14 @@ void zlink::socket_base_t::resolve_socket_msg_source_rid (pipe_t *pipe_, zlink_r
         return;
     }
 
-    pipe_t *peer = pipe_->get_peer ();
+    pipe_t *const peer = pipe_->retain_peer_snapshot ();
     if (!peer)
         return;
 
-    copy_routing_id (out_, peer->get_routing_id ());
+    blob_t peer_routing_id;
+    peer->snapshot_routing_id (&peer_routing_id);
+    peer->release_lifetime_ref ();
+    copy_routing_id (out_, peer_routing_id);
 }
 
 void zlink::socket_base_t::store_last_recv_source_rid (pipe_t *pipe_)
