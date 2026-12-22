@@ -109,3 +109,25 @@ func TestAStoreThatLostItsContentIsNotReplaced(t *testing.T) {
 	}
 	t.Log(err)
 }
+
+func TestTheFolderRemembersTheInitialization(t *testing.T) {
+	cfg := testConfig(t)
+	for _, want := range []bool{false, true} {
+		node, err := Start(t.Context(), cfg, zap.NewNop())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := node.Initialized(); err != nil || got != want {
+			t.Errorf("remembers %v, %v", got, err)
+		}
+		for range 2 {
+			if err := node.SetInitialized(); err != nil {
+				t.Error(err)
+			}
+		}
+		if got, err := node.Initialized(); err != nil || !got {
+			t.Errorf("remembers %v, %v", got, err)
+		}
+		node.Close()
+	}
+}

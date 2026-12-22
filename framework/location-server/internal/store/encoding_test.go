@@ -1,7 +1,6 @@
 package store
 
 import (
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -72,16 +71,6 @@ func number(t *testing.T, text string) int64 {
 	return value
 }
 
-// encodeMetadata writes what a provider writes. The server only reads metadata.
-func encodeMetadata(m metadata) string {
-	flags := byte(0)
-	if m.expires {
-		flags = flagExpiry
-	}
-	value := binary.BigEndian.AppendUint64([]byte{metadataFormat, flags}, uint64(m.expiresAtMs))
-	return string(binary.BigEndian.AppendUint32(value, m.payloadLength))
-}
-
 func TestKeysMatchTheGoldenFile(t *testing.T) {
 	for _, vector := range readGolden(t).KeyVectors {
 		keys := keysOf(vector.Namespace)
@@ -128,7 +117,7 @@ func TestDamagedGoldenValuesAreRejected(t *testing.T) {
 	for _, vector := range readGolden(t).CorruptRecords {
 		if vector.Clock != nil {
 			clocks++
-			if _, err := decodeClock(*vector.Clock); !errors.Is(err, errClockLost) {
+			if _, err := decodeClock(*vector.Clock); !errors.Is(err, ErrLost) {
 				t.Errorf("%s: %v", vector.Name, err)
 			}
 		}

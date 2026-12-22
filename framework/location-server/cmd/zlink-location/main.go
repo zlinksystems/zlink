@@ -21,6 +21,7 @@ import (
 
 const (
 	exitConfig = 1 // the arguments or the configuration are wrong
+	exitLost   = 3 // the store was initialized before and has lost its content
 	exitEtcd   = 4 // etcd did not start or stopped on its own
 	exitInUse  = 5 // another server uses the data folder
 )
@@ -57,23 +58,32 @@ func run(args []string) int {
 	log.Info("etcd is open", zap.Stringer("listen", cfg.Listen), zap.Bool("tls", cfg.TLS != nil),
 		zap.String("namespace", cfg.Namespace), zap.String("data", cfg.Data))
 
-	managing, stopManaging := context.WithCancel(ctx)
+	serving, end := context.WithCancelCause(ctx)
 	managed := make(chan struct{})
 	go func() {
 		defer close(managed)
-		manager := store.New(node.KV(), store.NewSystemTime(), cfg.Namespace, log)
-		if err := manager.Run(managing); err != nil {
+		manager := store.New(node.KV(), node, store.NewSystemTime(), cfg.Namespace, log)
+		if err := manager.Open(serving); err != nil {
+			end(err)
+			return
+		}
+		if err := manager.Run(serving); err != nil {
 			log.Error("store maintenance ended, every request of the application fails", zap.Error(err))
 		}
 	}()
 
-	err = node.Wait(ctx)
-	stopManaging()
+	err = node.Wait(serving)
+	end(nil)
 	<-managed
 	node.Close()
 	if err != nil {
 		log.Error("stopped", zap.Error(err))
 		return exitEtcd
+	}
+	if cause := context.Cause(serving); errors.Is(cause, store.ErrLost) {
+		log.Error("stopped, this folder was used before and is not initialized again",
+			zap.Error(cause), zap.String("namespace", cfg.Namespace), zap.String("data", cfg.Data))
+		return exitLost
 	}
 	log.Info("stopped")
 	return 0

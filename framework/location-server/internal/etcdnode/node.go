@@ -31,9 +31,10 @@ const (
 )
 
 const (
-	lockFile   = "zlink-location.lock"
-	etcdFolder = "etcd"
-	memberName = "zlink-location"
+	lockFile        = "zlink-location.lock"
+	initializedFile = "initialized"
+	etcdFolder      = "etcd"
+	memberName      = "zlink-location"
 )
 
 // ErrInUse means that another server holds the data folder.
@@ -41,8 +42,9 @@ var ErrInUse = errors.New("the data folder is in use by another server")
 
 // Node is a running etcd together with the lock of its data folder.
 type Node struct {
-	etcd *embed.Etcd
-	lock *fileutil.LockedFile
+	folder string
+	etcd   *embed.Etcd
+	lock   *fileutil.LockedFile
 }
 
 // Start opens the data folder and returns once etcd reads and writes.
@@ -63,7 +65,7 @@ func Start(ctx context.Context, cfg config.Config, log *zap.Logger) (*Node, erro
 		lock.Close()
 		return nil, fmt.Errorf("start etcd: %w", err)
 	}
-	return &Node{etcd: etcd, lock: lock}, nil
+	return &Node{folder: cfg.Data, etcd: etcd, lock: lock}, nil
 }
 
 // openStore opens the store of the data folder for clients and creates it first if there is none.
@@ -111,12 +113,17 @@ func createStore(ctx context.Context, folder string, cfg config.Config, log *zap
 	if err := os.Rename(unfinished, folder); err != nil {
 		return err
 	}
-	parent, err := fileutil.OpenDir(filepath.Dir(folder))
+	return syncFolder(filepath.Dir(folder))
+}
+
+// syncFolder makes the names in folder survive a power failure.
+func syncFolder(folder string) error {
+	opened, err := fileutil.OpenDir(folder)
 	if err != nil {
 		return err
 	}
-	defer parent.Close()
-	return fileutil.Fsync(parent)
+	defer opened.Close()
+	return fileutil.Fsync(opened)
 }
 
 // open returns once etcd has committed a write.
@@ -177,6 +184,28 @@ func (n *Node) Wait(ctx context.Context) error {
 	case <-n.etcd.Server.StopNotify():
 		return errors.New("etcd stopped")
 	}
+}
+
+// Initialized reports whether SetInitialized was ever called for the data folder.
+func (n *Node) Initialized() (bool, error) {
+	_, err := os.Stat(filepath.Join(n.folder, initializedFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// SetInitialized returns once the data folder remembers it across a power failure.
+func (n *Node) SetInitialized() error {
+	file, err := os.OpenFile(filepath.Join(n.folder, initializedFile), os.O_WRONLY|os.O_CREATE, fileutil.PrivateFileMode)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if err := fileutil.Fsync(file); err != nil {
+		return err
+	}
+	return syncFolder(n.folder)
 }
 
 // Close stops accepting requests, waits for those being served, closes etcd and releases the folder.

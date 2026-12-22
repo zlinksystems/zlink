@@ -1,9 +1,10 @@
-// Package store keeps a Location Store namespace usable: it creates the Store time once, advances it
-// and removes expired records (etcd spec §4.2, §4.3 and §8).
+// Package store keeps a Location Store namespace usable: it initializes the namespace once,
+// advances its Store time and removes expired records (etcd spec §4.2, §4.3 and §8).
 package store
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"sync"
@@ -23,13 +24,19 @@ const (
 	operationTimeout = 5 * time.Second
 )
 
-// errClockLost means that the Store time cannot be continued. It must not be created again.
-var errClockLost = errors.New("the Store time is lost")
+// ErrLost means that an initialized namespace no longer has its content. It must not be initialized again.
+var ErrLost = errors.New("the store has lost its content")
 
 // KV is the part of clientv3.KV that the manager uses. Reads must be linearizable.
 type KV interface {
 	Get(ctx context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error)
 	Txn(ctx context.Context) clientv3.Txn
+}
+
+// Folder remembers whether the namespace of this data folder was ever initialized.
+type Folder interface {
+	Initialized() (bool, error)
+	SetInitialized() error
 }
 
 // Time is the clock of this computer.
@@ -41,26 +48,29 @@ type Time interface {
 
 // Manager manages one namespace.
 type Manager struct {
-	kv   KV
-	time Time
-	keys keys
-	log  *zap.Logger
+	kv     KV
+	folder Folder
+	time   Time
+	keys   keys
+	log    *zap.Logger
 }
 
 // New returns the manager of namespace.
-func New(kv KV, time Time, namespace string, log *zap.Logger) *Manager {
-	return &Manager{kv: kv, time: time, keys: keysOf(namespace), log: log}
+func New(kv KV, folder Folder, time Time, namespace string, log *zap.Logger) *Manager {
+	return &Manager{kv: kv, folder: folder, time: time, keys: keysOf(namespace), log: log}
 }
 
-// Run manages the namespace until ctx ends and then waits for the request it has already sent.
+// Open initializes the namespace unless the folder remembers that this was done, and checks it.
+// It reports a failed request and tries again until ctx ends. It returns an error only when the store
+// has lost its content.
+func (m *Manager) Open(ctx context.Context) error {
+	return m.attempt(ctx, m.open)
+}
+
+// Run manages an open namespace until ctx ends and then waits for the request it has already sent.
 // It reports a failed request and tries again. It returns an error only when the Store time is
 // missing or damaged.
 func (m *Manager) Run(ctx context.Context) error {
-	if err := m.attempt(ctx, m.open); err != nil || ctx.Err() != nil {
-		return err
-	}
-	m.log.Info("ready")
-
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	var tasks sync.WaitGroup
@@ -73,13 +83,13 @@ func (m *Manager) Run(ctx context.Context) error {
 	})
 	tasks.Go(func() { stop(m.repeat(ctx, cleanupInterval, m.cleanup)) })
 	tasks.Wait()
-	if cause := context.Cause(ctx); errors.Is(cause, errClockLost) {
+	if cause := context.Cause(ctx); errors.Is(cause, ErrLost) {
 		return cause
 	}
 	return nil
 }
 
-// repeat completes action over and over, with pause in between, until ctx ends or the Store time is lost.
+// repeat completes action over and over, with pause in between, until ctx ends or the store is lost.
 func (m *Manager) repeat(ctx context.Context, pause time.Duration, action func(context.Context) error) error {
 	for ctx.Err() == nil {
 		if err := m.attempt(ctx, action); err != nil {
@@ -90,11 +100,11 @@ func (m *Manager) repeat(ctx context.Context, pause time.Duration, action func(c
 	return nil
 }
 
-// attempt tries action until it succeeds, ctx ends or the Store time is lost.
+// attempt tries action until it succeeds, ctx ends or the store is lost.
 func (m *Manager) attempt(ctx context.Context, action func(context.Context) error) error {
 	for ctx.Err() == nil {
 		err := action(ctx)
-		if err == nil || errors.Is(err, errClockLost) {
+		if err == nil || errors.Is(err, ErrLost) {
 			return err
 		}
 		if ctx.Err() == nil {
@@ -105,27 +115,67 @@ func (m *Manager) attempt(ctx context.Context, action func(context.Context) erro
 	return nil
 }
 
-// open creates the Store time of an empty namespace and checks that the namespace has one.
 func (m *Manager) open(ctx context.Context) error {
-	created, err := m.initialize(ctx)
+	initialized, err := m.folder.Initialized()
 	if err != nil {
 		return err
 	}
-	if created {
-		m.log.Info("created the Store time of a new namespace")
+	if !initialized {
+		created, err := m.initialize(ctx)
+		if err != nil {
+			return err
+		}
+		if created {
+			m.log.Info("initialized a new namespace")
+		}
 	}
-	_, err = m.readClock(ctx)
-	return err
+	if err := m.check(ctx); err != nil {
+		return err
+	}
+	if err := m.folder.SetInitialized(); err != nil {
+		return err
+	}
+	m.log.Info("ready")
+	return nil
 }
 
-// initialize creates the Store time only if the namespace has no key at all (§4.3).
+// initialize writes the first content of the namespace only if it has no key at all (§4.3). The numbers
+// start at the current time, so they are higher than those of a store that was lost before.
 func (m *Manager) initialize(ctx context.Context) (created bool, err error) {
-	clock, err := encodeClock(m.time.Wall().UnixMilli())
+	now := m.time.Wall().UnixMilli()
+	clock, err := encodeClock(now)
 	if err != nil {
 		return false, err
 	}
+	first, err := encodeCounter(now)
+	if err != nil {
+		return false, err
+	}
+	storeID := make([]byte, storeIDBytes)
+	rand.Read(storeID)
+	changes := []clientv3.Op{clientv3.OpPut(m.keys.clock, clock), clientv3.OpPut(m.keys.storeID, string(storeID))}
+	for _, key := range []string{generationFloorKey, ownerCounterKey} {
+		changes = append(changes,
+			clientv3.OpPut(m.keys.metadata+key, encodeMetadata(metadata{payloadLength: uint32(len(first))})),
+			clientv3.OpPut(m.keys.payload+key, first))
+	}
 	empty := clientv3.Compare(clientv3.Version(m.keys.namespace), "=", 0).WithPrefix()
-	return m.commit(ctx, empty, clientv3.OpPut(m.keys.clock, clock))
+	return m.commit(ctx, empty, changes...)
+}
+
+// check finds out whether the namespace still has what initialize wrote for the server itself.
+func (m *Manager) check(ctx context.Context) error {
+	if _, err := m.readClock(ctx); err != nil {
+		return err
+	}
+	storeID, err := m.get(ctx, m.keys.storeID)
+	if err != nil {
+		return err
+	}
+	if len(storeID.Kvs) == 0 || len(storeID.Kvs[0].Value) != storeIDBytes {
+		return fmt.Errorf("%w: the Store ID is missing or damaged", ErrLost)
+	}
+	return nil
 }
 
 // reading is the Store time as read at a monotonic time of this computer.
@@ -214,7 +264,7 @@ func (m *Manager) readClock(ctx context.Context) (*reading, error) {
 	}
 	at := m.time.Monotonic()
 	if len(response.Kvs) == 0 {
-		return nil, fmt.Errorf("%w: its key is missing", errClockLost)
+		return nil, fmt.Errorf("%w: the Store time is missing", ErrLost)
 	}
 	value, err := decodeClock(response.Kvs[0].Value)
 	if err != nil {

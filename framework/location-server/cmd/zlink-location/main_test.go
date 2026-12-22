@@ -61,6 +61,11 @@ func runWithExecutable(m *testing.M) int {
 const (
 	startTimeout = 30 * time.Second
 	clockKey     = "zlink\x00c"
+	storeIDKey   = "zlink\x00i"
+	ownerCounter = "zlink\x00p\x00zlink:v11:owner-counter"
+	floorCounter = "zlink\x00p\x00zlink:v12:generation-floor"
+
+	createdMessage = "initialized a new namespace"
 )
 
 type output struct {
@@ -266,28 +271,164 @@ func TestRestartKeepsTheRecordsAndTheStoreTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForLaterStoreTime(t, client, storeTime(t, client))
-	before := storeTime(t, client)
+	before, storeID := storeTime(t, client), read(t, client, storeIDKey)
 	stop(t, s, os.Interrupt)
 
 	s = start(t, "--config", path)
 	s.waitReady()
-	read, err := client.Get(deadline(t), "record")
+	stored, err := client.Get(deadline(t), "record")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(read.Kvs) != 1 || string(read.Kvs[0].Value) != "value" || read.Kvs[0].ModRevision != written.Header.Revision {
-		t.Errorf("read %v", read.Kvs)
+	if len(stored.Kvs) != 1 || string(stored.Kvs[0].Value) != "value" || stored.Kvs[0].ModRevision != written.Header.Revision {
+		t.Errorf("read %v", stored.Kvs)
 	}
-	if read.Header.ClusterId != written.Header.ClusterId {
+	if got := read(t, client, storeIDKey); len(got) != 16 || got != storeID {
+		t.Errorf("the Store ID changed from %x to %x", storeID, got)
+	}
+	if stored.Header.ClusterId != written.Header.ClusterId {
 		t.Error("the cluster ID changed")
 	}
 	if after := storeTime(t, client); after < before {
 		t.Errorf("the Store time went back by %d ms", before-after)
 	}
 	waitForLaterStoreTime(t, client, before)
-	if strings.Contains(s.output.String(), "created the Store time") {
-		t.Error("the Store time was created again")
+	if strings.Contains(s.output.String(), createdMessage) {
+		t.Error("the namespace was initialized again")
 	}
+}
+
+func read(t *testing.T, client *clientv3.Client, key string) string {
+	t.Helper()
+	response, err := client.Get(deadline(t), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Kvs) != 1 {
+		t.Fatalf("%q is missing", key)
+	}
+	return string(response.Kvs[0].Value)
+}
+
+// Draft 6.4: the numbers of a store that replaces a lost one are higher than those already issued.
+func TestAStoreInANewFolderStartsWithHigherNumbers(t *testing.T) {
+	t.Parallel()
+	data, address := filepath.Join(t.TempDir(), "d"), freeAddress(t)
+	path := writeConfig(t, map[string]any{"data": data, "listen": address})
+	var issued int64
+	var storeID string
+	for range 2 {
+		s := start(t, "--config", path)
+		s.waitReady()
+		client := connect(t, address, nil)
+		first := read(t, client, ownerCounter)
+		if floor := read(t, client, floorCounter); floor != first {
+			t.Errorf("objects start at %s and owners at %s", floor, first)
+		}
+		number, err := strconv.ParseInt(first, 10, 64)
+		if err != nil || number <= issued {
+			t.Errorf("starts at %q after %d was issued, %v", first, issued, err)
+		}
+		if got := read(t, client, storeIDKey); got == storeID {
+			t.Error("the new store has the Store ID of the lost one")
+		} else {
+			storeID = got
+		}
+		for issued = number; issued < number+100; issued++ { // Issue numbers as the Framework does.
+			if _, err := client.Put(deadline(t), ownerCounter, strconv.FormatInt(issued+1, 10)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.kill()
+		if err := os.RemoveAll(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Draft 6.2: neither the running server nor a later start initializes a namespace that lost its records.
+func TestAWipedNamespaceIsNotInitializedAgain(t *testing.T) {
+	for name, wipe := range map[string][]clientv3.OpOption{
+		"every record": {clientv3.WithPrefix()}, "the Store time": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			address := freeAddress(t)
+			path := writeConfig(t, map[string]any{"data": filepath.Join(t.TempDir(), "d"), "listen": address})
+			s := start(t, "--config", path)
+			s.waitReady()
+			client := connect(t, address, nil)
+			key := clockKey
+			if wipe != nil {
+				key = "zlink\x00"
+			}
+			if _, err := client.Delete(deadline(t), key, wipe...); err != nil {
+				t.Fatal(err)
+			}
+			for end := time.Now().Add(20 * time.Second); !strings.Contains(s.output.String(), "maintenance ended"); time.Sleep(50 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("the loss was not reported")
+				}
+			}
+			left := count(t, client)
+			time.Sleep(2 * time.Second)
+			if got := count(t, client); got != left {
+				t.Errorf("the running server turned %d keys into %d", left, got)
+			}
+			s.kill()
+
+			s = start(t, "--config", path)
+			if code := s.waitExit(); code != 3 {
+				t.Errorf("the next start ended with code %d", code)
+			}
+			cfg, err := config.Parse([]string{"--config", path})
+			if err != nil {
+				t.Fatal(err)
+			}
+			node, err := etcdnode.Start(t.Context(), cfg, zap.NewNop())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer node.Close()
+			if got := count(t, node.KV()); got != left {
+				t.Errorf("the next start turned %d keys into %d", left, got)
+			}
+		})
+	}
+}
+
+// Draft 6.1: the data folder remembers a store even when the store itself is gone.
+func TestALostStoreInAKnownFolderIsNotReplaced(t *testing.T) {
+	t.Parallel()
+	data, address := filepath.Join(t.TempDir(), "d"), freeAddress(t)
+	path := writeConfig(t, map[string]any{"data": data, "listen": address})
+	s := start(t, "--config", path)
+	s.waitReady()
+	s.kill()
+	if err := os.RemoveAll(filepath.Join(data, "etcd")); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		s = start(t, "--config", path)
+		if code := s.waitExit(); code != 3 {
+			t.Errorf("ended with code %d", code)
+		}
+		if strings.Contains(s.output.String(), createdMessage) {
+			t.Error("the namespace was initialized again")
+		}
+	}
+}
+
+// count returns the number of keys of the namespace.
+func count(t *testing.T, kv interface {
+	Get(context.Context, string, ...clientv3.OpOption) (*clientv3.GetResponse, error)
+}) int64 {
+	t.Helper()
+	response, err := kv.Get(deadline(t), "zlink\x00", clientv3.WithPrefix(), clientv3.WithCountOnly())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response.Count
 }
 
 func TestEveryNewStoreHasItsOwnClusterID(t *testing.T) {
@@ -316,6 +457,57 @@ func stop(t *testing.T, s *server, signal os.Signal) {
 	}
 	if code := s.waitExit(); code != 0 {
 		t.Errorf("%v ended it with code %d", signal, code)
+	}
+}
+
+// Etcd spec 12: the Store time does not make up for 60 seconds in which the server was off or frozen.
+func TestAPauseIsNotMadeUpFor(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no signal that freezes a process")
+	}
+	const pause = 60 * time.Second
+	for name, stopAndContinue := range map[string]func(*server, string) *server{
+		"off": func(s *server, path string) *server {
+			s.kill()
+			time.Sleep(pause)
+			s = start(s.t, "--config", path)
+			s.waitReady()
+			return s
+		},
+		"frozen": func(s *server, _ string) *server {
+			for _, signal := range []string{"-STOP", "-CONT"} {
+				if output, err := exec.Command("kill", signal, strconv.Itoa(s.cmd.Process.Pid)).CombinedOutput(); err != nil {
+					s.t.Fatalf("%v: %s", err, output)
+				}
+				if signal == "-STOP" {
+					time.Sleep(pause)
+				}
+			}
+			return s
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			address := freeAddress(t)
+			path := writeConfig(t, map[string]any{"data": filepath.Join(t.TempDir(), "d"), "listen": address})
+			s := start(t, "--config", path)
+			s.waitReady()
+			client := connect(t, address, nil)
+			waitForLaterStoreTime(t, client, storeTime(t, client))
+			begin := time.Now()
+			before := storeTime(t, client)
+			stopAndContinue(s, path)
+			for range 20 {
+				gained := storeTime(t, client) - before
+				running := time.Since(begin) - pause
+				if limit := int64(1.01*1.0005*float64(running.Milliseconds())) + 1010; gained > limit {
+					t.Fatalf("gained %d ms, the limit for %v of running is %d", gained, running, limit)
+				}
+				time.Sleep(250 * time.Millisecond)
+			}
+			waitForLaterStoreTime(t, client, storeTime(t, client))
+			t.Logf("gained %d ms in %v", storeTime(t, client)-before, time.Since(begin))
+		})
 	}
 }
 
@@ -421,7 +613,7 @@ func TestAWrongConfigurationEndsBeforeTheFolderIsTouched(t *testing.T) {
 	}
 }
 
-// 6.1: a server that ended after etcd was created and before the Store time was created starts normally.
+// 6.1: a server that ended after etcd was created and before the namespace was initialized starts normally.
 func TestAFolderWithoutInitializationIsContinued(t *testing.T) {
 	t.Parallel()
 	data, address := filepath.Join(t.TempDir(), "d"), freeAddress(t)
@@ -437,8 +629,8 @@ func TestAFolderWithoutInitializationIsContinued(t *testing.T) {
 	node.Close()
 	s := start(t, "--config", path)
 	s.waitReady()
-	if !strings.Contains(s.output.String(), "created the Store time") {
-		t.Error("the Store time was not created")
+	if !strings.Contains(s.output.String(), createdMessage) {
+		t.Error("the namespace was not initialized")
 	}
 }
 
@@ -459,59 +651,79 @@ func TestAServerKilledDuringItsFirstStartStartsAgain(t *testing.T) {
 	}
 }
 
+// Draft 10: 100 kills, ten in each of ten folders.
 func TestAcknowledgedWritesSurviveKill(t *testing.T) {
-	t.Parallel()
-	const rounds, writers = 10, 4
-	address := freeAddress(t)
-	path := writeConfig(t, map[string]any{"data": filepath.Join(t.TempDir(), "d"), "listen": address})
-	acknowledged := map[string]string{}
-	for round := range rounds {
-		s := start(t, "--config", path)
-		s.waitReady()
-		client := connect(t, address, nil)
-		ctx, cancel := context.WithCancel(t.Context())
-		var mutex sync.Mutex
-		var group sync.WaitGroup
-		for writer := range writers {
-			group.Go(func() {
-				for i := 0; ; i++ {
-					key, value := fmt.Sprintf("r/%d/%d/%d", round, writer, i), strconv.FormatUint(mathrand.Uint64(), 10)
-					if _, err := client.Put(ctx, key, value); err != nil {
-						return
-					}
-					mutex.Lock()
-					acknowledged[key] = value
-					mutex.Unlock()
+	const folders, rounds = 10, 10
+	for folder := range folders {
+		t.Run(fmt.Sprint(folder), func(t *testing.T) {
+			t.Parallel()
+			address := freeAddress(t)
+			path := writeConfig(t, map[string]any{"data": filepath.Join(t.TempDir(), "d"), "listen": address})
+			acknowledged := map[string]string{}
+			for round := range rounds {
+				s := start(t, "--config", path)
+				s.waitReady()
+				before := len(acknowledged)
+				writeUntilKilled(t, s, address, round, acknowledged)
+				if len(acknowledged) == before {
+					t.Fatalf("round %d wrote nothing", round)
 				}
-			})
-		}
-		before := len(acknowledged)
-		time.Sleep(time.Duration(300+mathrand.IntN(700)) * time.Millisecond)
-		s.kill()
-		cancel()
-		group.Wait()
-		if len(acknowledged) == before {
-			t.Fatalf("round %d wrote nothing", round)
-		}
 
-		s = start(t, "--config", path)
-		s.waitReady()
-		stored, err := connect(t, address, nil).Get(deadline(t), "r/", clientv3.WithPrefix())
-		if err != nil {
-			t.Fatal(err)
-		}
-		found := map[string]string{}
-		for _, record := range stored.Kvs {
-			found[string(record.Key)] = string(record.Value)
-		}
-		for key, value := range acknowledged {
-			if found[key] != value {
-				t.Fatalf("round %d lost %s", round, key)
+				s = start(t, "--config", path)
+				s.waitReady()
+				stored, err := connect(t, address, nil).Get(deadline(t), "r/", clientv3.WithPrefix())
+				if err != nil {
+					t.Fatal(err)
+				}
+				found := map[string]string{}
+				for _, record := range stored.Kvs {
+					found[string(record.Key)] = string(record.Value)
+				}
+				for key, value := range acknowledged {
+					if found[key] != value {
+						t.Fatalf("round %d lost %s", round, key)
+					}
+				}
+				s.kill()
 			}
-		}
-		s.kill()
+			t.Logf("%d acknowledged writes, all kept", len(acknowledged))
+		})
 	}
-	t.Logf("%d acknowledged writes, all kept", len(acknowledged))
+}
+
+// writeUntilKilled kills the server at a random moment after its first acknowledged write and adds
+// all acknowledged writes. A busy disk can hold the first one back for seconds.
+func writeUntilKilled(t *testing.T, s *server, address string, round int, acknowledged map[string]string) {
+	t.Helper()
+	client := connect(t, address, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	var mutex sync.Mutex
+	var group sync.WaitGroup
+	first := make(chan struct{}, 4)
+	for writer := range 4 {
+		group.Go(func() {
+			for i := 0; ; i++ {
+				key, value := fmt.Sprintf("r/%d/%d/%d", round, writer, i), strconv.FormatUint(mathrand.Uint64(), 10)
+				if _, err := client.Put(ctx, key, value); err != nil {
+					return
+				}
+				mutex.Lock()
+				acknowledged[key] = value
+				mutex.Unlock()
+				if i == 0 {
+					first <- struct{}{}
+				}
+			}
+		})
+	}
+	select {
+	case <-first:
+		time.Sleep(time.Duration(mathrand.IntN(1000)) * time.Millisecond)
+	case <-time.After(startTimeout):
+	}
+	s.kill()
+	cancel()
+	group.Wait()
 }
 
 // 9.1 and 9.2: the largest batch of the Location Store fits in one transaction, and nothing much larger does.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -72,7 +73,32 @@ var namespaces atomic.Int32
 func newNamespace() string { return fmt.Sprintf("test-%d", namespaces.Add(1)) }
 
 func newManager(kv KV, clock Time, namespace string) *Manager {
-	return New(kv, clock, namespace, zap.NewNop())
+	return New(kv, &testFolder{}, clock, namespace, zap.NewNop())
+}
+
+// testFolder is the memory of a data folder.
+type testFolder struct{ initialized atomic.Bool }
+
+func (f *testFolder) Initialized() (bool, error) { return f.initialized.Load(), nil }
+func (f *testFolder) SetInitialized() error      { f.initialized.Store(true); return nil }
+
+func openAndRun(ctx context.Context, m *Manager) error {
+	if err := m.Open(ctx); err != nil {
+		return err
+	}
+	return m.Run(ctx)
+}
+
+func valueOf(t *testing.T, key string) string {
+	t.Helper()
+	response, err := etcd.Get(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Kvs) == 0 {
+		return ""
+	}
+	return string(response.Kvs[0].Value)
 }
 
 func put(t *testing.T, key, value string) {
@@ -292,7 +318,7 @@ func TestStoreTimeStopsAtItsUpperLimit(t *testing.T) {
 	setClock(t, namespace, maxTimeMs-1500)
 	manager := newManager(etcd, &testTime{wall: startMs}, namespace)
 	mustAdvance(t, manager, nil)
-	if _, err := manager.advance(t.Context(), nil); err == nil || errors.Is(err, errClockLost) {
+	if _, err := manager.advance(t.Context(), nil); err == nil || errors.Is(err, ErrLost) {
 		t.Errorf("passing the limit gave %v", err)
 	}
 	if got := clockOf(t, namespace); got != maxTimeMs-500 {
@@ -374,25 +400,179 @@ func TestInitializeOnceWhenManyStartTogether(t *testing.T) {
 		}
 	}
 	if created != 1 {
-		t.Errorf("%d of 8 created the Store time", created)
+		t.Errorf("%d of 8 initialized the namespace", created)
+	}
+}
+
+// Draft 6.1: one transaction writes the Store time, the Store ID and both first numbers.
+func TestInitializeWritesEverythingInOneTransaction(t *testing.T) {
+	namespace := newNamespace()
+	k := keysOf(namespace)
+	transactions := 0
+	kv := &hookedKV{KV: etcd, beforeTxn: func(context.Context) { transactions++ }}
+	if err := newManager(kv, &testTime{wall: startMs}, namespace).Open(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	response, err := etcd.Get(t.Context(), k.namespace, clientv3.WithPrefix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if transactions != 1 || len(response.Kvs) != 6 {
+		t.Errorf("%d transactions wrote %d keys", transactions, len(response.Kvs))
+	}
+	for _, record := range response.Kvs {
+		if record.ModRevision != response.Kvs[0].ModRevision || record.Version != 1 {
+			t.Errorf("%q was written on its own", record.Key)
+		}
+	}
+	if got := clockOf(t, namespace); got != startMs {
+		t.Errorf("the Store time starts at %d", got)
+	}
+	if got := valueOf(t, namespace+"\x00i"); len(got) != 16 {
+		t.Errorf("the Store ID is %x", got)
+	}
+	for _, key := range []string{"zlink:v12:generation-floor", "zlink:v11:owner-counter"} {
+		if got := valueOf(t, k.payload+key); got != "1700000000000" {
+			t.Errorf("%s starts at %q", key, got)
+		}
+		if got, err := decodeMetadata([]byte(valueOf(t, k.metadata+key))); err != nil || got != (metadata{payloadLength: 13}) {
+			t.Errorf("%s has metadata %+v, %v", key, got, err)
+		}
+	}
+	if err := newManager(etcd, &testTime{wall: maxTimeMs}, namespace).cleanup(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(t, k.namespace); got != 6 {
+		t.Errorf("cleanup left %d keys", got)
+	}
+}
+
+func TestEveryNamespaceGetsItsOwnStoreID(t *testing.T) {
+	seen := map[string]bool{}
+	for range 2 {
+		namespace := newNamespace()
+		if err := newManager(etcd, &testTime{wall: startMs}, namespace).Open(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		seen[valueOf(t, keysOf(namespace).storeID)] = true
+	}
+	if len(seen) != 2 {
+		t.Errorf("two namespaces have %d Store IDs", len(seen))
+	}
+}
+
+// The Framework reads a number of 1..2^63-1 and cannot issue the last one.
+func TestTheFirstNumberCanBeIssued(t *testing.T) {
+	for _, wall := range []int64{1, maxTimeMs} {
+		namespace := newNamespace()
+		if created, err := newManager(etcd, &testTime{wall: wall}, namespace).initialize(t.Context()); err != nil || !created {
+			t.Fatalf("%d: %v, %v", wall, created, err)
+		}
+		first := number(t, valueOf(t, keysOf(namespace).payload+ownerCounterKey))
+		if first != wall || first >= math.MaxInt64 {
+			t.Errorf("the first number is %d", first)
+		}
+	}
+	for _, wall := range []int64{-1, 0, maxTimeMs + 1} {
+		namespace := newNamespace()
+		if _, err := newManager(etcd, &testTime{wall: wall}, namespace).initialize(t.Context()); err == nil {
+			t.Errorf("a wall clock of %d ms was accepted", wall)
+		}
+		if got := count(t, keysOf(namespace).namespace); got != 0 {
+			t.Errorf("wrote %d keys", got)
+		}
+	}
+}
+
+// A server that ended before the folder remembered the initialization continues it.
+func TestOpenContinuesAnUnrememberedInitialization(t *testing.T) {
+	for name, before := range map[string]func(*testing.T, *Manager){
+		"before the transaction": func(*testing.T, *Manager) {},
+		"after the transaction": func(t *testing.T, m *Manager) {
+			if created, err := m.initialize(t.Context()); err != nil || !created {
+				t.Fatalf("%v, %v", created, err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			namespace, folder := newNamespace(), &testFolder{}
+			before(t, New(etcd, folder, &testTime{wall: startMs}, namespace, zap.NewNop()))
+			storeID := valueOf(t, keysOf(namespace).storeID)
+			if err := New(etcd, folder, &testTime{wall: startMs + 5000}, namespace, zap.NewNop()).Open(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !folder.initialized.Load() {
+				t.Error("the folder does not remember the initialization")
+			}
+			if got := valueOf(t, keysOf(namespace).storeID); len(got) != 16 || storeID != "" && got != storeID {
+				t.Errorf("the Store ID changed from %x to %x", storeID, got)
+			}
+		})
+	}
+}
+
+func TestOpenAgainWritesNothing(t *testing.T) {
+	namespace, folder := newNamespace(), &testFolder{}
+	if err := New(etcd, folder, &testTime{wall: startMs}, namespace, zap.NewNop()).Open(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	kv := &hookedKV{KV: etcd, beforeTxn: func(context.Context) { t.Error("sent a transaction") }}
+	if err := New(kv, folder, &testTime{wall: startMs}, namespace, zap.NewNop()).Open(t.Context()); err != nil {
+		t.Error(err)
+	}
+}
+
+// 4.3 and draft 6.1: a namespace that lost its content is not initialized again.
+func TestOpenRejectsAStoreThatLostItsContent(t *testing.T) {
+	for name, lose := range map[string]func(*testing.T, keys){
+		"everything": func(t *testing.T, k keys) {
+			if _, err := etcd.Txn(t.Context()).Then(clientv3.OpDelete(k.namespace, clientv3.WithPrefix())).Commit(); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"the Store time":     func(t *testing.T, k keys) { remove(t, k.clock) },
+		"the Store ID":       func(t *testing.T, k keys) { remove(t, k.storeID) },
+		"a part of the ID":   func(t *testing.T, k keys) { put(t, k.storeID, "short") },
+		"the time's meaning": func(t *testing.T, k keys) { put(t, k.clock, "damaged") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			namespace, folder := newNamespace(), &testFolder{}
+			if err := New(etcd, folder, &testTime{wall: startMs}, namespace, zap.NewNop()).Open(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			lose(t, keysOf(namespace))
+			left := count(t, keysOf(namespace).namespace)
+			kv := &hookedKV{KV: etcd, beforeTxn: func(context.Context) { t.Error("sent a transaction") }}
+			ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+			defer stop()
+			if err := New(kv, folder, NewSystemTime(), namespace, zap.NewNop()).Open(ctx); !errors.Is(err, ErrLost) {
+				t.Errorf("Open returned %v", err)
+			}
+			if got := count(t, keysOf(namespace).namespace); got != left {
+				t.Errorf("%d keys became %d", left, got)
+			}
+		})
 	}
 }
 
 // 4.3: records without a Store time are reported and the Store time is not created.
-func TestRecordsWithoutAStoreTimeEndTheMaintenance(t *testing.T) {
+func TestOpenRejectsRecordsWithoutAStoreTime(t *testing.T) {
 	for _, prefix := range []func(keys) string{
 		func(k keys) string { return k.metadata },
 		func(k keys) string { return k.payload },
 	} {
-		namespace := newNamespace()
+		namespace, folder := newNamespace(), &testFolder{}
 		put(t, prefix(keysOf(namespace))+"key", "x")
 		ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
-		if err := newManager(etcd, NewSystemTime(), namespace).Run(ctx); !errors.Is(err, errClockLost) {
-			t.Errorf("Run returned %v", err)
+		if err := New(etcd, folder, NewSystemTime(), namespace, zap.NewNop()).Open(ctx); !errors.Is(err, ErrLost) {
+			t.Errorf("Open returned %v", err)
 		}
 		stop()
 		if got := count(t, keysOf(namespace).namespace); got != 1 {
 			t.Errorf("the namespace has %d keys", got)
+		}
+		if folder.initialized.Load() {
+			t.Error("the folder remembers an initialization that did not happen")
 		}
 	}
 }
@@ -407,14 +587,14 @@ func TestLosingTheStoreTimeWhileRunningEndsTheMaintenance(t *testing.T) {
 			core, logs := observer.New(zap.InfoLevel)
 			ended := make(chan error)
 			go func() {
-				ended <- New(etcd, NewSystemTime(), namespace, zap.New(core)).Run(t.Context())
+				ended <- openAndRun(t.Context(), New(etcd, &testFolder{}, NewSystemTime(), namespace, zap.New(core)))
 			}()
 			waitFor(t, func() bool { return logs.FilterMessage("ready").Len() == 1 })
 			key := keysOf(namespace).clock
 			lose(t, key)
 			select {
 			case err := <-ended:
-				if !errors.Is(err, errClockLost) {
+				if !errors.Is(err, ErrLost) {
 					t.Errorf("Run returned %v", err)
 				}
 			case <-time.After(10 * time.Second):
@@ -440,7 +620,7 @@ func TestFailedRequestsAreReportedAndTriedAgain(t *testing.T) {
 	core, logs := observer.New(zap.InfoLevel)
 	ctx, stop := context.WithCancel(t.Context())
 	ended := make(chan error)
-	go func() { ended <- New(kv, NewSystemTime(), namespace, zap.New(core)).Run(ctx) }()
+	go func() { ended <- openAndRun(ctx, New(kv, &testFolder{}, NewSystemTime(), namespace, zap.New(core))) }()
 	failures := func() int { return logs.FilterMessageSnippet("trying again").Len() }
 
 	waitFor(t, func() bool { return failures() >= 2 })

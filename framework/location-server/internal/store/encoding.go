@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strconv"
 )
 
 // The key and value bytes of etcd spec §3. The provider of every language shares this format.
@@ -12,9 +13,16 @@ const (
 	maxPayloadBytes = 1 << 20
 
 	clockBytes     = 8
+	storeIDBytes   = 16
 	metadataBytes  = 14
 	metadataFormat = 1
 	flagExpiry     = 1
+)
+
+// Framework keys of the numbers that the Framework issues next (Location Store SPI §8).
+const (
+	generationFloorKey = "zlink:v12:generation-floor"
+	ownerCounterKey    = "zlink:v11:owner-counter"
 )
 
 var errMetadata = errors.New("record metadata is not in the known format")
@@ -24,6 +32,7 @@ type keys struct {
 	metadata  string // prefix of the metadata keys
 	payload   string // prefix of the payload keys
 	clock     string
+	storeID   string
 }
 
 func keysOf(namespace string) keys {
@@ -33,6 +42,7 @@ func keysOf(namespace string) keys {
 		metadata:  prefix + "m\x00",
 		payload:   prefix + "p\x00",
 		clock:     prefix + "c",
+		storeID:   prefix + "i",
 	}
 }
 
@@ -45,9 +55,17 @@ func encodeClock(ms int64) (string, error) {
 
 func decodeClock(value []byte) (int64, error) {
 	if len(value) != clockBytes || binary.BigEndian.Uint64(value) > maxTimeMs {
-		return 0, fmt.Errorf("%w: its value is damaged", errClockLost)
+		return 0, fmt.Errorf("%w: the Store time is damaged", ErrLost)
 	}
 	return int64(binary.BigEndian.Uint64(value)), nil
+}
+
+// encodeCounter returns the payload of a number. 0 is not a number the Framework may read.
+func encodeCounter(value int64) (string, error) {
+	if value < 1 {
+		return "", fmt.Errorf("%d cannot be a first number", value)
+	}
+	return strconv.FormatInt(value, 10), nil
 }
 
 type metadata struct {
@@ -67,4 +85,13 @@ func decodeMetadata(value []byte) (metadata, error) {
 		return metadata{}, errMetadata
 	}
 	return metadata{expires: expires, expiresAtMs: int64(expiresAtMs), payloadLength: payloadLength}, nil
+}
+
+func encodeMetadata(m metadata) string {
+	flags := byte(0)
+	if m.expires {
+		flags = flagExpiry
+	}
+	value := binary.BigEndian.AppendUint64([]byte{metadataFormat, flags}, uint64(m.expiresAtMs))
+	return string(binary.BigEndian.AppendUint32(value, m.payloadLength))
 }
