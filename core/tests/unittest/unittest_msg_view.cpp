@@ -107,33 +107,6 @@ void test_large_content_rejects_oversized_block ()
     TEST_ASSERT_EQUAL_UINT64 (bytes_before, zlink::test_large_content_reuse_bytes ());
 }
 
-void test_large_content_requires_exact_size ()
-{
-    //  Same bucket (2^15 = 32 KB): 1 B change reuses without flushing.
-    const size_t payload_size = 32000;
-    const size_t block_size =
-      zlink::test_large_content_block_size (payload_size);
-    const size_t bytes_before = zlink::test_large_content_reuse_bytes ();
-    zlink::msg_t first;
-    TEST_ASSERT_EQUAL_INT (0, first.init_size (payload_size));
-    const uintptr_t first_addr = reinterpret_cast<uintptr_t> (first.data ());
-    TEST_ASSERT_EQUAL_INT (0, first.close ());
-    const size_t seeded_bytes = zlink::test_large_content_reuse_bytes ();
-    const size_t hits_before = zlink::test_large_content_reuse_hits ();
-
-    zlink::msg_t near_size;
-    TEST_ASSERT_EQUAL_INT (0, near_size.init_size (payload_size + 1));
-    const uintptr_t near_addr = reinterpret_cast<uintptr_t> (near_size.data ());
-    const size_t near_bytes = zlink::test_large_content_reuse_bytes ();
-    const size_t near_hits = zlink::test_large_content_reuse_hits ();
-    TEST_ASSERT_EQUAL_INT (0, near_size.close ());
-
-    TEST_ASSERT_EQUAL_UINT64 (bytes_before + block_size, seeded_bytes);
-    TEST_ASSERT_EQUAL_UINT64 (bytes_before, near_bytes);
-    TEST_ASSERT_EQUAL_UINT64 (hits_before + 1, near_hits);
-    TEST_ASSERT_EQUAL_UINT64 (first_addr, near_addr);
-}
-
 void test_large_content_pool_is_freed_at_thread_exit ()
 {
     const size_t large_block_size =
@@ -159,7 +132,7 @@ void test_large_content_pool_is_freed_at_thread_exit ()
     TEST_ASSERT_EQUAL_UINT64 (large_block_size, cached_bytes);
 }
 
-void test_large_content_stays_with_closing_thread ()
+void test_large_content_returns_to_owner_thread ()
 {
     //  Owner-sharded contract: remote close returns the block to the owner
     //  thread's remote list; the closing thread does not keep it, and the
@@ -251,20 +224,31 @@ void test_large_content_bounds_search_for_conflicting_sizes ()
     TEST_ASSERT_EQUAL_UINT64 (bytes_before + seed_count * first_block_size,
                               zlink::test_large_content_reuse_bytes ());
 
+    //  Payloads 401..512 share the seeded 512 B bucket and 513..656 share the
+    //  768 B bucket, so only the first 513 B acquire allocates a block.
+    const size_t last_block_size =
+      zlink::test_large_content_block_size (first_payload + distinct_sizes);
     const size_t hits_before = zlink::test_large_content_reuse_hits ();
+    size_t first_replacement_bytes = 0;
     for (size_t i = 1; i <= distinct_sizes; ++i) {
         const size_t payload_size = first_payload + i;
         zlink::msg_t msg;
         TEST_ASSERT_EQUAL_INT (0, msg.init_size (payload_size));
         TEST_ASSERT_EQUAL_INT (0, msg.close ());
+        if (i == 1)
+            first_replacement_bytes = zlink::test_large_content_reuse_bytes ();
         TEST_ASSERT_EQUAL_INT (0, msg.init_size (payload_size));
         TEST_ASSERT_EQUAL_INT (0, msg.close ());
     }
 
     const size_t max_search = zlink::test_large_content_reuse_max_search ();
     TEST_ASSERT_EQUAL_UINT64 (1, max_search);
-    TEST_ASSERT_TRUE (zlink::test_large_content_reuse_hits ()
-                      >= hits_before + distinct_sizes);
+    TEST_ASSERT_EQUAL_UINT64 (hits_before + 2 * distinct_sizes - 1,
+                              zlink::test_large_content_reuse_hits ());
+    TEST_ASSERT_EQUAL_UINT64 (bytes_before + seed_count * first_block_size,
+                              first_replacement_bytes);
+    TEST_ASSERT_EQUAL_UINT64 (bytes_before + seed_count * first_block_size + last_block_size,
+                              zlink::test_large_content_reuse_bytes ());
 }
 
 void test_large_content_remote_close_after_owner_exit ()
@@ -272,14 +256,19 @@ void test_large_content_remote_close_after_owner_exit ()
     const size_t count = 32;
     const size_t payload_size = 4096;
     std::vector<zlink::msg_t> msgs (count);
+    bool init_ok = true;
     std::thread producer ([&] {
         for (size_t i = 0; i < count; ++i) {
-            TEST_ASSERT_EQUAL_INT (0, msgs[i].init_size (payload_size));
+            if (msgs[i].init_size (payload_size) != 0) {
+                init_ok = false;
+                continue;
+            }
             std::memset (msgs[i].data (), static_cast<int> (i & 0xFF),
                          payload_size);
         }
     });
     producer.join ();
+    TEST_ASSERT_TRUE_MESSAGE (init_ok, "producer failed to allocate messages");
 
     for (size_t i = 0; i < count; ++i) {
         const unsigned char *p = static_cast<const unsigned char *> (msgs[i].data ());
@@ -300,10 +289,12 @@ void test_large_content_remote_list_freed_on_owner_exit ()
     std::future<void> produced_fut = produced.get_future ();
     std::future<void> consumed_fut = consumed.get_future ();
     size_t remote_bytes_at_exit = 0;
+    bool init_ok = true;
+    bool close_ok = true;
 
     std::thread producer ([&] {
         for (size_t i = 0; i < count; ++i)
-            TEST_ASSERT_EQUAL_INT (0, msgs[i].init_size (payload_size));
+            init_ok = msgs[i].init_size (payload_size) == 0 && init_ok;
         produced.set_value ();
         consumed_fut.wait ();
         remote_bytes_at_exit = zlink::test_large_content_remote_bytes ();
@@ -312,10 +303,12 @@ void test_large_content_remote_list_freed_on_owner_exit ()
 
     produced_fut.wait ();
     for (size_t i = 0; i < count; ++i)
-        TEST_ASSERT_EQUAL_INT (0, msgs[i].close ());
+        close_ok = msgs[i].close () == 0 && close_ok;
     consumed.set_value ();
     producer.join ();
 
+    TEST_ASSERT_TRUE_MESSAGE (init_ok, "producer failed to allocate messages");
+    TEST_ASSERT_TRUE_MESSAGE (close_ok, "failed to close messages");
     TEST_ASSERT_EQUAL_UINT64 (count * block_size, remote_bytes_at_exit);
 }
 
@@ -338,11 +331,13 @@ void test_large_content_remote_return_bounded_while_owner_idle ()
         for (size_t i = 0; i < count; ++i)
             TEST_ASSERT_EQUAL_INT (0, msgs[i].init_size (payload_size));
 
+        bool close_ok = true;
         std::thread worker ([&] {
             for (size_t i = 0; i < count; ++i)
-                TEST_ASSERT_EQUAL_INT (0, msgs[i].close ());
+                close_ok = msgs[i].close () == 0 && close_ok;
         });
         worker.join ();
+        TEST_ASSERT_TRUE_MESSAGE (close_ok, "worker failed to close messages");
 
         const size_t remote_bytes = zlink::test_large_content_remote_bytes ();
         //  Owner reclaims/drains the bucket after measuring to leave no residue.
@@ -350,6 +345,8 @@ void test_large_content_remote_return_bounded_while_owner_idle ()
         TEST_ASSERT_EQUAL_INT (0, reclaim.init_size (payload_size));
         TEST_ASSERT_EQUAL_INT (0, reclaim.close ());
 
+        TEST_ASSERT_TRUE_MESSAGE (remote_bytes > 0,
+                                  "worker returned no block to the idle owner");
         TEST_ASSERT_TRUE_MESSAGE (
           remote_bytes <= remote_cap,
           "remote return bytes exceeded 4 MB + 64 KB while owner stayed idle");
@@ -376,27 +373,30 @@ void test_large_content_remote_return_bounded_per_owner_alternating ()
 
     size_t remote_bytes_a = 0;
     size_t remote_bytes_b = 0;
+    bool owner_a_ok = true;
+    bool owner_b_ok = true;
+    bool worker_ok = true;
 
     std::thread owner_a ([&] {
         for (size_t i = 0; i < count_a; ++i)
-            TEST_ASSERT_EQUAL_INT (0, msgs_a[i].init_size (payload_a));
+            owner_a_ok = msgs_a[i].init_size (payload_a) == 0 && owner_a_ok;
         ready_a.set_value ();
         done_fut.wait ();
         remote_bytes_a = zlink::test_large_content_remote_bytes ();
         zlink::msg_t reclaim;
-        TEST_ASSERT_EQUAL_INT (0, reclaim.init_size (payload_a));
-        TEST_ASSERT_EQUAL_INT (0, reclaim.close ());
+        owner_a_ok = reclaim.init_size (payload_a) == 0 && owner_a_ok;
+        owner_a_ok = reclaim.close () == 0 && owner_a_ok;
     });
 
     std::thread owner_b ([&] {
         for (size_t i = 0; i < count_b; ++i)
-            TEST_ASSERT_EQUAL_INT (0, msgs_b[i].init_size (payload_b));
+            owner_b_ok = msgs_b[i].init_size (payload_b) == 0 && owner_b_ok;
         ready_b.set_value ();
         done_fut.wait ();
         remote_bytes_b = zlink::test_large_content_remote_bytes ();
         zlink::msg_t reclaim;
-        TEST_ASSERT_EQUAL_INT (0, reclaim.init_size (payload_b));
-        TEST_ASSERT_EQUAL_INT (0, reclaim.close ());
+        owner_b_ok = reclaim.init_size (payload_b) == 0 && owner_b_ok;
+        owner_b_ok = reclaim.close () == 0 && owner_b_ok;
     });
 
     ready_a_fut.wait ();
@@ -408,9 +408,9 @@ void test_large_content_remote_return_bounded_per_owner_alternating ()
         const size_t max_count = std::max (count_a, count_b);
         for (size_t i = 0; i < max_count; ++i) {
             if (i < count_a)
-                TEST_ASSERT_EQUAL_INT (0, msgs_a[i].close ());
+                worker_ok = msgs_a[i].close () == 0 && worker_ok;
             if (i < count_b)
-                TEST_ASSERT_EQUAL_INT (0, msgs_b[i].close ());
+                worker_ok = msgs_b[i].close () == 0 && worker_ok;
         }
     });
     worker.join ();
@@ -419,6 +419,10 @@ void test_large_content_remote_return_bounded_per_owner_alternating ()
     owner_a.join ();
     owner_b.join ();
 
+    TEST_ASSERT_TRUE_MESSAGE (owner_a_ok && owner_b_ok, "owner failed to use its messages");
+    TEST_ASSERT_TRUE_MESSAGE (worker_ok, "worker failed to close messages");
+    TEST_ASSERT_TRUE_MESSAGE (remote_bytes_a > 0, "worker returned no block to owner A");
+    TEST_ASSERT_TRUE_MESSAGE (remote_bytes_b > 0, "worker returned no block to owner B");
     TEST_ASSERT_TRUE_MESSAGE (remote_bytes_a <= remote_cap,
                               "owner A remote return bytes exceeded 4 MB + 64 KB");
     TEST_ASSERT_TRUE_MESSAGE (remote_bytes_b <= remote_cap,
@@ -475,9 +479,10 @@ void test_large_content_remote_counter_no_drift_on_early_reclaim ()
     }
 
     //  Owner reclaims all blocks while every worker's slot is still unflushed.
+    //  The workers are still running, so the results are asserted after the join.
     zlink::msg_t reclaim;
-    TEST_ASSERT_EQUAL_INT (0, reclaim.init_size (payload_size));
-    TEST_ASSERT_EQUAL_INT (0, reclaim.close ());
+    const int reclaim_init_rc = reclaim.init_size (payload_size);
+    const int reclaim_close_rc = reclaim.close ();
 
     //  Release workers so their TLS destructors flush pending slots.
     {
@@ -487,6 +492,8 @@ void test_large_content_remote_counter_no_drift_on_early_reclaim ()
     cv.notify_all ();
     for (size_t w = 0; w < workers; ++w)
         pool[w].join ();
+    TEST_ASSERT_EQUAL_INT (0, reclaim_init_rc);
+    TEST_ASSERT_EQUAL_INT (0, reclaim_close_rc);
 
     //  All Phase 1 blocks have been reclaimed and all workers have exited:
     //  remote_heads is empty and every slot is flushed.
@@ -530,8 +537,9 @@ void test_large_content_remote_counter_no_drift_on_early_reclaim ()
 
     //  Phase 2: 1,200 single-worker sub-batch push -> owner early reclaim
     //  rounds on a fresh owner thread (empty local_heads) to verify signed
-    //  accounting stays bounded (<= 64 KB) across repeated cycles.
+    //  accounting stays within one unflushed batch across repeated cycles.
     int64_t counter_after_phase2 = 0;
+    bool phase2_owner_ok = true;
     bool phase2_worker_ok = true;
     std::thread phase2_owner ([&] {
         const size_t rounds = 1200;
@@ -567,7 +575,8 @@ void test_large_content_remote_counter_no_drift_on_early_reclaim ()
 
         for (size_t r = 0; r < rounds; ++r) {
             for (size_t i = 0; i < msgs_per_worker; ++i)
-                TEST_ASSERT_EQUAL_INT (0, round_msgs[i].init_size (payload_size));
+                phase2_owner_ok =
+                  round_msgs[i].init_size (payload_size) == 0 && phase2_owner_ok;
             {
                 std::lock_guard<std::mutex> lock (p2_mu);
                 round_done = false;
@@ -582,8 +591,8 @@ void test_large_content_remote_counter_no_drift_on_early_reclaim ()
 
         //  Reclaim the final round's blocks BEFORE worker exits.
         zlink::msg_t p2_reclaim;
-        TEST_ASSERT_EQUAL_INT (0, p2_reclaim.init_size (payload_size));
-        TEST_ASSERT_EQUAL_INT (0, p2_reclaim.close ());
+        phase2_owner_ok = p2_reclaim.init_size (payload_size) == 0 && phase2_owner_ok;
+        phase2_owner_ok = p2_reclaim.close () == 0 && phase2_owner_ok;
 
         counter_after_phase2 = zlink::test_large_content_remote_bytes_counter ();
 
@@ -598,15 +607,21 @@ void test_large_content_remote_counter_no_drift_on_early_reclaim ()
 
     TEST_ASSERT_TRUE_MESSAGE (workers_ok && probe_ok && phase2_worker_ok,
                               "worker failed to close messages");
-    TEST_ASSERT_TRUE_MESSAGE (
-      counter_after_phase1 <= static_cast<int64_t> (64 * 1024),
-      "remote_bytes counter drifted above one batch after phase 1");
+    TEST_ASSERT_TRUE_MESSAGE (phase2_owner_ok, "phase 2 owner failed to use its messages");
+    //  Every returned byte was charged at worker exit and discharged by the
+    //  owner's reclaim, so the counter must balance exactly.
+    TEST_ASSERT_EQUAL_INT64_MESSAGE (0, counter_after_phase1,
+                                     "remote_bytes counter drifted after phase 1");
     TEST_ASSERT_TRUE_MESSAGE (
       remote_after > 0,
       "remote return must still be accepted after early reclaims");
+    //  Only the live worker's slot is uncharged, and it holds less than one batch.
     TEST_ASSERT_TRUE_MESSAGE (
-      counter_after_phase2 <= static_cast<int64_t> (64 * 1024),
-      "remote_bytes counter drifted above one batch after phase 2");
+      counter_after_phase2 <= 0,
+      "remote_bytes counter drifted upward after phase 2");
+    TEST_ASSERT_TRUE_MESSAGE (
+      counter_after_phase2 > -static_cast<int64_t> (64 * 1024),
+      "remote_bytes counter drifted a full batch downward after phase 2");
 }
 
 void test_large_content_cross_thread_stress ()
@@ -978,9 +993,8 @@ int main (void)
 
     RUN_TEST (test_large_content_reuses_same_size_batch);
     RUN_TEST (test_large_content_rejects_oversized_block);
-    RUN_TEST (test_large_content_requires_exact_size);
     RUN_TEST (test_large_content_pool_is_freed_at_thread_exit);
-    RUN_TEST (test_large_content_stays_with_closing_thread);
+    RUN_TEST (test_large_content_returns_to_owner_thread);
     RUN_TEST (test_init_view_lmsg_shares_storage);
     RUN_TEST (test_init_view_vsm_fallback_copy);
     RUN_TEST (test_init_view_invalid_range);
