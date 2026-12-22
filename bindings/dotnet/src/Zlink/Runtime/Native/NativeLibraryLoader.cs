@@ -87,9 +87,7 @@ internal static class NativeLibraryLoader
     private static bool TryLoadPackagedCandidates(out IntPtr handle)
     {
         handle = IntPtr.Zero;
-        var rid = GetRid();
-        foreach (var baseDir in GetBaseDirs())
-        foreach (var candidate in GetCandidates(baseDir, rid))
+        foreach (var candidate in GetCandidates())
         {
             if (!File.Exists(candidate))
                 continue;
@@ -165,13 +163,17 @@ internal static class NativeLibraryLoader
         }
     }
 
-    private static IEnumerable<string> GetCandidates(string baseDir, string rid)
+    private static IEnumerable<string> GetCandidates()
     {
-        var libNames = GetLibNames();
-        foreach (var libName in libNames)
-        {
-            yield return Path.Combine(baseDir, "runtimes", rid, "native", libName);
-        }
+        // Publishing without a RID keeps the package's runtimes folder;
+        // publishing with a RID puts the same files next to the executable.
+        var baseDirs = GetBaseDirs().ToArray();
+        var packageDir = Path.Combine("runtimes", GetRid(), "native");
+        return from dir in baseDirs
+                .Select(baseDir => Path.Combine(baseDir, packageDir))
+                .Concat(baseDirs)
+            from libName in GetLibNames()
+            select Path.Combine(dir, libName);
     }
 
     private static IEnumerable<string> GetBaseDirs()
@@ -189,6 +191,14 @@ internal static class NativeLibraryLoader
         var entryBase = Path.GetDirectoryName(Assembly.GetEntryAssembly()?.Location);
         if (!string.IsNullOrEmpty(entryBase) && seen.Add(entryBase))
             yield return entryBase;
+
+        // A single-file app may extract its native files to a folder that only
+        // the runtime knows.
+        var nativeDirs = AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") as string;
+        foreach (var nativeDir in (nativeDirs ?? "").Split(Path.PathSeparator,
+                     StringSplitOptions.RemoveEmptyEntries))
+            if (seen.Add(nativeDir))
+                yield return nativeDir;
     }
 
     private static string GetRid()
