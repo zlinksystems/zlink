@@ -79,11 +79,7 @@ internal sealed class ZLinkProcessExecutionPool
     internal static int DefaultProcessPoolWorkerCount(
         int availableCpus,
         int coreIoThreads = DefaultCoreIoThreads
-    ) =>
-        Math.Max(
-            MinimumApplicationWorkers,
-            DefaultWorkerBudget(availableCpus, coreIoThreads) / 2
-        );
+    ) => Math.Max(MinimumApplicationWorkers, DefaultWorkerBudget(availableCpus, coreIoThreads) / 2);
 
     internal static int DefaultWorkerPoolMaxThreads(
         int availableCpus,
