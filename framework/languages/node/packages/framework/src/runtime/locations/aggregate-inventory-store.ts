@@ -175,13 +175,16 @@ export class ZLinkAggregateInventoryStore {
     private readonly provider: ZLinkLocationStore,
     private readonly localAggregateState?: (fence: ZLinkAggregateFence) => string | undefined,
     private readonly deleteLocalAggregate?: (fence: ZLinkAggregateFence) => void,
-    /** Clears every marker of a terminal aggregate. `entries` is absent after a partial deletion. */
+    /**
+     * Clears the markers of a terminal aggregate. False means that a marker can remain.
+     * `entries` is absent after a partial deletion.
+     */
     private readonly clearMarkers?: (
       fence: ZLinkAggregateFence,
       committedRecord: Uint8Array | undefined,
       entries: readonly InventoryEntry[] | undefined,
       signal?: AbortSignal
-    ) => Promise<void>
+    ) => Promise<boolean>
   ) {}
 
   async deleteIfAggregateMissing(fence: ZLinkAggregateFence, signal?: AbortSignal): Promise<void> {
@@ -288,13 +291,17 @@ export class ZLinkAggregateInventoryStore {
     }
     if (claimed) return;
     // A marker is unreadable without its aggregate record and, once committed, its inventory.
-    if (terminalCleanupState !== undefined && recordRead?.kind === 'found')
-      await this.clearMarkers?.(
+    if (
+      terminalCleanupState !== undefined &&
+      recordRead?.kind === 'found' &&
+      (await this.clearMarkers?.(
         fence,
         terminalCleanupState === 'committed' ? recordRead.value.bytes : undefined,
         entries,
         signal
-      );
+      )) === false
+    )
+      return;
 
     rows.delete(inventoryRootKey.value);
     const children = [...rows.values()];

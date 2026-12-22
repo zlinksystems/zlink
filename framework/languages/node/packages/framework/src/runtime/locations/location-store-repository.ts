@@ -1234,6 +1234,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           {
             conditions: [
               { kind: 'version', key: authorityRowKey, expected: current.value.version },
+              // A peer that settled this aggregate can already have deleted its record.
+              { kind: 'value', key: rowKey, expected: preparingBytes },
               ...(generations?.conditions ?? [])
             ],
             mutations: [
@@ -4079,17 +4081,10 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         throw error;
       throw unreadableAuthorityRecord(rowKey, error);
     }
-    const relocation = projected.relocation;
-    if (isPreparedAuthorityRelocation(relocation, marker.aggregateId)) {
-      return authoritySnapshot(
-        { ...projected, relocation: { ...relocation, phase: 'committed' } },
-        publicVersion,
-        storeNow
-      );
-    }
     return authoritySnapshot(projected, publicVersion, storeNow);
   }
 
+  /** The values of a committed participant, for an authority read and for the marker removal. */
   private async readCommittedParticipant(
     fence: ZLinkAggregateFence,
     record: AuthorityRecord,
@@ -4110,7 +4105,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       objectGeneration: record.snapshot.objectGeneration,
       ownerTransition: marker.ownerTransition
     });
-    return committedParticipantSnapshot(record, marker, aggregate, payload);
+    const snapshot = committedParticipantSnapshot(record, marker, aggregate, payload);
+    const relocation = commitAuthorityRelocation(snapshot.relocation, marker.aggregateId);
+    return relocation === undefined ? snapshot : { ...snapshot, relocation };
   }
 
   private async settleLegacyParticipants(
@@ -4339,19 +4336,20 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     }
   }
 
-  /** Leaves no marker of a terminal aggregate, so that its records can be deleted. */
+  /** False when an unreadable authority can still hold a marker of the terminal aggregate. */
   private async clearTerminalAggregateMarkers(
     fence: ZLinkAggregateFence,
     committedRecord: Uint8Array | undefined,
     entries: readonly { readonly authorityKey: string }[] | undefined,
     signal?: AbortSignal
-  ): Promise<void> {
-    if (entries === undefined) {
-      await this.clearAggregateMarkersByScan(fence, signal, committedRecord);
-      return;
-    }
-    await parallelForEach(entries, LOCATION_STORE_WRITE_CONCURRENCY, (entry) =>
-      this.clearAggregateMarker(fence, authorityKey(entry.authorityKey), signal, committedRecord)
+  ): Promise<boolean> {
+    if (entries === undefined)
+      return this.clearAggregateMarkersByScan(fence, signal, committedRecord);
+    return this.clearAggregateMarkers(
+      fence,
+      entries.map((entry) => authorityKey(entry.authorityKey)),
+      signal,
+      committedRecord
     );
   }
 
@@ -4359,7 +4357,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     fence: ZLinkAggregateFence,
     signal?: AbortSignal,
     committedRecord?: Uint8Array
-  ): Promise<void> {
+  ): Promise<boolean> {
+    let cleared = true;
     let cursor: ZLinkStoreScanCursor | undefined;
     for (;;) {
       const result = await this.provider.scan(
@@ -4374,52 +4373,68 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         cursor = undefined;
         continue;
       }
-      const matching: ZLinkStoreScanItem[] = [];
-      for (const item of result.value.items) {
-        if (tryDecodeScannedAuthorityKey(item.key) === undefined) continue;
-        const record = await this.decodeScannedAuthorityRecord(item.key, item.value, signal);
-        if (
-          record?.aggregate?.aggregateId === fence.aggregateId.value &&
-          record.aggregate.aggregateGeneration === fence.aggregateGeneration
-        )
-          matching.push(item);
+      const matching: ZLinkStoreKey[] = [];
+      for (const { key, value } of result.value.items) {
+        if (tryDecodeScannedAuthorityKey(key) === undefined) continue;
+        const record = await this.decodeScannedAuthorityRecord(key, value, signal);
+        if (canHoldAggregateMarker(record, value, fence)) matching.push(key);
       }
-      await parallelForEach(matching, LOCATION_STORE_WRITE_CONCURRENCY, async (item) => {
-        await this.clearAggregateMarker(fence, item.key, signal, committedRecord);
-      });
-      if (result.value.nextCursor === undefined) return;
+      if (!(await this.clearAggregateMarkers(fence, matching, signal, committedRecord)))
+        cleared = false;
+      if (result.value.nextCursor === undefined) return cleared;
       cursor = result.value.nextCursor;
     }
   }
 
-  /** Removes one marker. A committed participant takes its committed values in the same write. */
+  private async clearAggregateMarkers(
+    fence: ZLinkAggregateFence,
+    keys: readonly ZLinkStoreKey[],
+    signal?: AbortSignal,
+    committedRecord?: Uint8Array
+  ): Promise<boolean> {
+    let cleared = true;
+    await parallelForEach(keys, LOCATION_STORE_WRITE_CONCURRENCY, async (key) => {
+      if (!(await this.clearAggregateMarker(fence, key, signal, committedRecord))) cleared = false;
+    });
+    return cleared;
+  }
+
+  /**
+   * Removes one marker, or returns false when its authority is unreadable. A committed
+   * participant takes its committed values in the same write.
+   */
   private async clearAggregateMarker(
     fence: ZLinkAggregateFence,
     key: ZLinkStoreKey,
     signal?: AbortSignal,
     committedRecord?: Uint8Array
-  ): Promise<void> {
+  ): Promise<boolean> {
     for (;;) {
       const current = await this.provider.read(key, signal);
-      if (current.kind === 'missing') return;
+      if (current.kind === 'missing') return true;
       const record = await this.decodeScannedAuthorityRecord(key, current.value, signal);
-      if (
-        record?.aggregate === undefined ||
-        record.aggregate.aggregateId !== fence.aggregateId.value ||
-        record.aggregate.aggregateGeneration !== fence.aggregateGeneration
-      ) {
-        return;
+      if (!canHoldAggregateMarker(record, current.value, fence)) return true;
+      if (record?.aggregate === undefined) return false;
+      let snapshot = record.snapshot;
+      if (committedRecord !== undefined) {
+        try {
+          snapshot = await this.readCommittedParticipant(
+            fence,
+            record,
+            record.aggregate,
+            decodeAggregateRecord(committedRecord, fence),
+            signal
+          );
+        } catch (error) {
+          if (!(error instanceof ZLinkAggregateInventoryError) && !isAuthorityDataLost(error))
+            throw error;
+          // A peer can clear this marker and delete the inventory after our read.
+          const latest = await this.provider.read(key, signal);
+          if (latest.kind === 'found' && latest.value.version.value === current.value.version.value)
+            throw error;
+          continue;
+        }
       }
-      const snapshot =
-        committedRecord === undefined
-          ? record.snapshot
-          : await this.readCommittedParticipant(
-              fence,
-              record,
-              record.aggregate,
-              decodeAggregateRecord(committedRecord, fence),
-              signal
-            );
       const result = await this.provider.write(
         {
           conditions: [{ kind: 'version', key, expected: current.value.version }],
@@ -4438,9 +4453,25 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         },
         signal
       );
-      if (result.kind === 'applied') return;
+      if (result.kind === 'applied') return true;
     }
   }
+}
+
+/**
+ * An unreadable authority counts when its bytes name the aggregate. Without that name the
+ * damage left no reference to the aggregate record, so the authority does not retain it.
+ */
+function canHoldAggregateMarker(
+  record: AuthorityRecord | undefined,
+  value: ZLinkStoreValue,
+  fence: ZLinkAggregateFence
+): boolean {
+  if (record === undefined) return Buffer.from(value.bytes).includes(fence.aggregateId.value);
+  return (
+    record.aggregate?.aggregateId === fence.aggregateId.value &&
+    record.aggregate.aggregateGeneration === fence.aggregateGeneration
+  );
 }
 
 function publicAuthorityVersion(
