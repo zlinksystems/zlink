@@ -94,7 +94,8 @@ const CHANNEL_HEADER_CODEC = (
     };
   }
 ).framework.channel.v1.ChannelHeader;
-// These codec calls are synchronous, so one process-local scratch set can be reused safely.
+// These codec calls are synchronous and run no application code, so one process-local scratch
+// set can be reused safely.
 const CHANNEL_HEADER_WRITER = CHANNEL_HEADER_CODEC.encode({});
 const CHANNEL_HEADER_READER = protobuf.Reader.create(Buffer.alloc(0));
 const CHANNEL_HEADER_TARGET = CHANNEL_HEADER_CODEC.create();
@@ -812,6 +813,17 @@ function writeChannelOutput(
   // OUTBOUND_CHANNEL_HEADER keeps kind, channelName, messageName and contentType at their
   // proto3 defaults, so the encoder skips them; the prefix bytes stand in for them.
   const payloadView = forService === true && !isMessage(payload) ? payload : undefined;
+  if (sortedMetadata.length !== 0) {
+    if (applicationMetadataInvalid(sortedMetadata)) {
+      throw new ZLinkConfigurationException(
+        `Channel application metadata exceeds the ${BOUNDS.metadataBytes}-byte limit.`
+      );
+    }
+  }
+  const isRecord = forService === 'record' || forService === 'record-buffer';
+  // data() is application code that can send again, so it runs before the shared header and
+  // writer are used.
+  const recordPayload = isRecord ? (isMessage(payload) ? payload.data() : payload) : undefined;
   const header = OUTBOUND_CHANNEL_HEADER;
   header.correlationId = correlationId;
   header.deadline = deadline;
@@ -822,24 +834,17 @@ function writeChannelOutput(
   header.source = source ?? null;
   header.topic = topic;
   header.metadata = sortedMetadata;
-  if (sortedMetadata.length !== 0) {
-    if (applicationMetadataInvalid(sortedMetadata)) {
-      throw new ZLinkConfigurationException(
-        `Channel application metadata exceeds the ${BOUNDS.metadataBytes}-byte limit.`
-      );
-    }
-  }
   try {
     CHANNEL_HEADER_WRITER.raw(prefix.bytes);
     const writer = CHANNEL_HEADER_CODEC.encode(header, CHANNEL_HEADER_WRITER);
     if (payloadView !== undefined) {
       return encodeChannelMultipartApplicationPayload(writer.buf, writer.pos, payloadView);
     }
-    if (forService === 'record-buffer' || forService === 'record') {
+    if (isRecord) {
       const record = encodeRecord(
         RecordKind.Channel,
         writer.buf.subarray(0, writer.pos),
-        isMessage(payload) ? payload.data() : payload
+        recordPayload
       );
       return forService === 'record-buffer' ? record : ([record] as readonly MessageLike[]);
     }
