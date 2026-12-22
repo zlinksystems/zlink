@@ -2361,6 +2361,213 @@ public sealed class SingleDealerClientTests
         );
     }
 
+    [Fact]
+    public void ApplyMonitorEvents_PreservesReconnectInitialWeightAndFencesStaleConnections()
+    {
+        const string endpoint = "tcp://127.0.0.1:45901";
+        var connected = new HashSet<string>(StringComparer.Ordinal) { endpoint };
+        var rid1 = RoutingId.From("srv-v1");
+        var rid2 = RoutingId.From("srv-v2");
+
+        MonitorEvent Ready(RoutingId rid, ulong connId) =>
+            new(
+                Event: MonitorEventType.ConnectionReady,
+                Value: 1,
+                RoutingId: rid,
+                LocalAddr: "",
+                RemoteAddr: endpoint,
+                ConnectionId: connId,
+                TransportLane: 0,
+                Flags: MonitorEventFlags.ConnectionReadyEdge
+            );
+        MonitorEvent Weight(RoutingId rid, long value, ulong connId) =>
+            new(
+                Event: MonitorEventType.PeerWeightChanged,
+                Value: (ulong)value,
+                RoutingId: rid,
+                LocalAddr: "",
+                RemoteAddr: endpoint,
+                ConnectionId: connId,
+                TransportLane: 0,
+                Flags: MonitorEventFlags.None
+            );
+        MonitorEvent Disc(RoutingId rid, ulong connId) =>
+            new(
+                Event: MonitorEventType.Disconnected,
+                Value: 0,
+                RoutingId: rid,
+                LocalAddr: "",
+                RemoteAddr: endpoint,
+                ConnectionId: connId,
+                TransportLane: 0,
+                Flags: MonitorEventFlags.None
+            );
+
+        // (a) READY(C1) -> WEIGHT(C2, 50) -> DISCONNECTED(C1) -> READY(C2) => weight 50, srv-v2
+        var stateA = new Dictionary<string, ZLinkClientServerClientRuntime.EndpointMonitorState>(
+            StringComparer.Ordinal
+        );
+        ZLinkClientServerClientRuntime.ApplyMonitorEvents(
+            connected,
+            stateA,
+            [Ready(rid1, 1), Weight(rid2, 50, 2), Disc(rid1, 1), Ready(rid2, 2)]
+        );
+        Assert.Equal(50, stateA[endpoint].Weight);
+        Assert.Equal(rid2, stateA[endpoint].ServerRid);
+        Assert.Equal(2UL, stateA[endpoint].ConnectionId);
+
+        // (b) READY(C1) -> DISCONNECTED(C1) -> WEIGHT(C2, 50) -> READY(C2) => weight 50
+        var stateB = new Dictionary<string, ZLinkClientServerClientRuntime.EndpointMonitorState>(
+            StringComparer.Ordinal
+        );
+        ZLinkClientServerClientRuntime.ApplyMonitorEvents(
+            connected,
+            stateB,
+            [Ready(rid1, 1), Disc(rid1, 1), Weight(rid2, 50, 2), Ready(rid2, 2)]
+        );
+        Assert.Equal(50, stateB[endpoint].Weight);
+        Assert.Equal(rid2, stateB[endpoint].ServerRid);
+
+        // (c) READY(C1) -> WEIGHT(C2, 50) -> READY(C2) -> stale WEIGHT/READY/DISC(C1) => weight 50
+        var stateC = new Dictionary<string, ZLinkClientServerClientRuntime.EndpointMonitorState>(
+            StringComparer.Ordinal
+        );
+        ZLinkClientServerClientRuntime.ApplyMonitorEvents(
+            connected,
+            stateC,
+            [
+                Ready(rid1, 1),
+                Weight(rid2, 50, 2),
+                Ready(rid2, 2),
+                Weight(rid1, 77, 1),
+                Ready(rid1, 1),
+                Disc(rid1, 1),
+            ]
+        );
+        Assert.Equal(50, stateC[endpoint].Weight);
+        Assert.Equal(rid2, stateC[endpoint].ServerRid);
+        Assert.Equal(2UL, stateC[endpoint].ConnectionId);
+
+        // (d) READY(C1) -> DISCONNECTED(C1) -> stale WEIGHT(C1, 77) => ignored (weight 100)
+        var stateD = new Dictionary<string, ZLinkClientServerClientRuntime.EndpointMonitorState>(
+            StringComparer.Ordinal
+        );
+        ZLinkClientServerClientRuntime.ApplyMonitorEvents(
+            connected,
+            stateD,
+            [Ready(rid1, 1), Disc(rid1, 1), Weight(rid1, 77, 1)]
+        );
+        Assert.Equal(100, stateD[endpoint].Weight);
+        Assert.Equal(0UL, stateD[endpoint].ConnectionId);
+    }
+
+    [Fact]
+    public async Task ApplyMonitorEvents_IgnoresStalePeerWeightChangedFromOlderConnectionId()
+    {
+        await using var pollerLease = TestUnderlyingSocketPoller.CreateLease();
+        await using var context = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        var errors = new ZLinkRuntimeErrorSink();
+        using var stop = new CancellationTokenSource();
+        var taskRunner = new ZLinkRuntimeTaskRunner(errors, stop.Token);
+        var endpoint = NextLoopbackEndpoint();
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            context,
+            new ZLinkSocketConfig(),
+            stop.Token,
+            errors,
+            taskRunner
+        );
+        client.AddManual(endpoint);
+
+        var newRid = RoutingId.From("srv-new");
+        var oldRid = RoutingId.From("srv-old");
+        Assert.True(
+            await client.ApplyMonitorEventsAsync([
+                new MonitorEvent(
+                    MonitorEventType.ConnectionReady,
+                    0,
+                    newRid,
+                    string.Empty,
+                    endpoint,
+                    2,
+                    0,
+                    MonitorEventFlags.ConnectionReadyEdge
+                ),
+                new MonitorEvent(
+                    MonitorEventType.PeerWeightChanged,
+                    80,
+                    newRid,
+                    string.Empty,
+                    endpoint,
+                    2,
+                    0,
+                    MonitorEventFlags.None
+                ),
+            ])
+        );
+
+        // A delayed PeerWeightChanged from an older ConnectionId (1 < 2) must be ignored.
+        Assert.False(
+            await client.ApplyMonitorEventsAsync([
+                new MonitorEvent(
+                    MonitorEventType.PeerWeightChanged,
+                    0,
+                    oldRid,
+                    string.Empty,
+                    endpoint,
+                    1,
+                    0,
+                    MonitorEventFlags.None
+                ),
+            ])
+        );
+
+        var target = Assert.Single(client.SnapshotConnections());
+        Assert.Equal(newRid, target.ServerRid);
+        Assert.Equal(80, target.Weight);
+    }
+
+    [Fact]
+    public async Task SnapshotConnections_BeforeMonitorEvent_UsesAutomaticDescriptorWeight()
+    {
+        await using var pollerLease = TestUnderlyingSocketPoller.CreateLease();
+        await using var context = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        var errors = new ZLinkRuntimeErrorSink();
+        using var stop = new CancellationTokenSource();
+        var taskRunner = new ZLinkRuntimeTaskRunner(errors, stop.Token);
+        var endpoint = NextLoopbackEndpoint();
+        var serverRid = RoutingId.From("srv-auto-w0");
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            context,
+            new ZLinkSocketConfig(),
+            stop.Token,
+            errors,
+            taskRunner
+        );
+
+        await client.ReplaceAutomaticAsync([
+            new ZLinkClientServerServerDescriptor(
+                "work",
+                serverRid,
+                1,
+                1,
+                endpoint,
+                0,
+                ZLinkFrameworkRuntimeState.Serving,
+                "plaintext",
+                "owner-1",
+                1,
+                DateTimeOffset.UtcNow
+            ),
+        ]);
+
+        var target = Assert.Single(client.SnapshotConnections());
+        Assert.Equal(serverRid, target.ServerRid);
+        Assert.Equal(0, target.Weight);
+    }
+
     public sealed class SignalingNoticeHandler(TaskCompletionSource received)
         : IZLinkSendHandler<NoticeMsg>
     {

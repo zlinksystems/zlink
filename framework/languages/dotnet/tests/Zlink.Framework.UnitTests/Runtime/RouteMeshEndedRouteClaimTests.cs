@@ -27,8 +27,16 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         )
             return;
 
+        const PollEventFlags infrastructure =
+            PollEventFlags.PollErr
+            | PollEventFlags.PollOut
+            | PollEventFlags.PollCompletion
+            | PollEventFlags.PollRoute
+            | PollEventFlags.PollConnect;
+        TaskCompletionSource infrastructureApplied = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         ObservedRouter? router = null;
-        MeshReceiveWakeTests.ControlledReceivePoller? poller = null;
         await using var fixture = new Fixture(
             (owner, native) =>
                 router = new ObservedRouter(
@@ -37,12 +45,17 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
                     () => owner.Route.SelectedGeneration
                 ),
             () =>
-                poller = new MeshReceiveWakeTests.ControlledReceivePoller(socket =>
+                new MeshReceiveWakeTests.ControlledReceivePoller(socket =>
                     socket is ObservedRouter decorated ? decorated.Native : socket
                 )
                 {
                     CaptureIdleWait = true,
                     BeforeWait = () => router?.ObserveReceiveTurnEnd(),
+                    AfterModify = events =>
+                    {
+                        if (events == infrastructure)
+                            infrastructureApplied.TrySetResult();
+                    },
                 }
         );
         var observedRouter = Assert.IsType<ObservedRouter>(router);
@@ -54,14 +67,8 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
 
         // Keep Core's input unclaimed while the same receive owner applies the
         // route snapshot, then restore its normal readable interest.
-        const PollEventFlags infrastructure =
-            PollEventFlags.PollErr
-            | PollEventFlags.PollOut
-            | PollEventFlags.PollCompletion
-            | PollEventFlags.PollRoute
-            | PollEventFlags.PollConnect;
         fixture.Node._poller!.Modify(observedRouter, infrastructure);
-        await poller!.SourcePaused.Task.WaitAsync(ObservationTimeout);
+        await infrastructureApplied.Task.WaitAsync(ObservationTimeout);
         var receipt = observedRouter.ObserveNextChannelRecord();
         SendChannel(first, "ended");
         first.Close();

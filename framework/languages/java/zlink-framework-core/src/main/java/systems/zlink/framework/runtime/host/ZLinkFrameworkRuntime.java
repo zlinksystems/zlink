@@ -2684,6 +2684,10 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 if (actors() != null) {
                     actors().beginDrain();
                 }
+                if (channels() != null) {
+                    channels()
+                            .beginDrain(Duration.ofNanos(Math.max(0L, deadline.remainingNanos())));
+                }
                 publishRuntimeState(ZLinkFrameworkRuntimeState.DRAINING);
                 runDrain(meshBarrier, acceptedTargetRelocations);
                 var timer = scheduleShutdownDeadline(deadline, () -> forceStop(null));
@@ -2938,6 +2942,9 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
     private void forceStop(Throwable failure) {
         if (drained.isDone() || forcedDrain.isDone()) {
             return;
+        }
+        if (channels() != null) {
+            channels().disableClientServerReplyWait();
         }
         meshNodes.nodesByName().values().forEach(ZLinkInternalMeshNode::cancelPendingOperations);
         InternalDrainForceReason initialReason = resolveForcedStopReason();

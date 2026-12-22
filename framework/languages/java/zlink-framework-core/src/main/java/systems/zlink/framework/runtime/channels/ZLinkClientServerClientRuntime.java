@@ -97,8 +97,21 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
     private static final class PeerMonitorState {
         RoutingId nodeRid;
         long connectionId;
+        long closedConnectionId;
         int weight = DEFAULT_CORE_WEIGHT;
         boolean hasWeight;
+    }
+
+    private static boolean isStaleConnectionId(PeerMonitorState state, long connectionId) {
+        if (connectionId == 0L) {
+            return false;
+        }
+        if (state.connectionId != 0L
+                && Long.compareUnsigned(connectionId, state.connectionId) < 0) {
+            return true;
+        }
+        return state.closedConnectionId != 0L
+                && Long.compareUnsigned(connectionId, state.closedConnectionId) <= 0;
     }
 
     private final String channelName;
@@ -441,6 +454,34 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         return ZLinkRequestStages.observeImmediatelyAdmitted(failed);
     }
 
+    static <TReply> CompletableFuture<TReply> newImmediateCaller(
+            ZLinkRequestMetrics.Series metric,
+            long startedNanos,
+            LongSupplier nanoTime,
+            ZLinkFlowContext.State ambientFlow,
+            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
+        return new ZLinkCompletionBridge.CancellationFuture<>(null) {
+            @Override
+            protected void beforeCompletion(Throwable failure) {
+                recordRequestMetric(metric, startedNanos, nanoTime, failure);
+                if (terminalHook == null) {
+                    return;
+                }
+                try (var ignored =
+                        ambientFlow == null
+                                ? ZLinkFlowContext.suppress()
+                                : ZLinkFlowContext.enter(ambientFlow)) {
+                    terminalHook.accept(this, failure);
+                } catch (RuntimeException hookFailure) {
+                    LOGGER.log(
+                            Level.WARNING,
+                            "ClientServer immediate terminal hook failed",
+                            hookFailure);
+                }
+            }
+        };
+    }
+
     private <TReply> ZLinkRequestStage<TReply> observeImmediateRequest(
             RequestSubmission submission,
             Function<List<Message>, TReply> decoder,
@@ -449,53 +490,26 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             ZLinkFlowContext.State ambientFlow,
             BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
         CompletionStage<List<Message>> bindingReply = submission.reply();
-        AtomicBoolean terminalRecorded = new AtomicBoolean();
         CompletableFuture<TReply> caller =
-                ZLinkCompletionBridge.newCancellationFuture(
-                        (future, failure) -> {
-                            if (failure instanceof java.util.concurrent.CancellationException
-                                    && terminalRecorded.compareAndSet(false, true)) {
-                                recordRequestMetric(metric, startedNanos, failure);
-                                if (terminalHook != null) {
-                                    try (var ignored =
-                                            ambientFlow == null
-                                                    ? ZLinkFlowContext.suppress()
-                                                    : ZLinkFlowContext.enter(ambientFlow)) {
-                                        terminalHook.accept(future, failure);
-                                    }
-                                }
-                            }
-                        });
+                newImmediateCaller(metric, startedNanos, nanoTime, ambientFlow, terminalHook);
         ZLinkCompletionBridge.forwardCancellation(caller, bindingReply);
         bindingReply.whenComplete(
                 (replyParts, error) ->
                         ZLinkServiceCompletionDispatcher.execute(
                                 () ->
                                         deliverImmediateReply(
-                                                caller,
-                                                terminalRecorded,
-                                                replyParts,
-                                                error,
-                                                decoder,
-                                                metric,
-                                                startedNanos,
-                                                ambientFlow,
-                                                terminalHook)));
+                                                caller, replyParts, error, decoder, ambientFlow)));
         return ZLinkRequestStages.observeImmediatelyAdmitted(
                 ZLinkSerialExecutionQueue.manageCurrent(caller));
     }
 
-    private <TReply> void deliverImmediateReply(
+    static <TReply> void deliverImmediateReply(
             CompletableFuture<TReply> caller,
-            AtomicBoolean terminalRecorded,
             List<Message> replyParts,
             Throwable error,
             Function<List<Message>, TReply> decoder,
-            ZLinkRequestMetrics.Series metric,
-            long startedNanos,
-            ZLinkFlowContext.State ambientFlow,
-            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
-        if (!terminalRecorded.compareAndSet(false, true)) {
+            ZLinkFlowContext.State ambientFlow) {
+        if (caller.isDone()) {
             if (replyParts != null) {
                 ZLinkFrameworkMultipartView.closeAll(replyParts);
             }
@@ -506,8 +520,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                 ZLinkFrameworkMultipartView.closeAll(replyParts);
             }
             Throwable mapped = mapClientServerFailure(error);
-            recordRequestMetric(metric, startedNanos, mapped);
-            completeImmediateTerminal(caller, null, mapped, ambientFlow, terminalHook);
+            completeImmediateTerminal(caller, null, mapped, ambientFlow);
             return;
         }
         TReply decoded;
@@ -515,39 +528,25 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             decoded = decoder.apply(replyParts);
         } catch (Throwable decodeFailure) {
             Throwable mapped = mapClientServerFailure(decodeFailure);
-            recordRequestMetric(metric, startedNanos, mapped);
-            completeImmediateTerminal(caller, null, mapped, ambientFlow, terminalHook);
+            completeImmediateTerminal(caller, null, mapped, ambientFlow);
             return;
         } finally {
             if (replyParts != null) {
                 ZLinkFrameworkMultipartView.closeAll(replyParts);
             }
         }
-        recordRequestMetric(metric, startedNanos, null);
-        completeImmediateTerminal(caller, decoded, null, ambientFlow, terminalHook);
+        completeImmediateTerminal(caller, decoded, null, ambientFlow);
     }
 
     private static <TReply> void completeImmediateTerminal(
             CompletableFuture<TReply> caller,
             TReply value,
             Throwable error,
-            ZLinkFlowContext.State ambientFlow,
-            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
-        if (ambientFlow == null && terminalHook == null) {
-            if (error == null) {
-                caller.complete(value);
-            } else {
-                caller.completeExceptionally(error);
-            }
-            return;
-        }
+            ZLinkFlowContext.State ambientFlow) {
         try (var ignored =
                 ambientFlow == null
                         ? ZLinkFlowContext.suppress()
                         : ZLinkFlowContext.enter(ambientFlow)) {
-            if (terminalHook != null) {
-                terminalHook.accept(caller, error);
-            }
             if (error == null) {
                 caller.complete(value);
             } else {
@@ -1087,6 +1086,9 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                 PeerMonitorState state =
                         monitorByEndpoint.computeIfAbsent(
                                 endpoint, ignored -> new PeerMonitorState());
+                if (isStaleConnectionId(state, event.connectionId())) {
+                    yield false;
+                }
                 boolean newConn =
                         event.connectionId() != 0L && state.connectionId != event.connectionId();
                 if (event.connectionId() != 0L) {
@@ -1105,15 +1107,14 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                 PeerMonitorState state =
                         monitorByEndpoint.computeIfAbsent(
                                 endpoint, ignored -> new PeerMonitorState());
-                if (event.connectionId() != 0L
-                        && state.connectionId != 0L
-                        && state.connectionId != event.connectionId()) {
+                if (isStaleConnectionId(state, event.connectionId())) {
                     yield false;
                 }
-                if (event.connectionId() != 0L && state.connectionId == 0L) {
+                if (event.connectionId() != 0L && state.connectionId != event.connectionId()) {
                     state.connectionId = event.connectionId();
+                    state.nodeRid = null;
                 }
-                if (event.routingId().isPresent() && state.nodeRid == null) {
+                if (event.routingId().isPresent()) {
                     state.nodeRid = event.routingId().orElseThrow();
                 }
                 state.weight = (int) event.value();
@@ -1130,8 +1131,15 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                     yield true;
                 }
                 if (event.connectionId() != 0L
+                        && (existing.closedConnectionId == 0L
+                                || Long.compareUnsigned(
+                                                event.connectionId(), existing.closedConnectionId)
+                                        > 0)) {
+                    existing.closedConnectionId = event.connectionId();
+                }
+                if (event.connectionId() != 0L
                         && existing.connectionId != 0L
-                        && existing.connectionId != event.connectionId()) {
+                        && Long.compareUnsigned(event.connectionId(), existing.connectionId) < 0) {
                     // S3: stale disconnect for an earlier connectionId must not erase newer state.
                     yield false;
                 }
@@ -1386,6 +1394,14 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
 
     private void recordRequestMetric(
             ZLinkRequestMetrics.Series metric, long startedNanos, Throwable failure) {
+        recordRequestMetric(metric, startedNanos, nanoTime, failure);
+    }
+
+    private static void recordRequestMetric(
+            ZLinkRequestMetrics.Series metric,
+            long startedNanos,
+            LongSupplier nanoTime,
+            Throwable failure) {
         if (metric == null) {
             return;
         }

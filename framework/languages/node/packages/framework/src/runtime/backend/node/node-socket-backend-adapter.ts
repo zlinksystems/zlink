@@ -295,6 +295,12 @@ export function wrapSocket<T extends { close(): void }>(
     set sendHighWaterMark(value: number) {
       requireSocketOptions(socket).sendHwm = value;
     },
+    get sendTimeout(): number {
+      return requireSocketOptions(socket).sendTimeout ?? 0;
+    },
+    set sendTimeout(value: number) {
+      requireSocketOptions(socket).sendTimeout = value;
+    },
     get noDrop(): boolean {
       return socket.options?.noDrop ?? false;
     },

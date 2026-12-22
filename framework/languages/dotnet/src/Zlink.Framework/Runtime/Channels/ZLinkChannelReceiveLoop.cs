@@ -248,6 +248,7 @@ internal sealed class ZLinkChannelReceiveLoop(
             // Accepted handlers and their replies finish before the router closes
             // (client-server channel section 6, step 4).
             await applicationDispatch.DisposeAsync().ConfigureAwait(false);
+            ZLinkChannelRuntimeManager.DisableClientServerReplyWait(router);
         }
     }
 

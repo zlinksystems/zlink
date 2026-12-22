@@ -110,7 +110,7 @@ function createReplyMessages(payload = { ok: true }) {
   return { parts, closes };
 }
 
-test('M2: immediate-Ok ClientServer request is counted in pendingRequestCount and decremented on success and failure', async () => {
+test('immediate-Ok ClientServer request is counted in pendingRequestCount and decremented on success and failure', async () => {
   const replyOk = deferred();
   const replyErr = deferred();
   const replies = [replyOk.promise, replyErr.promise];
@@ -154,7 +154,7 @@ test('M2: immediate-Ok ClientServer request is counted in pendingRequestCount an
   }
 });
 
-test('M3: submitRequest uses remaining timeout after encode, skips submit when expired, and consumes abandoned submissions on post-submit throw', async (t) => {
+test('submitRequest uses remaining timeout after encode, skips submit when expired, and consumes abandoned submissions on post-submit throw', async (t) => {
   let now = 1_000;
   t.mock.method(performance, 'now', () => now);
 
@@ -275,7 +275,7 @@ test('M3: submitRequest uses remaining timeout after encode, skips submit when e
   }
 });
 
-test('M4: cancelled immediate-Ok request records cancelled once at abort, decrements pending once, closes late reply, and uses createAbortError when reason is undefined', async () => {
+test('cancelled immediate-Ok request records cancelled once at abort, decrements pending once, closes late reply, and uses createAbortError when reason is undefined', async () => {
   const reply1 = deferred();
   const reply2 = deferred();
   const replies = [reply1.promise, reply2.promise];
@@ -352,7 +352,7 @@ test('M4: cancelled immediate-Ok request records cancelled once at abort, decrem
   assert.equal(outbound.pendingRequestCount('orders'), 0);
 });
 
-test('M5 & S2: sending before start fails InvalidOperation, after dispose fails ShuttingDown without creating DEALER/ROUTER, and disposeCore keeps acceptingWork=false', async () => {
+test('sending before start fails InvalidOperation, after dispose fails ShuttingDown without creating DEALER/ROUTER, and disposeCore keeps acceptingWork=false', async () => {
   // (a) Before start and after stop at Host level:
   const registration = framework.createFrameworkRegistration({
     channels: {
@@ -404,7 +404,7 @@ test('M5 & S2: sending before start fails InvalidOperation, after dispose fails 
       err.kind === framework.ZLinkFrameworkErrorKind.ShuttingDown
   );
 
-  // (b) Registry-level: dispose starts -> no new DEALER or ROUTER created, and S2 acceptingWork stays false during dispose!
+  // (b) Registry-level: dispose starts -> no new DEALER or ROUTER created, and acceptingWork stays false during dispose!
   const disposeGate = deferred();
   const adapter = {
     createDealerSocket() {
@@ -452,16 +452,16 @@ test('M5 & S2: sending before start fails InvalidOperation, after dispose fails 
   const disposing = sockets.dispose();
   // Yield one microtask so disposeCore enters and runs up to await Promise.allSettled.
   await Promise.resolve();
-  // S2: while sockets are still closing, server MUST NOT appear accepting work!
+  // While sockets are still closing, server MUST NOT appear accepting work!
   assert.equal(
     sockets.isClientServerServerAcceptingWork('orders'),
     false,
-    'S2: disposeCore must not reset draining/stopped flags to false while closing'
+    'disposeCore must not reset draining/stopped flags to false while closing'
   );
   disposeGate.resolve();
   await disposing;
 
-  // M5: after dispose, clientDealerForOutbound, clientServerClientChannel, channelRouter must NOT recreate sockets!
+  // After dispose, clientDealerForOutbound, clientServerClientChannel, channelRouter must NOT recreate sockets!
   assert.throws(
     () => sockets.clientDealerForOutbound('orders'),
     (err) =>
@@ -474,11 +474,11 @@ test('M5 & S2: sending before start fails InvalidOperation, after dispose fails 
       err instanceof framework.ZLinkFrameworkException &&
       err.kind === framework.ZLinkFrameworkErrorKind.ShuttingDown
   );
-  assert.equal(hostDealerCreations, 1, 'M5: no DEALER recreated after dispose');
-  assert.equal(hostRouterCreations, 1, 'M5: no ROUTER recreated after dispose');
+  assert.equal(hostDealerCreations, 1, 'no DEALER recreated after dispose');
+  assert.equal(hostRouterCreations, 1, 'no ROUTER recreated after dispose');
 });
 
-test('M6: router monitor drains once per wakeup batch (not per message) and drains in maintenance drainSocketMonitors', async () => {
+test('router monitor drains once per wakeup batch (not per message) and drains in maintenance drainSocketMonitors', async () => {
   let nativeMonitorRecvCalls = 0;
   const monitor = wrapMonitorSocket({
     close() {},
@@ -593,7 +593,7 @@ test('M6: router monitor drains once per wakeup batch (not per message) and drai
   await registry.dispose();
 });
 
-test('M7: failed manual connect rolls back manualEndpoints so later reconciles do not retry it', async () => {
+test('failed manual connect rolls back manualEndpoints so later reconciles do not retry it', async () => {
   const connectAttempts = [];
   const registration = framework.createFrameworkRegistration({
     channels: {
@@ -659,7 +659,7 @@ test('M7: failed manual connect rolls back manualEndpoints so later reconciles d
   await sockets.dispose();
 });
 
-test('M8: switching same-process Server local endpoint to manual disconnects old before connecting new, and live add/remove keeps 1 connection with requests succeeding', async () => {
+test('switching same-process Server local endpoint to manual disconnects old before connecting new, and live add/remove keeps 1 connection with requests succeeding', async () => {
   // (a) Ordering check: disconnect old local endpoint BEFORE connecting manual alias.
   const ops = [];
   const registration = framework.createFrameworkRegistration({
@@ -801,7 +801,7 @@ test('M8: switching same-process Server local endpoint to manual disconnects old
   }
 });
 
-test('M9: publishDrainingServers waits for in-flight publishServers and publishes Draining at latest revision+1', async () => {
+test('publishDrainingServers waits for in-flight publishServers and publishes Draining at latest revision+1', async () => {
   const store = new framework.ZLinkInMemoryLocationStore();
   const stores = {
     locationStore: store,
@@ -903,7 +903,7 @@ test('M9: publishDrainingServers waits for in-flight publishServers and publishe
   }
 });
 
-test('M10: EMSGSIZE maps to Rejected ONLY for ClientServer, not STREAM/RouteMesh/Spot/generic classifySubmitResult', async () => {
+test('EMSGSIZE maps to Rejected ONLY for ClientServer, not STREAM/RouteMesh/Spot/generic classifySubmitResult', async () => {
   const oversizedCause = new ZLinkBackendResultError(
     'submit',
     SubmitResult.InvalidArgument,
@@ -968,7 +968,7 @@ test('M10: EMSGSIZE maps to Rejected ONLY for ClientServer, not STREAM/RouteMesh
   );
 });
 
-test('S6: wrong-channel message emits only zlink.runtime.client_server.wrong_channel ERROR log and does not double-report to dispatchErrors', async () => {
+test('wrong-channel message emits only zlink.runtime.client_server.wrong_channel ERROR log and does not double-report to dispatchErrors', async () => {
   const capturedLogs = [];
   const provider = new LoggerProvider({
     processors: [
@@ -1133,20 +1133,75 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       { serverRoutingId: 'srv-lh-2', weight: 400, state: 'serving' }
     ]);
 
+    // Stale ConnectionReady and Disconnected from closed connection 1 must not clobber connection 2.
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.ConnectionReady,
+      readyEdge: true,
+      routingId: 'srv-lh-1',
+      remoteAddr: 'tcp://localhost:9977',
+      localAddr: '',
+      value: 1n,
+      connectionId: 1n
+    });
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.Disconnected,
+      readyEdge: false,
+      routingId: 'srv-lh-1',
+      remoteAddr: 'tcp://localhost:9977',
+      localAddr: '',
+      value: 0n,
+      connectionId: 1n
+    });
+    assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
+      { serverRoutingId: 'srv-lh-2', weight: 400, state: 'serving' }
+    ]);
+
+    // Reconnect race (a): PeerAdmissionChanged(C3, 50) arrives BEFORE Disconnected(C2), then ConnectionReady(C3).
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.PeerAdmissionChanged,
+      readyEdge: false,
+      routingId: 'srv-lh-2b',
+      remoteAddr: 'tcp://localhost:9977',
+      localAddr: '',
+      value: 50n,
+      connectionId: 3n
+    });
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.Disconnected,
+      readyEdge: false,
+      routingId: 'srv-lh-2',
+      remoteAddr: 'tcp://localhost:9977',
+      localAddr: '',
+      value: 0n,
+      connectionId: 2n
+    });
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.ConnectionReady,
+      readyEdge: true,
+      routingId: 'srv-lh-2b',
+      remoteAddr: 'tcp://localhost:9977',
+      localAddr: '',
+      value: 1n,
+      connectionId: 3n
+    });
+    assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
+      { serverRoutingId: 'srv-lh-2b', weight: 50, state: 'serving' }
+    ]);
+
     // CI2-2: Core v1.32.0 (before 31723f7418) reports resolved numeric loopback IP
     // (tcp://127.0.0.1:<port> or tcp://[::1]:<port>) in reconnect monitor events
     // for a manual connect intent registered as tcp://localhost:<port>.
     emitMonitor({
       nativeEvent: ZLinkSocketNativeEventType.Disconnected,
       readyEdge: false,
-      routingId: 'srv-lh-2',
+      routingId: 'srv-lh-2b',
       remoteAddr: 'tcp://127.0.0.1:9977',
       localAddr: '',
       value: 0n,
-      connectionId: 2n
+      connectionId: 3n
     });
     assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
-      { serverRoutingId: 'srv-lh-2', weight: 100, state: 'disconnected' }
+      { serverRoutingId: 'srv-lh-2b', weight: 100, state: 'disconnected' }
     ]);
 
     emitMonitor({
@@ -1156,7 +1211,7 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       remoteAddr: 'tcp://127.0.0.1:9977',
       localAddr: '',
       value: 500n,
-      connectionId: 3n
+      connectionId: 4n
     });
     emitMonitor({
       nativeEvent: ZLinkSocketNativeEventType.ConnectionReady,
@@ -1165,7 +1220,7 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       remoteAddr: 'tcp://127.0.0.1:9977',
       localAddr: '',
       value: 1n,
-      connectionId: 3n
+      connectionId: 4n
     });
     assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
       { serverRoutingId: 'srv-lh-3', weight: 500, state: 'serving' }
@@ -1179,7 +1234,7 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       remoteAddr: 'tcp://[::1]:9977',
       localAddr: '',
       value: 0n,
-      connectionId: 3n
+      connectionId: 4n
     });
     emitMonitor({
       nativeEvent: ZLinkSocketNativeEventType.ConnectionReady,
@@ -1188,7 +1243,7 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       remoteAddr: 'tcp://[::1]:9977',
       localAddr: '',
       value: 1n,
-      connectionId: 4n
+      connectionId: 5n
     });
     emitMonitor({
       nativeEvent: ZLinkSocketNativeEventType.PeerAdmissionChanged,
@@ -1197,7 +1252,7 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       remoteAddr: 'tcp://[::1]:9977',
       localAddr: '',
       value: 600n,
-      connectionId: 4n
+      connectionId: 5n
     });
     assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
       { serverRoutingId: 'srv-lh-4', weight: 600, state: 'serving' }
@@ -1212,7 +1267,7 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       remoteAddr: 'tcp://127.0.0.1:9977',
       localAddr: '',
       value: 1n,
-      connectionId: 5n
+      connectionId: 6n
     });
     assert.deepEqual(sockets.clientServerActiveTargets('orders'), []);
   } finally {

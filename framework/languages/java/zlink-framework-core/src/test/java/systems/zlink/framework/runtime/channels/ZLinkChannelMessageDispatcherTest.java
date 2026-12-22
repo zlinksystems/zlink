@@ -1089,6 +1089,78 @@ final class ZLinkChannelMessageDispatcherTest {
     }
 
     @Test
+    void clientServerFrameworkErrorPacketNameReportsChannelSurfaceDrop() throws Exception {
+        CompletableFuture<String> dispatchError = new CompletableFuture<>();
+        Logger logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
+        Level previousLevel = logger.getLevel();
+        Handler handler =
+                new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        String message = record.getMessage();
+                        if (message != null
+                                && message.contains("event_id=zlink.dispatch_error")
+                                && message.contains("reason=no_handler")) {
+                            dispatchError.complete(message);
+                        }
+                    }
+
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {}
+                };
+        logger.setLevel(Level.ALL);
+        systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence.awaitIdle();
+        logger.addHandler(handler);
+        try {
+            ZLinkDispatchOptionsRegistration options = new ZLinkDispatchOptionsRegistration();
+            options.messageFlow(ZLinkMessageFlowLogMode.NORMAL);
+            ZLinkDispatchErrorReporter errors =
+                    new ZLinkDispatchErrorReporter(
+                            options, ZLinkHandlerActivator.reflection(), Runnable::run);
+            ZLinkChannelDispatchRegistry registry = new ZLinkChannelDispatchRegistry(Runnable::run);
+            registry.registerClientServer("orders", Map.of(), Map.of());
+            ZLinkChannelMessageDispatcher dispatcher =
+                    new ZLinkChannelMessageDispatcher(
+                            registry,
+                            invoker(),
+                            new ZLinkChannelDispatchReporter(errors, null),
+                            errors.flow());
+            List<Message> parts =
+                    transportParts(
+                            false,
+                            ZLinkChannelEnvelope.KIND_COMMAND,
+                            "orders",
+                            "ZLinkFrameworkError",
+                            "{}");
+            ZLinkBackendReceived received =
+                    new ZLinkBackendReceived(
+                            Optional.of(RoutingId.from("client")),
+                            Optional.empty(),
+                            Optional.empty(),
+                            parts,
+                            ignored -> {});
+
+            dispatcher.dispatchClientServerRaw(
+                    "orders", ZLinkTestReceived.fromBackend(received), null);
+
+            String line = dispatchError.get(2, TimeUnit.SECONDS);
+            assertTrue(
+                    line.contains("surface=channel"), "expected surface=channel but got: " + line);
+            assertFalse(
+                    line.contains("surface=classic_fanout"),
+                    "must not report surface=classic_fanout: " + line);
+            assertTrue(line.contains("action=drop"), "expected action=drop but got: " + line);
+        } finally {
+            systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence.awaitIdle();
+            logger.removeHandler(handler);
+            logger.setLevel(previousLevel);
+        }
+    }
+
+    @Test
     void routeReplyWriteFailureReportsMissingPathWithoutRepliedTrace() throws Exception {
         List<String> traces = new CopyOnWriteArrayList<>();
         CompletableFuture<String> dispatchError = new CompletableFuture<>();

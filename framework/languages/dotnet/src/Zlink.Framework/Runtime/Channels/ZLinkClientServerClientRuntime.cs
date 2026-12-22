@@ -883,7 +883,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
     // Spec 02-channel-messaging §8: any unsolicited non-reply DATA on a Client DEALER
     // is a ProtocolError; log/record every message and keep the connection open.
-    // PM review S4: bound per-poll drain so a flooding peer cannot starve completions
+    // Bound per-poll drain so a flooding peer cannot starve completions
     // or monitor processing on the receive loop.
     private void DrainUnsolicitedDealerData(Received storage)
     {
@@ -1012,7 +1012,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             }
             catch (Exception exception)
             {
-                // S8: isolate a malformed automatic endpoint so remaining endpoints and
+                // Isolate a malformed automatic endpoint so remaining endpoints and
                 // channels continue unaffected.
                 _errorSink.ReportRuntimeTaskException(
                     $"client-server-client-connect:{_channelName}",
@@ -1032,13 +1032,23 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         return changed;
     }
 
-    private bool ApplyMonitorEventsOnLane(List<MonitorEvent> batch)
+    internal ValueTask<bool> ApplyMonitorEventsAsync(List<MonitorEvent> batch) =>
+        _lane.RunAsync(() => ApplyMonitorEventsOnLane(batch));
+
+    private bool ApplyMonitorEventsOnLane(List<MonitorEvent> batch) =>
+        ApplyMonitorEvents(_connectedEndpoints, _monitorByEndpoint, batch);
+
+    internal static bool ApplyMonitorEvents(
+        IReadOnlySet<string> connectedEndpoints,
+        Dictionary<string, EndpointMonitorState> monitorByEndpoint,
+        IReadOnlyList<MonitorEvent> batch
+    )
     {
         var changed = false;
         foreach (var evt in batch)
         {
             var endpoint = ResolveConnectedMonitorEndpoint(
-                _connectedEndpoints,
+                connectedEndpoints,
                 ZLinkEndpointNotation.Normalize(evt.RemoteAddr)
             );
             if (endpoint is null)
@@ -1049,11 +1059,13 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 && (evt.Flags & MonitorEventFlags.ConnectionReadyEdge) != 0
             )
             {
-                if (!_monitorByEndpoint.TryGetValue(endpoint, out var state))
+                if (!monitorByEndpoint.TryGetValue(endpoint, out var state))
                 {
                     state = new EndpointMonitorState();
-                    _monitorByEndpoint[endpoint] = state;
+                    monitorByEndpoint[endpoint] = state;
                 }
+                if (IsStaleConnectionId(state, evt.ConnectionId))
+                    continue;
                 if (state.ConnectionId != evt.ConnectionId)
                 {
                     state.ConnectionId = evt.ConnectionId;
@@ -1068,11 +1080,13 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             }
             else if (evt.Event == MonitorEventType.PeerWeightChanged)
             {
-                if (!_monitorByEndpoint.TryGetValue(endpoint, out var state))
+                if (!monitorByEndpoint.TryGetValue(endpoint, out var state))
                 {
                     state = new EndpointMonitorState();
-                    _monitorByEndpoint[endpoint] = state;
+                    monitorByEndpoint[endpoint] = state;
                 }
+                if (IsStaleConnectionId(state, evt.ConnectionId))
+                    continue;
                 var newWeight = (int)evt.Value;
                 if (state.ConnectionId != evt.ConnectionId)
                 {
@@ -1092,24 +1106,39 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             }
             else if (evt.Event == MonitorEventType.Disconnected)
             {
-                if (
-                    _monitorByEndpoint.TryGetValue(endpoint, out var state)
-                    && state.ConnectionId == evt.ConnectionId
-                )
+                if (monitorByEndpoint.TryGetValue(endpoint, out var state))
                 {
-                    // Preserve the last known ServerRid while the endpoint remains
-                    // configured so manual targets stay visible as NotConnected during
-                    // reconnect (spec 01-runtime-monitoring §5).
-                    state.ConnectionId = 0;
-                    state.Weight = DefaultPeerWeight;
-                    changed = true;
+                    if (evt.ConnectionId != 0 && evt.ConnectionId > state.ClosedConnectionId)
+                        state.ClosedConnectionId = evt.ConnectionId;
+                    if (
+                        evt.ConnectionId == 0
+                        || state.ConnectionId == 0
+                        || evt.ConnectionId >= state.ConnectionId
+                    )
+                    {
+                        // Preserve the last known ServerRid while the endpoint remains
+                        // configured so manual targets stay visible as NotConnected during
+                        // reconnect (spec 01-runtime-monitoring §5).
+                        state.ConnectionId = 0;
+                        state.Weight = DefaultPeerWeight;
+                        changed = true;
+                    }
                 }
             }
         }
         return changed;
     }
 
-    // Core 31723f7418이 배포되면 지운다.
+    private static bool IsStaleConnectionId(EndpointMonitorState state, ulong connectionId)
+    {
+        if (connectionId == 0)
+            return false;
+        if (state.ConnectionId != 0 && connectionId < state.ConnectionId)
+            return true;
+        return state.ClosedConnectionId != 0 && connectionId <= state.ClosedConnectionId;
+    }
+
+    // Remove after Core 31723f7418 is deployed.
     // Core 1.32.0 reports the resolved numeric loopback IP (127.0.0.1 / [::1]) in
     // reconnect monitor events for a connect intent registered as localhost:<port>.
     // Map numeric loopback events back to the active localhost:<port> intent while
@@ -1173,7 +1202,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
     private IReadOnlyList<ZLinkClientServerConnectionSnapshot> SnapshotConnectionsOnLane()
     {
-        // PM review M3: Snapshot queries must never mutate _attemptsByEndpoint,
+        // Snapshot queries must never mutate _attemptsByEndpoint,
         // otherwise a query that observes a transition before RunReceiveLoopAsync
         // would swallow the edge and suppress StateChanged notifications.
         Dictionary<string, ConnectionAttemptState> attemptsView = _attemptsByEndpoint;
@@ -1217,7 +1246,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             _monitorByEndpoint.TryGetValue(endpoint, out var mon);
             var hasAttempt = attemptsView.TryGetValue(endpoint, out var attemptState);
 
-            // PM review S3: when not connected (ConnectionAttemptsSnapshot != Connected or
+            // When not connected (ConnectionAttemptsSnapshot != Connected or
             // monitor ConnectionId == 0), prefer the automatic descriptor's current ServerRid
             // over a stale monitor RID so a restarted Server never shows its old RID paired
             // with its new lifecycle generation even before the Disconnected monitor event drains.
@@ -1232,7 +1261,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             if (serverRid is null || serverRid.Value.Size == 0)
                 continue;
 
-            var weight = mon is not null ? mon.Weight : DefaultPeerWeight;
+            var weight = mon is not null ? mon.Weight : (autoDesc?.Weight ?? DefaultPeerWeight);
 
             ZLinkClientServerServerState peerState;
             bool ready;
@@ -1457,10 +1486,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
     private T RunState<T>(Func<T> action) => AwaitStateLane(_lane.RunAsync(action));
 
-    private sealed class EndpointMonitorState
+    internal sealed class EndpointMonitorState
     {
         internal RoutingId? ServerRid;
         internal ulong ConnectionId;
+        internal ulong ClosedConnectionId;
         internal int Weight = DefaultPeerWeight;
     }
 

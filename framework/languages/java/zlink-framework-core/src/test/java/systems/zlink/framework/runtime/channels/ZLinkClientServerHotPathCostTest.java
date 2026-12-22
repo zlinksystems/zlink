@@ -33,9 +33,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /**
- * Commit 8 hot-path allocation guard: verifies immediate ClientServer send and request allocate
- * zero OperationRegistry entries, zero ZLinkBackendReceived wrappers, zero List12 wrappers, zero
- * ZLinkStateLane$WorkItem turns, and (for send) zero ChannelHeader$Builder instances.
+ * Hot-path allocation guard: verifies immediate ClientServer send and request allocate zero
+ * OperationRegistry entries (Entry/ObservedEntry), zero ZLinkBackendReceived wrappers, zero List12
+ * wrappers, zero ZLinkStateLane turn objects (ResultWork/SubmittedTurn/WaitingTurn), and (for send)
+ * zero ChannelHeader$Builder instances.
  */
 public final class ZLinkClientServerHotPathCostTest {
     private static final int WARMUP = 200;
@@ -167,57 +168,73 @@ public final class ZLinkClientServerHotPathCostTest {
                                 callerSend, ChannelHeaderV1.ChannelHeader.Builder.class.getName());
                 long sendMultipart =
                         countType(callerSend, ZLinkFrameworkMultipartView.class.getName());
-                long sendWorkItem =
-                        countType(
-                                callerSend,
-                                "systems.zlink.framework.runtime.internal.execution.ZLinkStateLane$WorkItem");
-                long sendOpEntry =
-                        countType(
-                                callerSend,
-                                ZLinkServiceOperationRegistry.class.getName() + "$Entry");
+                long sendStateLaneTurn = countStateLaneTurns(callerSend);
+                long sendOpEntry = countOperationEntries(callerSend);
 
                 long reqList12 = countType(callerReq, "java.util.ImmutableCollections$List12");
                 long reqBackendReceived =
                         countType(callerReq, ZLinkBackendReceived.class.getName());
                 long reqMultipart =
                         countType(callerReq, ZLinkFrameworkMultipartView.class.getName());
-                long reqWorkItem =
-                        countType(
-                                callerReq,
-                                "systems.zlink.framework.runtime.internal.execution.ZLinkStateLane$WorkItem");
-                long reqOpEntry =
-                        countType(
-                                callerReq,
-                                ZLinkServiceOperationRegistry.class.getName() + "$Entry");
+                long reqStateLaneTurn = countStateLaneTurns(callerReq);
+                long reqOpEntry = countOperationEntries(callerReq);
+
+                // Positive control: confirm JFR captures the concrete ZLinkStateLane turn class.
+                List<JfrAllocations.Event> controlEvents =
+                        JfrAllocations.record(
+                                () -> {
+                                    var lane =
+                                            new systems.zlink.framework.runtime.internal.execution
+                                                    .ZLinkStateLane();
+                                    for (int i = 0; i < SAMPLES; i++) {
+                                        lane.submitTurn(
+                                                        () ->
+                                                                CompletableFuture.completedFuture(
+                                                                        Boolean.TRUE),
+                                                        true)
+                                                .toCompletableFuture()
+                                                .join();
+                                    }
+                                });
+                long controlStateLaneTurn = countStateLaneTurns(controlEvents);
+                assertTrue(
+                        controlStateLaneTurn > 0,
+                        "positive control must capture ZLinkStateLane turn allocations in JFR");
 
                 System.out.printf(
                         "HOTPATH_SEND samples=%d totalCallerAllocs=%d list12=%d headerBuilder=%d"
-                                + " multipart=%d workItem=%d opEntry=%d%n",
+                                + " multipart=%d stateLaneTurn=%d opEntry=%d%n",
                         SAMPLES,
                         callerSend.size(),
                         sendList12,
                         sendHeaderBuilder,
                         sendMultipart,
-                        sendWorkItem,
+                        sendStateLaneTurn,
                         sendOpEntry);
                 System.out.printf(
                         "HOTPATH_REQ samples=%d totalCallerAllocs=%d list12=%d backendReceived=%d"
-                                + " multipart=%d workItem=%d opEntry=%d bpRegs=%d%n",
+                                + " multipart=%d stateLaneTurn=%d opEntry=%d bpRegs=%d"
+                                + " controlStateLaneTurn=%d%n",
                         SAMPLES,
                         callerReq.size(),
                         reqList12,
                         reqBackendReceived,
                         reqMultipart,
-                        reqWorkItem,
+                        reqStateLaneTurn,
                         reqOpEntry,
-                        bpAfter - bpBefore);
+                        bpAfter - bpBefore,
+                        controlStateLaneTurn);
                 printTopAllocations("SEND_TOP", callerSend);
                 printTopAllocations("REQ_TOP", callerReq);
 
                 assertEquals(
-                        0, sendOpEntry, "immediate send must allocate 0 OperationRegistry$Entry");
+                        0,
+                        sendOpEntry,
+                        "immediate send must allocate 0 OperationRegistry Entry/ObservedEntry");
                 assertEquals(
-                        0, sendWorkItem, "immediate send must allocate 0 ZLinkStateLane$WorkItem");
+                        0,
+                        sendStateLaneTurn,
+                        "immediate send must allocate 0 ZLinkStateLane turn objects");
                 assertEquals(0, sendList12, "immediate send must allocate 0 List12 wrappers");
                 assertEquals(
                         0,
@@ -233,15 +250,17 @@ public final class ZLinkClientServerHotPathCostTest {
                         bpAfter - bpBefore,
                         "immediate request must register 0 backpressured entries");
                 assertEquals(
-                        0, reqOpEntry, "immediate request must allocate 0 OperationRegistry$Entry");
+                        0,
+                        reqOpEntry,
+                        "immediate request must allocate 0 OperationRegistry Entry/ObservedEntry");
                 assertEquals(
                         0,
                         reqBackendReceived,
                         "immediate request must allocate 0 ZLinkBackendReceived");
                 assertEquals(
                         0,
-                        reqWorkItem,
-                        "immediate request must allocate 0 ZLinkStateLane$WorkItem");
+                        reqStateLaneTurn,
+                        "immediate request must allocate 0 ZLinkStateLane turn objects");
                 assertEquals(0, reqList12, "immediate request must allocate 0 List12 wrappers");
                 assertEquals(
                         SAMPLES,
@@ -249,6 +268,18 @@ public final class ZLinkClientServerHotPathCostTest {
                         "immediate request must allocate at most 1 MultipartView (payload only, not #2)");
             }
         }
+    }
+
+    private static long countStateLaneTurns(List<JfrAllocations.Event> events) {
+        String prefix = "systems.zlink.framework.runtime.internal.execution.ZLinkStateLane$";
+        return countType(events, prefix + "ResultWork")
+                + countType(events, prefix + "SubmittedTurn")
+                + countType(events, prefix + "WaitingTurn");
+    }
+
+    private static long countOperationEntries(List<JfrAllocations.Event> events) {
+        String base = ZLinkServiceOperationRegistry.class.getName();
+        return countType(events, base + "$Entry") + countType(events, base + "$ObservedEntry");
     }
 
     private static List<JfrAllocations.Event> filterByFrame(

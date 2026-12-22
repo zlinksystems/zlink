@@ -1275,6 +1275,9 @@ export class ZLinkFrameworkRuntimeHost
               this.executionState?.abortController.abort();
             }
             this.setRuntimeState(ZLinkFrameworkRuntimeState.Draining);
+            this.channelRuntime?.beginClientServerReplyDrain(
+              Math.max(0, deadlineAtMs - performance.now())
+            );
             if (teardown === undefined) {
               if (this.relocationOperation !== undefined) {
                 await step('host.await_relocation', () => this.relocationOperation!);
@@ -1301,6 +1304,7 @@ export class ZLinkFrameworkRuntimeHost
               }
             }
           } finally {
+            this.channelRuntime?.disableClientServerReplyWait();
             this.setRuntimeState(ZLinkFrameworkRuntimeState.Draining);
             await pollingQuiesced;
             await step('host.teardown', () =>
@@ -2240,6 +2244,7 @@ export class ZLinkFrameworkRuntimeHost
     forceReason?: ZLinkDrainForceReason
   ): Promise<void> {
     if (forceReason !== undefined) {
+      this.channelRuntime?.disableClientServerReplyWait();
       this.spotNodeRuntime
         ?.meshNode(meshName)
         ?.cancelPendingOperations?.(

@@ -527,8 +527,6 @@ TEST (ClientServerSingleDealer, SendBypassesPausedServer)
 }
 
 // Design §5.2 #3 + Spec 03 §4, §9 (request):
-// NOTE: Depends on Core fix from D:/t/wt/coresel (zlink_request(DONTWAIT) skipping paused/full
-// pipe). Expected to fail until that Core commit is merged.
 TEST (ClientServerSingleDealer, RequestBypassesPausedServer)
 {
     zlink::context_t ctx;

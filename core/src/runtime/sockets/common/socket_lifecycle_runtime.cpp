@@ -15,6 +15,11 @@
 
 #include <chrono>
 #include <thread>
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#include <immintrin.h>
+#elif defined(_M_ARM64)
+#include <intrin.h>
+#endif
 
 namespace
 {
@@ -43,13 +48,37 @@ const uint32_t mailbox_ref_count_mask = mailbox_ref_destroy_pending_bit - 1;
 //  cycles, so an unbounded CAS spin burns a whole core - observed as a thread
 //  pinned at 100% CPU during shutdown. Spin briefly for the common short hold,
 //  then yield, then sleep so a long hold costs no CPU.
+inline void cpu_relax ()
+{
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    _mm_pause ();
+#elif defined(__aarch64__) || defined(__arm__)
+    asm volatile ("yield" ::: "memory");
+#elif defined(_M_ARM64)
+    __yield ();
+#else
+    std::atomic_signal_fence (std::memory_order_seq_cst);
+#endif
+}
+
 const unsigned int public_api_sync_spin_limit = 64;
 const unsigned int public_api_sync_yield_limit = 1024;
+const unsigned int public_api_sync_exp_pause_limit = 8;
+const unsigned int public_api_sync_steady_pauses = 64;
 
 void public_api_sync_backoff (unsigned int attempt_)
 {
-    if (attempt_ < public_api_sync_spin_limit)
+    if (attempt_ < public_api_sync_exp_pause_limit) {
+        const unsigned int pauses = 1u << attempt_;
+        for (unsigned int i = 0; i < pauses; ++i)
+            cpu_relax ();
         return;
+    }
+    if (attempt_ < public_api_sync_spin_limit) {
+        for (unsigned int i = 0; i < public_api_sync_steady_pauses; ++i)
+            cpu_relax ();
+        return;
+    }
     if (attempt_ < public_api_sync_yield_limit) {
         std::this_thread::yield ();
         return;

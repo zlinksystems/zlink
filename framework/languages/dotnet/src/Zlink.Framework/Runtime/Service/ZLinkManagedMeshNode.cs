@@ -7787,8 +7787,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 );
                 if (
                     received.MessageType == ReceivedMessageType.Raw
-                    && recordView.PayloadLength == 0
                     && wire?.Hello is { } hello
+                    && recordView.PayloadLength == 0
                     && hello.WireMajor != ServiceWireValidator.CONSTANTS.wireMajor
                     && _peerAdmissionSealed?.Invoke() != true
                 )

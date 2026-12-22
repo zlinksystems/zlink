@@ -200,8 +200,8 @@ final class KotlinSuspendingSubmissionTest {
                         assertEquals(0, intercepts.get())
                         assertTrue(noticeLatch.await(3, TimeUnit.SECONDS))
 
-                        // PM Review #1: blocking thenAccept registered BEFORE completion on
-                        // Request #1 must NOT stall Kotlin suspend Request #2 on the same channel.
+                        // Blocking thenAccept registered BEFORE completion on Request #1 must NOT
+                        // stall Kotlin suspend Request #2 on the same channel.
                         val callbackEntered = CountDownLatch(1)
                         val releaseCallback = CountDownLatch(1)
                         val firstReply = AtomicReference<String>()

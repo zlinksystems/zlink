@@ -1853,6 +1853,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         );
         internal Action? BeforeWait;
         internal Action? AfterWait;
+        internal Action<PollEventFlags>? AfterModify { get; set; }
         internal int OwnerThread { get; private set; }
         internal int ResumeThread { get; private set; }
         internal bool FailRearm { get; init; }
@@ -1947,6 +1948,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
                     throw new InvalidOperationException("Controlled receive rearm failure.");
             }
             _inner.Modify(NativeSocket(socket), events);
+            AfterModify?.Invoke(events);
             if ((events & PollEventFlags.PollIn) == 0)
                 SourcePaused.TrySetResult();
         }

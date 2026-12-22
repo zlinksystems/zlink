@@ -696,6 +696,11 @@ bool zlink::pipe_t::is_session_pipe () const
     return _session_pipe;
 }
 
+bool zlink::pipe_t::is_session_io_writer () const
+{
+    return _session_io_writer;
+}
+
 zlink::pipe_t *zlink::pipe_t::retain_peer_snapshot_unlocked () const
 {
     pipe_t *const peer = get_peer ();

@@ -1370,6 +1370,200 @@ public sealed class SingleDealerServerTests
         identity.EndAcceptedWork();
     }
 
+    [Fact]
+    public void WaitForAcceptedWorkAsync_WhenNotDraining_ReturnsCompletedTask()
+    {
+        var identity = new ZLinkClientServerServerIdentity(
+            "work",
+            RoutingId.From("rtr-not-draining"),
+            1,
+            "plaintext",
+            100,
+            "tcp://127.0.0.1:41001"
+        );
+        Assert.True(identity.TryBeginAcceptedWork());
+        Assert.True(identity.WaitForAcceptedWorkAsync().IsCompleted);
+        identity.EndAcceptedWork();
+    }
+
+    [Fact]
+    public async Task QueueClosedRejection_WrongChannel_RepliesProtocolError_AndInvalidFrame_RecordsFailure()
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        registration.DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+        var logger = new QueueClosedRecordingLogger();
+        var dispatchErrors = new ZLinkDispatchErrorReporter(registration.DispatchOptions, logger);
+        var groups = new HashSet<string>(StringComparer.Ordinal);
+        var dispatcher = new ZLinkClientServerDispatcher(
+            new ZLinkChannelCommandDispatchPipeline(
+                null,
+                new ZLinkHandlerRegistry([]),
+                null!,
+                _ => groups,
+                dispatchErrors,
+                registration.Codecs
+            ),
+            new ZLinkChannelRequestDispatchPipeline(
+                null,
+                new ZLinkHandlerRegistry([]),
+                null!,
+                _ => groups,
+                registration.Codecs,
+                dispatchErrors
+            ),
+            registration.Codecs,
+            static () => false,
+            dispatchErrors,
+            logger
+        );
+
+        await using var ctx = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var router = ctx.CreateRouterSocket();
+        await using var dealer = ctx.CreateDealerSocket();
+        router.SetRoutingId(RoutingId.From("rtr-qclosed-wc"));
+        router.Bind("tcp://127.0.0.1:*");
+        dealer.SetRoutingId(RoutingId.From("dlr-qclosed-wc"));
+        dealer.Options.Linger = TimeSpan.Zero;
+        dealer.Connect(router.Options.LastEndpoint);
+
+        await using var dealerPoller = await ZLinkBackendSocketPoller.CreateRegisteredAsync(dealer);
+        using var pollCts = new CancellationTokenSource();
+        var dealerPump = Task.Run(async () =>
+        {
+            while (!pollCts.IsCancellationRequested)
+            {
+                try
+                {
+                    await dealerPoller
+                        .WaitAsync(TimeSpan.FromMilliseconds(50), pollCts.Token)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        });
+
+        try
+        {
+            var gate = new ZLinkChannelReplyGate();
+            // 1) Wrong channel request arriving when queue is closed -> ProtocolError + wrong_channel log.
+            var wrongHeader = new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Request,
+                "other",
+                nameof(PingRequest),
+                ZLinkEnvelopeCodec.DefaultContentType,
+                "corr-wrong-ch",
+                null,
+                null,
+                null,
+                null
+            );
+            using var wrongMsg = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
+                wrongHeader,
+                new PingRequest("x"),
+                typeof(PingRequest),
+                registration.Codecs
+            );
+            var wrongReplyTask = dealer
+                .Request()
+                .Message(wrongMsg)
+                .Timeout(TimeSpan.FromSeconds(5))
+                .Async()
+                .Reply;
+
+            // 2) Malformed frame arriving when queue is closed -> invalid_frame dispatch error.
+            using var badMsg = Message.From(new byte[] { 0xFF });
+            await dealer.Send().Message(badMsg).Async().EnsureAcceptedAsync();
+
+            using var recWrong = Received.Create();
+            using var recBad = Received.Create();
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (!router.Recv(recWrong, RecvFlags.DontWait) && DateTime.UtcNow < deadline)
+                await Task.Delay(5);
+            while (!router.Recv(recBad, RecvFlags.DontWait) && DateTime.UtcNow < deadline)
+                await Task.Delay(5);
+
+            // In case the one-way malformed frame arrived before the request, swap.
+            if (recWrong.ReplyToken is null)
+            {
+                dispatcher.RejectQueueClosed("work", router, recWrong, gate);
+                dispatcher.RejectQueueClosed("work", router, recBad, gate);
+            }
+            else
+            {
+                dispatcher.RejectQueueClosed("work", router, recWrong, gate);
+                dispatcher.RejectQueueClosed("work", router, recBad, gate);
+            }
+
+            var wrongReply = await wrongReplyTask.WaitAsync(TimeSpan.FromSeconds(5));
+            try
+            {
+                var err = Assert.Throws<ZLinkFrameworkException>(() =>
+                    ZLinkClientCallCodec.DecodeChannelRecordReplyAndDispose<PingReply>(
+                        wrongReply,
+                        "empty",
+                        "failed",
+                        registration.Codecs
+                    )
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.ProtocolError, err.Kind);
+            }
+            catch
+            {
+                ZLinkMessageParts.DisposeAll(wrongReply);
+                throw;
+            }
+
+            var logDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (
+                (
+                    !logger.Messages.Any(m => m.Contains("wrong_channel", StringComparison.Ordinal))
+                    || !logger.Messages.Any(m =>
+                        m.Contains("invalid_frame", StringComparison.Ordinal)
+                    )
+                )
+                && DateTime.UtcNow < logDeadline
+            )
+            {
+                await Task.Delay(10);
+            }
+
+            Assert.Contains(
+                logger.Messages,
+                m => m.Contains("wrong_channel", StringComparison.Ordinal)
+            );
+            Assert.Contains(
+                logger.Messages,
+                m => m.Contains("invalid_frame", StringComparison.Ordinal)
+            );
+        }
+        finally
+        {
+            await pollCts.CancelAsync();
+            await dealerPump;
+        }
+    }
+
+    private sealed class QueueClosedRecordingLogger : Microsoft.Extensions.Logging.ILogger
+    {
+        internal ConcurrentQueue<string> Messages { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            Microsoft.Extensions.Logging.LogLevel logLevel,
+            Microsoft.Extensions.Logging.EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        ) => Messages.Enqueue(formatter(state, exception));
+    }
+
     public sealed class QueuedDrainGate
     {
         private readonly TaskCompletionSource[] _blockerEntered;
