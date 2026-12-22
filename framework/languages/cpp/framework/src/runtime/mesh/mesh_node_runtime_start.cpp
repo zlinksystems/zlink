@@ -331,9 +331,10 @@ task_t<void> mesh_node_runtime_t::start (
             spot_id_t (request.target_spot.spot_id), request.actor.actor_id,
             [spot_state = spot_state, routing_id, request = request, payload = std::move (payload),
              serializers, completion] () mutable -> task_t<void> {
-                completion (co_await admit_wire_actor_join (std::move (spot_state), routing_id,
-                                                            std::move (request),
-                                                            std::move (payload), serializers));
+                const auto complete = std::move (completion);
+                complete (co_await admit_wire_actor_join (std::move (spot_state), routing_id,
+                                                          std::move (request), std::move (payload),
+                                                          serializers));
                 co_return;
             },
             [completion] (result_t<void> rejected) {
