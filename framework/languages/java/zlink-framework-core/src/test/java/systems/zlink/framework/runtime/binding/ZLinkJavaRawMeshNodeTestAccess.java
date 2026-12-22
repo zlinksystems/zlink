@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.binding;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -110,5 +111,32 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
 
     public static BooleanSupplier peerAdmissionSealed(ZLinkInternalMeshNode node) {
         return ((ZLinkJavaRawMeshNode) node).peerAdmissionSealed;
+    }
+
+    public static boolean enqueueRemoteInstanceSpot(
+            ZLinkInternalMeshNode node,
+            systems.zlink.contracts.core.RoutingId sourceNodeRid,
+            ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
+            MetadataFrame metadata,
+            List<Message> parts,
+            String contentType,
+            java.util.function.Consumer<List<Message>> reply,
+            java.util.function.Consumer<Throwable> failure) {
+        return ((ZLinkJavaRawSpotNode) node.spotNode())
+                .enqueueRemoteInstanceSpot(
+                        sourceNodeRid,
+                        header,
+                        metadata,
+                        parts,
+                        contentType,
+                        reply::accept,
+                        failure);
+    }
+
+    public static CompletionStage<Void> recoverInstanceSpot(
+            ZLinkInternalMeshNode node,
+            ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope,
+            ZLinkServiceM6BWireCodec.InstanceRouteFence route) {
+        return ((ZLinkJavaRawSpotNode) node.spotNode()).recoverInstanceSpot(envelope, route);
     }
 }
