@@ -69,21 +69,19 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
             {
                 return;
             }
-
+        }
+        else
+        {
             _storage = null;
-            storage.Release();
-            GC.SuppressFinalize(storage);
-            return;
+            if (TryReturn(ref t_storagePool, storage)
+                || TryReturnShared(s_sharedStoragePool, ref s_sharedStorageCount,
+                    SharedStoragePoolCapacity, storage))
+            {
+                return;
+            }
         }
 
         _storage = null;
-        if (TryReturn(ref t_storagePool, storage)
-            || TryReturnShared(s_sharedStoragePool, ref s_sharedStorageCount,
-                SharedStoragePoolCapacity, storage))
-        {
-            return;
-        }
-
         storage.Release();
         GC.SuppressFinalize(storage);
     }
