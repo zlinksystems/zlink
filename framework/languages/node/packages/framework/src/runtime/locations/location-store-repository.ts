@@ -93,6 +93,7 @@ import {
   projectCapacity as projectCapacityCounters,
   readCapacity
 } from './capacity-counters';
+import { sameCapacity } from './placement-capacity';
 import { StoreBatchBoundError, validateStoreWriteRequest } from './provider-store-input';
 import { conditionFor, readStoreCounter } from './provider-write-request';
 import {
@@ -1306,7 +1307,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           return { kind: 'conflict' };
         }
       }
-      if (!sameCapacityVector(sourceCapacity, request.capacity)) {
+      if (!sameCapacity(sourceCapacity, request.capacity)) {
         await this.abortAggregateStaging(fence, signal);
         return { kind: 'conflict' };
       }
@@ -4090,8 +4091,17 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   ): Promise<ZLinkAuthoritySnapshot> {
     const marker = record.aggregate;
     const publicVersion = publicAuthorityVersion(rowKey, record, aggregate?.state, version);
-    if (marker === undefined || aggregate?.state !== 'committed') {
+    if (marker === undefined || aggregate === undefined) {
       return authoritySnapshot(record.snapshot, publicVersion, storeNow);
+    }
+    if (aggregate.state !== 'committed') {
+      return {
+        ...authoritySnapshot(record.snapshot, publicVersion, storeNow),
+        aggregateMarker: {
+          aggregateId: marker.aggregateId,
+          aggregateGeneration: marker.aggregateGeneration
+        }
+      };
     }
     const fence = aggregateFence(aggregateId(marker.aggregateId), marker.aggregateGeneration);
     return authoritySnapshot(
@@ -5552,16 +5562,6 @@ function cloneCapacity(value: ZLinkCapacityVector): ZLinkCapacityVector {
     spots: value.spots,
     spotType: value.spotType === undefined ? undefined : { ...value.spotType }
   };
-}
-
-function sameCapacityVector(left: ZLinkCapacityVector, right: ZLinkCapacityVector): boolean {
-  return (
-    left.actors === right.actors &&
-    left.spots === right.spots &&
-    left.spotType?.objectKind === right.spotType?.objectKind &&
-    left.spotType?.stableType === right.spotType?.stableType &&
-    left.spotType?.count === right.spotType?.count
-  );
 }
 
 function sameCreationTarget(
