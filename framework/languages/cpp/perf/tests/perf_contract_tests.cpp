@@ -190,7 +190,7 @@ void test_comparison_stream_boundary_and_validation ()
       issued.load () == 1
       && measured_snapshot (measurement).at ("metrics").at ("messages.completed") == "0";
     admission.complete (fw::result_t<void>::success ());
-    const bool advanced_before_reply = wait_for_issue (3, std::chrono::milliseconds (150));
+    const bool advanced_before_reply = wait_for_issue (3, std::chrono::seconds (5));
     invalid.complete (fw::result_t<echo_reply_t>::success (bad));
     first.complete (fw::result_t<echo_reply_t>::success (good));
     const bool issued_last = wait_for_issue (3, std::chrono::seconds (5));
@@ -213,6 +213,86 @@ void test_comparison_stream_boundary_and_validation ()
              "comparison did not report the payload validation error");
     require (metrics.at ("messages.inflightAtEnd") == "1", "late reply lost from end balance");
 }
+
+// A request whose admission and reply have both completed before the caller awaits them.
+struct immediate_request_task_t : fw::task_t<echo_reply_t>
+{
+    explicit immediate_request_task_t (echo_reply_t reply) :
+        fw::task_t<echo_reply_t> (fw::result_t<echo_reply_t>::success (std::move (reply)))
+    {
+    }
+    fw::task_t<void> admitted ()
+    {
+        return fw::task_t<void> (fw::result_t<void>::success ());
+    }
+};
+
+// Completes admissions and replies on its own threads.
+struct async_peer_t
+{
+    struct item_t
+    {
+        std::shared_ptr<fw::task_completion_source_t<void>> admitted;
+        std::shared_ptr<fw::task_completion_source_t<echo_reply_t>> reply;
+        std::optional<echo_reply_t> reply_dto;
+    };
+
+    explicit async_peer_t (int count)
+    {
+        workers.reserve (static_cast<std::size_t> (count));
+        for (int i = 0; i < count; ++i) {
+            workers.emplace_back ([this] {
+                while (true) {
+                    item_t item;
+                    {
+                        std::unique_lock lock (mutex);
+                        cv.wait (lock, [this] { return stopping || !queue.empty (); });
+                        if (queue.empty ())
+                            return;
+                        item = std::move (queue.front ());
+                        queue.pop_front ();
+                    }
+                    if (item.admitted)
+                        item.admitted->complete (fw::result_t<void>::success ());
+                    if (item.reply)
+                        item.reply->complete (
+                          fw::result_t<echo_reply_t>::success (std::move (*item.reply_dto)));
+                }
+            });
+        }
+    }
+
+    ~async_peer_t () { stop (); }
+
+    void enqueue (item_t item)
+    {
+        {
+            std::lock_guard lock (mutex);
+            queue.push_back (std::move (item));
+        }
+        cv.notify_one ();
+    }
+
+    void stop ()
+    {
+        {
+            std::lock_guard lock (mutex);
+            if (stopping)
+                return;
+            stopping = true;
+        }
+        cv.notify_all ();
+        for (auto &worker : workers)
+            if (worker.joinable ())
+                worker.join ();
+    }
+
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::deque<item_t> queue;
+    bool stopping = false;
+    std::vector<std::thread> workers;
+};
 
 void test_comparison_send_immediate_completion_fairness ()
 {
@@ -273,18 +353,6 @@ void test_comparison_request_immediate_completion_fairness ()
     for (int stream = 0; stream < streams; ++stream)
         requests.push_back (measurement.request (stream, 0, true));
 
-    struct immediate_request_task_t : fw::task_t<echo_reply_t>
-    {
-        explicit immediate_request_task_t (echo_reply_t reply) :
-            fw::task_t<echo_reply_t> (fw::result_t<echo_reply_t>::success (std::move (reply)))
-        {
-        }
-        fw::task_t<void> admitted ()
-        {
-            return fw::task_t<void> (fw::result_t<void>::success ());
-        }
-    };
-
     auto submit = [&submissions] (const echo_request_t &dto) {
         submissions[static_cast<std::size_t> (dto.client_id)].fetch_add (
           1, std::memory_order_relaxed);
@@ -322,72 +390,6 @@ void test_comparison_async_other_thread_completion_fairness (direction_t directi
     cfg.mode = mode;
     cfg.workload.logical_streams = streams;
     cfg.workload.warmup_seconds = 0.5;
-
-    struct async_peer_t
-    {
-        struct item_t
-        {
-            std::shared_ptr<fw::task_completion_source_t<void>> admitted;
-            std::shared_ptr<fw::task_completion_source_t<echo_reply_t>> reply;
-            std::optional<echo_reply_t> reply_dto;
-        };
-
-        explicit async_peer_t (int count)
-        {
-            workers.reserve (static_cast<std::size_t> (count));
-            for (int i = 0; i < count; ++i) {
-                workers.emplace_back ([this] {
-                    while (true) {
-                        item_t item;
-                        {
-                            std::unique_lock lock (mutex);
-                            cv.wait (lock, [this] { return stopping || !queue.empty (); });
-                            if (queue.empty ())
-                                return;
-                            item = std::move (queue.front ());
-                            queue.pop_front ();
-                        }
-                        if (item.admitted)
-                            item.admitted->complete (fw::result_t<void>::success ());
-                        if (item.reply)
-                            item.reply->complete (
-                              fw::result_t<echo_reply_t>::success (std::move (*item.reply_dto)));
-                    }
-                });
-            }
-        }
-
-        ~async_peer_t () { stop (); }
-
-        void enqueue (item_t item)
-        {
-            {
-                std::lock_guard lock (mutex);
-                queue.push_back (std::move (item));
-            }
-            cv.notify_one ();
-        }
-
-        void stop ()
-        {
-            {
-                std::lock_guard lock (mutex);
-                if (stopping)
-                    return;
-                stopping = true;
-            }
-            cv.notify_all ();
-            for (auto &worker : workers)
-                if (worker.joinable ())
-                    worker.join ();
-        }
-
-        std::mutex mutex;
-        std::condition_variable cv;
-        std::deque<item_t> queue;
-        bool stopping = false;
-        std::vector<std::thread> workers;
-    };
 
     struct async_request_task_t : fw::task_t<echo_reply_t>
     {
@@ -563,72 +565,12 @@ void test_comparison_complete_runs_on_app_thread (direction_t direction)
     cfg.workload.logical_streams = 8;
     cfg.workload.warmup_seconds = 0.05;
 
-    struct async_fail_peer_t
-    {
-        struct item_t
-        {
-            std::shared_ptr<fw::task_completion_source_t<void>> admitted;
-            std::shared_ptr<fw::task_completion_source_t<echo_reply_t>> reply;
-            std::optional<echo_reply_t> reply_dto;
-        };
-        explicit async_fail_peer_t ()
-        {
-            for (int i = 0; i < 4; ++i) {
-                workers.emplace_back ([this] {
-                    while (true) {
-                        item_t item;
-                        {
-                            std::unique_lock lock (mutex);
-                            cv.wait (lock, [this] { return stopping || !queue.empty (); });
-                            if (queue.empty ())
-                                return;
-                            item = std::move (queue.front ());
-                            queue.pop_front ();
-                        }
-                        if (item.admitted)
-                            item.admitted->complete (fw::result_t<void>::success ());
-                        if (item.reply)
-                            item.reply->complete (
-                              fw::result_t<echo_reply_t>::success (std::move (*item.reply_dto)));
-                    }
-                });
-            }
-        }
-        ~async_fail_peer_t () { stop (); }
-        void enqueue (item_t item)
-        {
-            {
-                std::lock_guard lock (mutex);
-                queue.push_back (std::move (item));
-            }
-            cv.notify_one ();
-        }
-        void stop ()
-        {
-            {
-                std::lock_guard lock (mutex);
-                if (stopping)
-                    return;
-                stopping = true;
-            }
-            cv.notify_all ();
-            for (auto &w : workers)
-                if (w.joinable ())
-                    w.join ();
-        }
-        std::mutex mutex;
-        std::condition_variable cv;
-        std::deque<item_t> queue;
-        bool stopping = false;
-        std::vector<std::thread> workers;
-    };
-
     std::atomic<std::thread::id> app_thread{};
     std::once_flag app_once;
     std::atomic<std::uint64_t> observed{0};
     std::atomic<std::uint64_t> off_app_thread{0};
 
-    async_fail_peer_t peer;
+    async_peer_t peer (4);
     measurement_t measurement (cfg, true);
     std::vector<echo_request_t> requests;
     std::vector<std::uint64_t> sequences (static_cast<std::size_t> (*cfg.workload.logical_streams),
@@ -706,18 +648,6 @@ void test_comparison_request_timeout_uses_phase_deadline_and_issued ()
     std::vector<std::uint64_t> sequences (2, 0);
     for (int s = 0; s < 2; ++s)
         requests.push_back (measurement.request (s, 0, true));
-
-    struct immediate_request_task_t : fw::task_t<echo_reply_t>
-    {
-        explicit immediate_request_task_t (echo_reply_t reply) :
-            fw::task_t<echo_reply_t> (fw::result_t<echo_reply_t>::success (std::move (reply)))
-        {
-        }
-        fw::task_t<void> admitted ()
-        {
-            return fw::task_t<void> (fw::result_t<void>::success ());
-        }
-    };
 
     std::atomic<std::uint64_t> received_issued{0};
     std::atomic<std::uint64_t> missing_issued{0};

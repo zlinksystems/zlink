@@ -77,6 +77,31 @@ struct immediate_submit_t
     }
 };
 
+// CPU time spent in the drain after the submission window does not count.
+void check_cpu_window ()
+{
+    constexpr int64_t window_ns = 50'000'000;
+    constexpr double drain_cpu_seconds = 0.5;
+    source_state_t source{"request", "run", "cell", "", std::vector<uint64_t> (1, 0)};
+    source.streams_running = 1;
+    source.open_window (window_ns);
+    std::optional<double> drain_start;
+    drive (
+      source,
+      [&] {
+          if (ticks () < source.end)
+              return;
+          if (!drain_start)
+              drain_start = cpu_seconds ();
+          if (cpu_seconds () - *drain_start > drain_cpu_seconds)
+              source.streams_running = 0;
+      },
+      source.end + 60'000'000'000);
+    const double spent = source.cpu_end.value () - source.cpu_start;
+    if (spent <= 0 || spent > drain_cpu_seconds / 2)
+        throw std::runtime_error ("source CPU window is wrong: " + std::to_string (spent) + " s");
+}
+
 void check_fairness (const std::string &mode)
 {
     constexpr int streams = 1000;
@@ -125,6 +150,7 @@ void check_fairness (const std::string &mode)
 int main ()
 {
     try {
+        check_cpu_window ();
         check_fairness ("send");
         check_fairness ("request");
         std::cout << "binding cpp comparison fairness tests passed\n";

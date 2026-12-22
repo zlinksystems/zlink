@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -24,12 +25,31 @@ struct source_state_t
     std::vector<stream_request_t> requests{};
     application_ready_queue_t queue{};
     int64_t start = 0, end = 0;
-    double depth_area = 0;
+    double depth_area = 0, cpu_start = 0;
+    std::optional<double> cpu_end{};
     uint64_t submitted = 0, completed = 0;
     int streams_running = 0, in_flight = 0, peak = 0, window_peak = 0;
     std::exception_ptr error{};
 
     uint64_t failures = 0, timeouts = 0;
+
+    void open_window (int64_t span)
+    {
+        completed = 0;
+        depth_area = 0;
+        window_peak = 0;
+        start = ticks ();
+        end = start + span;
+        cpu_end.reset ();
+        cpu_start = cpu_seconds ();
+    }
+
+    // The CPU window ends with the submission window, before the drain, as the Framework's does.
+    void observe (int64_t now)
+    {
+        if (!cpu_end && now >= end)
+            cpu_end = cpu_seconds ();
+    }
 
     void record_failure (std::exception_ptr failure)
     {
@@ -134,12 +154,14 @@ template <typename TWait>
 inline void drive (source_state_t &source, TWait &&wait_events, int64_t deadline)
 {
     while (source.streams_running) {
-        if (ticks () >= deadline) {
+        if (!source.queue.run_ready_round (source.sequence.size ()))
+            wait_events ();
+        const auto now = ticks ();
+        source.observe (now);
+        if (source.streams_running && now >= deadline) {
             std::cerr << "comparison drain timed out\n";
             std::_Exit (1);
         }
-        if (!source.queue.run_ready_round (source.sequence.size ()))
-            wait_events ();
     }
     if (source.error) {
         if (source.mode == "request")
