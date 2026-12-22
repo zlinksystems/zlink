@@ -84,7 +84,8 @@ class delay_owner_t
         } else {
             auto wake = std::make_shared<deadline_state_t> ();
             deadline_scheduler_t::instance ().schedule (
-              deadline, wake, [relocation = _relocation_stop, cleanup = std::move (cleanup)] () {
+              deadline, wake,
+              [relocation = _relocation_stop, cleanup = std::move (cleanup)] () mutable {
                   cleanup.request_stop ();
                   relocation.request_stop ();
               });

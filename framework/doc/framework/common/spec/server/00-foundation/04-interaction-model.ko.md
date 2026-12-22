@@ -20,8 +20,8 @@ Location Store가 global Spot이나 Actor를
 |---|---|---|
 | node direct send | Caller가 같은 [MeshName](02-glossary.ko.md#meshname) — 하나의 [RouteMesh](02-glossary.ko.md#routemesh) 물리 연결 그룹을 식별하는 이름 — 에 속한 RID 하나를 직접 지정한다. | [Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)의 one-way 완료 경계를 따른다 |
 | [node direct](02-glossary.ko.md#node-direct) request | Caller가 같은 MeshName에 속한 RID 하나를 직접 지정한다. | Reply, timeout 또는 route 오류 가운데 하나로 완료한다. |
-| channel send | Framework가 [ChannelName](02-glossary.ko.md#channelname) — message를 보낼 Channel 범위를 식별하는 이름 — 에 등록된 [RouteMesh](02-glossary.ko.md#routemesh) — 여러 MeshNode가 참여해 node와 Channel message를 주고받는 범위 — 또는 ClientServer 송신 경로에서 ready target 하나를 선택한다. | [Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)의 one-way 완료 경계를 따른다 |
-| channel request | Framework가 `ChannelName`에 등록된 RouteMesh 또는 ClientServer 송신 경로에서 [ready target](02-glossary.ko.md#ready-target) 하나를 선택한다. | Reply, timeout 또는 route 오류 가운데 하나로 완료한다. |
+| channel send | Framework가 [ChannelName](02-glossary.ko.md#channelname) — message를 보낼 Channel 범위를 식별하는 이름 — 에 등록된 [RouteMesh](02-glossary.ko.md#routemesh) — 여러 MeshNode가 참여해 node와 Channel message를 주고받는 범위 — 또는 ClientServer 송신 경로로 보낸다. Ready target 하나를 RouteMesh에서는 Framework가, ClientServer에서는 Core가 고른다. | [Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)의 one-way 완료 경계를 따른다 |
+| channel request | Framework가 `ChannelName`에 등록된 RouteMesh 또는 ClientServer 송신 경로로 보낸다. [Ready target](02-glossary.ko.md#ready-target) 하나를 고르는 쪽은 channel send와 같다. | Reply, timeout 또는 route 오류 가운데 하나로 완료한다. |
 | Logical Multicast | Framework가 `ChannelName`의 remote member와 local Spot 중에서 조건에 맞는 대상을 선택한다. | publish transaction을 시작하면 반환 데이터 없이 완료한다. Target별 제출과 handler 완료를 기다리지 않는다. |
 | Spot message | Caller가 global [Spot ID](02-glossary.ko.md#spot-id) — Spot을 식별하는 전역 논리 주소 — 를 지정하고 Framework가 current [Ready](02-glossary.ko.md#ready) — Spot이 message를 받을 수 있는 상태 — [authority](02-glossary.ko.md#authority)의 [owner](02-glossary.ko.md#owner)를 찾는다. | [Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)의 one-way 완료 경계를 따른다; request는 reply 결과로 완료한다 |
 | Actor message | Caller가 global Actor ID를 지정하고 Framework가 current [Ready](02-glossary.ko.md#ready) authority의 owner를 찾는다. | [Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)의 one-way 완료 경계를 따른다; request는 reply 결과로 완료한다 |
@@ -29,8 +29,7 @@ Location Store가 global Spot이나 Actor를
 | classic fanout | Framework가 준비되고 topic이 일치하는 subscriber 집합을 대상으로 사용한다. | [Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)의 one-way 완료 경계를 따른다 |
 | STREAM | Caller가 session RID로 식별되는 연결을 사용한다. | [Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)의 one-way 완료 경계를 따른다; request는 reply 결과로 완료한다 |
 
-Channel operation에서 Framework가 조건에 맞는 target 하나를 고르는 방식을 `select-one`이라
-한다.
+Channel operation에서 조건에 맞는 target 하나를 고르는 방식을 `select-one`이라 한다.
 
 이 표의 one-way 완료 경계는
 [Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)가 정의한다.
@@ -141,14 +140,13 @@ flowchart LR
 flowchart LR
     App[Application] -->|ChannelName만 지정| Sel{process-local<br/>송신 경로 결정}
     Sel -->|RouteMesh| RM["ready member 중<br/>weight > 0인 하나"]
-    Sel -->|ClientServer| CS["ready server 중 하나"]
+    Sel -->|ClientServer| CS["채널의 DEALER에 submit<br/>Core가 ready server 하나 선택"]
     RM --> Submit[선택 직후 submit]
-    CS --> Submit
 ```
 
 물리 diagram은 node direct가 caller가 지정한 RID의 실제 ROUTER 연결을 그대로 사용한다는 것을,
-논리 diagram은 channel select-one이 process-local 후보 풀에서 하나를 고른 뒤에만 그 물리
-연결에 올라탄다는 것을 보여준다. Channel 호출은 논리 diagram의 선택이 끝나기 전까지 어떤
+논리 diagram은 RouteMesh의 channel select-one이 process-local 후보 풀에서 하나를 고른 뒤에만 그 물리
+연결에 올라탄다는 것을 보여준다. RouteMesh Channel 호출은 논리 diagram의 선택이 끝나기 전까지 어떤
 물리 연결에도 확정되지 않는다.
 
 - **Node direct는 infrastructure와 명시적 owner routing에 사용한다.** Target RID가 현재 Mesh

@@ -45,8 +45,8 @@ final class ZLinkInstanceReadyWireContractTest {
         byte[] head =
                 ZLinkRouteMeshApplicationWire.instance(message, MetadataFrame.getDefaultInstance())
                         .toByteArray();
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head));
-        ZLinkServiceM6AWireCodec.validateRecord(record, 2, 0);
+        var record = ZLinkServiceM6AWireCodec.parseHead(ByteBuffer.wrap(head));
+        ZLinkServiceM6AWireCodec.validatePayload(record, 0, ServiceWireValidator.NO_CONTEXT);
         var route = record.getInstanceSpot().getRoute();
         assertTrue(route.hasCase1());
         assertEquals(instanceIntent, route.getCase1().getInstanceIntent());

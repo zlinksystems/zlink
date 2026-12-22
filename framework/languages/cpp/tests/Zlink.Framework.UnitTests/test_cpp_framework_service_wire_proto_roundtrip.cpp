@@ -5,6 +5,7 @@
 #include "service_wire_validator.generated.hpp"
 #include "runtime/locations/aggregate_inventory.hpp"
 #include "runtime/stateful/relocation_transfer.hpp"
+#include "runtime/protocol/record_envelope.hpp"
 
 #include <algorithm>
 #include <array>
@@ -70,8 +71,7 @@ void check_message (const json &test,
         throw std::runtime_error ("unexpected rejection rule "
                                   + (error ? std::string (error->rule) : "none"));
     const auto name = test.at ("name").get<std::string_view> ();
-    if ((name == "relocationDataDescriptorWithoutFrame"
-         || name == "relocationDataFrameWithoutDescriptor")
+    if (name == "relocationDataFrameWithoutDescriptor"
         && error->field.view () != "relocationData.record.body")
         throw std::runtime_error ("unexpected rejection field "
                                   + std::string (error->field.view ()));
@@ -81,7 +81,6 @@ wire::ValidatorContext fixture_context (const json &test)
 {
     wire::ValidatorContext context;
     const auto &frames = test.at ("framesHex");
-    context.frameCount = frames.size ();
     if (frames.size () == 2)
         context.payloadBytes = decode_hex (frames.at (1).get<std::string> ()).size ();
     if (test.contains ("validation")) {
@@ -325,9 +324,26 @@ void check_case (const json &test, bool canonical, wire::pb::ServiceRecord &reco
 {
     const auto type = test.value ("message", "");
     if (type == "ServiceRecord") {
+        namespace protocol = runtime::protocol;
+        const auto &frames = test.at ("framesHex");
+        const auto head = decode_hex (frames.at (0).get<std::string> ());
+        const auto payload =
+          frames.size () == 2 ? decode_hex (frames.at (1).get<std::string> ()) : std::string{};
+        const auto size = static_cast<std::uint32_t> (head.size ());
+        std::string expected{1, static_cast<char> (size >> 24), static_cast<char> (size >> 16),
+                             static_cast<char> (size >> 8), static_cast<char> (size)};
+        expected += head + payload;
+        const std::array parts{protocol::encode_record (protocol::record_kind_t::service,
+                                                        std::as_bytes (std::span (head)),
+                                                        std::as_bytes (std::span (payload)))};
+        if (parts.front ().to_string () != expected)
+            throw std::runtime_error ("ServiceRecord envelope differs from golden bytes");
+        const auto view = protocol::decode_record (parts, protocol::record_kind_t::service);
+        auto context = fixture_context (test);
+        context.payloadBytes = view.payload.size ();
         check_message (test, canonical,
-                       decode_hex (test.at ("framesHex").at (0).get<std::string> ()), record,
-                       fixture_context (test));
+                       {reinterpret_cast<const char *> (view.head.data ()), view.head.size ()},
+                       record, context);
         if (test.at ("name") == "A.relocationPrepareApplicationVersion8"
             && record.relocation_prepare ().application_version () != 8)
             throw std::runtime_error ("relocation prepare application version differs from golden");
@@ -388,15 +404,15 @@ int main ()
     const std::map<std::string, std::array<std::size_t, 3>> expected_files{
       {"actor-create-v2.json", {1, 3, 0}},
       {"actor-join-reply-v2.json", {4, 6, 2}},
-      {"actor-join-request-v2.json", {3, 3, 0}},
+      {"actor-join-request-v2.json", {4, 2, 0}},
       {"bound-session-close-v2.json", {1, 4, 1}},
       {"bound-session-replaced-v2.json", {1, 4, 0}},
       {"bound-session-send-v2.json", {3, 3, 4}},
       {"canonical-wire-regressions-v2.json", {5, 2, 0}},
       {"creation-operation-terminal-v2.json", {2, 1, 0}},
       {"instance-activation-recovery-v2.json", {1, 6, 0}},
-      {"protobuf-operation-boundaries-v2.json", {12, 19, 0}},
-      {"relocation-control-v2.json", {10, 6, 0}},
+      {"protobuf-operation-boundaries-v2.json", {13, 19, 0}},
+      {"relocation-control-v2.json", {11, 5, 0}},
       {"relocation-data-chunk-v2.json", {1, 6, 0}},
       {"relocation-envelope-v2.json", {1, 6, 0}},
       {"relocation-manifest-v2.json", {1, 6, 0}},
@@ -490,7 +506,7 @@ int main ()
         }
     }
     const std::map<std::string, std::size_t> expected{
-      {"canonical", 67},           {"validator", 46}, {"parse", 22},   {"durable-envelope", 18},
+      {"canonical", 70},           {"validator", 44}, {"parse", 22},   {"durable-envelope", 18},
       {"relocation-stream", 6},    {"runtime", 2},    {"metadata", 6}, {"wireUtf8", 4},
       {"authority-aggregate", 19}, {"dropped", 17}};
     for (const auto &[category, count] : counts)

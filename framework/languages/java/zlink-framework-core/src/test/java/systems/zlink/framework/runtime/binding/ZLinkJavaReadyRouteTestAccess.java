@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.binding;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -76,12 +77,12 @@ public final class ZLinkJavaReadyRouteTestAccess {
                         2,
                         3L);
         var record =
-                ZLinkServiceM6AWireCodec.parseRecord(
+                ZLinkServiceM6AWireCodec.parseHead(
                         ByteBuffer.wrap(
                                 ZLinkRouteMeshApplicationWire.instance(
                                                 header, MetadataFrame.getDefaultInstance())
                                         .toByteArray()));
-        ZLinkServiceM6AWireCodec.validateRecord(record, 2, 0);
+        ZLinkServiceM6AWireCodec.validatePayload(record, 0, ServiceWireValidator.NO_CONTEXT);
         header = ZLinkRouteMeshApplicationWire.instance(record.getInstanceSpot());
         boolean accepted =
                 ((ZLinkJavaRawSpotNode) node.spotNode())

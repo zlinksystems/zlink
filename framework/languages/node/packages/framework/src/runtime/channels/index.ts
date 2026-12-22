@@ -20,6 +20,7 @@ export {
   DefaultZLinkSpotPublisherClient
 } from './channel-clients';
 export {
+  ChannelDispatchQueue,
   ZLINK_CHANNEL_RAW_RECEIVE_RESERVATION_LIMIT,
   ZLinkChannelReceiveLoop,
   ZLinkReceiveRoundRobinCoordinator,

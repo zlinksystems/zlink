@@ -360,11 +360,7 @@ internal static partial class ZLinkServiceWireCodec
         Pb.MeshOperationKind? originalOperationKind = null
     )
     {
-        var context = new ValidatorContext
-        {
-            FrameCount = 1,
-            OriginalOperationKind = (int?)originalOperationKind,
-        };
+        var context = new ValidatorContext { OriginalOperationKind = (int?)originalOperationKind };
         if (ServiceWireValidator.Validate(wire, context) is { } error)
             throw new ArgumentOutOfRangeException(nameof(wire), $"{error.Rule}: {error.Field}");
         return wire.ToByteArray();

@@ -191,7 +191,7 @@ A `zlink.message_flow` reason follows its closed list above.
 | `channel_name` | Included when a logical Channel address exists. |
 | `channel_route_kind` | Included only when `surface=channel`; not included for `classic_fanout`. |
 | `mesh_name` | Included when there's a Node direct or RouteMesh scope. |
-| `server_rid` | Included when a ClientServer target was selected. |
+| `server_rid` | A ClientServer Server includes its own RID in records made after it receives the message. The Client's records don't have it, because Core picks the Server and doesn't report which one. |
 | `source_rid`, `target_rid` | Included when a routed hop has that identity. |
 | `packet_name` | Included when there's a [packet name](../00-foundation/02-glossary.en.md#packet-name) used to find a typed handler. |
 | `topic`, `spot_id`, `actor_id` | Included when that surface uses a logical target. |

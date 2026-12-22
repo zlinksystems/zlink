@@ -68,4 +68,56 @@ public sealed class ReceiveSourceDeadlineTests
         Assert.Equal(0, await infinite.WaitAsync(Guard));
         Assert.Equal(0, await source.WaitAsync([], TimeSpan.Zero).AsTask().WaitAsync(Guard));
     }
+
+    [Fact]
+    public async Task NormalPoolStop_BeforeRegistrationCompletes_FailsWaitRegisteredAsyncWithObjectDisposedException()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(ReceiveSourceDeadlineTests),
+                nameof(
+                    NormalPoolStop_BeforeRegistrationCompletes_FailsWaitRegisteredAsyncWithObjectDisposedException
+                )
+            )
+        )
+            return;
+
+        var poller = new MeshReceiveWakeTests.ControlledReceivePoller();
+        var source = ZLinkProcessExecutionPool.CreateReceiveSource(() => poller);
+        try
+        {
+            await poller.FirstWait.Task.WaitAsync(Guard);
+
+            using var context = Systems.Zlink.Zlink.CreateContext();
+            using var dealer = context.CreateDealerSocket();
+            source.Add(dealer, PollEventFlags.PollIn | PollEventFlags.PollCompletion, 1);
+
+            var waitTask = source.WaitRegisteredAsync().AsTask();
+            Assert.False(waitTask.IsCompleted);
+
+            // Disposing the sole source drops pool references to zero and drives
+            // the real normal pool stop path before registration completes.
+            var disposeTask = source.DisposeAsync().AsTask();
+            var closingDeadline = DateTime.UtcNow + Guard;
+            while (!source.IsTerminated && DateTime.UtcNow < closingDeadline)
+                await Task.Delay(1);
+            Assert.True(source.IsTerminated);
+
+            poller.AllowWait();
+            await disposeTask.WaitAsync(Guard);
+
+            await Assert.ThrowsAsync<ObjectDisposedException>(() =>
+                waitTask.WaitAsync(TimeSpan.FromSeconds(1))
+            );
+
+            // Verify the pool fully stopped and a fresh generation starts cleanly.
+            await using var restarted = ZLinkProcessExecutionPool.CreateReceiveSource();
+            Assert.Equal(0, await restarted.WaitAsync([], TimeSpan.Zero).AsTask().WaitAsync(Guard));
+        }
+        finally
+        {
+            poller.ReleaseWait();
+            await source.DisposeAsync();
+        }
+    }
 }

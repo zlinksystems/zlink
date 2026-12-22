@@ -2,6 +2,7 @@
 #pragma once
 
 #include "runtime/backend/raw_route_port.hpp"
+#include "runtime/backend/received_activity.hpp"
 #include "runtime/foundation/operation_registry.hpp"
 
 #include <zlink/Contracts/Messaging/message.hpp>
@@ -72,8 +73,8 @@ inline result_t<raw_request_completion_t> raw_request_failure_result (
           raw_request_failure_t{phase, std::nullopt, request->internal_errno ()}});
     if (const auto *submit = dynamic_cast<const zlink::submit_error_t *> (&error))
         return result_t<raw_request_completion_t>::success (raw_request_completion_t{
-          runtime::messaging::map_submit_request_result (
-            submit->result (), phase == raw_request_failure_phase_t::completion_terminal),
+          runtime::messaging::map_submit_error_request_result (
+            *submit, phase == raw_request_failure_phase_t::completion_terminal),
           {},
           raw_request_failure_t{phase, submit->result (), submit->internal_errno ()}});
     if (detail::is_cancellation_exception (error))
@@ -143,14 +144,15 @@ inline raw_message_t copy_binding_parts (const std::vector<zlink::message_t> &pa
     return result;
 }
 
-template <typename TCompletion>
+template <typename TCompletion, typename TOnAdmitted = std::nullptr_t>
 inline binding_completion_observer_t observe_request_completion (
   request_submission_stages_t stages,
   TCompletion completion,
   runtime::mesh::service_liveness_registry_t::connection_t admission = {},
   std::shared_ptr<task_completion_source_t<void>> admitted = {},
   std::shared_ptr<runtime::foundation::operation_registry_t> requests = {},
-  runtime::call_id_t id = {})
+  runtime::call_id_t id = {},
+  TOnAdmitted on_admitted = nullptr)
 {
     const auto finish = [&] (result_t<raw_request_completion_t> result) {
         if (requests) {
@@ -169,6 +171,10 @@ inline binding_completion_observer_t observe_request_completion (
             catch (const std::exception &) {
                 admission_error = std::current_exception ();
             }
+            if constexpr (!std::is_same_v<TOnAdmitted, std::nullptr_t>) {
+                if (!admission_error)
+                    on_admitted ();
+            }
         }
         if (admitted) {
             if (admission_error) {
@@ -185,8 +191,7 @@ inline binding_completion_observer_t observe_request_completion (
         }
         auto reply = co_await std::move (stages.reply);
         if (admission)
-            admission->record_received (
-              runtime::mesh::service_liveness_registry_t::clock_t::now ());
+            received_activity_t::record (admission);
         if (admission_error)
             std::rethrow_exception (admission_error);
         finish (result_t<raw_request_completion_t>::success (

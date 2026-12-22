@@ -74,8 +74,11 @@ final class ZLinkMetadataBoundaryTest {
     }
 
     private static ServiceWireV1.MetadataFrame decodeMetadata(byte[] bytes) {
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(bytes));
-        ZLinkServiceM6AWireCodec.validateRecord(record, 2, 1);
+        var record =
+                ZLinkServiceM6AWireCodec.decodeRecord(
+                        ByteBuffer.wrap(
+                                systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(
+                                        bytes, new byte[] {1})));
         return record.getNodeSend().getMetadata();
     }
 

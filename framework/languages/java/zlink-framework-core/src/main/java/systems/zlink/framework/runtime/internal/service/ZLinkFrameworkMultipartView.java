@@ -29,6 +29,18 @@ public final class ZLinkFrameworkMultipartView extends AbstractList<Message>
         this.frame = frame;
     }
 
+    /** Owned encoded bytes written straight into the final record without an intermediate copy. */
+    public interface EncodedPart extends AutoCloseable {
+        int size();
+
+        ByteBuffer buffer();
+
+        void writeTo(ByteBuffer target);
+
+        @Override
+        void close();
+    }
+
     @Override
     public Message get(int index) {
         Object value = partValue(index);
@@ -40,6 +52,17 @@ public final class ZLinkFrameworkMultipartView extends AbstractList<Message>
             } catch (RuntimeException | Error failure) {
                 materialized.close();
                 throw failure;
+            }
+        } else if (value instanceof EncodedPart encoded) {
+            materialized = Message.allocate(encoded.size());
+            try {
+                encoded.writeTo(materialized.mutableDataBuffer());
+            } catch (RuntimeException | Error failure) {
+                materialized.close();
+                throw failure;
+            } finally {
+                parts[index] = null;
+                encoded.close();
             }
         } else if (value instanceof ByteBuffer bytes) {
             materialized = Message.from(bytes);
@@ -93,6 +116,12 @@ public final class ZLinkFrameworkMultipartView extends AbstractList<Message>
                 new Object[] {Objects.requireNonNull(body, "body")}, null);
     }
 
+    /** Takes ownership of one pooled encoded part until the final record writes it out. */
+    public static ZLinkFrameworkMultipartView owned(EncodedPart body) {
+        return new ZLinkFrameworkMultipartView(
+                new Object[] {Objects.requireNonNull(body, "body")}, null);
+    }
+
     /** Snapshots caller-owned bytes into retained direct storage without a heap byte-array copy. */
     public static ZLinkFrameworkMultipartView snapshot(byte[] body) {
         Objects.requireNonNull(body, "body");
@@ -108,6 +137,7 @@ public final class ZLinkFrameworkMultipartView extends AbstractList<Message>
     public static ByteBuffer buffer(List<Message> parts, int index) {
         Object value = partValue(parts, index);
         if (value instanceof HeaderEncoding header) return header.buffer().asReadOnlyBuffer();
+        if (value instanceof EncodedPart encoded) return encoded.buffer().asReadOnlyBuffer();
         if (value instanceof ByteBuffer bytes) return bytes.asReadOnlyBuffer();
         if (value instanceof byte[] bytes) return ByteBuffer.wrap(bytes).asReadOnlyBuffer();
         return ((Message) value).dataBuffer();
@@ -118,6 +148,7 @@ public final class ZLinkFrameworkMultipartView extends AbstractList<Message>
         Object value = partValue(parts, index);
         if (value == null) return 0;
         if (value instanceof HeaderEncoding header) return header.size();
+        if (value instanceof EncodedPart encoded) return encoded.size();
         if (value instanceof byte[] bytes) {
             return bytes.length;
         }
@@ -129,6 +160,8 @@ public final class ZLinkFrameworkMultipartView extends AbstractList<Message>
         Object value = partValue(parts, index);
         if (value instanceof HeaderEncoding header) {
             header.writeTo(target);
+        } else if (value instanceof EncodedPart encoded) {
+            encoded.writeTo(target);
         } else if (value instanceof byte[] bytes) {
             target.put(bytes);
         } else if (value instanceof ByteBuffer bytes) {
@@ -211,6 +244,8 @@ public final class ZLinkFrameworkMultipartView extends AbstractList<Message>
             for (Object part : parts) {
                 if (part instanceof Message message) {
                     message.close();
+                } else if (part instanceof EncodedPart encoded) {
+                    encoded.close();
                 }
             }
         } finally {

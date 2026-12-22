@@ -348,15 +348,7 @@ message_bus_t &message_bus_t::operator= (message_bus_t &&) noexcept = default;
 std::chrono::milliseconds
 message_bus_t::default_request_timeout (const std::string &channel_name) const
 {
-    return _state->lane
-      .run_checked ([&] {
-          const auto found = _state->channels.find (channel_name);
-          if (found != _state->channels.end () && found->second.default_request_timeout) {
-              return *found->second.default_request_timeout;
-          }
-          return _state->default_request_timeout;
-      })
-      .get ();
+    return _state->request_timeout (channel_name);
 }
 
 serializer_registry_t *message_bus_t::serializers () const noexcept

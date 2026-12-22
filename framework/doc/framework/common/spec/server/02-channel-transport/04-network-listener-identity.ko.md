@@ -240,7 +240,7 @@ lifecycle generation을 같은
 [descriptor revision](../00-foundation/02-glossary.ko.md#descriptor-revision)에 기록한다.
 
 - **Endpoint만 바꾸면서 이전 [lifecycle generation](../00-foundation/02-glossary.ko.md#lifecycle-generation)을
-  유지하지 않는다.** Remote runtime은 descriptor에서 읽은 identity와 generation이
+  유지하지 않는다.** RouteMesh의 remote runtime은 descriptor에서 읽은 identity와 generation이
   실제 transport 연결의 값과 같은지 확인한 뒤 ready 상태로 사용하기 때문이다.
 
 RouteMesh, ClientServer와 classic fanout listener가 같은 process에 있어도 각

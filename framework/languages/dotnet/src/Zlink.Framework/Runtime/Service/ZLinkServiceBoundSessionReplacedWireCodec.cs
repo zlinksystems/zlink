@@ -151,7 +151,6 @@ internal static partial class ZLinkServiceWireCodec
         if (
             !TryDecodeServiceRecord(
                 bytes,
-                1,
                 out var wire,
                 out _,
                 originalOperationKind: originalOperationKind

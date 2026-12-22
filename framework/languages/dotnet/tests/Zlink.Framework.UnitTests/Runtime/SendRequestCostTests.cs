@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Xunit.Abstractions;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Codecs;
+using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Spots;
@@ -232,11 +233,12 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
         using var caller = new CancellationTokenSource();
         using var stop = new CancellationTokenSource();
         var errors = new ZLinkRuntimeErrorSink();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         await using var client = new ZLinkClientServerClientRuntime(
             "work",
-            null!,
-            null!,
-            null!,
+            backendContext,
+            new ZLinkSocketConfig(),
             stop.Token,
             errors,
             new ZLinkRuntimeTaskRunner(errors, stop.Token)
@@ -244,7 +246,7 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
         var cancel = shutdown ? stop : caller;
         if (preCancelled)
             cancel.Cancel();
-        var pending = client.RequestAsync([], Budget, caller.Token).AsTask();
+        var pending = client.RequestRecordAsync(new Message(0), Budget, caller.Token).AsTask();
         if (!preCancelled)
         {
             Assert.False(pending.IsCompleted);
@@ -257,7 +259,7 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
         }
         else
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
-        var send = client.SendAsync([], caller.Token);
+        var send = client.SendRecordAsync(new Message(0), caller.Token);
         Assert.Equal(ZLinkOneWaySubmitStatus.Shutdown, (await send).Status);
     }
 
@@ -397,9 +399,8 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
         var errors = new ZLinkRuntimeErrorSink();
         await using var client = new ZLinkClientServerClientRuntime(
             "cost",
-            null!,
-            null!,
-            null!,
+            state.Context,
+            new ZLinkSocketConfig(),
             CancellationToken.None,
             errors,
             new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
@@ -413,25 +414,42 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
         await state.RunStateAsync(() => state.ClientServerClientRuntimes.Add("cost", client));
         try
         {
-            Action actual = () => GC.KeepAlive(manager.GetClientServerClientRuntime(state, "cost"));
-            Action control = () =>
-                GC.KeepAlive(
-                    state
-                        .RunStateAsync(static () => (ZLinkClientServerClientRuntime)null!)
-                        .GetAwaiter()
-                        .GetResult()
-                );
-            for (var index = 0; index < 128; index++)
-            {
-                actual();
-                control();
-            }
-            var baseline = PerCallAllocation.MinWindow(control, Iterations);
-            var measured = PerCallAllocation.MinWindow(actual, Iterations);
-            output.WriteLine(
-                $"component lookup {measured} B/window; owner lane control {baseline} B/window"
+            // Prove lookup does not enter state._stateLane: hold the lane occupied
+            // on another thread while calling GetClientServerClientRuntime synchronously.
+            var laneEntered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
             );
-            Assert.Equal(baseline, measured);
+            using var laneRelease = new ManualResetEventSlim(false);
+            var laneHold = Task.Run(async () =>
+                await state
+                    .RunStateAsync(() =>
+                    {
+                        laneEntered.TrySetResult();
+                        laneRelease.Wait(TimeSpan.FromSeconds(5));
+                    })
+                    .ConfigureAwait(false)
+            );
+            try
+            {
+                await laneEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var resolved = await Task.Run(() =>
+                        manager.GetClientServerClientRuntime(state, "cost")
+                    )
+                    .WaitAsync(TimeSpan.FromSeconds(2));
+                Assert.Same(client, resolved);
+            }
+            finally
+            {
+                laneRelease.Set();
+                await laneHold;
+            }
+
+            Action actual = () => GC.KeepAlive(manager.GetClientServerClientRuntime(state, "cost"));
+            for (var index = 0; index < 128; index++)
+                actual();
+            var measured = PerCallAllocation.MinWindow(actual, Iterations);
+            output.WriteLine($"component lookup {measured} B/window (0 lane entries)");
+            Assert.Equal(0, measured);
             var missing = Assert.Throws<ZLinkConfigurationException>(() =>
                 manager.GetClientServerClientRuntime(state, "missing")
             );
@@ -448,7 +466,207 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
         finally
         {
             await state.RunStateAsync(() => state.ClientServerClientRuntimes.Remove("cost"));
+            await client.DisposeAsync();
             await host.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task ClientServer_ImmediateSendAndRequest_UseZeroLaneEntriesZeroDeadlineRegistrationsAndMinimalAllocation()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(SendRequestCostTests),
+                nameof(
+                    ClientServer_ImmediateSendAndRequest_UseZeroLaneEntriesZeroDeadlineRegistrationsAndMinimalAllocation
+                )
+            )
+        )
+            return;
+
+        await using var pollerLease = TestUnderlyingSocketPoller.CreateLease();
+        var codecs = new ZLinkCodecRegistryBuilder();
+        codecs.AddSerializer(
+            "application/x-cost",
+            new PartSerializer(),
+            static type => type == typeof(Probe)
+        );
+        var probeHeader = ZLinkClientCallCodec.CreateEnvelope(
+            TimeProvider.System,
+            ZLinkMessageKind.Command,
+            "cost",
+            nameof(Probe)
+        );
+        Action encodeArray = () =>
+            ZLinkMessageParts.DisposeAll(
+                ZLinkEnvelopeCodec.EncodeChannelRecord(probeHeader, Payload, typeof(Probe), codecs)
+            );
+        Action encodeSingle = () =>
+        {
+            using var msg = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
+                probeHeader,
+                Payload,
+                typeof(Probe),
+                codecs
+            );
+        };
+        for (var i = 0; i < 128; i++)
+        {
+            encodeArray();
+            encodeSingle();
+        }
+        var arrayAlloc = PerCallAllocation.MinWindow(encodeArray, Iterations);
+        var singleAlloc = PerCallAllocation.MinWindow(encodeSingle, Iterations);
+        output.WriteLine(
+            $"client-server record encode: array {arrayAlloc} B/window -> single Message {singleAlloc} B/window"
+        );
+        Assert.True(singleAlloc < arrayAlloc);
+
+        var noticeTracker = new CostNoticeTracker();
+        var serverServices = new ServiceCollection();
+        serverServices.AddSingleton(noticeTracker);
+        serverServices.AddZLinkFramework(options =>
+            options
+                .AddClientServerChannel("cost")
+                .Server()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .AddSendHandler<CostNoticeHandler, CostNotice>()
+                .AddRequestHandler<CostReqHandler, CostReq, CostRep>()
+        );
+        await using var serverProvider = serverServices.BuildServiceProvider();
+        var serverRuntime = serverProvider.GetRequiredService<ZLinkFrameworkRuntime>();
+        await serverRuntime.StartAsync(CancellationToken.None);
+        var endpoint = serverRuntime
+            .GetListenerStatus(ZLinkListenerKind.ClientServer, "cost")
+            .Endpoint!;
+
+        var holdClientLane = 0;
+        var clientLaneEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var clientLaneRelease = new ManualResetEventSlim(false);
+        var clientServices = new ServiceCollection();
+        clientServices.AddZLinkFramework(options =>
+            options.AddClientServerChannel("cost").Client().Connect(endpoint)
+        );
+        clientServices.AddSingleton<IZLinkBackendAdapterFactory>(
+            new SingleDealerClientTests.InterceptingDealerAdapterFactory(
+                new ZLinkDotNetBackendAdapterFactory(),
+                inner =>
+                {
+                    if (Volatile.Read(ref holdClientLane) != 0)
+                    {
+                        clientLaneEntered.TrySetResult();
+                        clientLaneRelease.Wait(TimeSpan.FromSeconds(5));
+                    }
+                    return inner.ConnectionAttemptsSnapshot();
+                }
+            )
+        );
+        await using var clientProvider = clientServices.BuildServiceProvider();
+        var clientRuntime = clientProvider.GetRequiredService<ZLinkFrameworkRuntime>();
+        await clientRuntime.StartAsync(CancellationToken.None);
+        try
+        {
+            var clientState = await clientRuntime.EnsureStartedStateAsync(CancellationToken.None);
+            var transport = clientRuntime.GetClientServerClientRuntime("cost");
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (transport.ReadyCount != 1 && DateTime.UtcNow < deadline)
+                await Task.Delay(5);
+            Assert.Equal(1, transport.ReadyCount);
+
+            var sentNotices = 0L;
+            var route = clientProvider.GetRequiredService<IZLinkRouteClient>();
+
+            // Hold BOTH clientState's lane and the client runtime's private lane occupied
+            // (via SnapshotConnections) while running SendToChannel and RequestToChannel
+            // to prove 0 Framework lane entries without exposing _lane.
+            var stateEntered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            using var stateRelease = new ManualResetEventSlim(false);
+            var stateHold = Task.Run(async () =>
+                await clientState
+                    .RunStateAsync(() =>
+                    {
+                        stateEntered.TrySetResult();
+                        stateRelease.Wait(TimeSpan.FromSeconds(5));
+                    })
+                    .ConfigureAwait(false)
+            );
+            Volatile.Write(ref holdClientLane, 1);
+            var clientLaneHold = Task.Run(() => _ = transport.SnapshotConnections());
+            try
+            {
+                await stateEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await clientLaneEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+                sentNotices++;
+                await route
+                    .SendToChannel("cost", new CostNotice("zero-lane"))
+                    .Async()
+                    .AsTask()
+                    .WaitAsync(TimeSpan.FromSeconds(3));
+                var reply = await route
+                    .RequestToChannel("cost", new CostReq("zero-lane"))
+                    .Timeout(TimeSpan.FromSeconds(3))
+                    .Async<CostRep>();
+                Assert.Equal("ok:zero-lane", reply.Value);
+                Assert.Equal(0, transport.DeadlineRegistrationCount);
+            }
+            finally
+            {
+                Volatile.Write(ref holdClientLane, 0);
+                clientLaneRelease.Set();
+                stateRelease.Set();
+                await clientLaneHold;
+                await stateHold;
+            }
+
+            // Warm up and measure steady-state per-call allocations for Send and Request.
+            var notice = new CostNotice("bench");
+            var req = new CostReq("bench");
+            for (var i = 0; i < 64; i++)
+            {
+                sentNotices++;
+                await route.SendToChannel("cost", notice).Async();
+                _ = await route
+                    .RequestToChannel("cost", req)
+                    .Timeout(TimeSpan.FromSeconds(5))
+                    .Async<CostRep>();
+            }
+            var sendAlloc = await PerCallAllocation.MinWindowAsync(
+                async () =>
+                {
+                    sentNotices++;
+                    await route.SendToChannel("cost", notice).Async();
+                },
+                200
+            );
+            // Wait for the fire-and-forget send burst to drain on the server before the
+            // request loop so the pipe is not left full and requests stay on Core's
+            // immediate SubmitResult.Ok path.
+            await noticeTracker.WaitForCountAsync(sentNotices, TimeSpan.FromSeconds(10));
+            var totalBefore = GC.GetTotalAllocatedBytes(precise: true);
+            for (var i = 0; i < 200; i++)
+            {
+                var r = await route
+                    .RequestToChannel("cost", req)
+                    .Timeout(TimeSpan.FromSeconds(5))
+                    .Async<CostRep>();
+                Assert.Equal("ok:bench", r.Value);
+            }
+            var reqTotalAlloc = GC.GetTotalAllocatedBytes(precise: true) - totalBefore;
+            output.WriteLine(
+                $"client-server steady-state: send {sendAlloc} B/window ({sendAlloc / 200.0:F1} B/op); request(client+server total) {reqTotalAlloc} B/200 ({reqTotalAlloc / 200.0:F1} B/op); deadlineRegistrations={transport.DeadlineRegistrationCount}"
+            );
+            Assert.Equal(0, transport.DeadlineRegistrationCount);
+        }
+        finally
+        {
+            await clientRuntime.StopAsync(CancellationToken.None);
+            await serverRuntime.StopAsync(CancellationToken.None);
         }
     }
 
@@ -468,74 +686,6 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
             })
             .GetAwaiter()
             .GetResult();
-
-    [Fact]
-    public async Task Alternating_nonwaiting_readiness_cancellation_microbench()
-    {
-        var services = new ServiceCollection();
-        services.AddZLinkFramework(options =>
-            options
-                .AddClientServerChannel("cost")
-                .Server()
-                .Listen(0)
-                .SetBindHost("127.0.0.1")
-                .SetWeight(0)
-                .AddSendHandler<ProbeHandler, Probe>()
-        );
-        await using var server = services.BuildServiceProvider();
-        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
-        await serverRuntime.StartAsync(CancellationToken.None);
-        var state = await serverRuntime.EnsureStartedStateAsync(CancellationToken.None);
-        var endpoint = (
-            await state
-                .ClientServerServerBundles[ZLinkChannelName.FromBoundary("cost", "channel")]
-                .ClientServerServer!.ReadAsync()
-        ).AdvertisedEndpoint;
-        var clientServices = new ServiceCollection();
-        clientServices.AddZLinkFramework(options =>
-            options.AddClientServerChannel("cost").Client().Connect(endpoint)
-        );
-        await using var client = clientServices.BuildServiceProvider();
-        var runtime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-        await runtime.StartAsync(CancellationToken.None);
-        try
-        {
-            var transport = runtime.GetClientServerClientRuntime("cost");
-            // The first call waits for admission. A zero-weight admitted server
-            // then completes readiness without waiting or constructing an error.
-            var first = await transport.SendAsync([Message.From(Body)], CancellationToken.None);
-            Assert.Equal(ZLinkOneWaySubmitStatus.RouteNotConnected, first.Status);
-            var stop = runtime.ShutdownToken;
-            Compare(
-                "nonwaiting readiness cancellation",
-                () =>
-                {
-                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(
-                        CancellationToken.None,
-                        stop
-                    );
-                    Submit();
-                },
-                Submit
-            );
-
-            [MethodImpl(MethodImplOptions.NoInlining)]
-            void Submit()
-            {
-                var pending = transport.SendAsync([Message.From(Body)], CancellationToken.None);
-                Assert.True(pending.IsCompletedSuccessfully);
-                Assert.Equal(
-                    ZLinkOneWaySubmitStatus.RouteNotConnected,
-                    pending.GetAwaiter().GetResult().Status
-                );
-            }
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-            await serverRuntime.StopAsync(CancellationToken.None);
-        }
-    }
 
     private void Compare(string name, Action baseline, Action optimized, Action? binding = null)
     {
@@ -756,6 +906,73 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
     }
 
     private sealed class Probe;
+
+    public sealed record CostNotice(string Value);
+
+    public sealed record CostReq(string Value);
+
+    public sealed record CostRep(string Value);
+
+    private sealed class CostNoticeTracker
+    {
+        private readonly object _gate = new();
+        private long _received;
+        private long _target = long.MaxValue;
+        private TaskCompletionSource? _waiter;
+
+        public void RecordReceived()
+        {
+            TaskCompletionSource? completed = null;
+            lock (_gate)
+            {
+                if (++_received >= _target && _waiter is { } waiter)
+                {
+                    _waiter = null;
+                    completed = waiter;
+                }
+            }
+            completed?.TrySetResult();
+        }
+
+        public Task WaitForCountAsync(long target, TimeSpan timeout)
+        {
+            Task waiting;
+            lock (_gate)
+            {
+                if (_received >= target)
+                    return Task.CompletedTask;
+                _target = target;
+                _waiter ??= new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                waiting = _waiter.Task;
+            }
+            return waiting.WaitAsync(timeout);
+        }
+    }
+
+    private sealed class CostNoticeHandler(CostNoticeTracker tracker)
+        : IZLinkSendHandler<CostNotice>
+    {
+        public ValueTask HandleAsync(
+            CostNotice message,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            tracker.RecordReceived();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class CostReqHandler : IZLinkRequestHandler<CostReq, CostRep>
+    {
+        public ValueTask<CostRep> HandleAsync(
+            CostReq request,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(new CostRep($"ok:{request.Value}"));
+    }
 
     private sealed class ProbeEnd : Exception;
 

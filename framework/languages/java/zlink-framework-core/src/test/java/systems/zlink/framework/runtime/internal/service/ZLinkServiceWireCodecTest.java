@@ -43,8 +43,8 @@ final class ZLinkServiceWireCodecTest {
             if (entry.has("enum")) continue;
             assertEquals(1, frames.size());
             byte[] head = HexFormat.of().parseHex(frames.get(0).asText());
-            var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head));
-            ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
+            byte[] wire = ZLinkWireFiles.serviceRecord(head);
+            var record = ZLinkServiceM6AWireCodec.decodeRecord(ByteBuffer.wrap(wire));
             var control =
                     switch (entry.path("name").asText()) {
                         case "livenessProbe" -> expected;
@@ -52,21 +52,21 @@ final class ZLinkServiceWireCodecTest {
                         default -> throw new AssertionError("Unexpected liveness fixture " + entry);
                     };
             assertEquals(control, record);
-            assertArrayEquals(head, ZLinkServiceM6AWireCodec.encodeRecord(control));
+            assertArrayEquals(wire, ZLinkServiceM6AWireCodec.encodeRecord(control));
             controls++;
         }
         assertEquals(2, controls);
         for (var entry : fixture.path("reject")) {
             var frames = entry.path("framesHex");
             byte[] head = HexFormat.of().parseHex(frames.get(0).asText());
-            int payloadSize = frames.size() == 2 ? frames.get(1).asText().length() / 2 : -1;
+            int payloadSize = frames.size() == 2 ? frames.get(1).asText().length() / 2 : 0;
             assertThrows(
                     ZLinkServiceWireException.class,
                     () ->
-                            ZLinkServiceM6AWireCodec.validateRecord(
-                                    ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head)),
-                                    frames.size(),
-                                    payloadSize),
+                            ZLinkServiceM6AWireCodec.validatePayload(
+                                    ZLinkServiceM6AWireCodec.parseHead(ByteBuffer.wrap(head)),
+                                    payloadSize,
+                                    ServiceWireValidator.NO_CONTEXT),
                     entry.path("name").asText());
         }
     }
@@ -86,19 +86,19 @@ final class ZLinkServiceWireCodecTest {
                                         .required("framesHex")
                                         .get(0)
                                         .asText());
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(raw));
-        ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
-        java.util.Arrays.fill(raw, (byte) 0);
+        byte[] wire = ZLinkWireFiles.serviceRecord(raw);
+        var record = ZLinkServiceM6AWireCodec.decodeRecord(ByteBuffer.wrap(wire));
+        java.util.Arrays.fill(wire, (byte) 0);
         assertArrayEquals(
                 HexFormat.of().parseHex("00ff01"),
                 record.getBoundSessionClose().getSession().getSessionOwnerNodeRid().toByteArray());
     }
 
     @Test
-    void legacyMagicAndFlagsFailProtobufParsing() {
+    void legacyMagicAndFlagsFailRecordKindValidation() {
         byte[] legacy = {0x5a, 0x4d, 1, 1, 0x10};
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(legacy)));
+                () -> ZLinkServiceM6AWireCodec.decodeRecord(ByteBuffer.wrap(legacy)));
     }
 }

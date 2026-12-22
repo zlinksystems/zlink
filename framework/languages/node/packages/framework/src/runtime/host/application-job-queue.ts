@@ -215,9 +215,14 @@ class ApplicationJobReceiveRotation implements ApplicationJobReceiveRotationPort
     private readonly origin: ApplicationJobOrigin
   ) {}
 
-  reserve(): void {
+  tryReserve(): boolean {
     this.releaseUnused();
     this.granted = this.owner.tryReserveCount(this.capacity) ?? 0;
+    return this.granted > 0;
+  }
+
+  reserve(): void {
+    this.tryReserve();
   }
 
   async acquire(signal: AbortSignal): Promise<void> {

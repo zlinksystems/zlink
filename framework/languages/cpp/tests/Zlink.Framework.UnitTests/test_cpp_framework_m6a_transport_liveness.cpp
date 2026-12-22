@@ -312,7 +312,7 @@ void verify_liveness_without_selected_route ()
         const auto &frames = claim->records.front ()->parts ();
         protocol::route_mesh_ingress_t ingress;
         protocol::read_route_mesh_ingress (protocol::message_bytes (frames.front ()),
-                                           frames.size (), frames.at (1).size (), false, ingress);
+                                           frames.at (1).size (), false, ingress);
         assert (ingress.record.has_node_send ());
         const auto &descriptor = ingress.record.node_send ().payload_descriptor ();
         assert (descriptor.packet_name () == payload.packet_name ());

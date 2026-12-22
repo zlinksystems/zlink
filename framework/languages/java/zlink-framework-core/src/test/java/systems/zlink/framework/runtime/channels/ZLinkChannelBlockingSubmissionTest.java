@@ -299,7 +299,12 @@ final class ZLinkChannelBlockingSubmissionTest {
                                     });
             try (var loops = new ZLinkChannelReceiveLoops(jobs)) {
                 loops.startRequest(
-                        router, received -> received.close(), checked::completeExceptionally);
+                        router,
+                        (received, permit) -> {
+                            received.close();
+                            return false;
+                        },
+                        checked::completeExceptionally);
                 try {
                     checked.get(3, TimeUnit.SECONDS);
                     var completion = following.request.submit(Reply.class).toCompletableFuture();

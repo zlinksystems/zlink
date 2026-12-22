@@ -73,19 +73,17 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
     // until it reports no record (08-messaging-hot-path I2).
     service_mailbox_record_t ingress;
     auto *received = &ingress;
-    if (!port->receive_if_ready (received->_received, zlink::poll_event_flag_t::pollin)) {
+    if (!port->receive_if_ready (received->receive_target (), zlink::poll_event_flag_t::pollin)) {
         return raw_mesh_pump_result_t::no_data;
     }
-#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
-    if (receive_path_probe && receive_path_probe->received)
-        receive_path_probe->received (receive_path_probe->context, ingress);
-#endif
     _last_pump_bytes.store (raw_received_bytes (*received), std::memory_order_relaxed);
-    if (received->parts ().empty ()) {
+    protocol::record_view_t wire;
+    try {
+        wire = protocol::decode_record (received->parts (), protocol::record_kind_t::service);
+    }
+    catch (const framework_exception_t &) {
         return raw_mesh_pump_result_t::protocol_error;
     }
-    const auto &parts = received->parts ();
-    const auto head = protocol::message_bytes (parts.front ());
     const auto reply_source = received->routing_id ();
     const auto reply_token = received->reply_token ();
     std::optional<std::uint64_t> reply_correlation;
@@ -105,7 +103,8 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                 // A malformed request can carry a correlation that the Reply schema rejects.
                 return raw_mesh_pump_result_t::protocol_error;
             }
-            (void) port->reply (*reply_source, *reply_token, {std::move (head)});
+            (void) port->reply (*reply_source, *reply_token,
+                                {protocol::encode_control_record (std::move (head))});
         }
         return raw_mesh_pump_result_t::protocol_error;
     };
@@ -127,9 +126,20 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
         if (receive_path_probe)
             ++receive_path_probe->classifications;
 #endif
-        protocol::read_route_mesh_ingress (
-          head, parts.size (), parts.size () > 1 ? std::optional{parts[1].size ()} : std::nullopt,
-          reply_token.has_value (), service_ingress);
+        protocol::read_route_mesh_ingress (protocol::record_octets (wire.head),
+                                           wire.payload.size (), reply_token.has_value (),
+                                           service_ingress);
+        auto parts = received->take_parts ();
+        protocol::retain_record_fields (
+          parts, wire,
+          !wire.payload.empty () || protocol::service_record_has_payload (service_ingress.record));
+        received->replace_parts (std::move (parts));
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+        if (receive_path_probe && receive_path_probe->received)
+            receive_path_probe->received (receive_path_probe->context, ingress, wire.payload);
+#endif
+        const auto head = protocol::message_bytes (received->parts ().front ());
+        const auto body = received->body_parts ();
         if (service_ingress.reply)
             reply_correlation = service_ingress.reply->second;
         const auto &control = service_ingress.record;
@@ -198,7 +208,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
         if (control.has_relocation_prepare () || control.has_relocation_data ()
             || control.has_relocation_cutover () || control.has_relocation_state ()) {
             auto relocation = protocol::relocation_service_record (
-              std::move (service_ingress.record), head, parts.size () > 1 ? &parts[1] : nullptr);
+              std::move (service_ingress.record), head, body.empty () ? nullptr : &body.front ());
             const auto source_fence = std::visit (
               [] (const auto &value)
                 -> std::optional<std::pair<std::vector<std::uint8_t>, std::uint64_t>> {
@@ -269,7 +279,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
         }
         if (control.has_actor_join ()) {
             auto join = protocol::read_actor_join_service_record (
-              control.actor_join (), parts.size () == 2 ? &parts[1] : nullptr);
+              control.actor_join (), body.empty () ? nullptr : &body.front ());
             const auto &actor = join.request.actor;
             if (actor.target_node_routing_id != received->source_routing_id
                 || actor.target_node_generation != admitted->descriptor.lifecycle_generation)

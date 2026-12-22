@@ -33,6 +33,24 @@ public final class ZLinkWireFiles {
         return runtime("protocol/fixtures/" + name);
     }
 
+    /** Wraps independently generated protobuf bytes, including malformed fixture heads. */
+    public static byte[] record(int kind, byte[] head, byte[] payload) {
+        return java.nio.ByteBuffer.allocate(5 + head.length + payload.length)
+                .put((byte) kind)
+                .putInt(head.length)
+                .put(head)
+                .put(payload)
+                .array();
+    }
+
+    public static byte[] serviceRecord(byte[] head) {
+        return record(1, head, new byte[0]);
+    }
+
+    public static byte[] serviceRecord(byte[] head, byte[] payload) {
+        return record(1, head, payload);
+    }
+
     private static Path wire(String relative) {
         String configured = System.getProperty(PROPERTY);
         if (configured != null && !configured.isBlank()) {

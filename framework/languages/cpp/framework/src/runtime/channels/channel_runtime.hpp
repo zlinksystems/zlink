@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
+
+#include "runtime/messaging/wire_body.hpp"
+#include <atomic>
 #include <variant>
 
 #include <boost/asio/awaitable.hpp>
@@ -24,6 +27,7 @@
 #include "runtime/streams/stream_runtime.hpp"
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <set>
@@ -157,14 +161,25 @@ class channel_runtime_state_t
     using mesh_channel_request_t =
       std::function<request_task_t<result_t<runtime::messaging::message_parts_t>> (
         runtime::messaging::message_parts_t, std::chrono::milliseconds)>;
-    using client_server_send_t = std::function<task_t<void> (
+    using legacy_client_server_send_t = std::function<task_t<void> (
       std::string, std::string, zlink::message_t, std::map<std::string, std::string>)>;
-    using client_server_request_t =
+    using legacy_client_server_request_t =
       std::function<request_task_t<zlink::message_t> (std::string,
                                                       std::string,
                                                       zlink::message_t,
-                                                      std::chrono::milliseconds,
+                                                      std::chrono::steady_clock::time_point,
                                                       std::map<std::string, std::string>)>;
+    using client_server_send_t =
+      std::function<task_t<void> (std::string_view,
+                                  std::string_view,
+                                  detail::wire_body_t,
+                                  const std::map<std::string, std::string> &)>;
+    using client_server_request_t = std::function<void (std::string_view,
+                                                        std::string_view,
+                                                        detail::wire_body_t,
+                                                        std::chrono::steady_clock::time_point,
+                                                        const std::map<std::string, std::string> &,
+                                                        request_receiver_t<encoded_payload_t>)>;
     using fanout_publish_t = std::function<task_t<void> (
       std::string, std::string, std::string, zlink::message_t, std::chrono::milliseconds)>;
     using spot_mesh_send_t =
@@ -187,7 +202,7 @@ class channel_runtime_state_t
       runtime::foundation::operation_registry_t::create_scheduled (lane)};
     std::chrono::milliseconds default_request_timeout{
       runtime::configuration::default_request_timeout};
-    std::size_t pending = 0;
+    const std::shared_ptr<std::atomic_size_t> pending = std::make_shared<std::atomic_size_t> (0);
     channel_pending_requests_t pending_requests;
     std::map<std::string, std::shared_ptr<channel_runtime_bundle_t>> server_bundles;
     std::map<std::string, std::shared_ptr<channel_runtime_bundle_t>> client_bundles;
@@ -263,29 +278,46 @@ class channel_runtime_state_t
         std::map<std::string, mesh_channel_request_t> mesh_channel_requesters;
         std::map<std::string, client_server_send_t> client_server_senders;
         std::map<std::string, client_server_request_t> client_server_requesters;
+        bool auto_connect_active = false;
+        bool shutdown = false;
+        bool closed = false;
+        void ensure_transport_open () const;
     };
-    std::shared_ptr<const channel_transport_index_t> channel_transports =
-      std::make_shared<const channel_transport_index_t> ();
-    // Runs on the state lane, so changes never race each other; `change` may throw to
-    // leave the published index as it was.
+    // Bind, unbind and lifecycle changes run on the lane. A caller holds the
+    // channel state through reply, so every published callback stays valid
+    // until the state is released. Appending never moves existing snapshots.
+    std::deque<channel_transport_index_t> transport_versions{1};
+    std::atomic<const channel_transport_index_t *> channel_transports{&transport_versions.front ()};
+
+    const channel_transport_index_t &transport_index () const noexcept
+    {
+        return *channel_transports.load (std::memory_order_acquire);
+    }
+
     void
     publish_channel_transports (const std::function<void (channel_transport_index_t &)> &change)
     {
-        auto next = std::make_shared<channel_transport_index_t> (
-          *std::atomic_load_explicit (&channel_transports, std::memory_order_acquire));
-        change (*next);
-        std::atomic_store_explicit (
-          &channel_transports, std::shared_ptr<const channel_transport_index_t> (std::move (next)),
-          std::memory_order_release);
+        auto next = transport_versions.back ();
+        change (next);
+        transport_versions.push_back (std::move (next));
+        channel_transports.store (&transport_versions.back (), std::memory_order_release);
     }
     std::map<std::string, fanout_publish_t> fanout_publishers;
     std::map<std::string, spot_mesh_request_t> spot_mesh_requesters;
     instance_spot_send_t instance_spot_sender;
     instance_spot_request_t instance_spot_requester;
     std::map<std::string, route_handler_registry_t> route_handlers;
-    std::shared_ptr<const std::map<std::string, int>> server_peer_weight_overrides =
-      std::make_shared<const std::map<std::string, int>> ();
+    // Append-only versions updated on the lane so receive loops read without
+    // libstdc++ shared_ptr atomic spinlock contention.
+    std::deque<std::map<std::string, int>> server_peer_weight_versions{1};
+    std::atomic<const std::map<std::string, int> *> server_peer_weight_overrides{
+      &server_peer_weight_versions.front ()};
     std::function<void ()> server_options_changed;
+    std::function<void ()> store_server_options_changed;
+    std::function<void (const std::string &, const std::string &)>
+      client_server_manual_endpoint_added;
+    std::function<void (const std::string &, const std::string &)>
+      client_server_manual_endpoint_removed;
     std::map<std::string, std::uint64_t> weighted_discovery_cursors;
     std::map<std::string, std::string> last_discovery_request_endpoints;
     dispatch_options_t dispatch;
@@ -299,10 +331,13 @@ class channel_runtime_state_t
     // immutable afterwards, so callers read it without a lock.
     std::function<std::pair<bool, bool> ()> runtime_admission;
     void admit_outbound () const;
-    void ensure_transport_open () const;
-    bool auto_connect_active = false;
-    bool shutdown = false;
-    bool closed = false;
+    std::chrono::milliseconds request_timeout (const std::string &channel_name) const
+    {
+        const auto found = channels.find (channel_name);
+        if (found != channels.end () && found->second.default_request_timeout)
+            return *found->second.default_request_timeout;
+        return default_request_timeout;
+    }
 };
 
 task_t<std::optional<runtime::spot_address_t>>
@@ -433,6 +468,7 @@ class channel_runtime_t
                                        zlink::message_t message,
                                        detail::inbound_message_context_t inbound) const;
 
+
     result_t<std::uint64_t> reserve_outbound_request (std::string channel_name);
     result_t<void> complete_outbound_reply (std::uint64_t request_seq);
     result_t<void> cancel_outbound_request (std::uint64_t request_seq);
@@ -449,6 +485,10 @@ class channel_runtime_t
     void remove_subscriber_manual_connection (const std::string &channel_name,
                                               const std::string &endpoint);
     std::size_t pending_count () const noexcept;
+    std::shared_ptr<std::atomic_size_t> outbound_pending_counter () const noexcept
+    {
+        return _state->pending;
+    }
     void bind_serializers (serializer_registry_t &serializers) noexcept;
     void
     bind_listener_statuses (std::shared_ptr<runtime::listener_status_registry_t> statuses) noexcept;
@@ -470,9 +510,14 @@ class channel_runtime_t
     void bind_mesh_channel_transport (std::string channel_name,
                                       channel_runtime_state_t::mesh_channel_send_t send,
                                       channel_runtime_state_t::mesh_channel_request_t request);
-    void bind_client_server_transport (std::string channel_name,
-                                       channel_runtime_state_t::client_server_send_t send,
-                                       channel_runtime_state_t::client_server_request_t request);
+    void
+    bind_client_server_transport (std::string channel_name,
+                                  channel_runtime_state_t::legacy_client_server_send_t send,
+                                  channel_runtime_state_t::legacy_client_server_request_t request);
+    void bind_client_server_receiver_transport (
+      std::string channel_name,
+      channel_runtime_state_t::client_server_send_t send,
+      channel_runtime_state_t::client_server_request_t request);
     void unbind_client_server_transport (const std::string &channel_name) noexcept;
     void bind_fanout_transport (std::string channel_name,
                                 channel_runtime_state_t::fanout_publish_t publish);
@@ -485,6 +530,12 @@ class channel_runtime_t
     {
         return runtime_failures_for (_state->monitoring);
     }
+    std::optional<logger_t<>> diagnostics_logger () const
+    {
+        if (!_state->monitoring)
+            return std::nullopt;
+        return _state->monitoring->diagnostics_logger;
+    }
     dispatch_options_t dispatch_options () const;
     const dispatch_options_t &dispatch_options_ref () const noexcept { return _state->dispatch; }
     void mark_auto_connect_active ();
@@ -495,6 +546,10 @@ class channel_runtime_t
                                std::string remote_address = {}) const;
     void set_server_weight (const std::string &channel_name, int value);
     void bind_server_options_changed (std::function<void ()> notify);
+    void bind_store_server_options_changed (std::function<void ()> notify);
+    void bind_client_server_manual_connection_hooks (
+      std::function<void (const std::string &, const std::string &)> added,
+      std::function<void (const std::string &, const std::string &)> removed);
     std::optional<int> server_peer_weight_override (const std::string &channel_name) const;
 
     static channel_runtime_t from (const message_bus_t &bus);

@@ -971,8 +971,10 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
         state.runtime_state.store (framework_runtime_state_t::draining, std::memory_order_release);
 
     for (const auto &service : state.hosted_services) {
-        if (auto *lifecycle = detail::lifecycle_of (service.get ()))
+        if (auto *lifecycle = detail::lifecycle_of (service.get ())) {
+            lifecycle->begin_drain (deadline_at);
             lifecycle->seal_application_dispatch ();
+        }
     }
 
     auto publish_draining_markers = [&] {

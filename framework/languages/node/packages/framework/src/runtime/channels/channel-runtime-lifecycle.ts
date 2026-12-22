@@ -410,11 +410,44 @@ export class ZLinkChannelRuntimeLifecycle {
     return this.meshRouteDispatchers.has(meshName);
   }
 
-  dispose(signal?: AbortSignal): Promise<void> {
-    return this.disposal.run(() => this.disposeCore(signal));
+  async beginClientServerDrain(signal?: AbortSignal): Promise<void> {
+    this.options.sockets.beginClientServerServersDrain();
+    const clientServerLocation = await this.lane.run(() => this.clientServerLocation);
+    if (clientServerLocation !== undefined) {
+      await startOutsideStateLane(() => clientServerLocation.publishDrainingServers(signal));
+    }
   }
 
-  private async disposeCore(signal?: AbortSignal): Promise<void> {
+  async waitForClientServerDrain(signal?: AbortSignal): Promise<void> {
+    const loops = await this.lane.run(() => [...this.channelReceiveLoops]);
+    if (loops.length === 0) return;
+    await startOutsideStateLane(() =>
+      Promise.all(loops.map((loop) => loop.waitForInFlightHandlers(signal)))
+    );
+  }
+
+  async removeClientServerDescriptors(signal?: AbortSignal): Promise<void> {
+    const clientServerLocation = await this.lane.run(() => this.clientServerLocation);
+    if (clientServerLocation !== undefined) {
+      await startOutsideStateLane(() => clientServerLocation.removeDrainedServers(signal));
+    }
+  }
+
+  markClientServerStopped(): void {
+    this.options.sockets.markClientServerServersStopped();
+  }
+
+  dispose(
+    signal?: AbortSignal,
+    listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
+  ): Promise<void> {
+    return this.disposal.run(() => this.disposeCore(signal, listenerLingerDeadline));
+  }
+
+  private async disposeCore(
+    signal?: AbortSignal,
+    listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
+  ): Promise<void> {
     const work = await this.lane.run(() => this.beginDisposeCore());
     const transportStopped = await startOutsideStateLane(() =>
       Promise.allSettled([
@@ -439,7 +472,7 @@ export class ZLinkChannelRuntimeLifecycle {
     const cleanup = await startOutsideStateLane(() =>
       Promise.allSettled([
         ...work.spotRouteBridges.map((bridge) => bridge.dispose()),
-        this.options.sockets.dispose()
+        this.options.sockets.dispose(listenerLingerDeadline)
       ])
     );
     const errors = [
@@ -557,28 +590,32 @@ export class ZLinkChannelRuntimeLifecycle {
           ])
         ),
         filters: this.options.dispatchServices.handlerFilters(),
-        unhandled: this.options.registration.dispatch?.unhandled
+        unhandled: this.options.registration.dispatch?.unhandled,
+        isAcceptingWork: () => this.options.sockets.isClientServerServerAcceptingWork(channelName),
+        rejectionErrorKind: () => this.options.sockets.clientServerServerRejectionKind(),
+        peerAddress: (routingId) =>
+          this.options.sockets.clientServerPeerAddress(channelName, routingId),
+        beforeReply: () => this.options.sockets.refreshClientServerReplyDrain()
       });
       const spotRouteBridge = this.createSpotRouteBridgeForRouter(channelName, router);
-      const serverPeers = this.options.sockets.clientServerServerPeersForChannel(channelName);
       const loop = new ZLinkChannelReceiveLoop(
         channelName,
         router,
         dispatcher,
         spotRouteBridge,
-        (received, socket, applicationHeader) =>
-          this.options.sockets.tryHandleClientServerControl(
-            channelName,
-            received,
-            socket,
-            serverPeers,
-            applicationHeader
-          ),
+        undefined,
         this.options.adapter.createReadablePoller(router),
         this.options.applicationJobQueue,
         (error) =>
           taskRunner.errorSink.reportRuntimeTaskException(`channel:${channelName}:dispatch`, error),
-        this.receiveRoundRobin
+        this.receiveRoundRobin,
+        undefined,
+        undefined,
+        () => this.options.sockets.drainClientServerRouterMonitor(channelName),
+        () =>
+          this.options.sockets.isClientServerServerAcceptingWork(channelName)
+            ? undefined
+            : this.options.sockets.clientServerServerRejectionKind()
       );
       this.channelReceiveLoops.push(loop);
       tasks.push(taskRunner.run(`channel:${channelName}`, (signal) => loop.run(signal)));

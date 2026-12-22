@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/protocol/record_envelope.hpp"
 #include "service_wire_validator.generated.hpp"
 #include "../support/service_wire_codec_test_support.hpp"
 
@@ -299,14 +300,14 @@ void test_native_service_headers ()
           [&] {
               const auto head =
                 zlink::message_t::from (spot_route_bytes (spot_request, inline_payload));
-              return read_ingress_head (protocol::message_bytes (head), 2, true, 0);
+              return read_ingress_head (protocol::message_bytes (head), true, 0);
           },
           "nonzero-u64");
         expect_wire_rejection (
           [&] {
               const auto head =
                 zlink::message_t::from (actor_route_bytes (actor_request, inline_payload));
-              return read_ingress_head (protocol::message_bytes (head), 2, true, 0);
+              return read_ingress_head (protocol::message_bytes (head), true, 0);
           },
           "nonzero-u64");
     }
@@ -449,8 +450,14 @@ void test_native_service_wire_length_boundaries_and_goldens ()
         assert (frames.size () == 3 && frames[1].size () == metadata_size);
         assert (frames.front ().to_bytes () == send_header_expected);
         assert (frames.back ().to_bytes () == from_hex ("1122"));
-        assert_rejected (
-          [&] { return read_ingress_head (send_header_expected, frames.size (), false, 2); });
+        bool rejected = false;
+        try {
+            (void) protocol::decode_record (frames, protocol::record_kind_t::service);
+        }
+        catch (const zlink::framework::framework_exception_t &error) {
+            rejected = error.kind () == zlink::framework::framework_error_kind_t::protocol_error;
+        }
+        assert (rejected);
     }
 
     // Flow version 2 inline and multipart envelopes have test-authored golden bytes.

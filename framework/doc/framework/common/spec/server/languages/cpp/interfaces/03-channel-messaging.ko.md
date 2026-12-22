@@ -494,12 +494,12 @@ connect한다. Manual topology는 application endpoint 구성에 따라 한쪽 �
 [channel topology](../../../02-channel-transport/01-channel-topology.ko.md)의 공통 규칙을 따른다.
 
 ClientServer client는 manual endpoint와 [location store](../../../00-foundation/02-glossary.ko.md#location-store) automatic discovery를 함께 사용할 수 있다. 두 source가
-같은 Server RID와 [lifecycle generation](../../../00-foundation/02-glossary.ko.md#lifecycle-generation)을 가리키면 connection intent와 ready target을 하나로 합친다.
+같은 endpoint를 가리키면 연결은 하나다([ClientServer §3.1](../../../02-channel-transport/03-client-server-channel.ko.md#31-client만-server로-connection을-시작한다)).
 Automatic과 manual 모두 client만 server로 connect하며 server는 client endpoint를 찾거나 outbound connect를
 시작하지 않는다.
 
-같은 process에 Client와 Server를 모두 등록하면 listener와 service admission을 마친 local Server도 remote
-Server와 같은 candidate 집합에 포함한다. [Ready](../../../00-foundation/02-glossary.ko.md#ready), positive weight, non-draining 조건을 동일하게 적용하고
+같은 process에 Client와 Server를 모두 등록하면 listener를 연 local Server도 remote
+Server와 같은 후보다. [Ready](../../../00-foundation/02-glossary.ko.md#ready)와 weight 조건을 동일하게 적용하고
 local 우선순위나 remote 제외 규칙을 두지 않는다. Local Server가 선택되어도 client DEALER에서 server
 ROUTER로 실제 transport message를 전달한다. Handler 직접 호출로 codec, HWM, timeout, cancellation,
 correlation 또는 terminal completion을 우회하지 않는다. `client_and_server`는 channel snapshot의 aggregate

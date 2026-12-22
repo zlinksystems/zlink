@@ -1,5 +1,5 @@
 const relocationControlIngress = require('./helpers/relocation-control-ingress');
-const { decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const { decodeServiceWireFields } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { replyFixture } = require('./helpers/relocation-reply');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const routingIds = require('../../packages/framework/dist/runtime/routing-id');
@@ -24,7 +24,7 @@ const {
   SubmitResult
 } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 
-const readMaintenanceAck = (bytes) => wire.projectMaintenanceReplyRelayAck(decodeServiceWireRecord([bytes]).value);
+const readMaintenanceAck = (bytes) => wire.projectMaintenanceReplyRelayAck(decodeServiceWireFields([bytes]).value);
 
 function deliver(runtime, sourceNodeRid, frames, sourceNodeGeneration) {
   return runtime.tryHandleControl('mesh', relocationControlIngress({
@@ -81,7 +81,7 @@ async function fixture(targetRid = 'C', expired = false, sourceRid = 'A', flowEn
     const { parts, reply } = submission;
     return {
       pending,
-      operation: wire.decodeStatefulHeader(decodeServiceWireRecord(parts).value).operation,
+      operation: wire.decodeStatefulHeader(decodeServiceWireFields(parts).value).operation,
       replyDirectly: () => reply([wire.encodeStatefulReply(pending.id, RequestResult.Ok, 0)])
     };
   }
@@ -700,7 +700,7 @@ for (const local of [false, true]) {
             Buffer.from('{}')
           ]
         };
-        ingress.wire = decodeServiceWireRecord(ingress.parts).value;
+        ingress.wire = decodeServiceWireFields(ingress.parts).value;
         assert.equal(await ingressHandler(ingress), 'application');
         assert.equal(reads, 0);
         assert.equal(

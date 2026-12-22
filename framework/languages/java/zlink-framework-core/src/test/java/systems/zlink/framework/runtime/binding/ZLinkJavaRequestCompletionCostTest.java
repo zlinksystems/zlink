@@ -47,7 +47,10 @@ public final class ZLinkJavaRequestCompletionCostTest {
 
     private static long submittedActorCorrelation(List<Message> frames) {
         var head = ZLinkServiceM6AWireCodec.parseRecord(frames.getFirst().dataBuffer());
-        ZLinkServiceM6AWireCodec.validateRecord(head, frames.size(), frames.get(1).size());
+        ZLinkServiceM6AWireCodec.validatePayload(
+                head,
+                ZLinkServiceM6AWireCodec.serviceMessages(frames).payload().remaining(),
+                systems.zlink.framework.runtime.internal.service.ServiceWireValidator.NO_CONTEXT);
         assertTrue(head.hasActorRequest());
         return head.getActorRequest().getCorrelation();
     }

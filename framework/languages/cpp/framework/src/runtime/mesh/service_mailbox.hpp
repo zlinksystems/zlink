@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <list>
 #include <unordered_map>
@@ -295,7 +296,23 @@ struct service_mailbox_record_t
             record.source_routing_id = record._received.routing_id ()->to_bytes ();
         return record;
     }
+    zlink::received_t &receive_target () noexcept { return _received; }
     const std::vector<zlink::message_t> &parts () const { return _received.parts (); }
+    // True when a retained wire frame exists, without materializing the parts vector. A record
+    // whose lazy single frame was moved out keeps the optional engaged but its message invalid.
+    bool has_received_parts () const
+    {
+        if (_received.is_single_part ())
+            return _received.first_part ().valid ();
+        return !_received.parts ().empty ();
+    }
+    // Size of the retained single wire frame, or nullopt when the frames are a vector.
+    std::optional<std::size_t> single_received_size () const
+    {
+        if (_received.is_single_part ())
+            return _received.first_part ().size ();
+        return std::nullopt;
+    }
     bool decode_bound_session_push (const service::v1::BoundSessionSend &send, bool capture_flow);
     std::pair<detail::stream_header_t, zlink::message_t> take_bound_session_frame ();
     // The service prefix stays immutable between whole-parts replacements.
@@ -341,7 +358,8 @@ struct service_mailbox_record_t
     void classify (protocol::service_wire_header_t header) const;
 
   private:
-    zlink::received_t _received;
+    // Read-only accessors below may look at a lazy single part without materializing a vector.
+    mutable zlink::received_t _received;
     // Only native ingress writes received storage, before classification or publication.
     friend class raw_mesh_node_owner_t;
 
@@ -381,6 +399,171 @@ class service_mailbox_reply_view_t
   private:
     const std::optional<zlink::routing_id_t> &_routing_id;
     const std::optional<zlink::reply_token_t> &_token;
+};
+
+// Intrusive doubly-linked list node and list for queued mailbox records.
+// Owning the node directly avoids per-list heap sentinel allocations on every
+// STL, allows off-lock node allocation via std::unique_ptr without extra locks,
+// and lets independent claims hold their retired node directly in a unique_ptr.
+struct service_mailbox_record_node_t
+{
+    service_mailbox_record_t value;
+    service_mailbox_record_node_t *prev = nullptr;
+    service_mailbox_record_node_t *next = nullptr;
+};
+
+class service_mailbox_record_list_t
+{
+  public:
+    using node_t = service_mailbox_record_node_t;
+
+    class iterator
+    {
+      public:
+        using value_type = service_mailbox_record_t;
+        using difference_type = std::ptrdiff_t;
+        using pointer = service_mailbox_record_t *;
+        using reference = service_mailbox_record_t &;
+        using iterator_category = std::forward_iterator_tag;
+
+        iterator () noexcept = default;
+        explicit iterator (node_t *node) noexcept : _node (node) {}
+
+        reference operator* () const noexcept { return _node->value; }
+        pointer operator->() const noexcept { return &_node->value; }
+        iterator &operator++ () noexcept
+        {
+            _node = _node->next;
+            return *this;
+        }
+        iterator operator++ (int) noexcept
+        {
+            iterator copy (*this);
+            ++(*this);
+            return copy;
+        }
+        bool operator== (const iterator &other) const noexcept = default;
+
+      private:
+        friend class service_mailbox_record_list_t;
+        friend class service_mailbox_t;
+        node_t *_node = nullptr;
+    };
+
+    class const_iterator
+    {
+      public:
+        using value_type = const service_mailbox_record_t;
+        using difference_type = std::ptrdiff_t;
+        using pointer = const service_mailbox_record_t *;
+        using reference = const service_mailbox_record_t &;
+        using iterator_category = std::forward_iterator_tag;
+
+        const_iterator () noexcept = default;
+        explicit const_iterator (const node_t *node) noexcept : _node (node) {}
+        const_iterator (iterator it) noexcept : _node (it._node) {}
+
+        reference operator* () const noexcept { return _node->value; }
+        pointer operator->() const noexcept { return &_node->value; }
+        const_iterator &operator++ () noexcept
+        {
+            _node = _node->next;
+            return *this;
+        }
+        const_iterator operator++ (int) noexcept
+        {
+            const_iterator copy (*this);
+            ++(*this);
+            return copy;
+        }
+        bool operator== (const const_iterator &other) const noexcept = default;
+
+      private:
+        const node_t *_node = nullptr;
+    };
+
+    service_mailbox_record_list_t () noexcept = default;
+    service_mailbox_record_list_t (const service_mailbox_record_list_t &) = delete;
+    service_mailbox_record_list_t &operator= (const service_mailbox_record_list_t &) = delete;
+    service_mailbox_record_list_t (service_mailbox_record_list_t &&other) noexcept :
+        _head (std::exchange (other._head, nullptr)),
+        _tail (std::exchange (other._tail, nullptr)),
+        _size (std::exchange (other._size, 0))
+    {
+    }
+    service_mailbox_record_list_t &operator= (service_mailbox_record_list_t &&other) noexcept
+    {
+        if (this != &other) {
+            clear ();
+            _head = std::exchange (other._head, nullptr);
+            _tail = std::exchange (other._tail, nullptr);
+            _size = std::exchange (other._size, 0);
+        }
+        return *this;
+    }
+    ~service_mailbox_record_list_t () noexcept { clear (); }
+
+    bool empty () const noexcept { return _size == 0; }
+    std::size_t size () const noexcept { return _size; }
+    iterator begin () noexcept { return iterator (_head); }
+    iterator end () noexcept { return iterator (nullptr); }
+    const_iterator begin () const noexcept { return const_iterator (_head); }
+    const_iterator end () const noexcept { return const_iterator (nullptr); }
+
+    iterator push_back (std::unique_ptr<node_t> node) noexcept
+    {
+        node_t *raw = node.release ();
+        raw->prev = _tail;
+        raw->next = nullptr;
+        if (_tail)
+            _tail->next = raw;
+        else
+            _head = raw;
+        _tail = raw;
+        ++_size;
+        return iterator (raw);
+    }
+
+    iterator push_back (service_mailbox_record_t &&record)
+    {
+        auto node = std::make_unique<node_t> ();
+        node->value = std::move (record);
+        return push_back (std::move (node));
+    }
+
+    std::unique_ptr<node_t> unlink (iterator pos) noexcept
+    {
+        node_t *raw = pos._node;
+        if (raw->prev)
+            raw->prev->next = raw->next;
+        else
+            _head = raw->next;
+        if (raw->next)
+            raw->next->prev = raw->prev;
+        else
+            _tail = raw->prev;
+        raw->prev = nullptr;
+        raw->next = nullptr;
+        --_size;
+        return std::unique_ptr<node_t> (raw);
+    }
+
+    void erase (iterator pos) noexcept { (void) unlink (pos); }
+
+    void erase (iterator first, iterator last) noexcept
+    {
+        while (first != last) {
+            const auto current = first++;
+            erase (current);
+        }
+    }
+
+    void clear () noexcept { erase (begin (), end ()); }
+
+  private:
+    node_t *_head = nullptr;
+    node_t *_tail = nullptr;
+    std::size_t _size = 0;
 };
 
 // A claimed slot: the claim and the slot's position in the claimed prefix.
@@ -434,6 +617,11 @@ class service_mailbox_t
     // claim can see it.
     bool try_enqueue (service_mailbox_record_t &&record,
                       const std::function<void ()> &admitted = {});
+    // Same as try_enqueue for a record whose owner key travels beside it, so the queued record
+    // carries no owner string that the draining thread would free.
+    bool try_enqueue_for_owner (const std::string &owner,
+                                service_mailbox_record_t &&record,
+                                const std::function<void ()> &admitted = {});
     // The consumer may move ordinary originals into its batch before the claim lock
     // is released. It must not reenter the mailbox. Relocation originals
     // stay in their slots until their individual producer take.
@@ -506,6 +694,7 @@ class service_mailbox_t
     // yet taken are discarded.
     bool release (service_mailbox_claim_t &claim);
     void close ();
+    bool is_closed () const noexcept;
 
     // Includes originals in claimed slots that the infrastructure consumer has retained.
     bool any_pending_infrastructure (
@@ -525,7 +714,7 @@ class service_mailbox_t
         retained
     };
 
-    using records_t = std::list<service_mailbox_record_t>;
+    using records_t = service_mailbox_record_list_t;
     struct owner_queue_t
     {
         explicit owner_queue_t (std::optional<host::owner_kind_t> kind) : kind (kind) {}
@@ -572,12 +761,11 @@ class service_mailbox_t
                         std::size_t byte_budget,
                         const claimed_t &claimed,
                         bool queued,
-                        std::unique_lock<std::mutex> &lock);
+                        std::unique_lock<std::mutex> &lock,
+                        std::shared_ptr<service_mailbox_claim_t> fresh = nullptr);
     static std::size_t retained_bytes (const service_mailbox_record_t &record);
     static service_mailbox_record_t *slot_locked (const claim_handle_t &handle);
     static bool next_locked (const claim_handle_t &handle);
-
-    void notify_application_ready ();
 
     struct state_t
     {
@@ -594,7 +782,8 @@ class service_mailbox_t
     static bool settle_once (service_mailbox_claim_t &claim, std::size_t index) noexcept;
     static bool settles_last (service_mailbox_claim_t &claim, std::size_t count) noexcept;
     static bool finish_locked (state_t &state, const service_mailbox_claim_t &claim);
-    static void notify_application_ready_owned (const std::shared_ptr<state_t> &state);
+    static void dispatch_application_ready (const std::shared_ptr<state_t> &state,
+                                            application_ready_batch_t &ready);
     static application_ready_batch_t take_application_ready_locked (state_t &state);
     std::shared_ptr<state_t> _state = std::make_shared<state_t> ();
     utc_clock_t _utc_clock = [] { return std::chrono::system_clock::now (); };
@@ -607,8 +796,7 @@ struct service_mailbox_claim_t
     class slot_t
     {
       public:
-        slot_t (std::list<service_mailbox_record_t>::iterator position, std::size_t bytes) noexcept
-            :
+        slot_t (service_mailbox_record_list_t::iterator position, std::size_t bytes) noexcept :
             byte_cost (bytes), _position (position)
         {
         }
@@ -633,7 +821,7 @@ struct service_mailbox_claim_t
 
       private:
         friend class service_mailbox_t;
-        std::list<service_mailbox_record_t>::iterator _position;
+        service_mailbox_record_list_t::iterator _position;
         std::atomic_bool _settled{false};
     };
 
@@ -653,6 +841,10 @@ struct service_mailbox_claim_t
     friend class service_mailbox_t;
     std::weak_ptr<service_mailbox_t::state_t> _mailbox;
     std::atomic_size_t _remaining{0};
+    // Independent claims unlink their already-transferred slot node directly into this
+    // unique_ptr under the mailbox lock so slot pointers stay valid while settlement and
+    // node deallocation run off-lock with zero extra locks or STL sentinel allocations.
+    std::unique_ptr<service_mailbox_record_node_t> _retired;
 };
 
 inline std::string service_mailbox_t::application_owner (const host::ready_record_t &owner)

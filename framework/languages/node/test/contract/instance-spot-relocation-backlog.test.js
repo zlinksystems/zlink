@@ -16,7 +16,7 @@ const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-const { decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const { decodeServiceWireFields } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
@@ -78,7 +78,7 @@ const metadata = { items: [{ key: 'k', value: 'v' }] };
 const instanceGolden = require('../fixtures/frozen-record-protoc-v2.json').instanceSpot
   .map((hex) => Buffer.from(hex, 'hex'));
 
-const readMaintenanceAck = (bytes) => wire.projectMaintenanceReplyRelayAck(decodeServiceWireRecord([bytes]).value);
+const readMaintenanceAck = (bytes) => wire.projectMaintenanceReplyRelayAck(decodeServiceWireFields([bytes]).value);
 
 function frozenRecord(
   request,
@@ -344,7 +344,7 @@ for (const relay of [false, true]) {
           setServiceIngress() {},
           isPeerRouteReady: () => true,
           requestService(_rid, parts) {
-            originalRequest = wire.decodeStatefulHeader(decodeServiceWireRecord(parts).value);
+            originalRequest = wire.decodeStatefulHeader(decodeServiceWireFields(parts).value);
             return new Promise(() => {});
           }
         },
@@ -537,7 +537,7 @@ test('source holds Ready Instance Spot ingress and freezes the original send and
         payload
       );
       const parts = [header, payload.payload];
-      const { value } = decodeServiceWireRecord(parts);
+      const { value } = decodeServiceWireFields(parts);
       const applicationJobOwner = ApplicationIngressRecordOwner.create(
         queue,
         await queue.acquire(undefined, 'remote'),

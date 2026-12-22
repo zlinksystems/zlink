@@ -3,7 +3,6 @@ namespace Zlink.Framework.Runtime.Channels;
 internal static class ZLinkChannelReplyWriter
 {
     public static void ReplyRequest(
-        IRouterSocket router,
         Received received,
         ZLinkEnvelopeHeader header,
         object? body,
@@ -11,19 +10,14 @@ internal static class ZLinkChannelReplyWriter
         ZLinkCodecRegistryBuilder? codecs = null
     )
     {
-        var replyParts = ZLinkEnvelopeCodec.EncodeParts(header, body, bodyType, codecs);
-        ReplyParts(received.Reply(), replyParts);
-    }
-
-    private static void ReplyParts(ReplyOperation reply, IReadOnlyList<Message> replyParts)
-    {
+        var reply = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(header, body, bodyType, codecs);
         try
         {
-            reply.Messages(replyParts).Submit();
+            received.Reply().Message(reply).Submit();
         }
         finally
         {
-            ZLinkMessageParts.DisposeAll(replyParts);
+            reply.Dispose();
         }
     }
 
