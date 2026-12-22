@@ -1,0 +1,275 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+package systems.zlink.perf.comparison;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+import org.junit.jupiter.api.Test;
+
+import systems.zlink.contracts.messaging.Message;
+import systems.zlink.perf.comparison.Comparison.EchoRequest;
+import systems.zlink.perf.comparison.Comparison.StreamRequest;
+
+final class JavaComparisonAdmissionTest {
+    @Test
+    void streamWaitsUntilAdmissionCompletesAndOtherStreamAdvances() throws Exception {
+        String cell = "stream-clientserver-comparison/1024/admission";
+        String payload = "AQID";
+        StreamRequest[] requests = {
+            Comparison.streamRequest("run", cell, 0, "clock", payload),
+            Comparison.streamRequest("run", cell, 1, "clock", payload),
+        };
+        long[] sequences = new long[2];
+        AtomicLong now = new AtomicLong(100L);
+        List<FakePending> submissions = new ArrayList<>();
+        AtomicInteger waitCalls = new AtomicInteger();
+
+        JavaComparison.Window window =
+                JavaComparison.runWindow(
+                        cell,
+                        "measured",
+                        100L,
+                        200L,
+                        Duration.ofSeconds(1),
+                        0L,
+                        requests,
+                        sequences,
+                        (body, timeout) -> {
+                            EchoRequest decoded = readRequest(body);
+                            var sub = new FakePending(decoded);
+                            submissions.add(sub);
+                            return new JavaComparison.PendingOperation(sub.admitted, sub.reply);
+                        },
+                        deadline -> {
+                            int step = waitCalls.incrementAndGet();
+                            if (step == 1) {
+                                // Stream 0 is still blocked on admission; stream 1 already admitted.
+                                assertEquals(2, submissions.size());
+                                assertEquals(0, submissions.get(0).request.clientId());
+                                assertEquals(1, submissions.get(1).request.clientId());
+                                now.set(120L);
+                                submissions.get(1).admitted.complete(null);
+                            } else if (step == 2) {
+                                // Only stream 1 should have issued a second request.
+                                assertEquals(3, submissions.size());
+                                assertEquals(1, submissions.get(2).request.clientId());
+                                assertEquals("2", submissions.get(2).request.sequence());
+                                now.set(140L);
+                                submissions.get(0).admitted.complete(null);
+                            } else if (step == 3) {
+                                // After stream 0 admission completes, stream 0 issues sequence 2.
+                                assertEquals(4, submissions.size());
+                                assertEquals(0, submissions.get(3).request.clientId());
+                                assertEquals("2", submissions.get(3).request.sequence());
+                                now.set(200L);
+                                for (FakePending sub : submissions) {
+                                    sub.admitted.complete(null);
+                                    sub.reply.complete(
+                                            List.of(
+                                                    encodeReply(
+                                                            sub.request,
+                                                            Long.toString(now.get()))));
+                                }
+                            } else {
+                                throw new AssertionError("unexpected wait step " + step);
+                            }
+                        },
+                        now::get);
+
+        assertEquals(4L, window.submitted());
+        assertEquals(0L, window.completed());
+        assertEquals(4, window.peak());
+        assertEquals("4", window.inflight().metrics().get("load.inflight.max"));
+        assertTrue((Double) window.inflight().metrics().get("load.inflight.mean") > 0.0);
+    }
+
+    @Test
+    void sendCountsACompletionBeforeItsStreamSendsAgain() throws Exception {
+        // Admissions complete on another thread while the loop submits, as they do with a real socket.
+        // One stream has at most one send in flight, so the peak can never pass the stream count.
+        String cell = "stream-clientserver-comparison/1024/send-peak";
+        int streams = 64;
+        StreamRequest[] requests = new StreamRequest[streams];
+        for (int stream = 0; stream < streams; stream++) {
+            requests[stream] = Comparison.streamRequest("run", cell, stream, "clock", "AQID");
+        }
+        try (var completer = Executors.newFixedThreadPool(2)) {
+            for (int round = 0; round < 5; round++) {
+                // Counted here, apart from the runner: submitted but not yet admitted.
+                AtomicInteger outstanding = new AtomicInteger();
+                AtomicInteger outstandingPeak = new AtomicInteger();
+                long start = System.nanoTime();
+                JavaComparison.Window window =
+                        JavaComparison.runWindow(
+                                cell,
+                                "measured",
+                                start,
+                                start + Duration.ofMillis(200).toNanos(),
+                                Duration.ofSeconds(5),
+                                0L,
+                                requests,
+                                new long[streams],
+                                (body, timeout) -> {
+                                    outstandingPeak.accumulateAndGet(
+                                            outstanding.incrementAndGet(), Math::max);
+                                    return new JavaComparison.PendingOperation(
+                                            CompletableFuture.runAsync(
+                                                    outstanding::decrementAndGet, completer),
+                                            null);
+                                },
+                                deadline -> Thread.onSpinWait(),
+                                System::nanoTime);
+                assertTrue(window.submitted() > streams, "the window must reuse its streams");
+                assertTrue(
+                        outstandingPeak.get() <= streams,
+                        "really outstanding " + outstandingPeak.get() + " of " + streams);
+                assertEquals(0, outstanding.get());
+                assertTrue(
+                        window.peak() <= streams,
+                        "peak " + window.peak() + " passed " + streams + " streams");
+                assertTrue(window.inflight().peak() <= streams);
+            }
+        }
+    }
+
+    @Test
+    void admissionAndReplyFailureStopsWindowWithSingleFailure() {
+        String cell = "stream-clientserver-comparison/1024/failure";
+        StreamRequest[] requests = {Comparison.streamRequest("run", cell, 0, "clock", "AQID")};
+        long[] sequences = new long[1];
+        IllegalStateException replyError = new IllegalStateException("reply boom");
+        IllegalStateException admissionError = new IllegalStateException("admission boom");
+
+        CompletionException thrown =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                JavaComparison.runWindow(
+                                        cell,
+                                        "measured",
+                                        100L,
+                                        200L,
+                                        Duration.ofSeconds(1),
+                                        0L,
+                                        requests,
+                                        sequences,
+                                        (body, timeout) -> {
+                                            var sub = new FakePending(readRequest(body));
+                                            sub.admitted.completeExceptionally(admissionError);
+                                            sub.reply.completeExceptionally(replyError);
+                                            return new JavaComparison.PendingOperation(
+                                                    sub.admitted, sub.reply);
+                                        },
+                                        deadline -> {
+                                            throw new AssertionError("should not wait after fail");
+                                        },
+                                        () -> 110L));
+        assertEquals(replyError, thrown.getCause());
+        assertEquals(1L, sequences[0]);
+    }
+
+    @Test
+    void everyStreamSubmitsWhenSendAdmitsImmediately() throws Exception {
+        String cell = "stream-clientserver-comparison/1024/send-fairness";
+        int streams = 1_000;
+        StreamRequest[] requests = new StreamRequest[streams];
+        for (int stream = 0; stream < streams; stream++) {
+            requests[stream] = Comparison.streamRequest("run", cell, stream, "clock", "AQID");
+        }
+        long[] sequences = new long[streams];
+        CompletableFuture<Void> admitted = CompletableFuture.completedFuture(null);
+        long start = System.nanoTime();
+        JavaComparison.runWindow(
+                cell,
+                "measured",
+                start,
+                start + Duration.ofMillis(500).toNanos(),
+                Duration.ofSeconds(5),
+                0L,
+                requests,
+                sequences,
+                (body, timeout) -> new JavaComparison.PendingOperation(admitted, null),
+                deadline -> Thread.onSpinWait(),
+                System::nanoTime);
+
+        int zeroStreams = 0;
+        for (long count : sequences) {
+            if (count == 0L) zeroStreams++;
+        }
+        assertEquals(0, zeroStreams, zeroStreams + " of " + streams + " streams never submitted");
+    }
+
+    @Test
+    void everyStreamSubmitsWhenRequestCompletesImmediately() throws Exception {
+        String cell = "stream-clientserver-comparison/1024/request-fairness";
+        int streams = 1_000;
+        StreamRequest[] requests = new StreamRequest[streams];
+        for (int stream = 0; stream < streams; stream++) {
+            requests[stream] = Comparison.streamRequest("run", cell, stream, "clock", "AQID");
+        }
+        long[] sequences = new long[streams];
+        CompletableFuture<Void> admitted = CompletableFuture.completedFuture(null);
+        long start = System.nanoTime();
+        JavaComparison.runWindow(
+                cell,
+                "measured",
+                start,
+                start + Duration.ofMillis(500).toNanos(),
+                Duration.ofSeconds(5),
+                0L,
+                requests,
+                sequences,
+                (body, timeout) -> {
+                    EchoRequest decoded = readRequest(body);
+                    return new JavaComparison.PendingOperation(
+                            admitted,
+                            CompletableFuture.completedFuture(
+                                    List.of(encodeReply(decoded, "123"))));
+                },
+                deadline -> Thread.onSpinWait(),
+                System::nanoTime);
+
+        int zeroStreams = 0;
+        for (long count : sequences) {
+            if (count == 0L) zeroStreams++;
+        }
+        assertEquals(0, zeroStreams, zeroStreams + " of " + streams + " streams never submitted");
+    }
+
+    private static EchoRequest readRequest(byte[] body) {
+        try {
+            return Comparison.JSON.readValue(body, EchoRequest.class);
+        } catch (Exception error) {
+            throw new RuntimeException(error);
+        }
+    }
+
+    private static Message encodeReply(EchoRequest request, String ticks) {
+        try {
+            return Message.from(
+                    Comparison.JSON.writeValueAsBytes(request.reply(ticks, "test-clock")));
+        } catch (Exception error) {
+            throw new RuntimeException(error);
+        }
+    }
+
+    private static final class FakePending {
+        final EchoRequest request;
+        final CompletableFuture<Void> admitted = new CompletableFuture<>();
+        final CompletableFuture<List<Message>> reply = new CompletableFuture<>();
+
+        FakePending(EchoRequest request) {
+            this.request = request;
+        }
+    }
+}
