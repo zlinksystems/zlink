@@ -155,7 +155,9 @@ class ZLinkClientServerFencingTest {
                 Context rawCtx = Zlink.createContext();
                 RouterSocket clientRouter = rawCtx.createRouterSocket();
                 SocketMonitor monitor =
-                        clientRouter.monitorOpen(MonitorEventType.CONNECTION_READY);
+                        clientRouter.monitorOpen(
+                                MonitorEventType.CONNECTION_READY,
+                                MonitorEventType.PEER_WEIGHT_CHANGED);
                 AutoCloseable routerPoller = startRouterPoller(clientRouter)) {
             locationRuntime.start(RoutingId.from("server-fence-node")).toCompletableFuture().join();
             channelRuntime.bindOwnerAdmission(locationRuntime);
@@ -185,6 +187,7 @@ class ZLinkClientServerFencingTest {
 
             // Server peerWeight must drop to 0 immediately while Store call is still hung.
             awaitWeight(channelRuntime, "orders", 0);
+            awaitPeerWeightChanged(monitor, serverRid, 0);
             assertFalse(hungRenew.isDone());
 
             // In-transit request arriving during fencing receives REJECTED without invoking
@@ -216,6 +219,7 @@ class ZLinkClientServerFencingTest {
             renewOverride.set(null);
             assertTrue(locationRuntime.renewOwnerLeaseOnce().toCompletableFuture().join());
             awaitWeight(channelRuntime, "orders", 250);
+            awaitPeerWeightChanged(monitor, serverRid, 250);
 
             ZLinkChannelEnvelope.Header recoveredReply =
                     sendRequestAndDecodeHeader(clientRouter, serverRid, "orders");
@@ -386,6 +390,26 @@ class ZLinkClientServerFencingTest {
             Thread.sleep(10);
         }
         throw new AssertionError("router did not reach CONNECTION_READY");
+    }
+
+    private static void awaitPeerWeightChanged(
+            SocketMonitor monitor, RoutingId serverRid, int expectedWeight)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            var ev = monitor.recv(RecvFlags.DONT_WAIT);
+            if (ev != null) {
+                if (ev.event() == MonitorEventType.PEER_WEIGHT_CHANGED
+                        && ev.routingId().filter(serverRid::equals).isPresent()
+                        && ev.value() == expectedWeight) {
+                    return;
+                }
+                continue;
+            }
+            Thread.sleep(10);
+        }
+        throw new AssertionError(
+                "router did not observe PEER_WEIGHT_CHANGED(" + expectedWeight + ")");
     }
 
     private static ZLinkChannelEnvelope.Header sendRequestAndDecodeHeader(

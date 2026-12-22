@@ -85,6 +85,7 @@ class socket_poller_t
         //  concurrent registration uses this poller's private signaler.
         bool primary_notification;
         bool secondary_notification;
+        bool poller_notification_acquired;
 #if defined ZLINK_POLL_BASED_ON_POLL
         int pollfd_index;
 #endif
