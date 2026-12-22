@@ -1148,7 +1148,13 @@ var ZlinkStreamConnectorBundle = (() => {
     return typeof value === "object" && value !== null && !Array.isArray(value);
   }
   var hasOwn = Object.prototype.hasOwnProperty;
-  var charCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
+  var charCodeAt = bindStringMethod(String.prototype.charCodeAt);
+  var indexOf = bindStringMethod(String.prototype.indexOf);
+  var slice = bindStringMethod(String.prototype.slice);
+  var startsWith = bindStringMethod(String.prototype.startsWith);
+  function bindStringMethod(method) {
+    return Function.prototype.call.bind(method);
+  }
   function withoutNullable(schema) {
     while ((schema == null ? void 0 : schema.type) === "nullable") schema = schema.value;
     return schema;
@@ -1377,7 +1383,7 @@ var ZlinkStreamConnectorBundle = (() => {
     }
     /** Looks for the closing quote first, because walking into a long string is wasted work. */
     readString() {
-      const end = this.text.indexOf('"', this.index + 1);
+      const end = indexOf(this.text, '"', this.index + 1);
       return end - this.index > COPIED_SLICE_LENGTH + 1 ? this.parseString() : this.readPlainString();
     }
     /**
@@ -1391,7 +1397,7 @@ var ZlinkStreamConnectorBundle = (() => {
         const code = charCodeAt(text, index);
         if (code === QUOTE) {
           this.index = index + 1;
-          return text.slice(start, index);
+          return slice(text, start, index);
         }
         if (code < 32 || code === BACKSLASH) break;
       }
@@ -1401,24 +1407,24 @@ var ZlinkStreamConnectorBundle = (() => {
     parseString() {
       const text = this.text;
       const start = this.index;
-      let end = text.indexOf('"', start + 1);
-      while (end !== -1 && isEscaped(text, end)) end = text.indexOf('"', end + 1);
+      let end = indexOf(text, '"', start + 1);
+      while (end !== -1 && isEscaped(text, end)) end = indexOf(text, '"', end + 1);
       if (end === -1) this.fail("unterminated string", text.length);
       this.index = end + 1;
-      const token = text.slice(start, end + 1);
+      const token = slice(text, start, end + 1);
       if (this.controlCharacterOffset !== void 0 && !token.includes("\\")) {
-        return token.slice(1, -1);
+        return slice(token, 1, -1);
       }
       try {
         return JSON.parse(token);
       } catch {
         if (token.includes("\\")) this.fail("valid escapes in the string", start);
         this.controlCharacterOffset = start;
-        return token.slice(1, -1);
+        return slice(token, 1, -1);
       }
     }
     readLiteral(literal) {
-      if (!this.text.startsWith(literal, this.index)) this.fail(literal);
+      if (!startsWith(this.text, literal, this.index)) this.fail(literal);
       this.index += literal.length;
     }
     readNumber() {
@@ -1459,7 +1465,7 @@ var ZlinkStreamConnectorBundle = (() => {
       if (index === digitsEnd && index - digitsStart <= EXACT_DECIMAL_DIGITS) {
         return (negative ? -digits : digits) / scale;
       }
-      const value = Number(text.slice(start, index));
+      const value = Number(slice(text, start, index));
       if (!Number.isFinite(value)) {
         throw new TypeError("framework-json-v1 only accepts finite JSON numbers.");
       }
