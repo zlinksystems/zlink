@@ -118,7 +118,9 @@ jobs:
             -DWITH_TLS=ON `
             -DOPENSSL_ROOT_DIR="$env:OPENSSL_ROOT_DIR"
           cmake --build build-win-x64-test-config --config Release `
-            --target test_zmp_metadata test_asio_ws
+            --target test_zmp_metadata test_asio_ws `
+              unittest_poller unittest_zmp_engine_controls `
+              unittest_ws_read_completion unittest_asio_connecter_connect_drain
           $testBin = (Resolve-Path "build-win-x64-test-config\bin\Release").Path
           $opensslBin = Join-Path $env:OPENSSL_ROOT_DIR "bin"
           Get-ChildItem $opensslBin -Filter "*.dll" | ForEach-Object {
@@ -127,7 +129,8 @@ jobs:
           $env:PATH = "$testBin;$opensslBin;$env:PATH"
           ctest --test-dir build-win-x64-test-config -C Release `
             --output-on-failure `
-            -R '^(test_zmp_metadata|test_asio_ws)$'
+            --no-tests=error `
+            -R '^(test_zmp_metadata|test_asio_ws|unittest_(poller|zmp_engine_controls|ws_read_completion|asio_connecter_connect_drain)(\..*)?)$'
 
       - name: Build libzlink
         shell: pwsh
