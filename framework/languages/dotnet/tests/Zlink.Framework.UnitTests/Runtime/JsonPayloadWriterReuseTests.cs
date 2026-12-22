@@ -92,7 +92,9 @@ public sealed class JsonPayloadWriterReuseTests
         }
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
-        Assert.True(allocated < 256 * 1024, $"Allocated {allocated} bytes after warmup.");
+        // A new Utf8JsonWriter costs at least 120 bytes per call (120,000 here), so the limit
+        // has to stay well below that for this test to notice a writer that is not reused.
+        Assert.True(allocated < 32 * 1024, $"Allocated {allocated} bytes after warmup.");
     }
 
     private sealed record SmallPayload(int Id, string Name);
