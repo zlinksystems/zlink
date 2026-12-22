@@ -380,8 +380,7 @@ internal sealed class ZLinkSpotActivationDispatcher
         // handler.
         var replyParts = ZLinkSpotReplyEnvelope.EncodeErrorParts(
             channelName,
-            header.MessageName,
-            header.CorrelationId,
+            header,
             exception,
             forceFrameworkOrigin: true
         );
@@ -472,8 +471,7 @@ internal sealed class ZLinkSpotActivationDispatcher
 #pragma warning restore CS8524
                 var reply = ZLinkSpotReplyEnvelope.EncodeErrorParts(
                     channelName,
-                    header.MessageName,
-                    header.CorrelationId,
+                    header,
                     new ZLinkFrameworkException(errorKind, message)
                     {
                         Origin = ZLinkErrorOrigin.Framework,
@@ -557,8 +555,7 @@ internal sealed class ZLinkSpotActivationDispatcher
                 //  (zlink.origin marker on the error reply).
                 var reply = ZLinkSpotReplyEnvelope.EncodeErrorParts(
                     channelName,
-                    header.MessageName,
-                    header.CorrelationId,
+                    header,
                     new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.Unavailable,
                         "SPOT relocation ingress hold is full or sealed.",
@@ -600,8 +597,7 @@ internal sealed class ZLinkSpotActivationDispatcher
                 //  (zlink.origin marker on the error reply).
                 var reply = ZLinkSpotReplyEnvelope.EncodeErrorParts(
                     channelName,
-                    header.MessageName,
-                    header.CorrelationId,
+                    header,
                     new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.InvalidOperation,
                         "The Spot Message Follow route is stale."
@@ -678,8 +674,7 @@ internal sealed class ZLinkSpotActivationDispatcher
                 received,
                 ZLinkSpotReplyEnvelope.EncodeErrorParts(
                     channelName,
-                    header.MessageName,
-                    header.CorrelationId,
+                    header,
                     error,
                     forceFrameworkOrigin: true
                 )
