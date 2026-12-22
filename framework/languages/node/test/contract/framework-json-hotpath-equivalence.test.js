@@ -4,14 +4,6 @@ const test = require('node:test');
 const nodeJson = require('../../packages/framework/dist/runtime/messaging/framework-json-v1');
 const wireJson = require('../../packages/stream-wire/dist/internal/framework-json-v1');
 
-// Preserves the raw holder property before V8's pre-replacer toJSON call (for Date,
-// Buffer, and custom toJSON objects) while keeping function.toJSON output intact,
-// forcing stringifyWithSchema onto the legacy frame-based JSON.stringify path.
-function identityFrameReplacer(key, item) {
-  const raw = this[key];
-  return typeof raw === 'function' ? item : raw;
-}
-
 function captureOutcome(fn) {
   try {
     return { ok: true, value: fn() };
@@ -92,7 +84,7 @@ test('own __proto__ key retains legacy output', () => {
   assert.equal(nodeJson.stringifyFrameworkJsonV1(value, schema), '{"__proto__":1}');
 });
 
-test('stringifyWithSchema fast path and frame replacer path produce identical output and errors across all schema vectors', () => {
+test('schema encoding matches the a657162d9e outcomes across all vectors', () => {
   const nullableInt32 = { type: 'nullable', value: { type: 'int32' } };
   const deepNullableInt64 = {
     type: 'nullable',
@@ -272,7 +264,8 @@ test('stringifyWithSchema fast path and frame replacer path produce identical ou
 
     // 3. additionalProperties allowed vs rejected
     {
-      label: 'additionalProperties true projects nested bigint, bytes, boxed primitives, and array undefined',
+      label:
+        'additionalProperties true projects nested bigint, bytes, boxed primitives, and array undefined',
       schema: openPairSchema,
       make: () => ({
         a: 10,
@@ -301,7 +294,8 @@ test('stringifyWithSchema fast path and frame replacer path produce identical ou
       make: () => ({ a: 1, b: 'ok', extra: 123 })
     },
     {
-      label: 'additionalProperties false ignores unknown property whose value is undefined, function, or symbol',
+      label:
+        'additionalProperties false ignores unknown property whose value is undefined, function, or symbol',
       schema: strictPairSchema,
       make: () => ({
         a: 1,
@@ -312,12 +306,14 @@ test('stringifyWithSchema fast path and frame replacer path produce identical ou
       })
     },
     {
-      label: 'additionalProperties false keeps Date stringify error ahead of disallowed property schema error',
+      label:
+        'additionalProperties false keeps Date stringify error ahead of disallowed property schema error',
       schema: strictPairSchema,
       make: () => ({ a: 1, b: 'ok', extra: new Date(0) })
     },
     {
-      label: 'additionalProperties false keeps nested non-finite stringify error ahead of disallowed property error',
+      label:
+        'additionalProperties false keeps nested non-finite stringify error ahead of disallowed property error',
       schema: strictPairSchema,
       make: () => ({ a: 1, b: 'ok', extra: { deep: Number.NaN } })
     },
@@ -354,7 +350,8 @@ test('stringifyWithSchema fast path and frame replacer path produce identical ou
       make: () => ({ b: new Date(0) })
     },
     {
-      label: 'stringify non-finite error after undefined required key overrides missing required error',
+      label:
+        'stringify non-finite error after undefined required key overrides missing required error',
       schema: strictPairSchema,
       make: () => ({ a: undefined, b: 'ok', extra: Number.POSITIVE_INFINITY })
     },
@@ -505,7 +502,8 @@ test('stringifyWithSchema fast path and frame replacer path produce identical ou
       make: () => ({ fn: fnWithToJson })
     },
     {
-      label: 'circular structure in allowed additional property throws TypeError instead of stack overflow',
+      label:
+        'circular structure in allowed additional property throws TypeError instead of stack overflow',
       schema: openPairSchema,
       make: () => circularInAllowedExtra
     },
@@ -543,7 +541,8 @@ test('stringifyWithSchema fast path and frame replacer path produce identical ou
       })
     },
     {
-      label: 'boxed NaN serializes as null under nullable number and fails under non-nullable number',
+      label:
+        'boxed NaN serializes as null under nullable number and fails under non-nullable number',
       schema: {
         type: 'object',
         properties: {
@@ -562,7 +561,8 @@ test('stringifyWithSchema fast path and frame replacer path produce identical ou
 
     // 11. Unicode & escape-requiring strings
     {
-      label: 'Unicode, control characters, quotes, backslashes, and lone surrogates in keys and values',
+      label:
+        'Unicode, control characters, quotes, backslashes, and lone surrogates in keys and values',
       schema: {
         type: 'record',
         values: { type: 'string' }
@@ -607,25 +607,412 @@ test('stringifyWithSchema fast path and frame replacer path produce identical ou
     }
   ];
 
-  const mismatches = [];
-  for (const vector of vectors) {
-    const fastOutcome = captureOutcome(() =>
-      nodeJson.stringifyFrameworkJsonV1(vector.make(), vector.schema)
-    );
-    const frameOutcome = captureOutcome(() =>
-      nodeJson.stringifyFrameworkJsonV1(vector.make(), vector.schema, identityFrameReplacer)
-    );
-    try {
-      assert.deepEqual(fastOutcome, frameOutcome);
-    } catch {
-      mismatches.push({
-        label: vector.label,
-        fast: fastOutcome,
-        frame: frameOutcome
-      });
+  const expectedOutcomes = [
+    {
+      ok: true,
+      value: '{}'
+    },
+    {
+      ok: true,
+      value: '{}'
+    },
+    {
+      ok: true,
+      value: '{}'
+    },
+    {
+      ok: true,
+      value: '[]'
+    },
+    {
+      ok: true,
+      value:
+        '{"title":"hello","count":-42,"ratio":3.125,"ok":true,"items":[{"id":"0","tag":"Alpha","payload":"","note":null},{"id":"18446744073709551615","tag":"Beta","payload":"AQL/","note":"세계"}],"metrics":{"min":"-9223372036854775808","max":"9223372036854775807"},"chain":{"list":[null,"BwgJ",null]}}'
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: "framework-json-v1 value '$.items[0].tag' must be one of Alpha, Beta."
+    },
+    {
+      ok: true,
+      value:
+        '{"a":10,"extraObj":{"big":"-99","bytes":"AQI=","buf":"AwQF","boxedN":12,"boxedS":"wrapped","boxedB":false,"arr":["1",null,null,null,"in-arr"]}}'
+    },
+    {
+      ok: true,
+      value: '{"a":1,"__proto__":{"nested":"9","raw":"AwQ="}}'
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: "framework-json-v1 property '$.extra' is not allowed."
+    },
+    {
+      ok: true,
+      value: '{"a":1,"b":"ok"}'
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: 'framework-json-v1 does not implicitly encode Date values.'
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: 'framework-json-v1 only accepts finite JSON numbers.'
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: "framework-json-v1 required property '$.b' is missing."
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: "framework-json-v1 required property '$.b' is missing."
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: "framework-json-v1 required property '$.b' is missing."
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: "framework-json-v1 required property '$.b' is missing."
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: "framework-json-v1 required property '$.b' is missing."
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: 'framework-json-v1 does not implicitly encode Date values.'
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: 'framework-json-v1 only accepts finite JSON numbers.'
+    },
+    {
+      ok: true,
+      value: '[1,null,null,null,null,-2]'
+    },
+    {
+      ok: true,
+      value: '[1,null,3]'
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: "framework-json-v1 value '$[1]' must be an int32 JSON number."
+    },
+    {
+      ok: true,
+      value: 'null'
+    },
+    {
+      ok: true,
+      value: '"-1234567890123456789"'
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: "framework-json-v1 value '$' must be a canonical int64 decimal string."
+    },
+    {
+      ok: true,
+      value: '["","AQ==","AQI=","AQIDBA==","AQL/","AQID"]'
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: "framework-json-v1 value '$' must be canonical padded RFC 4648 base64."
+    },
+    {
+      ok: true,
+      value:
+        '{"iMin":"-9223372036854775808","iMax":"9223372036854775807","uMin":"0","uMax":"18446744073709551615"}'
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: "framework-json-v1 value '$' must be an int64 value."
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: "framework-json-v1 value '$' must be a uint64 value."
+    },
+    {
+      ok: false,
+      name: 'RangeError',
+      message: 'framework-json-v1 64-bit integer is outside the supported range.'
+    },
+    {
+      ok: false,
+      name: 'RangeError',
+      message: 'framework-json-v1 64-bit integer is outside the supported range.'
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: 'framework-json-v1 does not implicitly encode Date values.'
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: 'framework-json-v1 does not implicitly invoke custom toJSON methods.'
+    },
+    {
+      ok: true,
+      value: '{"fn":42}'
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: "framework-json-v1 value '$.fn' must be a string."
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message:
+        "Converting circular structure to JSON\n    --> starting at object with constructor 'Object'\n    --- property 'self' closes the circle"
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message:
+        "Converting circular structure to JSON\n    --> starting at object with constructor 'Object'\n    --- property 'self' closes the circle"
+    },
+    {
+      ok: true,
+      value:
+        '{"n":17,"negZero":0,"s":"boxed-str","bFalse":false,"bTrue":true,"arr":[true,false],"rec":{"k":"v"}}'
+    },
+    {
+      ok: true,
+      value: '{"okNull":null}'
+    },
+    {
+      ok: false,
+      name: 'TypeError',
+      message: "framework-json-v1 value '$' must be a finite number."
+    },
+    {
+      ok: true,
+      value:
+        '{"quote\\"key\\\\slash":"line1\\nline2\\r\\t\\b\\f\\u0000\\u001f\\"\\\\/","한글키":"한글 값 과 😃 이모지 é","separators":"  ","loneSurrogate":"\\ud800"}'
+    },
+    {
+      ok: true,
+      value: '{"0":0,"2":2,"10":10,"z":"99","a":"alpha","m":"CQg=","extraTail":true}'
     }
+  ];
+  assert.equal(vectors.length, expectedOutcomes.length);
+  for (let index = 0; index < vectors.length; index++) {
+    const vector = vectors[index];
+    assert.deepEqual(
+      captureOutcome(() => nodeJson.stringifyFrameworkJsonV1(vector.make(), vector.schema)),
+      expectedOutcomes[index],
+      vector.label
+    );
   }
-  assert.deepEqual(mismatches, []);
+});
+
+test('schema encoding reads changing getters once, including own __proto__', () => {
+  let reads = 0;
+  const value = Object.create(null);
+  Object.defineProperty(value, '__proto__', { enumerable: true, value: 0 });
+  Object.defineProperty(value, 'x', {
+    enumerable: true,
+    get() {
+      reads++;
+      return reads === 1 ? 1 : new Date(0);
+    }
+  });
+  assert.equal(
+    nodeJson.stringifyFrameworkJsonV1(value, { type: 'record', values: { type: 'int32' } }),
+    '{"__proto__":0,"x":1}'
+  );
+  assert.equal(reads, 1);
+});
+
+test('schema encoding calls replacer with the original holder and key order', () => {
+  const value = { a: 1, b: 2, c: 3 };
+  const calls = [];
+  const schema = {
+    type: 'object',
+    properties: { a: { type: 'int32' }, b: { type: 'int32' } },
+    required: ['a'],
+    additionalProperties: false
+  };
+  const encoded = nodeJson.stringifyFrameworkJsonV1(value, schema, function (key, item) {
+    calls.push([key, this === value]);
+    return key === 'a' ? item + 4 : key === 'c' ? undefined : item;
+  });
+  assert.equal(encoded, '{"a":5,"b":2}');
+  assert.deepEqual(calls, [
+    ['', false],
+    ['a', true],
+    ['b', true],
+    ['c', true]
+  ]);
+  assert.deepEqual(
+    captureOutcome(() =>
+      nodeJson.stringifyFrameworkJsonV1(value, schema, () => {
+        throw new RangeError('replacer failed');
+      })
+    ),
+    { ok: false, name: 'RangeError', message: 'replacer failed' }
+  );
+});
+
+test('schema encoding keeps serialization failures ahead of missing and type errors', () => {
+  const schema = {
+    type: 'object',
+    properties: { a: { type: 'int32' }, b: { type: 'string' } },
+    required: ['a', 'b'],
+    additionalProperties: false
+  };
+  assert.deepEqual(
+    captureOutcome(() =>
+      nodeJson.stringifyFrameworkJsonV1({ a: 'wrong', extra: new Date(0) }, schema)
+    ),
+    {
+      ok: false,
+      name: 'TypeError',
+      message: 'framework-json-v1 does not implicitly encode Date values.'
+    }
+  );
+  assert.deepEqual(
+    captureOutcome(() => nodeJson.stringifyFrameworkJsonV1({ a: 'wrong' }, schema)),
+    {
+      ok: false,
+      name: 'TypeError',
+      message: "framework-json-v1 required property '$.b' is missing."
+    }
+  );
+});
+
+test('schema errors name bracketed and empty property names like any other property', () => {
+  const int32 = { type: 'int32' };
+  const record = { type: 'record', values: int32 };
+  const nested = { type: 'record', values: record };
+  const message = (path) =>
+    `framework-json-v1 value '${path}' must be an int32 JSON number.`;
+  const vectors = [
+    [{ '[0': { b: 'x' } }, nested, message('$.[0.b')],
+    [{ '': 'x' }, record, message('$.')],
+    [{ '': { '': 'x' } }, nested, message('$..')],
+    [[{ a: 'x' }], { type: 'array', items: record }, message('$[0].a')]
+  ];
+  for (const [value, schema, expected] of vectors) {
+    assert.throws(() => nodeJson.stringifyFrameworkJsonV1(value, schema), new TypeError(expected));
+  }
+  assert.equal(nodeJson.stringifyFrameworkJsonV1({ a: { '': undefined } }, nested), '{"a":{}}');
+});
+
+test('bytes are encoded without calling Buffer.toJSON unless a replacer observes it', () => {
+  const bytes = Buffer.from([1, 2, 3]);
+  let calls = 0;
+  bytes.toJSON = () => {
+    calls++;
+    return 'seen';
+  };
+  const schema = { type: 'array', items: { type: 'bytes' } };
+  assert.equal(nodeJson.stringifyFrameworkJsonV1([bytes], schema), '["AQID"]');
+  assert.equal(calls, 0);
+});
+
+test('schema encoding retains function toJSON and raw JSON behavior', () => {
+  const fn = Object.assign(() => {}, { toJSON: () => 7 });
+  assert.equal(
+    nodeJson.stringifyFrameworkJsonV1(
+      { fn },
+      {
+        type: 'object',
+        properties: { fn: { type: 'int32' } },
+        required: ['fn']
+      }
+    ),
+    '{"fn":7}'
+  );
+  if (typeof JSON.rawJSON === 'function') {
+    assert.equal(
+      nodeJson.stringifyFrameworkJsonV1(
+        { x: JSON.rawJSON('9') },
+        {
+          type: 'object',
+          properties: { x: { type: 'int32' } },
+          required: ['x']
+        }
+      ),
+      '{"x":9}'
+    );
+  }
+});
+
+test('schema encoding calls toJSON before the user replacer', () => {
+  const calls = [];
+  const value = {
+    x: {
+      toJSON(key) {
+        calls.push(`toJSON:${key}`);
+        return 5;
+      }
+    }
+  };
+  const schema = {
+    type: 'object',
+    properties: { x: { type: 'int32' } },
+    required: ['x']
+  };
+  assert.equal(
+    nodeJson.stringifyFrameworkJsonV1(value, schema, function (key, item) {
+      calls.push(`replacer:${key}`);
+      return item;
+    }),
+    '{"x":5}'
+  );
+  assert.deepEqual(calls, ['replacer:', 'toJSON:x', 'replacer:x']);
+});
+
+test('schema encoding reports RangeError for very deep values', () => {
+  let value = 0;
+  for (let i = 0; i < 20000; i++) value = { child: value };
+  assert.equal(
+    captureOutcome(() =>
+      nodeJson.stringifyFrameworkJsonV1(value, {
+        type: 'object',
+        properties: {},
+        required: [],
+        additionalProperties: true
+      })
+    ).name,
+    'RangeError'
+  );
+});
+
+test('circular structure keeps the native message after an encoded bigint', () => {
+  const value = { a: 1n };
+  value.self = value;
+  const schema = {
+    type: 'object',
+    properties: { a: { type: 'int64' } },
+    required: ['a'],
+    additionalProperties: true
+  };
+  const outcome = captureOutcome(() => nodeJson.stringifyFrameworkJsonV1(value, schema));
+  assert.deepEqual(outcome, {
+    ok: false,
+    name: 'TypeError',
+    message:
+      "Converting circular structure to JSON\n    --> starting at object with constructor 'Object'\n    --- property 'self' closes the circle"
+  });
 });
 
 // Reference oracle replicating the exact baseline sticky regex scanner + JSON.parse pipeline
@@ -713,8 +1100,16 @@ test('scanNumber matches legacy NUMBER_TOKEN_PATTERN acceptance, rejection, erro
     ['lowercase positive exponent 1e+5', '1e+5', { accept: true }],
     ['bare minus -', '-', { accept: false, error: 'SyntaxError' }],
     ['309-digit integer overflow (9*309)', '9'.repeat(309), { accept: false, error: 'TypeError' }],
-    ['309-digit negative integer overflow', `-${'9'.repeat(309)}`, { accept: false, error: 'TypeError' }],
-    ['309-digit integer above MAX_VALUE (2e308)', `2${'0'.repeat(308)}`, { accept: false, error: 'TypeError' }],
+    [
+      '309-digit negative integer overflow',
+      `-${'9'.repeat(309)}`,
+      { accept: false, error: 'TypeError' }
+    ],
+    [
+      '309-digit integer above MAX_VALUE (2e308)',
+      `2${'0'.repeat(308)}`,
+      { accept: false, error: 'TypeError' }
+    ],
     ['309-digit integer below MAX_VALUE (1e308)', `1${'0'.repeat(308)}`, { accept: true }],
     ['308-digit integer (9*308)', '9'.repeat(308), { accept: true }],
     ['308-digit negative integer (-9*308)', `-${'9'.repeat(308)}`, { accept: true }],
@@ -723,7 +1118,11 @@ test('scanNumber matches legacy NUMBER_TOKEN_PATTERN acceptance, rejection, erro
     ['1e309 overflow', '1e309', { accept: false, error: 'TypeError' }],
     ['-1e309 overflow', '-1e309', { accept: false, error: 'TypeError' }],
     ['large fractional part', `0.${'0'.repeat(500)}1`, { accept: true }],
-    ['307-digit int with large fractional part', `${'9'.repeat(307)}.${'9'.repeat(500)}`, { accept: true }],
+    [
+      '307-digit int with large fractional part',
+      `${'9'.repeat(307)}.${'9'.repeat(500)}`,
+      { accept: true }
+    ],
     [
       '309-digit int at MAX_VALUE rounding finite with large fractional part',
       `17976931348623158${'0'.repeat(292)}.${'9'.repeat(200)}`,
@@ -812,14 +1211,11 @@ test('scanner key Set handling isolates deep nesting, consecutive parses, and po
 
   // Inner duplicate detected with exact path via onDuplicateProperty
   const observedDuplicates = [];
-  wireJson.parseFrameworkJsonV1(
-    '{"a":{"b":[{"c":1,"c":2}]}}',
-    {
-      onDuplicateProperty(name, path) {
-        observedDuplicates.push({ name, path });
-      }
+  wireJson.parseFrameworkJsonV1('{"a":{"b":[{"c":1,"c":2}]}}', {
+    onDuplicateProperty(name, path) {
+      observedDuplicates.push({ name, path });
     }
-  );
+  });
   assert.deepEqual(observedDuplicates, [{ name: 'c', path: ['a', 'b', '[]'] }]);
 
   // Schema with >32 properties (indices 32+ have mask === 0 and use the name Set)
@@ -838,7 +1234,8 @@ test('scanner key Set handling isolates deep nesting, consecutive parses, and po
   const validManyJson = `{${manyPayloadEntries.join(',')}}`;
   assert.equal(wireJson.parseFrameworkJsonV1(validManyJson, {}, manySchema).p39, 39);
   assert.throws(
-    () => wireJson.parseFrameworkJsonV1(`{${manyPayloadEntries.join(',')},"p35":99}`, {}, manySchema),
+    () =>
+      wireJson.parseFrameworkJsonV1(`{${manyPayloadEntries.join(',')},"p35":99}`, {}, manySchema),
     new SyntaxError("framework-json-v1 duplicate property 'p35'.")
   );
 
@@ -859,14 +1256,8 @@ test('scanner key Set handling isolates deep nesting, consecutive parses, and po
     () => wireJson.parseFrameworkJsonV1('{"poisonDup":1,"keep":2,"poisonDup":3}'),
     SyntaxError
   );
-  assert.throws(
-    () => wireJson.parseFrameworkJsonV1('{"poisonInf":1e309}'),
-    TypeError
-  );
-  assert.throws(
-    () => wireJson.parseFrameworkJsonV1('{"poisonSyntax":invalid}'),
-    SyntaxError
-  );
+  assert.throws(() => wireJson.parseFrameworkJsonV1('{"poisonInf":1e309}'), TypeError);
+  assert.throws(() => wireJson.parseFrameworkJsonV1('{"poisonSyntax":invalid}'), SyntaxError);
   assert.throws(
     () =>
       wireJson.parseFrameworkJsonV1('{"poisonCallback":1,"next":2}', {

@@ -854,6 +854,34 @@ var ZlinkStreamConnectorBundle = (() => {
   var UNSIGNED_64_MAX = (1n << 64n) - 1n;
   var booleanValueOf = Boolean.prototype.valueOf;
   var apply = Reflect.apply;
+  var numberValueOf = Number.prototype.valueOf;
+  var stringValueOf = String.prototype.valueOf;
+  var browserPrimitiveBrands = {
+    isNumberObject: (value) => {
+      try {
+        apply(numberValueOf, value, []);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    isStringObject: (value) => {
+      try {
+        apply(stringValueOf, value, []);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    isBooleanObject: (value) => {
+      try {
+        apply(booleanValueOf, value, []);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  };
   var stringifyFrameworkJsonV1 = createFrameworkJsonV1Stringifier(encodeBase64);
   function createFrameworkJsonV1Stringifier(encodeBytes, primitiveBrands) {
     function frameworkJsonV1Replacer(key, item) {
@@ -864,7 +892,13 @@ var ZlinkStreamConnectorBundle = (() => {
         throw new TypeError("framework-json-v1 payload is not a JSON value.");
       }
       if (schema !== void 0) {
-        return primitiveBrands === void 0 ? stringifyAndValidate(value, schema, encodeBytes, replacer, frameworkJsonV1Replacer) : stringifyWithSchema(value, schema, encodeBytes, replacer, primitiveBrands);
+        return stringifyWithSchema(
+          value,
+          schema,
+          encodeBytes,
+          replacer,
+          primitiveBrands != null ? primitiveBrands : browserPrimitiveBrands
+        );
       }
       return stringifyProjectedJson(value, encodeBytes, replacer, frameworkJsonV1Replacer);
     };
@@ -872,268 +906,122 @@ var ZlinkStreamConnectorBundle = (() => {
   function stringifyProjectedJson(value, encodeBytes, replacer, defaultReplacer) {
     return replacer === void 0 ? JSON.stringify(value, defaultReplacer) : stringifyWithReplacer(value, replacer, encodeBytes);
   }
-  function stringifyAndValidate(value, schema, encodeBytes, replacer, defaultReplacer) {
-    const encoded = stringifyProjectedJson(value, encodeBytes, replacer, defaultReplacer);
-    visitJsonWireValue(JSON.parse(encoded), schema, "$");
-    return encoded;
-  }
   function stringifyWithReplacer(value, replacer, encodeBytes) {
     return JSON.stringify(value, function(key, item) {
       const transformed = replacer.call(this, key, item);
       return frameworkJsonV1Value(transformed, transformed, encodeBytes);
     });
   }
-  var NEEDS_REPLACER_FALLBACK = Symbol("needs-replacer-fallback");
-  var MAX_FAST_PROJECT_DEPTH = 64;
-  function hasCallableToJsonOnFunction(value) {
-    return typeof value === "function" && typeof value.toJSON === "function";
-  }
-  function projectForStringifyWithSchema(value, schema, encodeBytes, primitiveBrands, depth) {
-    if (depth > MAX_FAST_PROJECT_DEPTH || (isRawJson == null ? void 0 : isRawJson(value)) === true || hasCallableToJsonOnFunction(value)) {
-      return NEEDS_REPLACER_FALLBACK;
-    }
-    const projected = unboxJsonPrimitive(
-      frameworkJsonV1Value(value, value, encodeBytes),
-      primitiveBrands
-    );
-    const omitted = projected === void 0 || typeof projected === "function" || typeof projected === "symbol";
-    let expected = schema;
-    const wireValue = jsonWireValue(projected, omitted);
-    while (expected.type === "nullable" && wireValue !== null) expected = expected.value;
-    if (expected.type === "nullable") return projected;
-    if (!isValidJsonWireValue(wireValue, expected)) return NEEDS_REPLACER_FALLBACK;
-    switch (expected.type) {
-      case "array": {
-        const input = projected;
-        const copy = new Array(input.length);
-        for (let index = 0; index < input.length; index++) {
-          const rawItem = input[index];
-          const nextItem = projectForStringifyWithSchema(
-            rawItem,
-            expected.items,
-            encodeBytes,
-            primitiveBrands,
-            depth + 1
-          );
-          if (nextItem === NEEDS_REPLACER_FALLBACK) return NEEDS_REPLACER_FALLBACK;
-          if (index in input) copy[index] = nextItem;
-        }
-        return copy;
-      }
-      case "record": {
-        const input = projected;
-        const copy = {};
-        for (const name in input) {
-          if (!Object.prototype.hasOwnProperty.call(input, name)) continue;
-          if (name === "__proto__") return NEEDS_REPLACER_FALLBACK;
-          const rawItem = input[name];
-          if (hasCallableToJsonOnFunction(rawItem)) return NEEDS_REPLACER_FALLBACK;
-          if (rawItem === void 0 || typeof rawItem === "function" || typeof rawItem === "symbol") {
-            continue;
-          }
-          const nextItem = projectForStringifyWithSchema(
-            rawItem,
-            expected.values,
-            encodeBytes,
-            primitiveBrands,
-            depth + 1
-          );
-          if (nextItem === NEEDS_REPLACER_FALLBACK) return NEEDS_REPLACER_FALLBACK;
-          copy[name] = nextItem;
-        }
-        return copy;
-      }
-      case "object": {
-        const input = projected;
-        const properties = expected.properties;
-        const required = expected.required;
-        const copy = {};
-        for (let index = 0; index < required.length; index++) {
-          const name = required[index];
-          if (!Object.prototype.propertyIsEnumerable.call(input, name)) {
-            return NEEDS_REPLACER_FALLBACK;
-          }
-        }
-        for (const name in input) {
-          if (!Object.prototype.hasOwnProperty.call(input, name)) continue;
-          if (name === "__proto__") return NEEDS_REPLACER_FALLBACK;
-          const rawItem = input[name];
-          if (hasCallableToJsonOnFunction(rawItem)) return NEEDS_REPLACER_FALLBACK;
-          if (rawItem === void 0 || typeof rawItem === "function" || typeof rawItem === "symbol") {
-            if (required.includes(name)) return NEEDS_REPLACER_FALLBACK;
-            continue;
-          }
-          const hasPropertySchema = Object.prototype.hasOwnProperty.call(properties, name);
-          const propertySchema = hasPropertySchema ? properties[name] : void 0;
-          if (!hasPropertySchema || propertySchema === void 0) {
-            if (expected.additionalProperties === false) {
-              return NEEDS_REPLACER_FALLBACK;
-            }
-            const nextUnknown = projectWithoutSchema(
-              rawItem,
-              encodeBytes,
-              primitiveBrands,
-              depth + 1
-            );
-            if (nextUnknown === NEEDS_REPLACER_FALLBACK) return NEEDS_REPLACER_FALLBACK;
-            copy[name] = nextUnknown;
-            continue;
-          }
-          const nextItem = projectForStringifyWithSchema(
-            rawItem,
-            propertySchema,
-            encodeBytes,
-            primitiveBrands,
-            depth + 1
-          );
-          if (nextItem === NEEDS_REPLACER_FALLBACK) return NEEDS_REPLACER_FALLBACK;
-          copy[name] = nextItem;
-        }
-        return copy;
-      }
-      default:
-        return projected;
-    }
-  }
-  function projectWithoutSchema(value, encodeBytes, primitiveBrands, depth) {
-    if (depth > MAX_FAST_PROJECT_DEPTH || (isRawJson == null ? void 0 : isRawJson(value)) === true || hasCallableToJsonOnFunction(value)) {
-      return NEEDS_REPLACER_FALLBACK;
-    }
-    const projected = unboxJsonPrimitive(
-      frameworkJsonV1Value(value, value, encodeBytes),
-      primitiveBrands
-    );
-    if (projected === null || typeof projected !== "object") return projected;
-    if (Array.isArray(projected)) {
-      const copy2 = new Array(projected.length);
-      for (let index = 0; index < projected.length; index++) {
-        const rawItem = projected[index];
-        const nextItem = projectWithoutSchema(rawItem, encodeBytes, primitiveBrands, depth + 1);
-        if (nextItem === NEEDS_REPLACER_FALLBACK) return NEEDS_REPLACER_FALLBACK;
-        if (index in projected) copy2[index] = nextItem;
-      }
-      return copy2;
-    }
-    const input = projected;
-    const copy = {};
-    for (const name in input) {
-      if (!Object.prototype.hasOwnProperty.call(input, name)) continue;
-      if (name === "__proto__") return NEEDS_REPLACER_FALLBACK;
-      const rawItem = input[name];
-      if (hasCallableToJsonOnFunction(rawItem)) return NEEDS_REPLACER_FALLBACK;
-      if (rawItem === void 0 || typeof rawItem === "function" || typeof rawItem === "symbol") {
-        continue;
-      }
-      const nextItem = projectWithoutSchema(rawItem, encodeBytes, primitiveBrands, depth + 1);
-      if (nextItem === NEEDS_REPLACER_FALLBACK) return NEEDS_REPLACER_FALLBACK;
-      copy[name] = nextItem;
-    }
-    return copy;
-  }
   function stringifyWithSchema(value, schema, encodeBytes, replacer, primitiveBrands) {
-    if (replacer === void 0) {
-      const prepared = projectForStringifyWithSchema(value, schema, encodeBytes, primitiveBrands, 0);
-      if (prepared !== NEEDS_REPLACER_FALLBACK) {
-        const encoded2 = JSON.stringify(prepared);
-        if (encoded2 === void 0) throw new SyntaxError('"undefined" is not valid JSON');
-        return encoded2;
-      }
-    }
-    let frame;
+    const root = { "": value };
+    const ancestors = [];
+    const keys = [];
     let error;
-    function finishFrame(current) {
-      var _a, _b;
-      if (((_a = current.schema) == null ? void 0 : _a.type) === "object") {
-        for (const name of current.schema.required) {
-          if (!current.seen.has(name)) {
-            current.error = requiredPropertyError(current.path, name);
-            break;
-          }
-        }
+    function path(key) {
+      let result = "$";
+      for (let index = 0; index < ancestors.length; index++) {
+        const name = index < keys.length ? keys[index] : key;
+        if (name !== void 0) result += Array.isArray(ancestors[index]) ? `[${name}]` : `.${name}`;
       }
-      const parent = current.parent;
-      if (parent === void 0) error = current.error;
-      else (_b = parent.error) != null ? _b : parent.error = current.error;
-      return parent;
+      return result;
     }
-    const encoded = JSON.stringify(value, function(key, item) {
-      var _a;
-      const transformed = replacer === void 0 ? item : replacer.call(this, key, item);
-      const source = replacer === void 0 ? this[key] : transformed;
+    function visit(holder, key, expected) {
+      const isRoot = holder === root;
+      const source = holder[key];
+      let item = source;
+      if (source !== null && (typeof source === "object" || typeof source === "function" || typeof source === "bigint") && // Bytes are encoded from the source, so Buffer.toJSON's array matters only to a replacer.
+      (replacer !== void 0 || !(source instanceof Uint8Array))) {
+        const toJSON = source.toJSON;
+        if (typeof toJSON === "function") item = toJSON.call(source, key);
+      }
+      const transformed = replacer === void 0 ? item : replacer.call(holder, key, item);
       const projected = unboxJsonPrimitive(
-        frameworkJsonV1Value(source, transformed, encodeBytes),
+        frameworkJsonV1Value(replacer === void 0 ? source : transformed, transformed, encodeBytes),
         primitiveBrands
       );
-      while (frame !== void 0 && frame.holder !== this) frame = finishFrame(frame);
       const raw = (isRawJson == null ? void 0 : isRawJson(projected)) === true;
       const omitted = projected === void 0 || typeof projected === "function" || typeof projected === "symbol";
-      const holderSchema = frame == null ? void 0 : frame.schema;
-      let expected;
-      let path = "$";
-      let failure;
-      let container;
-      if (frame === void 0) {
-        expected = schema;
-      } else if (frame.error === void 0 || (holderSchema == null ? void 0 : holderSchema.type) === "object") {
-        switch (holderSchema == null ? void 0 : holderSchema.type) {
-          case "array":
-            path = `${frame.path}[${key}]`;
-            expected = holderSchema.items;
-            break;
-          case "record":
-            if (!omitted) {
-              path = `${frame.path}.${key}`;
-              expected = holderSchema.values;
-            }
-            break;
-          case "object":
-            if (!omitted) {
-              frame.seen.add(key);
-              if (frame.error === void 0) {
-                path = `${frame.path}.${key}`;
-                const property = Object.prototype.hasOwnProperty.call(
-                  holderSchema.properties,
-                  key
-                ) ? holderSchema.properties[key] : void 0;
-                expected = property;
-                if (property === void 0 && holderSchema.additionalProperties === false) {
-                  failure = additionalPropertyError(path);
-                }
-              }
-            }
-            break;
-        }
-      }
-      if (expected !== void 0) {
-        const wireValue = raw ? readRawJsonScalar(projected.rawJSON) : jsonWireValue(projected, omitted);
-        try {
-          while (expected.type === "nullable" && wireValue !== null) expected = expected.value;
-          if (expected.type !== "nullable") validateJsonWireValue(wireValue, expected, path);
-          if (expected.type === "array" || expected.type === "record" || expected.type === "object") {
-            container = expected;
+      const wireValue = raw ? readRawJsonScalar(projected.rawJSON) : jsonWireValue(projected, omitted);
+      let current = omitted && !isRoot && !Array.isArray(holder) ? void 0 : expected;
+      if (current !== void 0) {
+        while (current.type === "nullable" && wireValue !== null) current = current.value;
+        if (current.type !== "nullable") {
+          const failure = checkJsonWireValue(wireValue, current);
+          if (failure !== void 0 && error === void 0) {
+            const description = failure === ENUM_WIRE_FAILURE ? `one of ${current.names.join(", ")}` : failure;
+            error = new TypeError(
+              `framework-json-v1 value '${isRoot ? "$" : path(key)}' must be ${description}.`
+            );
           }
-        } catch (cause) {
-          failure = cause;
         }
       }
-      if (typeof projected === "object" && projected !== null && !raw) {
-        frame = {
-          holder: projected,
-          parent: frame,
-          schema: container,
-          path,
-          seen: (container == null ? void 0 : container.type) === "object" ? /* @__PURE__ */ new Set() : void 0,
-          error: failure
-        };
-      } else if (frame === void 0) {
-        error = failure;
-      } else {
-        (_a = frame.error) != null ? _a : frame.error = failure;
+      if (raw || projected === null || typeof projected !== "object") return projected;
+      if (ancestors.includes(projected)) {
+        JSON.stringify(
+          value,
+          (_key, item2) => typeof item2 === "bigint" ? item2.toString(10) : item2
+        );
+        throw new TypeError("Converting circular structure to JSON");
       }
-      return projected;
-    });
+      ancestors.push(projected);
+      if (!isRoot) keys.push(key);
+      const priorError = error;
+      error = void 0;
+      let copy;
+      if (Array.isArray(projected)) {
+        const array = new Array(projected.length);
+        const itemSchema = (current == null ? void 0 : current.type) === "array" ? current.items : void 0;
+        for (let index = 0; index < projected.length; index++) {
+          const name = String(index);
+          array[index] = visit(projected, name, itemSchema);
+        }
+        copy = array;
+      } else {
+        const object = {};
+        const objectSchema = (current == null ? void 0 : current.type) === "object" ? current : void 0;
+        const recordSchema = (current == null ? void 0 : current.type) === "record" ? current.values : void 0;
+        for (const name in projected) {
+          if (!Object.prototype.hasOwnProperty.call(projected, name)) continue;
+          const propertySchema = objectSchema === void 0 || !Object.prototype.hasOwnProperty.call(objectSchema.properties, name) ? void 0 : objectSchema.properties[name];
+          const next = visit(
+            projected,
+            name,
+            propertySchema != null ? propertySchema : recordSchema
+          );
+          if (next !== void 0 && typeof next !== "function" && typeof next !== "symbol") {
+            if (name === "__proto__") {
+              Object.defineProperty(object, name, {
+                value: next,
+                enumerable: true,
+                configurable: true,
+                writable: true
+              });
+            } else {
+              object[name] = next;
+            }
+            if ((objectSchema == null ? void 0 : objectSchema.additionalProperties) === false && propertySchema === void 0 && error === void 0) {
+              error = additionalPropertyError(path(name));
+            }
+          }
+        }
+        if (objectSchema !== void 0) {
+          for (const name of objectSchema.required) {
+            if (!Object.prototype.hasOwnProperty.call(object, name)) {
+              error = requiredPropertyError(path(), name);
+              break;
+            }
+          }
+        }
+        copy = object;
+      }
+      ancestors.pop();
+      if (!isRoot) keys.pop();
+      error = priorError != null ? priorError : error;
+      return copy;
+    }
+    const prepared = visit(root, "", schema);
+    const encoded = JSON.stringify(prepared);
     if (encoded === void 0) throw new SyntaxError('"undefined" is not valid JSON');
-    while (frame !== void 0) frame = finishFrame(frame);
     if (error !== void 0) throw error;
     return encoded;
   }
@@ -1238,9 +1126,6 @@ var ZlinkStreamConnectorBundle = (() => {
       return signed ? "an int64 value" : "a uint64 value";
     }
     return void 0;
-  }
-  function isValidJsonWireValue(value, schema) {
-    return checkJsonWireValue(value, schema) === void 0;
   }
   function validateJsonWireValue(value, schema, path) {
     const failure = checkJsonWireValue(value, schema);
