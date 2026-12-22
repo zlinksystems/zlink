@@ -7,6 +7,7 @@ namespace
 const int event_timeout_ms = 2000;
 const char payload = 'x';
 void *monitor = NULL;
+void *peer_monitor = NULL;
 fd_t network_peer = retired_fd;
 
 void *open_stream ()
@@ -33,6 +34,13 @@ zlink_socket_monitor_event_t next_event (void *monitor_)
     TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, zlink_socket_monitor_recv (
       monitor_, &event, ZLINK_RECV_FLAGS_DONTWAIT));
     return event;
+}
+
+void assert_identifies_peer (const zlink_routing_id_t &peer_rid_,
+                             const zlink_socket_monitor_event_t &event_)
+{
+    TEST_ASSERT_EQUAL_UINT (peer_rid_.size, event_.routing_id.size);
+    TEST_ASSERT_EQUAL_MEMORY (peer_rid_.data, event_.routing_id.data, peer_rid_.size);
 }
 
 zlink_socket_monitor_event_t assert_single_ready (void *stream_, void *monitor_)
@@ -68,9 +76,7 @@ void assert_disconnect (void *stream_,
     const zlink_socket_monitor_event_t disconnected = next_event (monitor_);
     TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_DISCONNECTED, disconnected.event);
     TEST_ASSERT_EQUAL_UINT64 (ready_.connection_id, disconnected.connection_id);
-    TEST_ASSERT_EQUAL_UINT (ready_.routing_id.size, disconnected.routing_id.size);
-    TEST_ASSERT_EQUAL_MEMORY (ready_.routing_id.data, disconnected.routing_id.data,
-                              ready_.routing_id.size);
+    assert_identifies_peer (ready_.routing_id, disconnected);
     const zlink_socket_monitor_event_t snapshot = next_event (monitor_);
     TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_CONNECTION_READY, snapshot.event);
     TEST_ASSERT_EQUAL_UINT64 (0, snapshot.value);
@@ -116,29 +122,49 @@ void test_stream_inproc_single_ready ()
 {
     void *stream = open_stream ();
     void *peer = test_context_socket (ZLINK_SOCKET_PAIR);
-    const zlink_socket_monitor_open_options_t peer_options = {
-      ZLINK_EVENT_CONNECTION_READY, 0};
-    void *peer_monitor = zlink_socket_monitor_open (peer, &peer_options);
-    TEST_ASSERT_NOT_NULL (peer_monitor);
-
     const char *endpoint = "inproc://stream-monitor-ready";
     TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (stream, endpoint));
-    zlink_routing_id_t stream_rid = {};
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_get_routing_id (stream, &stream_rid));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (peer, endpoint));
-    const zlink_socket_monitor_event_t peer_ready = next_event (peer_monitor);
-    TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_CONNECTION_READY, peer_ready.event);
-    TEST_ASSERT_EQUAL_UINT64 (1, peer_ready.value);
-    TEST_ASSERT_EQUAL_UINT (stream_rid.size, peer_ready.routing_id.size);
-    TEST_ASSERT_EQUAL_MEMORY (stream_rid.data, peer_ready.routing_id.data,
-                              stream_rid.size);
-
     TEST_ASSERT_EQUAL_INT (1, zlink_send (peer, &payload, sizeof (payload), 0));
     const zlink_socket_monitor_event_t ready = assert_single_ready (stream, monitor);
 
-    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_monitor_close (&peer_monitor));
     test_context_socket_close_zero_linger (peer);
     assert_disconnect (stream, monitor, ready);
+}
+
+//  A monitor event's routing ID identifies the peer (core spec 06-monitoring).
+//  The 4-byte ID that STREAM assigns to this connection names the PAIR side, so
+//  it must not replace the STREAM's identity in the PAIR's own events.
+void test_stream_inproc_peer_events_identify_stream ()
+{
+    void *stream = open_stream ();
+    zlink_routing_id_t stream_rid = {};
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_get_routing_id (stream, &stream_rid));
+    const char *endpoint = "inproc://stream-peer-identity";
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (stream, endpoint));
+
+    void *peer = test_context_socket (ZLINK_SOCKET_PAIR);
+    const zlink_socket_monitor_open_options_t peer_options = {
+      ZLINK_EVENT_CONNECTION_READY | ZLINK_EVENT_DISCONNECTED, 0};
+    peer_monitor = zlink_socket_monitor_open (peer, &peer_options);
+    TEST_ASSERT_NOT_NULL (peer_monitor);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (peer, endpoint));
+
+    const zlink_socket_monitor_event_t peer_ready = next_event (peer_monitor);
+    TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_CONNECTION_READY, peer_ready.event);
+    TEST_ASSERT_EQUAL_UINT64 (1, peer_ready.value);
+    assert_identifies_peer (stream_rid, peer_ready);
+
+    //  Receiving the packet proves that STREAM has assigned its ID.
+    TEST_ASSERT_EQUAL_INT (1, zlink_send (peer, &payload, sizeof (payload), 0));
+    assert_single_ready (stream, monitor);
+    test_context_socket_close_zero_linger (stream);
+
+    const zlink_socket_monitor_event_t peer_disconnected = next_event (peer_monitor);
+    TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_DISCONNECTED, peer_disconnected.event);
+    TEST_ASSERT_EQUAL_UINT64 (peer_ready.connection_id, peer_disconnected.connection_id);
+    assert_identifies_peer (stream_rid, peer_disconnected);
+    test_context_socket_close_zero_linger (peer);
 }
 }
 
@@ -155,6 +181,8 @@ void tearDown ()
     }
     if (monitor)
         TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_monitor_close (&monitor));
+    if (peer_monitor)
+        TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_monitor_close (&peer_monitor));
     teardown_test_context ();
 }
 
@@ -165,5 +193,6 @@ int main ()
     RUN_TEST (test_stream_tcp_single_ready);
     RUN_TEST (test_stream_ipc_single_ready);
     RUN_TEST (test_stream_inproc_single_ready);
+    RUN_TEST (test_stream_inproc_peer_events_identify_stream);
     return UNITY_END ();
 }

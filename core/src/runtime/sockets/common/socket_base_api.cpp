@@ -1921,7 +1921,9 @@ void zlink::socket_base_t::pipe_peer_terminated (pipe_t *pipe_, bool drain_compl
     const uint64_t pair_generation = pipe_->get_transport_pair_generation ();
     const bool completion =
       pair_id != 0 && pipe_->get_transport_lane () == transport_lane_completion;
-    const blob_t &routing_id = pipe_->get_routing_id ();
+    // A connecting session's I/O thread may still publish the handshake ID.
+    blob_t routing_id;
+    pipe_->snapshot_routing_id (&routing_id);
     const unsigned char *routing_id_data = routing_id.data ();
     const size_t routing_id_size = routing_id.size ();
     if (pair_id != 0 && !pipe_->is_locally_initiated ()) {
@@ -1984,7 +1986,9 @@ void zlink::socket_base_t::pipe_terminated (pipe_t *pipe_)
     if (pipe_) {
         endpoint_pair = pipe_->get_endpoint_pair ();
         endpoint_pair.connection_id = pipe_->get_transport_connection_id ();
-        const blob_t &routing_id = pipe_->get_routing_id ();
+        // A connecting session's I/O thread may still publish the handshake ID.
+        blob_t routing_id;
+        pipe_->snapshot_routing_id (&routing_id);
         if (routing_id.size () > 0)
             routing_id_copy.assign (routing_id.data (), routing_id.data () + routing_id.size ());
     }
