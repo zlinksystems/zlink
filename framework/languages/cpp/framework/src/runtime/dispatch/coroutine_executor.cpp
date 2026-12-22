@@ -37,8 +37,8 @@ std::unique_ptr<coroutine_executor_t> &executor_instance ()
 // and reject submission without a use-after-free.
 std::vector<std::unique_ptr<coroutine_executor_t>> &retired_executors ()
 {
-    static std::vector<std::unique_ptr<coroutine_executor_t>> retired;
-    return retired;
+    static auto *retired = new std::vector<std::unique_ptr<coroutine_executor_t>> ();
+    return *retired;
 }
 
 std::atomic<coroutine_executor_t *> &executor_fast_path ()
