@@ -51,11 +51,17 @@ Owner가 일정 기간 작업을 받을 자격은 갱신하는 owner lease로 �
 | 계획된 relocation 진행 중 | Source는 현재 callback을 마친 뒤 새 callback 실행을 멈춘다. 대기 작업과 새 메시지는 target으로 전달·보관하고, target은 복원과 owner 변경 확정 뒤 실행을 시작한다. 실패 시점에 따라 source를 유지하거나 작업이 실패하며, 두 node가 함께 handler를 실행하지 않는다. 상세 결과는 [Relocation](37-relocation.ko.md)이 다룬다. |
 
 `Missing`은 위치 정보가 없는 상태이며, 이 상태에서만 Instance intent 메시지로 새 instance를
-만든다. 기존 `Ready` instance는 명시적 close로 위치 해제가 끝나야 `Missing`이 된다.
+만든다. 기존 `Ready` instance는 명시적 close로 위치 해제가 끝나거나, owner lease가 무효가 된 뒤 위 표의 조건으로
+해제되면 `Missing`이 된다.
 `Ready`가 되기 전의 생성 복구는 같은
 target 실행에서 이어질 수 있으며 factory가 같은 입력으로 다시 호출될 수 있다.
 생성 중 target 실행이 끝난 reservation은 해제된 뒤 `Missing`이 된다.
 따라서 factory의 외부 저장소 변경도 중복 호출을 고려해야 한다.
+
+첫 메시지의 handler가 도는 도중에 process가 끝나면 그 메시지는 다시 실행되지 않는다. Owner lease가
+무효가 되어 위치가 해제된 뒤, 다음 Instance intent 메시지가 새 instance를 만든다. Request로 보낸 쪽은
+실패나 timeout을 받고, send로 보낸 쪽은 알 수 없다. Handler가 도중까지 실행됐을 수 있으므로, 다시
+보낼 때 같은 일이 두 번 반영되지 않게 하는 것은 application의 몫이다.
 
 위치 저장소를 수동으로 비우거나 위치·세대 정보를 유실한 상황의 단일 활성은 보장 범위에
 포함하지 않는다. 그 상태를 정상적인 close나 owner 장애 복구로 취급해서는 안 된다.

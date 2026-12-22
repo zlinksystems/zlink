@@ -84,8 +84,8 @@ intent가 없는 `Closing` direct call의 결과는 [Spot 메시징 §9](06-spot
 다른 정식 lifecycle operation이 authority release를 완료한 뒤에만 resolver가 새 `Missing`
 입력을 만들 수 있다.
 
-Stored creation intent는 같은 target node·lifecycle에서 끝나지 않은 최초 cold activation operation만
-재개한다. Steady `Ready` owner 장애의 takeover나 queue recovery에 사용하지 않는다.
+Stored creation intent는 같은 target node·lifecycle에서, 그 authority의 owner lease가 유효한 동안 끝나지 않은 최초
+cold activation operation만 재개한다. Steady `Ready` owner 장애의 takeover나 queue recovery에 사용하지 않는다.
 
 이 구분이 없으면 오타 하나가 객체를 만든다. 잘못된 ID로 보낸 message가 그 ID의 객체를
 새로 만들어 버리고, 그 객체는 아무도 정리하지 않는다.

@@ -1209,9 +1209,10 @@ operation that creates a new incarnation of the same ID is an Actor `Create` or 
 Spot `GetOrCreate`, or a new message with [Instance intent](../00-foundation/02-glossary.en.md#instance-intent). When such an operation reads a
 steady `Ready` record whose owner lease is missing, has a different `LeaseGeneration`, or has
 expired, and the relocation policy registered for that type on the node that will run the new
-incarnation's factory is `Disabled`, the Location repository releases that record. A User Spot's `Closing` and
-an incomplete initial activation aren't eligible merely because their allocation is `Active`; they
-follow their own lifecycle or recovery procedures. An Actor's `Closing` is a state in which the destroy
+incarnation's factory is `Disabled`, the Location repository releases that record. A User Spot's `Closing`
+isn't eligible merely because its allocation is `Active`; it follows its own lifecycle procedure.
+**A `Ready` Instance Spot that still has an activation recovery pointer counts as a steady `Ready` for
+this release.** The same holds for "steady `Ready`" in other documents that refer to this release. An Actor's `Closing` is a state in which the destroy
 has already closed admission, so if its owner lease is missing, has a different `LeaseGeneration`, or
 has expired, it's released by the same conditional batch. In that case the relocation policy condition
 doesn't apply, and both a creating operation and a call that destroys the same generation start this
@@ -1243,8 +1244,13 @@ the same snapshot. Membership-addition commit conditions follow [Spot and Actor 
 so no membership commits to that incarnation once its lease is invalid. An expired snapshot
 discards prior pages and is read again; Store failure or an incomplete scan isn't treated as empty
 membership, and neither is a process-local list. A record that carries relocation progress
-or belongs to an aggregate, and an Instance Spot that still has an activation recovery pointer,
-aren't subject to this release and follow their own recovery procedures. The release checks, in
+or belongs to an aggregate isn't subject to this release and follows its own recovery procedure.
+A `Ready` that still has an activation recovery pointer can be released because, once the owner lease is
+invalid and the release wait has passed, the old execution can no longer change the Store, and no
+execution remains to take over the first message. After the release commits, the stored first message isn't run. The
+releasing side deletes the payload that pointer referenced only after it confirms the commit. A payload
+it fails to delete is removed when its retention ends. While the release isn't committed or its result
+is unknown, the payload isn't deleted. The release checks, in
 one batch, the same conditions as the reservation release above (authority `StoreVersion`, owner
 lease state, descriptor state, and capacity record), removes the authority together with that
 incarnation's membership, and returns the active capacity. If ended-owner members exist, the same
@@ -1485,7 +1491,11 @@ It isn't used for Actor, other Spot kinds, `Creating`, `Closing`, `Relocating`, 
 |---|---|
 | After storing payload, before recording `Creating` | Data pointed to by no location record, so it's deleted once retention ends. |
 | After recording `Creating`, before `Ready` | Follows the reservation release decision of [§6.1](#61-read-and-cas). |
-| After `Ready`, before restoring the first message | Restores starting from the first message using the stored data. No new message is received before that. |
+| After `Ready`, before removing the activation recovery pointer | The restarted host is a different execution, so it doesn't take over the first message. The record becomes `Missing` after the [§6.1](#61-read-and-cas) release. The first message's handler may not have run, may have been cut off partway, or may already have finished; in no case is it run again. |
+
+Resuming a restoration interrupted within the same execution lifecycle, while that authority's owner lease is
+valid, is defined by
+[Wire protocol §8](../02-channel-transport/06-wire-protocol.en.md#8-instance-spot-cold-activation-recovery).
 
 A steady `Ready` authority with an invalid owner lease first requests the [§6.1](#61-read-and-cas) release, and
 after the release commits, `Reserve`s from `Missing`. If an existing `Ready` authority points to
@@ -2449,12 +2459,23 @@ store record golden fixture. Each item maps to one test.
 
 - Even concurrent requests for the same ID create only one `Creating`, and only one
   target runs the factory.
+- If the process is forcibly ended while the first-message handler of an Instance Spot whose relocation policy
+  is `Disabled` is running and is then
+  restarted, the next Instance intent message for the same ID succeeds with a new `ObjectGeneration` after
+  lease expiry and the release wait. The interrupted first message isn't run again. Its stored
+  payload is deleted, or, if the deletion fails, removed after its retention ends. When the same process loses its
+  owner lease and obtains a new one, it doesn't continue the old authority, and the result is the same. While
+  the owner lease is valid, no release happens.
+- If the lease becomes invalid while the old execution's first handler is still running, the release wait
+  passes, and a new incarnation of the same ID is created, then when the old handler finishes, the completion record the old execution writes to
+  the Location Store is rejected, and the new incarnation's authority and stored first message
+  remain unchanged.
 - The [§6.1](#61-read-and-cas) ended-owner release applies the same inputs to the provider and in-memory
   repositories in all four implementations. Released inputs (a Disabled Actor, a User Spot with no members or only
   ended-owner members, a new Instance intent for a steady `Ready` Instance Spot) verify a new `ObjectGeneration`,
   return of the old allocation's capacity, and one factory execution. Inputs that break one release
   condition each (a valid lease, a type that isn't `Disabled` or isn't registered, a User Spot with a
-  member whose owner lease is valid or that is moving, members exceeding the provider's single-batch bound, a recovery pointer, a User Spot's `Closing`, an Actor `Closing` with a valid owner lease, aggregate or relocation progress, an ordinary
+  member whose owner lease is valid or that is moving, members exceeding the provider's single-batch bound, a User Spot's `Closing`, an Actor `Closing` with a valid owner lease, aggregate or relocation progress, an ordinary
   message or `Find`) verify that authority, membership, capacity, and factory execution count don't
   change. Inputs whose registered policies differ between the requesting node and the factory
   target (for an Instance, the source and the receiving target) verify that the policy comes from the

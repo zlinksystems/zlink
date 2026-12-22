@@ -53,10 +53,17 @@ or fail instead of creating a duplicate.
 
 `Missing` means there is no location record; only this state permits an Instance intent message to
 create a new instance. An existing `Ready` instance becomes `Missing` after explicit close completes
-its location release.
+its location release, or after its owner lease becomes invalid and it is released under the conditions in
+the table above.
 Recovery before `Ready` can resume within the same target lifecycle and can invoke the factory again
 with the same input. A reservation whose target lifecycle ends during creation becomes `Missing`
 after release. External store changes in a factory therefore need to account for repeated calls.
+
+If the process ends while the first message's handler is running, that message isn't run again. After
+the owner lease becomes invalid and the location is released, the next Instance intent message creates
+a new instance. A sender that used request receives a failure or timeout; a sender that used send isn't
+told. The handler may have run partway, so the application is responsible for keeping a resend from
+taking effect twice.
 
 Single activation after manually clearing the location store or losing location and generation
 records is outside this guarantee. That condition cannot be treated as normal close or owner
