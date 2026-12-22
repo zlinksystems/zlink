@@ -56,23 +56,47 @@ test('a text costs at most one JSON.parse error for unescaped control characters
   assert.equal(parse.mock.callCount(), 1);
 });
 
+// The decoder binds String.prototype.charCodeAt when its module loads.
+function loadDecoder(t, charCodeAt) {
+  const path = require.resolve('../../packages/stream-wire/dist/internal/framework-json-v1');
+  const cached = require.cache[path];
+  delete require.cache[path];
+  const mock = t.mock.method(String.prototype, 'charCodeAt', charCodeAt);
+  try {
+    return require(path);
+  } finally {
+    mock.mock.restore();
+    require.cache[path] = cached;
+  }
+}
+
 test('a long string value costs no per-character reads', (t) => {
-  const reads = (length) => {
+  const native = String.prototype.charCodeAt;
+  let reads = 0;
+  const { parseFrameworkJsonV1 } = loadDecoder(t, function (index) {
+    reads++;
+    return native.call(this, index);
+  });
+  const readsOf = (length) => {
     const body = 'x'.repeat(length);
     const text = JSON.stringify({ body });
-    const charCodeAt = t.mock.method(String.prototype, 'charCodeAt');
-    let value;
-    try {
-      value = frameworkJson.parseFrameworkJsonV1(text);
-    } finally {
-      charCodeAt.mock.restore();
-    }
-    assert.deepEqual(value, { body });
-    return charCodeAt.mock.callCount();
+    reads = 0;
+    assert.deepEqual(parseFrameworkJsonV1(text), { body });
+    return reads;
   };
 
-  // Only structural tokens and short names are read one by one, so value length does not matter.
-  assert.equal(reads(4096), reads(1024));
+  // Only structural tokens and names are read one by one, so value length does not matter.
+  assert.ok(readsOf(1024) > 0);
+  assert.equal(readsOf(4096), readsOf(1024));
+});
+
+test('decoding looks nothing up on String.prototype for each character', (t) => {
+  const charCodeAt = t.mock.method(String.prototype, 'charCodeAt');
+  const value = frameworkJson.parseFrameworkJsonV1('{"id":12345,"name":"short"}');
+  const lookups = charCodeAt.mock.callCount();
+  charCodeAt.mock.restore();
+  assert.deepEqual(value, { id: 12345, name: 'short' });
+  assert.equal(lookups, 0);
 });
 
 test('values that do not match an enum join its names once, for the reported failure', () => {

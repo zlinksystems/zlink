@@ -349,7 +349,7 @@ export function parseFrameworkJsonV1(
   reviver?: JsonReviver,
   decodeBytes: (value: string) => Uint8Array = decodeBase64
 ): unknown {
-  if (text.charCodeAt(0) === 0xfeff) {
+  if (charCodeAt(text, 0) === 0xfeff) {
     throw new SyntaxError('framework-json-v1 does not allow a UTF-8 BOM.');
   }
   const decoder = new JsonDecoder(text, options, decodeBytes);
@@ -437,6 +437,13 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
 }
 
 const hasOwn = Object.prototype.hasOwnProperty;
+
+// Bound once: a class that extends String, such as one in @redis/client, turns String.prototype into
+// a slow dictionary in V8, and then every text.charCodeAt() in a loop is a full property lookup.
+const charCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt) as (
+  text: string,
+  index: number
+) => number;
 
 type JsonObjectSchema = Extract<JsonWireSchema, { type: 'object' }>;
 
@@ -732,7 +739,7 @@ class JsonDecoder {
     const text = this.text;
     const start = this.index + 1;
     for (let index = start; index < text.length; index++) {
-      const code = text.charCodeAt(index);
+      const code = charCodeAt(text, index);
       if (code === QUOTE) {
         this.index = index + 1;
         return text.slice(start, index);
@@ -774,36 +781,36 @@ class JsonDecoder {
   private readNumber(): number {
     const text = this.text;
     const start = this.index;
-    const negative = text.charCodeAt(start) === MINUS;
+    const negative = charCodeAt(text, start) === MINUS;
     let index = negative ? start + 1 : start;
-    let code = text.charCodeAt(index);
+    let code = charCodeAt(text, index);
     if (!isDigit(code)) this.fail('JSON value');
     const digitsStart = index;
     let digits = code - 0x30;
     let scale = 1;
-    code = text.charCodeAt(++index);
+    code = charCodeAt(text, ++index);
     if (digits !== 0) {
       while (isDigit(code)) {
         digits = digits * 10 + (code - 0x30);
-        code = text.charCodeAt(++index);
+        code = charCodeAt(text, ++index);
       }
     }
     // A dot or an exponent without a digit is not part of the number; the caller rejects it.
-    if (code === 0x2e /* . */ && isDigit(text.charCodeAt(index + 1))) {
-      code = text.charCodeAt(++index);
+    if (code === 0x2e /* . */ && isDigit(charCodeAt(text, index + 1))) {
+      code = charCodeAt(text, ++index);
       do {
         digits = digits * 10 + (code - 0x30);
         scale *= 10;
-        code = text.charCodeAt(++index);
+        code = charCodeAt(text, ++index);
       } while (isDigit(code));
     }
     const digitsEnd = index;
     if (code === 0x65 /* e */ || code === 0x45 /* E */) {
-      const sign = text.charCodeAt(index + 1);
+      const sign = charCodeAt(text, index + 1);
       const exponent = sign === 0x2b /* + */ || sign === MINUS ? index + 2 : index + 1;
-      if (isDigit(text.charCodeAt(exponent))) {
+      if (isDigit(charCodeAt(text, exponent))) {
         index = exponent + 1;
-        while (isDigit(text.charCodeAt(index))) index++;
+        while (isDigit(charCodeAt(text, index))) index++;
       }
     }
     this.index = index;
@@ -831,7 +838,7 @@ class JsonDecoder {
    */
   private nextToken(): number {
     while (this.index < this.text.length) {
-      const code = this.text.charCodeAt(this.index);
+      const code = charCodeAt(this.text, this.index);
       if (code !== 0x20 && code !== 0x0a && code !== 0x0d && code !== 0x09) return code;
       this.index++;
     }
@@ -850,7 +857,7 @@ function isDigit(code: number): boolean {
 /** An odd number of backslashes before the quote escapes it. */
 function isEscaped(text: string, quote: number): boolean {
   let index = quote;
-  while (text.charCodeAt(index - 1) === BACKSLASH) index--;
+  while (charCodeAt(text, index - 1) === BACKSLASH) index--;
   return (quote - index) % 2 === 1;
 }
 
