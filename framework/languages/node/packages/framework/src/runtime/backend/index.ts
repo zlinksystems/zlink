@@ -1,7 +1,6 @@
 export * from './contracts';
 export * from './runtime-message';
 export * from './runtime-values';
-export * from './node/node-dealer-channel-client-transport';
 export * from './mesh-dispatch-pump';
 export * from './mesh-completion-table';
 export * from './mesh-actor-session-node-adapter';

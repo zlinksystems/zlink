@@ -298,26 +298,6 @@ export class ZLinkChannelOutboundOperations {
     }
   }
 
-  request<TReply>(
-    channelName: string,
-    packetName: string | undefined,
-    request: unknown,
-    timeoutMs: number | undefined,
-    signal?: AbortSignal,
-    metadata?: ReadonlyMap<string, string>,
-    onAdmitted?: () => void
-  ): Promise<TReply> {
-    return this.requestResult<TReply>(
-      channelName,
-      packetName,
-      request,
-      timeoutMs,
-      signal,
-      metadata,
-      onAdmitted
-    ).pending as Promise<TReply>;
-  }
-
   tryPublish(
     channelName: string,
     topic: string,

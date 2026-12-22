@@ -1,3 +1,4 @@
+const { clientServerTransport } = require('./helpers/client-server-transport');
 const { channelFields } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -29,7 +30,7 @@ test('class instance payload supplies packetName to channel send envelopes', asy
   });
   const client = new framework.DefaultZLinkChannelClient(
     registration,
-    new framework.ZLinkDealerChannelClientTransport(dealer)
+    clientServerTransport(dealer)
   );
 
   try {
