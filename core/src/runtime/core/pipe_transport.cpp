@@ -338,16 +338,21 @@ void zlink::pipe_t::process_pipe_term_ack ()
         peer->release_lifetime_ref ();
 
     //  Notify the user that all the references to the pipe should be dropped.
-    zlink_assert (_sink);
+    //  Only the bind-side half of an inproc connect that no bind took has none.
     // Only a locally initiated close reaches its final ack without a peer
     // term transition. Publish the logical termination exactly once in both
     // orders; owners must retire routes before inbound drain can delay release.
-    if (ack_peer) {
+    if (_sink && ack_peer) {
         _sink->pipe_peer_terminating (this);
         _sink->pipe_peer_terminated (this, true);
     }
-    _sink->pipe_terminated (this);
+    if (_sink)
+        _sink->pipe_terminated (this);
+    complete_termination ();
+}
 
+void zlink::pipe_t::complete_termination ()
+{
     // A Completion reader can still be outside the socket receive mutex after
     // pipe_terminated() returns. Mark the inbound queue terminal now and
     // delete it only when no retained reader can dereference it. This state is
@@ -391,11 +396,6 @@ void zlink::pipe_t::cleanup_inbound_pipe ()
     release_discarded_pipe_accounting (inbound, _in_physical_queue);
     LIBZLINK_DELETE (_in_pipe);
     retire_physical_queue_endpoints ();
-}
-
-void zlink::pipe_t::process_pipe_hwm (uint64_t inhwm_, uint64_t outhwm_)
-{
-    set_hwms (inhwm_, outhwm_);
 }
 
 void zlink::pipe_t::set_nodelay ()
@@ -649,28 +649,6 @@ void zlink::pipe_t::apply_peer_credit_unlocked (uint64_t msgs_read_,
         _peers_msgs_read.store (msgs_read_, std::memory_order_release);
     if (bytes_read_ > _peers_bytes_read.load (std::memory_order_acquire))
         _peers_bytes_read.store (bytes_read_, std::memory_order_release);
-}
-
-void zlink::pipe_t::send_hwms_to_peer (uint64_t inhwm_, uint64_t outhwm_)
-{
-    pipe_t *peer = NULL;
-    {
-        scoped_lock_t lock (_out_sync);
-
-        //  HWM propagation is meaningful only while both ends are still in the
-        //  steady-state data path. During async termination the peer can be in
-        //  the final ack/delete phase, so skip late updates instead of sending
-        //  pipe_hwm to a dying peer object.
-        if (_state != active)
-            return;
-
-        peer = retain_peer_snapshot_unlocked ();
-        if (!peer)
-            return;
-    }
-
-    send_pipe_hwm (peer, inhwm_, outhwm_);
-    peer->release_lifetime_ref ();
 }
 
 void zlink::pipe_t::set_endpoint_pair (zlink::endpoint_uri_pair_t endpoint_pair_)

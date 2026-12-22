@@ -8,11 +8,12 @@
 #include <vector>
 
 #include "core/options.hpp"
+#include "core/pipe.hpp"
 #include "utils/mutex.hpp"
 
 namespace zlink
 {
-class pipe_t;
+class ctx_termination_test_access_t;
 class socket_base_t;
 
 //  Information associated with inproc endpoint. Note that endpoint options
@@ -27,6 +28,27 @@ struct endpoint_t
     options_t options;
 };
 
+//  An inproc connect that waits for its bind. Until take_pending() hands it
+//  over, both pipe halves belong to the connecting socket.
+struct pending_inproc_t
+{
+    socket_base_t *connector;
+    inproc_peer_t connect_peer;
+    pipe_t *connect_pipe;
+    pipe_t *bind_pipe;
+};
+
+//  What the bind side sends to the connecting socket after it took the
+//  connection. `application` carries the lifetime reference take_pending()
+//  retained; `completion` is NULL unless the peers use two lanes.
+struct inproc_accepted_t
+{
+    pipe_t *application;
+    pipe_t *completion;
+    unsigned char lane_count;
+    inproc_peer_t bind_peer;
+};
+
 class ctx_inproc_registry_t
 {
   public:
@@ -36,40 +58,26 @@ class ctx_inproc_registry_t
     int unregister_endpoint (const std::string &addr_, const socket_base_t *socket_);
     void unregister_endpoints (const socket_base_t *socket_);
     endpoint_t find_endpoint (const char *addr_);
-    bool pend_connection (const std::string &addr_, const endpoint_t &endpoint_, pipe_t **pipes_);
-    void connect_pending (const char *addr_, socket_base_t *bind_socket_);
-    bool has_pending_for_socket (const std::string &addr_, const socket_base_t *socket_) const;
-    size_t materialize_pending (const std::string &addr_,
-                                const socket_base_t *socket_,
-                                socket_base_t *bind_socket_);
-    void collect_pending_addresses (std::vector<std::string> *out_) const;
+    //  Parks a connect. If a bind registered the address after the connector's
+    //  find_endpoint(), nothing is parked and that endpoint is returned the
+    //  way find_endpoint() returns it.
+    endpoint_t pend_connection (const char *addr_, const pending_inproc_t &pending_);
+    //  Hands the pending connects of one address to owner_. One hold of _sync
+    //  removes the entries, sends every later command for the bind-side halves
+    //  to owner_ and pins the connecting halves, so a disconnect or close of
+    //  the connector comes entirely before or entirely after it. A bind takes
+    //  every connector's entries (NULL); a connector that gives up its wait
+    //  takes its own and stays their owner.
+    void take_pending (const std::string &addr_,
+                       const socket_base_t *connector_,
+                       const socket_base_t *owner_,
+                       std::vector<pending_inproc_t> *out_);
 
   private:
-    struct pending_connection_t
-    {
-        pending_connection_t ();
-        pending_connection_t (const endpoint_t &endpoint_,
-                              pipe_t *connect_pipe_,
-                              pipe_t *bind_pipe_);
-
-        endpoint_t endpoint;
-        pipe_t *connect_pipe;
-        pipe_t *bind_pipe;
-    };
-
-    enum side
-    {
-        connect_side,
-        bind_side
-    };
-
-    static void connect_inproc_sockets (socket_base_t *bind_socket_,
-                                        const options_t &bind_options_,
-                                        const pending_connection_t &pending_connection_,
-                                        side side_);
+    friend class ctx_termination_test_access_t;
 
     typedef std::map<std::string, endpoint_t> endpoints_t;
-    typedef std::multimap<std::string, pending_connection_t> pending_connections_t;
+    typedef std::multimap<std::string, pending_inproc_t> pending_connections_t;
 
     mutable recursive_mutex_t _sync;
     endpoints_t _endpoints;

@@ -490,6 +490,95 @@ void test_same_endpoint_inproc_reconnects ()
     test_context_socket_close_zero_linger (server);
 }
 
+//  A connect that came before its bind becomes ready although the application
+//  never calls that socket again. Reading the connection row and the monitor
+//  does not process socket commands.
+struct inproc_pattern_t
+{
+    zlink_socket_type_t connector;
+    zlink_socket_type_t binder;
+};
+const inproc_pattern_t inproc_patterns[] = {
+  {ZLINK_SOCKET_PAIR, ZLINK_SOCKET_PAIR},     {ZLINK_SOCKET_SUB, ZLINK_SOCKET_PUB},
+  {ZLINK_SOCKET_PUB, ZLINK_SOCKET_SUB},       {ZLINK_SOCKET_XSUB, ZLINK_SOCKET_XPUB},
+  {ZLINK_SOCKET_XPUB, ZLINK_SOCKET_XSUB},     {ZLINK_SOCKET_DEALER, ZLINK_SOCKET_DEALER},
+  {ZLINK_SOCKET_DEALER, ZLINK_SOCKET_ROUTER}, {ZLINK_SOCKET_ROUTER, ZLINK_SOCKET_DEALER},
+  {ZLINK_SOCKET_ROUTER, ZLINK_SOCKET_ROUTER}};
+
+void test_idle_inproc_connector_row_becomes_connected ()
+{
+    for (const inproc_pattern_t &pattern : inproc_patterns) {
+        void *client = test_context_socket (pattern.connector);
+        void *server = test_context_socket (pattern.binder);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (client, "inproc://idle-row"));
+        TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (server, "inproc://idle-row"));
+        const auto end = std::chrono::steady_clock::now () + std::chrono::seconds (3);
+        while (snapshot (client).state != ZLINK_CONNECTION_CONNECTED
+               && std::chrono::steady_clock::now () < end)
+            msleep (1);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECTION_CONNECTED, snapshot (client).state);
+        test_context_socket_close_zero_linger (client);
+        test_context_socket_close_zero_linger (server);
+    }
+}
+
+void test_idle_inproc_connector_wakes_pollconnect ()
+{
+    for (const inproc_pattern_t &pattern : inproc_patterns) {
+        void *client = test_context_socket (pattern.connector);
+        void *server = test_context_socket (pattern.binder);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (client, "inproc://idle-poll"));
+        // Reading the row consumes the change that connect itself made.
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECTION_CONNECTING, snapshot (client).state);
+        TEST_ASSERT_EQUAL_INT (0, ready (client));
+        void *poller = zlink_poller_new ();
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                               zlink_poller_add (poller, client, client, ZLINK_POLLCONNECT));
+        zlink_poller_event_t event = {};
+        int count = 0;
+        std::thread waiter ([&] {
+            zlink_config_result_t error;
+            count = zlink_poller_wait (poller, &event, 1, 3000, &error);
+        });
+        const int bind_rc = zlink_bind (server, "inproc://idle-poll");
+        waiter.join ();
+        TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, bind_rc);
+        TEST_ASSERT_EQUAL_INT (1, count);
+        TEST_ASSERT_TRUE (event.events & ZLINK_POLLCONNECT);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECTION_CONNECTED, snapshot (client).state);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_poller_destroy (&poller));
+        test_context_socket_close_zero_linger (client);
+        test_context_socket_close_zero_linger (server);
+    }
+}
+
+void test_idle_inproc_connector_reports_ready ()
+{
+    for (const inproc_pattern_t &pattern : inproc_patterns) {
+        void *client = test_context_socket (pattern.connector);
+        void *server = test_context_socket (pattern.binder);
+        zlink_socket_monitor_open_options_t options = {};
+        options.events = ZLINK_EVENT_CONNECTION_READY;
+        void *monitor = zlink_socket_monitor_open (client, &options);
+        TEST_ASSERT_NOT_NULL (monitor);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (client, "inproc://idle-ready"));
+        TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (server, "inproc://idle-ready"));
+        zlink_monitor_event_t event = {};
+        zlink_recv_result_t rc = ZLINK_RECV_NO_DATA;
+        for (int i = 0; i != 3000 && rc == ZLINK_RECV_NO_DATA; ++i) {
+            rc = zlink_socket_monitor_recv (monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT);
+            if (rc == ZLINK_RECV_NO_DATA)
+                msleep (1);
+        }
+        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
+        TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_CONNECTION_READY, event.event);
+        TEST_ASSERT_TRUE (event.flags & ZLINK_MONITOR_EVENT_FLAG_CONNECTION_READY_EDGE);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_monitor_close (&monitor));
+        test_context_socket_close_zero_linger (client);
+        test_context_socket_close_zero_linger (server);
+    }
+}
+
 void test_context_shutdown ()
 {
     void *context = zlink_ctx_new ();
@@ -541,6 +630,9 @@ int main ()
     RUN_TEST (test_same_endpoint_tcp_calls);
     RUN_TEST (test_same_endpoint_inproc_physical_connections);
     RUN_TEST (test_same_endpoint_inproc_reconnects);
+    RUN_TEST (test_idle_inproc_connector_row_becomes_connected);
+    RUN_TEST (test_idle_inproc_connector_wakes_pollconnect);
+    RUN_TEST (test_idle_inproc_connector_reports_ready);
     RUN_TEST (test_arena_and_registration_after_change);
     return UNITY_END ();
 }

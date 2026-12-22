@@ -35,6 +35,9 @@
 namespace zlink
 {
 class ctx_t;
+struct endpoint_t;
+struct inproc_accepted_t;
+struct pending_inproc_t;
 class msg_t;
 class pipe_t;
 class io_thread_t;
@@ -786,16 +789,13 @@ class socket_base_t : public own_t,
       transport_lane_t lane_,
       uint64_t pair_id_,
       uint64_t generation_);
-    void validate_inproc_connection (pipe_t *pipe_);
+    //  Admits this socket's half of an inproc connection after
+    //  pipe_t::set_inproc_peer(), whichever side came first.
+    void admit_inproc_connection (pipe_t *pipe_);
     void emit_inproc_connection_ready (pipe_t *pipe_);
-    int materialize_inproc_completion_lane (
-      socket_base_t *bind_socket_,
-      const options_t &bind_options_,
-      const std::string &endpoint_uri_,
-      uint64_t pair_id_,
-      uint64_t pair_generation_,
-      bool bind_side_direct_,
-      const std::shared_ptr<connection_attempt_result_t> &attempt_);
+    //  Ends the wait of this socket's connects to one endpoint. The caller
+    //  then terminates its own halves.
+    void withdraw_pending_inprocs (const std::string &endpoint_);
 
     //  Query the state of a specific peer. The default implementation
     //  always returns an ENOTSUP error.
@@ -931,6 +931,9 @@ class socket_base_t : public own_t,
                                bool subscribe_to_all_ = false,
                                bool locally_initiated_ = false) = 0;
     virtual bool xreports_pipe_ready () const;
+    //  False for a pipe xattach_pipe() left out because the pattern has no room
+    //  for another peer. Asked once the connection has a peer to refuse.
+    virtual bool xadmits_pipe (const pipe_t *pipe_) const;
 
     //  A paired Router may learn the peer routing ID before the Completion
     //    lane makes the transport pair ready. Concrete routing sockets can
@@ -1134,7 +1137,22 @@ class socket_base_t : public own_t,
       std::vector<socket_base_t *> *progress_peers_,
       std::vector<own_t *> *bound_children_,
       endpoint_type_t endpoint_filter_);
-    int bind_inproc_endpoint (const char *endpoint_uri_);
+    int bind_internal (const char *endpoint_uri_,
+                       std::vector<socket_base_t *> *progress_peers_);
+    int bind_inproc_endpoint (const char *endpoint_uri_,
+                              std::vector<socket_base_t *> *progress_peers_);
+    void accept_pending_inprocs (const char *endpoint_uri_,
+                                 std::vector<socket_base_t *> *progress_peers_);
+    void accept_pending_inproc (const char *endpoint_uri_, const pending_inproc_t &pending_);
+    int connect_inproc_endpoint (const char *endpoint_uri_);
+    int pend_inproc_endpoint (const char *endpoint_uri_, uint64_t pair_id_);
+    int connect_bound_inproc_endpoint (const char *endpoint_uri_, uint64_t pair_id_,
+                                       const endpoint_t &peer_);
+    int create_inproc_application_lane (socket_base_t *peer_socket_, const char *endpoint_uri_,
+                                        uint64_t pair_id_, pipe_t *pipes_[2]);
+    //  Lets peers whose mailbox got inproc work make progress without an
+    //  application call. Runs without this socket's turn and drops the pins.
+    void progress_inproc_peers (std::vector<socket_base_t *> *progress_peers_);
     int bind_transport_listener (const std::string &protocol_,
                                  const std::string &address_,
                                  io_thread_t *io_thread_);
@@ -1439,7 +1457,6 @@ class socket_base_t : public own_t,
     void schedule_finalize_destroy ();
     void finalize_destroy ();
     void finish_close_reap ();
-    void materialize_pending_inprocs_before_reap ();
     void process_async_mailbox ();
     int wait_blocking_receive (uint64_t observed_epoch_, int timeout_ms_);
     int wait_receive_progress (uint64_t observed_epoch_, int timeout_ms_);
@@ -1573,6 +1590,7 @@ class socket_base_t : public own_t,
     //  Handlers for incoming commands.
     void process_stop () ZLINK_FINAL;
     void process_bind (zlink::pipe_t *pipe_) ZLINK_FINAL;
+    void process_inproc_accepted (zlink::inproc_accepted_t *accepted_) ZLINK_FINAL;
     void process_term (int linger_) ZLINK_FINAL;
     void process_term_endpoint (std::string *endpoint_, uint64_t intent_id_) ZLINK_FINAL;
     void process_transport_pair_owner_request (

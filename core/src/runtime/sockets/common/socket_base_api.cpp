@@ -193,22 +193,27 @@ void zlink::socket_base_t::finish_close_reap ()
         if (it->second.local_type == endpoint_type_bind)
             release_endpoint (it->second.endpoint);
     }
-    materialize_pending_inprocs_before_reap ();
+    // Async command processing is quiesced and the socket has not reached the
+    // reaper yet, so nothing changes this map while it is traversed.
+    endpoint_runtime ().inprocs.for_each_unique_endpoint (
+      [this] (const std::string &endpoint_) { withdraw_pending_inprocs (endpoint_); });
     static_cast<mailbox_t *> (_mailbox)->clear_signalers ();
 
     send_reap (this);
 }
 
-void zlink::socket_base_t::materialize_pending_inprocs_before_reap ()
+void zlink::socket_base_t::withdraw_pending_inprocs (const std::string &endpoint_)
 {
-    // Async command processing is quiesced before this helper runs, and the
-    // socket has not reached the reaper yet. Materialization therefore cannot
-    // erase this socket's inproc map while it is traversed. Iterate the
-    // existing keys directly so close does not add an allocation-failure path.
-    endpoint_runtime ().inprocs.for_each_unique_endpoint (
-      [this] (const std::string &endpoint_) {
-          (void) get_ctx ()->materialize_pending_inproc (endpoint_, this);
-      });
+    std::vector<pending_inproc_t> pending;
+    get_ctx ()->take_pending (endpoint_, this, this, &pending);
+    for (size_t i = 0; i != pending.size (); ++i) {
+        // No bind took this half, so both halves still use this mailbox. This
+        // one ends first; the caller ends ours, which waits for its answer.
+        pending[i].bind_pipe->terminate (false);
+        pending[i].connect_pipe->release_lifetime_ref ();
+        // Balance the reservation taken by pend_connection().
+        send_inproc_connected (this);
+    }
 }
 
 int zlink::socket_base_t::get_peer_state (const void *routing_id_, size_t routing_id_size_) const
@@ -504,6 +509,10 @@ void zlink::socket_base_t::attach_pipe (pipe_t *pipe_,
                 if (pair_id != 0 || !already_attached)
                     xattach_pipe (application, subscribe_to_all_,
                                   locally_initiated_ || application->is_locally_initiated ());
+                // A connect that still waits for its bind has no peer to end
+                // the pipe with, so its refusal comes with the bind.
+                if (transport_validated_ && !xadmits_pipe (application))
+                    application->terminate (false);
                 if (application->get_transport_pair_id () != 0
                     && application->get_transport_lane_count () == 1u)
                     (void) reclassify_transport_pair_application_head (

@@ -4,6 +4,7 @@
 #include "api/socket/socket_request_reply_internal.hpp"
 
 #include <ctype.h>
+#include <memory>
 #include <new>
 #include <string>
 
@@ -41,13 +42,6 @@
 
 namespace
 {
-//  ZLINK_OPT_MAXMSGSIZE is an inbound limit where -1 means unlimited. pipe_t
-//  expresses "no bound" as 0, so only a positive value becomes a bound.
-uint64_t finite_max_message_bytes (int64_t maxmsgsize_)
-{
-    return maxmsgsize_ > 0 ? static_cast<uint64_t> (maxmsgsize_) : 0;
-}
-
 uint64_t allocate_transport_pair_id ()
 {
     uint64_t pair_id = 0;
@@ -55,6 +49,47 @@ uint64_t allocate_transport_pair_id ()
         zlink::generate_random_bytes (
           reinterpret_cast<unsigned char *> (&pair_id), sizeof (pair_id));
     return pair_id;
+}
+
+//  Creates one lane of an inproc connection. Inproc has no engine that would
+//  publish the lane and endpoint identity, so both halves get it here, before
+//  either is visible.
+int create_inproc_lane (zlink::object_t *connector_, zlink::object_t *binder_,
+                        const char *endpoint_uri_, uint64_t pair_id_,
+                        const uint64_t hwms_[2], bool conflate_,
+                        const zlink::pipepair_options_t &options_,
+                        zlink::pipe_t *pipes_[2])
+{
+    zlink::object_t *parents[2] = {connector_, binder_};
+    const bool conflates[2] = {conflate_, conflate_};
+    if (zlink::pipepair (parents, pipes_, hwms_, conflates, options_) != 0)
+        return -1;
+
+    pipes_[0]->set_locally_initiated (true);
+    for (size_t i = 0; i != 2; ++i) {
+        pipes_[i]->set_transport_pair (options_.lane, pair_id_, pair_id_ != 0 ? 1 : 0);
+        if (pair_id_ != 0 && options_.lane == zlink::transport_lane_application)
+            pipes_[i]->hold_writes_until_transport_pair_ready ();
+    }
+    zlink::endpoint_uri_pair_t connect_endpoint_pair =
+      zlink::make_unconnected_connect_endpoint_pair (endpoint_uri_);
+    zlink::endpoint_uri_pair_t bind_endpoint_pair =
+      zlink::make_unconnected_bind_endpoint_pair (endpoint_uri_);
+    bind_endpoint_pair.connection_id = connect_endpoint_pair.connection_id.load ();
+    pipes_[0]->set_endpoint_pair (ZLINK_MOVE (connect_endpoint_pair));
+    pipes_[1]->set_endpoint_pair (ZLINK_MOVE (bind_endpoint_pair));
+    return 0;
+}
+
+int create_inproc_completion_lane (zlink::object_t *connector_, zlink::object_t *binder_,
+                                   const char *endpoint_uri_, uint64_t pair_id_,
+                                   zlink::pipe_t *pipes_[2])
+{
+    const uint64_t hwms[2] = {0, 0};
+    zlink::pipepair_options_t options;
+    options.lane = zlink::transport_lane_completion;
+    return create_inproc_lane (connector_, binder_, endpoint_uri_, pair_id_, hwms, false,
+                               options, pipes_);
 }
 
 #ifdef ZLINK_BUILD_TESTS
@@ -184,6 +219,15 @@ int zlink::socket_base_t::bind (const char *endpoint_uri_)
     socket_public_api_scope_t admission (lifecycle_coordinator ());
     if (!admission.acquired ())
         return -1;
+    std::vector<socket_base_t *> progress_peers;
+    const int rc = bind_internal (endpoint_uri_, &progress_peers);
+    progress_inproc_peers (&progress_peers);
+    return rc;
+}
+
+int zlink::socket_base_t::bind_internal (const char *endpoint_uri_,
+                                         std::vector<socket_base_t *> *progress_peers_)
+{
     socket_public_api_lock_scope_t guard (lifecycle_coordinator ());
 
     if (unlikely (_ctx_terminated)) {
@@ -208,7 +252,7 @@ int zlink::socket_base_t::bind (const char *endpoint_uri_)
     }
 
     if (protocol == protocol_name::inproc)
-        return bind_inproc_endpoint (endpoint_uri_);
+        return bind_inproc_endpoint (endpoint_uri_, progress_peers_);
 
     io_thread_t *io_thread = choose_io_thread (options.affinity);
     if (!io_thread) {
@@ -273,237 +317,8 @@ int zlink::socket_base_t::connect_internal (const char *endpoint_uri_,
         return -1;
     }
 
-    if (protocol == protocol_name::inproc) {
-        const endpoint_t peer = find_endpoint (endpoint_uri_);
-        const bool paired_transport =
-          options.type == ZLINK_CORE_SOCKET_DEALER || options.type == ZLINK_CORE_SOCKET_ROUTER;
-        const uint64_t pair_id = paired_transport ? allocate_transport_pair_id () : 0;
-        if (paired_transport)
-            snapshot_pending_connect_routing_id (pair_id);
-        const uint64_t pair_generation = paired_transport ? 1 : 0;
-        const unsigned char transport_lane_count =
-          paired_transport && peer.socket
-            ? zmp_control::expected_transport_lane_count (options.type,
-                                                          peer.options.type)
-            : 0;
-        if (paired_transport && peer.socket && transport_lane_count == 0) {
-            // find_endpoint() pins the bind socket until the first bind
-            // command consumes that reservation. No lane is created for an
-            // incompatible peer, so release the reservation explicitly.
-            send_inproc_connected (peer.socket);
-            errno = EPROTONOSUPPORT;
-            return -1;
-        }
-        // A connect-first inproc cannot know the peer type yet. It creates
-        // only Application; the registry publishes the final lane count and
-        // materializes Completion if the later bind reveals ROUTER-ROUTER.
-        const size_t lane_count =
-          peer.socket && transport_lane_count == 2u ? 2u : 1u;
-
-        const uint64_t sndhwm = options.sndhwm;
-        const uint64_t rcvhwm = options.rcvhwm;
-
-        const bool conflate = get_effective_conflate_option (options);
-        bool peer_seqnum_reserved = peer.socket != NULL;
-        pipe_t *paired_application_pipe = NULL;
-        for (size_t lane_index = 0; lane_index < lane_count; ++lane_index) {
-            const transport_lane_t lane =
-              lane_index == 0 ? transport_lane_application
-                              : transport_lane_completion;
-            const physical_queue_class_t queue_class =
-              options.physical_queue_class == physical_queue_class_monitor
-                  || (peer.socket
-                      && peer.socket->options.physical_queue_class
-                           == physical_queue_class_monitor)
-                ? physical_queue_class_monitor
-                : physical_queue_class_application;
-            object_t *parents[2] = {this, peer.socket == NULL ? this : peer.socket};
-            pipe_t *new_pipes[2] = {NULL, NULL};
-            uint64_t hwms[2] = {
-              lane == transport_lane_completion || conflate ? 0 : sndhwm,
-              lane == transport_lane_completion || conflate ? 0 : rcvhwm};
-            bool conflates[2] = {
-              lane == transport_lane_application && conflate,
-              lane == transport_lane_application && conflate};
-            physical_queue_endpoint_policy_t local_attach_policy;
-            physical_queue_endpoint_policy_t peer_attach_policy;
-            if (lane == transport_lane_application) {
-                local_attach_policy = make_auto_hwm_queue_policy (
-                  std::shared_ptr<physical_queue_record_t> (), true);
-            }
-            if (lane == transport_lane_application && peer.socket)
-                peer_attach_policy = peer.socket->make_auto_hwm_queue_policy (
-                  std::shared_ptr<physical_queue_record_t> (), false);
-            const bool planning_enabled =
-              local_attach_policy.planning_enabled
-              || peer_attach_policy.planning_enabled;
-            const auto_hwm_role_t reservation_role =
-              local_attach_policy.role != auto_hwm_role_none
-                ? local_attach_policy.role
-                : peer_attach_policy.role;
-            pipepair_options_t pipe_options;
-            pipe_options.lane = lane;
-            pipe_options.role = reservation_role;
-            pipe_options.planning_enabled = planning_enabled;
-            pipe_options.queue_class = queue_class;
-            rc = pipepair (parents, new_pipes, hwms, conflates, pipe_options);
-            if (rc != 0) {
-                if (peer_seqnum_reserved)
-                    send_inproc_connected (peer.socket);
-                if (paired_application_pipe)
-                    paired_application_pipe->terminate (false);
-                return -1;
-            }
-
-            // Connect-before-bind re-enters admission through a bind command,
-            // so the connector direction must survive on the pipe itself.
-            new_pipes[0]->set_locally_initiated (true);
-            new_pipes[0]->set_transport_pair (lane, pair_id, pair_generation);
-            new_pipes[1]->set_transport_pair (lane, pair_id, pair_generation);
-            if (paired_transport && transport_lane_count != 0) {
-                new_pipes[0]->set_transport_lane_count (transport_lane_count);
-                new_pipes[1]->set_transport_lane_count (transport_lane_count);
-            }
-            // Inproc has no engine/session boundary that would normally
-            // publish endpoint metadata. Give both pipe halves the same
-            // physical connection identity before either half is attached.
-            endpoint_uri_pair_t connect_endpoint_pair =
-              make_unconnected_connect_endpoint_pair (endpoint_uri_);
-            endpoint_uri_pair_t bind_endpoint_pair =
-              make_unconnected_bind_endpoint_pair (endpoint_uri_);
-            bind_endpoint_pair.connection_id =
-              connect_endpoint_pair.connection_id.load ();
-            new_pipes[0]->set_endpoint_pair (
-              ZLINK_MOVE (connect_endpoint_pair));
-            new_pipes[1]->set_endpoint_pair (
-              ZLINK_MOVE (bind_endpoint_pair));
-            if (lane == transport_lane_application && peer.socket) {
-                get_ctx ()->record_auto_hwm_endpoint_policy (
-                  make_auto_hwm_queue_policy (
-                    new_pipes[0]->out_physical_queue (), true));
-                get_ctx ()->record_auto_hwm_endpoint_policy (
-                  peer.socket->make_auto_hwm_queue_policy (
-                    new_pipes[1]->in_physical_queue (), false));
-                get_ctx ()->record_auto_hwm_endpoint_policy (
-                  peer.socket->make_auto_hwm_queue_policy (
-                    new_pipes[1]->out_physical_queue (), true));
-                get_ctx ()->record_auto_hwm_endpoint_policy (
-                  make_auto_hwm_queue_policy (
-                    new_pipes[0]->in_physical_queue (), false));
-            }
-            //  inproc has no decoder to reject an oversize message, so each
-            //  direction carries the reader's inbound maximum. It bounds the
-            //  empty-pipe oversize exception; network directions get the same
-            //  bound from the receiving decoder.
-            new_pipes[0]->set_max_message_bytes (
-              finite_max_message_bytes (peer.socket ? peer.options.maxmsgsize
-                                                    : options.maxmsgsize));
-            new_pipes[1]->set_max_message_bytes (
-              finite_max_message_bytes (options.maxmsgsize));
-
-            bool connected_inproc_now = false;
-            if (!peer.socket) {
-                // The Completion lane carries only ZMP reply/error/flow
-                // records. A synthetic ROUTER identity frame has no
-                // completion owner and is therefore a protocol error, while
-                // the Application lane still needs the normal inproc routing
-                // preamble.
-                if (lane == transport_lane_application)
-                    send_routing_id (new_pipes[0], options);
-                if (paired_transport && lane == transport_lane_application) {
-                    new_pipes[0]->hold_writes_until_transport_pair_ready ();
-                    new_pipes[1]->hold_writes_until_transport_pair_ready ();
-                }
-                options_t lane_options = options;
-                lane_options.transport_lane = lane;
-                lane_options.transport_lane_count = 0;
-                lane_options.transport_pair_id = pair_id;
-                lane_options.transport_pair_generation = pair_generation;
-                lane_options.transport_pair_initiator = true;
-                const endpoint_t endpoint (this, lane_options);
-                connected_inproc_now =
-                  pend_connection (std::string (endpoint_uri_), endpoint, new_pipes);
-            } else {
-                if (lane == transport_lane_application
-                    && peer.options.recv_routing_id)
-                    send_routing_id (new_pipes[0], options);
-                if (lane == transport_lane_application
-                    && options.recv_routing_id)
-                    send_routing_id (new_pipes[1], peer.options);
-
-                new_pipes[0]->set_peer_routing_id (peer.options.routing_id,
-                                                   peer.options.routing_id_size);
-                new_pipes[1]->set_peer_routing_id (options.routing_id,
-                                                   options.routing_id_size);
-                new_pipes[1]->set_inproc_socket_types (
-                  new_pipes[0], options.type, peer.options.type);
-                if (paired_transport) {
-                    const uintptr_t peer_instance =
-                      reinterpret_cast<uintptr_t> (peer.socket);
-                    const uintptr_t local_instance =
-                      reinterpret_cast<uintptr_t> (this);
-                    new_pipes[0]->set_transport_peer_identity (
-                      reinterpret_cast<const unsigned char *> (&peer_instance),
-                      sizeof (peer_instance));
-                    new_pipes[1]->set_transport_peer_identity (
-                      reinterpret_cast<const unsigned char *> (&local_instance),
-                      sizeof (local_instance));
-                }
-                if (paired_transport && lane == transport_lane_application) {
-                    new_pipes[0]->hold_writes_until_transport_pair_ready ();
-                    new_pipes[1]->hold_writes_until_transport_pair_ready ();
-                }
-                const int saved_errno = errno;
-                const bool peer_progress_started =
-                  transport_lane_count == 1u
-                  && peer.socket->ensure_async_command_processing () == 0;
-                errno = saved_errno;
-                const bool bind_sent =
-                  send_bind (peer.socket, new_pipes[1], lane_index != 0);
-                const int bind_errno = errno;
-                if (peer_progress_started)
-                    peer.socket->request_unowned_async_command_processing_stop ();
-                errno = bind_errno;
-                if (!bind_sent) {
-                    if (peer_seqnum_reserved)
-                        send_inproc_connected (peer.socket);
-                    new_pipes[0]->terminate (false);
-                    new_pipes[1]->terminate (false);
-                    if (paired_application_pipe)
-                        paired_application_pipe->terminate (false);
-                    errno = ECANCELED;
-                    return -1;
-                }
-                if (lane_index == 0)
-                    peer_seqnum_reserved = false;
-                // send_bind() transfers paired pipe admission to the peer's
-                // mailbox. Its attach path publishes pair readiness after
-                // both lanes are validated and Router RID adoption completes;
-                // reading the peer-owned RID here would race that admission.
-                if (!paired_transport)
-                    peer.socket->emit_inproc_connection_ready (new_pipes[1]);
-                connected_inproc_now = true;
-            }
-
-            // Bind the connect-time alias to the socket-side pipe. Inproc has
-            // already published the peer identity above; the alias is the local
-            // route identity and must win, so this runs after that publication
-            // and before admission.
-            if (paired_transport && lane == transport_lane_application)
-                apply_pending_connect_routing_id (pair_id, new_pipes[0]);
-            endpoint_runtime ().inprocs.emplace (endpoint_uri_, new_pipes[0],
-                                                 options.connection_attempt);
-            attach_pipe (new_pipes[0], false, true, connected_inproc_now);
-            if (connected_inproc_now)
-                emit_inproc_connection_ready (new_pipes[0]);
-            if (paired_transport && lane == transport_lane_application)
-                paired_application_pipe = new_pipes[0];
-        }
-
-        endpoint_runtime ().set_last_endpoint (endpoint_uri_);
-        options.connected = true;
-        return 0;
-    }
+    if (protocol == protocol_name::inproc)
+        return connect_inproc_endpoint (endpoint_uri_);
 
     const bool paired_transport =
       options.type == ZLINK_CORE_SOCKET_DEALER || options.type == ZLINK_CORE_SOCKET_ROUTER;
@@ -543,94 +358,280 @@ int zlink::socket_base_t::connect_internal (const char *endpoint_uri_,
                                    lane_options, pair_state, intent);
 }
 
-int zlink::socket_base_t::materialize_inproc_completion_lane (
-  socket_base_t *bind_socket_,
-  const options_t &bind_options_,
-  const std::string &endpoint_uri_,
-  uint64_t pair_id_,
-  uint64_t pair_generation_,
-  bool bind_side_direct_,
-  const std::shared_ptr<connection_attempt_result_t> &attempt_)
+int zlink::socket_base_t::connect_inproc_endpoint (const char *endpoint_uri_)
 {
-    if (!bind_socket_ || pair_id_ == 0 || pair_generation_ == 0
-        || zmp_control::expected_transport_lane_count (
-             options.type, bind_options_.type)
-             != 2u) {
-        errno = EPROTO;
-        return -1;
-    }
+    const bool paired_transport =
+      options.type == ZLINK_CORE_SOCKET_DEALER || options.type == ZLINK_CORE_SOCKET_ROUTER;
+    const uint64_t pair_id = paired_transport ? allocate_transport_pair_id () : 0;
+    if (paired_transport)
+        snapshot_pending_connect_routing_id (pair_id);
 
-    object_t *parents[2] = {this, bind_socket_};
-    pipe_t *new_pipes[2] = {NULL, NULL};
-    const uint64_t hwms[2] = {0, 0};
-    const bool conflates[2] = {false, false};
-    pipepair_options_t pipe_options;
-    pipe_options.lane = transport_lane_completion;
-    if (pipepair (parents, new_pipes, hwms, conflates, pipe_options) != 0)
+    const endpoint_t bound = find_endpoint (endpoint_uri_);
+    const int rc = bound.socket
+                     ? connect_bound_inproc_endpoint (endpoint_uri_, pair_id, bound)
+                     : pend_inproc_endpoint (endpoint_uri_, pair_id);
+    if (rc != 0)
         return -1;
 
-    new_pipes[0]->set_transport_pair (
-      transport_lane_completion, pair_id_, pair_generation_);
-    new_pipes[1]->set_transport_pair (
-      transport_lane_completion, pair_id_, pair_generation_);
-    new_pipes[0]->set_transport_lane_count (2);
-    new_pipes[1]->set_transport_lane_count (2);
-    new_pipes[0]->set_locally_initiated (true);
-    endpoint_uri_pair_t connect_endpoint_pair =
-      make_unconnected_connect_endpoint_pair (endpoint_uri_);
-    endpoint_uri_pair_t bind_endpoint_pair =
-      make_unconnected_bind_endpoint_pair (endpoint_uri_);
-    bind_endpoint_pair.connection_id =
-      connect_endpoint_pair.connection_id.load ();
-    new_pipes[0]->set_endpoint_pair (ZLINK_MOVE (connect_endpoint_pair));
-    new_pipes[1]->set_endpoint_pair (ZLINK_MOVE (bind_endpoint_pair));
-    new_pipes[0]->set_max_message_bytes (
-      finite_max_message_bytes (bind_options_.maxmsgsize));
-    new_pipes[1]->set_max_message_bytes (
-      finite_max_message_bytes (options.maxmsgsize));
-    new_pipes[0]->set_peer_routing_id (bind_options_.routing_id,
-                                       bind_options_.routing_id_size);
-    new_pipes[1]->set_peer_routing_id (options.routing_id,
-                                       options.routing_id_size);
-    new_pipes[0]->set_peer_socket_type (bind_options_.type);
-    new_pipes[1]->set_peer_socket_type (options.type);
-    const uintptr_t bind_instance =
-      reinterpret_cast<uintptr_t> (bind_socket_);
-    const uintptr_t connect_instance = reinterpret_cast<uintptr_t> (this);
-    new_pipes[0]->set_transport_peer_identity (
-      reinterpret_cast<const unsigned char *> (&bind_instance),
-      sizeof (bind_instance));
-    new_pipes[1]->set_transport_peer_identity (
-      reinterpret_cast<const unsigned char *> (&connect_instance),
-      sizeof (connect_instance));
-
-    bool bind_sent = false;
-    if (bind_side_direct_) {
-        command_t cmd;
-        cmd.type = command_t::bind;
-        cmd.args.bind.pipe = new_pipes[1];
-        if (new_pipes[1]->retain_lifetime_ref ()) {
-            bind_socket_->inc_seqnum ();
-            bind_socket_->process_command (cmd);
-            bind_sent = true;
-        }
-    } else {
-        bind_sent = new_pipes[0]->send_bind (
-          bind_socket_, new_pipes[1], true);
-    }
-
-    if (!bind_sent) {
-        new_pipes[0]->terminate (false);
-        new_pipes[1]->terminate (false);
-        errno = ECANCELED;
-        return -1;
-    }
-
-    attach_pipe (new_pipes[0], false, true, true);
-    emit_inproc_connection_ready (new_pipes[0]);
-    bind_socket_->emit_inproc_connection_ready (new_pipes[1]);
-    endpoint_runtime ().inprocs.emplace (endpoint_uri_.c_str (), new_pipes[0], attempt_);
+    endpoint_runtime ().set_last_endpoint (endpoint_uri_);
+    options.connected = true;
     return 0;
+}
+
+int zlink::socket_base_t::create_inproc_application_lane (
+  socket_base_t *peer_socket_, const char *endpoint_uri_, uint64_t pair_id_,
+  pipe_t *pipes_[2])
+{
+    const bool conflate = get_effective_conflate_option (options);
+    const uint64_t hwms[2] = {conflate ? 0 : options.sndhwm,
+                              conflate ? 0 : options.rcvhwm};
+    const std::shared_ptr<physical_queue_record_t> no_queue;
+    const physical_queue_endpoint_policy_t local_policy =
+      make_auto_hwm_queue_policy (no_queue, true);
+    physical_queue_endpoint_policy_t peer_policy;
+    if (peer_socket_)
+        peer_policy = peer_socket_->make_auto_hwm_queue_policy (no_queue, false);
+    pipepair_options_t pipe_options;
+    pipe_options.role =
+      local_policy.role != auto_hwm_role_none ? local_policy.role : peer_policy.role;
+    pipe_options.planning_enabled =
+      local_policy.planning_enabled || peer_policy.planning_enabled;
+    if (options.physical_queue_class == physical_queue_class_monitor
+        || (peer_socket_
+            && peer_socket_->options.physical_queue_class == physical_queue_class_monitor))
+        pipe_options.queue_class = physical_queue_class_monitor;
+    if (create_inproc_lane (this, peer_socket_ ? peer_socket_ : this, endpoint_uri_, pair_id_,
+                            hwms, conflate, pipe_options, pipes_)
+        != 0)
+        return -1;
+
+    //  Each endpoint's policy resolves both directions, whichever side plans
+    //  first. A bind that comes later adds its own when it attaches.
+    ctx_t *const ctx = get_ctx ();
+    ctx->record_auto_hwm_endpoint_policy (
+      make_auto_hwm_queue_policy (pipes_[0]->out_physical_queue (), true));
+    ctx->record_auto_hwm_endpoint_policy (
+      make_auto_hwm_queue_policy (pipes_[0]->in_physical_queue (), false));
+    if (peer_socket_) {
+        ctx->record_auto_hwm_endpoint_policy (
+          peer_socket_->make_auto_hwm_queue_policy (pipes_[1]->in_physical_queue (), false));
+        ctx->record_auto_hwm_endpoint_policy (
+          peer_socket_->make_auto_hwm_queue_policy (pipes_[1]->out_physical_queue (), true));
+    }
+    return 0;
+}
+
+int zlink::socket_base_t::pend_inproc_endpoint (const char *endpoint_uri_, uint64_t pair_id_)
+{
+    // The peer type is unknown, so only Application exists. The bind adds
+    // Completion if it reveals ROUTER-ROUTER.
+    pipe_t *pipes[2] = {NULL, NULL};
+    if (create_inproc_application_lane (NULL, endpoint_uri_, pair_id_, pipes) != 0)
+        return -1;
+    const inproc_peer_t local (this, options);
+    pipes[0]->set_max_message_bytes (local.max_message_bytes);
+    send_routing_id (pipes[0], options);
+
+    const pending_inproc_t pending = {this, local, pipes[0], pipes[1]};
+    const endpoint_t bound = get_ctx ()->pend_connection (endpoint_uri_, pending);
+    if (bound.socket) {
+        // A bind registered the endpoint since we looked for it.
+        discard_pipepair (pipes);
+        return connect_bound_inproc_endpoint (endpoint_uri_, pair_id_, bound);
+    }
+
+    // Only this half is ours now. The bind-side half belongs to whichever
+    // socket takes the pending entry, which can already have happened.
+    apply_pending_connect_routing_id (pair_id_, pipes[0]);
+    endpoint_runtime ().inprocs.emplace (endpoint_uri_, pipes[0], options.connection_attempt);
+    attach_pipe (pipes[0], false, true, false);
+    return 0;
+}
+
+int zlink::socket_base_t::connect_bound_inproc_endpoint (const char *endpoint_uri_,
+                                                         uint64_t pair_id_,
+                                                         const endpoint_t &peer_)
+{
+    const bool paired_transport = pair_id_ != 0;
+    const unsigned char lane_count =
+      paired_transport ? zmp_control::expected_transport_lane_count (
+                           options.type, peer_.options.type)
+                       : 0;
+    if (paired_transport && lane_count == 0) {
+        // The registry pinned the bind socket until the first bind command
+        // consumes that reservation. No lane is created for an incompatible
+        // peer, so release the reservation explicitly.
+        send_inproc_connected (peer_.socket);
+        errno = EPROTONOSUPPORT;
+        return -1;
+    }
+
+    const inproc_peer_t local (this, options);
+    const inproc_peer_t remote (peer_.socket, peer_.options);
+    pipe_t *application_pipe = NULL;
+    for (size_t lane_index = 0; lane_index < (lane_count == 2u ? 2u : 1u); ++lane_index) {
+        const bool application = lane_index == 0;
+        pipe_t *new_pipes[2] = {NULL, NULL};
+        const int rc =
+          application
+            ? create_inproc_application_lane (peer_.socket, endpoint_uri_, pair_id_, new_pipes)
+            : create_inproc_completion_lane (this, peer_.socket, endpoint_uri_, pair_id_,
+                                             new_pipes);
+        if (rc != 0) {
+            if (application)
+                send_inproc_connected (peer_.socket);
+            else
+                application_pipe->terminate (false);
+            return -1;
+        }
+
+        new_pipes[0]->set_inproc_peer (remote, options.type, lane_count);
+        new_pipes[1]->set_inproc_peer (local, peer_.options.type, lane_count);
+        if (application && remote.receives_routing_id)
+            send_routing_id (new_pipes[0], options);
+        if (application && local.receives_routing_id)
+            send_routing_id (new_pipes[1], peer_.options);
+
+        const int saved_errno = errno;
+        const bool peer_progress_started =
+          lane_count == 1u && peer_.socket->ensure_async_command_processing () == 0;
+        errno = saved_errno;
+        const bool bind_sent = send_bind (peer_.socket, new_pipes[1], !application);
+        const int bind_errno = errno;
+        if (peer_progress_started)
+            peer_.socket->request_unowned_async_command_processing_stop ();
+        errno = bind_errno;
+        if (!bind_sent) {
+            if (application)
+                send_inproc_connected (peer_.socket);
+            new_pipes[0]->terminate (false);
+            new_pipes[1]->terminate (false);
+            if (application_pipe)
+                application_pipe->terminate (false);
+            errno = ECANCELED;
+            return -1;
+        }
+        // send_bind() transfers paired pipe admission to the peer's
+        // mailbox. Its attach path publishes pair readiness after
+        // both lanes are validated and Router RID adoption completes;
+        // reading the peer-owned RID here would race that admission.
+        if (!paired_transport)
+            peer_.socket->emit_inproc_connection_ready (new_pipes[1]);
+
+        endpoint_runtime ().inprocs.emplace (endpoint_uri_, new_pipes[0],
+                                             options.connection_attempt);
+        admit_inproc_connection (new_pipes[0]);
+        if (application)
+            application_pipe = new_pipes[0];
+    }
+    return 0;
+}
+
+void zlink::socket_base_t::admit_inproc_connection (pipe_t *pipe_)
+{
+    // The CONNECT_ROUTING_ID alias is the local route identity of this connect
+    // and must win over the identity the peer just published on the pipe.
+    if (pipe_->get_transport_lane () == transport_lane_application)
+        apply_pending_connect_routing_id (pipe_->get_transport_pair_id (), pipe_);
+    attach_pipe (pipe_, false, true, true);
+    emit_inproc_connection_ready (pipe_);
+}
+
+void zlink::socket_base_t::accept_pending_inprocs (
+  const char *endpoint_uri_, std::vector<socket_base_t *> *progress_peers_)
+{
+    std::vector<pending_inproc_t> pending;
+    get_ctx ()->take_pending (endpoint_uri_, NULL, this, &pending);
+    // Attaching may replan Auto-HWM and acquire context and socket locks, so
+    // it runs after the registry lock is released.
+    for (size_t i = 0; i != pending.size (); ++i) {
+        // The connector may never call its socket again, yet its READY and
+        // connection row must appear. Its executor cannot start while this
+        // socket's turn is held.
+        if (pending[i].connector->try_inc_mailbox_ref ())
+            progress_peers_->push_back (pending[i].connector);
+        accept_pending_inproc (endpoint_uri_, pending[i]);
+    }
+}
+
+void zlink::socket_base_t::accept_pending_inproc (const char *endpoint_uri_,
+                                                  const pending_inproc_t &pending_)
+{
+    pipe_t *const pipe = pending_.bind_pipe;
+    const uint64_t pair_id = pipe->get_transport_pair_id ();
+    const unsigned char lane_count =
+      pair_id != 0 ? zmp_control::expected_transport_lane_count (
+                       pending_.connect_peer.socket_type, options.type)
+                   : 0;
+    pipe_t *completion[2] = {NULL, NULL};
+    if ((pair_id != 0 && lane_count == 0)
+        || (lane_count == 2u
+            && create_inproc_completion_lane (pending_.connector, this, endpoint_uri_, pair_id,
+                                              completion)
+                 != 0)) {
+        // The peers cannot talk. Attaching a pipe that already ends does not
+        // admit it; this socket only finishes the termination handshake, and
+        // the connector sees an ordinary peer termination on its own half.
+        pipe->terminate (false);
+        attach_pipe (pipe);
+        pending_.connect_pipe->release_lifetime_ref ();
+        send_inproc_connected (pending_.connector);
+        return;
+    }
+
+    // The connector staged its routing ID before it knew who would read it.
+    if (!options.recv_routing_id) {
+        msg_t msg;
+        const bool ok = pipe->read (&msg);
+        zlink_assert (ok);
+        const int rc = msg.close ();
+        errno_assert (rc == 0);
+    }
+    pipe->set_inproc_peer (pending_.connect_peer, options.type, lane_count);
+    if (pending_.connect_peer.receives_routing_id)
+        send_routing_id (pipe, options);
+
+    // The connector's admission is queued before ours, as on the direct
+    // connect path. Admission here may retire the pipe at once (REJECT); its
+    // termination then follows in the connector's mailbox, so the connector
+    // admits the pipe, drains it and observes the termination edge.
+    inproc_accepted_t *const accepted = new (std::nothrow) inproc_accepted_t{
+      pending_.connect_pipe, completion[0], lane_count, inproc_peer_t (this, options)};
+    alloc_assert (accepted);
+    send_inproc_accepted (pending_.connector, accepted);
+
+    if (completion[1]) {
+        completion[1]->set_inproc_peer (pending_.connect_peer, options.type, lane_count);
+        attach_pipe (completion[1]);
+        emit_inproc_connection_ready (completion[1]);
+    }
+    attach_pipe (pipe);
+    emit_inproc_connection_ready (pipe);
+}
+
+void zlink::socket_base_t::process_inproc_accepted (inproc_accepted_t *accepted_)
+{
+    const std::unique_ptr<inproc_accepted_t> accepted (accepted_);
+    pipe_t *const application = accepted->application;
+    pipe_t *const completion = accepted->completion;
+    if (application->is_lifecycle_active ()) {
+        application->set_inproc_peer (accepted->bind_peer, options.type, accepted->lane_count);
+        admit_inproc_connection (application);
+        if (completion) {
+            completion->set_inproc_peer (accepted->bind_peer, options.type,
+                                         accepted->lane_count);
+            endpoint_runtime ().inprocs.emplace (
+              application->get_endpoint_pair ().identifier ().c_str (), completion,
+              endpoint_runtime ().inprocs.attempt_for_pipe (application));
+            admit_inproc_connection (completion);
+        }
+    } else if (completion) {
+        // A disconnect or close in an earlier turn ended this connection.
+        // Attaching only gives the late lane an owner for its termination.
+        completion->terminate (false);
+        attach_pipe (completion);
+    }
+    application->release_lifetime_ref ();
 }
 
 int zlink::socket_base_t::create_connect_session (
@@ -1033,10 +1034,10 @@ void zlink::socket_base_t::begin_inproc_pipe_termination (
     errno = saved_errno;
 }
 
-void zlink::socket_base_t::finish_inproc_endpoint_termination (
-  std::vector<pipe_t *> *terminating_pipes_,
+void zlink::socket_base_t::progress_inproc_peers (
   std::vector<socket_base_t *> *progress_peers_)
 {
+    const int saved_errno = errno;
     for (size_t i = 0; i != progress_peers_->size (); ++i) {
         socket_base_t *const peer_socket = (*progress_peers_)[i];
         if (peer_socket->ensure_async_command_processing () == 0)
@@ -1044,6 +1045,14 @@ void zlink::socket_base_t::finish_inproc_endpoint_termination (
         peer_socket->dec_mailbox_ref ();
     }
     progress_peers_->clear ();
+    errno = saved_errno;
+}
+
+void zlink::socket_base_t::finish_inproc_endpoint_termination (
+  std::vector<pipe_t *> *terminating_pipes_,
+  std::vector<socket_base_t *> *progress_peers_)
+{
+    progress_inproc_peers (progress_peers_);
 
     const int disconnect_errno = errno;
     // The endpoint and local routes are already removed. Existing command

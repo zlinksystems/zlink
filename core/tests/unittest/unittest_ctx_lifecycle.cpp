@@ -253,6 +253,13 @@ class ctx_termination_test_access_t
         scoped_lock_t lock (ctx_->_slot_sync);
         ctx_->_terminating = terminating_;
     }
+
+    static bool has_pending_inproc (ctx_t *ctx_)
+    {
+        ctx_inproc_registry_t &registry = ctx_->_inproc_registry;
+        scoped_lock_t lock (registry._sync);
+        return !registry._pending_connections.empty ();
+    }
 };
 
 class session_termination_test_access_t
@@ -319,6 +326,19 @@ class session_termination_test_access_t
         std::vector<pipe_t *> pipes;
         socket_->snapshot_attached_pipes (&pipes);
         return pipes.size ();
+    }
+
+    //  Attaching a pipe takes this lock, so holding it stops the attach.
+    static mutex_t &attach_lock (socket_base_t *socket_)
+    {
+        return socket_->monitor_runtime ().sync;
+    }
+
+    static pipe_t *retain_first_peer (socket_base_t *socket_)
+    {
+        std::vector<pipe_t *> pipes;
+        socket_->snapshot_attached_pipes (&pipes);
+        return pipes.empty () ? NULL : pipes[0]->retain_peer_snapshot ();
     }
 
     static void prepare_reciprocal_pipe_ack (pipe_t *local_, pipe_t *peer_)
@@ -549,8 +569,8 @@ void test_ctx_term_rearms_reaper_when_last_socket_closes_during_restart ()
     TEST_ASSERT_SUCCESS_ERRNO (zlink_close (socket));
     TEST_ASSERT_SUCCESS_ERRNO (internal_ctx->wait_for_socket_count_at_most (0, 5000));
 
-    // Reproduce the state restored by flush_pending_inproc_locked(): shutdown
-    // has started, the registry is empty, but no stop reached the reaper.
+    // Shutdown has started, the registry is empty, but no stop reached the
+    // reaper.
     zlink::ctx_termination_test_access_t::set_terminating (internal_ctx, true);
     TEST_ASSERT_SUCCESS_ERRNO (zlink_ctx_term (ctx));
 }
@@ -569,6 +589,130 @@ void test_pending_inproc_disconnect_releases_socket_before_context_term ()
     TEST_ASSERT_SUCCESS_ERRNO (internal_ctx->wait_for_socket_count_at_most (0, 5000));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_ctx_term (ctx));
 }
+//  A shut-down context creates no socket, and closing a connector that still
+//  waits for its bind needs none: the connector ends both pipe halves itself.
+void test_pending_inproc_close_after_shutdown_releases_socket ()
+{
+    void *ctx = zlink_ctx_new ();
+    TEST_ASSERT_NOT_NULL (ctx);
+    const zlink_socket_type_t types[] = {ZLINK_SOCKET_PAIR, ZLINK_SOCKET_SUB, ZLINK_SOCKET_DEALER};
+    void *sockets[3];
+    for (size_t i = 0; i != 3; ++i) {
+        sockets[i] = zlink_socket (ctx, types[i]);
+        TEST_ASSERT_NOT_NULL (sockets[i]);
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (sockets[i], "inproc://pending-shutdown"));
+    }
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_ctx_shutdown (ctx));
+    for (size_t i = 0; i != 3; ++i)
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_close (sockets[i]));
+    TEST_ASSERT_SUCCESS_ERRNO (
+      static_cast<zlink::ctx_t *> (ctx)->wait_for_socket_count_at_most (0, 5000));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_ctx_term (ctx));
+}
+
+//  A bind takes both waiting connects at once and is stopped while it attaches
+//  the first one. The second connector ends its connection at that point: the
+//  bind must neither touch that connector's half nor report it ready.
+void check_connector_end_during_bind (bool close_)
+{
+    const char *const endpoint = "inproc://connector-ends-during-bind";
+    void *const ctx = zlink_ctx_new ();
+    TEST_ASSERT_NOT_NULL (ctx);
+    void *const first = zlink_socket (ctx, ZLINK_SOCKET_ROUTER);
+    void *const second = zlink_socket (ctx, ZLINK_SOCKET_ROUTER);
+    void *const binder = zlink_socket (ctx, ZLINK_SOCKET_ROUTER);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_routing_id (first, "FIRST", 5));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_routing_id (second, "SECOND", 6));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_routing_id (binder, "BINDER", 6));
+    const int timeout_ms = 3000;
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_set_option (binder, ZLINK_OPT_RCVTIMEO, &timeout_ms, sizeof (timeout_ms)));
+    void *monitor = NULL;
+    if (!close_) {
+        zlink_socket_monitor_open_options_t options = {};
+        options.events = ZLINK_EVENT_CONNECTION_READY | ZLINK_EVENT_DISCONNECTED;
+        monitor = zlink_socket_monitor_open (second, &options);
+        TEST_ASSERT_NOT_NULL (monitor);
+    }
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (first, endpoint));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (second, endpoint));
+
+    typedef zlink::session_termination_test_access_t access_t;
+    zlink::socket_base_t *const binder_core = as_socket_handle (binder).socket;
+    zlink::pipe_t *const taken_half =
+      access_t::retain_first_peer (as_socket_handle (second).socket);
+    TEST_ASSERT_NOT_NULL (taken_half);
+
+    //  A thread of its own holds the attach back, so this thread ends the
+    //  connection without any internal lock.
+    std::promise<void> held;
+    std::promise<void> release;
+    std::thread attach_gate ([&] {
+        zlink::scoped_lock_t lock (access_t::attach_lock (binder_core));
+        held.set_value ();
+        release.get_future ().wait ();
+    });
+    held.get_future ().wait ();
+    int bind_rc = -1;
+    std::thread bind_thread ([&] { bind_rc = zlink_bind (binder, endpoint); });
+    while (zlink::ctx_termination_test_access_t::has_pending_inproc (
+      static_cast<zlink::ctx_t *> (ctx)))
+        std::this_thread::yield ();
+    const int end_rc = close_ ? static_cast<int> (zlink_close (second))
+                              : static_cast<int> (zlink_disconnect (second, endpoint));
+    //  The taken half must not end here: its commands belong to the binder.
+    //  Give a wrongly routed termination the time to be processed.
+    bool ended_by_connector = false;
+    for (int i = 0; i != 100 && !ended_by_connector; ++i) {
+        ended_by_connector = !taken_half->is_lifecycle_active ();
+        msleep (1);
+    }
+    release.set_value ();
+    attach_gate.join ();
+    bind_thread.join ();
+    taken_half->release_lifetime_ref ();
+    TEST_ASSERT_EQUAL_INT (0, end_rc);
+    TEST_ASSERT_EQUAL_INT (0, bind_rc);
+    TEST_ASSERT_FALSE (ended_by_connector);
+
+    send_routed_string_expect_success (first, "BINDER", "alive");
+    recv_routed_string_expect_success (binder, "alive", "FIRST");
+    if (!close_) {
+        zlink_monitor_event_t event;
+        do {
+            memset (&event, 0, sizeof (event));
+            zlink_recv_result_t rc = ZLINK_RECV_NO_DATA;
+            for (int i = 0; i != timeout_ms && rc == ZLINK_RECV_NO_DATA; ++i) {
+                access_t::process_socket_commands (binder_core);
+                rc = zlink_socket_monitor_recv (monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT);
+                if (rc == ZLINK_RECV_NO_DATA)
+                    msleep (1);
+            }
+            TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
+            TEST_ASSERT_FALSE (event.flags & ZLINK_MONITOR_EVENT_FLAG_CONNECTION_READY_EDGE);
+        } while (event.event != ZLINK_EVENT_DISCONNECTED);
+        size_t rows = 1, bytes = 0;
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_socket_connection_attempts_snapshot (
+                                                  second, NULL, 0, &rows, NULL, 0, &bytes));
+        TEST_ASSERT_EQUAL_UINT64 (0, rows);
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_monitor_close (&monitor));
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_close (second));
+    }
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_close (first));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_close (binder));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_ctx_term (ctx));
+}
+
+void test_disconnect_during_bind_ends_only_the_connector_half ()
+{
+    check_connector_end_during_bind (false);
+}
+
+void test_close_during_bind_ends_only_the_connector_half ()
+{
+    check_connector_end_during_bind (true);
+}
+
 void test_engine_less_session_releases_socket_term_ack_with_pending_message ()
 {
     void *ctx_handle = zlink_ctx_new ();
@@ -1519,6 +1663,9 @@ int main ()
     RUN_CTX_DESTROY_TEST (test_pipe_lifetime_state_assigns_one_delete_owner);
     RUN_CTX_DESTROY_TEST (test_ctx_term_rearms_reaper_when_last_socket_closes_during_restart);
     RUN_CTX_DESTROY_TEST (test_pending_inproc_disconnect_releases_socket_before_context_term);
+    RUN_CTX_DESTROY_TEST (test_pending_inproc_close_after_shutdown_releases_socket);
+    RUN_CTX_DESTROY_TEST (test_disconnect_during_bind_ends_only_the_connector_half);
+    RUN_CTX_DESTROY_TEST (test_close_during_bind_ends_only_the_connector_half);
     RUN_CTX_DESTROY_TEST (test_engine_less_session_releases_socket_term_ack_with_pending_message);
     RUN_CTX_DESTROY_TEST (test_terminating_lane_cannot_complete_delayed_pair_admission);
     RUN_CTX_DESTROY_TEST (test_reciprocal_pipe_ack_is_queued_before_local_completion);

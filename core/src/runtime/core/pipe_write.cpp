@@ -736,10 +736,10 @@ bool zlink::pipe_t::dispatch_pending_inproc_controls_unlocked ()
     const uint64_t source_connection_id = get_transport_connection_id ();
     // Do not take the peer's outbound lock while holding ours. Pair identity
     // and connection id are immutable/atomic; the destination command checks
-    // lifecycle on its owner thread before applying the control.
+    // lifecycle on its owner thread before applying the control. The peer may
+    // still have to process the command that carries the negotiated lane count,
+    // which is ahead of this control in the same mailbox.
     const bool exact_peer = peer->get_transport_lane () == _transport_lane
-                            && peer->get_transport_lane_count ()
-                                 == get_transport_lane_count ()
                             && peer->get_transport_pair_id ()
                                  == _transport_pair_id
                             && peer->get_transport_pair_generation ()

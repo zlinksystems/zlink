@@ -660,6 +660,11 @@ bool zlink::socket_base_t::xreports_pipe_ready () const
     return true;
 }
 
+bool zlink::socket_base_t::xadmits_pipe (const pipe_t *) const
+{
+    return true;
+}
+
 void zlink::socket_base_t::emit_inproc_connection_ready (pipe_t *pipe_)
 {
     if (!pipe_ || !xreports_pipe_ready ())
@@ -674,18 +679,6 @@ void zlink::socket_base_t::emit_inproc_connection_ready (pipe_t *pipe_)
     const unsigned char *routing_id_data = routing_id.size () > 0 ? routing_id.data () : NULL;
     const uint64_t pair_id = pipe_->get_transport_pair_id ();
     if (pair_id != 0) {
-        const bool local_paired_type =
-          socket_type () == ZLINK_CORE_SOCKET_DEALER
-          || socket_type () == ZLINK_CORE_SOCKET_ROUTER;
-        const int peer_type = pipe_->get_peer_socket_type ();
-        const bool peer_paired_type = peer_type == ZLINK_CORE_SOCKET_DEALER
-                                      || peer_type == ZLINK_CORE_SOCKET_ROUTER;
-        // Closing a connect-before-bind endpoint can materialize its pending
-        // pipe through an internal PAIR solely to finish termination. That is
-        // not a negotiated logical peer and must not publish readiness.
-        if (!local_paired_type || !peer_paired_type)
-            return;
-
         // Inproc has no engine handshake, so the socket reports readiness at
         // the pipe admission boundary. Count-one pairs are complete when the
         // Application pipe is ready; only count-two ROUTER-ROUTER pairs need
@@ -707,17 +700,6 @@ void zlink::socket_base_t::emit_inproc_connection_ready (pipe_t *pipe_)
         return;
     }
     event_connection_ready_changed (endpoint_pair, routing_id_data, routing_id.size ());
-}
-
-void zlink::socket_base_t::validate_inproc_connection (pipe_t *pipe_)
-{
-    if (!pipe_)
-        return;
-
-    // Pending inproc pipes enter the socket before a bind peer exists. Repeat
-    // pair admission only after the registry has assigned the immutable peer
-    // instance identity to this lane.
-    attach_pipe (pipe_, false, true, true);
 }
 
 void zlink::socket_base_t::emit_peer_weight_changed (

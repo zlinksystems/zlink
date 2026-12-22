@@ -177,6 +177,24 @@ int pipepair (zlink::object_t *parents_[2],
               const bool conflate_[2],
               const pipepair_options_t &options_ = pipepair_options_t ());
 
+//  Ends a pipe pair that no socket and no other thread has seen yet.
+void discard_pipepair (zlink::pipe_t *pipes_[2]);
+
+//  What one inproc socket tells the other about itself. A network connection
+//  carries the same facts in its handshake.
+struct inproc_peer_t
+{
+    inproc_peer_t (const object_t *socket_, const options_t &options_);
+
+    uintptr_t instance;
+    int socket_type;
+    bool receives_routing_id;
+    //  Inbound limit of this socket; 0 means no limit.
+    uint64_t max_message_bytes;
+    unsigned char routing_id_size;
+    unsigned char routing_id[256];
+};
+
 struct i_pipe_events
 {
     virtual ~i_pipe_events () ZLINK_DEFAULT;
@@ -253,6 +271,7 @@ class pipe_t ZLINK_FINAL : public object_t,
                          const uint64_t hwms_[2],
                          const bool conflate_[2],
                          const pipepair_options_t &options_);
+    friend void discard_pipepair (zlink::pipe_t *pipes_[2]);
 
   public:
     typedef pipe_stream_packet_state_t stream_packet_state_t;
@@ -293,8 +312,11 @@ class pipe_t ZLINK_FINAL : public object_t,
     bool is_session_io_writer () const;
     void set_peer_routing_id (const unsigned char *data_, size_t size_);
     void set_peer_socket_type (int socket_type_);
-    void set_inproc_socket_types (pipe_t *connector_, int connector_type_,
-                                 int binder_type_);
+    //  Applies what the peer said about itself to this half of an inproc
+    //  connection. Every half gets its negotiated values here, in the turn of
+    //  the socket that owns it or before either half is visible.
+    void set_inproc_peer (const inproc_peer_t &peer_, int local_socket_type_,
+                          unsigned char lane_count_);
     int get_peer_socket_type () const;
     void set_transport_peer_identity (const unsigned char *data_, size_t size_);
     const blob_t &get_transport_peer_identity () const;
@@ -594,9 +616,6 @@ class pipe_t ZLINK_FINAL : public object_t,
     //  Initial peer weight advertised in ZMP READY metadata before attach.
     void set_initial_peer_weight (uint32_t weight_, uint64_t connection_id_);
 
-    // send command to peer for notify the change of hwm
-    void send_hwms_to_peer (uint64_t inhwm_, uint64_t outhwm_);
-
     //  Returns true if HWM is not reached
     bool check_hwm () const;
     //  Checks whether the pipe is full before a publish record starts.
@@ -698,7 +717,8 @@ class pipe_t ZLINK_FINAL : public object_t,
     void process_hiccup (void *pipe_, uint64_t generation_) ZLINK_OVERRIDE;
     void process_pipe_term () ZLINK_OVERRIDE;
     void process_pipe_term_ack () ZLINK_OVERRIDE;
-    void process_pipe_hwm (uint64_t inhwm_, uint64_t outhwm_) ZLINK_OVERRIDE;
+    //  Releases the inbound queue and this object once nothing pins them.
+    void complete_termination ();
 
     //  Handler for delimiter read from the pipe.
     void process_delimiter ();

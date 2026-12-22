@@ -4,11 +4,10 @@
 // and completed later by the binder (zlink_bind), by the connector's own
 // close, or by an explicit zlink_disconnect. Completing one attaches the
 // bind-side pipe half to the bind socket. That attach may retire the pipe at
-// once: a REJECT ROUTER closes a duplicate routing id (socket spec section 4),
-// and the internal PAIR helper that materializes an ownerless pending half
-// accepts one pipe only. The registry must have staged both inproc routing-id
-// preambles before either socket admits the pipe, exactly like the direct
-// connect path does; writing the bind-side preamble after admission tripped
+// once: a REJECT ROUTER closes a duplicate routing id (socket spec section 4).
+// The binder must have staged both inproc routing-id preambles before either
+// socket admits the pipe, exactly like the direct connect path does; writing
+// the bind-side preamble after admission tripped
 // `Assertion failed: written (pipe.cpp)` in send_routing_id.
 
 #include "testutil.hpp"
@@ -179,9 +178,7 @@ void round_trip (void *client_, const char *server_rid_, void *server_)
 }
 
 // Two connect-before-bind attempts from one ROUTER are both parked. Closing
-// (or explicitly disconnecting) the connector materializes them through one
-// internal PAIR helper, which admits the first pipe and terminates the
-// second at attach.
+// (or explicitly disconnecting) the connector ends both without a bind.
 void run_two_pending_then_release (bool disconnect_)
 {
     const char *const endpoint = disconnect_
@@ -248,6 +245,58 @@ void test_two_pending_same_rid_then_reject_bind ()
     test_context_socket_close_zero_linger (server);
 }
 
+// PAIR has room for one peer. A second connect that still waits for its bind
+// has nobody to refuse it yet, so the refusal comes with the bind and leaves
+// the first connection alone.
+void test_pair_refuses_second_pending_connect_at_bind ()
+{
+    const char *const first_endpoint = "inproc://pending-attach-pair-first";
+    const char *const second_endpoint = "inproc://pending-attach-pair-second";
+    void *const client = test_context_socket (ZLINK_SOCKET_PAIR);
+    set_int (client, ZLINK_OPT_RECONNECT_IVL, -1);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (client, first_endpoint));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (client, second_endpoint));
+
+    void *const second = test_context_socket (ZLINK_SOCKET_PAIR);
+    void *const second_monitor = monitor (second);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (second, second_endpoint));
+    await_event (second_monitor, ZLINK_EVENT_DISCONNECTED, 0);
+
+    void *const first = test_context_socket (ZLINK_SOCKET_PAIR);
+    set_int (first, ZLINK_OPT_RCVTIMEO, observation_timeout_ms);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (first, first_endpoint));
+    send_string_expect_success (client, "first", ZLINK_SEND_FLAGS_DONTWAIT);
+    recv_string_expect_success (first, "first", ZLINK_RECV_FLAGS_NONE);
+
+    test_context_socket_close_zero_linger (client);
+    test_context_socket_close_zero_linger (second);
+    test_context_socket_close_zero_linger (first);
+}
+
+// A DEALER cannot talk to a PAIR, which is only known at bind. The pending
+// connection ends there, and the bound socket keeps working.
+void test_pending_connect_of_incompatible_type_ends_at_bind ()
+{
+    const char *const endpoint = "inproc://pending-attach-incompatible";
+    void *const dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    set_int (dealer, ZLINK_OPT_RECONNECT_IVL, -1);
+    void *const dealer_monitor = monitor (dealer);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (dealer, endpoint));
+    void *const server = test_context_socket (ZLINK_SOCKET_PAIR);
+    set_int (server, ZLINK_OPT_RCVTIMEO, observation_timeout_ms);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server, endpoint));
+    await_event (dealer_monitor, ZLINK_EVENT_DISCONNECTED, 0);
+
+    void *const client = test_context_socket (ZLINK_SOCKET_PAIR);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (client, endpoint));
+    send_string_expect_success (client, "pair", ZLINK_SEND_FLAGS_NONE);
+    recv_string_expect_success (server, "pair", ZLINK_RECV_FLAGS_NONE);
+
+    test_context_socket_close_zero_linger (client);
+    test_context_socket_close_zero_linger (dealer);
+    test_context_socket_close_zero_linger (server);
+}
+
 // The Java framework sequence that surfaced the abort
 // (ZLinkJavaRawMeshNodeM6ATest.observedInprocCloseDoesNotFenceDescriptorReplacement):
 // two probe ROUTERs bound on inproc, local connects peer, peer closes, a
@@ -255,7 +304,7 @@ void test_two_pending_same_rid_then_reject_bind ()
 // connects again without disconnecting, then everything closes. Every pipe
 // the REJECT replacement closes re-arms the connector's inproc intent, so
 // several attempts are parked once the replacement unbinds and the connector
-// close materializes them all through one PAIR helper.
+// close ends them all.
 void test_mesh_peer_replacement_sequence ()
 {
     const char *const local_endpoint = "inproc://pending-attach-mesh-local";
@@ -336,6 +385,8 @@ int main ()
     RUN_SELECTED (test_two_pending_connects_then_close);
     RUN_SELECTED (test_two_pending_connects_then_disconnect);
     RUN_SELECTED (test_two_pending_same_rid_then_reject_bind);
+    RUN_SELECTED (test_pair_refuses_second_pending_connect_at_bind);
+    RUN_SELECTED (test_pending_connect_of_incompatible_type_ends_at_bind);
     RUN_SELECTED (test_mesh_peer_replacement_sequence);
 #undef RUN_SELECTED
     return UNITY_END ();

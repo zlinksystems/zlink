@@ -101,9 +101,11 @@ class ctx_t ZLINK_FINAL
     int unregister_endpoint (const std::string &addr_, const socket_base_t *socket_);
     void unregister_endpoints (const zlink::socket_base_t *socket_);
     endpoint_t find_endpoint (const char *addr_);
-    bool pend_connection (const std::string &addr_, const endpoint_t &endpoint_, pipe_t **pipes_);
-    void connect_pending (const char *addr_, zlink::socket_base_t *bind_socket_);
-    int materialize_pending_inproc (const std::string &addr_, socket_base_t *connect_socket_);
+    endpoint_t pend_connection (const char *addr_, const pending_inproc_t &pending_);
+    void take_pending (const std::string &addr_,
+                       const socket_base_t *connector_,
+                       const socket_base_t *owner_,
+                       std::vector<pending_inproc_t> *out_);
 
 
     enum
@@ -169,7 +171,6 @@ class ctx_t ZLINK_FINAL
     bool start_runtime_locked ();
     control_runtime_t *ensure_control_runtime ();
     void teardown_runtime ();
-    void flush_pending_inproc_locked ();
     bool begin_shutdown_locked (bool allow_fork_cleanup_);
     void wait_for_reaper_done ();
     static int clipped_maxsocket (int max_requested_);

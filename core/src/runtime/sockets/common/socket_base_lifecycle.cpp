@@ -1757,7 +1757,6 @@ void zlink::socket_base_t::refresh_attached_pipe_hwms ()
     for (size_t i = 0, size = endpoint_runtime ().attached_pipe_count (); i != size; ++i) {
         pipe_t *pipe = endpoint_runtime ().attached_pipe (i);
         pipe->set_hwms (options.rcvhwm, options.sndhwm);
-        pipe->send_hwms_to_peer (options.sndhwm, options.rcvhwm);
     }
 }
 

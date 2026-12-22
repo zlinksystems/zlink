@@ -50,11 +50,14 @@ void zlink::pair_t::xattach_pipe (pipe_t *pipe_, bool subscribe_to_all_, bool lo
     zlink_assert (pipe_ != NULL);
 
     //  ZLINK_CORE_SOCKET_PAIR socket can only be connected to a single peer.
-    //  The socket rejects any further connection requests.
+    //  The socket rejects any further connection requests (xadmits_pipe).
     if (_pipe == NULL)
         _pipe = pipe_;
-    else if (_pipe != pipe_)
-        pipe_->terminate (false);
+}
+
+bool zlink::pair_t::xadmits_pipe (const pipe_t *pipe_) const
+{
+    return pipe_ == _pipe;
 }
 
 void zlink::pair_t::xpipe_terminated (pipe_t *pipe_)

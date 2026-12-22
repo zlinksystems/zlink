@@ -160,6 +160,28 @@ int zlink::pipepair (object_t *parents_[2],
     return 0;
 }
 
+void zlink::discard_pipepair (pipe_t *pipes_[2])
+{
+    //  Detaching one link also removes the peer's link back.
+    pipe_t *const peer = pipes_[0]->detach_peer_link ();
+    zlink_assert (peer == pipes_[1]);
+    peer->release_lifetime_ref ();
+    pipes_[0]->complete_termination ();
+    pipes_[1]->complete_termination ();
+}
+
+zlink::inproc_peer_t::inproc_peer_t (const object_t *socket_, const options_t &options_) :
+    instance (reinterpret_cast<uintptr_t> (socket_)),
+    socket_type (options_.type),
+    receives_routing_id (options_.recv_routing_id),
+    //  ZLINK_OPT_MAXMSGSIZE is an inbound limit where -1 means unlimited.
+    max_message_bytes (
+      options_.maxmsgsize > 0 ? static_cast<uint64_t> (options_.maxmsgsize) : 0),
+    routing_id_size (options_.routing_id_size)
+{
+    memcpy (routing_id, options_.routing_id, options_.routing_id_size);
+}
+
 void zlink::send_routing_id (pipe_t *pipe_, const options_t &options_)
 {
     zlink::msg_t id;
@@ -737,26 +759,39 @@ zlink::transport_lifetime_t::~transport_lifetime_t ()
     delete inproc_stream_outbox.load (std::memory_order_relaxed);
 }
 
-void zlink::pipe_t::set_inproc_socket_types (pipe_t *connector_,
-                                            int connector_type_,
-                                            int binder_type_)
+void zlink::pipe_t::set_inproc_peer (const inproc_peer_t &peer_,
+                                    int local_socket_type_,
+                                    unsigned char lane_count_)
 {
-    // STREAM does not connect. The bind-side pipe is still unpublished, but
-    // a connect-before-bind reader may already be receiving or tearing down.
-    if (binder_type_ == ZLINK_CORE_SOCKET_STREAM) {
-        scoped_lock_t lock (connector_->_out_sync);
+    if (_transport_pair_id != 0) {
+        set_transport_lane_count (lane_count_);
+        set_transport_peer_identity (
+          reinterpret_cast<const unsigned char *> (&peer_.instance),
+          sizeof (peer_.instance));
+    }
+    //  inproc has no decoder to reject an oversize message, so each direction
+    //  carries the reader's inbound maximum. It bounds the empty-pipe oversize
+    //  exception; network directions get it from the receiving decoder.
+    set_max_message_bytes (peer_.max_message_bytes);
+    set_peer_routing_id (peer_.routing_id, peer_.routing_id_size);
+    set_peer_socket_type (peer_.socket_type);
+
+    // STREAM does not connect, so this is the bind-side half, still
+    // unpublished. A connect-before-bind reader may already be receiving or
+    // tearing down; the queue starts in the state that reader is in.
+    if (local_socket_type_ == ZLINK_CORE_SOCKET_STREAM) {
+        pipe_t *const reader = get_peer ();
+        scoped_lock_t lock (reader->_out_sync);
         stream_unreliable_outbox_t *const outbox =
           new (std::nothrow) stream_unreliable_outbox_t;
         alloc_assert (outbox);
-        if (connector_->is_lifecycle_active ())
+        if (reader->is_lifecycle_active ())
             outbox->has_pending_or_park ();
         else
             outbox->close ();
         _transport_lifetime->inproc_stream_outbox.store (
           outbox, std::memory_order_release);
     }
-    connector_->set_peer_socket_type (binder_type_);
-    set_peer_socket_type (connector_type_);
 }
 
 zlink::stream_unreliable_outbox_t *zlink::pipe_t::stream_unreliable_outbox () const

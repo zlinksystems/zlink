@@ -53,7 +53,6 @@ zlink::pipe_t *pipe_command_destination (const zlink::command_t &cmd_)
         case zlink::command_t::hiccup:
         case zlink::command_t::pipe_term:
         case zlink::command_t::pipe_term_ack:
-        case zlink::command_t::pipe_hwm:
             return static_cast<zlink::pipe_t *> (cmd_.destination);
         default:
             return NULL;
@@ -172,10 +171,6 @@ void zlink::object_t::process_command (const command_t &cmd_)
             process_pipe_term_ack ();
             break;
 
-        case command_t::pipe_hwm:
-            process_pipe_hwm (cmd_.args.pipe_hwm.inhwm, cmd_.args.pipe_hwm.outhwm);
-            break;
-
         case command_t::term_req:
             process_term_req (cmd_.args.term_req.object);
             process_seqnum ();
@@ -209,6 +204,11 @@ void zlink::object_t::process_command (const command_t &cmd_)
             break;
 
         case command_t::inproc_connected:
+            process_seqnum ();
+            break;
+
+        case command_t::inproc_accepted:
+            process_inproc_accepted (cmd_.args.inproc_accepted.accepted);
             process_seqnum ();
             break;
 
@@ -248,18 +248,6 @@ void zlink::object_t::unregister_endpoints (socket_base_t *socket_)
 zlink::endpoint_t zlink::object_t::find_endpoint (const char *addr_) const
 {
     return _ctx->find_endpoint (addr_);
-}
-
-bool zlink::object_t::pend_connection (const std::string &addr_,
-                                       const endpoint_t &endpoint_,
-                                       pipe_t **pipes_)
-{
-    return _ctx->pend_connection (addr_, endpoint_, pipes_);
-}
-
-void zlink::object_t::connect_pending (const char *addr_, zlink::socket_base_t *bind_socket_)
-{
-    return _ctx->connect_pending (addr_, bind_socket_);
 }
 
 void zlink::object_t::destroy_socket (socket_base_t *socket_)
@@ -471,17 +459,6 @@ bool zlink::object_t::send_pipe_term_ack (pipe_t *destination_)
     return send_pipe_command (destination_, cmd, false);
 }
 
-void zlink::object_t::send_pipe_hwm (pipe_t *destination_,
-                                     uint64_t inhwm_,
-                                     uint64_t outhwm_)
-{
-    command_t cmd;
-    cmd.type = command_t::pipe_hwm;
-    cmd.args.pipe_hwm.inhwm = inhwm_;
-    cmd.args.pipe_hwm.outhwm = outhwm_;
-    send_pipe_command (destination_, cmd, false);
-}
-
 void zlink::object_t::send_term_req (own_t *destination_, own_t *object_)
 {
     // A queued endpoint removal can outlive the child's final acknowledgement.
@@ -562,6 +539,17 @@ void zlink::object_t::send_inproc_connected (zlink::socket_base_t *socket_)
     send_command (cmd);
 }
 
+void zlink::object_t::send_inproc_accepted (zlink::socket_base_t *socket_,
+                                            inproc_accepted_t *accepted_)
+{
+    //  pend_connection() already reserved the sequence number.
+    command_t cmd;
+    cmd.destination = socket_;
+    cmd.type = command_t::inproc_accepted;
+    cmd.args.inproc_accepted.accepted = accepted_;
+    send_command (cmd);
+}
+
 void zlink::object_t::send_done ()
 {
     command_t cmd;
@@ -630,7 +618,7 @@ void zlink::object_t::process_pipe_term_ack ()
     zlink_assert (false);
 }
 
-void zlink::object_t::process_pipe_hwm (uint64_t, uint64_t)
+void zlink::object_t::process_inproc_accepted (inproc_accepted_t *)
 {
     zlink_assert (false);
 }

@@ -42,7 +42,6 @@ struct command_t
         hiccup,
         pipe_term,
         pipe_term_ack,
-        pipe_hwm,
         term_req,
         term,
         term_ack,
@@ -51,6 +50,7 @@ struct command_t
         reap,
         reaped,
         inproc_connected,
+        inproc_accepted,
         conn_failed,
         done
     } type;
@@ -93,6 +93,13 @@ struct command_t
         {
             zlink::pipe_t *pipe;
         } bind;
+
+        //  Sent by the bind side to the socket whose inproc connect came
+        //  first. That socket admits its own half of the connection.
+        struct
+        {
+            struct inproc_accepted_t *accepted;
+        } inproc_accepted;
 
         //  Sent by pipe writer to inform dormant pipe reader that there
         //  are messages in the pipe.
@@ -180,13 +187,6 @@ struct command_t
         struct
         {
         } pipe_term_ack;
-
-        //  Sent by one of pipe to another part for modify hwm
-        struct
-        {
-            uint64_t inhwm;
-            uint64_t outhwm;
-        } pipe_hwm;
 
         //  Sent by I/O object ot the socket to request the shutdown of
         //  the I/O object.

@@ -684,7 +684,7 @@ void test_pause_applied_by_pair_admission_is_booked ()
       zlink::flow_state::receive_flow_paused, 11, false));
 
     //  Admission applies it.
-    as_socket (fixture.dealer)->validate_inproc_connection (application);
+    as_socket (fixture.dealer)->admit_inproc_connection (application);
     TEST_ASSERT_TRUE (as_socket (fixture.dealer)
                         ->application_pipe_remote_flow_paused (
                           fixture.pair_id, fixture.pair_generation));
