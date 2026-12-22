@@ -61,7 +61,6 @@ export class ZLinkBoundSessionRelay {
     this.boundSessions = new ZLinkRemoteBoundSessionRelay({
       diagnosticLease: options.diagnosticLease,
       currentOwner: options.currentOwner,
-      requestTimeoutMs: options.requestTimeoutMs,
       sessionRelocationSealTimeoutMs: options.sessionRelocationSealTimeoutMs,
       routeTransport: options.routeTransport,
       streamBindingRuntime: options.streamBindingRuntime,

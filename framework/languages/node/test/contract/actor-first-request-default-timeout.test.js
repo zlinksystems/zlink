@@ -117,7 +117,7 @@ test('first Actor request without a timeout waits for the peer route and gets it
 
   const reply = caller.get(nest.ZLINK_ACTOR_CLIENT).requestToActor(actorId, new Ask(1)).submit();
   const settled = Promise.allSettled([reply]);
-  await waiting.promise;
+  await Promise.race([waiting.promise, reply]);
   assert.equal(requestService.mock.callCount(), 0);
   ready = true;
   raw.notifyPeerRouteChanged(String(created.actor.nodeRid));

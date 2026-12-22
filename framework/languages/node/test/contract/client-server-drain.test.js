@@ -25,7 +25,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-// The test-file runner bounds a condition that never holds.
+// `npm test` bounds each test file, so a condition that never holds ends there.
 async function waitUntil(predicate) {
   while (!(await predicate())) await new Promise((resolve) => setTimeout(resolve, 10));
 }

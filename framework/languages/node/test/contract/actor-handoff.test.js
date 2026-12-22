@@ -3586,6 +3586,7 @@ for (const phase of ['captured', 'relay']) {
       coordinator.complete('actor-1', target(), targetActorRef(), [], ownerFence('target', 2n));
     }
     const client = new framework.DefaultZLinkActorClient({
+      defaultRequestTimeoutMs: 30_000,
       nodeProvider: () => ({
         requestToActor() {
           assert.fail('handoff must own this request');
