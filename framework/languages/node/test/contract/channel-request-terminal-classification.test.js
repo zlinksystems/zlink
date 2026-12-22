@@ -3,6 +3,63 @@ const { createPublisherRuntime } = require('./fixtures/publisher-runtime');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
+test('expired raw request constructs no native message', () => {
+  const {
+    submitBindingRawRequest
+  } = require('../../packages/framework/dist/runtime/backend/node/node-backend-adapter-support');
+  let messages = 0;
+  const operation = {
+    message() {
+      messages += 1;
+      return this;
+    },
+    timeout() {
+      return this;
+    },
+    submit() {
+      throw new Error('unexpected submit');
+    }
+  };
+  assert.throws(
+    () =>
+      submitBindingRawRequest(
+        operation,
+        Buffer.from('request'),
+        undefined,
+        performance.now() - 1,
+        "Channel request 'orders'"
+      ),
+    (error) => error.message === "Channel request 'orders' exceeded its deadline."
+  );
+  assert.equal(messages, 0);
+});
+
+test('ClientServer request checks flow creation once when disabled', async () => {
+  const {
+    ZLinkChannelOutboundOperations
+  } = require('../../packages/framework/dist/runtime/channels/channel-outbound-operations');
+  let checks = 0;
+  const outbound = new ZLinkChannelOutboundOperations(
+    {
+      clientDealerForOutbound() {
+        throw new Error('test failure');
+      }
+    },
+    undefined,
+    {
+      flowCreationEnabled() {
+        checks += 1;
+        return false;
+      },
+      beginOutbound() {
+        return undefined;
+      }
+    }
+  );
+  await assert.rejects(outbound.requestResult('orders', 'Get', {}, 100).pending);
+  assert.equal(checks, 1);
+});
+
 const framework = require('../../packages/framework/dist/internal');
 const {
   submitRequestOperation

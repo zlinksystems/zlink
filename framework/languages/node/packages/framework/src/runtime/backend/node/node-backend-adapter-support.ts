@@ -168,9 +168,13 @@ export function submitBindingRawRequest(
   operation: ZLinkBindingRequestOperation,
   payload: unknown,
   timeoutMs: number | undefined,
-  deadlineMs?: number
+  deadlineMs?: number,
+  operationName = 'Request'
 ): import('@zlink-systems/zlink').RequestSubmission {
   try {
+    // Check the absolute deadline before converting any payload into native messages.
+    const remaining =
+      deadlineMs === undefined ? undefined : remainingRequestTimeout(operationName, deadlineMs);
     let current: ZLinkBindingRequestSubmitOperation | undefined;
     if (Array.isArray(payload)) {
       for (let i = 0; i < payload.length; i += 1) {
@@ -183,8 +187,6 @@ export function submitBindingRawRequest(
     }
     current ??= operation.message(Buffer.alloc(0));
     if (timeoutMs !== undefined || deadlineMs !== undefined) {
-      const remaining =
-        deadlineMs === undefined ? undefined : remainingRequestTimeout('Request', deadlineMs);
       const effectiveTimeout =
         timeoutMs === undefined
           ? remaining
