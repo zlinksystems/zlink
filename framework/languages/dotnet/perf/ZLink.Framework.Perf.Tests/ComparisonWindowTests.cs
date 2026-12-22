@@ -380,6 +380,60 @@ public sealed class ComparisonWindowTests
         );
     }
 
+    // Framework streams await admission as is, so a wait on the drain token for each message would
+    // slow only the binding. Cancellation callbacks run last-registered first: a stream that had
+    // registered for its second message would report its own cancellation before the window does.
+    [Fact]
+    public async Task DrainTimeoutIsReportedByTheWindowNotByAStreamBlockedOnAdmission()
+    {
+        var requests = CreateRequests(1);
+        var sequences = new ulong[1];
+        var firstIssued = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var secondIssued = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var firstAdmission = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var count = 0;
+        var now = Stopwatch.GetTimestamp();
+        var end = now + Stopwatch.Frequency * 5;
+        var deadline = end + Stopwatch.Frequency * 2;
+        var drain = new CancellationTokenSource();
+
+        var window = Comparison.RunWindow<byte[]>(
+            1,
+            end,
+            deadline,
+            "warmup",
+            "cell",
+            requests,
+            sequences,
+            _ =>
+            {
+                if (Interlocked.Increment(ref count) == 1)
+                {
+                    firstIssued.TrySetResult();
+                    return (firstAdmission.Task, null);
+                }
+                secondIssued.TrySetResult();
+                return (new TaskCompletionSource().Task, null);
+            },
+            Decode,
+            drain
+        );
+
+        // RunWindow has returned, so the window already waits on the token when the second message goes.
+        await firstIssued.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        firstAdmission.TrySetResult();
+        await secondIssued.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await Task.Delay(50); // let the stream reach its wait on the second admission
+        drain.Cancel();
+        await Assert.ThrowsAsync<TimeoutException>(() => window.WaitAsync(TimeSpan.FromSeconds(2)));
+    }
+
     [Fact]
     public async Task SendCountsCompletionAtAdmissionAndWaitsForPendingAdmission()
     {

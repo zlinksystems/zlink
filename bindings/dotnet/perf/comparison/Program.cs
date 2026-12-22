@@ -416,19 +416,27 @@ internal static class Comparison
         Exception? firstError = null;
         var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        await Task.WhenAll(Enumerable.Range(0, concurrency).Select(RunStream));
-        Release();
         try
         {
-            await drained.Task.WaitAsync(drain.Token);
+            // The only wait on the drain token: it ends the window at the first failure or at the
+            // deadline, even while streams are blocked on admission.
+            await EndOfOperations().WaitAsync(drain.Token);
         }
-        catch (OperationCanceledException) when (Volatile.Read(ref firstError) is not null)
+        catch (OperationCanceledException)
         {
-            // The first failure cancels the wait and is thrown below.
+            // Keeps the first failure when that is what canceled the wait.
+            RecordFailure(new TimeoutException("comparison drain timed out"));
         }
         if (Volatile.Read(ref firstError) is { } failure)
             ExceptionDispatchInfo.Throw(failure);
         return (completed, depthArea, submitted, windowPeak);
+
+        async Task EndOfOperations()
+        {
+            await Task.WhenAll(Enumerable.Range(0, concurrency).Select(RunStream));
+            Release();
+            await drained.Task;
+        }
 
         void RecordFailure(Exception error)
         {
@@ -515,7 +523,7 @@ internal static class Comparison
                         _ = ObserveReply(reply, dto, serial, correlationId, issued);
                     }
                     admittedInline = admitted.IsCompleted;
-                    await admitted.WaitAsync(drain.Token).ConfigureAwait(false);
+                    await admitted.ConfigureAwait(false);
                     if (!replyEndsOperation)
                         RecordCompletion(issued);
                 }
