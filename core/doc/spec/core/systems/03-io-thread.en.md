@@ -111,9 +111,11 @@ sequenceDiagram
 - **Write completion** → Encode and send the message pulled from the send pipe, then issue the next
   asynchronous write operation (`async_write_some()` or `async_writev()`) if data remains.
 
-Network data is handled by the asynchronous read and write completions above. Production code does not
-use the `asio_poller` fd registration (`add_fd`) and `async_wait` readiness path today; mailbox commands are
-also handled by the posted handler in §3.3, not by that path.
+Network data is handled by the asynchronous read and write completions above. On Linux, however,
+`io_thread_t` permanently registers its mailbox `signaler` fd via `asio_poller_t::add_fd` and
+`set_pollin` and drains commands in `in_event()` through `process_mailbox()` (§3.3). Non-Linux
+platforms (such as Windows) and socket, reaper, and term mailboxes keep the existing `io_context`
+post path instead of this readiness path.
 
 ### 3.3 Command processing
 
@@ -122,15 +124,15 @@ protected by a mutex) paired with a signaler for wake-up notifications.
 
 ```cpp
 // io_thread.cpp — process_mailbox()
-do {
-    command_t cmd;
-    int rc = _mailbox.recv(&cmd, 0);
-    while (rc == 0 || errno == EINTR) {      // Retry on EINTR
-        if (rc == 0)
-            cmd.destination->process_command(cmd);
-        rc = _mailbox.recv(&cmd, 0);
-    }
-} while (_mailbox.reschedule_if_needed());    // Reschedule if commands remain
+// Linux: the signaler fd is registered with add_fd + set_pollin and drained from in_event().
+command_t cmd;
+int rc = _mailbox.recv (&cmd, 0);
+while (rc == 0 || errno == EINTR) {          // Retry on EINTR
+    if (rc == 0)
+        cmd.destination->process_command (cmd);
+    rc = _mailbox.recv (&cmd, 0);
+}
+// Non-Linux: wraps the loop above in do { ... } while (_mailbox.reschedule_if_needed());
 ```
 
 Commands arrive from application threads through `ctx_t::send_command()` and include the
@@ -145,8 +147,11 @@ following kinds:
 | `activate_write` | Resume writing to a pipe |
 | `stop` | Shut down the I/O thread |
 
-The mailbox is connected to the I/O thread's `io_context` through `set_io_context()`. Sending a
-command posts an ASIO handler, which wakes the blocking event loop and processes the command.
+On Linux, `io_thread_t` permanently registers its mailbox `signaler` fd with
+`asio_poller_t::add_fd` and `set_pollin` and drains it via `process_mailbox()` inside `in_event()`,
+so sending a command does not post an `io_context` handler. Non-Linux platforms (such as Windows)
+and socket, reaper, and term mailboxes retain the existing `set_io_context()` path using
+`io_context` post and `reschedule_if_needed()`.
 
 ### 3.4 Thread assignment
 

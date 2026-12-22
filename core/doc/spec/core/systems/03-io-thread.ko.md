@@ -108,9 +108,10 @@ sequenceDiagram
 - **Write 완료** → send pipe에서 꺼낸 message를 encode해 보낸 뒤, 남은 data가 있으면 다음
   비동기 write operation(`async_write_some()` 또는 `async_writev()`)을 건다.
 
-네트워크 data는 위의 비동기 read·write 완료로 처리한다. `asio_poller`의 fd 등록(`add_fd`)과 `async_wait`
-readiness 경로는 지금 운영 코드가 쓰지 않으며, mailbox command도 이 경로가 아니라 §3.3의 post된 handler로
-처리한다.
+네트워크 data는 위의 비동기 read·write 완료로 처리한다. 다만 Linux의 `io_thread_t` mailbox는
+`signaler` fd를 `asio_poller_t::add_fd`와 `set_pollin`으로 상시 등록해 `async_wait` readiness
+경로(`in_event()`)에서 `process_mailbox()`로 drain한다(§3.3). 비-Linux(Windows 등)와
+socket·reaper·term mailbox는 이 경로를 쓰지 않고 기존 `io_context` post 경로를 유지한다.
 
 ### 3.3 Command 처리
 
@@ -119,15 +120,15 @@ mutex로 보호)와 깨우기 신호용 signaler의 조합이다.
 
 ```cpp
 // io_thread.cpp — process_mailbox()
-do {
-    command_t cmd;
-    int rc = _mailbox.recv(&cmd, 0);
-    while (rc == 0 || errno == EINTR) {      // EINTR 재시도
-        if (rc == 0)
-            cmd.destination->process_command(cmd);
-        rc = _mailbox.recv(&cmd, 0);
-    }
-} while (_mailbox.reschedule_if_needed());    // 남은 command 있으면 재예약
+// Linux: signaler fd가 add_fd + set_pollin으로 상시 등록되어 in_event()에서 호출된다.
+command_t cmd;
+int rc = _mailbox.recv (&cmd, 0);
+while (rc == 0 || errno == EINTR) {          // EINTR 재시도
+    if (rc == 0)
+        cmd.destination->process_command (cmd);
+    rc = _mailbox.recv (&cmd, 0);
+}
+// 비-Linux: 위 루프를 do { ... } while (_mailbox.reschedule_if_needed());로 감싸 재예약한다.
 ```
 
 command는 application thread에서 `ctx_t::send_command()`로 도착하며, 다음과 같은 종류가
@@ -142,8 +143,10 @@ command는 application thread에서 `ctx_t::send_command()`로 도착하며, 다
 | `activate_write` | pipe 쓰기 재개 |
 | `stop` | I/O thread 종료 |
 
-mailbox는 I/O thread의 `io_context`에 연결되어(`set_io_context()`), command를 send하면
-ASIO handler가 post되어 blocking 대기 중인 이벤트 루프가 깨어나 command를 처리한다.
+Linux의 `io_thread_t`는 `signaler` fd를 `asio_poller_t::add_fd` + `set_pollin`으로 상시 등록해
+`in_event()`에서 `process_mailbox()`로 drain하므로, command 전송 시 `io_context` handler를 post하지
+않는다. 비-Linux(Windows 등)와 socket·reaper·term mailbox는 기존 `set_io_context()`를 통한
+`io_context` post + `reschedule_if_needed()` 경로를 유지한다.
 
 ### 3.4 Thread 할당
 

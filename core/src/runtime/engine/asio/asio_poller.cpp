@@ -77,7 +77,9 @@ zlink::asio_poller_t::handle_t zlink::asio_poller_t::add_fd (fd_t fd_, i_poll_ev
     ASIO_DBG ("add_fd: fd=%d", static_cast<int> (fd_));
 
     const fd_t dup_fd = dup (fd_);
-    errno_assert (dup_fd != -1);
+    if (dup_fd == -1) {
+        return static_cast<handle_t> (NULL);
+    }
 
     boost::asio::posix::stream_descriptor *descriptor =
       new (std::nothrow) boost::asio::posix::stream_descriptor (_io_context);
