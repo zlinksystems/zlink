@@ -20,6 +20,17 @@ internal sealed partial class ZLinkActorSessionManager
         )
             return;
 
+        await RollbackTransferredActorAsync(state, cancellationToken, startTeardownReconciliation)
+            .ConfigureAwait(false);
+    }
+
+    internal async ValueTask RollbackTransferredActorAsync(
+        ZLinkActorRuntimeState state,
+        CancellationToken cancellationToken,
+        bool startTeardownReconciliation
+    )
+    {
+        var actorId = state.ActorId;
         var actorRef = state.NativeActorRef;
         if (actorRef is not { } nativeActor)
             throw new InvalidOperationException(

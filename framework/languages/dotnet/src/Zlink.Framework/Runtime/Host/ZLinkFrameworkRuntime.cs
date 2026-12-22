@@ -1519,6 +1519,58 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         return state is not null && state.TaskRunner.TryRunDetached(name, callback, tag);
     }
 
+    /// <summary>
+    /// Follows a Ready commit of unknown outcome until the Store settles it, then concludes the
+    /// prepared object once: with its committed authority, or with null when there is none. This
+    /// belongs to the host. A request that no longer waits does not end it.
+    /// </summary>
+    internal Task<ZLinkCreationSettlement> SettleCreationAsync(
+        IZLinkLocationRepository store,
+        ZLinkObjectReservation reservation,
+        ZLinkCreationOperationId operation,
+        Func<ZLinkAuthoritySnapshot?, ValueTask> conclude
+    )
+    {
+        var outcome = new TaskCompletionSource<ZLinkCreationSettlement>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        return TryRunDetached("creation-settlement", SettleAsync) ? outcome.Task : StopAsync();
+
+        async Task<ZLinkCreationSettlement> StopAsync()
+        {
+            await conclude(null).ConfigureAwait(false);
+            throw new OperationCanceledException("The host stopped before the creation settled.");
+        }
+
+        async ValueTask SettleAsync(CancellationToken stopping)
+        {
+            try
+            {
+                ZLinkCreationSettlement settled;
+                try
+                {
+                    settled = await reservation
+                        .SettleCommitAsync(store, operation, stopping)
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    await conclude(null).ConfigureAwait(false);
+                    throw;
+                }
+                await conclude(settled.Committed).ConfigureAwait(false);
+                outcome.TrySetResult(settled);
+            }
+            catch (Exception failure)
+            {
+                outcome.TrySetException(failure);
+                // The request may have left already; the task runner reports the failure.
+                _ = outcome.Task.Exception;
+                throw;
+            }
+        }
+    }
+
     internal ValueTask<ZLinkFrameworkComponentState> GetStartedStateForRoutingAsync(
         CancellationToken cancellationToken
     )

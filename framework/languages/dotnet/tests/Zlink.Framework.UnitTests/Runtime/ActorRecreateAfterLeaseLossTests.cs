@@ -7,9 +7,11 @@ using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Dispatch;
 using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Contracts.Handlers;
+using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Configuration;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.UnitTests.ActorRecreateAfterLeaseLoss;
@@ -90,11 +92,46 @@ public sealed class ActorRecreateAfterLeaseLossTests
 
         Assert.IsType<ZLinkActorCreateResult.Created>(await host.GetOrCreateAsync());
         // The lease that owned this Actor ended, so it belongs to the discarded ones.
-        await Assert.ThrowsAsync<ZLinkFrameworkException>(async () => await host.RequestAsync());
+        var discarded = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await host.RequestAsync()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, discarded.Kind);
+        Assert.False(host.HasLocalActor);
         await host.BeginReleaseWaitAsync();
         await host.PassReleaseWaitAsync(cleanupFirst: false);
 
         var created = Assert.IsType<ZLinkActorCreateResult.Created>(await host.GetOrCreateAsync());
+        Assert.Equal(2UL, created.Actor.ObjectGeneration);
+        Assert.Equal(new RecreateReply(2, 1), await host.RequestAsync());
+    }
+
+    /// <summary>
+    /// The lease ends while the application decides, and the same ID is created again before that
+    /// decision arrives. Rejecting the ended Actor must not remove the later one.
+    /// </summary>
+    [Fact]
+    public async Task Rejecting_an_ended_creation_keeps_the_actor_created_after_it()
+    {
+        await using var host = await RecreateHost.StartAsync(createActor: false);
+        var later = new TaskCompletionSource<ZLinkActorCreateResult>();
+        host.Factory.OnCreate = async () =>
+        {
+            try
+            {
+                await host.LoseLeaseAndReclaimAsync();
+                // §6.1: a reservation of an ended lease is released without a wait.
+                later.SetResult(await host.GetOrCreateAsync());
+            }
+            catch (Exception failure)
+            {
+                later.SetException(failure);
+            }
+            return false;
+        };
+
+        _ = await Record.ExceptionAsync(async () => await host.GetOrCreateAsync());
+
+        var created = Assert.IsType<ZLinkActorCreateResult.Created>(await later.Task);
         Assert.Equal(2UL, created.Actor.ObjectGeneration);
         Assert.Equal(new RecreateReply(2, 1), await host.RequestAsync());
     }
@@ -142,6 +179,10 @@ internal sealed class RecreateHost : IAsyncDisposable
     internal IZLinkActorManager Actors { get; }
 
     internal CreationCommitStore Store { get; }
+
+    internal bool HasLocalActor =>
+        _app.Services.GetRequiredService<ZLinkFrameworkRuntime>()
+            .TryGetActorState(ActorId, out var state) && state.Actor is not null;
 
     internal bool IsAdmissionOpen => _locations.IsOwnerAdmissionOpen;
 
@@ -307,6 +348,9 @@ public sealed record RecreateReply(int Instance, int Count);
 public sealed class RecreateProbe
 {
     public int Created;
+
+    /// <summary>Decides the next creation only.</summary>
+    internal Func<Task<bool>>? OnCreate;
 }
 
 public sealed class RecreateActor(IZLinkActorContext context, int instance) : IZLinkActor
@@ -324,9 +368,19 @@ public sealed class RecreateActorFactory(RecreateProbe probe) : IZLinkActorFacto
     ) => ValueTask.FromResult(new RecreateActor(context, Interlocked.Increment(ref probe.Created)));
 }
 
-public sealed class RecreateEntry(IZLinkEntrySpotContext context) : IZLinkEntrySpot<RecreateActor>
+public sealed class RecreateEntry(IZLinkEntrySpotContext context, RecreateProbe probe)
+    : IZLinkEntrySpot<RecreateActor>
 {
     public IZLinkEntrySpotContext Context { get; } = context;
+
+    public async ValueTask<ZLinkActorCreateResponse> OnCreateActorAsync(
+        RecreateActor actor,
+        ZLinkMessage createRequest,
+        CancellationToken ct
+    ) =>
+        Interlocked.Exchange(ref probe.OnCreate, null) is not { } decide || await decide()
+            ? ZLinkActorCreateResponse.Accept()
+            : ZLinkActorCreateResponse.Reject();
 
     public void Configure() =>
         Context.Handlers.AddActorPacket<RecreateRequestHandler, RecreateActor>();

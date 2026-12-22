@@ -3761,38 +3761,17 @@ internal sealed partial class ZLinkFrameworkRuntime
     }
 
     /// <summary>
-    /// Opens the Actor of a creation whose result is read back from the Store, unless the call
-    /// that committed it has already done so.
+    /// Discards the Actor prepared for that incarnation. A later Actor of the same ID stays.
     /// </summary>
-    internal async ValueTask PublishRetainedReservedActorAsync(
-        string actorType,
-        ActorRef committedActor,
-        CancellationToken cancellationToken
-    )
-    {
-        var state = RequireReservedActor(committedActor);
-        if (LocationLifecycle is { } locations)
-            await locations
-                .ActorOwnership.AdoptCommittedActorAuthorityAsync(
-                    state.RuntimeActorId,
-                    actorType,
-                    committedActor,
-                    _ => DeactivateActorOnOwnershipLossAsync(state),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        state.PublishReservedCreation();
-    }
-
-    internal ValueTask DiscardReservedActorAsync(
-        string actorId,
-        CancellationToken cancellationToken = default
-    ) =>
-        _actorSessionManager.RollbackTransferredActorAsync(
-            actorId,
-            cancellationToken,
-            startTeardownReconciliation: true
-        );
+    internal ValueTask DiscardReservedActorAsync(string actorId, ulong objectGeneration) =>
+        TryGetActorState(actorId, out var state)
+        && state.NativeActorRef?.Generation == objectGeneration
+            ? _actorSessionManager.RollbackTransferredActorAsync(
+                state,
+                CancellationToken.None,
+                startTeardownReconciliation: true
+            )
+            : ValueTask.CompletedTask;
 
     internal ValueTask<IZLinkActor?> FindActorAsync(
         string actorId,

@@ -96,60 +96,13 @@ public sealed partial class LocationLifecycleTests
         var endedLoss = new LossProbe();
         await AdoptAsync(node, ended, endedLoss);
 
-        // The target commit of a relocation is already in the Store.
-        var steady = await PublishNextIncarnationAsync(fixture, node);
-        var relocation = new ZLinkRelocationManifestReference(
-            "relocation",
-            7,
-            Guid.NewGuid(),
-            1,
-            new byte[32]
-        );
-        var committed = Assert
-            .IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
-                await fixture.Store.CompareExchangeAuthorityAsync(
-                    ZLinkActorAuthorityPayloadCodec.AuthorityKey(ActorId),
-                    steady.StoreVersion,
-                    new ZLinkAuthorityMutation.Put(
-                        ZLinkRelocationAuthorityPayloadCodec.Encode(
-                            new ZLinkRelocationAuthorityPayload(
-                                relocation.Reference,
-                                relocation.ChecksumCrc32c,
-                                relocation.AggregateId,
-                                relocation.AggregateGeneration,
-                                relocation.InventoryDigest,
-                                steady.OwnerId,
-                                steady.OwnerLeaseGeneration,
-                                steady.Payload
-                            )
-                        ),
-                        ZLinkAuthorityGenerationTransition.Preserve,
-                        null,
-                        null
-                    )
-                )
-            )
-            .Snapshot;
-        var spot = ReadPayload(steady);
+        await PublishNextIncarnationAsync(fixture, node);
+        var arrival = await RelocateAsync(fixture, node);
         var currentLoss = new LossProbe();
         for (var delivery = 0; delivery < 2; delivery++)
-            await node.ActorOwnership.CommitTransferredActorAuthorityAsync(
-                Actor(ActorId),
-                ActorRefOf(committed),
-                Mesh(MeshName),
-                Spot(spot.CurrentSpotId),
-                spot.CurrentSpotGeneration,
-                spot.CurrentSpotKind,
-                relocation.AggregateId,
-                default,
-                relocation,
-                null!,
-                1,
-                committed.AuthorityOwnerGeneration,
-                currentLoss.Raise
-            );
+            await ArriveAsync(node, arrival, currentLoss);
 
-        await AssertTracksAsync(node, committed);
+        await AssertTracksAsync(node, arrival.Committed);
         await LoseActorAsync(node, controlled);
         await currentLoss.Raised.Task.WaitAsync(TestTimeouts.Hang);
         Assert.Equal(0, endedLoss.Count);
@@ -219,6 +172,173 @@ public sealed partial class LocationLifecycleTests
 
         Assert.Equal(current.StoreVersion, (await ReadActorAsync(fixture)).StoreVersion);
         await AssertTracksAsync(node, current);
+    }
+
+    // An Actor keeps its ObjectGeneration when it moves away and back (§3.2). Only
+    // AuthorityOwnerGeneration tells what it was here before from what it is here now.
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_late_ownership_loss_from_before_a_move_keeps_the_returned_actor(
+        bool sourceReleased
+    )
+    {
+        await using var fixture = await LifecycleFixture.CreateAsync();
+        var controlled = new ControlledActorStore(fixture.Store);
+        var node = await fixture.NodeAsync("node-a", controlled);
+        var other = await fixture.NodeAsync("node-b");
+        var before = await ReadActorAsync(fixture);
+        var beforeLoss = new LossProbe();
+        await AdoptAsync(node, before, beforeLoss);
+
+        // The write from before the move lost its response. It has read the other owner's
+        // authority to find out, but does not see that answer yet.
+        var answered = NewSignal();
+        var deliver = NewSignal();
+        controlled.BeforeRenew = async (_, _) =>
+        {
+            controlled.BeforeRenew = null;
+            await RelocateAsync(fixture, other);
+            controlled.AfterRead = async _ =>
+            {
+                answered.TrySetResult();
+                await deliver.Task;
+            };
+            throw new TimeoutException("The Store response was lost.");
+        };
+        var late = node.ActorOwnership.NotifyActorJoinedSpotAsync(ActorId, "spot-1", 1).AsTask();
+        await answered.Task.WaitAsync(TestTimeouts.Hang);
+        controlled.AfterRead = null;
+
+        var returnedLoss = new LossProbe();
+        Arrival arrival;
+        try
+        {
+            if (sourceReleased)
+                await node.ActorOwnership.ForgetTrackedAsync(
+                    new ZLinkActorRuntimeState(ActorId),
+                    before
+                );
+            arrival = await RelocateAsync(fixture, node);
+            await ArriveAsync(node, arrival, returnedLoss);
+        }
+        finally
+        {
+            deliver.SetResult();
+        }
+        await Assert.ThrowsAnyAsync<Exception>(() => late);
+
+        Assert.Equal(0, returnedLoss.Count);
+        await AssertTracksAsync(node, arrival.Committed);
+    }
+
+    [Fact]
+    public async Task A_late_release_from_before_a_move_keeps_the_returned_actor()
+    {
+        await using var fixture = await LifecycleFixture.CreateAsync();
+        var node = await fixture.NodeAsync("node-a");
+        var other = await fixture.NodeAsync("node-b");
+        var before = await ReadActorAsync(fixture);
+        await AdoptAsync(node, before, new LossProbe());
+        await RelocateAsync(fixture, other);
+        var arrival = await RelocateAsync(fixture, node);
+        await ArriveAsync(node, arrival, new LossProbe());
+
+        _ = await Record.ExceptionAsync(async () =>
+            await node.ActorOwnership.ReleaseActorAfterMoveAsync(Actor(ActorId), before)
+        );
+
+        var current = await ReadActorAsync(fixture);
+        Assert.Equal(arrival.Committed.StoreVersion, current.StoreVersion);
+        await AssertTracksAsync(node, arrival.Committed);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_late_snapshot_from_before_a_move_does_not_replace_the_current_one(
+        bool registers
+    )
+    {
+        await using var fixture = await LifecycleFixture.CreateAsync();
+        var node = await fixture.NodeAsync("node-a");
+        var other = await fixture.NodeAsync("node-b");
+        var before = await ReadActorAsync(fixture);
+        await AdoptAsync(node, before, new LossProbe());
+        await RelocateAsync(fixture, other);
+        var arrival = await RelocateAsync(fixture, node);
+        await ArriveAsync(node, arrival, new LossProbe());
+
+        if (registers)
+            await node.ActorOwnership.TrackCommittedActorAuthorityAsync(
+                Actor(ActorId),
+                before,
+                ReadPayload(before),
+                new LossProbe().Raise
+            );
+        else
+            await node.ActorOwnership.UpdateTrackedSnapshotAsync(ActorId, before);
+
+        await AssertTracksAsync(node, arrival.Committed);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_returned_actor_is_closed_through_its_own_registration(bool withSnapshot)
+    {
+        await using var fixture = await LifecycleFixture.CreateAsync();
+        var controlled = new ControlledActorStore(fixture.Store);
+        var node = await fixture.NodeAsync("node-a", controlled);
+        var other = await fixture.NodeAsync("node-b");
+        var beforeLoss = new LossProbe();
+        await AdoptAsync(node, await ReadActorAsync(fixture), beforeLoss);
+        await RelocateAsync(fixture, other);
+        var arrival = await RelocateAsync(fixture, node);
+        var returnedLoss = new LossProbe();
+        // A Spot aggregate registers its members with the snapshot of its own commit.
+        if (withSnapshot)
+            await AdoptAsync(node, arrival.Committed, returnedLoss);
+        else
+            await ArriveAsync(node, arrival, returnedLoss);
+
+        await AssertTracksAsync(node, arrival.Committed);
+        await LoseActorAsync(node, controlled);
+        await returnedLoss.Raised.Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(0, beforeLoss.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_closing_coordinator_refuses_a_registration(bool readsStore)
+    {
+        await using var fixture = await LifecycleFixture.CreateAsync();
+        var controlled = new ControlledActorStore(fixture.Store) { RenewGate = NewSignal() };
+        var node = await fixture.NodeAsync("node-a", controlled);
+        await AdoptAsync(node, await ReadActorAsync(fixture), new LossProbe());
+        // The write keeps the disposal open after it has begun.
+        var write = node.ActorOwnership.NotifyActorLeftSpotAsync(ActorId).AsTask();
+        await controlled.RenewStarted.Task.WaitAsync(TestTimeouts.Hang);
+        Task disposal;
+        Exception? refused;
+        try
+        {
+            var current = await PublishNextIncarnationAsync(fixture, node);
+            disposal = node.ActorOwnership.DisposeAsync().AsTask();
+            refused = await Record.ExceptionAsync(() =>
+                AdoptAsync(node, current, new LossProbe(), readsStore)
+            );
+        }
+        finally
+        {
+            controlled.RenewGate.SetResult();
+        }
+
+        _ = await Record.ExceptionAsync(() => write);
+        await disposal.WaitAsync(TestTimeouts.Hang);
+        Assert.IsType<ObjectDisposedException>(refused);
     }
 
     [Fact]
@@ -376,6 +496,84 @@ public sealed partial class LocationLifecycleTests
             )
         );
 
+    private sealed record Arrival(
+        ZLinkAuthoritySnapshot Committed,
+        ZLinkRelocationManifestReference Relocation
+    );
+
+    /// <summary>Commits in the Store that the Actor now belongs to the target node.</summary>
+    private static async Task<Arrival> RelocateAsync(LifecycleFixture fixture, LifecycleNode target)
+    {
+        var source = await ReadActorAsync(fixture);
+        var owner = target.Runtime.OwnerToken;
+        var relocation = new ZLinkRelocationManifestReference(
+            "relocation",
+            7,
+            Guid.NewGuid(),
+            1,
+            new byte[32]
+        );
+        var steady = ZLinkActorAuthorityPayloadCodec.Encode(
+            ReadPayload(source) with
+            {
+                NodeRid = target.NodeRid,
+                NodeGeneration = 1,
+                OwnerId = owner.OwnerId,
+                OwnerLeaseGeneration = checked((ulong)owner.LeaseGeneration),
+            }
+        );
+        var stored = await fixture.Store.CompareExchangeAuthorityAsync(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(ActorId),
+            source.StoreVersion,
+            new ZLinkAuthorityMutation.Put(
+                ZLinkRelocationAuthorityPayloadCodec.Encode(
+                    new ZLinkRelocationAuthorityPayload(
+                        relocation.Reference,
+                        relocation.ChecksumCrc32c,
+                        relocation.AggregateId,
+                        relocation.AggregateGeneration,
+                        relocation.InventoryDigest,
+                        owner.OwnerId,
+                        owner.LeaseGeneration,
+                        steady
+                    )
+                ),
+                ZLinkAuthorityGenerationTransition.NewOwner,
+                owner,
+                source.Allocation with
+                {
+                    Descriptor = new ZLinkMeshNodeDescriptorKey(MeshName, target.NodeRid),
+                    DescriptorLifecycleGeneration = 1,
+                },
+                source.AuthorityOwnerGeneration + 1
+            )
+        );
+        return new Arrival(
+            Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(stored).Snapshot,
+            relocation
+        );
+    }
+
+    private static async Task ArriveAsync(LifecycleNode node, Arrival arrival, LossProbe loss)
+    {
+        var payload = ReadPayload(arrival.Committed);
+        await node.ActorOwnership.CommitTransferredActorAuthorityAsync(
+            Actor(ActorId),
+            ActorRefOf(arrival.Committed),
+            Mesh(MeshName),
+            Spot(payload.CurrentSpotId),
+            payload.CurrentSpotGeneration,
+            payload.CurrentSpotKind,
+            arrival.Relocation.AggregateId,
+            default,
+            arrival.Relocation,
+            null!,
+            1,
+            arrival.Committed.AuthorityOwnerGeneration,
+            loss.Raise
+        );
+    }
+
     private static ZLinkActorAuthorityPayload ReadPayload(ZLinkAuthoritySnapshot actor)
     {
         Assert.True(
@@ -423,6 +621,7 @@ public sealed partial class LocationLifecycleTests
         var tracked = await node.ActorOwnership.ReadPreservedAuthorityAsync(state);
         Assert.NotNull(tracked);
         Assert.Equal(actor.ObjectGeneration, tracked.ObjectGeneration);
+        Assert.Equal(actor.AuthorityOwnerGeneration, tracked.AuthorityOwnerGeneration);
     }
 
     private static async Task LoseActorAsync(LifecycleNode node, ControlledActorStore store)

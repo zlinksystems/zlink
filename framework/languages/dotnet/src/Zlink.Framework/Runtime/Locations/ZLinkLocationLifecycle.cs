@@ -26,7 +26,7 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
         _runtime = runtime;
         _runtime.OwnershipLost += OnOwnershipLost;
         ActorOwnership = new ZLinkActorOwnershipCoordinator(runtime, resolver);
-        ActorOwnership.OwnershipLost += OnActorOwnershipLost;
+        ActorOwnership.OwnershipLost += RunDeactivation;
         SpotLocations = new ZLinkSpotLocationLifecycle(runtime);
         runtime.CaptureRecoveryAuthoritiesAsync = async episode =>
         {
@@ -92,6 +92,14 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
         TimeProvider clock
     ) => _runtime.GetOwnerAdmissionDeadlineAsync(owner, clock);
 
+    /// <summary>
+    /// Whether this owner lease is over. A lease whose admission deadline passed can still be
+    /// renewed and is not.
+    /// </summary>
+    internal async ValueTask<bool> HasOwnerLeaseEndedAsync(ZLinkLocationOwnerToken owner) =>
+        await GetOwnerAdmissionDeadlineAsync(owner, TimeProvider.System).ConfigureAwait(false)
+            is null;
+
     internal ValueTask<ZLinkLocationWriteResult> WriteMeshNodeDescriptorAsync(
         ZLinkMeshNodeDescriptor descriptor,
         ZLinkLocationWriteIntent intent,
@@ -119,7 +127,7 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
 
                     Interlocked.Exchange(ref _disposed, 1);
                     _runtime.OwnershipLost -= OnOwnershipLost;
-                    ActorOwnership.OwnershipLost -= OnActorOwnershipLost;
+                    ActorOwnership.OwnershipLost -= RunDeactivation;
                     _disposeTask = StartDetached(DisposeCoreAsync);
                     return _disposeTask;
                 })
@@ -165,13 +173,6 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
         AwaitStateLane(SpotLocations.ResetGenerationAsync());
         AwaitStateLane(ActorOwnership.ResetGenerationAsync());
     }
-
-    private void OnActorOwnershipLost(ZLinkActorId actorId, ulong objectGeneration) =>
-        RunDeactivation(
-            AwaitStateLane(
-                ActorOwnership.TakeOwnershipLostDeactivationAsync(actorId, objectGeneration)
-            )
-        );
 
     private void OnOwnershipLost(ZLinkLocationKind kind, string canonicalKey)
     {
