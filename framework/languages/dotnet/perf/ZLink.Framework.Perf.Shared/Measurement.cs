@@ -45,13 +45,26 @@ public sealed class Measurement : IDisposable
 
     private sealed record PhaseWindow(string Phase, string ResetSeq, long Start, long End, bool Sealed);
 
+    private const int DirectionCount = 4;
+    private static readonly string[] DirectionNames = ["request", "send", "reply", "event"];
+
+    private static int DirectionIndex(string direction) =>
+        direction switch
+        {
+            "request" => 0,
+            "send" => 1,
+            "reply" => 2,
+            "event" => 3,
+            _ => throw new ArgumentOutOfRangeException(nameof(direction), direction, null),
+        };
+
     private sealed class ThreadCounters
     {
         public ulong Sent;
         public ulong Completed;
         public long InflightArea;
         public Histogram? Latency;
-        public readonly Dictionary<string, ulong> Directional = [];
+        public readonly ulong[] Directional = new ulong[DirectionCount];
 
         public void Clear()
         {
@@ -59,7 +72,7 @@ public sealed class Measurement : IDisposable
             Completed = 0;
             InflightArea = 0;
             Latency = null;
-            Directional.Clear();
+            Array.Clear(Directional);
         }
     }
 
@@ -100,12 +113,14 @@ public sealed class Measurement : IDisposable
         }
     }
 
-    public long CallDeadlineTicks()
+    public long CallDeadlineTicks() => CallDeadlineTicks(PerfClock.Now);
+
+    private long CallDeadlineTicks(long nowTicks)
     {
         var window = Volatile.Read(ref current);
         return window.Start == 0
             ? checked(
-                PerfClock.Now
+                nowTicks
                 + (long)config.workload.setupTimeoutMs * PerfClock.NanosecondsPerMillisecond
             )
             : checked(
@@ -113,9 +128,9 @@ public sealed class Measurement : IDisposable
             );
     }
 
-    public TimeSpan CallTimeout(bool driver = false)
+    private static TimeSpan RemainingTimeout(long deadlineTicks, long fromTicks, int extraMs = 0)
     {
-        var remaining = Math.Max(1L, CallDeadlineTicks() - PerfClock.Now);
+        var remaining = Math.Max(1L, deadlineTicks - fromTicks);
         var milliseconds = Math.DivRem(
             remaining,
             PerfClock.NanosecondsPerMillisecond,
@@ -123,10 +138,23 @@ public sealed class Measurement : IDisposable
         );
         if (remainder != 0)
             milliseconds++;
-        if (driver)
-            milliseconds += config.workload.drainTimeoutMs;
+        if (extraMs != 0)
+            milliseconds += extraMs;
         return TimeSpan.FromMilliseconds(milliseconds);
     }
+
+    public TimeSpan CallTimeout(bool driver = false)
+    {
+        var now = PerfClock.Now;
+        return RemainingTimeout(
+            CallDeadlineTicks(now),
+            now,
+            driver ? config.workload.drainTimeoutMs : 0
+        );
+    }
+
+    public TimeSpan CallTimeoutFrom(long issuedTicks) =>
+        RemainingTimeout(CallDeadlineTicks(issuedTicks), issuedTicks);
 
     private bool IsDrained() => liveWork == 0;
 
@@ -453,10 +481,16 @@ public sealed class Measurement : IDisposable
 
     public bool BeginOperation(out long started, string direction = "request")
     {
+        started = PerfClock.Now;
+        return BeginOperation(started, direction);
+    }
+
+    public bool BeginOperation(long started, string direction = "request")
+    {
+        var directionIndex = DirectionIndex(direction);
         var shard = localCounters.Value!;
         lock (shard)
         {
-            started = PerfClock.Now;
             var window = Volatile.Read(ref current);
             if (window.Sealed || window.Start == 0 || started >= window.End)
                 return false;
@@ -473,7 +507,7 @@ public sealed class Measurement : IDisposable
                     break;
                 peak = previous;
             }
-            Increment(shard.Directional, direction);
+            shard.Directional[directionIndex] = checked(shard.Directional[directionIndex] + 1);
             return true;
         }
     }
@@ -528,11 +562,23 @@ public sealed class Measurement : IDisposable
             FinishWork();
     }
 
-    public void RecordReply(PerfEchoRequest request) => RecordApplicationCall(request, "reply");
+    public void RecordReply(PerfEchoRequest request) =>
+        RecordApplicationCall(request, "reply", PerfClock.Now);
+
+    public void RecordReply(PerfEchoRequest request, long receivedTicks) =>
+        RecordApplicationCall(request, "reply", receivedTicks);
 
     // A public call this process starts (send) or a typed reply it returns, counted once inside its own window.
-    public void RecordApplicationCall(PerfEchoRequest request, string direction)
+    public void RecordApplicationCall(PerfEchoRequest request, string direction) =>
+        RecordApplicationCall(request, direction, PerfClock.Now);
+
+    public void RecordApplicationCall(
+        PerfEchoRequest request,
+        string direction,
+        long observedTicks
+    )
     {
+        var directionIndex = DirectionIndex(direction);
         var shard = localCounters.Value!;
         lock (shard)
         {
@@ -540,10 +586,10 @@ public sealed class Measurement : IDisposable
             if (
                 request.resetSeq == window.ResetSeq
                 && window.Start != 0
-                && PerfClock.Now < window.End
+                && observedTicks < window.End
                 && request.phase == (window.ResetSeq == "0" ? "warmup" : "measured")
             )
-                Increment(shard.Directional, direction);
+                shard.Directional[directionIndex] = checked(shard.Directional[directionIndex] + 1);
         }
     }
 
@@ -616,7 +662,7 @@ public sealed class Measurement : IDisposable
             var (phase, resetSeq, start, end, _) = current;
             var latency = new Histogram();
             var counts = new Dictionary<string, ulong>(errorOutcomes);
-            Dictionary<string, ulong> directional = [];
+            var directional = new ulong[DirectionCount];
             long inflightArea = 0;
             foreach (var shard in shards)
             {
@@ -625,8 +671,8 @@ public sealed class Measurement : IDisposable
                 inflightArea += shard.InflightArea;
                 if (shard.Latency is { } samples)
                     latency.Merge(samples);
-                foreach (var (direction, count) in shard.Directional)
-                    Add(directional, direction, count);
+                for (var i = 0; i < DirectionCount; i++)
+                    directional[i] = checked(directional[i] + shard.Directional[i]);
             }
             Dictionary<string, object?> metrics = [],
                 histograms = [],
@@ -726,9 +772,12 @@ public sealed class Measurement : IDisposable
                         "NOT_APPLICABLE",
                         "No server logical streams are owned here; CS slots are connector based."
                     );
-            foreach (var direction in new[] { "request", "send", "reply", "event" })
+            var applicationCount = 0UL;
+            for (var i = 0; i < DirectionNames.Length; i++)
             {
-                var count = directional.GetValueOrDefault(direction);
+                var direction = DirectionNames[i];
+                var count = directional[i];
+                applicationCount = checked(applicationCount + count);
                 metrics["applicationMessages." + direction] = DecimalText.Of(count);
                 metrics["applicationPayloadBytes." + direction] = DecimalText.Of(
                     checked(count * (ulong)config.workload.payloadSize)
@@ -748,7 +797,6 @@ public sealed class Measurement : IDisposable
                         ? "No completed measurement window is available."
                         : "This process has no applicable source load observation."
                 );
-            var applicationCount = directional.Values.Aggregate(0UL, (a, b) => checked(a + b));
             metrics["throughput.kops"] =
                 primary && seconds > 0
                     ? counts.GetValueOrDefault("completed") / seconds.Value / 1000

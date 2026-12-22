@@ -1,5 +1,6 @@
 package systems.zlink.framework.perf.servers.channel
 
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.future.await
 import systems.zlink.framework.ZLinkMessageContext
@@ -27,10 +28,16 @@ internal const val COMPARISON_SEND_GROUP = "perf-kotlin-channel-comparison-send"
 internal const val RETURN_GROUP = "perf-kotlin-channel-return"
 internal const val SPOT_RETURN_GROUP = "perf-kotlin-channel-spot-return"
 
-internal fun ZLinkFrameworkOptions.enableKotlinPerfHandlers() {
+internal fun ZLinkFrameworkOptions.enableKotlinPerfHandlers(comparison: Boolean = false) {
     addHandlersFromPackageOf<ChannelHandlerMarker>()
-    useCoroutineHandlers(Dispatchers.IO)
+    useCoroutineHandlers(kotlinPerfHandlerDispatcher(comparison))
 }
+
+internal fun kotlinPerfHandlerDispatcher(comparison: Boolean): CoroutineDispatcher =
+    // Comparison cell: run the handler on the thread that delivers the message, like the binding peer's
+    // single receive loop. A separate single-thread executor queued completions behind the handler and,
+    // at shutdown, drained them one by one past the runner's terminate limit (#56).
+    if (comparison) Dispatchers.Unconfined else Dispatchers.IO
 
 internal class ChannelHandlerMarker
 
@@ -43,7 +50,7 @@ class KotlinChannelEchoHandler(private val measurement: Measurement) :
         try {
             measurement.validateRequest(request)
             val reply = PayloadPattern.reply(request, received)
-            measurement.recordReply(request)
+            measurement.recordReply(request, received)
             if (measurement.phase() == "setup") {
                 measurement.setupEvidence(listOf(Evidence.of("typedProbeReply", "Kotlin suspending Channel request handler", request.correlationId())))
             }

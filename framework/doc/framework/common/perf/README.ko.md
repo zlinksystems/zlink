@@ -204,6 +204,7 @@ Shell runner의 옵션 이름과 consumer는 다음과 같다. 미적용 옵션�
 | `--channel-topology` | `routemesh` | `channel-echo-only` bootstrap이 `routemesh`/`clientserver`를 소비; 나머지 S2S Channel은 RouteMesh 고정 |
 | `--codec` | `json`만 수락 | Typed payload 설정 검증과 serializer metadata 기록 |
 | `--package-source` | `published`; `published` 또는 `local` | 공통 runner가 build에 넘기는 참조 방식(§6.5) |
+| `--prebuilt` | 꺼짐 | Role을 빌드하지 않고 이미 빌드한 출력을 실행한다. 빌드 없이 묶음만 푼 측정 장비에서 쓴다. `--package-source local`에서만 허용하고 실행 폴더의 `env.json`에 `prebuilt`로 남긴다 |
 | `--output` | `perf-results/<run-id>` | Writer·공통 runner가 사용하는 run root |
 | `--run-id` | UTC 표기+고유 suffix | 공통 runner가 자원·로그·결과 identity에 사용; `[A-Za-z0-9_-]+` |
 | `--endpoint-config` | 공통 runner 생성 파일 | Standalone client가 읽는 실제 endpoint manifest |
@@ -916,9 +917,11 @@ baseline과 별도 결과를 만들며, 한 실행에서 언어 하나와 mode �
 - **Kotlin의 source와 target은 Kotlin 프로그램이고, 두 process가 같은 Java binding 빌드를 쓴다.**
   Kotlin에는 별도 binding이 없고, Kotlin Framework도 Java Framework core와 Java binding 위에서
   동작하기 때문이다(`zlink-framework-kotlin`의 `api(project(":zlink-framework-core"))`).
-- **Request는 logical stream마다 typed echo 검증이 끝난 뒤 같은 stream에 다음 request를 낸다.**
-  두 측정의 동시 미완료 request 수가 logical stream 수 이하로 같아야 하기 때문이다. 이 셀만
-  §4.3의 "reply를 기다리지 않는다"를 따르지 않는다.
+- **Request는 reply를 기다리지 않고 다음 request를 낸다(§4.3).** Reply를 기다리면 동시 미완료 수가 logical
+  stream 수에 묶여, 처리 능력 대신 harness가 정한 동시 수를 재게 되기 때문이다. 동시 미완료 수는 두
+  측정의 admission과 완료 속도가 정하므로 서로 다를 수 있다. 측정 구간의 최댓값과 시간 가중 평균을 두
+  결과의 `load.inflight.max`와 `load.inflight.mean`에 남긴다. Reply의 identity와 payload는 request마다
+  그 request의 값으로 검증한다(2026-12-19 사용자 결정).
 - **두 측정 모두 `PerfEchoRequest`를 logical stream마다 한 번 만들어 두고, operation마다 `sequence`·
   `correlationId`·`sentTicks`만 바꾼다(phase가 바뀌면 `phase`·`resetSeq`도). 직렬화와 전송은 operation마다
   한다.** 요청 값의 조립(문자열·Base64 payload 복사)은 binding·Framework 계층이 아니라 harness의 비용이고,
@@ -929,10 +932,10 @@ baseline과 별도 결과를 만들며, 한 실행에서 언어 하나와 mode �
   `sequence`의 `correlationId`도 같다. 식별자 길이가 다르면 메시지 크기 차이가 Framework 계층의 비용으로
   섞이기 때문이다. Runner는 binding 결과의 `runId`·`cellId`가 셀과 다르면 측정을 시작하지 않는다.
   `clockDomainId`는 각 process의 clock을 나타내므로 다를 수 있다.
-- **Send는 두 측정 모두 logical stream마다 그 stream의 이전 send admission 뒤에 다음 send를 시작한다
-  (§4.3).** 동시에 admission을 기다리는 send는 logical stream 수까지 존재한다. Source 전체를 한 loop로
-  돌며 send마다 admission을 기다리면 동시 수가 1이 되어, 한쪽만 그렇게 하면 제출 방식의 차이가 결과에
-  섞이기 때문이다.
+- **Request와 send는 두 측정 모두 logical stream마다 그 stream의 이전 call admission 뒤에 다음 call을
+  시작한다(§4.3).** 동시에 admission을 기다리는 call은 logical stream 수까지 존재한다. Source 전체를 한
+  loop로 돌며 call마다 admission을 기다리면 동시 수가 1이 되어, 한쪽만 그렇게 하면 제출 방식의 차이가
+  결과에 섞이기 때문이다.
 - **Target은 두 측정 모두 받은 operation마다 identity와 전체 payload를 검증하고 request에만 같은
   identity·payload의 echo를 돌려준다.** Request·reply 표현은 §12·§15.2의 `PerfEchoRequest`·`PerfEchoReply`
   JSON이며, binding target은 그 언어 Framework 기본 serializer와 같은 JSON 엔진으로 decode·encode한다.
@@ -950,6 +953,28 @@ baseline과 별도 결과를 만들며, 한 실행에서 언어 하나와 mode �
 target의 binding SHA-256이 다르면 측정을 시작하지 않는다. Binding target이 검증한 전체 operation
 수가 source 제출 수와 다르면 그 binding 결과는 실패다. 셀의 `result.json`에는 양측 처리량, 단위,
 입력 SHA-256, 95% 비율을 `bindingComparison`으로 기록한다.
+
+비율(`bindingComparison.ratio`)은 두 측정이 같은 조건에서 Framework 계층의 처리량만 비교할 때만 낸다.
+조건을 채우지 못하면 `ratio`와 `meets95Percent`는 null이고 `ratioNullReason`에 이유를 적는다.
+
+| 조건 | 채우지 못하면 |
+|---|---|
+| 두 측정의 큐가 모두 찼다. `load.inflight.mean`이 send는 logical stream 수의 0.95배, request는 1.0배 이상이다. 판정 값은 `queueSaturation`에 남긴다 | `QUEUE_NOT_SATURATED` |
+| Framework와 binding의 source·target이 같은 Core 파일을 불러왔다(SHA-256) | 셀 상태가 `failed`가 되고 `FRAMEWORK_NOT_VALID` |
+| .NET은 source·target의 GC mode가 두 측정에서 같다 | 셀 상태가 `failed`가 되고 `FRAMEWORK_NOT_VALID` |
+| Framework 셀이 valid이고 baseline 자격이 있다 | `FRAMEWORK_NOT_VALID`, `NOT_BASELINE_ELIGIBLE` |
+| Framework의 처리량과 `load.inflight.mean`이 기록됐다 | `FRAMEWORK_RATE_MISSING`, `FRAMEWORK_INFLIGHT_MEAN_MISSING` |
+
+큐가 차지 않으면 처리량이 처리 능력이 아니라 제출 속도로 정해지기 때문이다. Send의 기준이 1.0보다 낮은
+것은 admission이 끝나고 다음 call을 내기까지 그 stream이 잠깐 비기 때문이다.
+
+환경 변수 `ZLINK_PERF_ROLE_CPUSETS`는 측정하는 process마다 쓸 CPU를 정한다. 두 측정의 같은 역할에 같은
+CPU를 주어, CPU를 더 쓴 쪽이 빨라 보이지 않게 한다. 형식은 `source=8,9;target=10,11;other=13,14`다.
+
+- 역할은 `source`, `target`, `other` 셋이다. `other`는 처리량을 내지 않는 control client와 도우미 process다.
+- 값은 CPU 번호의 목록이나 범위다. Runner는 process를 `taskset -c`로 띄우고, 실제 affinity가 다르면 실패한다.
+- 변수가 없으면 CPU를 고정하지 않는다. 변수가 있는데 쓰이는 역할이 빠졌거나, 모르는 역할이나 같은 역할이
+  두 번 나오면 오류다. 다른 역할의 CPU로 대신하지 않는다.
 
 ## 12. 메시지 계약
 
