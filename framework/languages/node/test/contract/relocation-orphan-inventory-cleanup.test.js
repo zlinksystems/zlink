@@ -2,9 +2,14 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const test = require('node:test');
+const { Module } = require('@nestjs/common');
+const { NestFactory } = require('@nestjs/core');
 const deferred = require('./helpers/deferred.cjs');
 const { connectTestRedis, testRedisUrl } = require('./helpers/test-redis');
 const framework = require('../../packages/framework/dist');
+const nest = require('../../packages/nestjs/dist');
+const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
+const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const {
   createFrameworkRegistration,
   ZLinkActorTransferRuntime,
@@ -20,6 +25,9 @@ const {
 const {
   ZLinkInMemoryLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-location-store');
+const {
+  AUTHORITY_PREIMAGE_PREFIX
+} = require('../../packages/framework/dist/runtime/locations/authority-isolation');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
@@ -645,3 +653,317 @@ test('Redis-backed repository deletes only the requested orphan inventory', asyn
     await client.quit();
   }
 });
+
+const authorityPrefix = AUTHORITY_PREIMAGE_PREFIX;
+const aggregatePrefix = 'zlink:v11:aggregate:';
+const puts = ({ mutations }, prefix) =>
+  mutations.filter(({ kind, key }) => kind === 'put' && key.value.startsWith(prefix));
+const json = (bytes) => JSON.parse(Buffer.from(bytes).toString());
+
+async function rows(provider, prefix) {
+  const page = await provider.scan({ prefix, limit: 1_000 });
+  assert.equal(page.kind, 'page');
+  assert.equal(page.value.nextCursor, undefined);
+  return page.value.items;
+}
+
+/** Splits the authorities that still hold a marker by whether its aggregate record exists. */
+async function markedAuthorities(provider) {
+  const aggregates = new Set((await rows(provider, aggregatePrefix)).map(({ key }) => key.value));
+  const marked = { recorded: [], dangling: [] };
+  for (const { key: rowKey, value } of await rows(provider, authorityPrefix)) {
+    const marker = json(value.bytes).aggregate;
+    if (marker?.aggregateId === undefined) continue;
+    const record = `${aggregatePrefix}${marker.aggregateId}:${marker.aggregateGeneration}`;
+    marked[aggregates.has(record) ? 'recorded' : 'dangling'].push(rowKey.value.split('\0')[2]);
+  }
+  return marked;
+}
+
+/** Two hosts over one Store, with a User Spot and two member Actors on the source. */
+async function twoHosts(t, beforeWrite) {
+  const clock = fixedRidHostClock(t);
+  const meshName = 'mesh';
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const relocations = new MemoryRelocationStore();
+  const joins = [];
+  const apps = [];
+  class Count {}
+  class Join {}
+  class Leave {}
+  class Player {
+    value = 0;
+    constructor(context) {
+      this.context = context;
+    }
+    async onJoinCompleted({ status }) {
+      joins.shift().resolve(status);
+    }
+  }
+  class PlayerFactory {
+    create(context) {
+      return new Player(context);
+    }
+  }
+  class Entry {}
+  class Room {
+    async onActorJoin() {
+      return { accepted: true };
+    }
+    async onJoinedActor() {}
+    async onLeaveActor() {}
+  }
+  class RoomCount {
+    handle(_spot, actor) {
+      return { value: ++actor.value };
+    }
+  }
+  class EntryCount extends RoomCount {}
+  class EntryJoin {
+    handle(_spot, { context }) {
+      context.joinSpot('room').defer();
+    }
+  }
+  class RoomLeave {
+    async handle({ context }, actor) {
+      await context.leaveActor(actor);
+      return {};
+    }
+  }
+  const actor = () => Player;
+  const spot = () => Room;
+  const entrySpot = () => Entry;
+  nest.zlinkSpotActorRequestHandler({ spot, actor, packetName: 'Count' })(RoomCount);
+  nest.zlinkSpotActorRequestHandler({ spot, actor, packetName: 'Leave' })(RoomLeave);
+  nest.zlinkEntrySpotActorRequestHandler({ entrySpot, actor, packetName: 'Count' })(EntryCount);
+  nest.zlinkEntrySpotActorSendHandler({ entrySpot, actor, packetName: 'Join' })(EntryJoin);
+  t.after(async () => {
+    for (const app of apps.reverse()) await app.close();
+  });
+
+  async function start(rid) {
+    const builder = nest
+      .zlinkFramework()
+      .addLocationStore({
+        read: provider.read.bind(provider),
+        scan: provider.scan.bind(provider),
+        write: async (request, signal) => {
+          await beforeWrite(rid, request);
+          return provider.write(request, signal);
+        }
+      })
+      .addRelocationStore(relocations);
+    builder
+      .configureLocations()
+      .pollingIntervalMs(20)
+      .ownerLeaseTtlMs(120_000)
+      .ownerLeaseRenewIntervalMs(40_000)
+      .ownerLeaseRenewTimeoutMs(1_000)
+      .ownerLeaseFencingMarginMs(1);
+    const route = builder.addRouteMesh(meshName).listen('tcp://127.0.0.1:0').routingId(rid);
+    route.channel(meshName).server();
+    route
+      .objects()
+      .server()
+      .addEntrySpot(Entry, 'Player')
+      .addActorFactory('Player', PlayerFactory, (factory) => factory.recreateOnRelocation())
+      .addSpotFactory('Room', Room, (factory) => factory.recreateOnRelocation());
+    class App {}
+    Module({
+      imports: [nest.ZLinkModule.forRoot(builder.build())],
+      providers: [Room, RoomCount, EntryCount, RoomLeave, EntryJoin]
+    })(App);
+    const app = await NestFactory.createApplicationContext(App, {
+      logger: false,
+      abortOnError: false
+    });
+    apps.push(app);
+    const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
+    await finishFixedRidHostStartup(host, clock, framework.ZLinkFrameworkRuntimeState.Preparing);
+    return { app, host };
+  }
+
+  const join = async ({ app }, id) => {
+    const joined = deferred();
+    joins.push(joined);
+    await app.get(nest.ZLINK_ACTOR_CLIENT).sendToActor(id, new Join()).submit();
+    assert.equal(await joined.promise, 'accepted');
+  };
+  const members = ['member-0', 'member-1'];
+  const source = await start('source');
+  await source.app
+    .get(nest.ZLINK_SPOT_MANAGER)
+    .getOrCreate('room', 'Room')
+    .inMesh(meshName)
+    .submit();
+  for (const id of members) {
+    await source.app.get(nest.ZLINK_ACTOR_MANAGER).create(id, 'Player').inMesh(meshName).submit();
+    await join(source, id);
+  }
+  const target = await start('target');
+  for (const { app } of [source, target])
+    for await (const { status } of app
+      .get(nest.ZLINK_ROUTE_MESH_RUNTIME)
+      .observe(meshName, 64, t.signal))
+      if (status.isReady && status.readyPeerCount >= 1) break;
+  return {
+    clock,
+    provider,
+    members,
+    source,
+    target,
+    join,
+    count: ({ app }, id) =>
+      app.get(nest.ZLINK_ACTOR_CLIENT).requestToActor(id, new Count()).submit(),
+    /** Moves a member to the Entry Spot of the same host. */
+    leave: ({ app }, id) =>
+      app.get(nest.ZLINK_ACTOR_CLIENT).requestToActor(id, new Leave()).submit()
+  };
+}
+
+for (const first of ['source', 'target']) {
+  test(
+    `aborted User Spot relocation keeps its members when the ${first} cleans up first`,
+    { timeout: 30_000 },
+    async (t) => {
+      const committing = deferred();
+      const releaseTarget = deferred();
+      const aborted = deferred();
+      const releaseSource = deferred();
+      t.after(() => {
+        releaseTarget.resolve();
+        releaseSource.resolve();
+      });
+      let preserved = false;
+      const hosts = await twoHosts(t, async (rid, request) => {
+        const [aggregate] = puts(request, aggregatePrefix);
+        const state = aggregate && json(aggregate.bytes).state;
+        if (rid === 'target' && state === 'committed') {
+          committing.resolve();
+          await releaseTarget.promise;
+        }
+        if (rid !== 'source') return;
+        if (state === 'aborted') {
+          preserved = true;
+        } else if (preserved && first === 'target' && puts(request, authorityPrefix).length !== 0) {
+          // The source holds its own cleanup until the target has finished.
+          aborted.resolve();
+          await releaseSource.promise;
+        }
+      });
+      const { provider, source, target, members } = hosts;
+      const moving = source.host.relocate({
+        mode: framework.ZLinkFrameworkRelocationMode.PlannedMaintenance,
+        deadlineMs: 60_000
+      });
+      const ended = moving.then(({ outcome }) => assert.fail(`relocation ended: ${outcome}`));
+      ended.catch(() => {});
+      await Promise.race([committing.promise, ended]);
+      const [{ terminal }] = target.host.serviceRelocation.targetStages.values();
+      // The Restore deadline passes while the target is Prepared, so the source Preserve wins.
+      hosts.clock.advance(30_000);
+      const targetCleanup = async () => {
+        releaseTarget.resolve();
+        await terminal;
+      };
+      const sourceCleanup = async () => {
+        releaseSource.resolve();
+        assert.notEqual(
+          (await moving).outcome,
+          framework.ZLinkFrameworkRelocationOutcome.Relocated
+        );
+      };
+      if (first === 'target') {
+        await Promise.race([aborted.promise, ended]);
+        await targetCleanup();
+        await sourceCleanup();
+      } else {
+        await sourceCleanup();
+        assert.deepEqual((await markedAuthorities(provider)).dangling, []);
+        await targetCleanup();
+      }
+
+      assert.deepEqual(await markedAuthorities(provider), { recorded: [], dangling: [] });
+      assert.deepEqual(await rows(provider, aggregatePrefix), []);
+      assert.deepEqual(await inventoryKeys(provider), []);
+      const reader = new ZLinkLocationStoreRepository(provider);
+      for (const id of members) {
+        const authority = await reader.readAuthority(encodeAuthorityKey('actor', id));
+        assert.equal(authority.kind, 'snapshot');
+        assert.equal(
+          authority.ownerId,
+          source.host.locationOwner.currentRuntime.currentOwnerToken.ownerId
+        );
+        assert.deepEqual(await hosts.count(source, id), { value: 1 });
+        // The member still accepts authority writes.
+        await hosts.leave(source, id);
+        await hosts.join(source, id);
+        assert.deepEqual(await hosts.count(source, id), { value: 2 });
+      }
+    }
+  );
+}
+
+for (const state of ['aborted', 'committed']) {
+  for (const failure of ['the cleaner stops', 'a reply is lost']) {
+    test(`${state} cleanup keeps the aggregate record of every marker when ${failure}`, async (t) => {
+      let writes;
+      // One run for each write of the cleanup, and a last run that no write interrupts.
+      for (let failAt = 1; writes === undefined || writes >= failAt; failAt += 1) {
+        const provider = new ZLinkInMemoryProviderLocationStore();
+        const store = new ZLinkLocationStoreRepository(provider);
+        const source = await registerNode(store, 'source');
+        const target = await registerNode(store, 'target');
+        const ids = ['room-00', 'room-01'];
+        const spots = [];
+        for (const id of ids) spots.push(await createReadyUserSpot(store, id, source));
+        const request = aggregateRequest({ value: randomUUID() }, 1n, spots, target);
+        const sealedInventoryDigest = await store.storeAggregateInventory(request);
+        const { fence } = await store.prepareAggregate({ ...request, sealedInventoryDigest });
+
+        // The settling host stops before it clears a marker.
+        const write = provider.write.bind(provider);
+        const settling = t.mock.method(provider, 'write', async (batch, signal) => {
+          if (puts(batch, aggregatePrefix).length === 0) throw new Error('settling host stopped');
+          return write(batch, signal);
+        });
+        await assert.rejects(
+          store[state === 'aborted' ? 'abortAggregate' : 'commitAggregate'](fence)
+        );
+        settling.mock.restore();
+        assert.deepEqual(await markedAuthorities(provider), { recorded: ids, dangling: [] });
+
+        writes = 0;
+        const cleaning = t.mock.method(provider, 'write', async (batch, signal) => {
+          writes += 1;
+          const attempt = writes;
+          if (failure === 'the cleaner stops' && attempt >= failAt)
+            throw new Error('cleaner stopped');
+          const result = await write(batch, signal);
+          assert.deepEqual((await markedAuthorities(provider)).dangling, []);
+          if (attempt === failAt) throw new Error('reply lost');
+          return result;
+        });
+        const cleanup = store.deleteAggregateInventoryIfUnclaimed(fence);
+        if (failAt === 1) await assert.rejects(cleanup);
+        else await cleanup.catch(() => {});
+        cleaning.mock.restore();
+
+        const readable = async () => {
+          for (const id of ids) {
+            const authority = await store.readAuthority(encodeAuthorityKey('user_spot', id));
+            assert.equal(authority.kind, 'snapshot', `write ${failAt}`);
+            assert.equal(authority.ownerId, state === 'aborted' ? 'source' : 'target');
+          }
+        };
+        assert.deepEqual((await markedAuthorities(provider)).dangling, [], `write ${failAt}`);
+        await readable();
+        await store.deleteAggregateInventoryIfUnclaimed(fence);
+        await readable();
+        assert.deepEqual(await markedAuthorities(provider), { recorded: [], dangling: [] });
+        assert.deepEqual(await rows(provider, aggregatePrefix), []);
+        assert.deepEqual(await inventoryKeys(provider), []);
+      }
+    });
+  }
+}
