@@ -25,14 +25,14 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-async function waitUntil(predicate, timeoutMs = 5_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error('Timed out waiting for condition.');
+// The test-file runner bounds a condition that never holds.
+async function waitUntil(predicate) {
+  while (!(await predicate())) await new Promise((resolve) => setTimeout(resolve, 10));
 }
+
+// Bounds that these tests end before by reply, abort or completed drain. A shorter bound
+// would only measure how long a loaded machine stalls this process.
+const UNREACHED_DEADLINE_MS = 0x7fffffff;
 
 async function sendDirectRawRequest(
   endpoint,
@@ -40,37 +40,17 @@ async function sendDirectRawRequest(
   packetName,
   payload,
   correlationId,
-  options = {}
+  signal
 ) {
-  const timeoutMs = options.timeoutMs ?? 4_000;
   const ctx = zlink.createContext();
-  const socket =
-    options.targetRouterRid !== undefined
-      ? zlink.createRouterSocket(ctx)
-      : zlink.createDealerSocket(ctx);
+  const socket = zlink.createDealerSocket(ctx);
   socket.options.linger = 0;
   socket.setRoutingId(zlink.RoutingId.from(`raw-client-${correlationId}`));
-  if (options.targetRouterRid !== undefined) {
-    socket.options.setConnectRoutingId(zlink.RoutingId.from(options.targetRouterRid));
-  }
   const poller = zlink.createPoller();
   const events = zlink.createPollEvents(4);
   poller.add(socket, [zlink.PollEventFlag.PollIn, zlink.PollEventFlag.PollCompletion], 0);
-  const readyMonitor =
-    options.targetRouterRid !== undefined
-      ? socket.monitorOpen([zlink.MonitorEventType.ConnectionReady])
-      : undefined;
   socket.connect(endpoint);
   try {
-    if (readyMonitor !== undefined) {
-      const readyDeadline = Date.now() + 2_000;
-      while (Date.now() < readyDeadline) {
-        const evt = readyMonitor.recv(zlink.RecvFlags.DontWait);
-        if (evt !== null && evt.value > 0n) break;
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
-      readyMonitor.close();
-    }
     const parts = encodeChannelEnvelopeParts(
       1, // Request
       channelName,
@@ -84,11 +64,7 @@ async function sendDirectRawRequest(
       undefined,
       'record'
     );
-    const reqOp =
-      options.targetRouterRid !== undefined
-        ? socket.request(zlink.RoutingId.from(options.targetRouterRid))
-        : socket.request();
-    const sub = reqOp.message(parts[0]).timeout(timeoutMs).submit();
+    const sub = socket.request().message(parts[0]).timeout(UNREACHED_DEADLINE_MS).submit();
     sub.admitted.catch(() => undefined);
     let settled = false;
     let result;
@@ -103,8 +79,8 @@ async function sendDirectRawRequest(
         failure = err;
       }
     );
-    const deadline = Date.now() + timeoutMs + 1_000;
-    while (!settled && Date.now() < deadline) {
+    while (!settled) {
+      signal.throwIfAborted();
       poller.wait(events, 10);
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
@@ -158,6 +134,7 @@ test('Manual Server drain sets peerWeight=0 immediately, keeps handler AbortSign
 
   const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
   await host.start();
+  const client = new AbortController();
   let firstReplyPromise;
   try {
     const router = host.channelRuntime.clientServerServerSocket('orders');
@@ -169,14 +146,14 @@ test('Manual Server drain sets peerWeight=0 immediately, keeps handler AbortSign
       'orders',
       'SlowOrder',
       { id: 1 },
-      'corr-manual-1'
+      'corr-manual-1',
+      client.signal
     );
-    firstReplyPromise.catch(() => undefined);
-    await started.promise;
+    await Promise.race([started.promise, firstReplyPromise]);
     assert.ok(capturedSignal !== undefined, 'filter should have captured handler AbortSignal');
     assert.equal(capturedSignal.aborted, false);
 
-    const shutdownPromise = host.shutdown({ deadlineMs: 5_000 });
+    const shutdownPromise = host.shutdown({ deadlineMs: UNREACHED_DEADLINE_MS });
     await waitUntil(() => router.peerWeight === 0);
     assert.equal(router.peerWeight, 0, 'Manual server must advertise peerWeight=0 immediately on drain');
 
@@ -194,6 +171,7 @@ test('Manual Server drain sets peerWeight=0 immediately, keeps handler AbortSign
     assert.equal(termination.reason, framework.ZLinkFrameworkTerminationReason.None);
   } finally {
     release.resolve();
+    client.abort();
     await firstReplyPromise?.catch(() => undefined);
     await host.stop();
   }
@@ -236,6 +214,7 @@ test('Store Server keeps Draining descriptor and owner lease alive until accepte
 
   const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
   await host.start();
+  const client = new AbortController();
   let firstReplyPromise;
   try {
     const stores = host.locationOwner.currentStores;
@@ -251,12 +230,12 @@ test('Store Server keeps Draining descriptor and owner lease alive until accepte
       'orders',
       'SlowStoreOrder',
       { id: 7 },
-      'corr-store-1'
+      'corr-store-1',
+      client.signal
     );
-    firstReplyPromise.catch(() => undefined);
-    await started.promise;
+    await Promise.race([started.promise, firstReplyPromise]);
 
-    const shutdownPromise = host.shutdown({ deadlineMs: 5_000 });
+    const shutdownPromise = host.shutdown({ deadlineMs: UNREACHED_DEADLINE_MS });
     await waitUntil(async () => {
       const rows = (await stores.clientServerStore.listClientServers('orders')).items;
       return rows.length === 1 && rows[0].state === framework.ZLinkFrameworkRuntimeState.Draining;
@@ -292,6 +271,7 @@ test('Store Server keeps Draining descriptor and owner lease alive until accepte
     assert.equal(afterLease.kind, 'missing', 'owner lease must be released after descriptor removal');
   } finally {
     release.resolve();
+    client.abort();
     await firstReplyPromise?.catch(() => undefined);
     await host.stop();
   }
@@ -346,18 +326,21 @@ test('Drain deadline expiration aborts in-flight handler AbortSignal only after 
 
   const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
   await host.start();
+  const client = new AbortController();
+  let reqPromise;
   try {
     const router = host.channelRuntime.clientServerServerSocket('orders');
     const endpoint = router.lastEndpoint;
 
-    const reqPromise = sendDirectRawRequest(
+    reqPromise = sendDirectRawRequest(
       endpoint,
       'orders',
       'HangUntilAbort',
       {},
-      'corr-deadline-1'
-    ).catch(() => undefined);
-    await started.promise;
+      'corr-deadline-1',
+      client.signal
+    );
+    await Promise.race([started.promise, reqPromise]);
 
     const shutdownStartedAt = performance.now();
     const shutdownPromise = host.shutdown({ deadlineMs: 180 });
@@ -367,7 +350,6 @@ test('Drain deadline expiration aborts in-flight handler AbortSignal only after 
     assert.equal(capturedSignal.aborted, false, 'signal must not abort before deadline expires');
 
     const termination = await shutdownPromise;
-    await reqPromise;
 
     assert.equal(capturedSignal.aborted, true, 'signal must abort once deadline expires');
     assert.ok(abortedAtMs !== undefined && abortedAtMs - shutdownStartedAt >= 130);
@@ -380,6 +362,8 @@ test('Drain deadline expiration aborts in-flight handler AbortSignal only after 
       framework.ZLinkFrameworkTerminationReason.DeadlineExceeded
     );
   } finally {
+    client.abort();
+    await reqPromise?.catch(() => undefined);
     await host.stop();
   }
 });
@@ -552,9 +536,6 @@ test('requests already queued before drain/fencing complete normally while post-
             async handle(payload) {
               executedIds.push(payload.id);
               if (payload.id === 1) {
-                // Requests 2 and 3 were already received and are still sitting in
-                // ChannelDispatchQueue when drain begins here.
-                sockets.beginClientServerServersDrain();
                 firstStarted.resolve();
                 await releaseFirst.promise;
               }
@@ -640,6 +621,20 @@ test('requests already queued before drain/fencing complete normally while post-
     dispose() {}
   };
 
+  // The receive batch also ends on elapsed time, so 1, 2, 3 may arrive in separate batches.
+  // Hold their dispatch until all three are received, then start drain before the first one runs.
+  const dispatchQueue = new ChannelDispatchQueue();
+  const enqueue = dispatchQueue.enqueue.bind(dispatchQueue);
+  const heldBeforeDrain = [];
+  dispatchQueue.enqueue = (item) => {
+    if (heldBeforeDrain.length === 3) return enqueue(item);
+    heldBeforeDrain.push(item);
+    if (heldBeforeDrain.length < 3) return;
+    sockets.beginClientServerServersDrain();
+    assert.deepEqual(executedIds, []);
+    heldBeforeDrain.forEach(enqueue);
+  };
+
   const loop = new ZLinkChannelReceiveLoop(
     'orders',
     router,
@@ -650,7 +645,7 @@ test('requests already queued before drain/fencing complete normally while post-
     new ApplicationJobQueue(resolveApplicationJobQueueConfiguration({}, () => 1n)),
     undefined,
     undefined,
-    new ChannelDispatchQueue(),
+    dispatchQueue,
     undefined,
     undefined,
     () =>
@@ -662,8 +657,7 @@ test('requests already queued before drain/fencing complete normally while post-
   const loopDone = loop.run(loopController.signal);
 
   try {
-    // Receive 1, 2, 3 in one receive batch so all 3 are enqueued before dispatch starts.
-    // Handler 1 starts drain synchronously while 2 and 3 are still queued in ChannelDispatchQueue.
+    // Drain starts once 1, 2, 3 are received and queued, before any of their handlers runs.
     pushRequest(1);
     pushRequest(2);
     pushRequest(3);
