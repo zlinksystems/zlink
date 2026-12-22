@@ -32,7 +32,7 @@ def thread_states(pid: int) -> list[str]:
 
 
 def record(process: subprocess.Popen, path: Path) -> None:
-    """Thread states and native stacks go to path. A JVM also prints its Java stacks to its own log."""
+    """Thread states and native stacks go to path. A JVM server also prints its Java stacks to its own log."""
     parts = []
     try:
         parts += ["== threads", *thread_states(process.pid)]
@@ -42,11 +42,17 @@ def record(process: subprocess.Popen, path: Path) -> None:
             parts += ["== threads after the Java thread dump", *thread_states(process.pid)]
     except OSError as error:
         parts.append(f"thread states: {error}")
+    if process.poll() is not None:
+        path.write_text("\n".join([*parts, f"ended by itself with code {process.returncode}"]) + "\n")
+        return
     try:
         stacks = subprocess.run(["gdb", "-p", str(process.pid), "-batch", "-nx", "-ex", "thread apply all backtrace"],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, errors="replace", timeout=DEBUGGER_TIMEOUT_SECONDS)
         parts += ["== native stacks", stacks.stdout]
+    except subprocess.TimeoutExpired as error:
+        partial = error.stdout.decode(errors="replace") if isinstance(error.stdout, bytes) else error.stdout or ""
+        parts += [f"native stacks: {error}", partial]
     except (OSError, subprocess.SubprocessError) as error:
         parts.append(f"native stacks: {error}")
     path.write_text("\n".join(parts) + "\n")

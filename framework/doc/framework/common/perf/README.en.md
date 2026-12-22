@@ -917,7 +917,7 @@ It creates no separate executable, CLI scenario, result or second completion cou
 Its question, roles, per-language public calls, completion, Store and null conditions all refer to
 that same §10.7 cell.
 
-The warmup is long enough that a longer one no longer changes the throughput. With 2 seconds, the .NET, Java, and Kotlin
+The warmup of `stream-clientserver-comparison` is long enough that a longer one no longer changes the throughput. With 2 seconds, the .NET, Java, and Kotlin
 Frameworks were still being compiled: their throughput rose 1.4 to 1.8 times by 12 seconds, while the binding hardly
 changed. A short warmup would mix that cost into the ratio. All five languages and both measurements use the same value.
 
@@ -1172,8 +1172,8 @@ perf-results/<run-id>/
 ```
 
 `<process>-hang.txt` exists only for a process that did not end within 5 seconds after the termination signal. It holds
-the thread states and native stacks from before the process was killed. Java stacks of a JVM are in that process's log.
-The cell is `invalid`. Sequence files are PS-only. Do not enable extra tracing in ordinary measurement merely to create
+the thread states from before the process was killed and, where gdb is available, its native stacks. Java stacks of a JVM
+server are in that process's log. Sequence files are PS-only. Do not enable extra tracing in ordinary measurement merely to create
 message-flow files. Section 21 separates diagnostic runs from standard performance results.
 `variant` is `<mode>-<terminal>-<topology>-s<spotCount>-n<subscriberCount>-<configHash>`.
 Use `na` for inapplicable counts/topology in paths. `configHash` is the full lowercase SHA-256 hex

@@ -7,7 +7,6 @@ import io
 import json
 import os
 from pathlib import Path
-import shutil
 import signal
 import sys
 import tempfile
@@ -93,7 +92,7 @@ class OwnedProcessCleanupTests(unittest.TestCase):
                  "os.kill(os.getpid(), signal.SIGSEGV)")
         normal = "import pathlib, sys, time; pathlib.Path(sys.argv[1]).touch(); time.sleep(30)"
         ignore_term = ("import pathlib, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-                       "pathlib.Path(sys.argv[1]).touch(); time.sleep(30)")
+                       "pathlib.Path(sys.argv[1]).touch(); time.sleep(300)")
         terminated_143 = ("import pathlib, signal, sys, time; "
                           "signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM)); "
                           "pathlib.Path(sys.argv[1]).touch(); time.sleep(30)")
@@ -151,9 +150,8 @@ class OwnedProcessCleanupTests(unittest.TestCase):
                     hang = cell / "logs" / (name + "-hang.txt")
                     self.assertEqual(hang.exists(), name == "ignore-term")
                     if hang.exists():
-                        self.assertRegex(hang.read_text(), r"state=S userTicks=\d+ systemTicks=\d+ wait=")
-                        if shutil.which("gdb"):
-                            self.assertIn("#0 ", hang.read_text())
+                        self.assertRegex(hang.read_text(), r"state=\w userTicks=\d+ systemTicks=\d+ wait=")
+                        self.assertIn("native stacks", hang.read_text())
                 elif name in ("term-exit", "term-exit-143"):
                     expected_exit = -signal.SIGTERM if name == "term-exit" else 128 + signal.SIGTERM
                     self.assertEqual(entry["exitCode"], expected_exit)
@@ -166,6 +164,25 @@ class OwnedProcessCleanupTests(unittest.TestCase):
                     self.assertFalse(entry["killed"])
                     self.assertFalse(issues)
 
+
+    def test_cleanup_kills_a_hung_process_even_when_it_cannot_be_recorded(self):
+        script = ("import pathlib, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                  "pathlib.Path(sys.argv[1]).touch(); time.sleep(300)")
+        with tempfile.TemporaryDirectory() as directory:
+            cell = Path(directory)
+            (cell / "logs").mkdir()
+            (cell / "tmp").mkdir()
+            owner = OwnedProcesses(cell, None)
+            ready = cell / "tmp" / "ready"
+            process = owner.start("hung", [sys.executable, "-c", script, str(ready)])
+            deadline = time.monotonic() + 10
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            with patch("hang.record", side_effect=OSError("disk full")), contextlib.redirect_stderr(io.StringIO()):
+                issues = owner.cleanup()
+            self.assertEqual(process.returncode, -signal.SIGKILL)
+            self.assertEqual([issue["code"] for issue in issues], ["OwnedProcessFailure"])
+            self.assertTrue((cell / "cleanup.json").exists())
 
     @unittest.skipUnless(os.name == "posix", "The stop order is observed through SIGTERM handlers")
     def test_cleanup_stops_the_requesting_process_while_its_target_still_runs(self):

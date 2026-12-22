@@ -52,8 +52,9 @@ if [[ "$language" == node ]]; then
   peer_binary="$root/bindings/node/perf/comparison/peer.js"
 fi
 mkdir -p "$output_dir"
-read -r warmup duration < <(cd "$root/framework/perf/runner" && python3 -c \
-  'import scenarios as s; print(s.STREAM_COMPARISON_WARMUP_SECONDS, s.STREAM_COMPARISON_DURATION_SECONDS)')
+seconds="$(cd "$root/framework/perf/runner" && python3 -c \
+  'import scenarios as s; print(s.STREAM_COMPARISON_WARMUP_SECONDS, s.STREAM_COMPARISON_DURATION_SECONDS)')"
+read -r warmup duration <<< "$seconds"
 for mode in send request; do
   for payload in 1024 4096; do
     cell_identity="$(python3 "$root/framework/perf/runner/runner.py" single "$@" --language "$language" \

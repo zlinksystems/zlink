@@ -235,7 +235,10 @@ class OwnedProcesses:
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                hang.record(process, self.cell / "logs" / (name + "-hang.txt"))
+                try:
+                    hang.record(process, self.cell / "logs" / (name + "-hang.txt"))
+                except Exception as error:  # Diagnosis never stops the cleanup.
+                    print(f"cannot record hung process {name}: {error}", file=sys.stderr)
                 process.kill()
                 killed.add(process)
                 process.wait(timeout=5)
