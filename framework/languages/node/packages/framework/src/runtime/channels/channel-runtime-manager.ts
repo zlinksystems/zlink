@@ -286,7 +286,6 @@ export class ZLinkChannelRuntimeManager {
     signal?: AbortSignal,
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
-    requestOperation?: PendingOperation<unknown>,
     replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply> {
     return this.outbound.requestResult<TReply>(
@@ -297,7 +296,6 @@ export class ZLinkChannelRuntimeManager {
       signal,
       metadata,
       onAdmitted,
-      requestOperation,
       replyType
     );
   }

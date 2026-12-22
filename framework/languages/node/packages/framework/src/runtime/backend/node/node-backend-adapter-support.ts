@@ -256,7 +256,7 @@ export function submitBindingRequest(
 export function bindingRequestReply(
   submission: import('@zlink-systems/zlink').RequestSubmission,
   receiver: import('../../foundation/operation-registry').OperationObserver<unknown, unknown>,
-  pending: PendingOperation<unknown>,
+  pending: Pick<PendingOperation<unknown>, 'id'>,
   recordReceived?: () => void,
   onAdmitted?: () => void
 ): void {

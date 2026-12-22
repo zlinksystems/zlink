@@ -1,5 +1,4 @@
 import type { Type } from '../../../contracts/Common/CoreTypes';
-import type { PendingOperation } from '../../foundation/operation-registry';
 import { RequestRuntime } from '../../foundation/request-runtime';
 import {
   prepareZLinkRequestReply,
@@ -67,7 +66,6 @@ export class ZLinkDealerChannelClientTransport implements ZLinkChannelClientTran
     signal?: AbortSignal,
     metadata: ReadonlyMap<string, string> = EMPTY_METADATA,
     onAdmitted?: () => void,
-    _requestOperation?: PendingOperation<unknown>,
     replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply> {
     try {

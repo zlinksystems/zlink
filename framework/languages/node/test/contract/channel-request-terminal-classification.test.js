@@ -551,7 +551,7 @@ test('ClientServer send and request map EMSGSIZE submit failure to Rejected', as
       error.kind === framework.ZLinkFrameworkErrorKind.Rejected
   );
   await assert.rejects(
-    () => outbound.request('orders', 'OversizedRequest', { text: 'too-big' }, 1000),
+    () => outbound.requestResult('orders', 'OversizedRequest', { text: 'too-big' }, 1000).pending,
     (error) =>
       error instanceof framework.ZLinkFrameworkException &&
       error.kind === framework.ZLinkFrameworkErrorKind.Rejected

@@ -172,7 +172,7 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
             };
             let pending;
             if (boundary === 'ClientServer') {
-              pending = outbound.request(
+              pending = outbound.requestResult(
                 'channel',
                 'request',
                 { request: true },
@@ -180,7 +180,7 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
                 controller.signal,
                 undefined,
                 onAdmitted
-              );
+              ).pending;
             } else {
               const operation = runtime.begin(50, controller.signal);
               pending = runtime.run(
@@ -259,12 +259,9 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
             if (!coreOwnedTerminal) {
               assert.deepEqual(observedCloses, messages.map(() => 1));
             }
-            const expectedCodecCalls =
-              codec === 'malformed' ||
-              // A ClientServer request that already ended closes its late reply without decoding it.
-              (boundary === 'ClientServer' && early)
-                ? 0
-                : 1;
+            // Spec 01-submit-and-completion.ko.md §9: a delivered reply is decoded once,
+            // whether or not the caller already has its result.
+            const expectedCodecCalls = codec === 'malformed' || coreOwnedTerminal ? 0 : 1;
             assert.equal(observedCodecs, expectedCodecCalls);
             assert.equal(fixtureCleanup, 0);
             if (early) {
@@ -532,7 +529,7 @@ test('ClientServer pre-aborted custom reason keeps identity and records one term
     runtime
   );
   const result = await observe(
-    outbound.request('channel', 'request', {}, 50, AbortSignal.abort(reason))
+    outbound.requestResult('channel', 'request', {}, 50, AbortSignal.abort(reason)).pending
   );
   assert.equal(result.error, reason);
   assert.equal(readiness, 0);
@@ -607,29 +604,12 @@ for (const mapper of ['return', 'throw']) {
 
 test('ClientServer rejected caller is not reinjected into physical receiver', async (t) => {
   const runtime = new RequestRuntime();
-  const originalRun = runtime.run.bind(runtime);
-  let mappings = 0,
-    failures = 0,
-    traces = 0;
-  t.mock.method(runtime, 'run', (entry, start, decode, mapFailure) =>
-    originalRun(
-      entry,
-      (receiver) => {
-        start({
-          operationCompleted: (...args) => receiver.operationCompleted(...args),
-          operationFailed: (...args) => {
-            failures++;
-            receiver.operationFailed(...args);
-          }
-        });
-      },
-      decode,
-      (error) => {
-        mappings++;
-        return mapFailure(error);
-      }
-    )
-  );
+  const {
+    ChannelRequestReceiver
+  } = require('../../packages/framework/dist/runtime/channels/channel-request-terminal');
+  const failures = t.mock.method(ChannelRequestReceiver.prototype, 'operationFailed');
+  const ends = t.mock.method(ChannelRequestReceiver.prototype, 'failed');
+  let traces = 0;
   const cause = new Error('physical');
   const socket = {
     submitRequest() {
@@ -662,10 +642,13 @@ test('ClientServer rejected caller is not reinjected into physical receiver', as
     runtime
   );
   try {
-    assert.equal((await observe(outbound.request('channel', 'request', {}, 1000))).error, cause);
+    assert.equal(
+      (await observe(outbound.requestResult('channel', 'request', {}, 1000).pending)).error,
+      cause
+    );
     await barrier();
-    assert.equal(failures, 1);
-    assert.equal(mappings, 1);
+    assert.equal(failures.mock.callCount(), 1);
+    assert.equal(ends.mock.callCount(), 1);
     assert.equal(traces, 1);
     assert.equal(outbound.pendingRequestCount('channel'), 0);
   } finally {
@@ -2097,120 +2080,6 @@ for (const boundary of ['source', 'codec']) {
   }
 }
 
-for (const throwing of [false, true]) {
-  test(`#2911 production ClientServer pending and trace settle once/upstream-throw=${throwing}`, async () => {
-    const runtime = new RequestRuntime();
-    const entry = runtime.begin(1000);
-    const reason = new Error('upstream mapper');
-    const physical = deferred();
-    const submitted = deferred();
-    const events = [];
-    let mapped = 0;
-    entry.mapCaller(
-      (value) => {
-        mapped++;
-        if (throwing) throw reason;
-        return value;
-      },
-      (error) => error
-    );
-    const socket = wrapSocket({
-      request() {
-        return {
-          message() {
-            return this;
-          },
-          timeout() {
-            return this;
-          },
-          submit() {
-            submitted.resolve();
-            return {
-              result: zlink.SubmitResult.Ok,
-              admitted: Promise.resolve(),
-              reply: physical.promise
-            };
-          }
-        };
-      },
-      close() {}
-    });
-    const outbound = new ZLinkChannelOutboundOperations(
-      {
-        clientDealerForOutbound() {
-          return socket;
-        }
-      },
-      undefined,
-      {
-        flowCreationEnabled() {
-          return false;
-        },
-        beginOutbound(outcome, result) {
-          return {
-            trace() {
-              events.push({ outcome, result });
-            }
-          };
-        }
-      },
-      runtime
-    );
-    const parts = encodeChannelReplyParts(
-      {
-        channelName: 'channel',
-        messageName: 'reply',
-        correlationId: '0123456789abcdef0123456789abcdef'
-      },
-      { answer: 42 }
-    , undefined, 'record').map((value) => zlink.Message.from(value));
-    const close = parts.map((part) => part.close),
-      closes = [0];
-    parts.forEach((part, index) => {
-      part.close = function () {
-        closes[index]++;
-        close[index].call(this);
-      };
-    });
-    try {
-      const pending = outbound.request(
-        'channel',
-        'request',
-        {},
-        1000,
-        undefined,
-        undefined,
-        undefined,
-        entry
-      );
-      const caller = observe(pending);
-      assert.equal(pending, entry.promise);
-      assert.equal(outbound.pendingRequestCount('channel'), 1);
-      await submitted.promise;
-      physical.resolve(parts);
-      const result = await caller;
-      await barrier();
-      if (throwing) assert.equal(result.error, reason);
-      else assert.deepEqual(result.value, { answer: 42 });
-      assert.equal(mapped, 1);
-      assert.equal(outbound.pendingRequestCount('channel'), 0);
-      assert.equal(runtime.registry.size, 0);
-      assert.deepEqual(closes, [1]);
-      const terminals = events.filter(
-        (event) => event.outcome === ZLinkRuntimeMessageFlowOutcome.ReplyReceived
-      );
-      assert.equal(terminals.length, 1);
-      assert.equal(terminals[0].result, throwing ? 'failed' : 'succeeded');
-    } finally {
-      runtime.close();
-      parts.forEach((part, index) => {
-        part.close = close[index];
-        if (closes[index] === 0) close[index].call(part);
-      });
-      await socket.dispose();
-    }
-  });
-}
 // Exercise the actual manager/backend/public mapper chain in a plain Node child so
 // an unhandled rejection is measured without node:test consuming the event first.
 function fallbackCompletionContractProbe() {
