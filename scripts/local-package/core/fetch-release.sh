@@ -247,6 +247,8 @@ grep "  \./${binary_name}/" "$checksums" >"$work/platform-checksums.txt" || {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum -c "$work/platform-checksums.txt" >&2; else shasum -a 256 -c "$work/platform-checksums.txt" >&2; fi
 )
 
+quic_client="$(node "$(dirname "${BASH_SOURCE[0]}")/quic-client-files.cjs" "$binary_prefix" "$version" "$platform")"
+
 source_root="$work/source"
 mkdir -p "$source_root"
 tar -xzf "$source_archive" -C "$source_root"
@@ -275,9 +277,9 @@ case "$platform" in
     ln -s "libzlink.so.0" "$stage/lib/libzlink.so"
     runtime_path="lib/libzlink.so.$version"
     runtime_soname="libzlink.so.0"
-    # Archives after Core 1.32.0 also ship the QUIC client next to the runtime; the .NET
-    # package and the C++ connector take it from this prefix. The other platforms copy lib/ whole.
-    if [[ -f "$binary_prefix/lib/libzlink_quic_client.so" ]]; then
+    # The .NET package and the C++ connector take the QUIC client from this prefix. The other
+    # platforms copy lib/ whole.
+    if [[ "$quic_client" == present ]]; then
       install -m 0755 "$binary_prefix/lib/libzlink_quic_client.so" "$stage/lib/libzlink_quic_client.so"
     fi
     ;;

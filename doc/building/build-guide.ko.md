@@ -26,12 +26,14 @@ QUIC_OPENSSL_PREFIX=<경로> ./core/builds/linux/build.sh arm64 ON
 ### 2.2 macOS
 
 ```bash
-./core/builds/macos/build.sh arm64 ON
+QUIC_OPENSSL_PREFIX=<경로> bash core/quic-client/build-openssl-linux.sh darwin64-arm64
+QUIC_OPENSSL_PREFIX=<경로> ./core/builds/macos/build.sh arm64 ON
 ```
 
 x64:
 ```bash
-./core/builds/macos/build.sh x64 ON
+QUIC_OPENSSL_PREFIX=<경로> bash core/quic-client/build-openssl-linux.sh darwin64-x86_64
+QUIC_OPENSSL_PREFIX=<경로> ./core/builds/macos/build.sh x64 ON
 ```
 
 ### 2.3 Windows (PowerShell)

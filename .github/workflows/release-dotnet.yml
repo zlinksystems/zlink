@@ -280,6 +280,7 @@ jobs:
             -p:ZLinkCoreProvenancePath="${{ steps.dotnet-core.outputs.prefix }}/share/zlink/core-package-provenance.json"
           package="dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg"
           bash scripts/ci/verify-dotnet-binding-native.sh "${package}" \
+            "${{ steps.dotnet-core.outputs.prefix }}/include/zlink_quic_client.h" \
             runtimes/win-x64/native/zlink.dll \
             runtimes/win-x64/native/zlinkquic.dll \
             runtimes/win-x64/native/zlink_quic_client.dll \

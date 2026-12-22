@@ -53,9 +53,14 @@
             <CopyToOutputDirectory>Never</CopyToOutputDirectory>
         </None>
     </ItemGroup>
-    <ItemGroup Condition="Exists('$(ZLinkLinuxX64NativeRoot)/libzlink_quic_client.so') Or Exists('$(ZLinkWindowsX64NativeRoot)/zlink_quic_client.dll')">
-        <None Include="../../../../core/quic-client/NOTICE"
-              Pack="true" PackagePath="licenses/zlink_quic_client/" />
+    <!-- Its notice is the one in that Core package; a release packs both platforms of one Core version.
+         Pack fails when the file is missing. -->
+    <PropertyGroup>
+        <ZLinkQuicClientNotice Condition="Exists('$(ZLinkWindowsX64NativeRoot)/zlink_quic_client.dll')">$(ZLinkWindowsX64NativeRoot)/../share/licenses/zlink_quic_client/NOTICE</ZLinkQuicClientNotice>
+        <ZLinkQuicClientNotice Condition="Exists('$(ZLinkLinuxX64NativeRoot)/libzlink_quic_client.so')">$(ZLinkLinuxX64NativeRoot)/../share/licenses/zlink_quic_client/NOTICE</ZLinkQuicClientNotice>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(ZLinkQuicClientNotice)' != ''">
+        <None Include="$(ZLinkQuicClientNotice)" Pack="true" PackagePath="licenses/zlink_quic_client/" />
     </ItemGroup>
     <!-- The UDP connect-token issuer (core/connect-token) ships only in this package; Zlink.Framework
          gets it through its Zlink PackageReference. -->

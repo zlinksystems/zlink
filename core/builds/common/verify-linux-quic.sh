@@ -3,13 +3,16 @@
 set -euo pipefail
 
 # Usage: verify-linux-quic.sh <libzlink.so> [<libzlink.a>]
-#        verify-linux-quic.sh --client <libzlink_quic_client.so>
+#        verify-linux-quic.sh --client <libzlink_quic_client.so> [<zlink_quic_client.h>]
+#        The header defaults to include/ of the package that holds the library.
 component=Core
 required=(MsQuicOpenVersion SSL_CTX_new OpenSSL_version)
 if [[ ${1:-} == --client ]]; then
     component=client
     required=(ngtcp2_conn_client_new_versioned SSL_CTX_new)
     shift
+    header=${2:-$(dirname "${1:?Supply the shared library}")/../include/zlink_quic_client.h}
+    set -- "$1"
 fi
 shared_library=${1:?Supply the shared library}
 dependencies=$(LC_ALL=C readelf -d "$shared_library")
@@ -51,14 +54,20 @@ for library in "$@"; do
     done
 done
 if [[ $component == client ]]; then
-    # The C ABI is the only dynamic definition, and OpenSSL is never looked up in another library.
-    exports=$(LC_ALL=C nm -D --defined-only --format=posix "$shared_library" | awk '{ print $1 }')
-    unexpected=$(grep -Ev '^zlink_quic_(client_[a-z_]+|event_release)$' <<< "$exports" || true)
-    imports=$(LC_ALL=C nm -D --undefined-only --format=posix "$shared_library" |
-        grep -E '^(SSL_|TLS_|EVP_|CRYPTO_|OPENSSL_|ERR_|BIO_|X509_|ngtcp2_)' || true)
-    if [[ -n "$unexpected$imports" ]] || ! grep -Fxq zlink_quic_client_connect <<< "$exports"; then
-        printf 'Unexpected dynamic symbols in %s\nexports:\n%s\nimports:\n%s\n' \
-            "$shared_library" "$unexpected" "$imports" >&2
+    # The dynamic definitions are exactly the functions of the packaged header.
+    declarations=$(tr '\n' ' ' < "$header" | sed 's@/\*[^*]*\*\+\([^/*][^*]*\*\+\)*/@@g')
+    abi=$(grep -Eo 'zlink_quic_[A-Za-z0-9_]+ *\(' <<< "$declarations" | tr -d ' (' | LC_ALL=C sort -u)
+    exports=$(LC_ALL=C nm -D --defined-only --format=posix "$shared_library")
+    exports=$(awk '{ print $1 }' <<< "$exports" | LC_ALL=C sort -u)
+    if ! diff -u --label "$header" --label "$shared_library" <(echo "$abi") <(echo "$exports") >&2; then
+        echo "The exports of $shared_library differ from its header" >&2
+        exit 1
+    fi
+    # OpenSSL and ngtcp2 are never looked up in another library.
+    undefined=$(LC_ALL=C nm -D --undefined-only --format=posix "$shared_library")
+    imports=$(grep -E '^(SSL_|TLS_|EVP_|CRYPTO_|OPENSSL_|ERR_|BIO_|X509_|ngtcp2_)' <<< "$undefined" || true)
+    if [[ -n "$imports" ]]; then
+        printf 'Unexpected dynamic imports in %s:\n%s\n' "$shared_library" "$imports" >&2
         exit 1
     fi
 fi

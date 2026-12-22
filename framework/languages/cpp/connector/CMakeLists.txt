@@ -26,14 +26,23 @@ option(ZLINK_STREAM_CONNECTOR_WITH_TLS "Enable Stream Connector TLS transport" O
 option(ZLINK_STREAM_CONNECTOR_WITH_WEBSOCKET "Enable Stream Connector WebSocket transport" ON)
 # The Core package ships the QUIC client, so a Framework build against that package enables QUIC.
 # The connector has no macOS QUIC transport.
-if(ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX AND NOT APPLE)
-  find_library(ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY zlink_quic_client
-    PATHS "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/lib" NO_DEFAULT_PATH)
-  if(WIN32)
-    find_file(ZLINK_STREAM_CONNECTOR_QUIC_RUNTIME zlink_quic_client.dll
-      PATHS "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/bin" NO_DEFAULT_PATH)
+# A found path follows the current Core prefix; a path the user set stays.
+foreach(_quic_input IN ITEMS LIBRARY RUNTIME)
+  set(_quic_variable ZLINK_STREAM_CONNECTOR_QUIC_${_quic_input})
+  if(NOT ${_quic_variable} OR "${${_quic_variable}}" STREQUAL "${_${_quic_variable}_FOUND}")
+    unset(${_quic_variable} CACHE)
+    if(ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX AND NOT APPLE)
+      if(_quic_input STREQUAL "LIBRARY")
+        find_library(${_quic_variable} zlink_quic_client
+          PATHS "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/lib" NO_DEFAULT_PATH)
+      elseif(WIN32)
+        find_file(${_quic_variable} zlink_quic_client.dll
+          PATHS "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/bin" NO_DEFAULT_PATH)
+      endif()
+    endif()
+    set(_${_quic_variable}_FOUND "${${_quic_variable}}" CACHE INTERNAL "Found QUIC client path")
   endif()
-endif()
+endforeach()
 set(ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY "" CACHE FILEPATH
   "Core QUIC client linker artifact (shared library or static archive)")
 set(ZLINK_STREAM_CONNECTOR_QUIC_RUNTIME "" CACHE FILEPATH

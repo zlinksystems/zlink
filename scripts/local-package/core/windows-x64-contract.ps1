@@ -42,6 +42,22 @@ function Assert-ZlinkWindowsX64Image {
   }
 }
 
+# The PowerShell reader of quic-client-files.json; quic-client-files.cjs applies the same rule.
+function Assert-ZlinkQuicClientFiles {
+  param([Parameter(Mandatory = $true)][string]$Prefix, [Parameter(Mandatory = $true)][string]$Version)
+
+  $contract = Get-Content -LiteralPath (Join-Path $PSScriptRoot "quic-client-files.json") -Raw | ConvertFrom-Json
+  $files = @($contract.files."windows-x64")
+  $missing = @($files | Where-Object {
+    $item = Get-Item -LiteralPath (Join-Path $Prefix $_) -ErrorAction SilentlyContinue
+    $null -eq $item -or $item.Length -eq 0
+  })
+  $required = [version]$Version -ge [version]$contract.requiredSince
+  if ($missing.Count -gt 0 -and ($required -or $missing.Count -lt $files.Count)) {
+    throw "Core $Version windows-x64 lacks QUIC client files: $($missing -join ', ')"
+  }
+}
+
 function Assert-ZlinkWindowsCorePrefix {
   param(
     [Parameter(Mandatory = $true)][string]$Prefix,

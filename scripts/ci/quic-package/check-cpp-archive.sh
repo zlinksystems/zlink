@@ -3,7 +3,9 @@
 # Check the QUIC client in a prebuilt C++ Framework archive. On Linux, also connect with it.
 set -euo pipefail
 
-archive=${1:?Supply the prebuilt C++ Framework archive}
+# One argument: a workflow glob that matches no or several archives must fail.
+[[ $# == 1 && -f $1 ]] || { echo "usage: $0 <one prebuilt C++ Framework archive>; got $#: $*" >&2; exit 2; }
+archive=$1
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 unpacked=$(mktemp -d)
 trap 'rm -rf -- "$unpacked"' EXIT

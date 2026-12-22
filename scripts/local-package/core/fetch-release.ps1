@@ -166,6 +166,8 @@ try {
     throw "Core source archive does not contain core/include"
   }
 
+  Assert-ZlinkQuicClientFiles -Prefix $binaryPrefix -Version $Version
+
   $stage = Join-Path $work "prefix"
   $stageInclude = Join-Path $stage "include"
   $stageShare = Join-Path $stage "share\zlink"
