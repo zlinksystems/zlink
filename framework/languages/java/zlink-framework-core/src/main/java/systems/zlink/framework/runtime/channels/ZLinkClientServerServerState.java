@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.channels;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.eventing.MonitorEventFlags;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitorEvent;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -105,9 +106,13 @@ final class ZLinkClientServerServerState {
         }
         RoutingId rid = event.routingId().orElseThrow();
         switch (event.eventType()) {
-            case CONNECTION_READY, ACCEPTED -> {
+            case CONNECTION_READY -> {
+                // Without the edge flag this is a ready-count snapshot, which Core also sends when
+                // a connection ends.
+                boolean readyEdge =
+                        (event.flags() & MonitorEventFlags.CONNECTION_READY_EDGE.mask()) != 0;
                 String remote = event.remoteAddress();
-                if (remote != null && !remote.isBlank()) {
+                if (readyEdge && remote != null && !remote.isBlank()) {
                     peerAddresses.put(rid, new PeerAddressEntry(remote, event.connectionId()));
                 }
             }
@@ -130,6 +135,10 @@ final class ZLinkClientServerServerState {
         }
         PeerAddressEntry entry = peerAddresses.get(routingId);
         return entry == null ? UNKNOWN_ADDRESS : entry.address();
+    }
+
+    int peerAddressCount() {
+        return peerAddresses.size();
     }
 
     ZLinkBackendRouterSocket detachRouter() {
