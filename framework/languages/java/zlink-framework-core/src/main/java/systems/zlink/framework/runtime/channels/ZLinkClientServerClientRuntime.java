@@ -461,7 +461,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             ZLinkFlowContext.State ambientFlow,
             BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
         return new ImmediateRequestState<>(
-                null, null, metric, startedNanos, nanoTime, ambientFlow, terminalHook);
+                null, metric, startedNanos, nanoTime, ambientFlow, terminalHook);
     }
 
     private <TReply> ZLinkRequestStage<TReply> observeImmediateRequest(
@@ -474,13 +474,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         CompletionStage<List<Message>> bindingReply = submission.reply();
         ImmediateRequestState<TReply> caller =
                 new ImmediateRequestState<>(
-                        bindingReply,
-                        decoder,
-                        metric,
-                        startedNanos,
-                        nanoTime,
-                        ambientFlow,
-                        terminalHook);
+                        decoder, metric, startedNanos, nanoTime, ambientFlow, terminalHook);
+        ZLinkCompletionBridge.forwardCancellation(caller, bindingReply);
         bindingReply.whenComplete(caller);
         return ZLinkRequestStages.observeImmediatelyAdmitted(
                 ZLinkSerialExecutionQueue.manageCurrent(caller));
@@ -489,7 +484,6 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
     private static final class ImmediateRequestState<TReply>
             extends ZLinkCompletionBridge.CancellationFuture<TReply>
             implements BiConsumer<List<Message>, Throwable>, Runnable {
-        private final CompletionStage<List<Message>> bindingReply;
         private final Function<List<Message>, TReply> decoder;
         private final ZLinkRequestMetrics.Series metric;
         private final long startedNanos;
@@ -500,7 +494,6 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         private Throwable replyError;
 
         private ImmediateRequestState(
-                CompletionStage<List<Message>> bindingReply,
                 Function<List<Message>, TReply> decoder,
                 ZLinkRequestMetrics.Series metric,
                 long startedNanos,
@@ -508,7 +501,6 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                 ZLinkFlowContext.State ambientFlow,
                 BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
             super(null);
-            this.bindingReply = bindingReply;
             this.decoder = decoder;
             this.metric = metric;
             this.startedNanos = startedNanos;
@@ -517,27 +509,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             this.terminalHook = terminalHook;
         }
 
-        private void cancelBindingReply() {
-            if (bindingReply instanceof CompletableFuture<?> cf) {
-                if (!cf.isDone()) {
-                    cf.cancel(false);
-                }
-                return;
-            }
-            try {
-                CompletableFuture<List<Message>> cf = bindingReply.toCompletableFuture();
-                if (!cf.isDone()) {
-                    cf.cancel(false);
-                }
-            } catch (UnsupportedOperationException ignored) {
-            }
-        }
-
         @Override
         protected void beforeCompletion(Throwable failure) {
-            if (failure != null && bindingReply != null) {
-                cancelBindingReply();
-            }
             recordRequestMetric(metric, startedNanos, nanoTime, failure);
             if (terminalHook == null) {
                 return;
