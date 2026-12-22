@@ -957,9 +957,11 @@ Framework 계층의 비용과 스레드를 나눈 효과가 섞이기 때문이�
 | `receive-thread` | 스레드 하나 | 받은 스레드가 이어서 한다 |
 | `workers` | 스레드 하나 | process가 쓸 수 있는 CPU 수만큼의 처리 스레드가 나눠 한다 |
 
-- **구조는 `bindings/perf/comparison/target_handling.json`이 정한다.** 두 구조를 짝지어 재서 더 빠른 쪽을 적고,
-  비교 측정은 그 값으로만 한다. 비교 측정의 결과를 보고 구조를 고르면 우연히 높게 나온 값을 고르게 되기
-  때문이다. Node.js는 두 측정 모두 JavaScript 스레드 하나에서 처리하므로 이 파일에 없다.
+- **구조는 `bindings/perf/comparison/target_handling.json`이 정한다.** 비교 측정 전에 언어와 mode마다 두 구조를
+  짝지어 재고, `workers` ÷ `receive-thread`의 가운데 값이 0.95 이상이면 `workers`, 그보다 작으면
+  `receive-thread`를 적는다. Framework와 같은 모양인 `workers`를 기본으로 두고, 그것이 뚜렷하게 느릴 때만
+  `receive-thread`를 쓴다. 비교 측정은 적은 값으로만 한다. 비교 측정의 결과를 보고 구조를 고르면 우연히 높게
+  나온 값을 고르게 되기 때문이다. Node.js는 두 측정 모두 JavaScript 스레드 하나에서 처리하므로 이 파일에 없다.
 - **`workers`에서 받았지만 처리가 끝나지 않은 메시지는 처리 스레드마다 128개까지다.** Framework의 기본
   Application job queue 한도와 같다. 한도에 닿으면 받기를 멈춰 나머지를 Core HWM에 맡긴다. 한도가 없으면
   send에서 처리 속도가 아니라 받는 속도를 재게 된다.

@@ -927,9 +927,11 @@ layer with the effect of using more threads.
 | `receive-thread` | One thread | The same thread, right after it receives |
 | `workers` | One thread | As many handling threads as the process has CPUs |
 
-- **`bindings/perf/comparison/target_handling.json` fixes the structure.** The two structures are measured in pairs and
-  the faster one is written there; the comparison itself uses only that one. Picking a structure from the comparison
-  results would pick values that came out high by chance. Node.js handles messages on its single JavaScript thread in
+- **`bindings/perf/comparison/target_handling.json` fixes the structure.** Before the comparison, the two structures are
+  measured in pairs for each language and mode. The file says `workers` when the median of `workers` ÷ `receive-thread`
+  is at least 0.95, and `receive-thread` otherwise: `workers`, which is shaped like the Framework, is the default, and
+  `receive-thread` is used only when `workers` is clearly slower. The comparison itself uses only what the file says.
+  Picking a structure from the comparison results would pick values that came out high by chance. Node.js handles messages on its single JavaScript thread in
   both measurements, so the file does not list it.
 - **With `workers`, at most 128 messages per handling thread are received but not yet handled.** This equals the
   Framework's default Application job queue limit. At the limit the target stops receiving and leaves the rest to the
