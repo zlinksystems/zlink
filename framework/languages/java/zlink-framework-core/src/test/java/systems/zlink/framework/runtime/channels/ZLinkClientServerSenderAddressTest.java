@@ -175,7 +175,10 @@ class ZLinkClientServerSenderAddressTest {
                                 adapter(),
                                 options.registration(),
                                 new ZLinkJsonMessageSerializer(),
-                                type -> new ZLinkClientServerProtocolTest.EchoHandler());
+                                type ->
+                                        type == ZLinkClientServerProtocolTest.EchoHandler.class
+                                                ? new ZLinkClientServerProtocolTest.EchoHandler()
+                                                : null);
                 Context context = Zlink.createContext()) {
             ZLinkClientServerServerState state = runtime.clientServerServerState("orders");
             String endpoint = runtime.listenerEndpoint(ZLinkListenerKind.CLIENT_SERVER, "orders");
