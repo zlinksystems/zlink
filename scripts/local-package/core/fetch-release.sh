@@ -261,6 +261,9 @@ cp -a "$source_root/core/include/." "$stage/include/"
 cp -a "$binary_prefix/include/." "$stage/include/"
 cp "$checksums" "$stage/share/zlink/$release_checksums_name"
 cp "$release_provenance" "$stage/share/zlink/release-provenance.txt"
+if [[ -d "$binary_prefix/share/licenses" ]]; then
+  cp -a "$binary_prefix/share/licenses" "$stage/share/licenses"
+fi
 
 case "$platform" in
   linux-*)
@@ -272,6 +275,11 @@ case "$platform" in
     ln -s "libzlink.so.0" "$stage/lib/libzlink.so"
     runtime_path="lib/libzlink.so.$version"
     runtime_soname="libzlink.so.0"
+    # Archives after Core 1.32.0 also ship the QUIC client next to the runtime; the .NET
+    # package and the C++ connector take it from this prefix. The other platforms copy lib/ whole.
+    if [[ -f "$binary_prefix/lib/libzlink_quic_client.so" ]]; then
+      install -m 0755 "$binary_prefix/lib/libzlink_quic_client.so" "$stage/lib/libzlink_quic_client.so"
+    fi
     ;;
   macos-*)
     runtime="$binary_prefix/lib/libzlink.dylib"

@@ -45,7 +45,7 @@ if(WIN32)
   set(OPENSSL_MSVC_STATIC_RT OFF)
   target_link_libraries(ZlinkClientOpenSSL::CRYPTO INTERFACE ws2_32 crypt32 advapi32 user32)
 endif()
-if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+if(ANDROID OR APPLE)
   # Use the selected staging prefix in FindOpenSSL and the vendored ngtcp2 probe.
   set(OPENSSL_INCLUDE_DIR "${ZLINK_CLIENT_OPENSSL_INCLUDE}")
   set(OPENSSL_SSL_LIBRARY "${ZLINK_CLIENT_OPENSSL_SSL}")
@@ -61,6 +61,11 @@ else()
 endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/../builds/cmake/ngtcp2.cmake")
 zlink_add_ngtcp2_client()
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  # macOS has no eventfd or SOCK_NONBLOCK either. Select the Darwin (pipe and fcntl) code that
+  # zlink_quic_platform.h enables for iOS; like iOS, it requires an explicit CA file.
+  add_compile_definitions(ZLINK_QUIC_PLATFORM_IOS=1)
+endif()
 
 add_library(zlink_quic_client STATIC zlink_quic_client.c)
 target_include_directories(zlink_quic_client PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -73,7 +78,7 @@ set(ZLINK_QUIC_CLIENT_LINK_DEPS
 target_link_libraries(zlink_quic_client PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
 
 option(ZLINK_QUIC_SIMULATOR_TESTS "Run the QUIC unit cases in one simulator process" OFF)
-if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "iOS" OR ZLINK_QUIC_SIMULATOR_TESTS)
+if(WIN32 OR APPLE OR ZLINK_QUIC_SIMULATOR_TESTS)
   set(client_header "${CMAKE_CURRENT_SOURCE_DIR}/zlink_quic_client.h")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${client_header}")
   file(READ "${client_header}" declarations)
@@ -115,6 +120,17 @@ if(WIN32)
   file(GENERATE OUTPUT "${exports}" CONTENT "EXPORTS\n${entries}\n")
   target_sources(zlink_quic_client_native PRIVATE "${exports}")
   set_property(TARGET zlink_quic_client_native APPEND PROPERTY LINK_DEPENDS "${exports}")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  # ld64 has no --exclude-libs; list the C ABI so ngtcp2 and OpenSSL stay private.
+  set(exports "${CMAKE_CURRENT_BINARY_DIR}/zlink_quic_client.exp")
+  list(TRANSFORM symbols PREPEND "_" OUTPUT_VARIABLE entries)
+  string(JOIN "\n" entries ${entries})
+  file(GENERATE OUTPUT "${exports}" CONTENT "${entries}\n")
+  target_link_options(zlink_quic_client_native PRIVATE "LINKER:-exported_symbols_list,${exports}")
+  set_property(TARGET zlink_quic_client_native APPEND PROPERTY LINK_DEPENDS "${exports}")
+  # Same lookup as libzlink.dylib: consumers use their rpath, siblings the library directory.
+  set_target_properties(zlink_quic_client_native PROPERTIES
+    MACOSX_RPATH ON INSTALL_RPATH "@loader_path")
 elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   # Keep the static ngtcp2 and OpenSSL symbols private to the shared module.
   target_link_options(zlink_quic_client_native PRIVATE LINKER:--exclude-libs,ALL)
@@ -185,7 +201,7 @@ target_link_libraries(zlink_quic_platform_test PRIVATE Threads::Threads ${platfo
 add_quic_test_target(zlink_quic_client_dns_test test_zlink_quic_client_dns.c zlink_quic_client.c)
 target_link_libraries(zlink_quic_client_dns_test PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
 target_compile_definitions(zlink_quic_client_dns_test PRIVATE ZLINK_QUIC_CLIENT_DNS_TEST)
-if(WIN32 OR ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+if(WIN32 OR ANDROID OR APPLE)
   set(test_ca "${CMAKE_CURRENT_SOURCE_DIR}/../tests/certs/gen/ca.crt")
   set(test_ca_path "${test_ca}")
   if(ANDROID)
@@ -248,9 +264,18 @@ $<TARGET_FILE:zlink_quic_spawn_static>
 ")
 endif()
 
-if(ANDROID)
-  install(TARGETS zlink_quic_client_native LIBRARY DESTINATION "lib/${ANDROID_ABI}")
+# build-ios.sh packages the symbol-isolated iOS archive itself.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  set(library_dir lib)
+  if(ANDROID)
+    set(library_dir "lib/${ANDROID_ABI}")
+  endif()
+  install(TARGETS zlink_quic_client_native
+    RUNTIME DESTINATION bin LIBRARY DESTINATION "${library_dir}" ARCHIVE DESTINATION lib)
   install(FILES zlink_quic_client.h DESTINATION include)
+  install(FILES NOTICE DESTINATION share/licenses/zlink_quic_client)
+endif()
+if(ANDROID)
   install(TARGETS zlink_quic_client_test zlink_quic_platform_test zlink_quic_client_dns_test
     test_zlink_quic_v2_client RUNTIME DESTINATION "tests/${ANDROID_ABI}")
   install(FILES "${test_ca}" DESTINATION "tests/${ANDROID_ABI}")

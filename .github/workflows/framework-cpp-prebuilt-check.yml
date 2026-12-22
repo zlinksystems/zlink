@@ -163,6 +163,21 @@ jobs:
           bash framework/languages/cpp/scripts/package-prebuilt.sh \
             --platform "${ZLINK_PLATFORM}" dist/framework-cpp-prebuilt
 
+      # framework-release.yml always runs this check. The published Core used here may predate the QUIC client.
+      - name: Check udp:// with the packaged QUIC client
+        if: ${{ !inputs.update_lock }}
+        shell: bash
+        env:
+          CMAKE_CXX_COMPILER: ${{ matrix.cxx_compiler }}
+          CORE_PREFIX: ${{ steps.inputs.outputs.core_prefix }}
+        run: |
+          set -euo pipefail
+          if [[ -f "${CORE_PREFIX}/include/zlink_quic_client.h" ]]; then
+            bash scripts/ci/quic-package/check-cpp-archive.sh dist/framework-cpp-prebuilt/*-"${{ matrix.platform }}".tar.gz
+          else
+            echo "::notice::The published Core has no QUIC client; udp:// was not checked"
+          fi
+
       - uses: actions/upload-artifact@v6
         if: ${{ !inputs.update_lock }}
         with:

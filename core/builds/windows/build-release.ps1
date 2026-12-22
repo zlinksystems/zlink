@@ -3,6 +3,7 @@
 param(
     [string] $BuildDir = 'build-win-x64',
     [string] $DistDir = 'core/dist/windows-x64',
+    [string] $ClientBuildDir = 'build-win-x64-quic-client',
     [int] $Jobs = [Environment]::ProcessorCount
 )
 
@@ -19,6 +20,12 @@ cmake -S "$repo/core" -B $BuildDir -G 'Visual Studio 17 2022' -A x64 `
     -DZLINK_WITH_QUIC_SERVER=ON "-DZLINK_QUIC_OPENSSL_ROOT=$env:QUIC_OPENSSL_PREFIX"
 cmake --build $BuildDir --config Release --parallel $Jobs
 cmake --install $BuildDir --config Release --prefix $DistDir
+
+# The QUIC client that connectors load for udp:// endpoints.
+foreach ($step in 'BuildClient', 'CTest') {
+    & "$repo/core/quic-client/run-v2-windows.ps1" -Step $step -ClientBuildDir $ClientBuildDir
+}
+cmake --install $ClientBuildDir --prefix $DistDir
 
 $pdb = Join-Path $BuildDir 'bin/Release/zlink.pdb'
 if (Test-Path $pdb) { Copy-Item $pdb "$DistDir/bin" -Force }

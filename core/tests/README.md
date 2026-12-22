@@ -178,22 +178,22 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost \
   -addext 'subjectAltName=DNS:localhost' -keyout key.pem -out cert.pem
 ```
 
-ws1에서 서버를 시작한 뒤 ws2에서 같은 시나리오와 연결 수로 클라이언트를 시작한다.
-`WS1_IP`에는 측정망의 서버 IPv4 주소를 넣는다. 기본 데이터 포트는 13576이며 기본 제어 포트는
+서버 기계에서 `server`를 시작한 뒤 클라이언트 기계에서 같은 시나리오와 연결 수로 `client`를 시작한다.
+`SERVER_IP`에는 측정망의 서버 IPv4 주소를 넣는다. 기본 데이터 포트는 13576이며 기본 제어 포트는
 13577/TCP다. 두 포트는 `--port`, `--control-port`로 지정할 수 있다. 측정망에서만 사용한다.
 클라이언트에는 공개 테스트 인증서만 복사한다. QUIC 클라이언트는 통합 시험과 같이 인증서 검증을
 끄며 TLS 클라이언트는 `--cert`를 신뢰하고 `--tls-name`으로 서버 이름을 확인한다.
-래퍼는 FD 한도 65536, ws1 CPU 16–23과 ws2 CPU 8–31, 프로세스별 `pidstat`를 사용한다.
-`ws1`과 `local-server`는 같은 저장소 perf lock을 얻은 뒤 서버를 실행한다.
+래퍼는 FD 한도 65536, `server` CPU 16–23과 `client` CPU 8–31, 프로세스별 `pidstat`를 사용한다.
+`server`와 `local-server`는 같은 저장소 perf lock을 얻은 뒤 서버를 실행한다.
 로컬 클라이언트는 `local-client`로 실행한다. CPU 집합은 `ZLINK_BENCH_CPUS`로 지정할 수 있다.
 
 ```bash
-# ws1
-scripts/perf/run-stream-quic.sh ws1 build-quic/bin/stream_quic_bench logs/v8.server churn \
-  --host "$WS1_IP" --connections 10000 --seed 85 --cert cert.pem --key key.pem
-# ws2
-scripts/perf/run-stream-quic.sh ws2 build-quic/bin/stream_quic_bench logs/v8.client churn \
-  --host "$WS1_IP" --connections 10000 --seed 85
+# 서버 기계
+scripts/perf/run-stream-quic.sh server build-quic/bin/stream_quic_bench logs/v8.server churn \
+  --host "$SERVER_IP" --connections 10000 --seed 85 --cert cert.pem --key key.pem
+# 클라이언트 기계
+scripts/perf/run-stream-quic.sh client build-quic/bin/stream_quic_bench logs/v8.client churn \
+  --host "$SERVER_IP" --connections 10000 --seed 85
 ```
 
 | 시나리오 | 동작과 판정에 쓰는 관측값 |

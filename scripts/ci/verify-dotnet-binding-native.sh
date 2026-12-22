@@ -14,4 +14,7 @@ for entry in "$@"; do
   fi
 done
 unzip -p "$package" runtimes/linux-x64/native/libzlink.so > "$work/libzlink.so"
-bash "$(dirname "${BASH_SOURCE[0]}")/../../core/builds/common/verify-linux-quic.sh" "$work/libzlink.so"
+unzip -p "$package" runtimes/linux-x64/native/libzlink_quic_client.so > "$work/libzlink_quic_client.so"
+verify="$(dirname "${BASH_SOURCE[0]}")/../../core/builds/common/verify-linux-quic.sh"
+bash "$verify" "$work/libzlink.so"
+bash "$verify" --client "$work/libzlink_quic_client.so"

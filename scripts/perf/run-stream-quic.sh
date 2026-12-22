@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if (( $# < 4 )); then
-    echo "usage: $0 ws1|ws2|local-server|local-client BINARY LOG_PREFIX SCENARIO [bench options]" >&2
+    echo "usage: $0 server|client|local-server|local-client BINARY LOG_PREFIX SCENARIO [bench options]" >&2
     exit 2
 fi
 slot=$1
@@ -12,8 +12,8 @@ prefix=$3
 shift 3
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 case "$slot" in
-    ws1) role=server; cpus=${ZLINK_BENCH_CPUS:-16-23};;
-    ws2) role=client; cpus=${ZLINK_BENCH_CPUS:-8-31};;
+    server) role=server; cpus=${ZLINK_BENCH_CPUS:-16-23};;
+    client) role=client; cpus=${ZLINK_BENCH_CPUS:-8-31};;
     local-server|local-client)
         role=${slot#local-}
         cpus=${ZLINK_BENCH_CPUS:-$(taskset -pc "$$" | awk '{print $NF}')}
