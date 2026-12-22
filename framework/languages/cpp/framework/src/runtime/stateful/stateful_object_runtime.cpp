@@ -429,6 +429,28 @@ task_t<void> stateful_object_runtime_t::confirm_location_ready (
     return _lane.run_task (std::move (confirm));
 }
 
+task_t<std::optional<authority_snapshot_t>> stateful_object_runtime_t::exchange_location_record (
+  object_ref_t object, std::string expected_version, std::optional<authority_snapshot_t> next)
+{
+    auto exchange = [this, object = std::move (object),
+                     expected_version = std::move (expected_version),
+                     next = std::move (next)] () mutable -> std::optional<authority_snapshot_t> {
+        const auto found = _objects.find (key_for (object));
+        if (found == _objects.end () || found->second.reference != object)
+            return std::nullopt;
+        if (const auto gate = found->second.execution_gate.lock (); gate && gate->closed ())
+            return std::nullopt;
+        auto &fence = found->second.location_fence;
+        if (next && fence && fence->store_version == expected_version)
+            fence = std::move (next);
+        return fence;
+    };
+    if (_lane.is_on_lane ())
+        return task_t<std::optional<authority_snapshot_t>> (
+          result_t<std::optional<authority_snapshot_t>>::success (exchange ()));
+    return _lane.run_task (std::move (exchange));
+}
+
 task_t<std::vector<std::pair<authority_key_t, authority_snapshot_t>>>
 stateful_object_runtime_t::discard_location_execution (
   runtime::serial_execution_queue_t::execution_admission_t lost, isolated_authorities_t isolated)
@@ -478,8 +500,10 @@ stateful_object_runtime_t::discard_location_execution (
 task_t<void> stateful_object_runtime_t::recover_location_execution (
   std::shared_ptr<stateful_object_runtime_t> self,
   std::function<task_t<runtime::serial_execution_queue_t::execution_operation_t> (
-    authority_key_t, authority_snapshot_t, std::function<task_t<void> (authority_snapshot_t)>)>
-    recover,
+    authority_key_t,
+    authority_snapshot_t,
+    std::function<task_t<std::optional<authority_snapshot_t>> (
+      std::string, std::optional<authority_snapshot_t>)>)> recover,
   std::chrono::steady_clock::time_point observed_at)
 {
     using operation_t = runtime::serial_execution_queue_t::execution_operation_t;
@@ -517,14 +541,16 @@ task_t<void> stateful_object_runtime_t::recover_location_execution (
             pending.emplace_back (&object, std::move (completion));
         }
         for (auto &[object, completion] : pending) {
-            auto operation = recover (
-              (object->reference.kind == object_kind_t::actor
-                 ? actor_authority_key (object->reference.key)
-                 : spot_authority_key (object->reference.key)),
-              *object->location_fence,
-              [self, reference = object->reference] (authority_snapshot_t snapshot) {
-                  return self->confirm_location_ready (reference, std::move (snapshot), {}, {});
-              });
+            auto operation =
+              recover ((object->reference.kind == object_kind_t::actor
+                          ? actor_authority_key (object->reference.key)
+                          : spot_authority_key (object->reference.key)),
+                       *object->location_fence,
+                       [self, reference = object->reference] (
+                         std::string expected_version, std::optional<authority_snapshot_t> next) {
+                           return self->exchange_location_record (
+                             reference, std::move (expected_version), std::move (next));
+                       });
             detail::observe_task_terminal (
               operation, [completion] (const result_t<operation_t> &result) mutable {
                   completion->complete (result);

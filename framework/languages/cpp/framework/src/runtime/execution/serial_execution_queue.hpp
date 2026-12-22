@@ -286,8 +286,12 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     using ready_confirmation_t = std::function<void (std::chrono::steady_clock::time_point)>;
     ready_confirmation_t ready_confirmation () const;
     void confirm_execution_ready (std::chrono::steady_clock::time_point at);
-    void invalidate_execution_ready ();
+    // Withdraws the Ready proof for a lifecycle transition. The result puts it back if the
+    // transition ends without changing the object.
+    std::function<void ()> invalidate_execution_ready ();
     std::optional<std::chrono::steady_clock::time_point> execution_ready_at () const;
+    // Recovery has started to confirm this object and has not confirmed it yet.
+    bool execution_unconfirmed () const;
     // Keeps the last confirmed Ready time while a verification is in flight.
     std::optional<std::chrono::steady_clock::time_point> confirmed_execution_ready_at () const;
     execution_status_t execution_status () const;
@@ -524,12 +528,10 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
         execution_status_t status (const serial_execution_queue_t &queue) const
         {
             const auto base = admit (queue);
-            if (base != execution_status_t::allowed)
-                return base;
-            const auto at = ready_at.load (std::memory_order_acquire);
-            if (at == verifying || at == failed)
-                return execution_status_t::stopped;
-            return at == lost ? execution_status_t::ownership_lost : base;
+            return base == execution_status_t::allowed
+                       && ready_at.load (std::memory_order_acquire) == lost
+                     ? execution_status_t::ownership_lost
+                     : base;
         }
         static constexpr auto unready =
           std::chrono::steady_clock::time_point::min ().time_since_epoch ().count ();

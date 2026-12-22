@@ -189,6 +189,12 @@ replace (const std::shared_ptr<const authority_aggregate_t> &current, json_t rel
     return value.empty () ? nullptr : read (std::move (value));
 }
 
+// The source still owns the object: the relocation has not committed.
+inline bool source_precommit (std::string_view phase)
+{
+    return phase == "preparing" || phase == "captured" || phase == "prepared";
+}
+
 template <typename Json = json_t>
 inline Json aborted_participant_record (const authority_aggregate_t &current)
 {

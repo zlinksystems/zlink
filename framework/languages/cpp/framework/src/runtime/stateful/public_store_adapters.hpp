@@ -431,7 +431,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                                                                              fence.relocation);
                 co_return true;
             }
-            if (!source_precommit (record.phase))
+            if (!authority_aggregate_codec::source_precommit (record.phase))
                 co_return true;
             if (!holds_source_fence (*snapshot, fence.key, fence.relocation, fence.source_owner,
                                      fence.expected_store_version, fence.source_node_routing_id,
@@ -858,11 +858,6 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
           {{"inventory", aggregate_inventory::key_suffix (fence)}, {"error", std::move (error)}});
     }
 
-    static bool source_precommit (std::string_view phase)
-    {
-        return phase == "preparing" || phase == "captured" || phase == "prepared";
-    }
-
     static bool prepared_target_matches (const authority_snapshot_t &snapshot,
                                          const relocation_authority_fence_t &fence,
                                          bool accept_next = false)
@@ -944,7 +939,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                                                   source_owner.owner_id, lease};
         if (snapshot.aggregate && snapshot.aggregate->relocation) {
             const auto &record = *snapshot.aggregate->relocation;
-            return source_precommit (record.phase)
+            return authority_aggregate_codec::source_precommit (record.phase)
                    && record.relocation_id
                         == authority_aggregate_codec::wire_uuid (relocation.high, relocation.low)
                    && record.source == source && record.coordinator == source

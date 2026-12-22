@@ -4,6 +4,7 @@
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
+#include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/locations/relocation_completion_store.hpp"
 #include <service_wire_validator.generated.hpp>
@@ -128,9 +129,9 @@ task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_att
                       [runtime, lane = runtime->_lane, episode, now = runtime->_lease_now, token,
                        publication, timeout = runtime->_options.owner_lease_renew_timeout] (
                         authority_key_t key, authority_snapshot_t fence,
-                        std::function<task_t<void> (authority_snapshot_t)> apply) {
+                        execution_record_t record) {
                           return recover_execution (runtime, lane, episode, now, std::move (key),
-                                                    std::move (fence), std::move (apply), token,
+                                                    std::move (fence), std::move (record), token,
                                                     publication, timeout);
                       },
                       episode->observed_at));
@@ -236,7 +237,7 @@ location_runtime_t::heartbeat_confirm (std::shared_ptr<heartbeat_attempt_t> atte
                         && found->token.lease_generation == expected_token->lease_generation))
                     return false;
                 // An exact different token is ownership loss, even if expired.
-                lease->outage->latch (lease->outage->cutoff);
+                lease->outage->discard ();
                 runtime->record_failure_on_lane ("owner lease changed during recovery");
                 return true;
             });
@@ -524,22 +525,41 @@ void location_runtime_t::heartbeat_owner_t::notify (bool reconcile)
 
 bool location_runtime_t::store_outage_t::latch (std::chrono::steady_clock::time_point now)
 {
-    if (owner->stop.load (std::memory_order_acquire))
-        return discarded.load (std::memory_order_acquire);
-    if (now >= cutoff && !discarded.exchange (true, std::memory_order_acq_rel)) {
-        // The deadline owns the latch; each owner only posts its local cleanup.
-        for (const auto &request : discard_requests)
-            request ([episode = shared_from_this ()] (const serial_execution_queue_t &queue) {
-                // A request already delivered to an owner must not start
-                // object cleanup after stop transfers cleanup to the Host.
-                return episode->owner->stop.load (std::memory_order_acquire)
-                         ? serial_execution_queue_t::execution_status_t::allowed
-                         : retained_execution_admission (episode, queue.execution_ready_at (), {})
-                             .value_or (serial_execution_queue_t::execution_status_t::allowed);
-            });
-        terminal.complete (result_t<serial_execution_queue_t::execution_operation_t>::success (
-          {serial_execution_queue_t::execution_status_t::ownership_lost, cutoff}));
-    }
+    if (now >= cutoff.load ())
+        discard ();
+    return discarded.load (std::memory_order_acquire);
+}
+
+void location_runtime_t::store_outage_t::discard ()
+{
+    if (owner->stop.load (std::memory_order_acquire)
+        || discarded.exchange (true, std::memory_order_acq_rel))
+        return;
+    // The deadline owns the latch; each owner only posts its local cleanup.
+    for (const auto &request : discard_requests)
+        request ([episode = shared_from_this ()] (const serial_execution_queue_t &queue) {
+            // A request already delivered to an owner must not start
+            // object cleanup after stop transfers cleanup to the Host.
+            return episode->owner->stop.load (std::memory_order_acquire)
+                     ? serial_execution_queue_t::execution_status_t::allowed
+                     : retained_execution_admission (episode, queue, {})
+                         .value_or (serial_execution_queue_t::execution_status_t::allowed);
+        });
+    terminal.complete (result_t<serial_execution_queue_t::execution_operation_t>::success (
+      {serial_execution_queue_t::execution_status_t::ownership_lost, cutoff.load ()}));
+}
+
+bool location_runtime_t::store_outage_t::renew_cutoff (
+  std::chrono::steady_clock::time_point next,
+  const std::function<std::chrono::steady_clock::time_point ()> &now)
+{
+    if (discarded.load (std::memory_order_acquire))
+        return true;
+    // Readers take the clock before they load T. One that saw the previous T pass therefore
+    // precedes this exchange, and the clock read below discards the outage for it.
+    const auto previous = cutoff.exchange (next);
+    if (now () >= previous)
+        discard ();
     return discarded.load (std::memory_order_acquire);
 }
 
@@ -617,13 +637,13 @@ location_runtime_t::observation_status_task () const
         const auto lease =
           std::atomic_load_explicit (_owner_lease.get (), std::memory_order_acquire);
         const auto &outage = lease->outage;
-        return observation_status_t{_last_error,
-                                    lease->healthy,
-                                    lease->renewed_at,
-                                    outage ? std::make_optional (outage->observed_at)
-                                           : std::nullopt,
-                                    outage ? std::make_optional (outage->cutoff) : std::nullopt,
-                                    outage && outage->discarded.load (std::memory_order_acquire)};
+        return observation_status_t{
+          _last_error,
+          lease->healthy,
+          lease->renewed_at,
+          outage ? std::make_optional (outage->observed_at) : std::nullopt,
+          outage ? std::make_optional (outage->cutoff.load ()) : std::nullopt,
+          outage && outage->discarded.load (std::memory_order_acquire)};
     });
 }
 
@@ -642,8 +662,7 @@ serial_execution_queue_t::execution_admission_t location_runtime_t::execution_po
             if (const auto episode = retired.lock ();
                 retention_eligible (episode, queue.confirmed_execution_ready_at ()))
                 return serial_execution_queue_t::execution_status_t::ownership_lost;
-        if (const auto retained =
-              retained_execution_admission (snapshot->outage, queue.execution_ready_at (), *now))
+        if (const auto retained = retained_execution_admission (snapshot->outage, queue, *now))
             return *retained;
         return owner_lease_usable (*snapshot, (*now) ())
                  ? serial_execution_queue_t::execution_status_t::allowed
@@ -910,17 +929,42 @@ void location_runtime_t::record_lease_metric_on_lane (bool failure, double secon
 std::optional<serial_execution_queue_t::execution_status_t>
 location_runtime_t::retained_execution_admission (
   const std::shared_ptr<store_outage_t> &episode,
-  std::optional<std::chrono::steady_clock::time_point> ready_at,
+  const serial_execution_queue_t &queue,
   const std::function<std::chrono::steady_clock::time_point ()> &now) noexcept
 {
-    if (!retention_eligible (episode, ready_at))
+    if (!retention_eligible (episode, queue.execution_ready_at ()))
         return std::nullopt;
     using status_t = serial_execution_queue_t::execution_status_t;
     if (episode->discarded.load (std::memory_order_acquire))
         return status_t::ownership_lost;
     if (episode->owner->stop.load (std::memory_order_acquire))
         return status_t::stopped;
-    return now () < episode->cutoff ? status_t::allowed : status_t::ownership_lost;
+    // The clock precedes T; see renew_cutoff.
+    const auto at = now ();
+    if (at >= episode->cutoff.load ())
+        return status_t::ownership_lost;
+    // §5.1: recovery confirms an object without closing it until the admission deadline passes.
+    return queue.execution_unconfirmed ()
+               && episode->admission_expired.load (std::memory_order_acquire)
+             ? status_t::stopped
+             : status_t::allowed;
+}
+
+std::chrono::steady_clock::time_point
+location_runtime_t::retention_cutoff (const successful_lease_t &lease) const noexcept
+{
+    if (!_options.store_outage_retention)
+        return lease.admission_deadline;
+    auto cutoff = lease.started_at;
+    // Saturate each addition before converting milliseconds to clock ticks.
+    for (const auto duration : {_options.owner_lease_ttl, _options.owner_lease_fencing_margin,
+                                _options.owner_lease_fencing_margin}) {
+        const auto available = std::chrono::duration_cast<std::chrono::milliseconds> (
+          std::chrono::steady_clock::time_point::max () - cutoff);
+        cutoff =
+          duration > available ? std::chrono::steady_clock::time_point::max () : cutoff + duration;
+    }
+    return cutoff;
 }
 
 result_t<location_owner_token_t> location_runtime_t::bound_execution_owner (
@@ -960,14 +1004,21 @@ void location_runtime_t::schedule_owner_deadlines (
           generation | static_cast<std::uint64_t> (execution_gate_state_t::admission_closed),
           std::memory_order_acq_rel, std::memory_order_acquire);
     }
-    if (episode)
+    if (episode) {
+        // The generation is read after the clock. A lease update that already replaced this
+        // reservation has recorded an expiry itself.
+        if ((gate->load (std::memory_order_acquire) & ~execution_gate_state_mask) == generation)
+            episode->observe_admission (admission, at);
         episode->latch (at);
+    }
     std::optional<std::chrono::steady_clock::time_point> next;
     if (admission && at < *admission)
         next = admission;
     if (episode && !episode->discarded.load (std::memory_order_acquire)
-        && !episode->owner->stop.load (std::memory_order_acquire))
-        next = next ? std::min (*next, episode->cutoff) : episode->cutoff;
+        && !episode->owner->stop.load (std::memory_order_acquire)) {
+        const auto cutoff = episode->cutoff.load ();
+        next = next ? std::min (*next, cutoff) : cutoff;
+    }
     if (!next)
         return;
     auto previous = std::atomic_load_explicit (&deadlines->reservation, std::memory_order_acquire);
@@ -993,21 +1044,9 @@ void location_runtime_t::observe_store_outage_on_lane (
         if (owner->stop.load (std::memory_order_acquire) || lease.outage
             || !lease.last_successful_lease)
             return;
-        auto cutoff = lease.last_successful_lease->admission_deadline;
-        if (_options.store_outage_retention) {
-            cutoff = lease.last_successful_lease->started_at;
-            // Saturate each addition before converting milliseconds to clock ticks.
-            for (const auto duration :
-                 {_options.owner_lease_ttl, _options.owner_lease_fencing_margin,
-                  _options.owner_lease_fencing_margin}) {
-                const auto available = std::chrono::duration_cast<std::chrono::milliseconds> (
-                  std::chrono::steady_clock::time_point::max () - cutoff);
-                cutoff = duration > available ? std::chrono::steady_clock::time_point::max ()
-                                              : cutoff + duration;
-            }
-        }
-        auto episode = std::make_shared<store_outage_t> (observed_at, cutoff,
-                                                         lease.last_successful_lease->token, owner);
+        auto episode = std::make_shared<store_outage_t> (
+          observed_at, retention_cutoff (*lease.last_successful_lease),
+          lease.last_successful_lease->token, owner);
         for (const auto &request : *_execution_discard_requests)
             episode->discard_requests.push_back ([lane = _lane, operations = _repository_operations,
                                                   owner, discard = request.discard] (auto policy) {
@@ -1043,8 +1082,12 @@ bool location_runtime_t::observe_successful_lease_on_lane (
   const std::shared_ptr<store_outage_t> &requested_outage)
 {
     const auto episode = lease.outage;
-    const bool discarded = episode && episode->latch ((*_lease_now) ());
+    bool discarded = false;
     if (episode) {
+        // The caller replaces the admission deadline after this step.
+        const auto at = (*_lease_now) ();
+        episode->observe_admission (lease.admission_deadline, at);
+        discarded = episode->latch (at);
         if (episode->owner->stop.load (std::memory_order_acquire) || episode != requested_outage
             || started_at < episode->observed_at || !lease.token
             || lease.token->owner_id != token.owner_id
@@ -1055,6 +1098,9 @@ bool location_runtime_t::observe_successful_lease_on_lane (
     }
     if (!lease.last_successful_lease || started_at >= lease.last_successful_lease->started_at)
         lease.last_successful_lease = successful_lease_t{token, started_at, admission_deadline};
+    if (episode && renewal && episode->token.lease_generation == token.lease_generation)
+        discarded =
+          episode->renew_cutoff (retention_cutoff (*lease.last_successful_lease), *_lease_now);
     if (discarded)
         lease.outage.reset ();
     return episode && !discarded;
@@ -1124,7 +1170,8 @@ task_t<authority_read_result_t> location_runtime_t::confirm_preservation (
   task_t<authority_compare_exchange_result_t> pending,
   std::shared_ptr<store_outage_t> episode,
   std::shared_ptr<std::function<std::chrono::steady_clock::time_point ()>> now,
-  std::function<task_t<void> (authority_snapshot_t)> apply,
+  std::string expected_version,
+  execution_record_t record,
   std::chrono::steady_clock::time_point deadline)
 {
     const auto result =
@@ -1134,10 +1181,51 @@ task_t<authority_read_result_t> location_runtime_t::confirm_preservation (
           result, "Location Preserve CAS failed");
     if (const auto *stored = std::get_if<authority_stored_t> (&result.value ())) {
         if (!episode->owner->stop.load (std::memory_order_acquire) && !episode->latch ((*now) ()))
-            co_await apply (stored->snapshot);
+            co_await record (std::move (expected_version), stored->snapshot);
         co_return authority_read_result_t{stored->snapshot};
     }
     co_return authority_read_result_t{authority_missing_t{}};
+}
+
+task_t<authority_read_result_t>
+location_runtime_t::confirm_same_token (location_runtime_t *runtime,
+                                        std::shared_ptr<state_lane_t> lane,
+                                        std::shared_ptr<store_outage_t> episode,
+                                        authority_key_t key,
+                                        authority_snapshot_t recorded,
+                                        execution_record_t record)
+{
+    // The Store and this host's record are two reads, and this host keeps writing while recovery
+    // confirms. A difference is final only when a second read of both finds neither changed.
+    std::optional<std::string> mismatched_version;
+    for (;;) {
+        const auto read =
+          co_await await_result (retain_repository_operation<authority_read_result_t> (
+            runtime, lane, episode,
+            [runtime, key] { return runtime->_store->read_authority_core (key); }));
+        if (!read)
+            co_return detail::propagate_failure<authority_read_result_t> (
+              read, "Location recovery authority read failed");
+        const auto *stored = std::get_if<authority_snapshot_t> (&read.value ());
+        // The relocation settles this record. The next renewal confirms the object again.
+        if (stored && stored->aggregate && stored->aggregate->relocation
+            && authority_aggregate_codec::source_precommit (stored->aggregate->relocation->phase))
+            co_return result_t<authority_read_result_t>::failure (
+              framework_error_kind_t::unavailable, "Location authority relocation is in progress");
+        const bool same = stored && recorded.same_content (*stored);
+        std::optional<authority_snapshot_t> next;
+        if (same)
+            next = *stored;
+        auto current = co_await record (recorded.store_version, std::move (next));
+        if (same && current && current->store_version == stored->store_version)
+            co_return authority_read_result_t{*stored};
+        auto version = stored ? stored->store_version : std::string{};
+        if (!current
+            || (mismatched_version == version && current->store_version == recorded.store_version))
+            co_return authority_read_result_t{authority_missing_t{}};
+        mismatched_version = std::move (version);
+        recorded = std::move (*current);
+    }
 }
 
 task_t<serial_execution_queue_t::execution_operation_t> location_runtime_t::recover_execution (
@@ -1147,7 +1235,7 @@ task_t<serial_execution_queue_t::execution_operation_t> location_runtime_t::reco
   std::shared_ptr<std::function<std::chrono::steady_clock::time_point ()>> now,
   authority_key_t key,
   authority_snapshot_t fence,
-  std::function<task_t<void> (authority_snapshot_t)> apply,
+  execution_record_t record,
   location_owner_token_t token,
   std::shared_ptr<task_t<bool>> publication,
   std::chrono::milliseconds timeout)
@@ -1168,7 +1256,7 @@ task_t<serial_execution_queue_t::execution_operation_t> location_runtime_t::reco
           result_t<operation_t>::success ({status_t::ownership_lost, started}));
     const bool preserve = token.lease_generation != fence.owner.lease_generation;
     // §5.1 D19: equality is admissible; only the original episode owns T.
-    if (preserve && started + timeout > episode->cutoff)
+    if (preserve && started + timeout > episode->cutoff.load ())
         return terminal;
     auto read = std::make_shared<task_t<authority_read_result_t>> (
       preserve
@@ -1180,14 +1268,12 @@ task_t<serial_execution_queue_t::execution_operation_t> location_runtime_t::reco
                                       return runtime->_store->compare_exchange_authority_core (
                                         key, fence.store_version, std::move (mutation));
                                   }),
-                                episode, now, std::move (apply), started + timeout)
-        : retain_repository_operation<authority_read_result_t> (
-            runtime, lane, episode, [runtime, key = std::move (key)] () mutable {
-                return runtime->_store->read_authority_core (std::move (key));
-            }));
+                                episode, now, fence.store_version, std::move (record),
+                                started + timeout)
+        : confirm_same_token (runtime, lane, episode, std::move (key), fence, std::move (record)));
     const auto confirm = [weak = std::weak_ptr{completion}, episode = std::weak_ptr{episode}, now,
                           read = std::weak_ptr{read}, publication = std::weak_ptr{publication},
-                          fence = std::move (fence), token, preserve] {
+                          token] {
         auto active = weak.lock ();
         const auto current_episode = episode.lock ();
         const auto current_read = read.lock ();
@@ -1223,13 +1309,10 @@ task_t<serial_execution_queue_t::execution_operation_t> location_runtime_t::reco
             return;
         }
         const auto *current = std::get_if<authority_snapshot_t> (&result.value ());
-        const bool matches = current && current->same_incarnation (fence)
-                             && (preserve || current->store_version == fence.store_version)
+        const bool matches = current
                              && current->allocation.state == placement_allocation_state_t::active
                              && current->owner.owner_id == token.owner_id
-                             && current->owner.lease_generation == token.lease_generation
-                             && current->allocation.target.node_lifecycle_generation
-                                  == fence.allocation.target.node_lifecycle_generation;
+                             && current->owner.lease_generation == token.lease_generation;
         if (!matches) {
             active->complete (
               result_t<operation_t>::success ({status_t::ownership_lost, observed_at}));

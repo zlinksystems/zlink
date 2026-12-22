@@ -1343,6 +1343,8 @@ class spot_node_runtime_t
     task_t<void> request_location_execution_discard (
       runtime::serial_execution_queue_t::execution_admission_t allowed,
       isolated_authorities_t isolated = {});
+    // Cleans up the local objects whose execution queue already lost its ownership.
+    task_t<void> discard_lost_executions ();
     void observe_location_authority (authority_key_t key,
                                      authority_snapshot_t snapshot,
                                      std::string expected_owner);

@@ -200,7 +200,7 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
     for (const auto &id : {"independent", "early-member", "member", "late-member"}) {
         if (rejoin && retained && std::string (id) == "member") {
             move_to (*lease_access::snapshot (runtime)->admission_deadline + 1ms);
-            EXPECT_LT (clock_now.load (), episode->cutoff);
+            EXPECT_LT (clock_now.load (), episode->cutoff.load ());
             detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
             EXPECT_FALSE (episode->discarded.load ());
             check_store_closed ();
@@ -229,7 +229,7 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
         });
     });
     entered.wait ();
-    move_to (episode->cutoff);
+    move_to (episode->cutoff.load ());
     detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
     EXPECT_TRUE (episode->discarded.load ());
     if (rejoin)
@@ -384,7 +384,7 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
                 }));
                 scheduler->run_all ();
                 EXPECT_EQ (1, second_calls);
-                move_to (second->cutoff);
+                move_to (second->cutoff.load ());
                 detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
                 EXPECT_TRUE (second->discarded.load ());
                 const auto cleanup_deadline = std::chrono::steady_clock::now () + 5s;
@@ -472,7 +472,7 @@ TEST_P (StoreOutageRetention, CacheIntervalRefusesNewStoreWork)
         ASSERT_TRUE (episode);
         int handlers = 0;
         for (const auto at :
-             {*lease_access::snapshot (runtime)->admission_deadline, episode->cutoff}) {
+             {*lease_access::snapshot (runtime)->admission_deadline, episode->cutoff.load ()}) {
             move_to (at);
             detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
             ASSERT_TRUE (bound->try_post ("cached-bound-message", [&] { ++handlers; }));
@@ -591,7 +591,7 @@ TEST_P (StoreOutageRetention, RuntimeStopCancelsRetentionDeadlineAndKeepsShuttin
             const auto lease = lease_access::snapshot (runtime);
             lease_access::accept (runtime, *lease->token, *lease->renewed_at + 30s,
                                   *lease->renewed_at, clock_now.load (), true, episode);
-            move_to (episode->cutoff);
+            move_to (episode->cutoff.load ());
             detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
             for (const auto &gate : {actor, spot}) {
                 EXPECT_EQ (status_t::stopped, gate->execution_status ());
@@ -639,7 +639,7 @@ TEST_P (StoreOutageRetention, RuntimeStopSuppressesAlreadyDeliveredDiscardAndKee
     lease_access::communication_failure (runtime);
     const auto episode = lease_access::snapshot (runtime)->outage;
     ASSERT_TRUE (episode);
-    move_to (episode->cutoff);
+    move_to (episode->cutoff.load ());
     detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
     ASSERT_EQ (1u, requests);
     ASSERT_TRUE (delivered);
@@ -687,7 +687,7 @@ TEST_P (StoreOutageRetention, RuntimeStopDrainsLatePublicationWithoutRetentionDi
       result_t<location_write_result_t>::success ({location_write_status_t::stored, 1, {}}));
     stopped.get ();
     EXPECT_FALSE (observed);
-    move_to (episode->cutoff);
+    move_to (episode->cutoff.load ());
     detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
     EXPECT_EQ (0u, requests);
 }
@@ -724,7 +724,7 @@ TEST_P (StoreOutageRetention, OutagePolicyReportsOwnershipLostAtCutoff)
         };
         for (const auto &queue : {spot, actor})
             ASSERT_TRUE (queue->try_post ("before-cutoff", [&] { ++handlers; }, pending));
-        move_to (episode->cutoff);
+        move_to (episode->cutoff.load ());
         detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
         for (const auto &queue : {actor, spot}) {
             EXPECT_EQ (status_t::ownership_lost, queue->execution_status ());

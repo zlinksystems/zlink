@@ -379,14 +379,20 @@ class stateful_object_runtime_t
                             std::optional<authority_snapshot_t> snapshot,
                             runtime::serial_execution_queue_t::ready_confirmation_t writer,
                             std::chrono::steady_clock::time_point at);
+    // The authority this host remembers for the object. next first replaces it if it still has
+    // the expected Store version.
+    task_t<std::optional<authority_snapshot_t>> exchange_location_record (
+      object_ref_t object, std::string expected_version, std::optional<authority_snapshot_t> next);
     task_t<std::vector<std::pair<authority_key_t, authority_snapshot_t>>>
     discard_location_execution (runtime::serial_execution_queue_t::execution_admission_t lost,
                                 isolated_authorities_t isolated = {});
     static task_t<void> recover_location_execution (
       std::shared_ptr<stateful_object_runtime_t> self,
       std::function<task_t<runtime::serial_execution_queue_t::execution_operation_t> (
-        authority_key_t, authority_snapshot_t, std::function<task_t<void> (authority_snapshot_t)>)>
-        recover,
+        authority_key_t,
+        authority_snapshot_t,
+        std::function<task_t<std::optional<authority_snapshot_t>> (
+          std::string, std::optional<authority_snapshot_t>)>)> recover,
       std::chrono::steady_clock::time_point observed_at);
     task_t<std::shared_ptr<runtime::serial_execution_queue_t>>
     execution_gate (object_ref_t object) const;

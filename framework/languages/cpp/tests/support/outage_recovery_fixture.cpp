@@ -63,6 +63,31 @@ struct spot_node_runtime_test_access_t
 
 namespace zlink::framework::runtime
 {
+// A record that another writer put after this host's last confirmed one.
+static std::vector<std::byte> superseding_actor (const authority_snapshot_t &current)
+{
+    auto actor = decode_direct_actor_authority_payload (current.payload).value ();
+    actor.state = actor_authority_state_t::closing;
+    return encode_actor_authority_payload (actor);
+}
+
+static bool
+confirmations_settled (location_runtime_t &runtime,
+                       host::public_host_runtime_t &native,
+                       const std::vector<std::shared_ptr<serial_execution_queue_t>> &queues)
+{
+    // The recovery pass may still wait for the object lane when a renewal returns.
+    native.objects ().execution_gate ({}).result ().value ();
+    return lease_access::wait_on_lane (
+      runtime,
+      [&] {
+          return std::ranges::none_of (queues, [] (const auto &queue) {
+              return queue->pending_execution_operation ().has_value ();
+          });
+      },
+      std::chrono::steady_clock::now () + auto_connect_wait);
+}
+
 namespace host
 {
 struct public_host_runtime_test_access_t
@@ -415,10 +440,10 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         const auto episode = lease_access::snapshot (runtime)->outage;
         if (loss == -55) {
             store ().release_owner_lease (token).result ().value ();
-            move_to (episode->cutoff - options.owner_lease_renew_timeout);
+            move_to (episode->cutoff.load () - options.owner_lease_renew_timeout);
             provider.hold_cas = memory.hold_cas = true;
         } else {
-            advance (1s);
+            move_to (*lease_access::snapshot (runtime)->admission_deadline);
             memory.held_authority = actor_authority_key ("early").value;
             provider.held_authority = std::string ("authority\0actor\0early", 21);
         }
@@ -445,7 +470,7 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
               GetParam () ? provider.preserve_writes.load () : memory.preserve_writes.load (), 0u);
         scheduler->run_all ();
         if (loss == -57) {
-            move_to (episode->cutoff);
+            move_to (episode->cutoff.load ());
             detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
             ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
             auto completed = terminal.task ();
@@ -484,7 +509,8 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         node->spot_contexts_by_id.clear ();
         return;
     }
-    if (loss == -24 || loss == -25) {
+    if (loss <= -24 && loss >= -27) {
+        const bool during_confirmation = loss <= -26;
         commit (placement_object_kind_t::actor, "late", "player");
         commit (placement_object_kind_t::user_spot, "next-spot", "room");
         node->snapshot.routing_id = descriptor.rid;
@@ -520,15 +546,22 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         location.actor_ref = actor;
         EXPECT_EQ (location_write_status_t::stored, lifecycle.claim_actor (location).status);
         const auto before = ready_snapshots.at ("early").store_version;
-        detail::spot_node_runtime_test_access_t::commit_membership (
-          owner, node->spot_contexts_by_id.at ("next-spot"), actor)
-          .result ()
-          .value ();
-        const auto changed = std::get<authority_snapshot_t> (
-          store ().read_authority (actor_authority_key ("early")).result ().value ());
-        EXPECT_NE (before, changed.store_version);
-        EXPECT_EQ ("next-spot",
-                   decode_direct_actor_authority_payload (changed.payload)->current_spot_id);
+        authority_snapshot_t changed;
+        const auto join = [&] {
+            detail::spot_node_runtime_test_access_t::commit_membership (
+              owner, node->spot_contexts_by_id.at ("next-spot"), actor)
+              .result ()
+              .value ();
+            memory.held_authority.clear ();
+            provider.held_authority.clear ();
+            changed = std::get<authority_snapshot_t> (
+              store ().read_authority (actor_authority_key ("early")).result ().value ());
+            EXPECT_NE (before, changed.store_version);
+            EXPECT_EQ ("next-spot",
+                       decode_direct_actor_authority_payload (changed.payload)->current_spot_id);
+        };
+        if (!during_confirmation)
+            join ();
         runtime
           .on_execution_discard (
             [] (auto) {}, {},
@@ -547,19 +580,47 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         scheduler->run_all ();
         advance (5s);
         lease_access::communication_failure (runtime);
+        const auto episode = lease_access::snapshot (runtime)->outage;
         advance (1s);
+        if (loss == -27)
+            move_to (*lease_access::snapshot (runtime)->admission_deadline);
+        if (during_confirmation) {
+            memory.held_authority = actor_authority_key ("early").value;
+            provider.held_authority = std::string ("authority\0actor\0early", 21);
+            lease_access::heartbeat (runtime, clock_now.load ());
+            (GetParam () ? provider.authority_entered.task () : memory.authority_entered.task ())
+              .result ()
+              .value ();
+            memory.held_authority.clear ();
+            provider.held_authority.clear ();
+            EXPECT_EQ (loss == -26 ? serial_execution_queue_t::execution_status_t::allowed
+                                   : serial_execution_queue_t::execution_status_t::stopped,
+                       gate->execution_status ());
+            join ();
+            gate =
+              native->objects ()
+                .execution_gate (*native->objects ().find (stateful::object_kind_t::actor, "early"))
+                .result ()
+                .value ();
+            ASSERT_TRUE (gate);
+            provider.authority_release.complete (result_t<void>::success ());
+            memory.authority_release.complete (result_t<void>::success ());
+            ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+            EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
+            advance (1s);
+        }
         if (loss == -25) {
             const auto superseding = store ()
                                        .compare_exchange_authority_core (
                                          actor_authority_key ("early"), changed.store_version,
-                                         authority_put_t{changed.payload})
+                                         authority_put_t{superseding_actor (changed)})
                                        .result ()
                                        .value ();
             ASSERT_TRUE (std::holds_alternative<authority_stored_t> (superseding));
         }
         lease_access::heartbeat (runtime, clock_now.load ());
-        lease_access::lane (runtime).run_sync ([] {});
-        EXPECT_EQ (loss == -24 ? serial_execution_queue_t::execution_status_t::allowed
+        ASSERT_TRUE (confirmations_settled (runtime, *native, {gate}));
+        EXPECT_EQ (loss != -25 ? serial_execution_queue_t::execution_status_t::allowed
                                : serial_execution_queue_t::execution_status_t::ownership_lost,
                    gate->execution_status ());
         gate->cancel_pending ();
@@ -614,7 +675,7 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
             const auto changed = store ()
                                    .compare_exchange_authority_core (
                                      actor_authority_key ("early"), snapshot.store_version,
-                                     authority_put_t{snapshot.payload})
+                                     authority_put_t{superseding_actor (snapshot)})
                                    .result ()
                                    .value ();
             ASSERT_TRUE (std::holds_alternative<authority_stored_t> (changed));
@@ -632,13 +693,17 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
           },
           work));
         EXPECT_TRUE (late->try_post ("review-independent", [&] { ++late_calls; }));
+        move_to (*lease_access::snapshot (runtime)->admission_deadline);
         lease_access::heartbeat (runtime, clock_now.load ());
-        lease_access::lane (runtime).run_sync ([] {});
+        ASSERT_TRUE (
+          confirmations_settled (runtime, *native, {early, late, executor->spot_queue ()}));
         auto terminal_task = terminal.task ();
         ASSERT_TRUE (scheduler->run_until (terminal_task, auto_connect_wait));
         scheduler->run_all ();
-        EXPECT_EQ (3u, GetParam () ? provider.authority_reads : memory.authority_reads);
         const bool matches = loss == -20 || loss == -22;
+        // A mismatch is final only after a second read of the same record.
+        EXPECT_EQ (matches ? 3u : 4u,
+                   GetParam () ? provider.authority_reads : memory.authority_reads);
         EXPECT_EQ (matches, terminal.task ().result ().has_value ());
         if (!matches && !terminal.task ().result ())
             EXPECT_EQ (framework_error_kind_t::not_found, terminal.task ().result ().error_kind ());
@@ -667,7 +732,7 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         advance (5s);
         lease_access::communication_failure (runtime);
         const auto episode = lease_access::snapshot (runtime)->outage;
-        advance (1s);
+        move_to (*lease_access::snapshot (runtime)->admission_deadline);
         memory.held_authority = actor_authority_key ("early").value;
         provider.held_authority = std::string ("authority\0actor\0early", 21);
         if (loss == -16) {
@@ -697,9 +762,7 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
           .result ()
           .value ();
         lease_access::lane (runtime).run_sync ([] {});
-        ASSERT_TRUE (lease_access::wait_on_lane (
-          runtime, [&] { return !late->pending_execution_operation (); },
-          std::chrono::steady_clock::now () + auto_connect_wait));
+        ASSERT_TRUE (confirmations_settled (runtime, *native, {late, executor->spot_queue ()}));
         const auto late_before = late->execution_status ();
         EXPECT_EQ (episode, lease_access::snapshot (runtime)->outage);
         advance (options.owner_lease_renew_interval);
@@ -712,15 +775,13 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
           .result ()
           .value ();
         lease_access::lane (runtime).run_sync ([] {});
-        ASSERT_TRUE (lease_access::wait_on_lane (
-          runtime, [&] { return !late->pending_execution_operation (); },
-          std::chrono::steady_clock::now () + auto_connect_wait));
+        ASSERT_TRUE (confirmations_settled (runtime, *native, {late, executor->spot_queue ()}));
         const auto reads = GetParam () ? provider.authority_reads : memory.authority_reads;
         scheduler->run_all ();
         EXPECT_EQ (0, calls);
         bool cutoff_terminal = false, cutoff_released = false;
         if (loss == -15) {
-            move_to (episode->cutoff);
+            move_to (episode->cutoff.load ());
             detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
             ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
             auto cutoff = terminal.task ();
@@ -904,8 +965,8 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         const auto claim_at = lease_access::snapshot (runtime)->last_successful_lease->started_at
                               + options.owner_lease_ttl + options.owner_lease_fencing_margin;
         move_to ((loss == -33 || loss == -35 || loss == -36 || loss == -37 || loss <= -52)
-                   ? episode->cutoff - options.owner_lease_renew_timeout
-                 : loss == -34 ? episode->cutoff - options.owner_lease_renew_timeout + 1ns
+                   ? episode->cutoff.load () - options.owner_lease_renew_timeout
+                 : loss == -34 ? episode->cutoff.load () - options.owner_lease_renew_timeout + 1ns
                                : claim_at);
         if (loss == -40 || loss == -41 || loss == -43 || loss == -45 || loss == -46 || loss == -47
             || loss <= -52)
@@ -1001,7 +1062,7 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         EXPECT_EQ (0, late_handlers);
         EXPECT_EQ (0, spot_handlers);
         if (loss == -35 || loss == -36 || loss == -37)
-            move_to (episode->cutoff + (loss == -35 ? -1ns : loss == -36 ? 0ns : 1ns));
+            move_to (episode->cutoff.load () + (loss == -35 ? -1ns : loss == -36 ? 0ns : 1ns));
         if (loss == -45) {
             advance (1ms);
             auto renewed = lease_access::heartbeat_async (runtime, clock_now.load ());
@@ -1055,7 +1116,7 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         scheduler->run_all ();
         if (loss == -38) {
             EXPECT_EQ (0, handlers);
-            move_to (episode->cutoff);
+            move_to (episode->cutoff.load ());
             detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
         }
         if (loss == -39 || loss == -42) {
@@ -1120,7 +1181,8 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
                   .value ();
                 scheduler->run_all ();
                 if (!shared) {
-                    ASSERT_LT (clock_now.load (), episode->cutoff) << "CAS timeout: before T";
+                    ASSERT_LT (clock_now.load (), episode->cutoff.load ())
+                      << "CAS timeout: before T";
                     ASSERT_TRUE (wait_operations ("CAS timeout"));
                     for (const auto &operation : operations) {
                         const auto result = detail::task_result_access_t::read (operation.terminal);
@@ -1138,9 +1200,10 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
                 }
             }
             if (loss <= -52)
-                move_to (episode->cutoff + (loss == -52 ? -1ns : loss == -53 ? 0ns : 1ns));
+                move_to (episode->cutoff.load () + (loss == -52 ? -1ns : loss == -53 ? 0ns : 1ns));
             if (loss == -40)
-                ASSERT_LT (clock_now.load (), episode->cutoff - options.owner_lease_renew_timeout)
+                ASSERT_LT (clock_now.load (),
+                           episode->cutoff.load () - options.owner_lease_renew_timeout)
                   << "CAS response: before timeout and T";
             provider.cas_release.complete (result_t<void>::success ());
             memory.cas_release.complete (result_t<void>::success ());
@@ -1151,7 +1214,7 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         }
         if (loss == -34 || loss == -43) {
             EXPECT_EQ (0, handlers);
-            move_to (episode->cutoff);
+            move_to (episode->cutoff.load ());
             detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
             auto cutoff_terminal = episode->terminal.task ();
             ASSERT_TRUE (cutoff_terminal.result_for (auto_connect_wait))
@@ -1316,6 +1379,8 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
               fresh_terminal.complete (result_t<void>::success ());
           },
           early_work));
+        // The outage outlasts the admission deadline, so recovery closes each unconfirmed object.
+        move_to (*lease_access::snapshot (runtime)->admission_deadline);
         auto renewing = std::async (std::launch::async, [&] {
             lease_access::heartbeat (runtime, clock_now.load ());
             // Also release the observation boundary in the unfixed implementation.
@@ -1330,9 +1395,7 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
           .result ()
           .value ();
         lease_access::lane (runtime).run_sync ([] {});
-        ASSERT_TRUE (lease_access::wait_on_lane (
-          runtime, [&] { return !late->pending_execution_operation (); },
-          std::chrono::steady_clock::now () + auto_connect_wait));
+        ASSERT_TRUE (confirmations_settled (runtime, *native, {late, loss == -12 ? late : spot}));
         scheduler->run_all ();
         EXPECT_EQ (loss == -12 ? 0 : 1, fresh_calls);
         EXPECT_EQ (0, early_calls);
@@ -1380,7 +1443,8 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         EXPECT_EQ (1, late_calls);
         EXPECT_EQ (1, spot_calls);
         EXPECT_EQ (1, fresh_calls);
-        EXPECT_EQ (3u, GetParam () ? provider.authority_reads : memory.authority_reads);
+        EXPECT_EQ (loss == -11 ? 4u : 3u,
+                   GetParam () ? provider.authority_reads : memory.authority_reads);
         EXPECT_EQ (loss == -11 ? serial_execution_queue_t::execution_status_t::ownership_lost
                                : serial_execution_queue_t::execution_status_t::allowed,
                    early->execution_status ());
@@ -1418,7 +1482,7 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
             });
         });
         entered.wait ();
-        move_to (episode->cutoff);
+        move_to (episode->cutoff.load ());
         detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
         runtime.stop ();
         release.count_down ();
@@ -1475,7 +1539,7 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
             prepared.value ()->terminal ();
         EXPECT_EQ (0, provider.forbidden_calls.load ());
         EXPECT_EQ (0, memory.forbidden_calls.load ());
-        move_to (episode->cutoff);
+        move_to (episode->cutoff.load ());
         detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
         EXPECT_FALSE (owner.prepare_spot_dispatch ("registered-spot", route).result ());
         const auto discarded =
@@ -1559,6 +1623,8 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         node->lane.run_sync ([] {});
         native->objects ().find_async (stateful::object_kind_t::actor, "early").result ().value ();
         node->lane.run_sync ([] {});
+        // The claim renews relocation replies in the background; only later Store calls are forbidden.
+        lease_access::wait_reply_renewal (runtime);
         provider.forbid_io = memory.forbid_io = true;
         scheduler->run_all ();
         ASSERT_TRUE (scheduler->run_until (cancellations_finished, auto_connect_wait));
@@ -1579,7 +1645,7 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
             EXPECT_EQ (1, handlers);
             EXPECT_FALSE (late_instance.expired ());
             EXPECT_FALSE (episode->discarded.load ());
-            move_to (episode->cutoff);
+            move_to (episode->cutoff.load ());
             detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
             lease_access::lane (runtime).run_sync ([] {});
             node->lane.run_sync ([] {});
@@ -1681,7 +1747,7 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
     provider.fail = memory.fail = false;
     // This later CAS has exactly observed_at: eligibility requires a strict earlier time.
     commit (placement_object_kind_t::actor, "late", "player");
-    move_to (episode->cutoff - std::chrono::steady_clock::duration{1});
+    move_to (episode->cutoff.load () - std::chrono::steady_clock::duration{1});
     int early_calls = 0, late_calls = 0, timer_calls = 0, new_timer_calls = 0;
     ASSERT_TRUE (early->try_post ("early", [&] { ++early_calls; }));
     ASSERT_TRUE (timer->try_post ("timer", [&] { ++timer_calls; }));
@@ -1690,7 +1756,7 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
     EXPECT_EQ (1, new_timer_calls);
     EXPECT_EQ (1, early_calls);
     EXPECT_EQ (1, timer_calls);
-    move_to (episode->cutoff);
+    move_to (episode->cutoff.load ());
     detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
     ASSERT_TRUE (episode->discarded.load ());
     EXPECT_FALSE (creating_gate->execution_allowed ());

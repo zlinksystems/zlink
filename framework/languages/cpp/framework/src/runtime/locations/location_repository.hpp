@@ -151,6 +151,19 @@ struct authority_snapshot_t
                && target.node_rid.value () == next.node_rid.value ()
                && target.node_lifecycle_generation == next.node_lifecycle_generation;
     }
+
+    // Everything the record says about the object. The Store version is not part of it.
+    bool same_content (const authority_snapshot_t &other) const
+    {
+        const auto &a = allocation;
+        const auto &b = other.allocation;
+        return same_incarnation (other) && owner.lease_generation == other.owner.lease_generation
+               && pending_creation == other.pending_creation && payload == other.payload
+               && a.state == b.state && a.object_kind == b.object_kind
+               && a.stable_type == b.stable_type && a.capacity_bundle == b.capacity_bundle
+               && a.target.owner.owner_id == b.target.owner.owner_id
+               && a.target.owner.lease_generation == b.target.owner.lease_generation;
+    }
 };
 
 namespace runtime
@@ -275,17 +288,8 @@ struct authority_put_t
         }
         if (!ready)
             return false;
-        const auto &a = before.allocation;
-        const auto &b = current.allocation;
-        return before.same_incarnation (current) && before.store_version == current.store_version
-               && before.owner.lease_generation == current.owner.lease_generation
-               && before.pending_creation == current.pending_creation
-               && before.payload == current.payload
-               && a.state == placement_allocation_state_t::active && a.state == b.state
-               && a.object_kind == b.object_kind && a.stable_type == b.stable_type
-               && a.capacity_bundle == b.capacity_bundle
-               && a.target.owner.owner_id == b.target.owner.owner_id
-               && a.target.owner.lease_generation == b.target.owner.lease_generation
+        return before.store_version == current.store_version && before.same_content (current)
+               && before.allocation.state == placement_allocation_state_t::active
                && current.owner.owner_id == owner.owner_id
                && current.owner.lease_generation != owner.lease_generation
                && payload == preserve (before, owner).payload;

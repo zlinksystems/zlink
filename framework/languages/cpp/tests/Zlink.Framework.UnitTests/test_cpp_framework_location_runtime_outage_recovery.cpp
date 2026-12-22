@@ -9,6 +9,7 @@
 #include "../support/manual_internal_scheduler.hpp"
 
 #include "runtime/diagnostics/monitoring_runtime.hpp"
+#include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
@@ -395,6 +396,665 @@ TEST_P (StoreOutageRetention, ReviewMembershipCasDoesNotAcceptSupersedingFence)
     registered_owner (false, true, -25);
 }
 
+using execution_status_t = serial_execution_queue_t::execution_status_t;
+
+// One Ready Actor with its Store record, object record and execution queue.
+struct recovery_actor_t
+{
+    recovery_actor_t (location_repository_t &store,
+                      location_runtime_t &runtime,
+                      std::string id,
+                      monotonic_time ready_at) :
+        store (store), runtime (runtime), id (std::move (id)), key (actor_authority_key (this->id))
+    {
+        const auto token = *lease_access::snapshot (runtime)->token;
+        descriptor.mesh_name = "recovery-mesh";
+        descriptor.rid = zlink::routing_id_t::from ("node-" + this->id);
+        descriptor.lifecycle_generation = 1;
+        descriptor.descriptor_revision = 1;
+        descriptor.endpoint = "tcp://127.0.0.1:7001";
+        descriptor.owner_id = token.owner_id;
+        descriptor.lease_generation = token.lease_generation;
+        descriptor.object_role = object_role_t::server;
+        descriptor.security_identity = "default";
+        descriptor.state = framework_runtime_state_t::serving;
+        descriptor.object_capabilities = {
+          {placement_object_kind_t::actor, "player", maintenance_policy_kind_t::snapshot, true, 0}};
+        descriptor.capacity.actors.limit = 10;
+        EXPECT_EQ (location_write_status_t::stored,
+                   store.update_mesh_node (descriptor, location_write_intent_t::new_claim)
+                     .result ()
+                     .value ()
+                     .status);
+        const auto node_rid = node_rid_t::from_string (descriptor.rid.to_string ());
+        object_reserve_request_t request;
+        request.key = {placement_object_kind_t::actor, this->id};
+        request.intent.stable_type = "player";
+        request.target = {descriptor.mesh_name, node_rid, 1, token};
+        request.creating_payload = {std::byte{0}};
+        request.capacity_bundle.actor_slots = 1;
+        const auto reservation =
+          std::get<object_reserved_t> (store.reserve (request).result ().value ());
+        payload = {.state = actor_authority_state_t::ready,
+                   .stable_type = "player",
+                   .actor_id = this->id,
+                   .current_spot_id = "entry",
+                   .current_spot_generation = 1,
+                   .current_spot_kind = actor_authority_spot_kind_t::entry,
+                   .owner_id = token.owner_id,
+                   .owner_lease_generation = static_cast<std::uint64_t> (token.lease_generation),
+                   .mesh_name = descriptor.mesh_name,
+                   .node_rid = node_rid,
+                   .node_generation = 1};
+        const auto ready = std::get<object_committed_t> (
+          store.commit ({request.key, reservation.fence, encode_actor_authority_payload (payload)})
+            .result ()
+            .value ());
+        object = {stateful::object_kind_t::actor,
+                  this->id,
+                  reservation.fence.object_generation,
+                  reservation.fence.authority_owner_generation,
+                  descriptor.mesh_name,
+                  descriptor.rid.to_string ()};
+        const auto created =
+          objects->begin_reserved_object_async (object, "player", {}).result ().value ();
+        EXPECT_EQ (stateful::stateful_error_t::none, created.error);
+        EXPECT_EQ (stateful::stateful_error_t::none, objects->commit_create (created.attempt));
+        queue->set_execution_policy (runtime.execution_policy ());
+        objects->bind_execution_gate (object, queue).result ().value ();
+        objects
+          ->confirm_location_ready (object, ready.ready, queue->ready_confirmation (), ready_at)
+          .result ()
+          .value ();
+        lease_access::publisher (runtime, [this] (auto intent, auto, auto) {
+            const auto owner = this->runtime.descriptor_publication_owner ().value ();
+            descriptor.lease_generation = owner.lease_generation;
+            ++descriptor.descriptor_revision;
+            const auto written =
+              this->store.update_mesh_node (descriptor, intent).result ().value ();
+            return task_t<bool> (
+              result_t<bool>::success (written.status == location_write_status_t::stored));
+        });
+        runtime
+          .on_execution_discard (
+            [queue = queue] (auto admission) {
+                if (admission (*queue) == execution_status_t::ownership_lost)
+                    queue->cancel_pending (execution_status_t::ownership_lost);
+            },
+            {},
+            [objects = objects] (location_runtime_t::execution_recovery_t recover,
+                                 monotonic_time observed_at) {
+                return stateful::stateful_object_runtime_t::recover_location_execution (
+                  objects, std::move (recover), observed_at);
+            })
+          .result ()
+          .value ();
+        scheduler.run_all ();
+    }
+
+    ~recovery_actor_t ()
+    {
+        queue->cancel_pending ();
+        scheduler.run_all ();
+    }
+
+    execution_status_t status () const { return queue->execution_status (); }
+
+    // One new request: its handler runs, or its admission reports why it was refused.
+    std::string request ()
+    {
+        bool ran = false;
+        const auto accepted = queue->try_post_cancellable_async (
+          "request",
+          [&] (auto complete) {
+              ran = true;
+              complete ([] {});
+          },
+          [] {});
+        scheduler.run_all ();
+        if (accepted)
+            return ran ? "accepted" : "held";
+        EXPECT_FALSE (ran);
+        return accepted.error_kind () == framework_error_kind_t::shutting_down ? "ShuttingDown"
+                                                                               : "refused";
+    }
+
+    bool confirmation_settled ()
+    {
+        // The recovery pass may still wait for the object lane when a renewal returns.
+        objects->execution_gate (object).result ().value ();
+        return lease_access::wait_on_lane (
+          runtime, [&] { return !queue->pending_execution_operation (); },
+          std::chrono::steady_clock::now () + auto_connect_wait);
+    }
+
+    authority_snapshot_t stored () const
+    {
+        return std::get<authority_snapshot_t> (store.read_authority_core (key).result ().value ());
+    }
+
+    authority_snapshot_t remembered () const
+    {
+        return objects->exchange_location_record (object, {}, {}).result ().value ().value ();
+    }
+
+    authority_snapshot_t write (authority_put_t put)
+    {
+        return std::get<authority_stored_t> (
+                 store
+                   .compare_exchange_authority_core (key, stored ().store_version, std::move (put))
+                   .result ()
+                   .value ())
+          .snapshot;
+    }
+
+    location_repository_t &store;
+    location_runtime_t &runtime;
+    const std::string id;
+    const authority_key_t key;
+    mesh_node_descriptor_t descriptor;
+    actor_authority_payload_t payload;
+    stateful::object_ref_t object;
+    test::manual_internal_scheduler_t scheduler;
+    std::shared_ptr<stateful::stateful_object_runtime_t> objects =
+      std::make_shared<stateful::stateful_object_runtime_t> ();
+    std::shared_ptr<serial_execution_queue_t> queue =
+      std::make_shared<serial_execution_queue_t> (scheduler);
+};
+
+// Holds the next read of one Actor's record until release ().
+struct held_confirmation_t
+{
+    held_confirmation_t (outage_memory_t &memory,
+                         outage_provider_t &provider,
+                         bool use_provider,
+                         const recovery_actor_t &actor) :
+        memory (memory),
+        provider (provider),
+        use_provider (use_provider),
+        memory_key (actor.key.value),
+        provider_key (std::string ("authority\0actor\0", 16) + actor.id)
+    {
+        arm ();
+    }
+    ~held_confirmation_t () { release (); }
+
+    bool entered ()
+    {
+        auto reached =
+          use_provider ? provider.authority_entered.task () : memory.authority_entered.task ();
+        const bool result = bool (reached.result_for (auto_connect_wait));
+        memory.held_authority.clear ();
+        provider.held_authority.clear ();
+        return result;
+    }
+    void release ()
+    {
+        memory.held_authority.clear ();
+        provider.held_authority.clear ();
+        memory.authority_release.complete (result_t<void>::success ());
+        provider.authority_release.complete (result_t<void>::success ());
+    }
+    // Lets the held read finish and holds the one after it.
+    void release_until_next ()
+    {
+        auto from_memory = std::move (memory.authority_release);
+        auto from_provider = std::move (provider.authority_release);
+        arm ();
+        from_memory.complete (result_t<void>::success ());
+        from_provider.complete (result_t<void>::success ());
+    }
+
+  private:
+    void arm ()
+    {
+        memory.authority_entered = {};
+        memory.authority_release = {};
+        provider.authority_entered = {};
+        provider.authority_release = {};
+        memory.held_authority = memory_key;
+        provider.held_authority = provider_key;
+    }
+
+    outage_memory_t &memory;
+    outage_provider_t &provider;
+    const bool use_provider;
+    const std::string memory_key;
+    const std::string provider_key;
+};
+
+TEST_P (StoreOutageRetention, RecoveryBeforeAdmissionDeadlineAcceptsRequestsWhileConfirming)
+{
+    for (const bool retention : {false, true}) {
+        SCOPED_TRACE (::testing::Message () << "retention=" << retention);
+        options.store_outage_retention = retention;
+        const auto id = "open-" + std::to_string (retention);
+        location_runtime_t runtime (store (), options, id);
+        lease_access::clock (runtime, [&] { return clock_now.load (); });
+        claim (runtime);
+        recovery_actor_t actor (store (), runtime, id, clock_now.load ());
+        advance (5s);
+        lease_access::communication_failure (runtime);
+        const auto episode = lease_access::snapshot (runtime)->outage;
+        EXPECT_EQ ("accepted", actor.request ());
+
+        // The confirmation read fails. The object stays unconfirmed until the next renewal.
+        memory.failed_authority = actor.key.value;
+        provider.failed_authority = std::string ("authority\0actor\0", 16) + actor.id;
+        advance (1s);
+        lease_access::heartbeat (runtime, clock_now.load ());
+        ASSERT_TRUE (actor.confirmation_settled ());
+        memory.failed_authority.clear ();
+        provider.failed_authority.clear ();
+        EXPECT_TRUE (actor.queue->execution_unconfirmed ());
+        EXPECT_EQ (episode, lease_access::snapshot (runtime)->outage);
+        EXPECT_EQ ("accepted", actor.request ());
+
+        held_confirmation_t confirmation (memory, provider, GetParam (), actor);
+        advance (options.owner_lease_renew_interval);
+        lease_access::heartbeat (runtime, clock_now.load ());
+        ASSERT_TRUE (confirmation.entered ());
+        EXPECT_TRUE (actor.queue->execution_unconfirmed ());
+        EXPECT_EQ (execution_status_t::allowed, actor.status ());
+        EXPECT_EQ ("accepted", actor.request ());
+
+        confirmation.release ();
+        ASSERT_TRUE (actor.confirmation_settled ());
+        EXPECT_FALSE (actor.queue->execution_unconfirmed ());
+        ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+        EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
+        EXPECT_EQ ("accepted", actor.request ());
+    }
+}
+
+TEST_P (StoreOutageRetention, RecoveryAdmissionDeadlinePassingWhileConfirmingClosesExecution)
+{
+    for (const bool retention : {false, true})
+        for (const bool disconnected_again : {false, true}) {
+            SCOPED_TRACE (::testing::Message () << "retention=" << retention
+                                                << " disconnected_again=" << disconnected_again);
+            options.store_outage_retention = retention;
+            const auto id = "closing-" + std::to_string (retention * 2 + disconnected_again);
+            location_runtime_t runtime (store (), options, id);
+            lease_access::clock (runtime, [&] { return clock_now.load (); });
+            claim (runtime);
+            recovery_actor_t actor (store (), runtime, id, clock_now.load ());
+            advance (5s);
+            lease_access::communication_failure (runtime);
+            const auto episode = lease_access::snapshot (runtime)->outage;
+            advance (1s);
+            held_confirmation_t confirmation (memory, provider, GetParam (), actor);
+            lease_access::heartbeat (runtime, clock_now.load ());
+            ASSERT_TRUE (confirmation.entered ());
+            if (disconnected_again) {
+                advance (5s);
+                lease_access::communication_failure (runtime);
+                ASSERT_EQ (episode, lease_access::snapshot (runtime)->outage);
+            }
+            const auto deadline = *lease_access::snapshot (runtime)->admission_deadline;
+            move_to (deadline - 1ms);
+            detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+            EXPECT_EQ ("accepted", actor.request ());
+
+            move_to (deadline);
+            detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+            if (!retention) {
+                // Without retention T is the admission deadline.
+                EXPECT_TRUE (episode->discarded.load ());
+                EXPECT_EQ (execution_status_t::ownership_lost, actor.status ());
+                continue;
+            }
+            EXPECT_EQ (execution_status_t::stopped, actor.status ());
+            EXPECT_EQ ("ShuttingDown", actor.request ());
+
+            // A renewed lease opens the host, not the object that still waits for confirmation.
+            lease_access::heartbeat (runtime, clock_now.load ());
+            EXPECT_TRUE (runtime.owner_lease_usable ());
+            EXPECT_EQ ("ShuttingDown", actor.request ());
+            confirmation.release ();
+            ASSERT_TRUE (actor.confirmation_settled ());
+            EXPECT_EQ ("accepted", actor.request ());
+            ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+            EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
+        }
+}
+
+TEST_P (StoreOutageRetention, RecoveryAfterAdmissionDeadlineWithSameTokenClosesUntilConfirmed)
+{
+    options.store_outage_retention = true;
+    for (const bool deadline_timer_ran : {false, true}) {
+        SCOPED_TRACE (::testing::Message () << "deadline_timer_ran=" << deadline_timer_ran);
+        const auto id = "expired-" + std::to_string (deadline_timer_ran);
+        location_runtime_t runtime (store (), options, id);
+        lease_access::clock (runtime, [&] { return clock_now.load (); });
+        claim (runtime);
+        recovery_actor_t actor (store (), runtime, id, clock_now.load ());
+        advance (5s);
+        lease_access::communication_failure (runtime);
+        const auto episode = lease_access::snapshot (runtime)->outage;
+        move_to (*lease_access::snapshot (runtime)->admission_deadline);
+        if (deadline_timer_ran)
+            detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+        EXPECT_EQ ("accepted", actor.request ()) << "retained execution continues until T";
+
+        held_confirmation_t confirmation (memory, provider, GetParam (), actor);
+        lease_access::heartbeat (runtime, clock_now.load ());
+        ASSERT_TRUE (confirmation.entered ());
+        EXPECT_TRUE (runtime.owner_lease_usable ());
+        EXPECT_EQ ("ShuttingDown", actor.request ());
+        confirmation.release ();
+        ASSERT_TRUE (actor.confirmation_settled ());
+        EXPECT_EQ ("accepted", actor.request ());
+        ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+        EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
+    }
+}
+
+TEST_P (StoreOutageRetention, RecoveryDelayedDeadlineCallbackDoesNotCloseARenewedLease)
+{
+    options.store_outage_retention = true;
+    location_runtime_t runtime (store (), options, "delayed-expiry");
+    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    claim (runtime);
+    recovery_actor_t actor (store (), runtime, "delayed-expiry", clock_now.load ());
+    advance (5s);
+    lease_access::communication_failure (runtime);
+    const auto episode = lease_access::snapshot (runtime)->outage;
+    // Its reservation must outlive the renewal for the callbacks to run at all.
+    const auto previous = lease_access::snapshot (runtime);
+    const auto deadline = *previous->admission_deadline;
+    move_to (deadline - 1ms);
+    const auto callbacks = detail::deadline_scheduler_test_access_t::take_due (deadline);
+    ASSERT_FALSE (callbacks.empty ());
+    held_confirmation_t confirmation (memory, provider, GetParam (), actor);
+    lease_access::heartbeat (runtime, clock_now.load ());
+    ASSERT_TRUE (confirmation.entered ());
+    move_to (deadline);
+    for (const auto &callback : callbacks)
+        callback ();
+    EXPECT_FALSE (episode->admission_expired.load ());
+    EXPECT_EQ ("accepted", actor.request ());
+}
+
+TEST_P (StoreOutageRetention, RecoveryRetentionEndsFromTheLastSuccessfulRenewalRequest)
+{
+    for (const bool retention : {false, true}) {
+        SCOPED_TRACE (::testing::Message () << "retention=" << retention);
+        options.store_outage_retention = retention;
+        const auto id = "renewed-" + std::to_string (retention);
+        location_runtime_t runtime (store (), options, id);
+        lease_access::clock (runtime, [&] { return clock_now.load (); });
+        claim (runtime);
+        const auto initial = lease_access::snapshot (runtime);
+        recovery_actor_t actor (store (), runtime, id, clock_now.load ());
+        advance (5s);
+        lease_access::communication_failure (runtime);
+        const auto episode = lease_access::snapshot (runtime)->outage;
+        const auto original = episode->cutoff.load ();
+        const auto lifetime = retention ? 40s : 25s;
+        ASSERT_EQ (initial->last_successful_lease->started_at + lifetime, original);
+
+        // The response arrives two seconds after its request started.
+        advance (1s);
+        const auto started = clock_now.load ();
+        advance (2s);
+        held_confirmation_t confirmation (memory, provider, GetParam (), actor);
+        const auto renew = [&] (monotonic_time at) {
+            lease_access::accept (runtime, *initial->token, *initial->renewed_at + 30s,
+                                  *initial->renewed_at, at, true, episode);
+        };
+        renew (started);
+        ASSERT_TRUE (confirmation.entered ());
+        EXPECT_EQ (started + lifetime, episode->cutoff.load ());
+
+        move_to (original);
+        detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+        EXPECT_FALSE (episode->discarded.load ());
+        EXPECT_NE (execution_status_t::ownership_lost, actor.status ());
+        move_to (started + lifetime - 1ms);
+        detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+        EXPECT_FALSE (episode->discarded.load ());
+        advance (1ms);
+        detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+        EXPECT_TRUE (episode->discarded.load ());
+        EXPECT_EQ (execution_status_t::ownership_lost, actor.status ());
+
+        // A renewal that succeeds after T does not bring the outage back.
+        renew (clock_now.load () - 1ms);
+        EXPECT_EQ (started + lifetime, episode->cutoff.load ());
+        EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
+        EXPECT_EQ (execution_status_t::ownership_lost, actor.status ());
+    }
+}
+
+TEST_P (StoreOutageRetention, RecoveryNewClaimKeepsTheOriginalRetentionLimit)
+{
+    for (const bool retention : {false, true}) {
+        SCOPED_TRACE (::testing::Message () << "retention=" << retention);
+        options.store_outage_retention = retention;
+        location_runtime_t runtime (store (), options, "reclaimed-" + std::to_string (retention));
+        lease_access::clock (runtime, [&] { return clock_now.load (); });
+        claim (runtime);
+        task_completion_source_t<void> recovery;
+        runtime
+          .on_execution_discard ([] (auto) {}, {},
+                                 [&] (location_runtime_t::execution_recovery_t, monotonic_time) {
+                                     return recovery.task ();
+                                 })
+          .result ()
+          .value ();
+        const auto initial = lease_access::snapshot (runtime);
+        advance (5s);
+        lease_access::communication_failure (runtime);
+        const auto episode = lease_access::snapshot (runtime)->outage;
+        const auto original = episode->cutoff.load ();
+        ASSERT_EQ (initial->last_successful_lease->started_at + (retention ? 40s : 25s), original);
+        auto token = *initial->token;
+        ++token.lease_generation;
+        for (const bool renewal : {false, true}) {
+            advance (5s);
+            lease_access::accept (runtime, token, *initial->renewed_at + 30s, *initial->renewed_at,
+                                  clock_now.load (), renewal, episode);
+            EXPECT_EQ (clock_now.load (),
+                       lease_access::snapshot (runtime)->last_successful_lease->started_at);
+            EXPECT_EQ (original, episode->cutoff.load ()) << "renewal=" << renewal;
+        }
+        move_to (original);
+        detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+        EXPECT_TRUE (episode->discarded.load ());
+        recovery.complete (result_t<void>::success ());
+        ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+    }
+}
+
+TEST_P (StoreOutageRetention, RecoveryKeepsUnchangedContentAndRemembersItsNewStoreVersion)
+{
+    options.store_outage_retention = true;
+    for (const bool expired : {false, true}) {
+        SCOPED_TRACE (::testing::Message () << "expired=" << expired);
+        const auto id = "same-content-" + std::to_string (expired);
+        location_runtime_t runtime (store (), options, id);
+        lease_access::clock (runtime, [&] { return clock_now.load (); });
+        claim (runtime);
+        recovery_actor_t actor (store (), runtime, id, clock_now.load ());
+        advance (5s);
+        lease_access::communication_failure (runtime);
+        auto episode = lease_access::snapshot (runtime)->outage;
+        const auto before = actor.remembered ();
+        const auto written = actor.write (authority_put_t{before.payload});
+        ASSERT_NE (before.store_version, written.store_version);
+        if (expired)
+            move_to (*lease_access::snapshot (runtime)->admission_deadline);
+        else
+            advance (1s);
+        lease_access::heartbeat (runtime, clock_now.load ());
+        ASSERT_TRUE (actor.confirmation_settled ());
+        ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+        EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
+        EXPECT_EQ ("accepted", actor.request ());
+        EXPECT_EQ (written.store_version, actor.remembered ().store_version);
+
+        // The first write after recovery expects the remembered version: here the one that moves
+        // the Actor to a new token after its lease expires.
+        advance (1s);
+        lease_access::communication_failure (runtime);
+        episode = lease_access::snapshot (runtime)->outage;
+        const auto lease = lease_access::snapshot (runtime);
+        store ().release_owner_lease (*lease->token).result ().value ();
+        move_to (lease->last_successful_lease->started_at + options.owner_lease_ttl
+                 + options.owner_lease_fencing_margin);
+        lease_access::heartbeat (runtime, clock_now.load ());
+        ASSERT_TRUE (actor.confirmation_settled ());
+        ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+        EXPECT_EQ ("accepted", actor.request ());
+        const auto token = *lease_access::snapshot (runtime)->token;
+        EXPECT_NE (lease->token->lease_generation, token.lease_generation);
+        EXPECT_EQ (token.lease_generation, actor.stored ().owner.lease_generation);
+        EXPECT_EQ (actor.stored ().store_version, actor.remembered ().store_version);
+    }
+}
+
+TEST_P (StoreOutageRetention, RecoveryBeforeAdmissionDeadlineDiscardsOnlyChangedContent)
+{
+    for (const bool retention : {false, true}) {
+        SCOPED_TRACE (::testing::Message () << "retention=" << retention);
+        options.store_outage_retention = retention;
+        const auto id = "changed-content-" + std::to_string (retention);
+        location_runtime_t runtime (store (), options, id);
+        lease_access::clock (runtime, [&] { return clock_now.load (); });
+        claim (runtime);
+        recovery_actor_t actor (store (), runtime, id, clock_now.load ());
+        advance (5s);
+        lease_access::communication_failure (runtime);
+        const auto episode = lease_access::snapshot (runtime)->outage;
+        auto changed = actor.payload;
+        ++changed.current_spot_generation;
+        actor.write (authority_put_t{encode_actor_authority_payload (changed)});
+        advance (1s);
+        held_confirmation_t confirmation (memory, provider, GetParam (), actor);
+        lease_access::heartbeat (runtime, clock_now.load ());
+        ASSERT_TRUE (confirmation.entered ());
+        // The first read completes on the runtime lane, which the second read enters again.
+        lease_access::lane (runtime).run_sync ([&] { confirmation.release (); });
+        ASSERT_TRUE (actor.confirmation_settled ());
+        EXPECT_EQ (execution_status_t::ownership_lost, actor.status ());
+        ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+        EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
+        EXPECT_FALSE (episode->discarded.load ());
+        EXPECT_TRUE (runtime.owner_lease_usable ());
+    }
+}
+
+TEST_P (StoreOutageRetention, RecoveryOwnWriteWhileConfirmingKeepsTheActor)
+{
+    options.store_outage_retention = true;
+    for (const bool late_response : {false, true}) {
+        SCOPED_TRACE (::testing::Message () << "late_response=" << late_response);
+        const auto id = "own-write-" + std::to_string (late_response);
+        location_runtime_t runtime (store (), options, id);
+        lease_access::clock (runtime, [&] { return clock_now.load (); });
+        claim (runtime);
+        recovery_actor_t actor (store (), runtime, id, clock_now.load ());
+        advance (5s);
+        lease_access::communication_failure (runtime);
+        const auto episode = lease_access::snapshot (runtime)->outage;
+        advance (1s);
+        held_confirmation_t confirmation (memory, provider, GetParam (), actor);
+        lease_access::heartbeat (runtime, clock_now.load ());
+        ASSERT_TRUE (confirmation.entered ());
+        auto changed = actor.payload;
+        ++changed.current_spot_generation;
+        const auto written =
+          actor.write (authority_put_t{encode_actor_authority_payload (changed)});
+        if (late_response) {
+            // The first read sees the write before this host records its response.
+            confirmation.release_until_next ();
+            ASSERT_TRUE (confirmation.entered ());
+        }
+        actor.objects->confirm_location_ready (actor.object, written, {}, {}).result ().value ();
+        confirmation.release ();
+        ASSERT_TRUE (actor.confirmation_settled ());
+        ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+        EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
+        EXPECT_EQ ("accepted", actor.request ());
+        EXPECT_EQ (written.store_version, actor.remembered ().store_version);
+    }
+}
+
+TEST_P (StoreOutageRetention, RecoveryLeavesARelocatingRecordToItsRelocation)
+{
+    namespace codec = authority_aggregate_codec;
+    options.store_outage_retention = true;
+    for (const bool expired : {false, true})
+        for (const std::string phase : {"preparing", "prepared"}) {
+            SCOPED_TRACE (::testing::Message () << "expired=" << expired << " phase=" << phase);
+            const auto id = "relocating-" + phase + std::to_string (expired);
+            location_runtime_t runtime (store (), options, id);
+            lease_access::clock (runtime, [&] { return clock_now.load (); });
+            claim (runtime);
+            recovery_actor_t actor (store (), runtime, id, clock_now.load ());
+            advance (5s);
+            lease_access::communication_failure (runtime);
+            const auto episode = lease_access::snapshot (runtime)->outage;
+            const auto before = actor.remembered ();
+            const codec::json_t source{
+              {"nodeRid", actor.descriptor.rid.to_hex ()},
+              {"nodeGeneration", "1"},
+              {"ownerId", before.owner.owner_id},
+              {"ownerLeaseGeneration", std::to_string (before.owner.lease_generation)}};
+            auto coordinator = source;
+            coordinator["expectedStoreVersion"] = before.store_version;
+            codec::json_t target = nullptr;
+            if (phase == "prepared") {
+                target = source;
+                target["nodeRid"] = zlink::routing_id_t::from ("relocation-target").to_hex ();
+                target["ownerId"] = "relocation-target-owner";
+                target["attemptGeneration"] = "1";
+            }
+            authority_put_t relocating{before.payload};
+            relocating.replace_aggregate =
+              codec::replace (before.aggregate, {{"relocationId", codec::wire_uuid (31, 7)},
+                                                 {"phase", phase},
+                                                 {"source", source},
+                                                 {"target", target},
+                                                 {"coordinator", coordinator},
+                                                 {"sourceInventorySha256", std::string (64, 'a')},
+                                                 {"applicationVersion", "1"}});
+            actor.write (std::move (relocating));
+            if (expired)
+                move_to (*lease_access::snapshot (runtime)->admission_deadline);
+            else
+                advance (1s);
+            lease_access::heartbeat (runtime, clock_now.load ());
+            ASSERT_TRUE (actor.confirmation_settled ());
+            EXPECT_TRUE (actor.queue->execution_unconfirmed ());
+            EXPECT_EQ (episode, lease_access::snapshot (runtime)->outage);
+            EXPECT_EQ (expired ? "ShuttingDown" : "accepted", actor.request ());
+
+            // The source keeps the object, and the next renewal confirms it.
+            authority_put_t preserved{before.payload};
+            preserved.replace_aggregate = std::shared_ptr<const authority_aggregate_t>{};
+            const auto settled = actor.write (std::move (preserved));
+            advance (options.owner_lease_renew_interval);
+            lease_access::heartbeat (runtime, clock_now.load ());
+            ASSERT_TRUE (actor.confirmation_settled ());
+            ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+            EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
+            EXPECT_EQ ("accepted", actor.request ());
+            EXPECT_EQ (settled.store_version, actor.remembered ().store_version);
+        }
+}
+
+TEST_P (StoreOutageRetention, RecoveryBeforeAdmissionDeadlineKeepsAnActorThatJoinsWhileConfirming)
+{
+    registered_owner (false, true, -26);
+}
+
+TEST_P (StoreOutageRetention, RecoveryAfterAdmissionDeadlineKeepsAnActorThatJoinsWhileConfirming)
+{
+    registered_owner (false, true, -27);
+}
+
 TEST_P (StoreOutageRetention, ReviewAdoptionExactFenceMatches)
 {
     registered_owner (false, true, -20);
@@ -514,7 +1174,7 @@ TEST_P (StoreOutageRetention, ReadyPolicyAndLateWriterRetainTheirOwnedPublicatio
     writer (clock_now.load ());
     advance (5s);
     lease_access::communication_failure (*runtime);
-    const auto cutoff = lease_access::snapshot (*runtime)->outage->cutoff;
+    const auto cutoff = lease_access::snapshot (*runtime)->outage->cutoff.load ();
     int calls = 0;
     ASSERT_TRUE (gate->try_post ("queued-before-location-owner-destruction", [&] { ++calls; }));
     runtime.reset ();
@@ -548,10 +1208,10 @@ TEST_P (StoreOutageRetention, CutoffAndScheduledLatchDoNotChangeAdmission)
         EXPECT_EQ (clock_now.load (), episode->observed_at);
         EXPECT_EQ (enabled ? initial->last_successful_lease->started_at + 40s
                            : *initial->admission_deadline,
-                   episode->cutoff);
+                   episode->cutoff.load ());
         EXPECT_EQ (initial->admission_deadline,
                    lease_access::snapshot (runtime)->admission_deadline);
-        move_to (episode->cutoff - 1ms);
+        move_to (episode->cutoff.load () - 1ms);
         detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
         EXPECT_FALSE (episode->discarded.load ());
         EXPECT_EQ (lease_access::usable_at (runtime, clock_now.load ()),
@@ -584,8 +1244,8 @@ TEST_P (StoreOutageRetention, NewClaimAndLateRenewCannotChangeOriginalEpisode)
     lease_access::accept (runtime, *original->token, store_now + 30s, store_now,
                           original->last_successful_lease->started_at + 1s, true);
     EXPECT_EQ (episode, lease_access::snapshot (runtime)->outage);
-    EXPECT_EQ (original->last_successful_lease->started_at + 40s, episode->cutoff);
-    move_to (episode->cutoff);
+    EXPECT_EQ (original->last_successful_lease->started_at + 40s, episode->cutoff.load ());
+    move_to (episode->cutoff.load ());
     // Even a recovery response delivered before the due callback cannot erase the latch.
     lease_access::accept (runtime, *original->token, store_now + 30s, store_now,
                           clock_now.load () - 1s, true, episode);
@@ -594,7 +1254,7 @@ TEST_P (StoreOutageRetention, NewClaimAndLateRenewCannotChangeOriginalEpisode)
     EXPECT_FALSE (retired->outage);
     ASSERT_EQ (1u, retired->discarded_outages.size ());
     EXPECT_EQ (episode, retired->discarded_outages.front ().lock ());
-    EXPECT_EQ (original->last_successful_lease->started_at + 40s, episode->cutoff);
+    EXPECT_EQ (original->last_successful_lease->started_at + 40s, episode->cutoff.load ());
     detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
     EXPECT_TRUE (episode->discarded.load ());
 }
@@ -623,7 +1283,7 @@ TEST_P (StoreOutageRetention, ClaimAdvancesBaselineAndLateSuccessCannotMoveItBac
     lease_access::communication_failure (runtime);
     const auto episode = lease_access::snapshot (runtime)->outage;
     ASSERT_TRUE (episode);
-    EXPECT_EQ (claim_started_at + 40s, episode->cutoff);
+    EXPECT_EQ (claim_started_at + 40s, episode->cutoff.load ());
 }
 
 TEST_P (StoreOutageRetention, TimelySameOwnerRenewClosesEpisodeAndCancelsLatch)
@@ -637,17 +1297,18 @@ TEST_P (StoreOutageRetention, TimelySameOwnerRenewClosesEpisodeAndCancelsLatch)
     auto snapshot = lease_access::snapshot (runtime);
     auto episode = snapshot->outage;
     ASSERT_TRUE (episode);
+    const auto original_cutoff = episode->cutoff.load ();
     advance (1s);
     lease_access::accept (runtime, *snapshot->token, *snapshot->renewed_at + 30s,
                           *snapshot->renewed_at, clock_now.load (), true, episode);
     EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
-    move_to (episode->cutoff);
+    move_to (original_cutoff);
     detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
     EXPECT_FALSE (episode->discarded.load ());
     // A second episode uses the last successful renewal request, not the initial claim.
     lease_access::communication_failure (runtime);
     EXPECT_EQ (snapshot->outage->observed_at + 1s + 40s,
-               lease_access::snapshot (runtime)->outage->cutoff);
+               lease_access::snapshot (runtime)->outage->cutoff.load ());
 }
 
 TEST_P (StoreOutageRetention, ProviderErrorsOpenEpisodeAndActualRenewClosesIt)
@@ -662,11 +1323,12 @@ TEST_P (StoreOutageRetention, ProviderErrorsOpenEpisodeAndActualRenewClosesIt)
     auto episode = lease_access::snapshot (runtime)->outage;
     ASSERT_TRUE (episode);
     EXPECT_EQ (clock_now.load (), episode->observed_at);
+    const auto original_cutoff = episode->cutoff.load ();
     provider.fail = memory.fail = false;
     advance (1s);
     lease_access::heartbeat (runtime, clock_now.load ());
     EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
-    move_to (episode->cutoff);
+    move_to (original_cutoff);
     detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
     EXPECT_FALSE (episode->discarded.load ());
 }
@@ -686,8 +1348,8 @@ TEST_P (StoreOutageRetention, ConfirmationReadDoesNotRenewRetentionBaseline)
     EXPECT_TRUE (snapshot->healthy);
     EXPECT_EQ (initial->last_successful_lease->started_at,
                snapshot->last_successful_lease->started_at);
-    EXPECT_EQ (initial->last_successful_lease->started_at + 40s, snapshot->outage->cutoff);
-    move_to (snapshot->outage->cutoff);
+    EXPECT_EQ (initial->last_successful_lease->started_at + 40s, snapshot->outage->cutoff.load ());
+    move_to (snapshot->outage->cutoff.load ());
     detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
     EXPECT_TRUE (snapshot->outage->discarded.load ());
 }
@@ -707,7 +1369,7 @@ TEST_P (StoreOutageRetention, RenewTimeoutOpensEpisode)
     auto episode = lease_access::snapshot (runtime)->outage;
     ASSERT_TRUE (episode);
     EXPECT_EQ (clock_now.load (), episode->observed_at);
-    move_to (episode->cutoff);
+    move_to (episode->cutoff.load ());
     detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
     EXPECT_TRUE (episode->discarded.load ());
 }
@@ -736,7 +1398,7 @@ TEST_P (StoreOutageRetention, ReadErrorAndReadTimeoutOpenEpisode)
         EXPECT_EQ (clock_now.load (), episode->observed_at);
         provider.hold_read = memory.hold_read = false;
         provider.fail = memory.fail = false;
-        move_to (episode->cutoff);
+        move_to (episode->cutoff.load ());
         detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
         EXPECT_TRUE (episode->discarded.load ());
     }

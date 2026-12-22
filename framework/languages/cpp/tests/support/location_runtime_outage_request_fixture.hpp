@@ -3,7 +3,10 @@
 
 #include "location_runtime_test_access.hpp"
 #include "spot_host_relocation_fixture.hpp"
+#include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
@@ -97,6 +100,15 @@ class host_store_t final : public location_store_t
     {
         if (failing)
             return fault<store_write_result_t> ();
+        {
+            std::lock_guard lock (_mutex);
+            if (!_failing_write.empty () && writes (request, _failing_write)) {
+                _failing_write.clear ();
+                _write_entered.complete (result_t<void>::success ());
+                return runtime::continue_task<store_write_result_t> (
+                  _fail_write.task (), [this] { return fault<store_write_result_t> (); });
+            }
+        }
         if (renews_lease (request) && _hold_renewal.exchange (false)) {
             auto released = runtime::continue_task<store_write_result_t> (
               _release_renewal.task (), [records = _records, request = std::move (request)] {
@@ -121,6 +133,15 @@ class host_store_t final : public location_store_t
     bool wait_held () { return bool (_entered.task ().result_for (wait_budget)); }
     void release () { _release.complete (result_t<void>::success ()); }
 
+    // The next write of the key waits for fail_write () and then fails.
+    void hold_failing_write (std::string key)
+    {
+        std::lock_guard lock (_mutex);
+        _failing_write = std::move (key);
+    }
+    bool wait_failing_write () { return bool (_write_entered.task ().result_for (wait_budget)); }
+    void fail_write () { _fail_write.complete (result_t<void>::success ()); }
+
     // Parks the host's next lease renewal, so only the case renews from here on.
     bool park_renewal ()
     {
@@ -133,6 +154,13 @@ class host_store_t final : public location_store_t
     std::atomic_uint faults = 0;
 
   private:
+    static bool writes (const store_write_request_t &request, const std::string &key)
+    {
+        return std::ranges::any_of (request.mutations, [&] (const auto &mutation) {
+            const auto *put = std::get_if<store_put_t> (&mutation);
+            return put && put->key.value == key;
+        });
+    }
     static bool renews_lease (const store_write_request_t &request)
     {
         return std::ranges::any_of (request.mutations, [] (const auto &mutation) {
@@ -151,6 +179,9 @@ class host_store_t final : public location_store_t
     std::shared_ptr<runtime::in_memory_location_store_t> _records;
     std::mutex _mutex;
     std::set<std::string> _held;
+    std::string _failing_write;
+    task_completion_source_t<void> _write_entered;
+    task_completion_source_t<void> _fail_write;
     task_completion_source_t<void> _entered;
     task_completion_source_t<void> _release;
     std::atomic_bool _hold_renewal = false;
@@ -161,37 +192,61 @@ class host_store_t final : public location_store_t
 class member_t final : public actor_t
 {
   public:
-    explicit member_t (actor_context_t context) : _context (std::move (context)) {}
+    member_t (actor_context_t context, std::atomic_uint &released) :
+        _context (std::move (context)), _released (released)
+    {
+    }
+    ~member_t () override { ++_released; }
     actor_context_t &context () noexcept override { return _context; }
     const actor_context_t &context () const noexcept override { return _context; }
 
   private:
     actor_context_t _context;
+    std::atomic_uint &_released;
 };
 
 class member_factory_t final : public actor_factory_t<member_t>
 {
   public:
+    explicit member_factory_t (std::atomic_uint &released) : _released (released) {}
     task_t<std::shared_ptr<member_t>> create (actor_context_t context, std::stop_token) override
     {
-        co_return std::make_shared<member_t> (std::move (context));
+        co_return std::make_shared<member_t> (std::move (context), _released);
     }
+
+  private:
+    std::atomic_uint &_released;
+};
+
+// Holds one Entry Spot handler inside its turn.
+struct handler_gate_t
+{
+    std::atomic_bool armed = false;
+    task_completion_source_t<void> entered;
+    task_completion_source_t<void> release;
 };
 
 class entry_t final : public entry_spot_t<member_t>
 {
   public:
-    entry_t (entry_spot_context_t context, std::atomic_uint &calls) :
-        _context (std::move (context)), _calls (calls)
+    entry_t (entry_spot_context_t context,
+             std::atomic_uint &calls,
+             std::shared_ptr<handler_gate_t> gate) :
+        _context (std::move (context)), _calls (calls), _gate (std::move (gate))
     {
     }
     entry_spot_context_t &context () noexcept override { return _context; }
     const entry_spot_context_t &context () const noexcept override { return _context; }
     void configure () override { _context.handlers ().add_actor_request<&entry_t::probe> (); }
-    probed_t probe (member_t &, message_context_t &, const probe_t &request)
+    task_t<probed_t> probe (member_t &, message_context_t &, const probe_t &request)
     {
         ++_calls;
-        return {request.value};
+        const probed_t reply{request.value};
+        if (_gate->armed.exchange (false)) {
+            _gate->entered.complete (result_t<void>::success ());
+            co_await _gate->release.task ();
+        }
+        co_return reply;
     }
     task_t<actor_create_response_t> on_create_actor (member_t &, const message_t &) override
     {
@@ -203,6 +258,7 @@ class entry_t final : public entry_spot_t<member_t>
   private:
     entry_spot_context_t _context;
     std::atomic_uint &_calls;
+    std::shared_ptr<handler_gate_t> _gate;
 };
 
 class room_t final : public spot_t<member_t>
@@ -270,6 +326,7 @@ class LocationOutageRequests : public ::testing::Test
                     object_role_t role)
     {
         auto &options = host.app.add_zlink_framework ();
+        options.configure_locations ().store_outage_retention = retention;
         options.configure_locations ().owner_lease_ttl = 1h;
         options.configure_locations ().owner_lease_renew_interval = 10ms;
         options.configure_locations ().owner_lease_renew_timeout = 10min;
@@ -287,10 +344,10 @@ class LocationOutageRequests : public ::testing::Test
     {
         configure (owner, "outage-owner", owner_store, object_role_t::server)
           .add_entry_spot<entry_t> ([this] (entry_spot_context_t context) {
-              return std::make_shared<entry_t> (std::move (context), calls);
+              return std::make_shared<entry_t> (std::move (context), calls, entry_gate);
           })
           .add_actor_factory<member_t, member_factory_t> (
-            actor_type, std::make_shared<member_factory_t> (),
+            actor_type, std::make_shared<member_factory_t> (released),
             [] (auto &factory) { factory.recreate_on_relocation (); })
           .add_spot_factory<room_t> (
             room_type,
@@ -325,7 +382,9 @@ class LocationOutageRequests : public ::testing::Test
         owner_store->failing = false;
         caller_store->failing = false;
         owner_store->release ();
+        owner_store->fail_write ();
         owner_store->release_renewal ();
+        entry_gate->release.complete (result_t<void>::success ());
     }
 
     template <typename T> static std::string outcome (const result_t<T> &result)
@@ -421,9 +480,25 @@ class LocationOutageRequests : public ::testing::Test
           ->execution_status ();
     }
 
+    using actor_state_t = runtime::actor_authority_state_t;
+    // What the Store says about the Actor, without the owner host's faults and holds.
+    std::optional<actor_state_t> actor_state (const char *id)
+    {
+        runtime::provider_location_repository_t repository (*records);
+        const auto read =
+          repository.read_authority (runtime::actor_authority_key (id)).result ().value ();
+        const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
+        if (!snapshot)
+            return std::nullopt;
+        return runtime::decode_direct_actor_authority_payload (snapshot->payload).value ().state;
+    }
+
     void renew () { lease_access::heartbeat (*location, std::chrono::steady_clock::now ()); }
 
+    bool retention = false;
     std::atomic_uint calls = 0;
+    std::atomic_uint released = 0;
+    std::shared_ptr<handler_gate_t> entry_gate = std::make_shared<handler_gate_t> ();
     std::shared_ptr<runtime::in_memory_location_store_t> records =
       std::make_shared<runtime::in_memory_location_store_t> ();
     std::shared_ptr<runtime::in_memory_relocation_store_t> relocations =
@@ -433,5 +508,18 @@ class LocationOutageRequests : public ::testing::Test
     runtime::location_runtime_t *location = nullptr;
     host_t owner;
     host_t caller;
+};
+
+class LocationOutageRetention : public LocationOutageRequests
+{
+  protected:
+    LocationOutageRetention () { retention = true; }
+};
+
+class LocationOutageRetentionRequests : public LocationOutageRequests,
+                                        public ::testing::WithParamInterface<bool>
+{
+  protected:
+    LocationOutageRetentionRequests () { retention = GetParam (); }
 };
 } // namespace zlink::framework::test::outage_requests

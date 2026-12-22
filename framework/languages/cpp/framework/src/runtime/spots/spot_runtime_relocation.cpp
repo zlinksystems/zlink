@@ -786,6 +786,15 @@ void spot_node_runtime_t::bind_location_lifecycle (runtime::location_lifecycle_t
       .get ();
 }
 
+task_t<void> spot_node_runtime_t::discard_lost_executions ()
+{
+    return request_location_execution_discard ([] (const auto &queue) {
+        using status_t = runtime::serial_execution_queue_t::execution_status_t;
+        return queue.execution_status () == status_t::ownership_lost ? status_t::ownership_lost
+                                                                     : status_t::allowed;
+    });
+}
+
 void spot_node_runtime_t::observe_location_authority (authority_key_t key,
                                                       authority_snapshot_t snapshot,
                                                       std::string expected_owner)
@@ -816,15 +825,8 @@ void spot_node_runtime_t::observe_location_authority (authority_key_t key,
                 return;
             }
             if (result.value ()) {
-                const auto submitted = state->worker_executor->try_submit_internal ([state] {
-                    spot_node_runtime_t (state).request_location_execution_discard (
-                      [] (const auto &queue) {
-                          using status_t = runtime::serial_execution_queue_t::execution_status_t;
-                          return queue.execution_status () == status_t::ownership_lost
-                                   ? status_t::ownership_lost
-                                   : status_t::allowed;
-                      });
-                });
+                const auto submitted = state->worker_executor->try_submit_internal (
+                  [state] { spot_node_runtime_t (state).discard_lost_executions (); });
                 if (!submitted)
                     report_spot_close_diagnostic (
                       state, {}, "location_discard_rejected",

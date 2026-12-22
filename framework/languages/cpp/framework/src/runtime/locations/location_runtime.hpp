@@ -97,10 +97,13 @@ class location_runtime_t
                         std::shared_ptr<heartbeat_owner_t> owner);
 
         const std::chrono::steady_clock::time_point observed_at;
-        const std::chrono::steady_clock::time_point cutoff;
+        // T. Only a renewal of this outage's token moves it.
+        std::atomic<std::chrono::steady_clock::time_point> cutoff;
         const location_owner_token_t token;
         // Retain the heartbeat lifecycle, including after runtime teardown.
         const std::shared_ptr<heartbeat_owner_t> owner;
+        // The admission deadline passed during this outage, so recovery closes unconfirmed objects.
+        std::atomic_bool admission_expired = false;
         std::atomic_bool discarded = false;
         task_completion_source_t<serial_execution_queue_t::execution_operation_t> terminal;
         std::shared_ptr<task_t<void>> recovery;
@@ -108,7 +111,17 @@ class location_runtime_t
         std::vector<std::function<void (serial_execution_queue_t::execution_admission_t)>>
           discard_requests;
 
+        void observe_admission (std::optional<std::chrono::steady_clock::time_point> deadline,
+                                std::chrono::steady_clock::time_point now) noexcept
+        {
+            if (!deadline || now >= *deadline)
+                admission_expired.store (true, std::memory_order_release);
+        }
         bool latch (std::chrono::steady_clock::time_point now);
+        void discard ();
+        // Moves T unless it has passed. Returns whether the outage is discarded.
+        bool renew_cutoff (std::chrono::steady_clock::time_point next,
+                           const std::function<std::chrono::steady_clock::time_point ()> &now);
     };
 
     struct successful_lease_t
@@ -147,9 +160,13 @@ class location_runtime_t
     };
 
   public:
+    // Reads the authority this host remembers for the object. A given snapshot first replaces
+    // it if it still has the expected Store version.
+    using execution_record_t = std::function<task_t<std::optional<authority_snapshot_t>> (
+      std::string, std::optional<authority_snapshot_t>)>;
     using execution_recovery_t =
       std::function<task_t<serial_execution_queue_t::execution_operation_t> (
-        authority_key_t, authority_snapshot_t, std::function<task_t<void> (authority_snapshot_t)>)>;
+        authority_key_t, authority_snapshot_t, execution_record_t)>;
 
   private:
     struct execution_observer_t
@@ -634,8 +651,12 @@ class location_runtime_t
     static std::optional<serial_execution_queue_t::execution_status_t>
     retained_execution_admission (
       const std::shared_ptr<store_outage_t> &episode,
-      std::optional<std::chrono::steady_clock::time_point> ready_at,
+      const serial_execution_queue_t &queue,
       const std::function<std::chrono::steady_clock::time_point ()> &now) noexcept;
+
+    // The retention limit T that a successful lease request gives (§5.1).
+    std::chrono::steady_clock::time_point
+    retention_cutoff (const successful_lease_t &lease) const noexcept;
 
     static bool owner_lease_usable (const owner_lease_snapshot_t &lease,
                                     std::chrono::steady_clock::time_point now) noexcept
@@ -797,23 +818,33 @@ class location_runtime_t
         // Only physical submission enters the drain lane; logical recovery keeps
         // its caller's continuation context and the episode's original terminal.
         auto completion = std::make_shared<task_completion_source_t<T>> ();
-        auto submitted =
-          lane->run_task ([runtime, episode, start = std::move (start), completion] () mutable {
-              if (episode->owner->stop.load (std::memory_order_acquire)) {
-                  completion->complete (result_t<T>::failure (framework_error_kind_t::shutting_down,
-                                                              "Location recovery stopped"));
-                  return;
-              }
-              auto operation = std::make_shared<repository_operation_t> ();
-              auto retained = std::make_shared<task_t<T>> (start ());
-              register_repository_operation (runtime->_repository_operations, operation);
-              detail::observe_task_terminal (
-                *retained, [operation, retained, completion] (const result_t<T> &result) {
-                    completion->complete (result);
-                    operation->drained.complete (result_t<void>::success ());
-                });
-              operation->submitted.complete (result_t<void>::success ());
-          });
+        auto submit = [runtime, episode, start = std::move (start), completion] () mutable {
+            if (episode->owner->stop.load (std::memory_order_acquire)) {
+                completion->complete (result_t<T>::failure (framework_error_kind_t::shutting_down,
+                                                            "Location recovery stopped"));
+                return;
+            }
+            auto operation = std::make_shared<repository_operation_t> ();
+            auto retained = std::make_shared<task_t<T>> (start ());
+            register_repository_operation (runtime->_repository_operations, operation);
+            detail::observe_task_terminal (
+              *retained, [operation, retained, completion] (const result_t<T> &result) {
+                  completion->complete (result);
+                  operation->drained.complete (result_t<void>::success ());
+              });
+            operation->submitted.complete (result_t<void>::success ());
+        };
+        // A confirmation continues on this lane when its previous read completed there.
+        if (lane->is_on_lane ()) {
+            try {
+                submit ();
+            }
+            catch (...) {
+                completion->complete (detail::current_exception_result<T> ());
+            }
+            return completion->task ();
+        }
+        auto submitted = lane->run_task (std::move (submit));
         detail::observe_task_terminal (submitted, [completion] (const result_t<void> &result) {
             if (!result)
                 completion->complete (
@@ -826,8 +857,17 @@ class location_runtime_t
       task_t<authority_compare_exchange_result_t> pending,
       std::shared_ptr<store_outage_t> episode,
       std::shared_ptr<std::function<std::chrono::steady_clock::time_point ()>> now,
-      std::function<task_t<void> (authority_snapshot_t)> apply,
+      std::string expected_version,
+      execution_record_t record,
       std::chrono::steady_clock::time_point deadline);
+
+    static task_t<authority_read_result_t>
+    confirm_same_token (location_runtime_t *runtime,
+                        std::shared_ptr<state_lane_t> lane,
+                        std::shared_ptr<store_outage_t> episode,
+                        authority_key_t key,
+                        authority_snapshot_t recorded,
+                        execution_record_t record);
 
     static task_t<serial_execution_queue_t::execution_operation_t>
     recover_execution (location_runtime_t *runtime,
@@ -836,7 +876,7 @@ class location_runtime_t
                        std::shared_ptr<std::function<std::chrono::steady_clock::time_point ()>> now,
                        authority_key_t key,
                        authority_snapshot_t fence,
-                       std::function<task_t<void> (authority_snapshot_t)> apply,
+                       execution_record_t record,
                        location_owner_token_t token,
                        std::shared_ptr<task_t<bool>> publication,
                        std::chrono::milliseconds timeout);
