@@ -74,6 +74,8 @@ def options(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--package-source", choices=("published", "local"), default="published")
     parser.add_argument("--binding-result", type=Path,
                         help="validated binding DEALER/ROUTER result for a comparison cell")
+    parser.add_argument("--defer-binding-comparison", action="store_true",
+                        help="record a comparison cell for later binding attachment")
     parser.add_argument("--print-cell-identity", action="store_true",
                         help="print comparison runId and cellId as JSON using the prepared Framework build")
     parser.add_argument("--output", type=Path)
@@ -92,10 +94,11 @@ def options(argv: list[str]) -> argparse.Namespace:
     if problem:
         parser.error(problem)
     is_comparison = any(s.comparison for s in selected(args))
-    if args.print_cell_identity and (not is_comparison or args.binding_result is not None):
+    if args.print_cell_identity and (not is_comparison or args.binding_result is not None or args.defer_binding_comparison):
         parser.error("--print-cell-identity requires a comparison cell without --binding-result")
-    if not args.print_cell_identity and is_comparison != (args.binding_result is not None):
-        parser.error("--binding-result is required only for stream-clientserver-comparison")
+    if not args.print_cell_identity and (is_comparison != (args.binding_result is not None or args.defer_binding_comparison)
+                                         or (args.binding_result is not None and args.defer_binding_comparison)):
+        parser.error("comparison cells require exactly one of --binding-result or --defer-binding-comparison")
     for scenario in selected(args):
         consumed = values(scenario, args)
         if consumed["client_count"] > consumed.get("connections", consumed["client_count"]):
@@ -538,7 +541,7 @@ def check_binding_identity(binding: dict, config: dict) -> None:
 def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunStore) -> dict:
     scenario, language = cell_spec.scenario, launcher(args.language)
     config = cell_configuration(args, cell_spec, env)
-    if scenario.comparison:
+    if scenario.comparison and not args.defer_binding_comparison:
         check_binding_identity(args.binding_input, config)
     cell_id, config_hash = config["cellId"], config["configHash"]
     cell = args.output / cell_id
@@ -747,8 +750,13 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
             except (BrokenPipeError, OSError, subprocess.TimeoutExpired) as cleanup_error:
                 issues.append({"code": "CollectionFailure", "message": "Client shutdown: " + str(cleanup_error), "sourceFile": "cleanup.json"})
         issues.extend(owned.cleanup())
+    if scenario.comparison and args.defer_binding_comparison:
+        write_json(cell / "deferred-aggregation.json", {
+            "clientFiles": client_files, "serverFiles": server_files, "issues": issues,
+            "owners": owners, "aggregation": scenario.aggregation})
     result = aggregate(cell, config, client_files, server_files, issues, owners, scenario.aggregation,
-                       args.binding_input if scenario.comparison else None)
+                       args.binding_input if scenario.comparison and not args.defer_binding_comparison else None,
+                       deferred=scenario.comparison and args.defer_binding_comparison)
     print(f"cell={cell_id} status={result['status']} result={cell / 'result.json'}", flush=True)
     if interrupted:
         raise KeyboardInterrupt("run interrupted after the cell result was written")
@@ -760,7 +768,50 @@ def run_exit_code(results: list[dict], store: RunStore) -> int:
     return 0 if store_removed and all(result["status"] == "valid" for result in results) else 1
 
 
+def attach_binding_result(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Attach a binding result to a deferred comparison run.")
+    parser.add_argument("--attach-binding-result", type=Path, required=True, metavar="RUN_ROOT")
+    parser.add_argument("--binding-result", type=Path, required=True)
+    args = parser.parse_args(argv)
+    root = args.attach_binding_result.resolve()
+    index = json.loads((root / "index.json").read_text())
+    deferred_cells = [root / item["resultFile"] for item in index["cells"]
+                      if json.loads((root / item["resultFile"]).read_text()).get("bindingComparisonDeferred")]
+    if len(deferred_cells) != 1:
+        raise ValueError("run root must contain exactly one deferred comparison cell")
+    result_file = deferred_cells[0]
+    cell = result_file.parent
+    config = json.loads((cell / "config.json").read_text())
+    inputs = json.loads((cell / "deferred-aggregation.json").read_text())
+    binding = read_binding_result(args.binding_result, config["language"], config["mode"], config["workload"])
+    check_binding_identity(binding, config)
+    backup = cell / "result.deferred.json"
+    if backup.exists():
+        raise FileExistsError("Deferred result backup already exists: " + str(backup))
+    summary_file = cell / "summary.json"
+    summary_backup = cell / "summary.deferred.json"
+    if summary_backup.exists():
+        raise FileExistsError("Deferred summary backup already exists: " + str(summary_backup))
+    summary_file.rename(summary_backup)
+    result_file.rename(backup)
+    try:
+        aggregate(cell, config, inputs["clientFiles"], inputs["serverFiles"], inputs["issues"], inputs["owners"],
+                  inputs["aggregation"], binding)
+    except Exception:
+        result_file.unlink(missing_ok=True)
+        summary_file.unlink(missing_ok=True)
+        backup.rename(result_file)
+        summary_backup.rename(summary_file)
+        raise
+    summary_backup.unlink()
+    (root / "summary.txt").write_text((cell / "summary.txt").read_text())
+    print(f"cell={config['cellId']} result={result_file}", flush=True)
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if "--attach-binding-result" in argv:
+        return attach_binding_result(argv)
     args = options(argv)
     executables = role_executables(args)
     env = collect(args.language, args.perf_dir, executables, require_versions=False)
