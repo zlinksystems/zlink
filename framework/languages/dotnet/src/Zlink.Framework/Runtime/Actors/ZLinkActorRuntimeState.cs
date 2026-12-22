@@ -296,6 +296,8 @@ internal sealed class ZLinkActorRuntimeState(
         Func<ValueTask>? cleanup
     )
     {
+        // The terminal barrier waits for a turn whose Spot work can still be held.
+        NotifyExecutionStatusChanged();
         var failures = new ZLinkFailureCollector();
         if (previousTerminal is not null)
             await failures
@@ -332,9 +334,6 @@ internal sealed class ZLinkActorRuntimeState(
     private readonly ZLinkLocationRuntime? _locationRuntime =
         services?.GetService<ZLinkLocationRuntime>();
 
-    internal bool IsLocationExecutionAllowed =>
-        ExecutionStatus == ZLinkObjectExecutionStatus.Allowed;
-
     internal ZLinkObjectExecutionStatus ExecutionStatus
     {
         get
@@ -344,18 +343,30 @@ internal sealed class ZLinkActorRuntimeState(
                 return status;
             var locationStatus =
                 _locationRuntime?.GetExecutionStatus(this) ?? ZLinkObjectExecutionStatus.Allowed;
-            if (locationStatus != ZLinkObjectExecutionStatus.Allowed)
+            if (locationStatus == ZLinkObjectExecutionStatus.OwnershipLost)
                 return locationStatus;
-            if (Activation is { IsDisposed: true } activation)
+            if (
+                locationStatus == ZLinkObjectExecutionStatus.Allowed
+                && Activation is { IsDisposed: true } activation
+            )
                 return activation.ExecutionStatus;
+            // A stopped Actor never reopens, so a pause does not hold its work.
             return status == ZLinkObjectExecutionStatus.Stopped || _dispatchMailbox.IsDisposed
                 ? ZLinkObjectExecutionStatus.Stopped
-                : ZLinkObjectExecutionStatus.Allowed;
+                : locationStatus;
         }
     }
 
     public bool ContextInvalidated =>
         Volatile.Read(ref _contextInvalidated) != 0 || Activation?.IsDisposed == true;
+
+    // Held work waits in this mailbox or, once its mailbox turn started, in the joined
+    // Spot's Actor lane. Both decide by ExecutionStatus, so its change wakes both.
+    internal void NotifyExecutionStatusChanged()
+    {
+        _dispatchMailbox.NotifyReadiness();
+        Activation?._serial.SchedulePendingActor(RuntimeActorId);
+    }
 
     internal void FenceRuntimeGeneration(
         ZLinkObjectExecutionStatus status = ZLinkObjectExecutionStatus.OwnershipLost
@@ -2063,7 +2074,14 @@ internal sealed class ZLinkActorRuntimeState(
     private void EnsureDispatchAvailable(bool allowRelocationReplay = false)
     {
         EnsureDispatchNotBlocked();
-        if (IsLocationExecutionAllowed && (allowRelocationReplay || !Handoff.BlocksLocalDispatch))
+        // The gate already started this turn. A pause that begins afterwards holds the
+        // work it posts next; only a lost or stopped execution ends the turn here.
+        if (
+            ExecutionStatus
+                is ZLinkObjectExecutionStatus.Allowed
+                    or ZLinkObjectExecutionStatus.Paused
+            && (allowRelocationReplay || !Handoff.BlocksLocalDispatch)
+        )
             return;
 
         throw new ZLinkFrameworkException(

@@ -812,7 +812,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         // Wake the queues that held work while the gate was paused. A member Actor's gate
         // also depends on its parent Spot, so the Spot's members are woken with it.
         if (execution is ZLinkActorRuntimeState actor)
-            actor._dispatchMailbox.NotifyReadiness();
+            actor.NotifyExecutionStatusChanged();
         else if (execution is ZLinkSpotActivation spot)
         {
             spot._serial.SchedulePendingApplications();

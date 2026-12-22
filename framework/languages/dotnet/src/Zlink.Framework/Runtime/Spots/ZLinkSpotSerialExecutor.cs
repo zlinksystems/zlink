@@ -96,7 +96,11 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     private static bool AlwaysDisabled() => false;
 
     private bool IsApplicationStartAllowed(ZLinkSerialWorkItem item) =>
-        item.ExecutionStatus != ZLinkObjectExecutionStatus.Paused
+        // A pause holds work until the gate reopens; a stopped execution ends it instead.
+        (
+            item.ExecutionStatus != ZLinkObjectExecutionStatus.Paused
+            || _stopToken.IsCancellationRequested
+        )
         && (item.Lane != ZLinkSerialWorkLane.Lifecycle || !IsTargetPreparing)
         && (
             item.Lane != ZLinkSerialWorkLane.Application
@@ -811,10 +815,34 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                 lane.SchedulePendingWork();
             foreach (var lane in _timerLanes.Values)
                 lane.SchedulePendingWork();
-            if (_completedChildLanes is { } completed)
-                foreach (var lane in completed)
-                    lane.SchedulePendingWork();
+            ScheduleCompletedChildLanesOnStateLane();
         });
+
+    // A wake reads no admission decision: it does not wait for one, and an executor that already
+    // closed its state lane has drained every lane.
+    internal void SchedulePendingActor(ZLinkActorId actorId) =>
+        _stateLane.TryPost(
+            static wake =>
+                ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(
+                    static wake =>
+                    {
+                        if (wake.Owner._actorLanes.TryGetValue(wake.ActorId, out var lane))
+                            lane.SchedulePendingWork();
+                        else
+                            wake.Owner.ScheduleCompletedChildLanesOnStateLane();
+                        return true;
+                    },
+                    wake
+                ),
+            (Owner: this, ActorId: actorId)
+        );
+
+    private void ScheduleCompletedChildLanesOnStateLane()
+    {
+        if (_completedChildLanes is { } completed)
+            foreach (var lane in completed)
+                lane.SchedulePendingWork();
+    }
 
     private async ValueTask ExecuteLifecycleOperationAsync(
         Func<ZLinkSpotActivation, CancellationToken, ValueTask> operation,

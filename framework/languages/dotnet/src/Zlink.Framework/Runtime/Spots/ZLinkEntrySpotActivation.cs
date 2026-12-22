@@ -162,8 +162,9 @@ internal sealed partial class ZLinkEntrySpotActivation
             errorSink,
             _stopSource.Token,
             ZLinkExecutionLanePolicy.Default,
-            applicationStartAllowed: static item =>
+            applicationStartAllowed: item =>
                 item.ExecutionStatus != ZLinkObjectExecutionStatus.Paused
+                || _stopSource.IsCancellationRequested
         );
         if (_runtime.Services.GetService<ZLinkLocationRuntime>() is { } locations)
             locations.OwnerLeaseRenewed += ResumeTimerExecution;

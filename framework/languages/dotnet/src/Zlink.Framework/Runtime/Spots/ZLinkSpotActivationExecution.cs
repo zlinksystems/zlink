@@ -46,10 +46,14 @@ internal abstract partial class ZLinkSpotActivation
         // finish outside the lane so they can use activation state themselves.
         var cancellation = AwaitStateLane(
             _lane.RunAsync(() =>
-                _stopSource.IsCancellationRequested ? Task.CompletedTask : _stopSource.CancelAsync()
+                _stopSource.IsCancellationRequested ? null : _stopSource.CancelAsync()
             )
         );
+        if (cancellation is null)
+            return;
         cancellation.GetAwaiter().GetResult();
+        // Work held by a pause ends with its execution, before Close joins it.
+        _serial.SchedulePendingApplications();
     }
 
     internal void RequestStop()

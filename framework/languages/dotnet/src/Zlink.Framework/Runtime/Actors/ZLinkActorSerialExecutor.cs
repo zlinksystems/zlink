@@ -1,4 +1,5 @@
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Host;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Actors;
@@ -100,11 +101,27 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         var waiter = AwaitStateLane(
-            _lane.RunAsync(() =>
-            {
-                EnsureAdmissionOpen();
-                return PostWaiterOnLane(lane, cancellationToken, countAsPendingRequest);
-            })
+            _lane.RunAsync(
+                static entry =>
+                {
+                    entry.Owner.EnsureAdmissionOpen();
+                    return entry.Owner.PostWaiterOnLane(
+                        entry.Lane,
+                        entry.CancellationToken,
+                        entry.CountAsPendingRequest,
+                        operation: entry.Operation
+                    );
+                },
+                (
+                    Owner: this,
+                    Lane: lane,
+                    CancellationToken: cancellationToken,
+                    CountAsPendingRequest: countAsPendingRequest,
+                    // Another caller may run this entry, so read the caller's operation here.
+                    Operation: ZLinkFrameworkRuntime.CurrentOperation
+                        ?? ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease.None
+                )
+            )
         );
         return AwaitTurnAsync(waiter);
     }
@@ -258,7 +275,8 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
         ZLinkSerialWorkLane lane,
         CancellationToken cancellationToken,
         bool countAsPendingRequest,
-        bool terminal = false
+        bool terminal = false,
+        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation = null
     )
     {
         var waiter = new Waiter(this, cancellationToken, countAsPendingRequest);
@@ -284,7 +302,7 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
         ZLinkSerialWorkItem item;
         try
         {
-            item = PostOnLane(lane, waiter.RunAsync, Initialize);
+            item = PostOnLane(lane, waiter.RunAsync, Initialize, operation);
         }
         catch
         {
@@ -310,8 +328,9 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
 
     private ZLinkSerialWorkItem PostOnLane(
         ZLinkSerialWorkLane lane,
-        Func<CancellationToken, ValueTask> operation,
-        Action<ZLinkSerialWorkItem> initialize
+        Func<CancellationToken, ValueTask> callback,
+        Action<ZLinkSerialWorkItem> initialize,
+        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation = null
     )
     {
         ZLinkSerialPostAdmission admission;
@@ -319,8 +338,13 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
         using (ExecutionContext.SuppressFlow())
             admission =
                 lane == ZLinkSerialWorkLane.Lifecycle
-                    ? _queue.TryPostNextWithAdmission(operation, out item, initialize)
-                    : _queue.TryPostApplicationWithAdmission(operation, out item, initialize);
+                    ? _queue.TryPostNextWithAdmission(callback, out item, initialize)
+                    : _queue.TryPostApplicationWithAdmission(
+                        callback,
+                        out item,
+                        initialize,
+                        operation
+                    );
         if (admission == ZLinkSerialPostAdmission.Accepted)
             return item;
 

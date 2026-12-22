@@ -43,12 +43,13 @@ internal sealed class ZLinkSerialWorkItem
         Func<ReadOnlyMemory<byte>>? acceptedPayloadFactory = null,
         bool reservationHeld = true,
         Func<bool>? ready = null,
-        Func<ZLinkObjectExecutionStatus>? executionAllowed = null
+        Func<ZLinkObjectExecutionStatus>? executionAllowed = null,
+        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation = null
     )
     {
         _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _callback = callback;
-        _operation = ZLinkFrameworkRuntime.CurrentOperation;
+        _operation = operation ?? ZLinkFrameworkRuntime.CurrentOperation;
         _relocationRelease = relocationRelease;
         PreviousOwnerMessageFollow = previousOwnerMessageFollow;
         Lane = lane;
@@ -102,6 +103,9 @@ internal sealed class ZLinkSerialWorkItem
     public ZLinkSerialWorkLane Lane { get; internal set; }
 
     internal bool ReservationHeld { get; }
+
+    // The host already accepted the operation this work belongs to.
+    internal bool HasAcceptedOperation => _operation is { IsActive: true };
     internal bool IsTerminalReleased => Volatile.Read(ref _terminalReleased) != 0;
     internal Func<bool>? Ready { get; }
     internal Func<ZLinkObjectExecutionStatus>? ExecutionAllowed { get; set; }

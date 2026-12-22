@@ -464,13 +464,15 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     internal ZLinkSerialPostAdmission TryPostApplicationWithAdmission(
         Func<CancellationToken, ValueTask> callback,
         out ZLinkSerialWorkItem item,
-        Action<ZLinkSerialWorkItem>? initialize = null
+        Action<ZLinkSerialWorkItem>? initialize = null,
+        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation = null
     ) =>
         TryPostApplicationWithAdmission(
             callback,
             ZLinkApplicationJobQueueInvocation.HasTransferableOwnerReservation(),
             out item,
-            initialize: initialize
+            initialize: initialize,
+            operation: operation
         );
 
     internal ZLinkSerialPostAdmission TryPostApplicationWithAdmission(
@@ -480,7 +482,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         Func<bool>? ready = null,
         object? executionState = null,
         IZLinkSerialTerminalRelease? terminalRelease = null,
-        Action<ZLinkSerialWorkItem>? initialize = null
+        Action<ZLinkSerialWorkItem>? initialize = null,
+        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation = null
     )
     {
         var admission = TryPostApplicationWithAdmission(
@@ -491,7 +494,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             ready,
             executionState,
             terminalRelease,
-            initialize
+            initialize,
+            operation
         );
         PublishDrain(drain);
         return admission;
@@ -505,7 +509,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         Func<bool>? ready = null,
         object? executionState = null,
         IZLinkSerialTerminalRelease? terminalRelease = null,
-        Action<ZLinkSerialWorkItem>? initialize = null
+        Action<ZLinkSerialWorkItem>? initialize = null,
+        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation = null
     )
     {
         drain = null;
@@ -514,7 +519,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             callback,
             lane: ZLinkSerialWorkLane.Application,
             ready: ready,
-            executionAllowed: _executionAllowed
+            executionAllowed: _executionAllowed,
+            operation: operation
         );
         candidate.AcceptedState = executionState;
         ZLinkApplicationJobQueueInvocation.Scope? durable = null;
@@ -1236,10 +1242,16 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             _sharedOwner!._applicationQueue.Publish(new ZLinkSerialWorkItem(this));
     }
 
+    // A pause refuses only a new operation. One the host already accepted can cross several
+    // local queues before its handler starts; each queue holds it until the gate reopens
+    // (Location runtime spec §5).
     private bool CanAcceptApplicationUnderLock(ZLinkSerialWorkItem candidate) =>
         Volatile.Read(ref _completed) == 0
         && !_applicationAdmissionClosed
-        && candidate.ExecutionStatus != ZLinkObjectExecutionStatus.Paused;
+        && (
+            candidate.ExecutionStatus != ZLinkObjectExecutionStatus.Paused
+            || candidate.HasAcceptedOperation
+        );
 
     private void TryCommitAcceptedWorkUnderLock(
         ZLinkSerialWorkItem candidate,
