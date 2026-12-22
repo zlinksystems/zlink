@@ -29,8 +29,9 @@ public final class ZLinkCompletionBridge {
 
     public static void forwardCancellation(CompletableFuture<?> caller, CompletionStage<?> waiter) {
         if (caller instanceof CancellationFuture<?> cancellable
-                && waiter != null
-                && cancellable.forwardTo(waiter)) {
+                && waiter instanceof CompletableFuture<?> future
+                && CancellationFuture.canCancelDirectly(future)
+                && cancellable.forwardTo(future)) {
             return;
         }
         forwardCancellation(caller, waiter, null);
@@ -63,22 +64,7 @@ public final class ZLinkCompletionBridge {
     }
 
     private static void cancelIfIncomplete(Object target) {
-        if (target == null) return;
-        CompletableFuture<?> waiter;
-        if (target instanceof CompletableFuture<?> future
-                && (future.getClass() == CompletableFuture.class
-                        || future instanceof CancellationFuture<?>)) {
-            waiter = future;
-        } else if (target instanceof CompletionStage<?> stage) {
-            try {
-                waiter = stage.toCompletableFuture();
-            } catch (UnsupportedOperationException ignored) {
-                return;
-            }
-        } else {
-            return;
-        }
-        if (waiter != null && !waiter.isDone()) waiter.cancel(false);
+        if (target instanceof CompletableFuture<?> waiter && !waiter.isDone()) waiter.cancel(false);
     }
 
     public static <T> void completeOrDiscard(
@@ -135,13 +121,27 @@ public final class ZLinkCompletionBridge {
             this.terminalObserver = terminalObserver;
         }
 
-        boolean forwardTo(CompletionStage<?> waiter) {
+        static boolean canCancelDirectly(CompletableFuture<?> waiter) {
+            return waiter.getClass() == CompletableFuture.class
+                    || waiter instanceof CancellationFuture<?>;
+        }
+
+        boolean forwardTo(CompletableFuture<?> waiter) {
             return FORWARDER.compareAndSet(this, null, waiter);
+        }
+
+        /**
+         * Attaches a framework- or binding-owned waiter future directly so failure or cancellation
+         * settles it before public completion without allocating a dependent stage. Callers must
+         * not pass user-supplied stages here.
+         */
+        protected final boolean forwardOwnedWaiter(CompletableFuture<?> waiter) {
+            return forwardTo(waiter);
         }
 
         /** Settles the owned waiter before a separately dispatched terminal is published. */
         public final void cancelForwardedWaiter() {
-            if (forwarder instanceof CompletionStage<?> waiter
+            if (forwarder instanceof CompletableFuture<?> waiter
                     && FORWARDER.compareAndSet(this, waiter, null)) {
                 cancelIfIncomplete(waiter);
             }
