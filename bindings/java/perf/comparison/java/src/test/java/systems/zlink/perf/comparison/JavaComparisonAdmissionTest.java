@@ -7,12 +7,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 
 import org.junit.jupiter.api.Test;
 
@@ -21,6 +23,9 @@ import systems.zlink.perf.comparison.Comparison.EchoRequest;
 import systems.zlink.perf.comparison.Comparison.StreamRequest;
 
 final class JavaComparisonAdmissionTest {
+    /** For what must happen. */
+    private static final Duration ARRIVAL = Duration.ofSeconds(5);
+
     @Test
     void streamWaitsUntilAdmissionCompletesAndOtherStreamAdvances() throws Exception {
         String cell = "stream-clientserver-comparison/1024/admission";
@@ -108,18 +113,22 @@ final class JavaComparisonAdmissionTest {
                 // Counted here, apart from the runner: submitted but not yet admitted.
                 AtomicInteger outstanding = new AtomicInteger();
                 AtomicInteger outstandingPeak = new AtomicInteger();
+                AtomicInteger issued = new AtomicInteger();
                 long start = System.nanoTime();
+                long end = start + ARRIVAL.toNanos();
+                long earliestEnd = start + Duration.ofMillis(200).toNanos();
                 JavaComparison.Window window =
                         JavaComparison.runWindow(
                                 cell,
                                 "measured",
                                 start,
-                                start + Duration.ofMillis(200).toNanos(),
+                                end,
                                 Duration.ofSeconds(5),
                                 0L,
                                 requests,
                                 new long[streams],
                                 (body, timeout) -> {
+                                    issued.incrementAndGet();
                                     outstandingPeak.accumulateAndGet(
                                             outstanding.incrementAndGet(), Math::max);
                                     return new JavaComparison.PendingOperation(
@@ -128,7 +137,10 @@ final class JavaComparisonAdmissionTest {
                                             null);
                                 },
                                 deadline -> Thread.onSpinWait(),
-                                System::nanoTime);
+                                () -> {
+                                    long now = System.nanoTime();
+                                    return now >= earliestEnd && issued.get() > streams ? end : now;
+                                });
                 assertTrue(window.submitted() > streams, "the window must reuse its streams");
                 assertTrue(
                         outstandingPeak.get() <= streams,
@@ -189,18 +201,19 @@ final class JavaComparisonAdmissionTest {
         long[] sequences = new long[streams];
         CompletableFuture<Void> admitted = CompletableFuture.completedFuture(null);
         long start = System.nanoTime();
+        long end = start + ARRIVAL.toNanos();
         JavaComparison.runWindow(
                 cell,
                 "measured",
                 start,
-                start + Duration.ofMillis(500).toNanos(),
+                end,
                 Duration.ofSeconds(5),
                 0L,
                 requests,
                 sequences,
                 (body, timeout) -> new JavaComparison.PendingOperation(admitted, null),
                 deadline -> Thread.onSpinWait(),
-                System::nanoTime);
+                untilEveryStreamSubmits(sequences, end));
 
         int zeroStreams = 0;
         for (long count : sequences) {
@@ -220,11 +233,12 @@ final class JavaComparisonAdmissionTest {
         long[] sequences = new long[streams];
         CompletableFuture<Void> admitted = CompletableFuture.completedFuture(null);
         long start = System.nanoTime();
+        long end = start + ARRIVAL.toNanos();
         JavaComparison.runWindow(
                 cell,
                 "measured",
                 start,
-                start + Duration.ofMillis(500).toNanos(),
+                end,
                 Duration.ofSeconds(5),
                 0L,
                 requests,
@@ -237,13 +251,19 @@ final class JavaComparisonAdmissionTest {
                                     List.of(encodeReply(decoded, "123"))));
                 },
                 deadline -> Thread.onSpinWait(),
-                System::nanoTime);
+                untilEveryStreamSubmits(sequences, end));
 
         int zeroStreams = 0;
         for (long count : sequences) {
             if (count == 0L) zeroStreams++;
         }
         assertEquals(0, zeroStreams, zeroStreams + " of " + streams + " streams never submitted");
+    }
+
+    /** A clock that ends the window as soon as every stream has submitted. */
+    private static LongSupplier untilEveryStreamSubmits(long[] sequences, long end) {
+        return () ->
+                Arrays.stream(sequences).allMatch(count -> count > 0) ? end : System.nanoTime();
     }
 
     private static EchoRequest readRequest(byte[] body) {

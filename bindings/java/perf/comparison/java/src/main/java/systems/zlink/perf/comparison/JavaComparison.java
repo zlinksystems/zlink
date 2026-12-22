@@ -61,6 +61,7 @@ public final class JavaComparison {
     private final StreamRequest[] streamRequests;
     private long submitted;
     private int peak;
+    private double windowCpuSeconds;
 
     private JavaComparison(
             String mode, int size, int streams, int timeout, String runId, String cellId) {
@@ -79,14 +80,16 @@ public final class JavaComparison {
     }
 
     public static void main(String[] args) throws Exception {
-        if ((args.length != 4 && args.length != 9)
-                || args[args.length - 2].isBlank()
-                || args[args.length - 1].isBlank()) {
+        int runIdIndex = args.length == 5 ? 2 : 7;
+        if ((args.length != 5 && args.length != 9)
+                || args[runIdIndex].isBlank()
+                || args[runIdIndex + 1].isBlank()) {
             throw new IllegalArgumentException(
-                    "expected target or source workload arguments with run and cell IDs");
+                    "expected target workload arguments with run and cell IDs and a handling, "
+                            + "or source workload arguments with run and cell IDs");
         }
-        if (args.length == 4) {
-            JavaRouterPeer.run(args[0], Integer.parseInt(args[1]), args[2], args[3]);
+        if (args.length == 5) {
+            JavaRouterPeer.run(args[0], Integer.parseInt(args[1]), args[2], args[3], args[4]);
         } else {
             new JavaComparison(
                             args[0],
@@ -128,6 +131,7 @@ public final class JavaComparison {
                             measured.seconds,
                             socket.options().sendHwm(),
                             measured.appliedHwm,
+                            windowCpuSeconds,
                             measured.inflight.metrics()));
         }
     }
@@ -173,6 +177,7 @@ public final class JavaComparison {
             throws Exception {
         long start = System.nanoTime();
         long end = start + Duration.ofSeconds(duration).toNanos();
+        var cpuSeconds = Comparison.cpuSecondsUntil(end);
         long appliedHwm = context.coreHwmBudgetSnapshot().totalAppliedHwmBytes();
         boolean isRequest = mode.equals("request");
         OperationSubmitter submitter =
@@ -207,6 +212,7 @@ public final class JavaComparison {
                         System::nanoTime);
         submitted += result.submitted;
         peak = Math.max(peak, result.peak);
+        windowCpuSeconds = cpuSeconds.join();
         return result;
     }
 

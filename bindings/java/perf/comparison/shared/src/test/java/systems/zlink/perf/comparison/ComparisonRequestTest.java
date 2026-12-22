@@ -3,12 +3,34 @@ package systems.zlink.perf.comparison;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.sun.management.OperatingSystemMXBean;
+
+import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 
 import org.junit.jupiter.api.Test;
 
 final class ComparisonRequestTest {
+    @Test
+    void cpuSecondsStopAtTheEndOfTheWindow() {
+        long end = System.nanoTime() + 200_000_000L;
+        long before = processCpuNanos();
+        var cpuSeconds = Comparison.cpuSecondsUntil(end);
+        while (!cpuSeconds.isDone()) Thread.onSpinWait();
+        assertTrue(System.nanoTime() >= end, "the end value was read before the window ended");
+        double atEnd = (processCpuNanos() - before) / 1e9;
+        long drain = System.nanoTime() + 200_000_000L;
+        while (System.nanoTime() < drain) Thread.onSpinWait();
+        double measured = cpuSeconds.join();
+        assertTrue(measured > 0 && measured <= atEnd, measured + " of " + atEnd + " CPU s");
+    }
+
+    private static long processCpuNanos() {
+        return ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class).getProcessCpuTime();
+    }
+
     @Test
     void reusesRequestWithoutChangingJsonAcrossPhases() throws Exception {
         String payload = Comparison.payload(1024);

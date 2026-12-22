@@ -21,12 +21,19 @@ import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
 final class Comparison {
+    private static final OperatingSystemMXBean PROCESS =
+            ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class);
+
     static final ObjectMapper JSON =
             JsonMapper.builder()
                     .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
@@ -295,6 +302,7 @@ final class Comparison {
             double seconds,
             long sendHwm,
             long appliedHwm,
+            double cpuSeconds,
             Map<String, Object> metrics) {
         return Map.ofEntries(
                 Map.entry("mode", mode),
@@ -309,6 +317,7 @@ final class Comparison {
                 Map.entry("measuredSeconds", seconds),
                 Map.entry("sendHwmBytes", sendHwm),
                 Map.entry("appliedHwmBytes", appliedHwm),
+                Map.entry("sourceCpuSeconds", cpuSeconds),
                 Map.entry("errors", 0),
                 Map.entry("metrics", metrics),
                 Map.entry(
@@ -316,25 +325,96 @@ final class Comparison {
                         mode.equals("send") ? "send-admission" : "typed-echo"));
     }
 
-    /** Counts validated operations and enforces the reset and stop barriers. */
+    /**
+     * CPU seconds this process uses from now until {@code end} on the {@link System#nanoTime}
+     * clock. Like the Framework perf sampler, another thread reads the end value when the scheduled
+     * window ends, so the drain after the window is not included.
+     */
+    static CompletableFuture<Double> cpuSecondsUntil(long end) {
+        long begin = PROCESS.getProcessCpuTime();
+        return CompletableFuture.supplyAsync(
+                () -> (PROCESS.getProcessCpuTime() - begin) / 1e9,
+                CompletableFuture.delayedExecutor(end - System.nanoTime(), TimeUnit.NANOSECONDS));
+    }
+
+    /**
+     * Ends the process and leaves the reason on stderr. The receive thread can be blocked in a
+     * receive when a worker fails, so every failure of a serving target ends the process here.
+     */
+    static void endProcess(Throwable reason) {
+        reason.printStackTrace();
+        System.exit(1);
+    }
+
+    /** Which target thread parses, validates and answers a message. */
+    enum Handling {
+        RECEIVE_THREAD("receive-thread", 0),
+        WORKERS("workers", Runtime.getRuntime().availableProcessors());
+
+        /** The Framework's default Application job queue limit for each CPU. */
+        private static final int QUEUE_LIMIT_PER_WORKER = 128;
+
+        final String label;
+        final int workers;
+
+        Handling(String label, int workers) {
+            this.label = label;
+            this.workers = workers;
+        }
+
+        /** The most messages that can be received but not completely handled. */
+        int queueLimit() {
+            return QUEUE_LIMIT_PER_WORKER * workers;
+        }
+
+        static Handling of(String label) {
+            for (Handling handling : values()) {
+                if (handling.label.equals(label)) return handling;
+            }
+            throw new IllegalArgumentException("unknown target handling: " + label);
+        }
+    }
+
+    /** Messages completely handled by one thread. */
+    static final class Tally {
+        long handled;
+    }
+
+    /**
+     * Enforces the start, reset and stop barriers. Only the receive thread calls {@link #control}
+     * and {@link #settle}, and only while no message is being handled. Worker threads read the
+     * phase and the stream count between those calls, so this state needs no lock.
+     */
     static final class PeerWindow {
-        private final OperatingSystemMXBean cpu =
-                ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class);
         private final int payloadSize;
         final String runId;
+        final Handling handling;
         int streams;
         String phase = "warmup";
-        private long total;
-        private long measured;
+        private final List<Tally> tallies = new ArrayList<>();
+        private long warmupTotal;
         private long start;
         private long cpuStart;
         private long appliedHwm;
         private long expected;
         private Runnable acknowledge;
 
-        PeerWindow(int payloadSize, String runId) {
+        PeerWindow(int payloadSize, String runId, Handling handling) {
             this.payloadSize = payloadSize;
             this.runId = runId;
+            this.handling = handling;
+        }
+
+        /** Registers the count of one handling thread, before that thread starts. */
+        Tally tally() {
+            var tally = new Tally();
+            tallies.add(tally);
+            return tally;
+        }
+
+        /** Whether a reset or stop still waits for the operations it names. */
+        boolean barrierPending() {
+            return acknowledge != null;
         }
 
         void control(String text, Runnable reply) {
@@ -360,13 +440,9 @@ final class Comparison {
             }
         }
 
-        void validated() {
-            total++;
-            if (phase.equals("measured")) measured++;
-        }
-
         Map<String, Object> settle(LongSupplier sendHwm, Context context) {
             if (acknowledge == null) return null;
+            long total = tallies.stream().mapToLong(tally -> tally.handled).sum();
             if (total > expected)
                 throw new IllegalStateException(
                         "target validated more operations than source submitted");
@@ -374,32 +450,30 @@ final class Comparison {
             Map<String, Object> result = null;
             if (phase.equals("warmup")) {
                 phase = "measured";
-                cpuStart = cpu.getProcessCpuTime();
+                warmupTotal = total;
+                cpuStart = PROCESS.getProcessCpuTime();
                 start = System.nanoTime();
                 appliedHwm = context.coreHwmBudgetSnapshot().totalAppliedHwmBytes();
             } else {
                 double seconds = (System.nanoTime() - start) / 1e9;
+                long measured = total - warmupTotal;
                 long bytes = measured * payloadSize;
-                result =
-                        Map.of(
-                                "sendHwmBytes",
-                                sendHwm.getAsLong(),
-                                "appliedHwmBytes",
-                                appliedHwm,
-                                "peerMeasurementSeconds",
-                                seconds,
-                                "peerCpuCores",
-                                (cpu.getProcessCpuTime() - cpuStart) / 1e9 / seconds,
-                                "peerFramesReceived",
-                                measured,
-                                "peerFramesTotal",
-                                total,
-                                "peerBytesReceived",
-                                bytes,
-                                "peerFramesPerSecond",
-                                measured / seconds,
-                                "peerBytesPerSecond",
-                                bytes / seconds);
+                result = new LinkedHashMap<>();
+                result.put("sendHwmBytes", sendHwm.getAsLong());
+                result.put("appliedHwmBytes", appliedHwm);
+                result.put("peerMeasurementSeconds", seconds);
+                result.put(
+                        "peerCpuCores", (PROCESS.getProcessCpuTime() - cpuStart) / 1e9 / seconds);
+                result.put("peerFramesReceived", measured);
+                result.put("peerFramesTotal", total);
+                result.put("peerBytesReceived", bytes);
+                result.put("peerFramesPerSecond", measured / seconds);
+                result.put("peerBytesPerSecond", bytes / seconds);
+                result.put("targetHandling", handling.label);
+                result.put("targetWorkers", handling.workers);
+                result.put(
+                        "targetQueueLimit",
+                        handling == Handling.WORKERS ? handling.queueLimit() : null);
             }
             acknowledge.run();
             acknowledge = null;
