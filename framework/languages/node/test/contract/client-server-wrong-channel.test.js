@@ -14,6 +14,9 @@ const {
   closeMessages
 } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
 const {
+  ZLinkNodeBackendAdapterFactory
+} = require('../../packages/framework/dist/runtime/backend/node/node-backend-adapter-factory');
+const {
   ZLinkDispatchErrorReporter
 } = require('../../packages/framework/dist/runtime/channels/dispatch-error-reporter');
 
@@ -276,6 +279,16 @@ test('Unexpected envelope kind follows unified reply-route-remains rule (Protoco
 });
 
 test('Live wrong-channel request keeps connection open and logs actual sender_rid and sender_address', async () => {
+  const monitors = [];
+  const backendAdapterFactory = new ZLinkNodeBackendAdapterFactory();
+  const monitoring = backendAdapterFactory.createMonitoringAdapter();
+  backendAdapterFactory.createMonitoringAdapter = () => ({
+    openSocketMonitor(socket) {
+      const monitor = monitoring.openSocketMonitor(socket);
+      monitors.push(monitor);
+      return monitor;
+    }
+  });
   capturedLogs.length = 0;
   const registration = framework.createFrameworkRegistration({
     channels: {
@@ -294,8 +307,15 @@ test('Live wrong-channel request keeps connection open and logs actual sender_ri
       }
     }
   });
-  const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
+  const host = new framework.ZLinkFrameworkRuntimeHost({ registration }, { backendAdapterFactory });
   await host.start();
+  // The Server logs 'unknown' until Core reports the peer. This handler runs after the Server's own.
+  const peerKnown = new Promise((resolve) => {
+    for (const monitor of monitors)
+      monitor.onEvent((event) => {
+        if (event.readyEdge && String(event.routingId) === 'live-client-rid') resolve();
+      });
+  });
   const ctx = zlink.createContext();
   const dealer = zlink.createDealerSocket(ctx);
   dealer.options.linger = 0;
@@ -306,6 +326,7 @@ test('Live wrong-channel request keeps connection open and logs actual sender_ri
   try {
     const endpoint = host.channelRuntime.clientServerServerSocket('orders').lastEndpoint;
     dealer.connect(endpoint);
+    await peerKnown;
 
     const requestOnce = async (channelName, correlationId, n) => {
       const parts = encodeChannelEnvelopeParts(
