@@ -10,10 +10,11 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "framework/perf/runner"))
-from results import attach_binding_comparison, read_binding_result
+from results import BOUNDS, aggregate, attach_binding_comparison, read_binding_result, write_json
 import runner
 
 TOOLS = ROOT / "bindings/perf/comparison"
@@ -93,6 +94,72 @@ class BindingComparisonTests(unittest.TestCase):
                     runner.main(argv)
                 build.assert_not_called()
                 self.assertFalse(output.exists())
+
+    def test_deferred_attachment_matches_immediate_aggregation(self):
+        observation = self.result()
+        self.output.write_text(json.dumps(observation))
+        binding = self.read(observation)
+        config = {"language": "cpp", "runId": RUN_ID, "cellId": CELL_ID, "configHash": "h",
+                  "scenario": "stream-clientserver-comparison", "mode": "send",
+                  "workload": {"payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": 2,
+                               "durationSeconds": 5}, "topology": "clientserver"}
+        metrics = {"messages.sent": "1", "messages.completed": "1", "messages.failed": "0",
+                   "messages.timeout": "0", "messages.cancelled": "0", "messages.inflightAtEnd": "0",
+                   "errors.byKind": {}, "errors.harness": {}, "errors.language": {},
+                   "throughput.messagesPerSec": 0.2, "throughput.megabytesPerSec": 0.2 * 1024 / 1048576}
+        for direction in ("request", "send", "reply", "event"):
+            metrics["applicationMessages." + direction] = "1" if direction == "send" else "0"
+            metrics["applicationPayloadBytes." + direction] = "1024" if direction == "send" else "0"
+        original = {"schemaVersion": 2, "runId": RUN_ID, "cellId": CELL_ID, "configHash": "h",
+                    "role": "channel", "roleInstance": 0, "resetSeq": "1", "phase": "complete",
+                    "window": {"startTicks": "0", "endTicks": "5000000000", "measuredSeconds": 5},
+                    "metrics": metrics, "histograms": {"latencyMs": {
+                        "unit": "ms", "ticksUnit": "ns", "bounds": BOUNDS, "counts": ["1"] + ["0"] * (len(BOUNDS) - 1),
+                        "overflow": "0", "count": "1", "sumNs": "0", "maxNs": "0",
+                        "percentileMethod": "nearest-rank-bucket-upper-bound-capped-by-max"}},
+                    "nullReasons": {}, "provenance": {"pid": 100}, "clock": {}}
+        immediate = self.folder / "immediate"
+        immediate.mkdir()
+        write_json(immediate / "server.json", original)
+        expected = aggregate(immediate, config, [], ["server.json"], [], ["server.json"], binding=binding)
+        root = self.folder / "framework"
+        cell = root / CELL_ID
+        cell.mkdir(parents=True)
+        write_json(root / "index.json", {"cells": [{"resultFile": CELL_ID + "/result.json"}]})
+        write_json(cell / "config.json", config)
+        write_json(cell / "server.json", original)
+        write_json(cell / "deferred-aggregation.json", {"clientFiles": [], "serverFiles": ["server.json"],
+                   "issues": [], "owners": ["server.json"], "aggregation": "echo"})
+        deferred = aggregate(cell, config, [], ["server.json"], [], ["server.json"], deferred=True)
+        self.assertTrue(deferred["bindingComparisonDeferred"])
+        self.assertNotIn("bindingComparison", deferred)
+        for key in ("runId", "cellId"):
+            with self.subTest(key=key):
+                self.output.write_text(json.dumps(observation | {key: "different"}))
+                before = (cell / "result.json").read_bytes()
+                with self.assertRaisesRegex(ValueError, key):
+                    runner.main(["--attach-binding-result", str(root), "--binding-result", str(self.output)])
+                self.assertEqual((cell / "result.json").read_bytes(), before)
+                self.assertFalse((cell / "result.deferred.json").exists())
+        self.output.write_text(json.dumps(observation))
+        self.assertEqual(runner.main(["--attach-binding-result", str(root), "--binding-result", str(self.output)]), 0)
+        actual = json.loads((cell / "result.json").read_text())
+        self.assertEqual(actual, expected)
+        self.assertEqual(json.loads((cell / "result.deferred.json").read_text()), deferred)
+        self.assertEqual(json.loads((cell / "summary.json").read_text())["bindingComparison"],
+                         expected["bindingComparison"])
+
+    def test_defer_option_is_comparison_only_and_exclusive(self):
+        common = ["single", "--language", "cpp", "--perf-dir", str(self.folder),
+                  "--scenario", "stream-clientserver-comparison", "--mode", "send",
+                  "--logical-streams", "2", "--payload-size", "1024",
+                  "--warmup-seconds", "2", "--duration-seconds", "5"]
+        self.assertTrue(runner.options(common + ["--defer-binding-comparison"]).defer_binding_comparison)
+        for argv in (common, common + ["--defer-binding-comparison", "--binding-result", str(self.output)],
+                     ["single", "--language", "cpp", "--perf-dir", str(self.folder),
+                      "--scenario", "stream-clientserver-echo", "--defer-binding-comparison"]):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                runner.options(argv)
 
     def test_binding_processes_receive_framework_identity(self):
         args = self.args()
@@ -315,6 +382,18 @@ class BindingComparisonTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 driver.main()
         self.assertEqual(self.output.read_text(), "existing")
+
+    def test_dotnet_comparison_uses_the_channel_role_gc(self):
+        # Microsoft.NET.Sdk.Web turns server GC on by default; the console comparison must ask for it.
+        channel = ElementTree.parse(ROOT / "framework/languages/dotnet/perf/ZLink.Framework.Perf.ChannelServer"
+                                    / "ZLink.Framework.Perf.ChannelServer.csproj").getroot()
+        binding = ElementTree.parse(ROOT / "bindings/dotnet/perf/comparison/Zlink.BindingComparison.csproj").getroot()
+
+        def server_gc(project):
+            declared = project.findtext("PropertyGroup/ServerGarbageCollection")
+            return project.get("Sdk") == "Microsoft.NET.Sdk.Web" if declared is None else declared.strip().lower() == "true"
+
+        self.assertEqual(server_gc(channel), server_gc(binding))
 
 
 if __name__ == "__main__":
