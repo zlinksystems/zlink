@@ -52,17 +52,19 @@ if [[ "$language" == node ]]; then
   peer_binary="$root/bindings/node/perf/comparison/peer.js"
 fi
 mkdir -p "$output_dir"
+read -r warmup duration < <(cd "$root/framework/perf/runner" && python3 -c \
+  'import scenarios as s; print(s.STREAM_COMPARISON_WARMUP_SECONDS, s.STREAM_COMPARISON_DURATION_SECONDS)')
 for mode in send request; do
   for payload in 1024 4096; do
     cell_identity="$(python3 "$root/framework/perf/runner/runner.py" single "$@" --language "$language" \
       --perf-dir "$perf_dir" --scenario stream-clientserver-comparison \
       --mode "$mode" --payload-size "$payload" --logical-streams "$streams" \
-      --warmup-seconds 2 --duration-seconds 5 --run-id "$run_id" --print-cell-identity)"
+      --warmup-seconds "$warmup" --duration-seconds "$duration" --run-id "$run_id" --print-cell-identity)"
     cell_id="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["cellId"])' <<< "$cell_identity")"
     python3 "$script_dir/run_cell.py" --language "$language" \
       --launcher "$launcher" --peer-binary "$peer_binary" --binary "$binary" --build-provenance "$sidecar" \
       --mode "$mode" --payload-size "$payload" --concurrency "$streams" \
-      --warmup-seconds 2 --duration-seconds 5 \
+      --warmup-seconds "$warmup" --duration-seconds "$duration" \
       --run-id "$run_id" --cell-id "$cell_id" \
       --output "$output_dir/$language-$mode-$payload.json"
   done

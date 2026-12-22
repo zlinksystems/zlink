@@ -917,6 +917,9 @@ baseline과 별도 결과를 만들며, 한 실행에서 언어 하나와 mode �
 - **Kotlin의 source와 target은 Kotlin 프로그램이고, 두 process가 같은 Java binding 빌드를 쓴다.**
   Kotlin에는 별도 binding이 없고, Kotlin Framework도 Java Framework core와 Java binding 위에서
   동작하기 때문이다(`zlink-framework-kotlin`의 `api(project(":zlink-framework-core"))`).
+- **준비 시간은 더 늘려도 처리량이 달라지지 않을 만큼 길게 둔다.** .NET·Java·Kotlin의 Framework는 준비 2초로는
+  JIT가 끝나지 않아 12초까지 처리량이 1.4~1.8배로 올랐고, binding은 거의 그대로였다. 준비가 짧으면 비율에
+  JIT 비용이 섞인다. 다섯 언어와 두 측정이 같은 값을 쓴다.
 - **Request는 reply를 기다리지 않고 다음 request를 낸다(§4.3).** Reply를 기다리면 동시 미완료 수가 logical
   stream 수에 묶여, 처리 능력 대신 harness가 정한 동시 수를 재게 되기 때문이다. 동시 미완료 수는 두
   측정의 admission과 완료 속도가 정하므로 서로 다를 수 있다. 측정 구간의 최댓값과 시간 가중 평균을 두

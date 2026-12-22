@@ -917,6 +917,10 @@ It creates no separate executable, CLI scenario, result or second completion cou
 Its question, roles, per-language public calls, completion, Store and null conditions all refer to
 that same §10.7 cell.
 
+The warmup is long enough that a longer one no longer changes the throughput. With 2 seconds, the .NET, Java, and Kotlin
+Frameworks were still being compiled: their throughput rose 1.4 to 1.8 times by 12 seconds, while the binding hardly
+changed. A short warmup would mix that cost into the ratio. All five languages and both measurements use the same value.
+
 The binding target of `stream-clientserver-comparison` runs one of the two structures below, fixed per language and
 mode. The Framework handles received messages on several threads. If the binding target handled them on one thread,
 that thread would fill up first, and the difference between the two measurements would mix the cost of the Framework
