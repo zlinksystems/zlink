@@ -78,6 +78,50 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
                 stored
             );
 
+    /// <summary>Writes an authority this host owns and records the stored snapshot.</summary>
+    internal async ValueTask<ZLinkAuthorityCompareExchangeResult> CompareExchangeAuthorityAsync(
+        IZLinkLocationRepository store,
+        ZLinkAuthorityKey key,
+        string expectedStoreVersion,
+        ZLinkAuthorityMutation mutation,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!ZLinkAuthorityKeyCodec.TryDecodeSpot(key, out _))
+            return await ActorOwnership
+                .CompareExchangeAuthorityAsync(
+                    store,
+                    key,
+                    expectedStoreVersion,
+                    mutation,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        var result = await store
+            .CompareExchangeAuthorityAsync(key, expectedStoreVersion, mutation, cancellationToken)
+            .ConfigureAwait(false);
+        if (result is ZLinkAuthorityCompareExchangeResult.Stored stored)
+            await RecordAuthorityWriteAsync(key, stored.Snapshot).ConfigureAwait(false);
+        return result;
+    }
+
+    /// <summary>Reads and records an authority after the reply of this host's write was lost.</summary>
+    internal async ValueTask<ZLinkAuthorityReadResult> ReadBackAuthorityAsync(
+        IZLinkLocationRepository store,
+        ZLinkAuthorityKey key,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!ZLinkAuthorityKeyCodec.TryDecodeSpot(key, out _))
+            return await ActorOwnership
+                .ReadBackAuthorityAsync(store, key, cancellationToken)
+                .ConfigureAwait(false);
+        var result = await store.ReadAuthorityAsync(key, cancellationToken).ConfigureAwait(false);
+        if (result is ZLinkAuthorityReadResult.Found found)
+            await RecordAuthorityWriteAsync(key, found.Snapshot).ConfigureAwait(false);
+        return result;
+    }
+
     internal ZLinkLocationOwnerToken OwnerToken => _runtime.AdmissionOwnerToken;
 
     internal bool IsOwnerAdmissionOpen => _runtime.IsOwnerAdmissionOpen;

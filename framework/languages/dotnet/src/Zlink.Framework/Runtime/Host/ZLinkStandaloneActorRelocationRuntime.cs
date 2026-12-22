@@ -2531,14 +2531,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     ),
                 async () =>
                 {
-                    var steady = await coordinator
+                    await coordinator
                         .NormalizeSteadyAsync(stage.Envelope, owner, cancellationToken)
-                        .ConfigureAwait(false);
-                    await runtime
-                        .RecordAuthorityWriteAsync(
-                            stage.Envelope.Participants.Single().AuthorityKey,
-                            steady
-                        )
                         .ConfigureAwait(false);
                 },
                 cancellationToken,
@@ -2575,7 +2569,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 stage.TargetAuthority.NodeRid,
                 stage.TargetAuthority.NodeGeneration,
                 targetOwner
-            )
+            ),
+            runtime.LocationLifecycle
         );
         var durable = await progress
             .ReadAsync(stage.Envelope, targetOwner, cancellationToken)
@@ -2699,6 +2694,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                                 stage.ActorState,
                                 stage.TargetAuthority.MeshName,
                                 stage.Envelope.AggregateId.ToString("N"),
+                                found.Snapshot,
                                 cancellationToken
                             )
                             .ConfigureAwait(false);
@@ -4097,6 +4093,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                         actorState,
                         targetAuthority.MeshName,
                         handoffId,
+                        progress.Authority,
                         cancellationToken
                     ),
                 async () =>
@@ -4110,13 +4107,8 @@ internal sealed partial class ZLinkFrameworkRuntime
 
         async ValueTask NormalizeAndFinishAsync()
         {
-            var steady = await coordinator
+            await coordinator
                 .NormalizeSteadyAsync(relocationIdentity, targetOwner, cancellationToken)
-                .ConfigureAwait(false);
-            await RecordAuthorityWriteAsync(
-                    relocationIdentity.Participants.Single().AuthorityKey,
-                    steady
-                )
                 .ConfigureAwait(false);
             finishTargetStage?.Invoke();
             actorState.Handoff.Complete(handoffId);
@@ -4144,7 +4136,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                 targetAuthority.NodeRid,
                 targetAuthority.NodeGeneration,
                 targetOwner
-            )
+            ),
+            LocationLifecycle
         );
 
     private ZLinkLocationOwnerToken RequireStandaloneActorTargetOwner() =>

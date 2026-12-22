@@ -2149,6 +2149,9 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         var authorityStore =
             registration.Locations.ResolveStore()
             ?? throw new ZLinkConfigurationException("Location Store is not registered.");
+        var locations =
+            runtime.LocationLifecycle
+            ?? throw new ZLinkConfigurationException("The target owner lease is not established.");
         var targetOwner = StageOwner(stage);
         var targetDescriptor = new ZLinkMeshNodeDescriptorKey(
             stage.TargetMeshName,
@@ -2193,9 +2196,13 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 )
             )
             {
-                // An earlier attempt normalized this row and lost the reply.
-                await runtime
-                    .RecordAuthorityWriteAsync(participant.AuthorityKey, authority)
+                // An earlier attempt normalized this row without receiving the reply.
+                await locations
+                    .ReadBackAuthorityAsync(
+                        authorityStore,
+                        participant.AuthorityKey,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
                 continue;
             }
@@ -2217,8 +2224,9 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     )
                     .ConfigureAwait(false);
 
-            var result = await authorityStore
+            var result = await locations
                 .CompareExchangeAuthorityAsync(
+                    authorityStore,
                     participant.AuthorityKey,
                     authority.StoreVersion,
                     new ZLinkAuthorityMutation.Put(
@@ -2234,15 +2242,12 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            if (result is not ZLinkAuthorityCompareExchangeResult.Stored stored)
+            if (result is not ZLinkAuthorityCompareExchangeResult.Stored)
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.Unavailable,
                     $"SPOT '{stage.Spot.Activation.SpotId}' steady authority normalization conflicted.",
                     ZLinkRetryAdvice.RetryAfterBackoff
                 );
-            await runtime
-                .RecordAuthorityWriteAsync(participant.AuthorityKey, stored.Snapshot)
-                .ConfigureAwait(false);
         }
     }
 
