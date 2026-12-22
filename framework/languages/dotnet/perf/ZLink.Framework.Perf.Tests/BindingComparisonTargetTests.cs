@@ -197,7 +197,7 @@ public sealed class BindingComparisonTargetTests
                                 Interlocked.Increment(ref received);
                             return ok;
                         },
-                        (message, ticks) => handle(message, () => peer.Handle(message, ticks)),
+                        message => handle(message, () => peer.Handle(message)),
                         workers,
                         () => { }
                     ),

@@ -105,8 +105,9 @@ internal sealed class RouterPeer(
     private static int QueueLimit(int workers) => MessagesPerWorker * workers;
 
     // Checks one workload message and answers it. Both structures call this and nothing else.
-    internal void Handle(Received received, string? receivedTicks)
+    internal void Handle(Received received)
     {
+        var receivedTicks = mode == "request" ? Comparison.Ticks() : null;
         if (streams == 0 || (received.ReplyToken is not null) != (mode == "request"))
             throw new InvalidDataException("unexpected workload operation kind");
         var request = Comparison.Decode<EchoRequest>(received.Parts.Single());
@@ -123,7 +124,7 @@ internal sealed class RouterPeer(
     // Receives until the source stops the run. Zero workers handles each message on this thread.
     internal (long Total, long Measured) Serve(
         Func<Received, bool> receive,
-        Action<Received, string?> handle,
+        Action<Received> handle,
         int workers,
         Action measurementStarted
     )
@@ -135,9 +136,9 @@ internal sealed class RouterPeer(
         return ReceiveUntilStop(
             receive,
             received,
-            (message, ticks) =>
+            message =>
             {
-                handle(message, ticks);
+                handle(message);
                 handled++;
                 return message;
             },
@@ -148,7 +149,7 @@ internal sealed class RouterPeer(
 
     private (long Total, long Measured) ServeWithWorkers(
         Func<Received, bool> receive,
-        Action<Received, string?> handle,
+        Action<Received> handle,
         int workers,
         Action measurementStarted
     )
@@ -160,9 +161,7 @@ internal sealed class RouterPeer(
             // Wakes the receiving thread directly; the workers can occupy every pool thread.
             new() { SingleReader = true, AllowSynchronousContinuations = true }
         );
-        var work = Channel.CreateUnbounded<(Received Message, string? Ticks)>(
-            new() { SingleWriter = true }
-        );
+        var work = Channel.CreateUnbounded<Received>(new() { SingleWriter = true });
         for (int i = 0; i < envelopes.Length; i++)
             empty.Writer.TryWrite(envelopes[i] = Received.Create());
         var counts = new WorkerCount[workers];
@@ -175,9 +174,9 @@ internal sealed class RouterPeer(
         var result = ReceiveUntilStop(
             receive,
             TakeEmpty(),
-            (message, ticks) =>
+            message =>
             {
-                work.Writer.TryWrite((message, ticks));
+                work.Writer.TryWrite(message);
                 return TakeEmpty();
             },
             WaitUntilAllHandled,
@@ -192,9 +191,9 @@ internal sealed class RouterPeer(
         {
             try
             {
-                await foreach (var (message, ticks) in work.Reader.ReadAllAsync())
+                await foreach (var message in work.Reader.ReadAllAsync())
                 {
-                    handle(message, ticks);
+                    handle(message);
                     counts[worker].Handled++;
                     empty.Writer.TryWrite(message);
                 }
@@ -235,7 +234,7 @@ internal sealed class RouterPeer(
     private (long Total, long Measured) ReceiveUntilStop(
         Func<Received, bool> receive,
         Received received,
-        Func<Received, string?, Received> dispatch,
+        Func<Received, Received> dispatch,
         Func<long> waitUntilAllHandled,
         Action measurementStarted
     )
@@ -244,11 +243,10 @@ internal sealed class RouterPeer(
         (string Command, long Total, RoutingId Route, ReplyToken Token)? barrier = null;
         while (receive(received))
         {
-            var receivedTicks = mode == "request" ? Comparison.Ticks() : null;
             bool isControl = received.FirstPart().AsReadOnlySpan().StartsWith("!"u8);
             if (!isControl)
             {
-                received = dispatch(received, receivedTicks);
+                received = dispatch(received);
                 if (barrier is null)
                     continue;
             }
