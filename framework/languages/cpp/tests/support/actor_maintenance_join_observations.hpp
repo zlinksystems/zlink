@@ -135,7 +135,7 @@ struct observations_t
     std::vector<std::size_t> handled_completion_counts;
     bool hold_replay_prefix = false;
     bool replay_prefix_entered = false;
-    bool release_replay_prefix = false;
+    fw::task_completion_source_t<void> release_replay_prefix;
     std::shared_ptr<native_handoff_hold_t> native_handoff_hold;
     fw::task_completion_source_t<void> joined_send_captured;
     struct joined_admission_batch_t
