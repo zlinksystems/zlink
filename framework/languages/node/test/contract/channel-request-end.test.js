@@ -67,7 +67,7 @@ function start(
   const controller = new AbortController();
   const completion = deferred();
   const admission = deferred();
-  const state = { traces: [], codecs: 0, closes: 0 };
+  const state = { traces: [], codecs: 0, closes: 0, admissions: 0 };
   const serializer = {
     contentType: CONTENT_TYPE,
     serialize: (value) =>
@@ -112,7 +112,11 @@ function start(
       TIMEOUT_MS,
       signalled ? controller.signal : undefined,
       undefined,
-      onAdmitted
+      onAdmitted &&
+        (() => {
+          state.admissions += 1;
+          onAdmitted();
+        })
     );
   const request = yielded ? mapZLinkRequestReply(submit()) : createZLinkRequest(submit);
   const caller = request.then(
@@ -142,6 +146,7 @@ function start(
     controller,
     completion,
     admission,
+    request,
     caller,
     admitted,
     unhandled,
@@ -372,3 +377,41 @@ test('a finished admission is not resolved again by the reply', async (t) => {
   await f.settled({ trace: 'succeeded' });
   assert.deepEqual(repeated, []);
 });
+
+// client-server-hot-path-cost.test.js counts the admission of a waiting request.
+for (const signalled of [false, true]) {
+  test(`accepted request ${signalled ? 'with' : 'without'} a signal reports its admission once`, async (t) => {
+    const f = start(t, SubmitResult.Ok, { signalled });
+    assert.equal(f.state.admissions, 1, 'the admission is reported during the submit');
+    f.reply();
+    assert.deepEqual((await f.caller).value, { answer: 42 });
+    assert.equal((await f.admitted).value, 'admitted');
+    await f.settled({ trace: 'succeeded' });
+    assert.equal(f.state.admissions, 1);
+  });
+}
+
+// The caller's admission stage fails first; the binding then succeeds late.
+const ADMISSION_FAILURES = {
+  'the binding rejects the admission': {
+    run: (f) => f.admission.reject(new zlink.SubmitError(SubmitResult.Terminated, 0)),
+    trace: 'shutdown',
+    admissions: 0
+  },
+  'the deadline ends the wait': { run: (f) => f.expire(), trace: 'failed', admissions: 1 }
+};
+for (const [name, { run, trace, admissions }] of Object.entries(ADMISSION_FAILURES)) {
+  test(`waiting request: a late success changes nothing after ${name}`, async (t) => {
+    const f = start(t, SubmitResult.Backpressured);
+    run(f);
+    const { error } = await f.caller;
+    assert.ok(error instanceof ZLinkFrameworkException);
+    assert.equal((await f.admitted).error, error);
+    assert.equal(f.state.admissions, 0);
+    f.admission.resolve();
+    f.reply();
+    await f.settled({ trace });
+    assert.equal(f.state.admissions, admissions, 'the binding reports at most one admission');
+    await assert.rejects(f.request.admitted, (late) => late === error);
+  });
+}
