@@ -351,9 +351,10 @@ internal static class ZLinkActorBoundSessionRelay
                 )
                 .ConfigureAwait(false);
         }
-        runtime.LogActorHandoff(
-            $"request_reply_direct actor={actorRef.ActorId} request_id={requestId} caller_node={sourceNodeRid}"
-        );
+        if (runtime.LogsActorMessages)
+            runtime.LogActorMessage(
+                $"request_reply_direct actor={actorRef.ActorId} request_id={requestId} caller_node={sourceNodeRid}"
+            );
         ZLinkFrameworkDebugLog.SpotDiscovery(
             $"actor_reply_no_bind_done actor={actorRef.ActorId} request_id={requestId}"
         );

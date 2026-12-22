@@ -252,12 +252,25 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             this
         );
 
-    internal void LogActorHandoff(string marker)
+    /// <summary>Logs a change of an Actor's place, or a failure on the way to one.</summary>
+    internal void LogActorHandoff(string marker) =>
+        WriteActorHandoffLog(LogLevel.Information, marker);
+
+    /// <summary>
+    /// Whether <see cref="LogActorMessage"/> writes anything. Callers ask first, so that a message
+    /// costs no string while the level is off.
+    /// </summary>
+    internal bool LogsActorMessages => _actorHandoffLogger?.IsEnabled(LogLevel.Debug) == true;
+
+    /// <summary>Logs one Actor message that took its normal way.</summary>
+    internal void LogActorMessage(string marker) => WriteActorHandoffLog(LogLevel.Debug, marker);
+
+    private void WriteActorHandoffLog(LogLevel level, string marker)
     {
         if (_actorHandoffLogger is not null)
             TelemetrySubmission.LogDiagnostic(
                 _actorHandoffLogger,
-                LogLevel.Information,
+                level,
                 null,
                 "{ActorHandoffMarker}",
                 marker

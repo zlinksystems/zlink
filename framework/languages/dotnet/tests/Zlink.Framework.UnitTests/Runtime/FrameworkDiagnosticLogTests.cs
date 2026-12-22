@@ -4,6 +4,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Contracts.Actors;
+using Zlink.Framework.Contracts.Handlers;
+using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Runtime.Host;
 
 namespace Zlink.Framework.UnitTests;
@@ -120,6 +123,128 @@ public sealed class FrameworkDiagnosticLogTests
             log.Message,
             StringComparison.Ordinal
         );
+    }
+
+    [Theory]
+    [InlineData(LogLevel.Information, 0)]
+    [InlineData(LogLevel.Debug, 5)]
+    public async Task Ordinary_actor_requests_log_only_at_debug(LogLevel minimum, int logged)
+    {
+        const string mesh = "actor-request-log";
+        var logger = new BlockingDiagnosticLogger<ZLinkFrameworkRuntime>(
+            "never blocks",
+            static _ => true
+        );
+        var builder = Host.CreateApplicationBuilder();
+        builder.Logging.ClearProviders();
+        builder.Logging.SetMinimumLevel(minimum);
+        builder.Logging.AddProvider(logger);
+        builder.Services.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options.UseTestLocationStore();
+            options
+                .AddRouteMesh(mesh)
+                .Listen("tcp://127.0.0.1:0")
+                .Objects()
+                .Server()
+                .AddEntrySpot<LoggedLobby>()
+                .AddActorFactory<LoggedActor, LoggedActorFactory>(
+                    "logged",
+                    static factory => factory.DisableRelocation()
+                );
+        });
+        using var host = builder.Build();
+        await host.StartAsync();
+        try
+        {
+            await host
+                .Services.GetRequiredService<IZLinkActorManager>()
+                .GetOrCreate("actor", "logged")
+                .InMesh(mesh)
+                .Async();
+            var actors = host.Services.GetRequiredService<IZLinkActorClient>();
+            await AskAsync();
+            MessageFlowDeliveryTests.WaitForDelivery();
+            var before = logger.Entries.Count;
+
+            for (var request = 0; request < 5; request++)
+                await AskAsync();
+
+            MessageFlowDeliveryTests.WaitForDelivery();
+            var entries = logger.Entries.Skip(before).ToArray();
+            Assert.DoesNotContain(entries, static entry => entry.Level >= LogLevel.Information);
+            // The same requests do reach the log at Debug, so the check above sees their path.
+            Assert.Equal(
+                logged,
+                entries.Count(static entry =>
+                    entry.Message.StartsWith("request_reply_direct ", StringComparison.Ordinal)
+                )
+            );
+
+            async Task AskAsync() =>
+                Assert.Equal(
+                    "answer",
+                    (
+                        await actors.RequestToActor("actor", new LoggedAsk()).Async<LoggedAnswer>()
+                    ).Text
+                );
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    public sealed record LoggedAsk;
+
+    public sealed record LoggedAnswer(string Text);
+
+    public sealed class LoggedLobby(IZLinkEntrySpotContext context) : IZLinkEntrySpot<LoggedActor>
+    {
+        public IZLinkEntrySpotContext Context { get; } = context;
+
+        public void Configure() => Context.Handlers.AddActorPacket<LoggedHandler, LoggedActor>();
+
+        public ValueTask OnJoinedActorAsync(
+            LoggedActor actor,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+
+        public ValueTask OnLeaveActorAsync(
+            LoggedActor actor,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+    }
+
+    public sealed class LoggedHandler
+        : IZLinkEntrySpotActorRequestHandler<LoggedLobby, LoggedActor, LoggedAsk, LoggedAnswer>
+    {
+        public ValueTask<LoggedAnswer> HandleAsync(
+            LoggedLobby spot,
+            LoggedActor actor,
+            IZLinkMessageContext context,
+            LoggedAsk request,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(new LoggedAnswer("answer"));
+    }
+
+    public sealed class LoggedActor(IZLinkActorContext context) : IZLinkActor
+    {
+        public IZLinkActorContext Context { get; } = context;
+    }
+
+    public sealed class LoggedActorFactory : IZLinkActorFactory<LoggedActor>
+    {
+        public ValueTask<LoggedActor> CreateAsync(
+            IZLinkActorContext context,
+            CancellationToken cancellationToken = default
+        ) => ValueTask.FromResult(new LoggedActor(context));
+
+        async ValueTask<IZLinkActor> IZLinkActorFactory.CreateAsync(
+            IZLinkActorContext context,
+            CancellationToken cancellationToken
+        ) => await CreateAsync(context, cancellationToken);
     }
 }
 

@@ -120,10 +120,8 @@ internal static class ZLinkActorMessageFollowDispatcher
             );
         }
 
-        if (route == ZLinkActorFrameRoute.MessageFollow)
-        {
-            runtime.LogActorHandoff($"message_follow_relay actor={frameActor.ActorId}");
-        }
+        if (route == ZLinkActorFrameRoute.MessageFollow && runtime.LogsActorMessages)
+            runtime.LogActorMessage($"message_follow_relay actor={frameActor.ActorId}");
 
         return route == ZLinkActorFrameRoute.MessageFollow;
     }
