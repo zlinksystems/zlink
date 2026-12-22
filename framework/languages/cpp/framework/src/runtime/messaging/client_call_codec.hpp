@@ -29,6 +29,13 @@ class client_call_codec_t
                      std::optional<std::string> source = std::nullopt,
                      std::string content_type = zlink::detail::json_profile::content_type) const;
 
+    envelope_header_t create_envelope_view (
+      message_kind_t kind,
+      std::string_view channel_name,
+      std::string_view message_name,
+      std::chrono::milliseconds timeout = std::chrono::milliseconds (0),
+      std::string_view content_type = zlink::detail::json_profile::content_type) const;
+
     message_parts_t encode_payload_parts (envelope_header_t &&header,
                                           serialized_payload_t serialized) const
     {

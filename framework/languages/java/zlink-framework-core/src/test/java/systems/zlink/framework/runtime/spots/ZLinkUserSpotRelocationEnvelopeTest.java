@@ -225,7 +225,8 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                         1_700_000_000_000L);
 
         assertArrayEquals(
-                hex.parseHex(v2Golden.path("framesHex").get(0).asText()),
+                ZLinkWireFiles.serviceRecord(
+                        hex.parseHex(v2Golden.path("framesHex").get(0).asText())),
                 ZLinkCanonicalRelocationProtocolTest.encodePrepare(prepare));
     }
 

@@ -121,7 +121,7 @@ int zlink::socket_poller_t::add_item (socket_base_t *socket_,
                                       short events_)
 {
     const item_t item = {socket_, fd_, user_data_, events_, false,
-                         false, false
+                         false, false, false
 #if defined ZLINK_POLL_BASED_ON_POLL
                          ,
                          -1
@@ -260,11 +260,14 @@ int zlink::socket_poller_t::rebuild ()
     _need_rebuild = false;
 
     bool socket_only = true;
+    size_t socket_wait_count = 0;
     for (items_t::iterator it = _items.begin (), end = _items.end ();
          it != end; ++it) {
         if (!waits_on (*it))
             continue;
         ++_pollset_size;
+        if (it->socket)
+            ++socket_wait_count;
         if (!it->socket)
             socket_only = false;
     }
@@ -301,19 +304,43 @@ int zlink::socket_poller_t::rebuild ()
 
         mailbox_t *const mailbox =
           static_cast<mailbox_t *> (it->socket->get_mailbox ());
+        // Keep 1-2 socket pollers (e.g. single-socket and data+completion pairs)
+        // on direct primary descriptors; switch multi-socket pollers (3+) to the
+        // shared coalescing signaler to avoid per-socket eventfd write storms.
+        const size_t shared_signaler_socket_threshold = 3;
+        if (socket_wait_count >= shared_signaler_socket_threshold) {
+            if (!ensure_socket_signaler () || !_socket_signaler->valid ()) {
+                const int saved_errno = errno ? errno : EMFILE;
+                unregister_socket_notifications ();
+                errno = saved_errno;
+                _need_rebuild = true;
+                return -1;
+            }
+            if (mailbox->add_signaler (_socket_signaler) != 0) {
+                const int saved_errno = errno;
+                unregister_socket_notifications ();
+                errno = saved_errno;
+                _need_rebuild = true;
+                return -1;
+            }
+            it->secondary_notification = true;
+            it->primary_notification = false;
+            _socket_signaler_active = true;
+            continue;
+        }
         {
             // Serialize the transfer of primary ACK ownership with EVENTS.
             socket_lifecycle_coordinator_t &lifecycle = it->socket->lifecycle_coordinator ();
             const socket_public_api_lock_scope_t turn (
               lifecycle, !lifecycle.public_api_sync_owned_by_current_thread ());
             it->primary_notification = mailbox->acquire_poller_notification ();
+            it->poller_notification_acquired = true;
         }
         if (it->primary_notification)
             continue;
 
         if (!ensure_socket_signaler () || !_socket_signaler->valid ()) {
             const int saved_errno = errno ? errno : EMFILE;
-            mailbox->release_poller_notification (false);
             unregister_socket_notifications ();
             errno = saved_errno;
             _need_rebuild = true;
@@ -321,7 +348,6 @@ int zlink::socket_poller_t::rebuild ()
         }
         if (mailbox->add_signaler (_socket_signaler) != 0) {
             const int saved_errno = errno;
-            mailbox->release_poller_notification (false);
             unregister_socket_notifications ();
             errno = saved_errno;
             _need_rebuild = true;
@@ -477,7 +503,8 @@ zlink::signaler_t *zlink::socket_poller_t::ensure_socket_signaler ()
 void zlink::socket_poller_t::unregister_socket_notification (item_t &item_)
 {
     if (!item_.socket
-        || (!item_.primary_notification && !item_.secondary_notification))
+        || (!item_.primary_notification && !item_.secondary_notification
+            && !item_.poller_notification_acquired))
         return;
 
     mailbox_t *const mailbox =
@@ -487,7 +514,10 @@ void zlink::socket_poller_t::unregister_socket_notification (item_t &item_)
         mailbox->remove_signaler (_socket_signaler);
         item_.secondary_notification = false;
     }
-    mailbox->release_poller_notification (item_.primary_notification);
+    if (item_.poller_notification_acquired) {
+        mailbox->release_poller_notification (item_.primary_notification);
+        item_.poller_notification_acquired = false;
+    }
     item_.primary_notification = false;
 }
 

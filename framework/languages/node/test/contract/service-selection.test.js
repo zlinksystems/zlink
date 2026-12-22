@@ -2,7 +2,6 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const {
-  ServiceDiscoveryRegistry,
   ServiceTopologyRegistry
 } = require('../../packages/framework/dist/internal');
 const {
@@ -31,20 +30,6 @@ function serviceNode(nodeRoutingId, weight) {
     pendingCapacityLimit: 10,
     activeCapacityUsed: 0,
     pendingCapacityUsed: 0
-  };
-}
-
-function clientServer(serverRoutingId, weight, state = 'serving', revision = 1n) {
-  return {
-    channelName: 'orders',
-    serverRoutingId,
-    lifecycleGeneration: 1n,
-    descriptorRevision: revision,
-    weight,
-    state,
-    securityIdentity: 'test',
-    effectiveMaxMessageBytes: 1024,
-    advertisedEndpoint: `tcp://${serverRoutingId}`
   };
 }
 
@@ -149,42 +134,11 @@ test('cycle selection materializes cumulative state only when candidates rebuild
   assert.equal(clears, 2);
 });
 
-test('ClientServer selection invalidates its cached eligible set on disconnect', () => {
-  const discovery = new ServiceDiscoveryRegistry();
-  assert.equal(discovery.admitClientServer(clientServer('server-a', 1), 'connection-a'), true);
-  assert.equal(discovery.admitClientServer(clientServer('server-b', 1), 'connection-b'), true);
-
-  // Populate the candidate cache before the state transition.
-  assert.equal(
-    discovery.selectClientServerConnection('orders')?.descriptor.serverRoutingId,
-    'server-a'
-  );
-  assert.equal(discovery.markClientServerDisconnected('orders', 'server-b', 'connection-b'), true);
-
-  assert.equal(
-    discovery.selectClientServerConnection('orders')?.descriptor.serverRoutingId,
-    'server-a'
-  );
-});
-
-test('ClientServer weighted selection preserves credit across membership changes', () => {
-  const discovery = new ServiceDiscoveryRegistry();
-  assert.equal(discovery.admitClientServer(clientServer('A', 100), 'connection-a'), true);
-  assert.equal(discovery.admitClientServer(clientServer('B', 300), 'connection-b'), true);
-
-  assert.equal(discovery.selectClientServerConnection('orders').descriptor.serverRoutingId, 'B');
-  assert.equal(discovery.admitClientServer(clientServer('C', 100), 'connection-c'), true);
-  assert.equal(discovery.selectClientServerConnection('orders').descriptor.serverRoutingId, 'A');
-});
-
 test('weighted selection falls back without precomputing a cycle proportional to large weights', () => {
-  const discovery = new ServiceDiscoveryRegistry();
-  assert.equal(discovery.admitClientServer(clientServer('A', 4_999), 'connection-a'), true);
-  assert.equal(discovery.admitClientServer(clientServer('B', 5_000), 'connection-b'), true);
-
-  const selected = Array.from(
-    { length: 8 },
-    () => discovery.selectClientServerConnection('orders').descriptor.serverRoutingId
-  );
+  const selection = new SmoothWeightedSelection(() => [
+    { id: 'A', value: 'A', weight: 4_999 },
+    { id: 'B', value: 'B', weight: 5_000 }
+  ]);
+  const selected = Array.from({ length: 8 }, () => selection.select());
   assert.deepEqual(selected, ['B', 'A', 'B', 'A', 'B', 'A', 'B', 'A']);
 });

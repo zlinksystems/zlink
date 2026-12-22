@@ -39,8 +39,7 @@ public final class ZLinkServiceMessageFollowWireCodec {
     }
 
     public Notice decode(byte[] encoded) {
-        var wire = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(encoded));
-        ZLinkServiceM6AWireCodec.validateRecord(wire, 1, -1);
+        var wire = ZLinkServiceM6AWireCodec.decodeRecord(ByteBuffer.wrap(encoded));
         if (!wire.hasMessageFollow()) {
             throw protocol("record is not a Message Follow notice");
         }

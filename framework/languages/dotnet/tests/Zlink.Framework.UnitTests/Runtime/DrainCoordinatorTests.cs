@@ -1788,10 +1788,10 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                 HasLocationRuntime = true,
                 MarkDraining = _ =>
                     throw new InvalidOperationException("marker publication failed"),
-                SealApplicationAdmissions = token =>
+                SealApplicationAdmissions = (token, remaining) =>
                 {
                     hostDeadlineToken = token;
-                    runtimeOperations.SealApplicationAdmissions(token);
+                    runtimeOperations.SealApplicationAdmissions(token, remaining);
                 },
                 CleanupOwner = token =>
                 {
@@ -3661,7 +3661,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                     return ValueTask.FromResult(!MarkerAlwaysFails);
                 },
                 RestoreServing: _ => ValueTask.FromResult(true),
-                SealApplicationAdmissions: cancellationToken =>
+                SealApplicationAdmissions: (cancellationToken, _) =>
                 {
                     LastSealCancellationToken = cancellationToken;
                     Events.Add("seal-admission");

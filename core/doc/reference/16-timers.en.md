@@ -30,7 +30,8 @@ after destruction).
 if running.
 
 **When to use.** Create one timer handle per independent schedule the application needs. Destroy
-it exactly once, and never while another thread is using the same handle.
+it exactly once, and never while another thread is calling `start`, `stop`, `recv`, or `destroy`
+on the same handle.
 
 ---
 
@@ -50,8 +51,10 @@ of fires before the timer stops itself (`0` means indefinite, until `stop` is ca
 **Return and errno.** Both return `zlink_config_result_t` — `ZLINK_CONFIG_OK` on success.
 
 **When to use.** Use a finite `repeat_count_` for a bounded one-shot or fixed-count schedule that
-needs no explicit stop; use `0` for an ongoing periodic timer and call `stop` when done. Neither
-call is safe to make concurrently with other operations on the same timer.
+needs no explicit stop; use `0` for an ongoing periodic timer and call `stop` when done.
+`start`, `stop`, and `recv` may be called concurrently on the same timer and are serialized
+internally (`stop` wakes a waiting `recv`). None of them may be called concurrently with
+`destroy`.
 
 ---
 
@@ -69,8 +72,9 @@ zlink_timer_recv(timer, &fire_count);
 **Return and errno.** `recv` returns `zlink_recv_result_t` — `ZLINK_RECV_OK` on success,
 `ZLINK_RECV_NO_DATA` (`EAGAIN`) when the timer has stopped with no fire event left to receive.
 
-**When to use.** Use `recv` for a synchronous, poll-style wait on a fire. It is not safe to call
-concurrently with other operations on the same timer. To integrate a timer into an existing event
+**When to use.** Use `recv` for a synchronous, poll-style wait on a fire. `start`, `stop`, and
+`recv` may be called concurrently on the same timer, but must not be called concurrently with
+`destroy`. To integrate a timer into an existing event
 loop alongside sockets and FDs, use `zlink_poller_add_timer` (Polling and pollers category) and drain with
 `zlink_timer_recv` once the poller reports it ready.
 

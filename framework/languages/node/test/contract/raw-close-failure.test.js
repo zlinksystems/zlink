@@ -191,6 +191,7 @@ test('channel registry retains a failed socket for subsequent disposal', async (
   const registry = new ZLinkChannelSocketRegistry(registration, {
     createDealerSocket: () => ({
       setChannelName() {},
+      setRoutingId() {},
       async dispose() { if (++attempts === 1) throw failure; }
     })
   }, {});
@@ -402,7 +403,7 @@ test('spot disposal rejects work while close is pending and shares close', async
 });
 
 for (const kind of ['client', 'fanout']) {
-  for (const stage of (kind === 'client' ? ['poller', 'monitor'] : ['monitor'])) {
+  for (const stage of ['monitor']) {
     test(`${kind} creation failure at ${stage} removes live connection and retains failed cleanup`, async () => {
       const registration = framework.createFrameworkRegistration({});
       registration.channels.set('work', { client: {}, subscriber: {}, subscriptions: [] });
@@ -414,12 +415,12 @@ for (const kind of ['client', 'fanout']) {
       const poller = { dispose() {} };
       const registry = new ZLinkChannelSocketRegistry(registration, {
         createDealerSocket() { return socket; }, createSubscriberSocket() { return socket; },
-        createReadablePoller() { if (stage === 'poller') throw failure; return poller; }
+        createReadablePoller() { return poller; }
       }, {}, { openSocketMonitor() { throw failure; } }, (error) => reported.push(error));
       assert.throws(() => kind === 'client'
-        ? registry.openClientServerConnection('work', 'broken', 'tcp://127.0.0.1:1', {})
+        ? registry.clientServerClientChannel('work')
         : registry.openFanoutSubscriberConnection('work', 'broken', 'tcp://127.0.0.1:1', {}), (error) => error === failure);
-      assert.equal(registry[inspectRuntime]().clientServerConnections, 0);
+      assert.equal(registry[inspectRuntime]().clientServerClients, 0);
       assert.equal(registry[inspectRuntime]().fanoutConnections, 0);
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(attempts, 1);

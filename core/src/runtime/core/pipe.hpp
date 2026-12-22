@@ -287,6 +287,7 @@ class pipe_t ZLINK_FINAL : public object_t,
     //  caller must release_lifetime_ref() after its last dereference.
     pipe_t *retain_peer_snapshot () const;
     bool is_session_pipe () const;
+    bool is_session_io_writer () const;
     void set_peer_routing_id (const unsigned char *data_, size_t size_);
     void set_peer_socket_type (int socket_type_);
     void set_inproc_socket_types (pipe_t *connector_, int connector_type_,

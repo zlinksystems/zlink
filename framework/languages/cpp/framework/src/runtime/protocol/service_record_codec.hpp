@@ -3,6 +3,7 @@
 
 #include "runtime/protocol/operation_reply.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/protocol/record_envelope.hpp"
 #include "service-wire-v1.pb.h"
 
 namespace zlink::framework::runtime::protocol
@@ -32,8 +33,18 @@ bool unsupported_service_hello_version (const service::v1::ServiceRecord &record
 bool parse_service_record_head (std::span<const std::uint8_t> head,
                                 service::v1::ServiceRecord &record);
 void validate_service_record (const service::v1::ServiceRecord &record,
-                              std::size_t frame_count,
                               std::optional<std::size_t> payload_bytes = std::nullopt);
+bool service_record_has_payload (const service::v1::ServiceRecord &record);
+
+void retain_service_reply_fields (std::vector<zlink::message_t> &parts);
+
+template <class Parts> std::vector<zlink::message_t> service_wire_parts (const Parts &parts)
+{
+    std::vector<zlink::message_t> wire;
+    wire.push_back (encode_record_parts (record_kind_t::service, parts));
+    return wire;
+}
+
 zlink::message_t encode_service_record_frame (const service::v1::ServiceRecord &record,
                                               std::optional<std::size_t> payload_bytes);
 
@@ -111,7 +122,6 @@ struct route_mesh_ingress_t
 };
 
 void read_route_mesh_ingress (std::span<const std::uint8_t> head,
-                              std::size_t frames,
                               std::optional<std::size_t> payload_bytes,
                               bool has_reply_token,
                               route_mesh_ingress_t &ingress);

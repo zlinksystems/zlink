@@ -1,3 +1,4 @@
+const { serviceRecord } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
@@ -16,8 +17,8 @@ const { ReceiveKind } =
   require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
 const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 
-const { decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
-const readSessionSealed = (bytes) => wire.projectSessionRelocationSealed(decodeServiceWireRecord([bytes]).value);
+const { decodeServiceWireFields } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const readSessionSealed = (bytes) => wire.projectSessionRelocationSealed(decodeServiceWireFields([bytes]).value);
 
 async function fixture({ ready = false, target = 'target', absent = false, records = [] } = {}) {
   const registration = framework.createFrameworkRegistration();
@@ -198,7 +199,7 @@ test('RouteMesh reports malformed command 42 and discards it before Session disp
   admitRawMeshPeer(mesh.runtime, serviceNodeDescriptor('source'), 1n, now);
   let released = false;
   mesh.records.push({
-    parts: [encodeServiceRecord('sessionRelocationSeal', {})],
+    parts: serviceRecord([encodeServiceRecord('sessionRelocationSeal', {})]),
     sourceRid: 'source',
     sourceRoute: Buffer.from('source'),
     routeGeneration: 1n,

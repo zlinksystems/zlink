@@ -59,7 +59,7 @@ final class CompletionLoopTest {
     @Test
     void comparisonSlotsSubmitOutsideTheCommonPool() throws Exception {
         // A Framework submit may block on its state lane; blocked common-pool workers starve the
-        // reply path (ws1 z56m: the Java source stopped answering with 10,000 slots).
+        // reply path under high slot counts.
         CompletableFuture<Void> done = new CompletableFuture<>();
         AtomicInteger issued = new AtomicInteger();
         AtomicBoolean onCommonPool = new AtomicBoolean();

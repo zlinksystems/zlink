@@ -154,11 +154,14 @@ public sealed partial class StatefulServiceRuntimeTests
                     )
                 )
             )
-                ownerContext
-                    .Router!.Send(replacement.RoutingId)
-                    .Message(header)
-                    .Message(payload)
-                    .Submit();
+            using (
+                var record = ZLinkRecordCodec.Encode(
+                    ZLinkRecordKind.Service,
+                    header.AsReadOnlySpan(),
+                    payload.AsReadOnlySpan()
+                )
+            )
+                ownerContext.Router!.Send(replacement.RoutingId).Message(record).Submit();
             MeshReceiveRecord? reverse = null;
             await WaitUntilAsync(() =>
             {

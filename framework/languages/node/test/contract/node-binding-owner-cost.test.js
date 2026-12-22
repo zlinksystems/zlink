@@ -1,3 +1,4 @@
+const { serviceRecord } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createHook } = require('node:async_hooks');
@@ -121,7 +122,8 @@ for (const kind of ['Router', 'Dealer']) {
 // replies after the terminal (#2894 tracks a callback reply path that removes the second).
 test('service and Dealer request boundaries allocate at most two Framework Promises', async (t) => {
   const context = zlink.createContext();
-  const submission = { result: zlink.SubmitResult.Ok, admitted: Promise.resolve(), reply: Promise.resolve([]) };
+  const head = Buffer.from('a201080801100122024200', 'hex');
+  let submission;
   for (const kind of ['Router', 'Dealer']) {
     const name = `create${kind}Socket`;
     const factory = zlink[name];
@@ -145,6 +147,11 @@ test('service and Dealer request boundaries allocate at most two Framework Promi
       ['service', () => runtime.requestService('target', [Buffer.from('request')], 1000)],
       ['Dealer', () => dealer.request([Buffer.from('request')], 1000)]
     ]) {
+      submission = {
+        result: zlink.SubmitResult.Ok,
+        admitted: Promise.resolve(),
+        reply: Promise.resolve(serviceRecord([head]).map((part) => zlink.Message.from(part)))
+      };
       let promises = 0;
       const hook = createHook({ init(_id, type) { if (type === 'PROMISE') promises++; } });
       let pending;
@@ -158,7 +165,7 @@ test('service and Dealer request boundaries allocate at most two Framework Promi
         promises <= 2,
         `${name} allocated ${promises} Promises; the caller terminal and the late-reply reaction are the limit`
       );
-      assert.deepEqual(await pending, []);
+      assert.deepEqual(await pending, name === 'service' ? [head, Buffer.alloc(0)] : serviceRecord([head]));
     }
   } finally {
     runtime.close();

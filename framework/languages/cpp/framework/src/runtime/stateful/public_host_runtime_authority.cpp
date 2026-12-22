@@ -1127,23 +1127,38 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
         }
         deliver_terminal (std::move (result));
     };
-    // Only the cold route carries a source deadline; Ready joins its pending admission.
-    if (owned_command->activation.target.authority_owner_generation == 0
-        && !admission->task ().await_ready ()) {
+    auto deadline_armed = std::make_shared<std::atomic_bool> (false);
+    const auto arm_activation_deadline = [owned_command, admission, deadline, deadline_armed] {
+        if (owned_command->activation.target.authority_owner_generation != 0
+            || admission->task ().await_ready ()
+            || deadline_armed->exchange (true, std::memory_order_acq_rel))
+            return;
+        const auto deadline_at = messaging::request_deadline_from_unix_ms (
+          owned_command->activation.target.deadline_unix_ms);
+        if (deadline_at <= std::chrono::steady_clock::now ()) {
+            admission->complete (result_t<instance_activation_admission_t>::failure (
+              framework_error_kind_t::deadline_exceeded,
+              "Instance Spot activation deadline expired"));
+            return;
+        }
         detail::deadline_scheduler_t::instance ().schedule (
-          messaging::request_deadline_from_unix_ms (
-            owned_command->activation.target.deadline_unix_ms),
-          deadline, [weak = std::weak_ptr (admission)] {
+          deadline_at, deadline, [weak = std::weak_ptr (admission)] {
               if (auto current = weak.lock ())
                   current->complete (result_t<instance_activation_admission_t>::failure (
                     framework_error_kind_t::deadline_exceeded,
                     "Instance Spot activation deadline expired"));
           });
-    }
+    };
+    // Only the cold route carries a source deadline; Ready joins its pending admission.
+    // For one-way sends, arm only after entering reservation/recovery so Ready owners admit.
+    if (owned_command->activation.request)
+        arm_activation_deadline ();
     const auto finish = [&] {
-        auto dispatch =
-          dispatch_instance_spot_activation_core (owned_command, mailbox_record, reply_terminal,
-                                                  admission, previous_admission, std::nullopt);
+        auto dispatch = admission->task ().await_ready ()
+                          ? task_t<void> (result_t<void>::success ())
+                          : dispatch_instance_spot_activation_core (
+                              owned_command, mailbox_record, reply_terminal, admission,
+                              previous_admission, std::nullopt, arm_activation_deadline);
         return [] (auto host, auto operation, auto previous, std::string spot_id,
                    auto reply_terminal, task_t<void> dispatch,
                    task_t<void> observed) -> task_t<void> {

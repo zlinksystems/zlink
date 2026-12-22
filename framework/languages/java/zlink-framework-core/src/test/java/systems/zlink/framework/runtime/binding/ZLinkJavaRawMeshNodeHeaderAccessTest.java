@@ -3,7 +3,6 @@ package systems.zlink.framework.runtime.binding;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -38,7 +37,10 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
     void nonInfrastructureHeaderIsCopiedOnceBeforeUnadmittedSourceIsDropped() throws Exception {
         try (var context = Zlink.createContext();
                 var node = node(context);
-                var record = new Record(nodeSendHead(), new byte[] {0})) {
+                var record =
+                        new Record(
+                                systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(
+                                        nodeSendHead(), new byte[] {0}))) {
             dispatch(node, record);
             record.assertClosed();
             assertEquals(1, record.frames.headerReads);
@@ -71,9 +73,10 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
     void invalidProtobufTagIsDroppedAndOwnedMessageIsClosed() throws Exception {
         byte[] head = nodeSendHead();
         head[0] = 0;
+        byte[] wire = systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(head);
         try (var context = Zlink.createContext();
                 var node = node(context);
-                var record = new Record(head)) {
+                var record = new Record(wire)) {
             dispatch(node, record);
             record.assertClosed();
         }
@@ -93,7 +96,7 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
                 var record = extraPart ? new Record(reject, new byte[] {1}) : new Record(reject)) {
             dispatch(node, record);
             record.assertClosed();
-            assertTrue(record.frames.headerReads > 0);
+            assertEquals(extraPart ? 0 : 1, record.frames.headerReads);
             assertEquals(
                     0, record.frames.nonHeaderReads, "invalid shape must not read extra parts");
         }

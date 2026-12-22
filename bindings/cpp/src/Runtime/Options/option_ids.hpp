@@ -40,6 +40,9 @@ enum class socket_option_id : int
     sndtimeo = 12307,
     last_endpoint = 12308,
     tcp_keepalive = 12309,
+    tcp_keepalive_cnt = ZLINK_OPT_TCP_KEEPALIVE_CNT,
+    tcp_keepalive_idle = ZLINK_OPT_TCP_KEEPALIVE_IDLE,
+    tcp_keepalive_intvl = ZLINK_OPT_TCP_KEEPALIVE_INTVL,
     tcp_nodelay = 12337,
     immediate = 12313,
     ipv6 = 12314,
@@ -47,6 +50,7 @@ enum class socket_option_id : int
     submit_retry_timeout = 12344,
     submit_retry_attempts = 12345,
     connect_timeout = 12324,
+    tcp_maxrt = ZLINK_OPT_TCP_MAXRT,
     rid_duplicate_policy = 12339
 };
 

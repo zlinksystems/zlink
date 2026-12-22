@@ -1,0 +1,1428 @@
+package systems.zlink.framework.runtime.channels;
+
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkRequestException;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
+import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
+import systems.zlink.contracts.messaging.RequestSubmission;
+import systems.zlink.contracts.sockets.ConnectionAttempt;
+import systems.zlink.contracts.sockets.ConnectionAttemptState;
+import systems.zlink.contracts.sockets.RequestResult;
+import systems.zlink.contracts.sockets.SubmitResult;
+import systems.zlink.framework.channels.ZLinkRequestStage;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.runtime.binding.ZLinkJavaDurableRequest;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
+import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendConnectableSocket;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitorEvent;
+import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
+import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
+import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
+import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
+import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
+import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetrics;
+import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+import systems.zlink.framework.runtime.internal.transport.ZLinkEndpointNotation;
+import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
+
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
+import java.util.function.LongSupplier;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
+/**
+ * Owns the single {@code DEALER} socket for one ClientServer client channel.
+ *
+ * <p>Core owns server selection, peer weights, backpressure bypass, reconnection, and TCP liveness.
+ * This runtime owns only endpoint set reconciliation (manual + automatic + local server with
+ * loopback deduplication), a lock-free submit/close gate, delayed deadline enforcement for {@link
+ * SubmitResult#BACKPRESSURED} requests, unsolicited-data rejection, and Core-based monitoring
+ * projection.
+ */
+final class ZLinkClientServerClientRuntime implements AutoCloseable {
+    private static final Logger LOGGER =
+            Logger.getLogger(ZLinkClientServerClientRuntime.class.getName());
+    private static final Duration POLL_WAIT = Duration.ofMillis(100);
+    private static final int MAX_UNSOLICITED_DRAIN_PER_TURN = 64;
+    private static final long[] LOOP_FAILURE_BACKOFF_MILLIS = {10L, 20L, 50L, 100L};
+    private static final int CLOSED_BIT = Integer.MIN_VALUE;
+    private static final int COUNT_MASK = Integer.MAX_VALUE;
+    private static final int DEFAULT_CORE_WEIGHT = 100;
+
+    private static final VarHandle SUBMIT_STATE;
+
+    static {
+        try {
+            SUBMIT_STATE =
+                    MethodHandles.lookup()
+                            .findVarHandle(
+                                    ZLinkClientServerClientRuntime.class, "submitState", int.class);
+        } catch (ReflectiveOperationException failure) {
+            throw new ExceptionInInitializerError(failure);
+        }
+    }
+
+    private record LocalServerEndpoint(String boundEndpoint, String connectEndpoint) {}
+
+    private static final class PeerMonitorState {
+        RoutingId nodeRid;
+        long connectionId;
+        long closedConnectionId;
+        int weight = DEFAULT_CORE_WEIGHT;
+        boolean hasWeight;
+    }
+
+    private static boolean isStaleConnectionId(PeerMonitorState state, long connectionId) {
+        if (connectionId == 0L) {
+            return false;
+        }
+        if (state.connectionId != 0L
+                && Long.compareUnsigned(connectionId, state.connectionId) < 0) {
+            return true;
+        }
+        return state.closedConnectionId != 0L
+                && Long.compareUnsigned(connectionId, state.closedConnectionId) <= 0;
+    }
+
+    private final String channelName;
+    private final ZLinkBackendDealerSocket dealer;
+    private final ZLinkStateLane stateLane = new ZLinkStateLane();
+    private final ZLinkServiceOperationRegistry backpressuredDeadlines;
+    private final AtomicLong backpressuredRegistrations = new AtomicLong();
+    private final Runnable onTopologyChanged;
+    private final BiConsumer<String, Throwable> onReceiveFailure;
+    private final LongSupplier nanoTime;
+
+    private final Set<String> manualEndpoints = new LinkedHashSet<>();
+    private final Map<String, ZLinkClientServerServerDescriptor> automaticByEndpoint =
+            new LinkedHashMap<>();
+    private LocalServerEndpoint localServer;
+    private final Set<String> connectedEndpoints = new LinkedHashSet<>();
+    private final Map<String, ConnectionAttemptState> attemptStates = new LinkedHashMap<>();
+    private final Map<String, PeerMonitorState> monitorByEndpoint = new LinkedHashMap<>();
+
+    @SuppressWarnings("unused")
+    private volatile int submitState;
+
+    private final CompletableFuture<Void> submitsDrained = new CompletableFuture<>();
+    private final AtomicBoolean closeClaimed = new AtomicBoolean(false);
+    private boolean closing;
+    private volatile boolean receiveStopped;
+    private volatile Thread receiveOwner;
+    private final Object backoffMonitor = new Object();
+    private final AtomicBoolean dealerClosed = new AtomicBoolean(false);
+
+    ZLinkClientServerClientRuntime(
+            String channelName,
+            ZLinkBackendDealerSocket dealer,
+            Runnable onTopologyChanged,
+            BiConsumer<String, Throwable> onReceiveFailure,
+            LongSupplier nanoTime) {
+        this(channelName, dealer, onTopologyChanged, onReceiveFailure, nanoTime, null);
+    }
+
+    ZLinkClientServerClientRuntime(
+            String channelName,
+            ZLinkBackendDealerSocket dealer,
+            Runnable onTopologyChanged,
+            BiConsumer<String, Throwable> onReceiveFailure,
+            LongSupplier nanoTime,
+            ZLinkMonitoringBackendAdapter monitoringBackend) {
+        this.channelName = Objects.requireNonNull(channelName, "channelName");
+        this.dealer = Objects.requireNonNull(dealer, "dealer");
+        this.onTopologyChanged = onTopologyChanged == null ? () -> {} : onTopologyChanged;
+        this.onReceiveFailure =
+                onReceiveFailure == null
+                        ? (ignoredChannel, ignoredFailure) -> {}
+                        : onReceiveFailure;
+        this.nanoTime = nanoTime == null ? System::nanoTime : nanoTime;
+        this.backpressuredDeadlines =
+                new ZLinkServiceOperationRegistry(
+                        stateLane,
+                        shuttingDownFailure(),
+                        () ->
+                                new ZLinkFrameworkException(
+                                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                        "channel request deadline expired while waiting for capacity",
+                                        new TimeoutException("channel request deadline expired")),
+                        this.nanoTime,
+                        null);
+        this.dealer.setChannelName(channelName);
+        this.dealer.configureClientServerOptions(RoutingId.from(UUID.randomUUID()));
+        this.dealer.enableClientServerPoller(monitoringBackend);
+        startPollerThread();
+    }
+
+    String channelName() {
+        return channelName;
+    }
+
+    ZLinkBackendDealerSocket dealer() {
+        return dealer;
+    }
+
+    long backpressuredRegistrationCount() {
+        return backpressuredRegistrations.get();
+    }
+
+    int connectedEndpointCount() {
+        return stateLane.awaitResult(connectedEndpoints::size);
+    }
+
+    Set<String> connectedEndpointsSnapshot() {
+        return stateLane.awaitResult(() -> Set.copyOf(connectedEndpoints));
+    }
+
+    ZLinkBackendConnectableSocket manualEndpointAdapter() {
+        return new ZLinkBackendConnectableSocket() {
+            @Override
+            public String name() {
+                return "client-server-manual:" + channelName;
+            }
+
+            @Override
+            public void bind(String endpoint) {
+                throw new UnsupportedOperationException("ClientServer client does not bind");
+            }
+
+            @Override
+            public void connect(String endpoint) {
+                addManualEndpoint(endpoint);
+            }
+
+            @Override
+            public void disconnect(String endpoint) {
+                removeManualEndpoint(endpoint);
+            }
+
+            @Override
+            public void close() {}
+        };
+    }
+
+    void addManualEndpoint(String rawEndpoint) {
+        String normalized = ZLinkEndpointNotation.normalize(rawEndpoint);
+        if (normalized == null || normalized.isBlank()) {
+            return;
+        }
+        boolean changed =
+                stateLane.awaitResult(
+                        () -> {
+                            if (closing) {
+                                return false;
+                            }
+                            boolean added = manualEndpoints.add(normalized);
+                            try {
+                                return reconcileEndpointsCore();
+                            } catch (RuntimeException | Error failure) {
+                                if (added) {
+                                    manualEndpoints.remove(normalized);
+                                }
+                                throw failure;
+                            }
+                        });
+        if (changed) {
+            onTopologyChanged.run();
+        }
+    }
+
+    void removeManualEndpoint(String rawEndpoint) {
+        String normalized = ZLinkEndpointNotation.normalize(rawEndpoint);
+        if (normalized == null || normalized.isBlank()) {
+            return;
+        }
+        boolean changed =
+                stateLane.awaitResult(
+                        () -> {
+                            if (closing) {
+                                return false;
+                            }
+                            manualEndpoints.remove(normalized);
+                            return reconcileEndpointsCore();
+                        });
+        if (changed) {
+            onTopologyChanged.run();
+        }
+    }
+
+    void setLocalServer(String boundEndpoint, String connectEndpoint) {
+        String normalizedBound = ZLinkEndpointNotation.normalize(boundEndpoint);
+        String normalizedConnect = ZLinkEndpointNotation.normalize(connectEndpoint);
+        if (normalizedConnect == null || normalizedConnect.isBlank()) {
+            return;
+        }
+        boolean changed =
+                stateLane.awaitResult(
+                        () -> {
+                            if (closing) {
+                                return false;
+                            }
+                            localServer =
+                                    new LocalServerEndpoint(
+                                            normalizedBound == null || normalizedBound.isBlank()
+                                                    ? normalizedConnect
+                                                    : normalizedBound,
+                                            normalizedConnect);
+                            return reconcileEndpointsCore();
+                        });
+        if (changed) {
+            onTopologyChanged.run();
+        }
+    }
+
+    void replaceAutomaticDescriptors(List<ZLinkClientServerServerDescriptor> liveDescriptors) {
+        Map<String, ZLinkClientServerServerDescriptor> next = new LinkedHashMap<>();
+        if (liveDescriptors != null) {
+            for (ZLinkClientServerServerDescriptor descriptor : liveDescriptors) {
+                if (descriptor == null) {
+                    continue;
+                }
+                String normalized = ZLinkEndpointNotation.normalize(descriptor.endpoint());
+                if (normalized == null || normalized.isBlank()) {
+                    continue;
+                }
+                next.put(normalized, descriptor);
+            }
+        }
+        boolean changed =
+                stateLane.awaitResult(
+                        () -> {
+                            if (closing) {
+                                return false;
+                            }
+                            boolean metadataChanged = !automaticByEndpoint.equals(next);
+                            automaticByEndpoint.clear();
+                            automaticByEndpoint.putAll(next);
+                            boolean endpointsChanged = reconcileEndpointsCore();
+                            return metadataChanged || endpointsChanged;
+                        });
+        if (changed) {
+            onTopologyChanged.run();
+        }
+    }
+
+    /** Hot-path one-way send: zero locks, zero stateLane turns. */
+    CompletionStage<Void> sendRecord(Message record) {
+        if (!tryEnterSubmit()) {
+            record.close();
+            return CompletableFuture.failedFuture(shuttingDownFailure());
+        }
+        CompletionStage<Void> admission;
+        try {
+            admission = dealer.sendDirect(record);
+        } catch (RuntimeException | Error failure) {
+            record.close();
+            return CompletableFuture.failedFuture(mapClientServerFailure(failure));
+        } finally {
+            exitSubmit();
+        }
+        if (ZLinkOneWayCalls.isImmediateAdmission(admission)) {
+            record.close();
+            return admission;
+        }
+        CompletableFuture<Void> result = new CompletableFuture<>();
+        admission.whenComplete(
+                (ignored, error) -> {
+                    record.close();
+                    if (error == null) {
+                        result.complete(null);
+                    } else {
+                        result.completeExceptionally(mapClientServerFailure(error));
+                    }
+                });
+        return result;
+    }
+
+    /**
+     * Hot-path ClientServer request: zero locks, zero stateLane turns, zero operation-registry
+     * registration on immediate {@link SubmitResult#OK}. Delivers caller completion on {@link
+     * ZLinkServiceCompletionDispatcher} so user callbacks never block the socket strand.
+     */
+    <TReply> ZLinkRequestStage<TReply> requestRecord(
+            Message record,
+            Duration timeout,
+            Function<List<Message>, TReply> decoder,
+            ZLinkRequestMetrics.Series metric,
+            long startedNanos) {
+        return requestRecord(record, timeout, decoder, metric, startedNanos, null, null);
+    }
+
+    <TReply> ZLinkRequestStage<TReply> requestRecord(
+            Message record,
+            Duration timeout,
+            Function<List<Message>, TReply> decoder,
+            ZLinkRequestMetrics.Series metric,
+            long startedNanos,
+            ZLinkFlowContext.State ambientFlow,
+            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
+        if (timeout == null || timeout.isZero() || timeout.isNegative()) {
+            record.close();
+            ZLinkFrameworkException expired =
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                            "channel request deadline expired",
+                            new TimeoutException("channel request deadline expired"));
+            recordRequestMetric(metric, startedNanos, expired);
+            CompletableFuture<TReply> failed = CompletableFuture.failedFuture(expired);
+            if (terminalHook != null) {
+                terminalHook.accept(failed, expired);
+            }
+            return ZLinkRequestStages.observeImmediatelyAdmitted(failed);
+        }
+        if (!tryEnterSubmit()) {
+            record.close();
+            ZLinkFrameworkException closingFailure = shuttingDownFailure();
+            recordRequestMetric(metric, startedNanos, closingFailure);
+            CompletableFuture<TReply> failed = CompletableFuture.failedFuture(closingFailure);
+            if (terminalHook != null) {
+                terminalHook.accept(failed, closingFailure);
+            }
+            return ZLinkRequestStages.observeImmediatelyAdmitted(failed);
+        }
+        RequestSubmission submission;
+        try {
+            submission =
+                    Objects.requireNonNull(
+                            dealer.submitRequestDirect(record, timeout),
+                            "dealer.submitRequestDirect returned null");
+        } catch (RuntimeException | Error failure) {
+            record.close();
+            Throwable mapped = mapClientServerFailure(failure);
+            recordRequestMetric(metric, startedNanos, mapped);
+            CompletableFuture<TReply> failed = CompletableFuture.failedFuture(mapped);
+            if (terminalHook != null) {
+                terminalHook.accept(failed, mapped);
+            }
+            return ZLinkRequestStages.observeImmediatelyAdmitted(failed);
+        } finally {
+            exitSubmit();
+        }
+        SubmitResult submitResult = submission.result();
+        if (submitResult == SubmitResult.OK) {
+            record.close();
+            return observeImmediateRequest(
+                    submission, decoder, metric, startedNanos, ambientFlow, terminalHook);
+        }
+        if (submitResult == SubmitResult.BACKPRESSURED) {
+            return observeBackpressuredRequest(
+                    record,
+                    submission,
+                    timeout,
+                    decoder,
+                    metric,
+                    startedNanos,
+                    ambientFlow,
+                    terminalHook);
+        }
+        record.close();
+        Throwable mapped = mapClientServerFailure(new ZlinkSubmitException(submitResult));
+        recordRequestMetric(metric, startedNanos, mapped);
+        CompletableFuture<TReply> failed = CompletableFuture.failedFuture(mapped);
+        if (terminalHook != null) {
+            terminalHook.accept(failed, mapped);
+        }
+        return ZLinkRequestStages.observeImmediatelyAdmitted(failed);
+    }
+
+    static <TReply> CompletableFuture<TReply> newImmediateCaller(
+            ZLinkRequestMetrics.Series metric,
+            long startedNanos,
+            LongSupplier nanoTime,
+            ZLinkFlowContext.State ambientFlow,
+            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
+        return new ZLinkCompletionBridge.CancellationFuture<>(null) {
+            @Override
+            protected void beforeCompletion(Throwable failure) {
+                recordRequestMetric(metric, startedNanos, nanoTime, failure);
+                if (terminalHook == null) {
+                    return;
+                }
+                try (var ignored =
+                        ambientFlow == null
+                                ? ZLinkFlowContext.suppress()
+                                : ZLinkFlowContext.enter(ambientFlow)) {
+                    terminalHook.accept(this, failure);
+                } catch (RuntimeException hookFailure) {
+                    LOGGER.log(
+                            Level.WARNING,
+                            "ClientServer immediate terminal hook failed",
+                            hookFailure);
+                }
+            }
+        };
+    }
+
+    private <TReply> ZLinkRequestStage<TReply> observeImmediateRequest(
+            RequestSubmission submission,
+            Function<List<Message>, TReply> decoder,
+            ZLinkRequestMetrics.Series metric,
+            long startedNanos,
+            ZLinkFlowContext.State ambientFlow,
+            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
+        CompletionStage<List<Message>> bindingReply = submission.reply();
+        CompletableFuture<TReply> caller =
+                newImmediateCaller(metric, startedNanos, nanoTime, ambientFlow, terminalHook);
+        ZLinkCompletionBridge.forwardCancellation(caller, bindingReply);
+        bindingReply.whenComplete(
+                (replyParts, error) ->
+                        ZLinkServiceCompletionDispatcher.execute(
+                                () ->
+                                        deliverImmediateReply(
+                                                caller, replyParts, error, decoder, ambientFlow)));
+        return ZLinkRequestStages.observeImmediatelyAdmitted(
+                ZLinkSerialExecutionQueue.manageCurrent(caller));
+    }
+
+    static <TReply> void deliverImmediateReply(
+            CompletableFuture<TReply> caller,
+            List<Message> replyParts,
+            Throwable error,
+            Function<List<Message>, TReply> decoder,
+            ZLinkFlowContext.State ambientFlow) {
+        if (caller.isDone()) {
+            if (replyParts != null) {
+                ZLinkFrameworkMultipartView.closeAll(replyParts);
+            }
+            return;
+        }
+        if (error != null) {
+            if (replyParts != null) {
+                ZLinkFrameworkMultipartView.closeAll(replyParts);
+            }
+            Throwable mapped = mapClientServerFailure(error);
+            completeImmediateTerminal(caller, null, mapped, ambientFlow);
+            return;
+        }
+        TReply decoded;
+        try {
+            decoded = decoder.apply(replyParts);
+        } catch (Throwable decodeFailure) {
+            Throwable mapped = mapClientServerFailure(decodeFailure);
+            completeImmediateTerminal(caller, null, mapped, ambientFlow);
+            return;
+        } finally {
+            if (replyParts != null) {
+                ZLinkFrameworkMultipartView.closeAll(replyParts);
+            }
+        }
+        completeImmediateTerminal(caller, decoded, null, ambientFlow);
+    }
+
+    private static <TReply> void completeImmediateTerminal(
+            CompletableFuture<TReply> caller,
+            TReply value,
+            Throwable error,
+            ZLinkFlowContext.State ambientFlow) {
+        try (var ignored =
+                ambientFlow == null
+                        ? ZLinkFlowContext.suppress()
+                        : ZLinkFlowContext.enter(ambientFlow)) {
+            if (error == null) {
+                caller.complete(value);
+            } else {
+                caller.completeExceptionally(error);
+            }
+        }
+    }
+
+    private <TReply> ZLinkRequestStage<TReply> observeBackpressuredRequest(
+            Message record,
+            RequestSubmission submission,
+            Duration timeout,
+            Function<List<Message>, TReply> decoder,
+            ZLinkRequestMetrics.Series metric,
+            long startedNanos,
+            ZLinkFlowContext.State ambientFlow,
+            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
+        backpressuredRegistrations.incrementAndGet();
+        AtomicBoolean recordClosed = new AtomicBoolean();
+        Runnable closeRecord =
+                () -> {
+                    if (recordClosed.compareAndSet(false, true)) {
+                        record.close();
+                    }
+                };
+        CompletableFuture<Void> requestAdmission = ZLinkCompletionBridge.newCancellationFuture();
+        CompletionStage<Void> bindingAdmitted = submission.admitted();
+        CompletionStage<List<Message>> bindingReply = submission.reply();
+        bindingAdmitted.whenComplete(
+                (ignored, failure) -> {
+                    closeRecord.run();
+                    if (failure == null) {
+                        requestAdmission.complete(null);
+                    }
+                });
+        UUID operationId = ZLinkServiceOperationIds.next();
+        // Single terminal cleanup owner (Operation.beforeCompletion): handles normal completion,
+        // cancellation, deadline expiry, and shutdown before completion becomes visible.
+        ZLinkServiceOperationRegistry.Operation<TReply> operation =
+                ZLinkServiceOperationRegistry.<ZLinkBackendReceived, TReply>prepareOperation(
+                        operationId,
+                        received -> {
+                            if (received.result()
+                                    != systems.zlink.framework.runtime.internal.backend
+                                            .ZLinkBackendRequestResult.OK) {
+                                throw ZLinkFrameworkErrorOrigin.framework(
+                                        received.result()
+                                                .toFrameworkErrorKind(received.failureCode()),
+                                        "channel request failed: " + received.result(),
+                                        received.failureCode());
+                            }
+                            return decoder.apply(received.parts());
+                        },
+                        null,
+                        ZLinkClientServerClientRuntime::mapClientServerFailure,
+                        (value, error) -> {
+                            if (error != null) {
+                                bindingAdmitted.toCompletableFuture().cancel(false);
+                                bindingReply.toCompletableFuture().cancel(false);
+                                closeRecord.run();
+                            }
+                            recordRequestMetric(metric, startedNanos, error);
+                            if (terminalHook != null) {
+                                try (var ignored =
+                                        ambientFlow == null
+                                                ? ZLinkFlowContext.suppress()
+                                                : ZLinkFlowContext.enter(ambientFlow)) {
+                                    terminalHook.accept(value, error);
+                                }
+                            }
+                        });
+        CompletableFuture<Void> cancelHandle = new CompletableFuture<>();
+        backpressuredDeadlines.<ZLinkBackendReceived>submitTerminal(
+                operationId,
+                timeout,
+                terminal -> {
+                    bindingReply.whenComplete(
+                            (parts, failure) -> {
+                                if (failure != null) {
+                                    if (parts != null) {
+                                        ZLinkFrameworkMultipartView.closeAll(parts);
+                                    }
+                                    terminal.accept(null, mapClientServerFailure(failure));
+                                } else {
+                                    terminal.accept(
+                                            new ZLinkBackendReceived(
+                                                    systems.zlink.framework.runtime.internal.backend
+                                                            .ZLinkBackendRequestResult.OK,
+                                                    java.util.Optional.empty(),
+                                                    java.util.Optional.empty(),
+                                                    java.util.Optional.empty(),
+                                                    parts),
+                                            null);
+                                }
+                            });
+                    return cancelHandle;
+                },
+                ZLinkBackendReceived::close,
+                operation);
+        return ZLinkRequestStages.observe(
+                ZLinkSerialExecutionQueue.manageCurrent(operation), requestAdmission);
+    }
+
+    List<ZLinkChannelSocketRegistry.ClientServerTargetSnapshot> targetSnapshots() {
+        return stateLane.awaitResult(this::targetSnapshotsCore);
+    }
+
+    private List<ZLinkChannelSocketRegistry.ClientServerTargetSnapshot> targetSnapshotsCore() {
+        List<ZLinkChannelSocketRegistry.ClientServerTargetSnapshot> result = new ArrayList<>();
+        for (String endpoint : connectedEndpoints) {
+            ConnectionAttemptState attempt = attemptStates.get(endpoint);
+            PeerMonitorState mon = monitorByEndpoint.get(endpoint);
+            ZLinkClientServerServerDescriptor autoDesc = automaticByEndpoint.get(endpoint);
+            boolean ready = attempt == ConnectionAttemptState.CONNECTED;
+            // Spec 01-runtime-monitoring §5: when ready, prefer live monitor RID; when disconnected
+            // automatic target, prefer descriptor RID over stale monitor RID; disconnected manual
+            // target retains its last known RID while remaining in the connection set.
+            RoutingId nodeRid =
+                    ready
+                            ? (mon != null && mon.nodeRid != null
+                                    ? mon.nodeRid
+                                    : autoDesc != null ? autoDesc.serverRid() : null)
+                            : (autoDesc != null
+                                    ? autoDesc.serverRid()
+                                    : mon != null ? mon.nodeRid : null);
+            if (nodeRid == null) {
+                // Spec 01-runtime-monitoring §5: manual target that has never connected (RID not
+                // yet known) is omitted from the target list. Never put the endpoint in the RID
+                // slot.
+                continue;
+            }
+            boolean connecting = attempt == ConnectionAttemptState.CONNECTING;
+            int weight = mon != null && mon.hasWeight ? mon.weight : DEFAULT_CORE_WEIGHT;
+            ZLinkFrameworkRuntimeState hostState =
+                    autoDesc != null ? autoDesc.state() : ZLinkFrameworkRuntimeState.SERVING;
+            result.add(
+                    new ZLinkChannelSocketRegistry.ClientServerTargetSnapshot(
+                            nodeRid, weight, hostState, ready, connecting));
+        }
+        return List.copyOf(result);
+    }
+
+    private boolean reconcileEndpointsCore() {
+        Set<String> desired = new LinkedHashSet<>();
+        boolean localCoveredByManual = false;
+        for (String manual : manualEndpoints) {
+            if (localServer != null && matchesLocalServerCore(localServer, manual)) {
+                if (!localCoveredByManual) {
+                    desired.add(manual);
+                    localCoveredByManual = true;
+                }
+            } else {
+                desired.add(manual);
+            }
+        }
+        if (localServer != null && !localCoveredByManual) {
+            desired.add(localServer.connectEndpoint());
+        }
+        for (String autoEp : automaticByEndpoint.keySet()) {
+            if (localServer != null
+                    && localCoveredByManual
+                    && matchesLocalServerCore(localServer, autoEp)) {
+                continue;
+            }
+            desired.add(autoEp);
+        }
+
+        boolean changed = false;
+        List<String> toDisconnect = new ArrayList<>();
+        for (String existing : connectedEndpoints) {
+            if (!desired.contains(existing)) {
+                toDisconnect.add(existing);
+            }
+        }
+        for (String endpoint : toDisconnect) {
+            try {
+                dealer.disconnect(endpoint);
+            } catch (RuntimeException failure) {
+                LOGGER.log(
+                        Level.FINE,
+                        "ClientServer DEALER disconnect failed for " + channelName + " " + endpoint,
+                        failure);
+            }
+            connectedEndpoints.remove(endpoint);
+            attemptStates.remove(endpoint);
+            monitorByEndpoint.remove(endpoint);
+            changed = true;
+        }
+        for (String endpoint : desired) {
+            if (connectedEndpoints.contains(endpoint)) {
+                continue;
+            }
+            boolean isManualOrLocal =
+                    manualEndpoints.contains(endpoint)
+                            || (localServer != null
+                                    && endpoint.equals(localServer.connectEndpoint()));
+            if (isManualOrLocal) {
+                dealer.connect(endpoint);
+                connectedEndpoints.add(endpoint);
+                changed = true;
+            } else {
+                // S8: isolate malformed automatic descriptor endpoints so other endpoints and
+                // channels keep progressing.
+                try {
+                    dealer.connect(endpoint);
+                    connectedEndpoints.add(endpoint);
+                    changed = true;
+                } catch (RuntimeException failure) {
+                    LOGGER.log(
+                            Level.WARNING,
+                            "Ignoring invalid automatic ClientServer endpoint for channel '"
+                                    + channelName
+                                    + "': "
+                                    + endpoint,
+                            failure);
+                    onReceiveFailure.accept(channelName, failure);
+                }
+            }
+        }
+        if (changed) {
+            refreshAttemptsFromCoreOnLane();
+        }
+        return changed;
+    }
+
+    private boolean matchesLocalServerCore(LocalServerEndpoint local, String endpoint) {
+        return endpoint.equals(local.connectEndpoint())
+                || mergesSameProcessLoopback(local.boundEndpoint(), endpoint);
+    }
+
+    /**
+     * Spec 03-client-server-channel §3.1: same-process loopback merge applies only when scheme,
+     * port, and path/tail match, the local server bound a wildcard or loopback address, the manual
+     * endpoint is loopback, and numeric loopback literals share the listener's IPv4/IPv6 family. No
+     * DNS lookup is performed.
+     */
+    static boolean mergesSameProcessLoopback(String localBoundEndpoint, String manualEndpoint) {
+        ParsedAuthority local = ParsedAuthority.parse(localBoundEndpoint);
+        ParsedAuthority manual = ParsedAuthority.parse(manualEndpoint);
+        if (local == null || manual == null) {
+            return false;
+        }
+        if (!local.scheme.equals(manual.scheme)
+                || !local.port.equals(manual.port)
+                || local.port.isEmpty()
+                || !local.tail.equals(manual.tail)) {
+            return false;
+        }
+        HostKind localKind = classifyHost(local.host);
+        HostKind manualKind = classifyHost(manual.host);
+        if (localKind == HostKind.OTHER || manualKind == HostKind.OTHER) {
+            return false;
+        }
+        if (!manualKind.isLoopback()) {
+            return false;
+        }
+        if (manualKind == HostKind.LOCALHOST_NAME) {
+            return true;
+        }
+        if (manualKind == HostKind.IPV4_LOOPBACK) {
+            return localKind == HostKind.IPV4_WILDCARD
+                    || localKind == HostKind.IPV4_LOOPBACK
+                    || localKind == HostKind.STAR_WILDCARD
+                    || localKind == HostKind.LOCALHOST_NAME;
+        }
+        if (manualKind == HostKind.IPV6_LOOPBACK) {
+            return localKind == HostKind.IPV6_WILDCARD
+                    || localKind == HostKind.IPV6_LOOPBACK
+                    || localKind == HostKind.STAR_WILDCARD
+                    || localKind == HostKind.LOCALHOST_NAME;
+        }
+        return false;
+    }
+
+    private enum HostKind {
+        IPV4_WILDCARD,
+        IPV6_WILDCARD,
+        STAR_WILDCARD,
+        IPV4_LOOPBACK,
+        IPV6_LOOPBACK,
+        LOCALHOST_NAME,
+        OTHER;
+
+        boolean isLoopback() {
+            return this == IPV4_LOOPBACK || this == IPV6_LOOPBACK || this == LOCALHOST_NAME;
+        }
+    }
+
+    private static HostKind classifyHost(String rawHost) {
+        if (rawHost == null || rawHost.isEmpty()) {
+            return HostKind.OTHER;
+        }
+        String host = rawHost.toLowerCase(Locale.ROOT);
+        if (host.startsWith("[") && host.endsWith("]") && host.length() >= 2) {
+            host = host.substring(1, host.length() - 1);
+        }
+        int zone = host.indexOf('%');
+        if (zone >= 0) {
+            host = host.substring(0, zone);
+        }
+        if ("*".equals(host)) {
+            return HostKind.STAR_WILDCARD;
+        }
+        if ("0.0.0.0".equals(host)) {
+            return HostKind.IPV4_WILDCARD;
+        }
+        if ("::".equals(host) || "0:0:0:0:0:0:0:0".equals(host)) {
+            return HostKind.IPV6_WILDCARD;
+        }
+        if ("localhost".equals(host)) {
+            return HostKind.LOCALHOST_NAME;
+        }
+        if ("::1".equals(host) || "0:0:0:0:0:0:0:1".equals(host)) {
+            return HostKind.IPV6_LOOPBACK;
+        }
+        if (isIpv4LoopbackLiteral(host)) {
+            return HostKind.IPV4_LOOPBACK;
+        }
+        return HostKind.OTHER;
+    }
+
+    private static boolean isIpv4LoopbackLiteral(String host) {
+        String[] parts = host.split("\\.", -1);
+        if (parts.length != 4) {
+            return false;
+        }
+        for (int i = 0; i < 4; i++) {
+            if (parts[i].isEmpty() || parts[i].length() > 3) {
+                return false;
+            }
+            int value = 0;
+            for (int j = 0; j < parts[i].length(); j++) {
+                char c = parts[i].charAt(j);
+                if (c < '0' || c > '9') {
+                    return false;
+                }
+                value = value * 10 + (c - '0');
+            }
+            if (value > 255) {
+                return false;
+            }
+            if (i == 0 && value != 127) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private record ParsedAuthority(String scheme, String host, String port, String tail) {
+        static ParsedAuthority parse(String endpoint) {
+            String normalized = ZLinkEndpointNotation.normalize(endpoint);
+            if (normalized == null) {
+                return null;
+            }
+            int schemeEnd = normalized.indexOf("://");
+            if (schemeEnd < 0) {
+                return null;
+            }
+            String scheme = normalized.substring(0, schemeEnd);
+            if (!("tcp".equals(scheme)
+                    || "tls".equals(scheme)
+                    || "ws".equals(scheme)
+                    || "wss".equals(scheme))) {
+                return null;
+            }
+            String rest = normalized.substring(schemeEnd + 3);
+            int authorityEnd = rest.length();
+            for (int i = 0; i < rest.length(); i++) {
+                char c = rest.charAt(i);
+                if (c == '/' || c == '?' || c == '#') {
+                    authorityEnd = i;
+                    break;
+                }
+            }
+            String authority = rest.substring(0, authorityEnd);
+            String tail = rest.substring(authorityEnd);
+            int at = authority.lastIndexOf('@');
+            if (at >= 0) {
+                authority = authority.substring(at + 1);
+            }
+            String host;
+            String port = "";
+            if (authority.startsWith("[")) {
+                int close = authority.indexOf(']');
+                if (close < 0) {
+                    return null;
+                }
+                host = authority.substring(1, close);
+                if (close + 1 < authority.length()) {
+                    if (authority.charAt(close + 1) != ':') {
+                        return null;
+                    }
+                    port = authority.substring(close + 2);
+                }
+            } else {
+                int colon = authority.lastIndexOf(':');
+                if (colon >= 0) {
+                    host = authority.substring(0, colon);
+                    port = authority.substring(colon + 1);
+                } else {
+                    host = authority;
+                }
+            }
+            return new ParsedAuthority(scheme, host, port, tail);
+        }
+    }
+
+    private void startPollerThread() {
+        Thread owner =
+                new Thread(
+                        ZLinkBlockingCalls.infrastructureTask(this::runPollerLoop),
+                        "zlink-client-server-client-" + channelName);
+        owner.setDaemon(true);
+        this.receiveOwner = owner;
+        owner.start();
+    }
+
+    private void runPollerLoop() {
+        Received spare = new Received();
+        int consecutiveFailures = 0;
+        boolean drainMoreUnsolicited = false;
+        try {
+            while (!receiveStopped) {
+                try {
+                    boolean hadPendingUnsolicited = drainMoreUnsolicited;
+                    Duration wait = hadPendingUnsolicited ? Duration.ZERO : POLL_WAIT;
+                    drainMoreUnsolicited = false;
+                    int ready = dealer.waitForClientServerEvents(wait);
+                    if (receiveStopped) {
+                        break;
+                    }
+                    boolean topologyDirty = drainMonitorEvents();
+                    if ((ready & ZLinkBackendDealerSocket.EVENT_CONNECTION_CHANGED) != 0
+                            || topologyDirty) {
+                        if (refreshAttemptsSnapshot()) {
+                            topologyDirty = true;
+                        }
+                    }
+                    if (hadPendingUnsolicited
+                            || (ready & ZLinkBackendDealerSocket.EVENT_READABLE) != 0) {
+                        drainMoreUnsolicited = drainUnsolicitedData(spare);
+                    }
+                    if (topologyDirty) {
+                        notifyTopologyChangedSafely();
+                    }
+                    consecutiveFailures = 0;
+                } catch (RuntimeException failure) {
+                    if (receiveStopped) {
+                        break;
+                    }
+                    reportReceiveFailureSafely(failure);
+                    consecutiveFailures =
+                            Math.min(consecutiveFailures + 1, LOOP_FAILURE_BACKOFF_MILLIS.length);
+                    backoffAfterLoopFailure(consecutiveFailures);
+                }
+            }
+        } finally {
+            spare.close();
+            closeDealerOnce();
+        }
+    }
+
+    private void notifyTopologyChangedSafely() {
+        try {
+            onTopologyChanged.run();
+        } catch (RuntimeException failure) {
+            LOGGER.log(
+                    Level.WARNING,
+                    "ClientServer topology listener failed on channel '" + channelName + "'",
+                    failure);
+            reportReceiveFailureSafely(failure);
+        }
+    }
+
+    private void reportReceiveFailureSafely(Throwable failure) {
+        try {
+            onReceiveFailure.accept(channelName, failure);
+        } catch (RuntimeException secondary) {
+            LOGGER.log(
+                    Level.WARNING,
+                    "ClientServer failure reporter threw on channel '" + channelName + "'",
+                    secondary);
+        }
+    }
+
+    private void backoffAfterLoopFailure(int consecutiveFailures) {
+        long delayMs =
+                LOOP_FAILURE_BACKOFF_MILLIS[
+                        Math.min(consecutiveFailures - 1, LOOP_FAILURE_BACKOFF_MILLIS.length - 1)];
+        synchronized (backoffMonitor) {
+            if (receiveStopped) {
+                return;
+            }
+            try {
+                backoffMonitor.wait(delayMs);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private boolean drainMonitorEvents() {
+        List<ZLinkBackendSocketMonitorEvent> events = null;
+        ZLinkBackendSocketMonitorEvent ev;
+        while ((ev = dealer.recvMonitorDontWait()) != null) {
+            if (events == null) {
+                events = new ArrayList<>(4);
+            }
+            events.add(ev);
+        }
+        if (events == null) {
+            return false;
+        }
+        List<ZLinkBackendSocketMonitorEvent> batch = events;
+        return stateLane.awaitResult(
+                () -> {
+                    boolean changed = false;
+                    for (ZLinkBackendSocketMonitorEvent event : batch) {
+                        if (applyMonitorEventCore(event)) {
+                            changed = true;
+                        }
+                    }
+                    return changed;
+                });
+    }
+
+    private boolean applyMonitorEventCore(ZLinkBackendSocketMonitorEvent event) {
+        if (event == null || event.eventType() == null) {
+            return false;
+        }
+        String endpoint = resolveConnectedMonitorEndpointCore(event.remoteAddress());
+        if (endpoint == null) {
+            return false;
+        }
+        return switch (event.eventType()) {
+            case CONNECTION_READY -> {
+                PeerMonitorState state =
+                        monitorByEndpoint.computeIfAbsent(
+                                endpoint, ignored -> new PeerMonitorState());
+                if (isStaleConnectionId(state, event.connectionId())) {
+                    yield false;
+                }
+                boolean newConn =
+                        event.connectionId() != 0L && state.connectionId != event.connectionId();
+                if (event.connectionId() != 0L) {
+                    state.connectionId = event.connectionId();
+                }
+                if (event.routingId().isPresent()) {
+                    state.nodeRid = event.routingId().orElseThrow();
+                }
+                if (newConn) {
+                    state.weight = DEFAULT_CORE_WEIGHT;
+                    state.hasWeight = false;
+                }
+                yield true;
+            }
+            case PEER_WEIGHT_CHANGED -> {
+                PeerMonitorState state =
+                        monitorByEndpoint.computeIfAbsent(
+                                endpoint, ignored -> new PeerMonitorState());
+                if (isStaleConnectionId(state, event.connectionId())) {
+                    yield false;
+                }
+                if (event.connectionId() != 0L && state.connectionId != event.connectionId()) {
+                    state.connectionId = event.connectionId();
+                    state.nodeRid = null;
+                }
+                if (event.routingId().isPresent()) {
+                    state.nodeRid = event.routingId().orElseThrow();
+                }
+                state.weight = (int) event.value();
+                state.hasWeight = true;
+                yield true;
+            }
+            case DISCONNECTED,
+                    CLOSED,
+                    HANDSHAKE_FAILED_NO_DETAIL,
+                    HANDSHAKE_FAILED_PROTOCOL,
+                    HANDSHAKE_FAILED_AUTH -> {
+                PeerMonitorState existing = monitorByEndpoint.get(endpoint);
+                if (existing == null) {
+                    yield true;
+                }
+                if (event.connectionId() != 0L
+                        && (existing.closedConnectionId == 0L
+                                || Long.compareUnsigned(
+                                                event.connectionId(), existing.closedConnectionId)
+                                        > 0)) {
+                    existing.closedConnectionId = event.connectionId();
+                }
+                if (event.connectionId() != 0L
+                        && existing.connectionId != 0L
+                        && Long.compareUnsigned(event.connectionId(), existing.connectionId) < 0) {
+                    // S3: stale disconnect for an earlier connectionId must not erase newer state.
+                    yield false;
+                }
+                // Spec 01-runtime-monitoring §5: keep last known RID while endpoint remains in the
+                // connection set; reset only connectionId and weight to initial values.
+                existing.connectionId = 0L;
+                existing.weight = DEFAULT_CORE_WEIGHT;
+                existing.hasWeight = false;
+                yield true;
+            }
+            default -> false;
+        };
+    }
+
+    private boolean refreshAttemptsSnapshot() {
+        List<ConnectionAttempt> snapshot;
+        try {
+            snapshot = dealer.connectionAttemptsSnapshot();
+        } catch (RuntimeException failure) {
+            return false;
+        }
+        return stateLane.awaitResult(() -> applyAttemptsCore(snapshot));
+    }
+
+    private void refreshAttemptsFromCoreOnLane() {
+        try {
+            applyAttemptsCore(dealer.connectionAttemptsSnapshot());
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    // Core 31723f7418이 배포되면 지운다.
+    // Core 1.32.0 reports resolved numeric loopback (127.x.x.x / ::1) on reconnect monitor events
+    // for a socket connected to localhost:<port>. Map numeric loopback back to an active localhost
+    // connection on the same scheme/port/tail while continuing to ignore removed endpoints and
+    // unrelated addresses.
+    private String resolveConnectedMonitorEndpointCore(String rawAddress) {
+        String endpoint = ZLinkEndpointNotation.normalize(rawAddress);
+        if (endpoint == null || endpoint.isBlank()) {
+            return null;
+        }
+        if (connectedEndpoints.contains(endpoint)) {
+            return endpoint;
+        }
+        ParsedAuthority parsed = ParsedAuthority.parse(endpoint);
+        if (parsed == null) {
+            return null;
+        }
+        HostKind hostKind = classifyHost(parsed.host());
+        if (hostKind != HostKind.IPV4_LOOPBACK && hostKind != HostKind.IPV6_LOOPBACK) {
+            return null;
+        }
+        for (String connected : connectedEndpoints) {
+            ParsedAuthority candidate = ParsedAuthority.parse(connected);
+            if (candidate != null
+                    && classifyHost(candidate.host()) == HostKind.LOCALHOST_NAME
+                    && candidate.scheme().equals(parsed.scheme())
+                    && candidate.port().equals(parsed.port())
+                    && candidate.tail().equals(parsed.tail())) {
+                return connected;
+            }
+        }
+        return null;
+    }
+
+    private boolean applyAttemptsCore(List<ConnectionAttempt> snapshot) {
+        Map<String, ConnectionAttemptState> next = new LinkedHashMap<>();
+        if (snapshot != null) {
+            for (ConnectionAttempt attempt : snapshot) {
+                String endpoint = resolveConnectedMonitorEndpointCore(attempt.endpoint());
+                if (endpoint == null) {
+                    endpoint = ZLinkEndpointNotation.normalize(attempt.endpoint());
+                    if (endpoint == null || endpoint.isBlank()) {
+                        continue;
+                    }
+                }
+                ConnectionAttemptState prev = next.get(endpoint);
+                if (prev == ConnectionAttemptState.CONNECTED) {
+                    continue;
+                }
+                next.put(endpoint, attempt.state());
+            }
+        }
+        if (attemptStates.equals(next)) {
+            return false;
+        }
+        attemptStates.clear();
+        attemptStates.putAll(next);
+        return true;
+    }
+
+    /**
+     * Drains up to {@link #MAX_UNSOLICITED_DRAIN_PER_TURN} unsolicited non-reply DATA frames in one
+     * poller turn so a flood from a misbehaving peer cannot starve monitor events or
+     * connection-attempt updates. Every unsolicited message is still logged and reported.
+     *
+     * @return {@code true} when the per-turn cap was hit and more unsolicited data may remain
+     */
+    private boolean drainUnsolicitedData(Received spare) {
+        int drained = 0;
+        while (!receiveStopped && drained < MAX_UNSOLICITED_DRAIN_PER_TURN) {
+            if (!dealer.recvDontWait(spare)) {
+                return false;
+            }
+            spare.close();
+            drained++;
+            // S4: Client DEALER must drop unsolicited non-reply DATA and report ProtocolError while
+            // keeping the connection open.
+            ZLinkFrameworkException protocolError =
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                            "unexpected non-reply data frame received on ClientServer DEALER"
+                                    + " channel '"
+                                    + channelName
+                                    + "'");
+            LOGGER.log(Level.WARNING, protocolError.getMessage());
+            reportReceiveFailureSafely(protocolError);
+        }
+        return !receiveStopped && drained == MAX_UNSOLICITED_DRAIN_PER_TURN;
+    }
+
+    private boolean tryEnterSubmit() {
+        while (true) {
+            int current = submitState;
+            if ((current & CLOSED_BIT) != 0) {
+                return false;
+            }
+            if (SUBMIT_STATE.compareAndSet(this, current, current + 1)) {
+                return true;
+            }
+        }
+    }
+
+    private void exitSubmit() {
+        int remaining = (int) SUBMIT_STATE.getAndAdd(this, -1) - 1;
+        if (remaining == CLOSED_BIT) {
+            submitsDrained.complete(null);
+        }
+    }
+
+    private void closeSubmitGate() {
+        while (true) {
+            int current = submitState;
+            if ((current & CLOSED_BIT) != 0) {
+                break;
+            }
+            int next = current | CLOSED_BIT;
+            if (SUBMIT_STATE.compareAndSet(this, current, next)) {
+                if ((current & COUNT_MASK) == 0) {
+                    submitsDrained.complete(null);
+                }
+                break;
+            }
+        }
+        submitsDrained.join();
+    }
+
+    private void closeDealerOnce() {
+        if (dealerClosed.compareAndSet(false, true)) {
+            try {
+                dealer.close();
+            } catch (RuntimeException failure) {
+                LOGGER.log(Level.FINE, "ClientServer DEALER close failed", failure);
+            }
+        }
+    }
+
+    @Override
+    public void close() {
+        if (!closeClaimed.compareAndSet(false, true)) {
+            return;
+        }
+        closeSubmitGate();
+        stateLane.awaitResult(
+                () -> {
+                    closing = true;
+                    return null;
+                });
+        receiveStopped = true;
+        synchronized (backoffMonitor) {
+            backoffMonitor.notifyAll();
+        }
+        Thread owner = receiveOwner;
+        dealer.signalClientServerPoller();
+        if (owner == null) {
+            closeDealerOnce();
+        } else if (owner != Thread.currentThread()) {
+            boolean interrupted = false;
+            while (owner.isAlive()) {
+                try {
+                    owner.join();
+                } catch (InterruptedException interruption) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            closeDealerOnce();
+        }
+        backpressuredDeadlines.close();
+    }
+
+    static Throwable mapClientServerFailure(Throwable failure) {
+        Throwable cause = unwrap(failure);
+        if (cause instanceof ZLinkFrameworkException) {
+            return cause;
+        }
+        if (cause instanceof ZlinkRequestException req) {
+            if (req.getResult() == RequestResult.NOT_FOUND) {
+                return ZLinkFrameworkErrorOrigin.framework(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        "ClientServer target server disconnected before replying",
+                        req);
+            }
+            if (req.getResult() == RequestResult.TIMED_OUT) {
+                return ZLinkFrameworkErrorOrigin.framework(
+                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                        "channel request timed out",
+                        req);
+            }
+            if (req.getResult() == RequestResult.TERMINATED) {
+                return ZLinkFrameworkErrorOrigin.framework(
+                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                        "framework runtime is shutting down",
+                        req);
+            }
+        }
+        if (cause instanceof ZlinkSubmitException submit) {
+            if (submit.isMessageTooLarge()) {
+                return ZLinkFrameworkErrorOrigin.framework(
+                        ZLinkFrameworkErrorKind.REJECTED,
+                        "message exceeded peer maxMessageSize",
+                        submit);
+            }
+            if (submit.getResult() == SubmitResult.NOT_FOUND
+                    || submit.getResult() == SubmitResult.NOT_CONNECTED) {
+                return ZLinkFrameworkErrorOrigin.framework(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        "ClientServer target is unavailable",
+                        submit);
+            }
+            if (submit.getResult() == SubmitResult.TERMINATED) {
+                return ZLinkFrameworkErrorOrigin.framework(
+                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                        "framework runtime is shutting down",
+                        submit);
+            }
+        }
+        return ZLinkJavaDurableRequest.requestFailure(cause);
+    }
+
+    private void recordRequestMetric(
+            ZLinkRequestMetrics.Series metric, long startedNanos, Throwable failure) {
+        recordRequestMetric(metric, startedNanos, nanoTime, failure);
+    }
+
+    private static void recordRequestMetric(
+            ZLinkRequestMetrics.Series metric,
+            long startedNanos,
+            LongSupplier nanoTime,
+            Throwable failure) {
+        if (metric == null) {
+            return;
+        }
+        ZLinkRequestMetrics.complete(
+                metric,
+                startedNanos == ZLinkRequestMetrics.NO_START
+                        ? -1L
+                        : ZLinkRequestMetrics.elapsed(startedNanos, nanoTime.getAsLong()),
+                failure);
+    }
+
+    private static ZLinkFrameworkException shuttingDownFailure() {
+        return new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.SHUTTING_DOWN, "framework runtime is shutting down");
+    }
+
+    private static Throwable unwrap(Throwable error) {
+        Throwable current = error;
+        while (current instanceof CompletionException && current.getCause() != null) {
+            current = current.getCause();
+        }
+        return current;
+    }
+}

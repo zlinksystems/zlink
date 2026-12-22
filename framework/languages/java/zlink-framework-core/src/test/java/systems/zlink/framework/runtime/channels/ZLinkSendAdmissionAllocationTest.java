@@ -314,12 +314,37 @@ public final class ZLinkSendAdmissionAllocationTest {
                         case ROUTER -> ZLinkBackendRouterSocket.class;
                         default -> ZLinkInternalSpotNode.class;
                     };
+            var pollerStopped = new java.util.concurrent.CountDownLatch(1);
             Object socket =
                     Proxy.newProxyInstance(
                             getClass().getClassLoader(),
                             new Class<?>[] {backend},
                             (proxy, method, args) -> {
                                 return switch (method.getName()) {
+                                    case "sendDirect" -> {
+                                        Message sent = (Message) args[0];
+                                        parts = List.of(sent);
+                                        payload = sent;
+                                        yield submission;
+                                    }
+                                    case "waitForClientServerEvents" -> {
+                                        java.time.Duration wait = (java.time.Duration) args[0];
+                                        try {
+                                            yield pollerStopped.await(
+                                                            Math.max(1L, wait.toMillis()),
+                                                            java.util.concurrent.TimeUnit
+                                                                    .MILLISECONDS)
+                                                    ? ZLinkBackendDealerSocket.EVENT_OWNER_WAKE
+                                                    : 0;
+                                        } catch (InterruptedException interrupted) {
+                                            Thread.currentThread().interrupt();
+                                            yield 0;
+                                        }
+                                    }
+                                    case "signalClientServerPoller", "close" -> {
+                                        pollerStopped.countDown();
+                                        yield null;
+                                    }
                                     case "send", "sendToChannel", "sendToNode" -> {
                                         @SuppressWarnings("unchecked")
                                         List<Message> sent = (List<Message>) args[args.length - 1];
@@ -351,8 +376,14 @@ public final class ZLinkSendAdmissionAllocationTest {
                     var registration = new ChannelRegistration(CHANNEL, ChannelKind.CLIENT_SERVER);
                     registration.enableClient();
                     sockets.registerChannel(registration);
-                    sockets.registerClient(CHANNEL, (ZLinkBackendDealerSocket) socket);
-                    sockets.enableUnmanagedBackendClientMode();
+                    sockets.registerClientServerClient(
+                            CHANNEL,
+                            new ZLinkClientServerClientRuntime(
+                                    CHANNEL,
+                                    (ZLinkBackendDealerSocket) socket,
+                                    sockets::signalTopologyChanged,
+                                    (ignoredChannel, ignoredFailure) -> {},
+                                    System::nanoTime));
                 }
                 case ROUTER ->
                         sockets.registerRouteRouter(CHANNEL, (ZLinkBackendRouterSocket) socket);

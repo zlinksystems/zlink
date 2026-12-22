@@ -642,8 +642,94 @@ void verify_deep_nesting ()
     }
 }
 
+void verify_string_encoding_parity ()
+{
+    namespace p = zlink::detail::json_profile;
+    const auto scalar_plain_run = [] (std::string_view value) -> std::size_t {
+        for (std::size_t i = 0; i < value.size (); ++i) {
+            const auto b = static_cast<unsigned char> (value[i]);
+            if (b < 0x20 || b >= 0x80 || b == '"' || b == '\\')
+                return i;
+        }
+        return value.size ();
+    };
+    const auto check = [&] (std::string_view input, bool expected_ok) {
+        const auto ref_run = scalar_plain_run (input);
+        assert (p::plain_run<true> (input.data (), input.size ()) == ref_run);
+        assert (p::plain_run<false> (input.data (), input.size ()) == ref_run);
+        for (const bool pre_reserve : {false, true}) {
+            std::string simd_out = "p:";
+            std::string scalar_out = "p:";
+            if (pre_reserve) {
+                simd_out.reserve (simd_out.size () + input.size () + 64);
+                scalar_out.reserve (scalar_out.size () + input.size () + 64);
+            }
+            std::string simd_err;
+            std::string scalar_err;
+            const bool simd_ok = p::write_string<std::string, true> (input, simd_out, &simd_err);
+            const bool scalar_ok =
+              p::write_string<std::string, false> (input, scalar_out, &scalar_err);
+            assert (simd_ok == expected_ok);
+            assert (scalar_ok == expected_ok);
+            if (expected_ok) {
+                assert (simd_out == scalar_out);
+            } else {
+                assert (simd_err == scalar_err);
+            }
+        }
+    };
+    // Plain ASCII across every 16B / 8B / 1B boundary.
+    for (std::size_t len = 0; len <= 67; ++len) {
+        std::string plain (len, 'a');
+        for (std::size_t i = 0; i < len; ++i)
+            plain[i] = static_cast<char> (0x20 + (i % 95));
+        for (char &ch : plain)
+            if (ch == '"' || ch == '\\')
+                ch = '_';
+        check (plain, true);
+    }
+    // Special ASCII bytes at every offset up to 48 (crossing multiple 16B/8B lanes).
+    const std::vector<unsigned char> specials = {0x00, 0x01, 0x08, 0x09, 0x0a, 0x0c,
+                                                 0x0d, 0x1f, '"',  '\\', 0x7f};
+    for (const std::size_t len :
+         {std::size_t{1}, std::size_t{8}, std::size_t{15}, std::size_t{16}, std::size_t{17},
+          std::size_t{31}, std::size_t{32}, std::size_t{33}, std::size_t{48}}) {
+        for (const unsigned char sp : specials) {
+            for (std::size_t pos = 0; pos < len; ++pos) {
+                std::string s (len, 'x');
+                s[pos] = static_cast<char> (sp);
+                check (s, true);
+            }
+        }
+    }
+    // Valid and invalid UTF-8 placed across 16B/8B boundaries.
+    const std::vector<std::pair<std::string, bool>> utf8_cases = {
+      {"\xc3\xa9", true},          // 2-byte UTF-8
+      {"\xed\x95\x9c", true},      // 3-byte UTF-8
+      {"\xf0\x9f\x98\x80", true},  // 4-byte UTF-8
+      {"\x80", false},             // bare continuation
+      {"\xc0\xaf", false},         // overlong 2-byte
+      {"\xe0\x80\xaf", false},     // overlong 3-byte
+      {"\xed\xa0\x80", false},     // UTF-16 surrogate
+      {"\xf4\x90\x80\x80", false}, // above U+10FFFF
+      {"\xc3", false},             // truncated 2-byte
+      {"\xed\x95", false},         // truncated 3-byte
+      {"\xf0\x9f\x98", false},     // truncated 4-byte
+    };
+    for (const std::size_t prefix :
+         {std::size_t{0}, std::size_t{7}, std::size_t{8}, std::size_t{15}, std::size_t{16},
+          std::size_t{17}, std::size_t{31}, std::size_t{32}}) {
+        for (const auto &[seq, ok] : utf8_cases) {
+            check (std::string (prefix, 'A') + seq + "tail_0123456789abcdef", ok);
+            if (ok)
+                check (std::string (prefix, 'A') + '"' + seq + '\\' + '\n' + "end", true);
+        }
+    }
+}
+
 int main ()
 {
+    verify_string_encoding_parity ();
     verify_deep_nesting ();
     verify_parser_boundaries ();
     verify_payload_contract ();

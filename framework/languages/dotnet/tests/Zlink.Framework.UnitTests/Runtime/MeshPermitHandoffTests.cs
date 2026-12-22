@@ -85,7 +85,12 @@ public sealed class MeshPermitHandoffTests
                         new ReadOnlyMemory<byte>[] { new byte[] { checked((byte)index) } }
                     )
                 );
-                var submission = dealer.Send().Message(header).Message(payload).Async();
+                using var record = ZLinkRecordCodec.Encode(
+                    ZLinkRecordKind.Service,
+                    header.AsReadOnlySpan(),
+                    payload.AsReadOnlySpan()
+                );
+                var submission = dealer.Send().Message(record).Async();
                 Assert.Equal(SubmitResult.Ok, submission.Result);
                 Assert.True(submission.EnsureAcceptedAsync().IsCompletedSuccessfully);
             }
@@ -112,11 +117,18 @@ public sealed class MeshPermitHandoffTests
             using var retained = Received.Create();
             Assert.True(socket.Recv(retained, RecvFlags.DontWait));
             Assert.Equal(ReceivedMessageType.Raw, retained.MessageType);
+            Assert.True(
+                ZLinkRecordCodec.TryRead(
+                    retained.Parts,
+                    ZLinkRecordKind.Service,
+                    out var bufferedRecord
+                )
+            );
             Assert.Equal(
                 ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
                     new ReadOnlyMemory<byte>[] { new byte[] { capacity } }
                 ),
-                retained.Parts[1].ToArray()
+                bufferedRecord.Payload.ToArray()
             );
 
             // Releasing the claimed records frees both queued leases. The
@@ -535,10 +547,14 @@ public sealed class MeshPermitHandoffTests
                 _completionPoller = Systems.Zlink.Zlink.CreatePoller();
                 _completionPoller.Add(_dealer, PollEventFlags.PollCompletion, 1);
             }
+            using var record = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                header.AsReadOnlySpan(),
+                payload.AsReadOnlySpan()
+            );
             var submission = _dealer
                 .Request()
-                .Message(header)
-                .Message(payload)
+                .Message(record)
                 .Timeout(TimeSpan.FromSeconds(30))
                 .Async();
             Assert.Equal(SubmitResult.Ok, submission.Result);
@@ -560,7 +576,12 @@ public sealed class MeshPermitHandoffTests
                     new ReadOnlyMemory<byte>[] { new byte[] { checked((byte)index) } }
                 )
             );
-            var submission = _dealer.Send().Message(header).Message(payload).Async();
+            using var record = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                header.AsReadOnlySpan(),
+                payload.AsReadOnlySpan()
+            );
+            var submission = _dealer.Send().Message(record).Async();
             Assert.Equal(SubmitResult.Ok, submission.Result);
             Assert.True(submission.EnsureAcceptedAsync().IsCompletedSuccessfully);
         }

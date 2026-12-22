@@ -27,7 +27,7 @@ public sealed class ServiceWireActorDestroyCodecTests
 
         Assert.Equal(generated, encoded);
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeServiceRecord(generated, 1, out var wire, out var error)
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(generated, out var wire, out var error)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
         var decoded = ZLinkServiceWireCodec.ProjectActorDestroy(
@@ -84,7 +84,6 @@ public sealed class ServiceWireActorDestroyCodecTests
 
         var parsed = ZLinkServiceWireCodec.TryDecodeServiceRecord(
             bytes,
-            1,
             out var wire,
             out var error
         );

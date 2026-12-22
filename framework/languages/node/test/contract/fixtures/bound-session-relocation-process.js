@@ -30,10 +30,10 @@ let authority;
 
 void start().catch(fatal);
 
-const { decodeServiceWireRecord } = require('../../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
-const readSessionSeal = (bytes) => serviceWire.projectSessionRelocationSeal(decodeServiceWireRecord([bytes]).value);
-const readSessionSealed = (bytes) => serviceWire.projectSessionRelocationSealed(decodeServiceWireRecord([bytes]).value);
-const readSessionRoute = (bytes) => serviceWire.projectSessionRelocationRoute(decodeServiceWireRecord([bytes]).value);
+const { decodeServiceWireFields } = require('../../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const readSessionSeal = (bytes) => serviceWire.projectSessionRelocationSeal(decodeServiceWireFields([bytes]).value);
+const readSessionSealed = (bytes) => serviceWire.projectSessionRelocationSealed(decodeServiceWireFields([bytes]).value);
+const readSessionRoute = (bytes) => serviceWire.projectSessionRelocationRoute(decodeServiceWireFields([bytes]).value);
 
 async function start() {
   if (role === 'session') await startSessionOwner();

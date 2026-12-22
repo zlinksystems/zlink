@@ -1,3 +1,4 @@
+const { serviceRecord } = require('../helpers/framework-record');
 const path = require('node:path');
 
 async function channelSendFixture(dist, backend = false) {
@@ -66,7 +67,7 @@ async function channelSendFixture(dist, backend = false) {
     sourceRid: 'peer',
     sourceRoute: Buffer.from('peer'),
     routeGeneration: 1n,
-    parts: [encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('peer'))],
+    parts: serviceRecord([encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('peer'))]),
     close() {}
   });
   if (backend) {

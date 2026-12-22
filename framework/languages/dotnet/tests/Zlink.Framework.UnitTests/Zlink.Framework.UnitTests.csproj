@@ -181,6 +181,7 @@
         <Compile Include="Runtime/MeshMailboxReadinessTests.cs"/>
         <Compile Include="Runtime/MeshPermitHandoffTests.cs"/>
         <Compile Include="Runtime/IsolatedTestProcess.cs"/>
+        <Compile Include="Runtime/TestUnderlyingSocketPoller.cs"/>
         <Compile Include="Runtime/MeshReceiveWakeTests.cs"/>
         <Compile Include="Runtime/ReceiveClaimCostTests.cs"/>
         <Compile Include="Runtime/ReceiveClaimAuthorityFailureTests.cs"/>
@@ -211,10 +212,11 @@
         <Compile Include="Runtime/ClientServerLateServerStartTests.cs"/>
         <Compile Include="Runtime/ChannelEnvelopeHandoffTests.cs"/>
         <Compile Include="Runtime/ChannelReceiveMessageFlowTests.cs"/>
-        <Compile Include="Runtime/ClientServerLivenessLaneTests.cs"/>
-        <Compile Include="Runtime/ClientServerClientAckTests.cs"/>
-        <Compile Include="Runtime/SelfClientServerAckFailureRecoveryTests.cs"/>
+        <Compile Include="Runtime/ClientServerShutdownReplyTimeoutTests.cs"/>
         <Compile Include="Runtime/ClientServerLoopOwnershipTests.cs"/>
+        <Compile Include="Runtime/SingleDealerFoundationTests.cs"/>
+        <Compile Include="Runtime/SingleDealerServerTests.cs"/>
+        <Compile Include="Runtime/SingleDealerClientTests.cs"/>
         <Compile Include="Runtime/ControllableTimeProvider.cs"/>
         <Compile Include="Runtime/ControllableTimeProviderTests.cs"/>
         <Compile Include="Runtime/CapacityMonitoringProjectionTests.cs"/>
@@ -248,6 +250,8 @@
         <Compile Include="Runtime/ApplicationMetadataSizeTests.cs"/>
         <Compile Include="Runtime/ChannelHeaderGoldenConformanceTests.cs"/>
         <Compile Include="Runtime/EnvelopeCodecAllocationRegressionTests.cs"/>
+        <Compile Include="Runtime/SinglePartRecordTests.cs"/>
+        <Compile Include="Runtime/SinglePartStepCountTests.cs"/>
         <Compile Include="Runtime/MessagingHotPathWireTests.cs"/>
         <Compile Include="Runtime/ErrorReplyWireConvergenceTests.cs"/>
         <Compile Include="Runtime/EndpointConnectionsTests.cs"/>

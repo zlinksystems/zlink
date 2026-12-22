@@ -83,6 +83,7 @@ if (!isMainThread && (mode === 'failures' || mode === 'role-counter-width' || mo
 
 if (!isMainThread && (mode === 'diagnostic-progress' || mode === 'diagnostic-overflow')) {
   const write = fs.writeSync;
+  let refusals = mode === 'diagnostic-overflow' ? 3 : 0;
   fs.writeSync = function (fd, chunk, offset, length, ...rest) {
     if (fd !== 2 || !Buffer.isBuffer(chunk)) return write.apply(this, arguments);
     const text = chunk.toString('utf8', offset, offset + length);
@@ -90,13 +91,17 @@ if (!isMainThread && (mode === 'diagnostic-progress' || mode === 'diagnostic-ove
       record('diagnostic-entered');
       barrier(process.env.ZLINK_TEST_TELEMETRY_GATE);
     }
-    if (mode === 'diagnostic-progress') {
-      const started = performance.now();
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
-      record('diagnostic-write', { text, threadId, elapsed: performance.now() - started });
-    } else {
-      record('diagnostic-write', { text, threadId });
+    // A full non-blocking stderr pipe refuses a write; the worker must retry, not drop the record.
+    if (text.startsWith('[diagnostic.survivor]') && refusals > 0) {
+      refusals -= 1;
+      throw Object.assign(new Error('EAGAIN: resource temporarily unavailable, write'), { code: 'EAGAIN' });
     }
-    return write.call(this, fd, chunk, offset, length, ...rest);
+    const started = performance.now();
+    if (mode === 'diagnostic-progress') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    const elapsed = performance.now() - started;
+    // The main thread exits once it sees the records, so record a write only after it is done.
+    const written = write.call(this, fd, chunk, offset, length, ...rest);
+    record('diagnostic-write', { text, threadId, elapsed });
+    return written;
   };
 }

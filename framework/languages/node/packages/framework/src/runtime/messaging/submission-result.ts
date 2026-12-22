@@ -1,3 +1,4 @@
+import { constants as osConstants } from 'node:os';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException,
@@ -5,6 +6,12 @@ import {
 } from '../framework-errors-internal';
 import { ZLinkFrameworkException } from '../../contracts';
 import { RequestResult, SubmitResult } from '../backend/runtime-values';
+
+const EMSGSIZE_ERRNO = osConstants.errno.EMSGSIZE;
+
+export function isMessageSizeExceededSubmitFailure(result: number, nativeErrno?: number): boolean {
+  return result === SubmitResult.InvalidArgument && nativeErrno === EMSGSIZE_ERRNO;
+}
 export enum ZLinkSubmitStatus {
   Submitted = 'submitted',
   Backpressured = 'backpressured',

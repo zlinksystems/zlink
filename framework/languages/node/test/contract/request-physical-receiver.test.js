@@ -1,5 +1,6 @@
+const { channelRecord } = require('./helpers/framework-record');
 const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
-const { parseServiceWireMessage, decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const { parseServiceWireMessage, decodeServiceWireFields } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { relocationAuthorityStore } = require('./fixtures/relocation-authority-store');
 const { sessionBindingControlPorts } = require('./fixtures/session-binding-control');
 const assert = require('node:assert/strict');
@@ -31,6 +32,10 @@ const {
 const {
   ZLinkRuntimeMessageFlowOutcome
 } = require('../../packages/framework/dist/contracts/Dispatch/ZLinkDispatchOptions');
+const {
+  RequestResult,
+  ZLinkBackendResultError
+} = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const observe = (promise) =>
   promise.then(
     (value) => ({ value }),
@@ -60,6 +65,7 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
       'onAdmitted-failure'
     ]) {
       if (terminal === 'admission-failure' && !backpressured) continue;
+      if (boundary === 'ClientServer' && !backpressured && terminal === 'shutdown-custom') continue;
       for (const codec of ['valid', 'throwing', 'malformed']) {
         test(`${boundary}/${backpressured ? 'Backpressured' : 'Ok'}/${terminal}/${codec}`, async (t) => {
           let now = 0;
@@ -119,11 +125,8 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
           };
           const outbound = new ZLinkChannelOutboundOperations(
             {
-              async awaitClientDealerForOutbound() {
+              clientDealerForOutbound() {
                 return socket;
-              },
-              selectedClientServerRid() {
-                return 'server';
               }
             },
             registry,
@@ -151,11 +154,10 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
           );
           const header = decodeProtobufChannelHeader(encoded[0]);
           header.contentType = CONTENT_TYPE;
-          const messages = [
-            zlink.Message.from(codec === 'malformed' ? '{' : encodeChannelHeader(header)),
-            zlink.Message.from('answer')
-          ];
-          const closes = [0, 0];
+          const fields = [codec === 'malformed' ? '{' : encodeChannelHeader(header), 'answer'];
+          const messages = (boundary === 'ClientServer' ? channelRecord(fields) : fields)
+            .map((part) => zlink.Message.from(part));
+          const closes = messages.map(() => 0);
           const originals = messages.map((message) => message.close);
           const cleanup = messages.map((message) => message.close.bind(message));
           messages.forEach((message, index) => {
@@ -212,15 +214,29 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
               settlements++;
             });
             await submitted.promise;
+            const clientServerImmediateOk = boundary === 'ClientServer' && !backpressured;
+            const coreOwnedTerminal =
+              clientServerImmediateOk && (terminal === 'deadline' || terminal === 'shutdown');
             if (terminal === 'admission-failure') admission.reject(cause);
             else admission.resolve();
             if (terminal === 'queued-cancel') reply.resolve(messages);
             if (terminal === 'cancel' || terminal === 'queued-cancel') controller.abort(cause);
-            if (terminal === 'shutdown') runtime.close();
-            if (terminal === 'shutdown-custom') runtime.close(cause);
-            if (terminal === 'deadline') {
-              now += 50;
-              t.mock.timers.tick(50);
+            if (coreOwnedTerminal) {
+              // Spec 01 §10.1: immediately accepted ClientServer requests are not registered in
+              // Framework RequestRuntime; Core owns their timeout and shutdown completion.
+              reply.reject(
+                new ZLinkBackendResultError(
+                  'request',
+                  terminal === 'deadline' ? RequestResult.TimedOut : RequestResult.Terminated
+                )
+              );
+            } else {
+              if (terminal === 'shutdown') runtime.close();
+              if (terminal === 'shutdown-custom') runtime.close(cause);
+              if (terminal === 'deadline') {
+                now += 50;
+                t.mock.timers.tick(50);
+              }
             }
             const early = !['normal', 'physical-first'].includes(terminal);
             let before;
@@ -228,7 +244,7 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
               before = await caller;
               assert.equal(runtime.registry.size, 0);
             }
-            if (terminal !== 'queued-cancel') reply.resolve(messages);
+            if (terminal !== 'queued-cancel' && !coreOwnedTerminal) reply.resolve(messages);
             const result = await caller;
             if (terminal === 'physical-first') controller.abort(cause);
             await barrier();
@@ -240,8 +256,19 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
             assert.equal(submissions, 1);
             assert.equal(settlements, 1);
             assert.equal(runtime.registry.size, 0);
-            assert.deepEqual(observedCloses, [1, 1]);
-            assert.equal(observedCodecs, codec === 'malformed' ? 0 : 1);
+            if (!coreOwnedTerminal) {
+              assert.deepEqual(observedCloses, messages.map(() => 1));
+            }
+            const expectedCodecCalls =
+              codec === 'malformed' ||
+              coreOwnedTerminal ||
+              (clientServerImmediateOk &&
+                (terminal === 'cancel' ||
+                  terminal === 'queued-cancel' ||
+                  terminal === 'onAdmitted-failure'))
+                ? 0
+                : 1;
+            assert.equal(observedCodecs, expectedCodecCalls);
             assert.equal(fixtureCleanup, 0);
             if (early) {
               assert.equal(result, before);
@@ -272,60 +299,6 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
       }
     }
   }
-}
-
-for (const terminal of ['deadline', 'shutdown']) {
-  test(`ClientServer readiness/${terminal}/submit0`, async (t) => {
-    let now = 0;
-    t.mock.method(performance, 'now', () => now);
-    t.mock.timers.enable({ apis: ['setTimeout'] });
-    const runtime = new RequestRuntime();
-    let submits = 0,
-      aborted = 0;
-    const waiting = deferred();
-    const cause = new Error('shutdown');
-    const outbound = new ZLinkChannelOutboundOperations(
-      {
-        awaitClientDealerForOutbound(_channel, signal) {
-          signal.addEventListener(
-            'abort',
-            () => {
-              aborted++;
-              waiting.reject(signal.reason);
-            },
-            { once: true }
-          );
-          return waiting.promise;
-        },
-        selectedClientServerRid() {
-          submits++;
-          return 'unexpected';
-        }
-      },
-      undefined,
-      {
-        flowCreationEnabled() {
-          return false;
-        },
-        beginOutbound() {}
-      },
-      runtime
-    );
-    const caller = observe(outbound.request('channel', 'request', {}, 50));
-    if (terminal === 'deadline') {
-      now += 50;
-      t.mock.timers.tick(50);
-    } else runtime.close(cause);
-    const result = await caller;
-    await barrier();
-    assert.equal(submits, 0);
-    assert.equal(aborted, 1);
-    assert.equal(runtime.registry.size, 0);
-    if (terminal === 'deadline')
-      assert.equal(result.error.kind, framework.ZLinkFrameworkErrorKind.DeadlineExceeded);
-    else assert.equal(result.error, cause);
-    runtime.close();
-  });
 }
 
 for (const cancelled of [false, true]) {
@@ -487,10 +460,10 @@ for (const raw of [false, true]) {
         const result = await caller;
         await barrier();
         if (raw && !cancelled) {
-          assert.deepEqual(closes, [0, 0]);
+          assert.deepEqual(closes, messages.map(() => 0));
           closeMessages(result.value);
         }
-        assert.deepEqual(closes, [1, 1]);
+        assert.deepEqual(closes, messages.map(() => 1));
         if (cancelled) assert.equal(result.error, reason);
         else if (!raw) assert.deepEqual(result.value, { answer: 42 });
       } finally {
@@ -541,7 +514,7 @@ test('ClientServer pre-aborted custom reason keeps identity and records one term
   let readiness = 0;
   const outbound = new ZLinkChannelOutboundOperations(
     {
-      awaitClientDealerForOutbound() {
+      clientDealerForOutbound() {
         readiness++;
         throw new Error('must not start readiness');
       }
@@ -662,17 +635,18 @@ test('ClientServer rejected caller is not reinjected into physical receiver', as
   );
   const cause = new Error('physical');
   const socket = {
-    request(_parts, _timeout, _admitted, entry, receiver) {
-      receiver.operationFailed(entry.id, cause, undefined);
+    submitRequest() {
+      return {
+        result: zlink.SubmitResult.Backpressured,
+        admitted: Promise.resolve(),
+        reply: Promise.reject(cause)
+      };
     }
   };
   const outbound = new ZLinkChannelOutboundOperations(
     {
-      async awaitClientDealerForOutbound() {
+      clientDealerForOutbound() {
         return socket;
-      },
-      selectedClientServerRid() {
-        return 'server';
       }
     },
     undefined,
@@ -1489,25 +1463,30 @@ for (const publicResult of ['submit', 'yield']) {
             correlationId: '0123456789abcdef0123456789abcdef'
           },
           { answer: 42 }
-        ).map((value) => zlink.Message.from(value));
+        , undefined, 'record').map((value) => zlink.Message.from(value));
         const closes = parts.map(() => 0);
         const originalClose = parts.map((part) => part.close);
         const originalData = parts[0].data;
-        const originalBodyData = parts[1].data;
         const close = parts.map((part) => part.close.bind(part));
         const data = parts[0].data.bind(parts[0]);
+        let recordBytes;
         parts[0].data = () => {
           codecs++;
           if (terminal === 'codec') throw reason;
           if (terminal.endsWith('-codec')) throw codecFailure;
           return terminal === 'malformed' || terminal.endsWith('-malformed')
             ? Buffer.from('{')
-            : data();
+            : (recordBytes = data());
         };
-        parts[1].data = function () {
-          bodyCalls++;
-          return originalBodyData.call(this);
-        };
+        const toString = Buffer.prototype.toString;
+        t.mock.method(Buffer.prototype, 'toString', function (...args) {
+          if (
+            recordBytes !== undefined &&
+            this.buffer === recordBytes.buffer &&
+            this.byteOffset === recordBytes.byteOffset + 5 + recordBytes.readUInt32BE(1)
+          ) bodyCalls++;
+          return toString.apply(this, args);
+        });
         parts.forEach((part, index) => {
           part.close = () => {
             closes[index]++;
@@ -1583,7 +1562,7 @@ for (const publicResult of ['submit', 'yield']) {
                 ? 0
                 : 1
             );
-            assert.deepEqual(closes, [1, 1]);
+            assert.deepEqual(closes, [1]);
           }
           assert.equal(runtime.registry.size, 0);
           assert.equal(await caller, result);
@@ -1594,7 +1573,6 @@ for (const publicResult of ['submit', 'yield']) {
           runtime.close();
           request.close();
           parts[0].data = originalData;
-          parts[1].data = originalBodyData;
           parts.forEach((part, index) => {
             part.close = originalClose[index];
             if (closes[index] === 0) close[index]();
@@ -1660,8 +1638,8 @@ for (const publicResult of ['create', 'map']) {
           correlationId: '0123456789abcdef0123456789abcdef'
         },
         { answer: 42 }
-      ).map((value) => zlink.Message.from(value));
-      const data = parts[1].data;
+      , undefined, 'record').map((value) => zlink.Message.from(value));
+      const data = parts[0].data;
       const close = parts.map((part) => part.close);
       const closes = parts.map(() => 0);
       let codecs = 0,
@@ -1670,7 +1648,7 @@ for (const publicResult of ['create', 'map']) {
         sizeDuringCodec,
         admitted = 0,
         settlements = 0;
-      parts[1].data = function () {
+      parts[0].data = function () {
         codecs++;
         pendingDuringCodec = entry.isPending();
         sizeDuringCodec = runtime.registry.size;
@@ -1742,14 +1720,14 @@ for (const publicResult of ['create', 'map']) {
         assert.equal(pendingDuringCodec, false);
         assert.equal(sizeDuringCodec, 0);
         assert.equal(codecs, 1);
-        assert.deepEqual(closes, [1, 1]);
+        assert.deepEqual(closes, [1]);
         assert.equal(admitted, 1);
         assert.equal(settlements, 1);
         assert.equal(runtime.registry.size, 0);
       } finally {
         runtime.close();
         request.close();
-        parts[1].data = data;
+        parts[0].data = data;
         parts.forEach((part, index) => {
           part.close = close[index];
           if (closes[index] === 0) close[index].call(part);
@@ -1886,13 +1864,39 @@ for (const throwing of [false, true]) {
         failure,
         codecs = 0;
       try {
+        if (source === 'submit') {
+          assert.throws(
+            () =>
+              runtime.observe(
+                1000,
+                (value, physical) => {
+                  entry = value;
+                  receiver = physical;
+                  throw reason;
+                },
+                (value) => {
+                  codecs++;
+                  return value;
+                },
+                () => {
+                  calls++;
+                  if (throwing) throw mapped;
+                  return 'fallback';
+                }
+              ),
+            (error) => error === reason
+          );
+          assert.equal(calls, 0);
+          assert.equal(codecs, 0);
+          assert.equal(runtime.registry.size, 0);
+          return;
+        }
         const caller = observe(
           runtime.observe(
             1000,
             (value, physical) => {
               entry = value;
               receiver = physical;
-              if (source === 'submit') throw reason;
             },
             (value) => {
               codecs++;
@@ -1906,7 +1910,7 @@ for (const throwing of [false, true]) {
             }
           )
         );
-        if (source === 'receiver') receiver.operationFailed(entry.id, reason, undefined);
+        receiver.operationFailed(entry.id, reason, undefined);
         const result = await caller;
         assert.equal(failure, reason);
         assert.equal(calls, 1);
@@ -2009,10 +2013,10 @@ for (const boundary of ['source', 'codec']) {
           correlationId: '0123456789abcdef0123456789abcdef'
         },
         { answer: 42 }
-      ).map((value) => zlink.Message.from(value));
-      const data = parts[1].data;
+      , undefined, 'record').map((value) => zlink.Message.from(value));
+      const data = parts[0].data;
       const close = parts.map((part) => part.close),
-        closes = [0, 0];
+        closes = [0];
       let calls = 0,
         sourceError,
         sourceLabel,
@@ -2024,7 +2028,7 @@ for (const boundary of ['source', 'codec']) {
         if (throwing) throw mapped;
         return mapped;
       });
-      parts[1].data = function () {
+      parts[0].data = function () {
         codecs++;
         throw reason;
       };
@@ -2076,7 +2080,7 @@ for (const boundary of ['source', 'codec']) {
         assert.equal(results[1].reason, results[0].reason);
         assert.equal(calls, boundary === 'source' ? 1 : 0);
         assert.equal(codecs, boundary === 'codec' ? 1 : 0);
-        assert.deepEqual(closes, boundary === 'codec' ? [1, 1] : [0, 0]);
+        assert.deepEqual(closes, boundary === 'codec' ? [1] : [0]);
         if (boundary === 'source') {
           assert.equal(sourceError, reason);
           assert.equal(sourceLabel, 'channel request');
@@ -2086,7 +2090,7 @@ for (const boundary of ['source', 'codec']) {
         t.mock.restoreAll();
         runtime.close();
         request.close();
-        parts[1].data = data;
+        parts[0].data = data;
         parts.forEach((part, index) => {
           part.close = close[index];
           if (closes[index] === 0) close[index].call(part);
@@ -2136,11 +2140,8 @@ for (const throwing of [false, true]) {
     });
     const outbound = new ZLinkChannelOutboundOperations(
       {
-        async awaitClientDealerForOutbound() {
+        clientDealerForOutbound() {
           return socket;
-        },
-        selectedClientServerRid() {
-          return 'server';
         }
       },
       undefined,
@@ -2165,9 +2166,9 @@ for (const throwing of [false, true]) {
         correlationId: '0123456789abcdef0123456789abcdef'
       },
       { answer: 42 }
-    ).map((value) => zlink.Message.from(value));
+    , undefined, 'record').map((value) => zlink.Message.from(value));
     const close = parts.map((part) => part.close),
-      closes = [0, 0];
+      closes = [0];
     parts.forEach((part, index) => {
       part.close = function () {
         closes[index]++;
@@ -2197,7 +2198,7 @@ for (const throwing of [false, true]) {
       assert.equal(mapped, 1);
       assert.equal(outbound.pendingRequestCount('channel'), 0);
       assert.equal(runtime.registry.size, 0);
-      assert.deepEqual(closes, [1, 1]);
+      assert.deepEqual(closes, [1]);
       const terminals = events.filter(
         (event) => event.outcome === ZLinkRuntimeMessageFlowOutcome.ReplyReceived
       );
@@ -3151,7 +3152,7 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
       const control = require('../../packages/framework/dist/runtime/host/service-relocation-control');
       const { projectMaintenanceRelocationControl } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
       const readRelocationControl = (head) => projectMaintenanceRelocationControl(
-        decodeServiceWireRecord([head]).value
+        decodeServiceWireFields([head]).value
       );
       const {
         encodeActorAuthorityIdentity

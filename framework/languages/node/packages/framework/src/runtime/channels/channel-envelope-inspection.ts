@@ -1,3 +1,4 @@
+import { decodeRecord, decodeRecordBuffer, RecordKind } from '../foundation/record-envelope';
 import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
 import type { Message } from '../../contracts/Common/Message';
 import type { ZLinkFlowOrigin } from '../../contracts';
@@ -11,13 +12,14 @@ import {
 
 export function tryDecodeChannelHeader(
   parts: readonly Message[],
-  flowEnabled = true
+  flowEnabled = true,
+  record = false
 ): ZLinkChannelEnvelopeHeader | undefined {
-  if (parts.length < 2 || parts[0].data().length === 0) {
+  if (!record && (parts.length < 2 || parts[0].data().length === 0)) {
     return undefined;
   }
   try {
-    return decodeChannelHeader(parts, flowEnabled);
+    return decodeChannelHeader(parts, flowEnabled, record);
   } catch {
     return undefined;
   }
@@ -39,12 +41,20 @@ export interface ZLinkMalformedChannelHeaderInfo {
 
 export function inspectMalformedChannelHeader(
   parts: readonly Message[],
-  flowEnabled: boolean
+  flowEnabled: boolean,
+  record = false,
+  rawPayload?: Buffer
 ): ZLinkMalformedChannelHeaderInfo {
-  if (parts.length === 0) return {};
+  if (!record && rawPayload === undefined && parts.length === 0) return {};
   let header: Record<string, unknown>;
   try {
-    header = decodeChannelHeaderRecord(parts[0].data());
+    header = decodeChannelHeaderRecord(
+      rawPayload !== undefined
+        ? decodeRecordBuffer(rawPayload, RecordKind.Channel).head
+        : record
+          ? decodeRecord(parts, RecordKind.Channel).head
+          : parts[0].data()
+    );
   } catch {
     return {};
   }

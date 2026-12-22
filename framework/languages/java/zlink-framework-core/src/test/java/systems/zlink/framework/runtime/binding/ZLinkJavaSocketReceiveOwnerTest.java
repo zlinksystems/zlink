@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.binding;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -56,7 +55,7 @@ final class ZLinkJavaSocketReceiveOwnerTest {
 
                 List<Message> parts = List.of(Message.from("ping"));
                 CompletionStage<ZLinkBackendReceived> reply =
-                        dealer.request(parts, OPERATION_TIMEOUT, null, null);
+                        dealer.request(parts, OPERATION_TIMEOUT, null);
                 assertTrue(nativeRouter.recv(request, RecvFlags.NONE));
                 request.reply().message(Message.from("pong")).submit();
                 dealer.waitForReadable(OPERATION_TIMEOUT);
@@ -91,7 +90,9 @@ final class ZLinkJavaSocketReceiveOwnerTest {
                     executor.submit(
                             () -> {
                                 receiveOwner.set(Thread.currentThread());
-                                assertNotNull(router.recv(ZLinkBackendRecvMode.BLOCK));
+                                try (Received received = new Received()) {
+                                    assertTrue(router.recv(received, ZLinkBackendRecvMode.BLOCK));
+                                }
                             });
             awaitReceiveEntry(receiveOwner, ZLinkJavaRouterSocket.class);
             Future<?> topology = executor.submit(() -> router.connect(additionalEndpoint));
@@ -122,7 +123,9 @@ final class ZLinkJavaSocketReceiveOwnerTest {
                     executor.submit(
                             () -> {
                                 receiveOwner.set(Thread.currentThread());
-                                assertNotNull(router.recv(ZLinkBackendRecvMode.BLOCK));
+                                try (Received received = new Received()) {
+                                    assertTrue(router.recv(received, ZLinkBackendRecvMode.BLOCK));
+                                }
                             });
             awaitReceiveEntry(receiveOwner, ZLinkJavaRouterSocket.class);
             Future<?> flow =

@@ -12,7 +12,7 @@ internal static class ServiceWireIngressTestDecoders
     )
     {
         record = default;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
+        if (!TryDecodeServiceRecord(bytes, out var wire, out error))
             return false;
         if (TryProjectLiveness(wire, out record))
             return true;
@@ -27,7 +27,7 @@ internal static class ServiceWireIngressTestDecoders
     )
     {
         record = default;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
+        if (!TryDecodeServiceRecord(bytes, out var wire, out error))
             return false;
         if (wire.ActorCreate is not { } body)
         {
@@ -45,7 +45,7 @@ internal static class ServiceWireIngressTestDecoders
     )
     {
         record = default;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
+        if (!TryDecodeServiceRecord(bytes, out var wire, out error))
             return false;
         if (wire.UserSpotCreate is null && wire.UserSpotClose is null)
         {
@@ -63,7 +63,7 @@ internal static class ServiceWireIngressTestDecoders
     )
     {
         record = default;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
+        if (!TryDecodeServiceRecord(bytes, out var wire, out error))
             return false;
         if (wire.ReplyRelayAck is not { } ack)
         {
@@ -78,17 +78,10 @@ internal static class ServiceWireIngressTestDecoders
         ReadOnlySpan<byte> bytes,
         out RelocationPrepareRecord record,
         out DecodeError error
-    ) => TryDecodeRelocationPrepare(bytes, 1, out record, out error);
-
-    internal static bool TryDecodeRelocationPrepare(
-        ReadOnlySpan<byte> bytes,
-        int frameCount,
-        out RelocationPrepareRecord record,
-        out DecodeError error
     )
     {
         record = null!;
-        if (!TryDecodeServiceRecord(bytes, frameCount, out var wire, out error))
+        if (!TryDecodeServiceRecord(bytes, out var wire, out error))
             return false;
         if (wire.RelocationPrepare is not { } prepare)
         {
@@ -106,7 +99,7 @@ internal static class ServiceWireIngressTestDecoders
     )
     {
         record = null!;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
+        if (!TryDecodeServiceRecord(bytes, out var wire, out error))
         {
             if (wire?.CommandCase == Pb.ServiceRecord.CommandOneofCase.None)
                 error = DecodeError.UnknownCommand;
@@ -128,7 +121,7 @@ internal static class ServiceWireIngressTestDecoders
     )
     {
         record = null!;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
+        if (!TryDecodeServiceRecord(bytes, out var wire, out error))
             return false;
         if (wire.RelocationFailed is not { } failed)
         {
@@ -151,7 +144,6 @@ internal static class ServiceWireIngressTestDecoders
             frames.Count == 0
             || !TryDecodeServiceRecord(
                 frames[0].Span,
-                frames.Count,
                 out var wire,
                 out error,
                 frames.Count == 2 ? frames[1].Length : null
@@ -163,7 +155,12 @@ internal static class ServiceWireIngressTestDecoders
             error = DecodeError.UnknownCommand;
             return false;
         }
-        record = ProjectRelocationData(data, frames.Count == 2 ? frames[1] : null, frames[0]);
+        var payload = FrozenPayloadDescriptor(data.Record.Body) is not null
+            ? frames.Count == 2
+                ? frames[1]
+                : ReadOnlyMemory<byte>.Empty
+            : (ReadOnlyMemory<byte>?)null;
+        record = ProjectRelocationData(data, payload, frames[0]);
         return true;
     }
 
@@ -174,7 +171,7 @@ internal static class ServiceWireIngressTestDecoders
     )
     {
         record = null!;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
+        if (!TryDecodeServiceRecord(bytes, out var wire, out error))
             return false;
         if (wire.RelocationCutover is not { } cutover)
         {
@@ -192,7 +189,7 @@ internal static class ServiceWireIngressTestDecoders
     )
     {
         record = null!;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
+        if (!TryDecodeServiceRecord(bytes, out var wire, out error))
             return false;
         if (wire.RelocationState is not { } state)
         {
@@ -210,7 +207,7 @@ internal static class ServiceWireIngressTestDecoders
     )
     {
         record = default;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
+        if (!TryDecodeServiceRecord(bytes, out var wire, out error))
             return false;
         if (wire.SessionRelocationSeal is not { } body)
         {
@@ -228,7 +225,7 @@ internal static class ServiceWireIngressTestDecoders
     )
     {
         record = default;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
+        if (!TryDecodeServiceRecord(bytes, out var wire, out error))
             return false;
         if (wire.SessionRelocationSealed is not { } body)
         {
@@ -246,7 +243,7 @@ internal static class ServiceWireIngressTestDecoders
     )
     {
         record = default;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
+        if (!TryDecodeServiceRecord(bytes, out var wire, out error))
             return false;
         if (wire.SessionRelocationRoute is not { } body)
         {
