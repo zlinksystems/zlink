@@ -600,8 +600,7 @@ offload_executor_t::assign_worker_locked (worker_t *current, bool rotation_ended
     auto *receiver = current && current->assignment ? current : nullptr;
     if (receiver && (_stopping || std::holds_alternative<std::shared_ptr<role_t>> (work->work)))
         return nullptr;
-    const bool next_is_role =
-      std::holds_alternative<std::shared_ptr<role_t>> (work->work);
+    const bool next_is_role = std::holds_alternative<std::shared_ptr<role_t>> (work->work);
     if (!next_is_role && !_stopping && !receiver && _running_non_role >= _max_batch_parallelism)
         return nullptr;
     auto *available = current && !receiver ? current : _idle_head;

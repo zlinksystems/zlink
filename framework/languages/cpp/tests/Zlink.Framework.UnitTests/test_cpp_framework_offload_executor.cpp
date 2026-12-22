@@ -1004,9 +1004,9 @@ void dispatch_pending_respects_max_batch_parallelism ()
         assert (executor.try_submit_internal ([&] {
             const std::size_t current = in_flight.fetch_add (1, std::memory_order_acq_rel) + 1;
             std::size_t prev = peak_in_flight.load (std::memory_order_relaxed);
-            while (current > prev
-                   && !peak_in_flight.compare_exchange_weak (
-                     prev, current, std::memory_order_relaxed)) {
+            while (
+              current > prev
+              && !peak_in_flight.compare_exchange_weak (prev, current, std::memory_order_relaxed)) {
             }
             std::this_thread::sleep_for (1ms);
             in_flight.fetch_sub (1, std::memory_order_acq_rel);

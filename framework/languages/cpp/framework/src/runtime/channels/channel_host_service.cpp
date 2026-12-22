@@ -110,9 +110,8 @@ class channel_host_service_t::server_loop_t
     static std::unique_ptr<offload_executor_t>
     make_handler_executor (zlink::context_t *core_context = nullptr)
     {
-        const auto workers =
-          std::min<std::size_t> (channel_handler_workers (core_context),
-                                 channel_handler_worker_limit);
+        const auto workers = std::min<std::size_t> (channel_handler_workers (core_context),
+                                                    channel_handler_worker_limit);
         return std::make_unique<offload_executor_t> (
           // Include the former standalone receiver in this executor's budget.
           1, 1 + workers, ::zlink::framework::runtime::default_worker_idle_timeout,
