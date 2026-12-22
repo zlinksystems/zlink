@@ -468,10 +468,8 @@ internal sealed class ZLinkCurrentSpotSendCall<TMessage>(
         var cancellationToken = CancellationToken.None;
         _submission.Claim();
         cancellationToken.ThrowIfCancellationRequested();
-        var metadata = ZLinkCallMetadata.EncodeChannel(
-            _metadata,
-            activation.OutboundEndpoint.IsClientServerClientChannel(channelName)
-        );
+        var clientServer = activation.OutboundEndpoint.IsClientServerClientChannel(channelName);
+        var metadata = ZLinkCallMetadata.EncodeChannel(_metadata, clientServer);
         var header = ZLinkClientCallCodec.CreateEnvelope(
             activation.TimeProvider,
             ZLinkMessageKind.Command,
@@ -479,7 +477,20 @@ internal sealed class ZLinkCurrentSpotSendCall<TMessage>(
             ZLinkMessageNameResolver.ResolveFromMessage(message),
             metadata: metadata.Header
         );
-        var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(header, message, activation.Codecs);
+        if (clientServer)
+        {
+            var record = activation.OutboundEndpoint.EncodeClientServerChannelCall(header, message);
+            var clientServerResult = await activation
+                .OutboundEndpoint.SendClientServerChannelAsync(
+                    channelName,
+                    record,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            ZLinkOneWaySubmitOutcome.EnsureAccepted(clientServerResult, "Channel send");
+            return;
+        }
+        var parts = activation.OutboundEndpoint.EncodeChannelCall(header, message);
         var result = await activation
             .OutboundEndpoint.SendToChannelAsync(
                 channelName,
@@ -544,14 +555,17 @@ internal sealed class ZLinkCurrentSpotRequestCall<TMessage>(
     )
     {
         activation.OutboundEndpoint.ClaimRequestSubmission(ref _submission);
+        var timeProvider = activation.TimeProvider;
+        var startedTimestamp = timeProvider.GetTimestamp();
         var timeout = _timeout ?? activation.DefaultRequestTimeout;
         var packetName = ZLinkMessageNameResolver.ResolveFromMessage(request);
         //  Same spec 26 §2.2 terminal ownership as ZLinkChannelRequestCall: the
         //  spot-context channel request records its one `reply_received` here.
+        var clientServer = activation.OutboundEndpoint.IsClientServerClientChannel(channelName);
         var terminal = activation.Flow.CaptureEnabled
             ? new ZLinkChannelRequestTerminalTrace(
                 activation.Flow,
-                activation.OutboundEndpoint.IsClientServerClientChannel(channelName)
+                clientServer
                     ? ZLinkDispatchErrorSurface.Channel
                     : ZLinkDispatchErrorSurface.RouteMeshChannel,
                 packetName,
@@ -560,12 +574,9 @@ internal sealed class ZLinkCurrentSpotRequestCall<TMessage>(
             : null;
         try
         {
-            var metadata = ZLinkCallMetadata.EncodeChannel(
-                _metadata,
-                activation.OutboundEndpoint.IsClientServerClientChannel(channelName)
-            );
+            var metadata = ZLinkCallMetadata.EncodeChannel(_metadata, clientServer);
             var header = ZLinkClientCallCodec.CreateEnvelope(
-                activation.TimeProvider,
+                timeProvider,
                 ZLinkMessageKind.Request,
                 channelName,
                 packetName,
@@ -573,15 +584,26 @@ internal sealed class ZLinkCurrentSpotRequestCall<TMessage>(
                 metadata: metadata.Header
             );
             terminal?.SetCorrelation(header.CorrelationId);
-            var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
-                header,
-                request,
-                activation.Codecs
-            );
+            var parts = activation.OutboundEndpoint.EncodeChannelCall(header, request);
+            var submitTimeout = timeout;
+            if (clientServer)
+            {
+                submitTimeout = timeout - timeProvider.GetElapsedTime(startedTimestamp);
+                if (submitTimeout <= TimeSpan.Zero)
+                {
+                    ZLinkMessageParts.DisposeAll(parts);
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.DeadlineExceeded,
+                        $"ClientServer channel '{channelName}' request timed out.",
+                        ZLinkRetryAdvice.RetryAfterBackoff
+                    );
+                }
+            }
+
             var reply = await activation.OutboundEndpoint.RequestToChannelAsync(
                 channelName,
                 parts,
-                timeout,
+                submitTimeout,
                 cancellationToken,
                 metadata.Frame,
                 requestAdmission: requestAdmission

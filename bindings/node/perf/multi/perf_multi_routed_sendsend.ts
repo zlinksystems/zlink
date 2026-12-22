@@ -387,6 +387,27 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
   }
 }
 
+function drainServerRecvBurst({ router, received, pendingTasks, shouldStop, onFailure }) {
+  for (let burst = 0; burst < ASYNC_PROGRESS_BATCH; burst += 1) {
+    if (shouldStop() || !router.recv(received, zlink.RecvFlags.DontWait)) {
+      return !shouldStop();
+    }
+    if (!received.routingId) {
+      throw new Error('routed echo received without routing id');
+    }
+    if (!measurementPayload(received.parts)) {
+      const partSizes = received.parts.map((part) => part.size()).join(',');
+      throw new Error(`invalid multipart echo request: sizes=${partSizes}`);
+    }
+    const submission = submitServerReply(received);
+    if (submission?.result === zlink.SubmitResult.Backpressured) {
+      const task = submission.admitted.then(() => true);
+      trackPendingReplyTask(pendingTasks, task, onFailure);
+    }
+  }
+  return false;
+}
+
 async function runRoutedSendSendServer({ options, pattern, family }) {
   const ctx = zlink.createContext();
   applyContextPolicy(ctx, 'server', pattern);
@@ -426,32 +447,13 @@ async function runRoutedSendSendServer({ options, pattern, family }) {
     while (!stopController.signal.aborted) {
       const ready = waitPollerOne(poller, pollBuffer, 100);
       if (ready && pollEventHas(ready, POLLIN)) {
-        while (!stopController.signal.aborted && router.recv(received, zlink.RecvFlags.DontWait)) {
-          if (!received.routingId) {
-            throw new Error('routed echo received without routing id');
-          }
-          if (!measurementPayload(received.parts)) {
-            const partSizes = received.parts.map((part) => part.size()).join(',');
-            throw new Error(`invalid multipart echo request: sizes=${partSizes}`);
-          }
-          const submission = submitServerReply(received);
-          if (submission?.result === zlink.SubmitResult.Backpressured) {
-            const task = submission.admitted.then(() => true);
-            trackPendingReplyTask(
-              pendingTasks,
-              task,
-              (error) => { sendFailure ??= error; }
-            );
-          }
-          replyBatchCount += 1;
-          if (replyBatchCount === ASYNC_PROGRESS_BATCH) {
-            replyBatchCount = 0;
-            // Let Promise continuations reap settled admission tasks without
-            // imposing an application reply window.
-            await sleepImmediate();
-            if (sendFailure) throw sendFailure;
-          }
-        }
+        drainServerRecvBurst({
+          router,
+          received,
+          pendingTasks,
+          shouldStop: () => stopController.signal.aborted,
+          onFailure: (error) => { sendFailure ??= error; }
+        });
       }
       await sleepImmediate();
       if (sendFailure) throw sendFailure;
@@ -483,6 +485,7 @@ module.exports = {
   runRoutedPacedRounds,
   runRoutedSendSendClient,
   runRoutedSendSendServer,
+  drainServerRecvBurst,
   relayShutdownDrainMs: sendDrainTimeoutMs,
   sendServerReply,
   trackPendingReplyTask

@@ -420,6 +420,7 @@ test('Node registration rejects invalid Spot timer options before startup', () =
   class EntrySpot {}
   class TimerHandler {}
   const registrationWithTimer = (timerKind, timer) => ({
+    locations: { storeInstance: new framework.ZLinkInMemoryProviderLocationStore() },
     spotNodes: {
       game: {
         router: { bind: 'tcp://127.0.0.1:0' },
@@ -706,4 +707,113 @@ test('STREAM node start failure leaves no readable poller undisposed', async () 
   assert.throws(() => manager.start(), /monitor open failed/);
   await manager.dispose();
   assert.equal(pollers.disposed, pollers.created);
+});
+
+test('Object role requires a Location Store and relocatable or Instance Spot factories require a Relocation Store', () => {
+  class RoomSpot {}
+  class RoomInstanceSpot {}
+  class RoomAdapter {}
+  class TestRelocationStore {
+    async put() { return { reference: 'ref' }; }
+    async read() { return undefined; }
+    async renew() { return true; }
+    async delete() { return true; }
+  }
+
+  for (const role of ['client', 'server']) {
+    assert.throws(
+      () =>
+        framework.createFrameworkRegistration(
+          framework.createFrameworkOptions((builder) => {
+            const objects = builder.addRouteMesh('game').listen('inproc://game').objects();
+            if (role === 'client') objects.client();
+            else objects.server();
+          })
+        ),
+      /requires a Location Store/
+    );
+  }
+
+  assert.doesNotThrow(() =>
+    framework.createFrameworkRegistration(
+      framework.createFrameworkOptions((builder) => {
+        builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+        builder
+          .addRouteMesh('game')
+          .listen('inproc://disabled-room')
+          .objects()
+          .server()
+          .addSpotFactory('room', RoomSpot, (factory) => factory.disableRelocation());
+      })
+    )
+  );
+
+  for (const configure of [
+    (factory) => factory.recreateOnRelocation(),
+    (factory) => factory.preserveStateWith(RoomAdapter)
+  ]) {
+    assert.throws(
+      () =>
+        framework.createFrameworkRegistration(
+          framework.createFrameworkOptions((builder) => {
+            builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+            builder
+              .addRouteMesh('game')
+              .listen('inproc://relocatable-room')
+              .objects()
+              .server()
+              .addSpotFactory('room', RoomSpot, configure);
+          })
+        ),
+      /requires exactly one Relocation Store/
+    );
+    assert.doesNotThrow(() =>
+      framework.createFrameworkRegistration(
+        framework.createFrameworkOptions((builder) => {
+          builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+          builder.addRelocationStore(new TestRelocationStore());
+          builder
+            .addRouteMesh('game')
+            .listen('inproc://relocatable-room-with-store')
+            .objects()
+            .server()
+            .addSpotFactory('room', RoomSpot, configure);
+        })
+      )
+    );
+  }
+
+  assert.throws(
+    () =>
+      framework.createFrameworkRegistration(
+        framework.createFrameworkOptions((builder) => {
+          builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+          builder
+            .addRouteMesh('game')
+            .listen('inproc://instance-room')
+            .objects()
+            .server()
+            .addInstanceSpotFactory('room', RoomInstanceSpot, (factory) =>
+              factory.disableRelocation()
+            );
+        })
+      ),
+    /requires exactly one Relocation Store/
+  );
+  assert.doesNotThrow(() =>
+    framework.createFrameworkRegistration(
+      framework.createFrameworkOptions((builder) => {
+        builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+        builder.addRelocationStore(new TestRelocationStore());
+        builder
+          .addRouteMesh('game')
+          .listen('inproc://instance-room-with-store')
+          .objects()
+          .server()
+          .addInstanceSpotFactory('room', RoomInstanceSpot, (factory) =>
+            factory.disableRelocation()
+          );
+      })
+    )
+  );
 });

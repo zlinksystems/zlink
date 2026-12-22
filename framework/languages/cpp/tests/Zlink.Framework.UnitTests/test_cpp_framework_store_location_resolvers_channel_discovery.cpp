@@ -392,7 +392,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
           std::map<std::string, std::string>) -> zlink::framework::task_t<void> { co_return; };
     const auto client_server_request =
       [] (
-        std::string, std::string, zlink::message_t message, std::chrono::milliseconds,
+        std::string, std::string, zlink::message_t message, std::chrono::steady_clock::time_point,
         std::map<std::string, std::string>) -> zlink::framework::request_task_t<zlink::message_t> {
         co_await zlink::framework::detail::request_admitted_t{};
         co_return std::move (message);

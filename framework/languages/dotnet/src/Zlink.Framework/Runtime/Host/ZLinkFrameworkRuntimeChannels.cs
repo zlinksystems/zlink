@@ -9,13 +9,55 @@ internal sealed partial class ZLinkFrameworkRuntime
         return _channels.GetPublisherBundle(GetOrStartState(), channelName);
     }
 
-    internal ZLinkChannelRuntimeBundle GetClientServerClientBundle(string channelName)
-    {
-        return _channels.GetClientServerClientBundle(GetOrStartState(), channelName);
-    }
-
     internal ZLinkClientServerClientRuntime GetClientServerClientRuntime(string channelName) =>
         _channels.GetClientServerClientRuntime(GetOrStartState(), channelName);
+
+    internal ValueTask<ZLinkOneWaySubmitResult> SendClientServerChannelAsync(
+        string channelName,
+        Message record,
+        CancellationToken cancellationToken
+    )
+    {
+        ZLinkClientServerClientRuntime clientRuntime;
+        try
+        {
+            _ = UsesClientServerClientPath(channelName);
+            clientRuntime = GetClientServerClientRuntime(channelName);
+        }
+        catch
+        {
+            record.Dispose();
+            throw;
+        }
+        return clientRuntime.SendRecordAsync(record, cancellationToken);
+    }
+
+    internal ValueTask<IReadOnlyList<Message>> RequestClientServerChannelAsync(
+        string channelName,
+        Message record,
+        TimeSpan timeout,
+        CancellationToken cancellationToken,
+        ZLinkRequestAdmission? requestAdmission = null
+    )
+    {
+        ZLinkClientServerClientRuntime clientRuntime;
+        try
+        {
+            _ = UsesClientServerClientPath(channelName);
+            clientRuntime = GetClientServerClientRuntime(channelName);
+        }
+        catch
+        {
+            record.Dispose();
+            throw;
+        }
+        return clientRuntime.RequestRecordAsync(
+            record,
+            timeout,
+            cancellationToken,
+            requestAdmission
+        );
+    }
 
     internal async ValueTask<ZLinkOneWaySubmitResult> SendToChannelAsync(
         string channelName,
@@ -47,7 +89,9 @@ internal sealed partial class ZLinkFrameworkRuntime
                 ZLinkMessageParts.DisposeAll(parts);
                 throw;
             }
-            return await clientRuntime.SendAsync(parts, cancellationToken).ConfigureAwait(false);
+            return await clientRuntime
+                .SendRecordAsync(parts[0], cancellationToken)
+                .ConfigureAwait(false);
         }
 
         ZLinkSpotNodeRuntime nodeRuntime;
@@ -133,10 +177,35 @@ internal sealed partial class ZLinkFrameworkRuntime
                 ZLinkMessageParts.DisposeAll(parts);
                 throw;
             }
+            if (parts.Count != 1)
+            {
+                ZLinkMessageParts.DisposeAll(parts);
+                throw new ArgumentException("ClientServer request record must contain one part.");
+            }
             var reply = await clientRuntime
-                .RequestAsync(parts, timeout, cancellationToken, requestAdmission: requestAdmission)
+                .RequestRecordAsync(parts[0], timeout, cancellationToken, requestAdmission)
                 .ConfigureAwait(false);
-            return new ZLinkBackendRouteReceived(reply, null, null, null, null);
+            try
+            {
+                var payload = ZLinkEnvelopeCodec.DecodeChannelRecord(reply);
+                return new ZLinkBackendRouteReceived(
+                    reply,
+                    null,
+                    null,
+                    null,
+                    null,
+                    applicationPayloadView: payload
+                );
+            }
+            catch (ZLinkEnvelopeProtocolException error)
+            {
+                ZLinkMessageParts.DisposeAll(reply);
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.ProtocolError,
+                    error.Message,
+                    innerException: error
+                );
+            }
         }
 
         ZLinkSpotNodeRuntime nodeRuntime;
@@ -190,20 +259,32 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
     }
 
-    /// <summary>Trace-only route-kind probe: a channel registered for ClientServer
-    /// auto-connect records `surface=channel` (client_server); every other channel
-    /// records the RouteMesh channel surface. Never throws, unlike the dispatch-path
-    /// check that requires a local Client role.</summary>
+    internal Message EncodeClientServerChannelCall<TMessage>(
+        ZLinkEnvelopeHeader header,
+        TMessage message
+    ) => ZLinkClientCallCodec.EncodeClientServerRecordMessage(header, message, Registration.Codecs);
+
+    internal IReadOnlyList<Message> EncodeChannelCall<TMessage>(
+        ZLinkEnvelopeHeader header,
+        TMessage message
+    ) =>
+        IsClientServerClientChannel(header.ChannelName)
+            ? ZLinkClientCallCodec.EncodeClientServerRecord(header, message, Registration.Codecs)
+            : ZLinkClientCallCodec.EncodeEnvelopeParts(header, message, Registration.Codecs);
+
     internal bool IsClientServerClientChannel(string channelName) =>
+        FindClientServerChannel(channelName) is not null;
+
+    private ZLinkChannelRegistration? FindClientServerChannel(string channelName) =>
         Registration.Channels.TryGetValue(channelName, out var channel)
-        && channel.AutoConnectType == ZLinkLocationAutoConnectType.ClientServer;
+        && channel.AutoConnectType == ZLinkLocationAutoConnectType.ClientServer
+            ? channel
+            : null;
 
     private bool UsesClientServerClientPath(string channelName)
     {
-        if (
-            !Registration.Channels.TryGetValue(channelName, out var channel)
-            || channel.AutoConnectType != ZLinkLocationAutoConnectType.ClientServer
-        )
+        var channel = FindClientServerChannel(channelName);
+        if (channel is null)
             return false;
         if (channel.HasClientServerClient)
             return true;

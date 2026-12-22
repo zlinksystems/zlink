@@ -545,7 +545,7 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
             if (forcedReason is { } reason)
             {
                 drained = await _lifecycle
-                    .ForceStopAsync(reason, teardownBound)
+                    .ForceStopAsync(reason, teardownBound, deadlineToken)
                     .ConfigureAwait(false);
             }
             else
@@ -557,7 +557,10 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
                     ? teardownBound
                     : absoluteDeadline - Stopwatch.GetElapsedTime(0);
                 if (remaining <= TimeSpan.Zero)
+                {
+                    fallbackDeadline?.Cancel();
                     throw new OperationCanceledException(deadlineToken);
+                }
                 drained = await _lifecycle
                     .DrainAsync(
                         ZLinkFrameworkLifecycleIntent.Shutdown,
@@ -571,13 +574,17 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
             when (exception.CancellationToken == deadlineToken)
         {
             drained = await _lifecycle
-                .ForceStopAsync(ZLinkDrainForceReason.DeadlineExceeded, teardownBound)
+                .ForceStopAsync(
+                    ZLinkDrainForceReason.DeadlineExceeded,
+                    teardownBound,
+                    deadlineToken
+                )
                 .ConfigureAwait(false);
         }
         catch (Exception error)
         {
             _failureReporter.ReportRuntimeTaskException(nameof(ExecuteShutdownAsync), error);
-            drained = new ForceStopped(ZLinkDrainForceReason.TeardownFailed);
+            drained = new ForceStopped(_lifecycle.ResolveForceReason(deadlineToken));
         }
 
         var result = drained switch

@@ -476,7 +476,12 @@ public sealed class test_optimization_guard
             "pending.RemoveAt(pending.Count - 1);",
             "if (reservationFull && (released || (ready & PollEventFlags.PollCompletion) != 0))",
             "reservationFull = !SubmitEcho(received, pending);",
-            "while (!reservationFull && !control.StopRequested && server.Recv(received, RecvFlags.DontWait))",
+            // The receive burst is bounded so the loop returns to completion polling.
+            "DrainRecvBurst(server, received, pending, ref reservationFull, () => control.StopRequested);",
+            "internal static bool DrainRecvBurst(",
+            "for (int burst = 0; burst < MaxBurstPerSender; ++burst)",
+            "if (reservationFull || stopRequested()) return false;",
+            "if (!server.Recv(received, RecvFlags.DontWait)) return true;",
             "reservationFull = !SubmitEcho(received, pending);",
             "private static bool SubmitEcho(",
             "received.FirstPart().Copy();",

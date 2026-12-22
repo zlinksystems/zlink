@@ -29,14 +29,15 @@ routeClient.sendToChannel("game.api", new PlayerOnline("player-1"))
 | Modifier | Default | Meaning |
 | --- | --- | --- |
 | `.metadata(key, value)` / `.metadata(Map<String, String>)` | None | Key-value to pass to the handler |
-| `.submit()` | Required terminal | Waits only until source-local admission succeeds. Returns `CompletionStage<Void>` |
+| `.submit()` | Required terminal | Waits only until source-local admission succeeds, with no time limit or caller cancellation. Returns `CompletionStage<Void>` |
 
 **Completion result.** A normal completion means this process accepted the message into the
 queue. It does not wait for remote handler execution or subscriber reception. If the queue has no
-room, it waits until the socket send timeout and then completes with `DEADLINE_EXCEEDED` if it
-still has none. No ready target for the ChannelName completes with `NOT_FOUND`, a route
-disconnect with `UNAVAILABLE`, and a runtime shutting down with `SHUTTING_DOWN`, as a
-`ZLinkFrameworkException`.
+room, it waits for capacity with no time limit or caller cancellation. No ready target for the
+ChannelName completes with `NOT_FOUND`, a route disconnect while waiting with `UNAVAILABLE`, and
+a runtime shutting down with `SHUTTING_DOWN`, as a `ZLinkFrameworkException`. Only Classic fanout
+publish uses the publisher send timeout (1 second by default) and completes with
+`DEADLINE_EXCEEDED` when that limit expires.
 
 **When to use.** Use this for fire-and-forget where no reply is needed. Use `requestToChannel` if
 a reply is needed.
@@ -59,7 +60,7 @@ CompletionStage<Player> reply = routeClient
 | Modifier | Default | Meaning |
 | --- | --- | --- |
 | `.metadata(key, value)` / `.metadata(Map<String, String>)` | None | Attaches only to the request. The reply does not automatically copy request metadata |
-| `.timeout(Duration)` | The MeshNode's `setDefaultRequestTimeout(...)` value | The upper bound for waiting on the reply. Send admission itself is handled separately by the socket send timeout |
+| `.timeout(Duration)` | The MeshNode's `setDefaultRequestTimeout(...)` value | The upper bound covering both outbound admission and waiting on the reply; not combined with a socket send timeout |
 | `.submit(TReply.class)` | terminal (pick one) | Waits until the reply arrives |
 | `.yield(TReply.class)` | terminal (pick one) | Only valid inside a `SpotWide` User Spot/Instance Spot handler. Returns the shared turn while waiting, allowing sibling jobs to run. Calling it from any other execution context completes with `INVALID_OPERATION` |
 

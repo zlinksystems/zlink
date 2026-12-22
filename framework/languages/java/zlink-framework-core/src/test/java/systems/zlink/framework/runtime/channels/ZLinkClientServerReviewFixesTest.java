@@ -65,7 +65,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Verification tests for PM review items (R3..R5). */
+/** Verification tests for ClientServer timeout, admission, and dispatch behavior. */
 final class ZLinkClientServerReviewFixesTest {
 
     public record Ping(String value) {}
@@ -1192,6 +1192,266 @@ final class ZLinkClientServerReviewFixesTest {
             dealer.awaitProcessedTurns(4);
             assertTrue(client.targetSnapshots().isEmpty());
         }
+    }
+
+    @Test
+    void reconnectInitialWeightBeforeOldDisconnectIsPreserved() throws Exception {
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events =
+                new ConcurrentLinkedQueue<>();
+        ConnectionFailure noFailure =
+                new ConnectionFailure(
+                        ConnectionFailureKind.NONE, ConnectionFailureStage.NONE, 0, 0L);
+        AtomicReference<List<ConnectionAttempt>> attemptsRef =
+                new AtomicReference<>(
+                        List.of(
+                                new ConnectionAttempt(
+                                        "tcp://127.0.0.1:45801",
+                                        1L,
+                                        0L,
+                                        0L,
+                                        ConnectionAttemptState.CONNECTED,
+                                        noFailure)));
+        PollerControlledDealer dealer = new PollerControlledDealer(events, attemptsRef);
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime("wt-a", dealer, null, null, System::nanoTime)) {
+            client.addManualEndpoint("tcp://127.0.0.1:45801");
+
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.CONNECTION_READY,
+                            "srv-v1",
+                            "tcp://127.0.0.1:45801",
+                            0L,
+                            1L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitProcessedTurns(1);
+
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.PEER_WEIGHT_CHANGED,
+                            "srv-v2",
+                            "tcp://127.0.0.1:45801",
+                            50L,
+                            2L));
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.DISCONNECTED,
+                            "srv-v1",
+                            "tcp://127.0.0.1:45801",
+                            0L,
+                            1L));
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.CONNECTION_READY,
+                            "srv-v2",
+                            "tcp://127.0.0.1:45801",
+                            0L,
+                            2L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitProcessedTurns(2);
+
+            var snap = client.targetSnapshots().getFirst();
+            assertEquals(50, snap.weight());
+            assertEquals(RoutingId.from("srv-v2"), snap.nodeRid());
+            assertTrue(snap.ready());
+        }
+    }
+
+    @Test
+    void reconnectInitialWeightAfterOldDisconnectIsPreserved() throws Exception {
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events =
+                new ConcurrentLinkedQueue<>();
+        ConnectionFailure noFailure =
+                new ConnectionFailure(
+                        ConnectionFailureKind.NONE, ConnectionFailureStage.NONE, 0, 0L);
+        AtomicReference<List<ConnectionAttempt>> attemptsRef =
+                new AtomicReference<>(
+                        List.of(
+                                new ConnectionAttempt(
+                                        "tcp://127.0.0.1:45802",
+                                        1L,
+                                        0L,
+                                        0L,
+                                        ConnectionAttemptState.CONNECTED,
+                                        noFailure)));
+        PollerControlledDealer dealer = new PollerControlledDealer(events, attemptsRef);
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime("wt-b", dealer, null, null, System::nanoTime)) {
+            client.addManualEndpoint("tcp://127.0.0.1:45802");
+
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.CONNECTION_READY,
+                            "srv-v1",
+                            "tcp://127.0.0.1:45802",
+                            0L,
+                            1L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitProcessedTurns(1);
+
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.DISCONNECTED,
+                            "srv-v1",
+                            "tcp://127.0.0.1:45802",
+                            0L,
+                            1L));
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.PEER_WEIGHT_CHANGED,
+                            "srv-v2",
+                            "tcp://127.0.0.1:45802",
+                            50L,
+                            2L));
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.CONNECTION_READY,
+                            "srv-v2",
+                            "tcp://127.0.0.1:45802",
+                            0L,
+                            2L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitProcessedTurns(2);
+
+            var snap = client.targetSnapshots().getFirst();
+            assertEquals(50, snap.weight());
+            assertEquals(RoutingId.from("srv-v2"), snap.nodeRid());
+            assertTrue(snap.ready());
+        }
+    }
+
+    @Test
+    void staleEventsFromOldConnectionDoNotOverwriteNewerConnection() throws Exception {
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events =
+                new ConcurrentLinkedQueue<>();
+        ConnectionFailure noFailure =
+                new ConnectionFailure(
+                        ConnectionFailureKind.NONE, ConnectionFailureStage.NONE, 0, 0L);
+        AtomicReference<List<ConnectionAttempt>> attemptsRef =
+                new AtomicReference<>(
+                        List.of(
+                                new ConnectionAttempt(
+                                        "tcp://127.0.0.1:45803",
+                                        1L,
+                                        0L,
+                                        0L,
+                                        ConnectionAttemptState.CONNECTED,
+                                        noFailure)));
+        PollerControlledDealer dealer = new PollerControlledDealer(events, attemptsRef);
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime("wt-c", dealer, null, null, System::nanoTime)) {
+            client.addManualEndpoint("tcp://127.0.0.1:45803");
+
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.CONNECTION_READY,
+                            "srv-v1",
+                            "tcp://127.0.0.1:45803",
+                            0L,
+                            1L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitProcessedTurns(1);
+
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.PEER_WEIGHT_CHANGED,
+                            "srv-v2",
+                            "tcp://127.0.0.1:45803",
+                            50L,
+                            2L));
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.CONNECTION_READY,
+                            "srv-v2",
+                            "tcp://127.0.0.1:45803",
+                            0L,
+                            2L));
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.PEER_WEIGHT_CHANGED,
+                            "srv-v1",
+                            "tcp://127.0.0.1:45803",
+                            77L,
+                            1L));
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.CONNECTION_READY,
+                            "srv-v1",
+                            "tcp://127.0.0.1:45803",
+                            0L,
+                            1L));
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.DISCONNECTED,
+                            "srv-v1",
+                            "tcp://127.0.0.1:45803",
+                            0L,
+                            1L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitProcessedTurns(2);
+
+            var snap = client.targetSnapshots().getFirst();
+            assertEquals(50, snap.weight());
+            assertEquals(RoutingId.from("srv-v2"), snap.nodeRid());
+            assertTrue(snap.ready());
+        }
+    }
+
+    @Test
+    void staleWeightEventAfterDisconnectIsIgnored() throws Exception {
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events =
+                new ConcurrentLinkedQueue<>();
+        ConnectionFailure noFailure =
+                new ConnectionFailure(
+                        ConnectionFailureKind.NONE, ConnectionFailureStage.NONE, 0, 0L);
+        AtomicReference<List<ConnectionAttempt>> attemptsRef =
+                new AtomicReference<>(
+                        List.of(
+                                new ConnectionAttempt(
+                                        "tcp://127.0.0.1:45804",
+                                        1L,
+                                        0L,
+                                        0L,
+                                        ConnectionAttemptState.CONNECTED,
+                                        noFailure)));
+        PollerControlledDealer dealer = new PollerControlledDealer(events, attemptsRef);
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime("wt-d", dealer, null, null, System::nanoTime)) {
+            client.addManualEndpoint("tcp://127.0.0.1:45804");
+
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.CONNECTION_READY,
+                            "srv-v1",
+                            "tcp://127.0.0.1:45804",
+                            0L,
+                            1L));
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.DISCONNECTED,
+                            "srv-v1",
+                            "tcp://127.0.0.1:45804",
+                            0L,
+                            1L));
+            events.add(
+                    monitorEvent(
+                            MonitorEventType.PEER_WEIGHT_CHANGED,
+                            "srv-v1",
+                            "tcp://127.0.0.1:45804",
+                            77L,
+                            1L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitProcessedTurns(1);
+
+            var snap = client.targetSnapshots().getFirst();
+            assertEquals(100, snap.weight());
+        }
+    }
+
+    private static ZLinkBackendSocketMonitorEvent monitorEvent(
+            MonitorEventType type, String rid, String endpoint, long value, long connectionId) {
+        return new ZLinkBackendSocketMonitorEvent(
+                type, Optional.of(RoutingId.from(rid)), "", endpoint, 0, value, connectionId);
     }
 
     private static class StubRouterSocket implements ZLinkBackendRouterSocket {

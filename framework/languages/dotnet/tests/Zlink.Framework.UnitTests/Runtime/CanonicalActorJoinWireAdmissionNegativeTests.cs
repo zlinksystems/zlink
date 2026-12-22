@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
@@ -111,7 +112,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         );
         malformed.ActorJoin.Actor.ActorObjectGeneration = 0;
         var bytes = malformed.ToByteArray();
-        using (var frame = Message.From(bytes))
+        using (var frame = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, bytes))
             Assert.Null(ZLinkMeshRecordAdapters.TryDecodeCanonicalActorJoin([frame], "mesh"));
 
         var reply = await fixture.SendAsync(request, bytes);
@@ -227,7 +228,6 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
                 Assert.False(
                     ZLinkServiceWireCodec.TryDecodeServiceRecord(
                         stream.ToArray(),
-                        1,
                         out var record,
                         out _
                     )
@@ -269,14 +269,14 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
             "application/json",
             "{}"u8.ToArray()
         );
-        using var head = Message.From(
-            ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request, application)
+        using var record = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request, application),
+            application.Payload.Span
         );
-        using var payload = Message.From(application.Payload);
         return source
             .Request()
-            .Message(head)
-            .Message(payload)
+            .Message(record)
             .Timeout(TimeSpan.FromSeconds(2))
             .Async(CancellationToken.None)
             .Reply;
@@ -305,7 +305,9 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
             Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
             Assert.Equal((int)expectedResult, reply.TerminalResult);
             Assert.Equal((uint)expectedCode, reply.FailureCode);
-            var terminal = Pb.ServiceRecord.Parser.ParseFrom(parts[0].AsReadOnlySpan()).Reply;
+            var terminal = Pb
+                .ServiceRecord.Parser.ParseFrom(RawMeshPeerAdmission.ServiceHead(parts))
+                .Reply;
             Assert.NotNull(terminal.Tail.OtherwiseCase);
             if (expectedCorrelation is { } correlation)
                 Assert.Equal(correlation, terminal.Correlation);
@@ -522,13 +524,14 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
                 using var probe = await ReceiveAsync(source);
                 Assert.True(
                     ServiceWireIngressTestDecoders.TryDecodeLiveness(
-                        Assert.Single(probe.Parts).AsReadOnlyMemory().Span,
+                        RawMeshPeerAdmission.ServiceHead(probe.Parts),
                         out var liveness,
                         out _
                     )
                 );
                 Assert.Equal(WireCommand.LivenessProbe, liveness.Command);
-                using var ack = Message.From(
+                using var ack = ZLinkRecordCodec.Encode(
+                    ZLinkRecordKind.Service,
                     ZLinkServiceWireCodec.EncodeLiveness(WireCommand.LivenessAck, liveness.ProbeId)
                 );
                 await source.Send().Message(ack).Async(CancellationToken.None).Admitted;
@@ -604,14 +607,14 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
                 "application/json",
                 "{}"u8.ToArray()
             );
-            using var requestHead = Message.From(
-                head ?? ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request, application)
+            using var record = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                head ?? ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request, application),
+                application.Payload.Span
             );
-            using var payload = Message.From(application.Payload);
             var replyTask = _source
                 .Request()
-                .Message(requestHead)
-                .Message(payload)
+                .Message(record)
                 .Timeout(TimeSpan.FromSeconds(2))
                 .Async(CancellationToken.None)
                 .Reply;
@@ -633,7 +636,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
 
         internal async Task AssertNoTerminalAsync(byte[] head)
         {
-            using var message = Message.From(head);
+            using var message = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, head);
             var pending = _source
                 .Request()
                 .Message(message)
@@ -648,7 +651,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
 
         internal async Task AssertOneWayDiscardedAsync(byte[] head)
         {
-            using var message = Message.From(head);
+            using var message = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, head);
             await _source.Send().Message(message).Async(CancellationToken.None).Admitted;
             AssertTerminal(
                 await SendAsync(CreateRequest(), head),
@@ -689,7 +692,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
                         new Dictionary<string, uint>(StringComparer.Ordinal),
                         objectRole: (byte)ZLinkMeshNodeObjectRole.Server
                     );
-                    using var hello = Message.From(helloBytes);
+                    using var hello = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, helloBytes);
                     await source.Send().Message(hello).Async(CancellationToken.None).Admitted;
                     return;
                 }

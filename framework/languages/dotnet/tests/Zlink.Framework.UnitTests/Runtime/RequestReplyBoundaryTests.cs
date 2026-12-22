@@ -31,8 +31,8 @@ public sealed class RequestReplyBoundaryTests
         while (native.RoutesSnapshot().Count == 0)
             Assert.True(poller.Wait(events, Guard) > 0);
         poller.Modify(native, PollEventFlags.PollCompletion);
-        using var payload = Message.From(new byte[] { 7 });
-        var reply = node.SubmitNativeWireAsync(target, [payload], Guard, out var admitted, default)
+        using var payload = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, new byte[] { 7 });
+        var reply = node.SubmitNativeWireAsync(target, payload, Guard, out var admitted, default)
             .AsTask();
         Assert.Equal(1, socket.Submissions);
         Assert.Same(socket.NativeReply, reply);
@@ -41,28 +41,30 @@ public sealed class RequestReplyBoundaryTests
         // Replay only the public immutable submission to isolate Framework
         // forwarding allocations from the binding's own operation storage.
         socket.Replay = new ReplayRequest(socket.Submission);
-        using var replayPayload = Message.From(new byte[] { 0 });
-        IReadOnlyList<Message> replayParts = [replayPayload];
-        _ = node.SubmitNativeWireAsync(target, replayParts, Guard, out _, default).AsTask();
+        using var replayPayload = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            new byte[] { 0 }
+        );
+        _ = node.SubmitNativeWireAsync(target, replayPayload, Guard, out _, default).AsTask();
         var sameTask = true;
         var allocated = GC.GetAllocatedBytesForCurrentThread();
         for (var index = 0; index < 32; index++)
             sameTask &= ReferenceEquals(
                 reply,
-                node.SubmitNativeWireAsync(target, replayParts, Guard, out _, default).AsTask()
+                node.SubmitNativeWireAsync(target, replayPayload, Guard, out _, default).AsTask()
             );
         allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
         Assert.True(sameTask);
         Assert.Equal(0, allocated);
         using var received = Received.Create();
         Assert.True(server.Recv(received));
-        using var response = Message.From(new byte[] { 9 });
+        using var response = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, new byte[] { 9 });
         received.Reply().Message(response).Submit();
         Assert.True(poller.Wait(events, Guard) > 0);
         var parts = await reply.WaitAsync(Guard);
         try
         {
-            Assert.Equal(9, Assert.Single(parts).AsReadOnlySpan()[0]);
+            Assert.Equal(9, RawMeshPeerAdmission.ServiceHead(parts)[0]);
         }
         finally
         {

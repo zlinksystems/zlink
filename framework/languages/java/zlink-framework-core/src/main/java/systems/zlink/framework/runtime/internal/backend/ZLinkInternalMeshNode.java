@@ -795,6 +795,18 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                     .thenRun(() -> restoreFirst.apply(backendSpot, new CompletableFuture<>()));
         }
 
+        default CompletionStage<Void> activate(
+                String stableType,
+                ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+                ZLinkBackendSpot backendSpot,
+                long deadlineUnixMs,
+                java.util.function.BiFunction<
+                                ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
+                        restoreFirst,
+                boolean request) {
+            return activate(stableType, route, backendSpot, deadlineUnixMs, restoreFirst);
+        }
+
         default CompletionStage<Void> recovered(
                 ZLinkServiceM6BWireCodec.InstanceRouteFence route, Throwable failure) {
             return CompletableFuture.completedFuture(null);

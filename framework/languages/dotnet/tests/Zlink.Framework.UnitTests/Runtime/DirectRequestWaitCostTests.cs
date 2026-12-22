@@ -39,7 +39,10 @@ public sealed class DirectRequestWaitCostTests
         using var waits = new SubmissionWaitListener();
         for (var index = 0; index < RequestCount; index++)
         {
-            var payload = Message.From(BitConverter.GetBytes(index));
+            var payload = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                BitConverter.GetBytes(index)
+            );
             ValueTask<IReadOnlyList<Message>> pending;
             waits.Begin();
             try
@@ -62,15 +65,18 @@ public sealed class DirectRequestWaitCostTests
             Assert.True(server.Recv(received));
             Assert.Equal(
                 index,
-                BitConverter.ToInt32(received.SinglePartOrThrow().AsReadOnlySpan())
+                BitConverter.ToInt32(RawMeshPeerAdmission.ServiceHead(received.Parts))
             );
-            using var reply = Message.From(BitConverter.GetBytes(index));
+            using var reply = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                BitConverter.GetBytes(index)
+            );
             received.Reply().Message(reply).Submit();
             Assert.True(poller.Wait(events, TestGuard) > 0);
             var parts = await pending;
             try
             {
-                Assert.Equal(index, BitConverter.ToInt32(Assert.Single(parts).AsReadOnlySpan()));
+                Assert.Equal(index, BitConverter.ToInt32(RawMeshPeerAdmission.ServiceHead(parts)));
             }
             finally
             {
@@ -94,19 +100,14 @@ public sealed class DirectRequestWaitCostTests
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         var target = RoutingId.From("direct-request-cancellation-target");
+        using var frame = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, "cancelled"u8);
         // Submission must throw synchronously before forwarding converts its status.
         Assert.ThrowsAny<OperationCanceledException>(() =>
-            node.SubmitNativeWireAsync(
-                target,
-                new[] { Message.From("cancelled") },
-                TestGuard,
-                out _,
-                cancellation.Token
-            )
+            node.SubmitNativeWireAsync(target, frame, TestGuard, out _, cancellation.Token)
         );
         var pending = node.RequestDirectWireAsync(
             target,
-            new[] { Message.From("cancelled") },
+            new[] { ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, "cancelled"u8) },
             TestGuard,
             cancellation.Token
         );
@@ -125,7 +126,7 @@ public sealed class DirectRequestWaitCostTests
         await using var node = new ZLinkManagedMeshNode(context, "direct-request-disposed");
         var pending = node.RequestDirectWireAsync(
             RoutingId.From("direct-request-disposed-target"),
-            new[] { Message.From("disposed") },
+            new[] { ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, "disposed"u8) },
             TestGuard,
             CancellationToken.None
         );

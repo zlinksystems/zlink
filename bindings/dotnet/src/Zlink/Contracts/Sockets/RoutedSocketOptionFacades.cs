@@ -27,7 +27,7 @@ public sealed partial class DealerSocketOptions : CommonSocketOptions
     }
 
     /// <summary>
-    ///     Gets or sets this peer's relative load-balancing weight (0-100); higher values
+    ///     Gets or sets this peer's relative load-balancing weight (0-10000); higher values
     ///     receive a larger share of round-robined sends.
     /// </summary>
     public int PeerWeight
@@ -102,7 +102,7 @@ public sealed partial class RouterSocketOptions : CommonSocketOptions
     }
 
     /// <summary>
-    ///     Gets or sets this peer's relative load-balancing weight (0-100); higher
+    ///     Gets or sets this peer's relative load-balancing weight (0-10000); higher
     ///     values receive a larger share of round-robined sends.
     /// </summary>
     public int PeerWeight

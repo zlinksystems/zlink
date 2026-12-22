@@ -19,9 +19,13 @@ export const DEFAULT_HOST_CONTROL_TIMEOUT_MS = 30_000;
 /** Defaults shared by registration normalization and the runtime worker pool. */
 export const DEFAULT_WORKER_MIN_THREADS = 0;
 export const DEFAULT_WORKER_IDLE_TIMEOUT_MS = 30_000;
+// Core default: core/include/zlink/core/api.h ZLINK_IO_THREADS_DFLT.
+export const CORE_DEFAULT_IO_THREADS = 4;
 
-export function defaultWorkerMaxThreads(): number {
-  return Math.max(2, os.availableParallelism());
+export function defaultWorkerMaxThreads(
+  availableCpuCount: number = os.availableParallelism()
+): number {
+  return Math.max(2, availableCpuCount - CORE_DEFAULT_IO_THREADS);
 }
 
 export const ZLINK_RELOCATION_MAX_BLOB_REFERENCE_BYTES = 4096;

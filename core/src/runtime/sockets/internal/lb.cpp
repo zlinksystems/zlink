@@ -9,13 +9,13 @@
 
 #include <algorithm>
 
-bool zlink::lb_t::candidate_order_t::operator() (const candidate_t &lhs_,
-                                                 const candidate_t &rhs_) const
+bool zlink::lb_t::candidate_less (pipes_t::size_type lhs_,
+                                  pipes_t::size_type rhs_) const
 {
     //  Peer routing ID is the identifier the spec exposes. An empty routing ID
     //  is the empty byte string and therefore sorts before every non-empty one.
-    const blob_t &lhs_routing_id = lhs_.pipe->get_routing_id ();
-    const blob_t &rhs_routing_id = rhs_.pipe->get_routing_id ();
+    const blob_t &lhs_routing_id = _pipes[lhs_]->get_routing_id ();
+    const blob_t &rhs_routing_id = _pipes[rhs_]->get_routing_id ();
     if (lhs_routing_id < rhs_routing_id)
         return true;
     if (rhs_routing_id < lhs_routing_id)
@@ -23,14 +23,23 @@ bool zlink::lb_t::candidate_order_t::operator() (const candidate_t &lhs_,
 
     //  Peers that share a routing ID (including peers without one) are ordered
     //  by the endpoint they were established through.
-    const std::string &lhs_endpoint = lhs_.pipe->get_endpoint_pair ().identifier ();
-    const std::string &rhs_endpoint = rhs_.pipe->get_endpoint_pair ().identifier ();
+    const std::string &lhs_endpoint =
+      _pipes[lhs_]->get_endpoint_pair ().identifier ();
+    const std::string &rhs_endpoint =
+      _pipes[rhs_]->get_endpoint_pair ().identifier ();
     if (lhs_endpoint != rhs_endpoint)
         return lhs_endpoint < rhs_endpoint;
 
     //  Last resort so the order stays total. Candidates that reach this point
     //  are indistinguishable to the application.
-    return lhs_.entry->attach_seq < rhs_.entry->attach_seq;
+    return _entries[lhs_].attach_seq < _entries[rhs_].attach_seq;
+}
+
+void zlink::lb_t::swap_pipes (pipes_t::size_type index1_,
+                              pipes_t::size_type index2_)
+{
+    _pipes.swap (index1_, index2_);
+    std::swap (_entries[index1_], _entries[index2_]);
 }
 
 zlink::lb_t::lb_t () :
@@ -47,11 +56,13 @@ zlink::lb_t::lb_t () :
 zlink::lb_t::~lb_t ()
 {
     zlink_assert (_pipes.empty ());
+    zlink_assert (_entries.empty ());
 }
 
 void zlink::lb_t::attach (pipe_t *pipe_, uint32_t initial_weight_)
 {
     const pipes_t::size_type attached_count = _pipes.size () + 1;
+    _entries.reserve (attached_count);
     _ordered.reserve (attached_count);
     _select_scratch.reserve (attached_count);
     _request_limited_scratch.reserve (attached_count);
@@ -60,7 +71,7 @@ void zlink::lb_t::attach (pipe_t *pipe_, uint32_t initial_weight_)
     entry.weight = std::min (initial_weight_, max_peer_weight);
     entry.running_value = 0;
     entry.attach_seq = _attach_seq++;
-    _entries[pipe_] = entry;
+    _entries.push_back (entry);
     mark_selection_dirty ();
     activated (pipe_);
 }
@@ -74,7 +85,7 @@ void zlink::lb_t::pipe_terminated (pipe_t *pipe_)
     if (!_pipes.contains (pipe_))
         return;
 
-    const pipes_t::size_type index = _pipes.index (pipe_);
+    pipes_t::size_type index = _pipes.index (pipe_);
 
     //  If we are in the middle of multipart message and current pipe
     //  have disconnected, we have to drop the remainder of the message.
@@ -89,38 +100,39 @@ void zlink::lb_t::pipe_terminated (pipe_t *pipe_)
     //  accordingly.
     if (index < _active) {
         _active--;
-        _pipes.swap (index, _active);
+        swap_pipes (index, _active);
+        index = _active;
         if (_current == _active)
             _current = 0;
         mark_selection_dirty ();
     }
-    _pipes.erase (pipe_);
     //  A disconnect drops the running value together with the connection. A
     //  pipe that is only deactivated keeps its value and resumes from it. The
     //  pipes that remain keep theirs so the configured ratio survives.
-    _entries.erase (pipe_);
+    _pipes.erase (index);
+    _entries[index] = _entries.back ();
+    _entries.pop_back ();
     mark_selection_dirty ();
 }
 
 void zlink::lb_t::activated (pipe_t *pipe_)
 {
-    const entries_t::const_iterator entry_it = _entries.find (pipe_);
-    if (entry_it != _entries.end () && entry_it->second.weight == 0)
+    if (!_pipes.contains (pipe_))
         return;
 
     const pipes_t::size_type index = _pipes.index (pipe_);
-    if (index < _active)
+    if (_entries[index].weight == 0 || index < _active)
         return;
 
     //  Move the pipe to the list of active pipes.
-    _pipes.swap (index, _active);
+    swap_pipes (index, _active);
     _active++;
     mark_selection_dirty ();
 }
 
 void zlink::lb_t::set_weight (pipe_t *pipe_, uint32_t weight_)
 {
-    if (!pipe_)
+    if (!_pipes.contains (pipe_))
         return;
 
     //  Internal defence only. The public setters reject out-of-range input
@@ -128,16 +140,13 @@ void zlink::lb_t::set_weight (pipe_t *pipe_, uint32_t weight_)
     if (weight_ > max_peer_weight)
         weight_ = max_peer_weight;
 
-    entries_t::iterator it = _entries.find (pipe_);
-    if (it == _entries.end ())
-        return;
-    if (it->second.weight == weight_)
+    const pipes_t::size_type index = _pipes.index (pipe_);
+    if (_entries[index].weight == weight_)
         return;
 
-    it->second.weight = weight_;
+    _entries[index].weight = weight_;
     mark_selection_dirty ();
 
-    const pipes_t::size_type index = _pipes.index (pipe_);
     if (weight_ == 0) {
         // Weight is a message-selection policy. An already selected multipart
         // stays pinned to its exact pipe through FINAL; only later messages
@@ -147,7 +156,7 @@ void zlink::lb_t::set_weight (pipe_t *pipe_, uint32_t weight_)
     }
 
     if (index >= _active && pipe_->check_write ()) {
-        _pipes.swap (index, _active);
+        swap_pipes (index, _active);
         _active++;
         mark_selection_dirty ();
     }
@@ -155,14 +164,13 @@ void zlink::lb_t::set_weight (pipe_t *pipe_, uint32_t weight_)
 
 uint32_t zlink::lb_t::weight (pipe_t *pipe_) const
 {
-    const entries_t::const_iterator it = _entries.find (pipe_);
-    return it != _entries.end () ? it->second.weight : 0;
+    return _pipes.contains (pipe_) ? _entries[_pipes.index (pipe_)].weight : 0;
 }
 
 bool zlink::lb_t::has_positive_weight_pipe () const
 {
-    for (entries_t::const_iterator it = _entries.begin (); it != _entries.end (); ++it) {
-        if (it->second.weight > 0)
+    for (size_t i = 0; i != _entries.size (); ++i) {
+        if (_entries[i].weight > 0)
             return true;
     }
     return false;
@@ -170,16 +178,15 @@ bool zlink::lb_t::has_positive_weight_pipe () const
 
 bool zlink::lb_t::contains (pipe_t *pipe_) const
 {
-    return pipe_ && _entries.find (pipe_) != _entries.end ();
+    return _pipes.contains (pipe_);
 }
 
 #ifdef ZLINK_BUILD_TESTS
 size_t zlink::lb_t::test_weight_count (uint32_t weight_) const
 {
     size_t count = 0;
-    for (entries_t::const_iterator it = _entries.begin ();
-         it != _entries.end (); ++it) {
-        if (it->second.weight == weight_)
+    for (size_t i = 0; i != _entries.size (); ++i) {
+        if (_entries[i].weight == weight_)
             ++count;
     }
     return count;
@@ -196,17 +203,32 @@ int zlink::lb_t::select_connected_pipe (pipe_t **pipe_out_,
     }
     *pipe_out_ = NULL;
 
-    std::vector<candidate_t> &connected = _select_scratch;
+    //  Single-candidate fast path: adding and subtracting the same weight
+    //  leaves running_value unchanged (06-dealer.ko.md:91-92).
+    if (_pipes.size () == 1) {
+        if (_entries[0].weight == 0) {
+            errno = ECONNREFUSED;
+            return -1;
+        }
+        pipe_t *const only = _pipes[0];
+        if (filter_ && !filter_ (only, filter_userdata_)) {
+            errno = ENOTCONN;
+            return -1;
+        }
+        *pipe_out_ = only;
+        return 0;
+    }
+
+    std::vector<pipes_t::size_type> &connected = _select_scratch;
     connected.clear ();
     bool has_positive_weight = false;
     for (pipes_t::size_type i = 0; i < _pipes.size (); ++i) {
-        entries_t::iterator entry = _entries.find (_pipes[i]);
-        if (entry == _entries.end () || entry->second.weight == 0)
+        if (_entries[i].weight == 0)
             continue;
         has_positive_weight = true;
         if (filter_ && !filter_ (_pipes[i], filter_userdata_))
             continue;
-        connected.push_back (candidate_t (_pipes[i], &entry->second));
+        connected.push_back (i);
     }
     if (connected.empty ()) {
         errno = has_positive_weight || _pipes.empty () ? ENOTCONN
@@ -214,27 +236,14 @@ int zlink::lb_t::select_connected_pipe (pipe_t **pipe_out_,
         return -1;
     }
 
-    candidate_t *selected = NULL;
-    int64_t selected_value = 0;
+    pipes_t::size_type selected_index = 0;
     uint32_t total_weight = 0;
-    for (std::vector<candidate_t>::iterator it = connected.begin ();
-         it != connected.end (); ++it) {
-        total_weight += it->entry->weight;
-        const int64_t value =
-          it->entry->running_value + static_cast<int64_t> (it->entry->weight);
-        if (!selected || value > selected_value
-            || (value == selected_value
-                && candidate_order_t () (*it, *selected))) {
-            selected = &(*it);
-            selected_value = value;
-        }
-    }
-
-    for (std::vector<candidate_t>::iterator it = connected.begin ();
-         it != connected.end (); ++it)
-        it->entry->running_value += static_cast<int64_t> (it->entry->weight);
-    selected->entry->running_value -= static_cast<int64_t> (total_weight);
-    *pipe_out_ = selected->pipe;
+    const bool picked = pick_weighted_candidate (
+      connected, false, &selected_index, &total_weight);
+    zlink_assert (picked);
+    LIBZLINK_UNUSED (picked);
+    commit_weighted_candidate (connected, selected_index, total_weight);
+    *pipe_out_ = _pipes[selected_index];
     return 0;
 }
 
@@ -275,10 +284,27 @@ zlink::pipe_t *zlink::lb_t::find_pipe_by_endpoint (
     return NULL;
 }
 
+bool zlink::lb_t::try_send_record_to (pipe_t *pipe_,
+                                      msg_t *parts_,
+                                      size_t part_count_)
+{
+    if (!pipe_ || !parts_ || part_count_ < 2 || _more || _dropping
+        || !_pipes.contains (pipe_)
+        || _entries[_pipes.index (pipe_)].weight == 0
+        || !pipe_->try_write_complete_record_and_flush (parts_, part_count_))
+        return false;
+
+    for (size_t i = 0; i != part_count_; ++i) {
+        const int rc = parts_[i].init ();
+        errno_assert (rc == 0);
+    }
+    return true;
+}
+
 int zlink::lb_t::sendpipe_to (
   pipe_t *pipe_, msg_t *msg_, pipe_message_admission_t *admission_out_,
   pipe_write_observer_fn observer_, void *observer_userdata_,
-  pipe_write_mode_t write_mode_)
+  pipe_write_mode_t write_mode_, int flags_override_)
 {
     if (admission_out_)
         *admission_out_ = pipe_message_admission_invalid;
@@ -286,12 +312,16 @@ int zlink::lb_t::sendpipe_to (
         errno = EFAULT;
         return -1;
     }
-    entries_t::iterator entry = _entries.find (pipe_);
-    if (entry == _entries.end ()) {
+    if (flags_override_ >= 0) {
+        msg_->reset_flags (msg_t::more);
+        if ((flags_override_ & ZLINK_SNDMORE) != 0)
+            msg_->set_flags (msg_t::more);
+    }
+    if (!_pipes.contains (pipe_)) {
         errno = EHOSTUNREACH;
         return -1;
     }
-    if (entry->second.weight == 0) {
+    if (_entries[_pipes.index (pipe_)].weight == 0) {
         errno = ECONNREFUSED;
         return -1;
     }
@@ -363,7 +393,7 @@ void zlink::lb_t::deactivate_at (pipes_t::size_type index_)
         return;
 
     _active--;
-    _pipes.swap (index_, _active);
+    swap_pipes (index_, _active);
     if (_current == _active)
         _current = 0;
     else if (_current > index_ && _current <= _active)
@@ -384,13 +414,12 @@ void zlink::lb_t::rebuild_selection_order ()
         return;
 
     _ordered.clear ();
-    for (pipes_t::size_type i = 0; i < _active; ++i) {
-        const entries_t::iterator entry_it = _entries.find (_pipes[i]);
-        if (entry_it == _entries.end ())
-            continue;
-        _ordered.push_back (candidate_t (_pipes[i], &entry_it->second));
-    }
-    std::sort (_ordered.begin (), _ordered.end (), candidate_order_t ());
+    for (pipes_t::size_type i = 0; i < _active; ++i)
+        _ordered.push_back (i);
+    std::sort (_ordered.begin (), _ordered.end (),
+               [this] (pipes_t::size_type lhs_, pipes_t::size_type rhs_) {
+                   return candidate_less (lhs_, rhs_);
+               });
     _order_dirty = false;
 }
 
@@ -403,57 +432,79 @@ void zlink::lb_t::restore_request_limited_pipes ()
     _request_limited_scratch.clear ();
 }
 
-template <bool Filtered>
-const zlink::lb_t::candidate_t *zlink::lb_t::select_weighted_pipe_impl (
-  uint32_t *total_weight_out_, connected_pipe_filter_fn filter_, void *filter_userdata_)
+bool zlink::lb_t::pick_weighted_candidate (
+  const std::vector<pipes_t::size_type> &candidates_,
+  bool candidates_ordered_,
+  pipes_t::size_type *selected_index_out_,
+  uint32_t *total_weight_out_) const
 {
+    if (candidates_.empty ())
+        return false;
+    if (candidates_.size () == 1) {
+        const pipes_t::size_type only = candidates_[0];
+        const uint32_t w = _entries[only].weight;
+        if (w == 0)
+            return false;
+        if (selected_index_out_)
+            *selected_index_out_ = only;
+        if (total_weight_out_)
+            *total_weight_out_ = w;
+        return true;
+    }
+
     uint32_t total_weight = 0;
-    const candidate_t *selected = NULL;
+    bool has_selected = false;
+    pipes_t::size_type selected_index = 0;
     int64_t selected_value = 0;
 
-    //  _ordered is sorted ascending by identifier and the comparison below is
-    //  strict, so the first candidate holding the largest value wins the tie.
-    for (std::vector<candidate_t>::const_iterator it = _ordered.begin (); it != _ordered.end ();
-         ++it) {
-        if (it->entry->weight == 0)
+    //  When candidates_ordered_ is true (_ordered is sorted ascending by
+    //  candidate_less), strict > selects the first candidate holding the
+    //  maximum value, which is identical to breaking ties with candidate_less
+    //  on an unsorted list because candidate_less is a strict total order.
+    for (size_t i = 0; i != candidates_.size (); ++i) {
+        const pipes_t::size_type idx = candidates_[i];
+        const pipe_entry_t &entry = _entries[idx];
+        if (entry.weight == 0)
             continue;
-        if constexpr (Filtered) {
-            if (filter_ && !filter_ (it->pipe, filter_userdata_))
-                continue;
-        }
 
-        total_weight += it->entry->weight;
-        const int64_t value = it->entry->running_value + static_cast<int64_t> (it->entry->weight);
-        if (!selected || value > selected_value) {
-            selected = &(*it);
+        total_weight += entry.weight;
+        const int64_t value =
+          entry.running_value + static_cast<int64_t> (entry.weight);
+        if (!has_selected || value > selected_value
+            || (!candidates_ordered_ && value == selected_value
+                && candidate_less (idx, selected_index))) {
+            has_selected = true;
+            selected_index = idx;
             selected_value = value;
         }
     }
 
+    if (!has_selected)
+        return false;
+    if (selected_index_out_)
+        *selected_index_out_ = selected_index;
     if (total_weight_out_)
         *total_weight_out_ = total_weight;
-    return selected;
+    return true;
 }
 
-template <bool Filtered>
-void zlink::lb_t::commit_weighted_selection_impl (pipe_entry_t *selected_,
-                                                  uint32_t total_weight_,
-                                                  connected_pipe_filter_fn filter_,
-                                                  void *filter_userdata_)
+void zlink::lb_t::commit_weighted_candidate (
+  const std::vector<pipes_t::size_type> &candidates_,
+  pipes_t::size_type selected_index_,
+  uint32_t total_weight_)
 {
-    for (std::vector<candidate_t>::const_iterator it = _ordered.begin (); it != _ordered.end ();
-         ++it) {
-        if (it->entry->weight == 0)
+    if (candidates_.size () <= 1)
+        return;
+
+    for (size_t i = 0; i != candidates_.size (); ++i) {
+        pipe_entry_t &entry = _entries[candidates_[i]];
+        if (entry.weight == 0)
             continue;
-        if constexpr (Filtered) {
-            if (filter_ && !filter_ (it->pipe, filter_userdata_))
-                continue;
-        }
-        it->entry->running_value += static_cast<int64_t> (it->entry->weight);
+        entry.running_value += static_cast<int64_t> (entry.weight);
     }
 
-    if (selected_)
-        selected_->running_value -= static_cast<int64_t> (total_weight_);
+    _entries[selected_index_].running_value -=
+      static_cast<int64_t> (total_weight_);
 }
 
 bool zlink::lb_t::try_write_complete_record (pipe_t *pipe_,
@@ -464,21 +515,21 @@ bool zlink::lb_t::try_write_complete_record (pipe_t *pipe_,
                                              void *observer_userdata_,
                                              pipe_write_mode_t write_mode_)
 {
+    // Request complete-record submission always carries an observer to commit correlation on FINAL.
+    zlink_assert (observer_ != NULL);
+
     if (part_count_ == 1) {
         msg_t *const msg = &parts_[0];
         msg->reset_flags (msg_t::more);
-        const bool ok =
-          observer_
-            ? pipe_->write_message_observed (msg, observer_, observer_userdata_, admission_out_,
-                                             write_mode_)
-            : pipe_->write_single_message_and_flush_no_recursive_hwm_check (msg, admission_out_);
-        if (!ok)
+        if (!pipe_->write_message_observed (
+              msg, observer_, observer_userdata_, admission_out_, write_mode_))
             return false;
         const int rc = msg->init ();
         errno_assert (rc == 0);
         return true;
     }
 
+    // Observed request commits keep per-part copies so caller sources stay intact across bypass retries and post-scope cleanup.
     for (size_t i = 0; i != part_count_; ++i) {
         msg_t attempt;
         if (attempt.init_copy (parts_[i]) != 0) {
@@ -495,11 +546,9 @@ bool zlink::lb_t::try_write_complete_record (pipe_t *pipe_,
         if (more)
             attempt.set_flags (msg_t::more);
         const bool ok = more ? pipe_->write (&attempt, admission_out_, write_mode_)
-                        : observer_
-                          ? pipe_->write_message_observed (&attempt, observer_, observer_userdata_,
-                                                           admission_out_, write_mode_)
-                          : pipe_->write_single_message_and_flush_no_recursive_hwm_check (
-                              &attempt, admission_out_);
+                             : pipe_->write_message_observed (
+                                 &attempt, observer_, observer_userdata_,
+                                 admission_out_, write_mode_);
         if (!ok) {
             const int saved_errno = errno;
             if (attempt.check ()) {
@@ -531,13 +580,22 @@ int zlink::lb_t::sendpipe_weighted_impl (msg_t *msg_,
 {
     _request_limited_scratch.clear ();
     while (_active > 0) {
+        const std::vector<pipes_t::size_type> *candidates = &_ordered;
+        if constexpr (Filtered) {
+            _select_scratch.clear ();
+            for (size_t i = 0; i != _ordered.size (); ++i) {
+                const pipes_t::size_type idx = _ordered[i];
+                if (!filter_ || filter_ (_pipes[idx], filter_userdata_))
+                    _select_scratch.push_back (idx);
+            }
+            candidates = &_select_scratch;
+        }
+        pipes_t::size_type selected_index = 0;
         uint32_t total_weight = 0;
-        const candidate_t *candidate =
-          select_weighted_pipe_impl<Filtered> (&total_weight, filter_, filter_userdata_);
-        if (!candidate)
+        if (!pick_weighted_candidate (
+              *candidates, true, &selected_index, &total_weight))
             break;
-        pipe_t *pipe = candidate->pipe;
-        pipe_entry_t *entry = candidate->entry;
+        pipe_t *const pipe = _pipes[selected_index];
 
         pipe_message_admission_t write_admission = pipe_message_admission_invalid;
         bool ok = false;
@@ -556,8 +614,7 @@ int zlink::lb_t::sendpipe_weighted_impl (msg_t *msg_,
         if (ok) {
             //  Running values move only for a write that happened, so a
             //  retried selection never applies the same step twice.
-            commit_weighted_selection_impl<Filtered> (entry, total_weight, filter_,
-                                                      filter_userdata_);
+            commit_weighted_candidate (*candidates, selected_index, total_weight);
             restore_request_limited_pipes ();
             if (pipe_)
                 *pipe_ = pipe;
@@ -638,6 +695,8 @@ int zlink::lb_t::sendpipe_record (msg_t *parts_,
                                   void *observer_userdata_,
                                   pipe_write_mode_t write_mode_)
 {
+    // Request complete-record submission always carries an observer to commit correlation on FINAL.
+    zlink_assert (observer_ != NULL);
     if (admission_out_)
         *admission_out_ = pipe_message_admission_ready;
     if (!parts_ || part_count_ == 0) {
@@ -848,8 +907,7 @@ bool zlink::lb_t::has_positive_weight_matching_pipe (connected_pipe_filter_fn fi
                                                      void *filter_userdata_) const
 {
     for (pipes_t::size_type i = 0; i < _pipes.size (); ++i) {
-        const entries_t::const_iterator entry = _entries.find (_pipes[i]);
-        if (entry != _entries.end () && entry->second.weight > 0
+        if (_entries[i].weight > 0
             && (!filter_ || filter_ (_pipes[i], filter_userdata_)))
             return true;
     }
@@ -867,8 +925,7 @@ void zlink::lb_t::visit_active_pipes (active_pipe_visitor_fn visitor_, void *use
 bool zlink::lb_t::any_hwm_blocked_pipe ()
 {
     for (pipes_t::size_type i = 0; i < _pipes.size (); ++i) {
-        const entries_t::const_iterator entry = _entries.find (_pipes[i]);
-        if (entry != _entries.end () && entry->second.weight > 0
+        if (_entries[i].weight > 0
             && _pipes[i]->check_write_admission ()
                  == pipe_message_admission_hwm_full)
             return true;

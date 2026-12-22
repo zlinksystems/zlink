@@ -647,8 +647,16 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
             return;
         if (received.NativeApplicationReply is { } nativeReply)
         {
-            using var frame = ZLinkEnvelopeCodec.EncodeMultipart(header, body, bodyType, _codecs);
-            ZLinkSpotReplySubmitter.EnsureSubmitted(nativeReply.SubmitFrame(frame));
+            var result = ZLinkEnvelopeCodec.WriteMultipart(
+                header,
+                body,
+                bodyType,
+                _codecs,
+                nativeReply,
+                static (target, encodedHeader, payload) =>
+                    target.SubmitEncodedPayload(encodedHeader, payload)
+            );
+            ZLinkSpotReplySubmitter.EnsureSubmitted(result);
             return;
         }
         var replyParts = ZLinkEnvelopeCodec.EncodeParts(header, body, bodyType, _codecs);

@@ -5,44 +5,6 @@ namespace Zlink.Framework.Runtime.Channels;
 
 internal sealed class ZLinkChannelBundleFactory(ZLinkFrameworkRegistration registration)
 {
-    public async ValueTask<ZLinkChannelRuntimeBundle> CreateClientServerClientBundleAsync(
-        ZLinkFrameworkComponentState state,
-        string channelName,
-        ZLinkChannelRegistration channel
-    )
-    {
-        IDealerSocket? dealer = null;
-        ZLinkChannelRuntimeBundle? bundle = null;
-        try
-        {
-            dealer = state.Context.CreateDealerSocket();
-            ApplySocketConfig(dealer.Options, channel.Client!.SocketConfig);
-            dealer.Options.Probe = true;
-            bundle = new ZLinkChannelRuntimeBundle(
-                dealer,
-                dealer.Connect,
-                dealer.Disconnect,
-                socketRole: "client"
-            );
-
-            bundle.OwnManualConnectionAttachment(
-                channel.Client.ManualConnections.Attach(
-                    bundle.ConnectManual,
-                    bundle.DisconnectManual
-                )
-            );
-            return bundle;
-        }
-        catch (Exception initializationFailure)
-        {
-            await ThrowAfterCleanupAsync(initializationFailure, bundle, dealer)
-                .ConfigureAwait(false);
-            throw new InvalidOperationException(
-                "Unreachable after startup cleanup failure propagation."
-            );
-        }
-    }
-
     public async ValueTask<ZLinkChannelRuntimeBundle> CreateClientServerServerBundleAsync(
         ZLinkFrameworkComponentState state,
         string channelName,
@@ -58,6 +20,8 @@ internal sealed class ZLinkChannelBundleFactory(ZLinkFrameworkRegistration regis
             var serverRid = channel.Server!.ServerRid;
             router.SetRoutingId(serverRid);
             ApplySocketConfig(router.Options, channel.Server!.SocketConfig);
+            ApplyClientServerTcpLiveness(router.Options);
+            router.Options.PeerWeight = channel.Server.SocketConfig.Weight;
             router.Options.Mandatory = true;
             router.Options.Handover = true;
             receiveFlowRegistration = await state
@@ -78,18 +42,15 @@ internal sealed class ZLinkChannelBundleFactory(ZLinkFrameworkRegistration regis
                 CreateLifecycleGeneration(),
                 ZLinkTransportSecurityIdentity.Plaintext,
                 channel.Server.SocketConfig.Weight,
-                ZLinkClientServerControlProtocol.NormalizeMaximumMessageBytes(
-                    channel.Server.SocketConfig.MaxMessageSize
-                ),
                 ZLinkNetworkEndpointResolver.Advertise(
                     actualEndpoint,
                     channel.Server.AdvertiseHost,
                     channel.Server.BindHost,
                     registration.NetworkOptions
                 ),
-                registration.TimeProvider,
-                state.ErrorSink
+                actualEndpoint
             );
+            await identity.AttachRouterAsync(router).ConfigureAwait(false);
             bundle = new ZLinkChannelRuntimeBundle(
                 router,
                 localRid: serverRid,
@@ -237,6 +198,17 @@ internal sealed class ZLinkChannelBundleFactory(ZLinkFrameworkRegistration regis
     internal static void ApplySocketConfig(CommonSocketOptions socket, IZLinkSocketConfig config)
     {
         ZLinkBackendSocketOptionsMapper.Apply(socket, config);
+    }
+
+    // Spec 05-transport-liveness §3.1: ClientServer uses Core TCP keepalive
+    // (idle 5s, interval 5s, count 2) and TCP_MAXRT (15s) instead of framework probes.
+    internal static void ApplyClientServerTcpLiveness(CommonSocketOptions socket)
+    {
+        socket.TcpKeepAlive = 1;
+        socket.TcpKeepAliveIdleSeconds = 5;
+        socket.TcpKeepAliveIntervalSeconds = 5;
+        socket.TcpKeepAliveCount = 2;
+        socket.TcpMaxRetransmitTimeout = 15_000;
     }
 
     internal static void ApplyPublisherSocketConfig(

@@ -762,7 +762,7 @@ public final class ZLinkClientServerStepCountTest {
                                 (event.passesThrough(
                                                         ZLinkChannelMessageDispatcher.class
                                                                 .getName(),
-                                                        "dispatchSend")
+                                                        "executeClientServerRaw")
                                                 || event.passesThrough(
                                                         ZLinkChannelRouteDispatcher.class.getName(),
                                                         "dispatchSend"))

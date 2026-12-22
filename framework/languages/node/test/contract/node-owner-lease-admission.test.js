@@ -12,6 +12,7 @@ const { ZLinkSubmitStatus } = require('../../packages/framework/dist/runtime/mes
 
 function scenario(t, ownerUsable) {
   const registration = framework.createFrameworkRegistrationWithBuilder(builder => {
+    builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
     builder.addRouteMesh('mesh').objects().server();
   });
   const { host, admission, relay, meshRuntime } = createRelayMeshHost({ registration });

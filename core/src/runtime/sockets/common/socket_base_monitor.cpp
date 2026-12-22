@@ -32,6 +32,65 @@ bool add_snapshot_counter (uint64_t *value_, uint64_t delta_)
     return true;
 }
 
+uint64_t add_saturating (uint64_t value_, uint64_t delta_)
+{
+    return UINT64_MAX - value_ < delta_ ? UINT64_MAX : value_ + delta_;
+}
+
+bool accumulate_single_pipe_oversize (const zlink::pipe_t *pipe_,
+                                      uint64_t *count_,
+                                      uint64_t *max_bytes_,
+                                      bool saturating_)
+{
+    const uint64_t pipe_count = pipe_->get_oversize_message_admission_count ();
+    if (saturating_)
+        *count_ = add_saturating (*count_, pipe_count);
+    else if (!add_snapshot_counter (count_, pipe_count))
+        return false;
+    *max_bytes_ =
+      std::max (*max_bytes_, pipe_->get_oversize_message_admission_max_bytes ());
+    return true;
+}
+
+bool accumulate_pipe_oversize_metrics (const zlink::pipe_t *pipe_,
+                                       uint64_t *count_,
+                                       uint64_t *max_bytes_,
+                                       bool saturating_)
+{
+    if (!accumulate_single_pipe_oversize (pipe_, count_, max_bytes_,
+                                          saturating_))
+        return false;
+    // Session-backed receive oversize is recorded by the I/O thread on the
+    // session-owned peer pipe. Non-session (inproc) peers belong to another
+    // socket and must never be folded into this socket's counters.
+    if (pipe_->is_session_pipe ()) {
+        zlink::pipe_t *const peer = pipe_->retain_peer_snapshot ();
+        if (peer) {
+            const bool ok =
+              !peer->is_session_io_writer ()
+              || accumulate_single_pipe_oversize (peer, count_, max_bytes_,
+                                                  saturating_);
+            peer->release_lifetime_ref ();
+            if (!ok)
+                return false;
+        }
+    }
+    return true;
+}
+
+void reset_pipe_oversize_metrics (zlink::pipe_t *pipe_)
+{
+    pipe_->reset_oversize_message_admission_metrics ();
+    if (pipe_->is_session_pipe ()) {
+        zlink::pipe_t *const peer = pipe_->retain_peer_snapshot ();
+        if (peer) {
+            if (peer->is_session_io_writer ())
+                peer->reset_oversize_message_admission_metrics ();
+            peer->release_lifetime_ref ();
+        }
+    }
+}
+
 }
 
 int zlink::socket_base_t::monitor_snapshot (zlink_monitor_status_t *out_)
@@ -80,14 +139,11 @@ int zlink::socket_base_t::monitor_snapshot (zlink_monitor_status_t *out_)
                   &out_->snd_bytes_in_flight, snd_pending_bytes)
                 || !add_snapshot_counter (
                   &out_->rcv_bytes_in_flight, rcv_pending_bytes)
-                || !add_snapshot_counter (
-                  &out_->oversize_message_admission_count,
-                  pipe->get_oversize_message_admission_count ())) {
+                || !accumulate_pipe_oversize_metrics (
+                  pipe, &out_->oversize_message_admission_count,
+                  &out_->oversize_message_admission_max_bytes, false)) {
                 return -1;
             }
-            out_->oversize_message_admission_max_bytes =
-              std::max (out_->oversize_message_admission_max_bytes,
-                        pipe->get_oversize_message_admission_max_bytes ());
 
             const uint64_t planned_send = pipe->planned_out_hwm ();
             const uint64_t planned_receive = pipe->planned_in_hwm ();
@@ -175,14 +231,9 @@ void zlink::socket_base_t::auto_hwm_queue_counters (
         if (!pipe || pipe->uses_registry_accounting ())
             continue;
         const uint64_t send = pipe->get_snd_pending_bytes ();
-        current = UINT64_MAX - current < send ? UINT64_MAX : current + send;
-        const uint64_t pipe_oversize =
-          pipe->get_oversize_message_admission_count ();
-        oversize_count = UINT64_MAX - oversize_count < pipe_oversize
-                           ? UINT64_MAX
-                           : oversize_count + pipe_oversize;
-        oversize_max = std::max (
-          oversize_max, pipe->get_oversize_message_admission_max_bytes ());
+        current = add_saturating (current, send);
+        (void) accumulate_pipe_oversize_metrics (pipe, &oversize_count,
+                                                 &oversize_max, true);
     }
     if (current_bytes_)
         *current_bytes_ = current;
@@ -201,7 +252,7 @@ void zlink::socket_base_t::reset_auto_hwm_admission_counters ()
         i != size; ++i) {
         pipe_t *pipe = endpoint_runtime ().attached_pipe (i);
         if (pipe)
-            pipe->reset_oversize_message_admission_metrics ();
+            reset_pipe_oversize_metrics (pipe);
     }
 }
 

@@ -216,7 +216,10 @@ class handler_registry_t
                   auto &owner = detail::create_dispatch_instance<TOwner> (services);
                   auto request = plan->deserialize (serializers, message,
                                                     inbound.message.content_type.value_or (""));
-                  auto reply = co_await (owner.*method) (request, inbound.message);
+                  // The caller's inbound may end while the handler is suspended, so this frame
+                  // owns the context, as add_context_task_member_handler does.
+                  auto reply = co_await (owner.*method) (
+                    request, project_context<message_context_t> (inbound));
                   co_return result_t<zlink::message_t>::success (
                     detail::encoded_payload_to_raw (plan->serialize (serializers, reply)));
               }

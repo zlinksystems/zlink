@@ -53,7 +53,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
   std::function<void (instance_spot_activation_result_t)> reply_terminal,
   std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> admission,
   std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> previous_admission,
-  std::optional<mesh::service_mailbox_t::claim_handle_t> slot)
+  std::optional<mesh::service_mailbox_t::claim_handle_t> slot,
+  std::function<void ()> arm_activation_deadline)
 {
     auto lifetime = shared_from_this ();
     auto &request = owned_command->activation;
@@ -516,6 +517,11 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     }
     if (co_await join_existing (current, std::move (current_ready))) {
         co_return;
+    }
+    if (arm_activation_deadline) {
+        arm_activation_deadline ();
+        if (admission && admission->task ().await_ready ())
+            co_return;
     }
     if (std::holds_alternative<authority_missing_t> (current)
         && instance_materializer->select_target) {

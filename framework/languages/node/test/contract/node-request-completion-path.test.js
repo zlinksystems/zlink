@@ -1,3 +1,4 @@
+const { serviceRecord } = require('./helpers/framework-record');
 const { rawMeshBinding } = require('./fixtures/raw-mesh-binding');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -131,7 +132,7 @@ test('an observed remote request registers once without a registry Promise', asy
     assert.equal(pending.promise, undefined);
     assert.equal(promiseRegistrations, 0);
     assert.equal(observedRegistrations, 1);
-    assert.equal(replyParts.length, 2);
+    assert.equal(replyParts.length, 1);
     // The Promise contract stays for callers that do not observe.
     const plain = runtime.requestToNode('target', payload(), 1000);
     assert.ok(plain.promise instanceof Promise);
@@ -152,7 +153,7 @@ for (const method of ['requestToNode', 'requestToChannel']) {
       request(_target, _parts, _timeout, reply) {
         // 06-wire-protocol.ko.md:271 permits command 20 without payload.
         // Protobuf ServiceRecord: reply(correlation 1, terminal OK, otherwise tail).
-        reply([Buffer.from('a201080801100122024200', 'hex')]);
+        reply(serviceRecord([Buffer.from('a201080801100122024200', 'hex')]));
       }
     });
     const runtime = createRuntime(bindingPort);
@@ -351,10 +352,10 @@ test('binding reply ownership and the remote terminal share one Promise continua
         assert.fail(error);
       }
     }, 1);
-    releaseReply([
-      zlink.Message.from(wire.encodeReplyHeader(1n, 0, 0, payload())),
-      zlink.Message.from(payload().payload)
-    ]);
+    releaseReply(serviceRecord([
+      wire.encodeReplyHeader(1n, 0, 0, payload()),
+      payload().payload
+    ]).map((part) => zlink.Message.from(part)));
     await done;
     assert.equal(terminal.terminalResult, 0);
     assert.equal(callbacks, 1, 'reply ownership and terminal must not repeat the same result');
@@ -399,9 +400,10 @@ for (const failureAt of ['binding', 'protocol', 'submit', 'admission', 'receive'
     let closes = 0;
     if (failureAt === 'binding') rejectReply(failure);
     else if (!['submit', 'admission'].includes(failureAt)) {
-      const replies = failureAt === 'protocol' ? [zlink.Message.from(Buffer.from('invalid'))] : [
-        zlink.Message.from(wire.encodeReplyHeader(1n, 0, 0, payload())), zlink.Message.from(payload().payload)
-      ];
+      const bytes = failureAt === 'protocol' ? [Buffer.from('invalid')] : serviceRecord([
+        wire.encodeReplyHeader(1n, 0, 0, payload()), payload().payload
+      ]);
+      const replies = bytes.map((part) => zlink.Message.from(part));
       for (const message of replies) {
         const close = message.close.bind(message);
         t.mock.method(message, 'close', () => { closes++; close(); });
@@ -418,6 +420,6 @@ for (const failureAt of ['binding', 'protocol', 'submit', 'admission', 'receive'
     else if (failureAt === 'protocol') assert.equal(events[0].error.name, 'ServiceWireParseError');
     else assert.equal(events[0].error, failure);
     assert.equal(runtime.pendingOperationCount, 0);
-    assert.equal(closes, ['protocol'].includes(failureAt) ? 1 : ['receive', 'retain', 'terminal'].includes(failureAt) ? 2 : 0);
+    assert.equal(closes, ['protocol', 'receive', 'retain', 'terminal'].includes(failureAt) ? 1 : 0);
   });
 }

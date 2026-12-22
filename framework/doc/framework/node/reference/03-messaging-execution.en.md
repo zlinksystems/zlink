@@ -30,14 +30,14 @@ await routeClient
 | Modifier | Default | Meaning |
 | --- | --- | --- |
 | `.metadata(key, value)` / `.metadata(metadata)` | None | Key-value to pass to the handler |
-| `.submit(signal?)` | Required terminal | Waits only until source-local admission succeeds |
+| `.submit()` | Required terminal | Waits only until source-local admission succeeds, with no time limit or caller cancellation |
 
 **Completion result.** A normal completion means this process accepted the message into the
 queue. It does not wait for remote handler execution or subscriber reception. If the queue has no
-room, it waits until the socket send timeout (1 second if not publicly configured) and then
-rejects with `DeadlineExceeded` if it still has none. No ready target for the ChannelName rejects
-with `NotFound`, a route disconnect with `Unavailable`, and a runtime shutting down with
-`ShuttingDown`.
+room, it waits for capacity with no time limit or caller cancellation. No ready target for the
+ChannelName rejects with `NotFound`, a route disconnect while waiting with `Unavailable`, and a
+runtime shutting down with `ShuttingDown`. Only Classic fanout publish uses the publisher send
+timeout (1 second by default) and rejects with `DeadlineExceeded` when that limit expires.
 
 **When to use.** Use this for fire-and-forget where no reply is needed. Use `requestToChannel` if
 a reply is needed.
@@ -60,7 +60,7 @@ const reply = await routeClient
 | Modifier | Default | Meaning |
 | --- | --- | --- |
 | `.metadata(key, value)` / `.metadata(metadata)` | None | Attaches only to the request. The reply does not automatically copy request metadata |
-| `.timeout(timeoutMs)` | The MeshNode's request default timeout | The upper bound for waiting on the reply. Send admission itself is handled separately by the socket send timeout |
+| `.timeout(timeoutMs)` | The MeshNode's request default timeout | The upper bound covering both outbound admission and waiting on the reply; not combined with a socket send timeout |
 | `.submit<TReply>(signal?)` | terminal (pick one) | Waits until the reply arrives |
 | `.yield<TReply>(signal?)` | terminal (pick one) | Only valid inside a `SpotWide` User Spot/Instance Spot handler. Returns the shared turn while waiting, allowing sibling jobs to run. Calling it from any other execution context completes with `invalidConfiguration` |
 

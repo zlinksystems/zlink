@@ -11,6 +11,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
     private readonly ZLinkLocationOptions _locationOptions;
     private readonly TimeProvider _timeProvider;
     private readonly ZLinkLocationRegistration? _storeRegistration;
+    private readonly Func<bool>? _hasHandedOffStoreCalls;
     private readonly ILogger<ZLinkFrameworkDrainExecutor>? _logger;
     private readonly ZLinkTelemetrySubmission _telemetrySubmission;
     private readonly Func<Task> _stopMeshMonitoring;
@@ -51,7 +52,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
         Func<Task>? stopMeshMonitoring = null,
         ZLinkTelemetrySubmission? telemetrySubmission = null,
         TimeProvider? timeProvider = null,
-        CancellationTokenSource? shutdownDeadline = null
+        CancellationTokenSource? shutdownDeadline = null,
+        Func<bool>? hasHandedOffStoreCalls = null
     )
     {
         _failureReporter = failureReporter;
@@ -62,6 +64,52 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
         _telemetrySubmission = telemetrySubmission ?? new ZLinkTelemetrySubmission();
         _stopMeshMonitoring = stopMeshMonitoring ?? Noop;
         _shutdownDeadline = shutdownDeadline ?? new();
+        _hasHandedOffStoreCalls = hasHandedOffStoreCalls;
+    }
+
+    private bool HasHandedOffStoreCalls =>
+        _hasHandedOffStoreCalls?.Invoke() ?? _storeRegistration?.HandedOffStoreCalls == true;
+
+    internal static ZLinkDrainForceReason ResolveForceReason(
+        bool hasHandedOffStoreCalls,
+        bool deadlineExpired,
+        ZLinkDrainForceReason failureReason = ZLinkDrainForceReason.TeardownFailed
+    )
+    {
+        if (hasHandedOffStoreCalls)
+            return ZLinkDrainForceReason.TeardownFailed;
+        if (deadlineExpired)
+            return ZLinkDrainForceReason.DeadlineExceeded;
+        return failureReason;
+    }
+
+    public ZLinkDrainForceReason ResolveForceReason(
+        CancellationToken deadlineToken,
+        ZLinkDrainForceReason failureReason = ZLinkDrainForceReason.TeardownFailed
+    ) => ResolveForceReason(deadlineToken, null, failureReason);
+
+    private ZLinkDrainForceReason ResolveForceReason(
+        CancellationToken deadlineToken,
+        TimeSpan? monotonicDeadline,
+        ZLinkDrainForceReason failureReason = ZLinkDrainForceReason.TeardownFailed
+    ) =>
+        ResolveForceReason(
+            HasHandedOffStoreCalls,
+            IsDeadlineExpired(deadlineToken, monotonicDeadline),
+            failureReason
+        );
+
+    private bool IsDeadlineExpired(CancellationToken deadlineToken, TimeSpan? monotonicDeadline)
+    {
+        if (deadlineToken.IsCancellationRequested || _shutdownDeadline.IsCancellationRequested)
+            return true;
+        if (monotonicDeadline is null)
+        {
+            lock (_shutdownGate)
+                monotonicDeadline = _shutdownAt?.MonotonicTime;
+        }
+        return monotonicDeadline is { } deadline
+            && _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp()) >= deadline;
     }
 
     private static Task Noop() => Task.CompletedTask;
@@ -86,7 +134,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
         Zlink.Framework.Runtime.Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
             $"admission_sealed site=request_shutdown"
         );
-        _operations.SealApplicationAdmissions(_shutdownDeadline.Token);
+        _operations.SealApplicationAdmissions(_shutdownDeadline.Token, GetRemainingShutdownTime());
     }
 
     private bool ArmShutdownDeadline(TimeSpan timeout)
@@ -107,6 +155,15 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
         }
     }
 
+    private TimeSpan GetRemainingShutdownTime()
+    {
+        lock (_shutdownGate)
+        {
+            return (_shutdownAt?.MonotonicTime ?? TimeSpan.Zero)
+                - _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp());
+        }
+    }
+
     private void OnShutdownDeadlineExpired()
     {
         lock (_shutdownGate)
@@ -118,6 +175,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
         }
         try
         {
+            _operations.DisableClientServerReplyWait?.Invoke();
             _shutdownDeadline.Cancel();
         }
         finally
@@ -223,7 +281,11 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 Zlink.Framework.Runtime.Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"admission_sealed site=shutdown_intent"
                 );
-                _operations.SealApplicationAdmissions(sealCancellationToken);
+                _operations.SealApplicationAdmissions(
+                    sealCancellationToken,
+                    monotonicDeadline
+                        - _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp())
+                );
             }
 
             if (intent == ZLinkFrameworkLifecycleIntent.Shutdown)
@@ -317,7 +379,11 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 Zlink.Framework.Runtime.Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"admission_sealed site=relocate_completed"
                 );
-                _operations.SealApplicationAdmissions(deadlineToken);
+                _operations.SealApplicationAdmissions(
+                    deadlineToken,
+                    monotonicDeadline
+                        - _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp())
+                );
                 relocationDetached?.Invoke();
                 return Result(null);
             }
@@ -331,14 +397,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 .ConfigureAwait(false);
             if (!streamSessionsDrained)
             {
-                // A session reports false both when its terminal close failed
-                // and when the drain token expired while waiting for that
-                // close. Preserve the cancellation cause at this boundary so
-                // the coordinator reports the original deadline instead of a
-                // misleading teardown failure.
-                var forceReason = deadlineToken.IsCancellationRequested
-                    ? ZLinkDrainForceReason.DeadlineExceeded
-                    : ZLinkDrainForceReason.TeardownFailed;
+                var forceReason = ResolveForceReason(deadlineToken, monotonicDeadline);
                 Zlink.Framework.Runtime.Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"stream_session_drain_failed cancellation_requested={deadlineToken.IsCancellationRequested} reason={forceReason}"
                 );
@@ -359,12 +418,24 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                         .ConfigureAwait(false);
                     committedUnitCount = checked(committedUnitCount + spotDrain.CommittedUnitCount);
                     if (spotDrain.TerminalReason is not null)
-                        return Result(ZLinkDrainForceReason.RelocationFailed);
+                        return Result(
+                            ResolveForceReason(
+                                deadlineToken,
+                                monotonicDeadline,
+                                ZLinkDrainForceReason.RelocationFailed
+                            )
+                        );
                     spotsDrained = spotDrain.Completed;
                 }
                 catch (ZLinkAuthorityGenerationExhaustedException)
                 {
-                    return Result(ZLinkDrainForceReason.RelocationFailed);
+                    return Result(
+                        ResolveForceReason(
+                            deadlineToken,
+                            monotonicDeadline,
+                            ZLinkDrainForceReason.RelocationFailed
+                        )
+                    );
                 }
                 if (!spotsDrained)
                     await Task.Delay(_locationOptions.PollingInterval, deadlineToken)
@@ -390,15 +461,20 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
         }
         catch (ZLinkDrainForceException failure)
         {
+            var reason = ResolveForceReason(deadlineToken, monotonicDeadline, failure.Reason);
             if (_logger is not null)
                 _telemetrySubmission.LogDiagnostic(
                     _logger,
                     LogLevel.Error,
                     failure,
                     "ZLink drain operation failed with '{Reason}'.",
-                    failure.Reason
+                    reason
                 );
-            return Result(failure.Reason);
+            return Result(reason);
+        }
+        catch (OperationCanceledException) when (intent == ZLinkFrameworkLifecycleIntent.Shutdown)
+        {
+            return Result(ResolveForceReason(deadlineToken, monotonicDeadline));
         }
         catch (OperationCanceledException)
             when (deadlineToken.IsCancellationRequested
@@ -642,7 +718,11 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
             await CloseRegisteredStoresAsync(failures).ConfigureAwait(false);
             if (ownerCleanupFailed)
                 throw new ZLinkDrainForceException(
-                    ZLinkDrainForceReason.OwnerCleanupFailed,
+                    ResolveForceReason(
+                        cancellationToken,
+                        null,
+                        ZLinkDrainForceReason.OwnerCleanupFailed
+                    ),
                     failures
                 );
             if (failures.Count == 1)
@@ -665,9 +745,9 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
         else
             await CaptureAsync("close_stores", _storeRegistration.CloseStoresAsync, failures)
                 .ConfigureAwait(false);
-        if (_storeRegistration.HandedOffStoreCalls)
+        if (HasHandedOffStoreCalls)
             throw new ZLinkDrainForceException(
-                ZLinkDrainForceReason.TeardownFailed,
+                ResolveForceReason(hasHandedOffStoreCalls: true, deadlineExpired: false),
                 failures ?? []
             );
     }
@@ -753,7 +833,7 @@ internal sealed record ZLinkDrainExecutionOperations(
     Func<CancellationToken, ValueTask<bool>> QuiesceServingChannels,
     Func<CancellationToken, ValueTask<bool>> MarkDraining,
     Func<CancellationToken, ValueTask<bool>> RestoreServing,
-    Action<CancellationToken> SealApplicationAdmissions,
+    Action<CancellationToken, TimeSpan> SealApplicationAdmissions,
     Action PublishDrainingToPeers,
     Func<Task> WaitForAcceptedOperations,
     Func<CancellationToken, Task> WaitForAcceptedActorHandoffs,
@@ -777,7 +857,8 @@ internal sealed record ZLinkDrainExecutionOperations(
         ZLinkRelocationAdmissionFence,
         ZLinkRelocationRollbackLease,
         bool
-    >? ReopenRelocationAdmissions = null
+    >? ReopenRelocationAdmissions = null,
+    Action? DisableClientServerReplyWait = null
 )
 {
     internal static ZLinkDrainExecutionOperations Create(
@@ -796,7 +877,7 @@ internal sealed record ZLinkDrainExecutionOperations(
             autoConnect is null
                 ? static _ => ValueTask.FromResult(true)
                 : autoConnect.MarkServingAsync,
-            runtime.SealApplicationAdmissionsForDrain,
+            (token, remaining) => runtime.SealApplicationAdmissionsForDrain(token, remaining),
             runtime.PublishDrainingToPeers,
             runtime.WaitForAcceptedOperationsForDrainAsync,
             runtime.WaitForShutdownActorHandoffsAsync,
@@ -829,6 +910,7 @@ internal sealed record ZLinkDrainExecutionOperations(
                 : locationRuntime.StopAsync,
             runtime.CaptureRelocationAdmissionFence,
             runtime.TryAcquireRelocationRollbackLease,
-            runtime.TryReopenRetireAdmissionsAfterRollback
+            runtime.TryReopenRetireAdmissionsAfterRollback,
+            runtime.DisableClientServerReplyWait
         );
 }

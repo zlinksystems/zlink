@@ -105,10 +105,7 @@ internal static partial class ZLinkServiceWireCodec
 
     private static byte[] EncodeCreationRequest(Pb.ServiceRecord request)
     {
-        if (
-            ServiceWireValidator.Validate(request, new ValidatorContext { FrameCount = 1 }) is
-            { } error
-        )
+        if (ServiceWireValidator.Validate(request, new ValidatorContext()) is { } error)
             throw new ArgumentException(
                 $"Invalid creation request at {error.Field} ({error.Rule})."
             );
@@ -288,6 +285,27 @@ internal static partial class ZLinkServiceWireCodec
         out ReplyRecord reply,
         out MeshRecordPayload? completion,
         out DecodeError error
+    ) =>
+        TryDecodeCreationReply(
+            parts,
+            kind,
+            meshName,
+            targetNodeRid,
+            out reply,
+            out completion,
+            out error,
+            out _
+        );
+
+    internal static bool TryDecodeCreationReply(
+        IReadOnlyList<Message> parts,
+        MeshOperationKind kind,
+        string meshName,
+        RoutingId targetNodeRid,
+        out ReplyRecord reply,
+        out MeshRecordPayload? completion,
+        out DecodeError error,
+        out ZLinkRecordView record
     )
     {
         reply = default;
@@ -300,17 +318,7 @@ internal static partial class ZLinkServiceWireCodec
             MeshOperationKind.ActorCreate => Pb.MeshOperationKind.ActorCreate,
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
-        if (
-            parts.Count == 0
-            || !TryDecodeServiceRecord(
-                parts[0].AsReadOnlySpan(),
-                parts.Count,
-                out var wire,
-                out error,
-                parts.Count == 2 ? parts[1].Size : null,
-                originalKind
-            )
-        )
+        if (!TryDecodeWireRecord(parts, out var wire, out record, out error, originalKind))
             return false;
         if (
             wire.Reply is not { } body
@@ -352,6 +360,7 @@ internal static partial class ZLinkServiceWireCodec
             (int)FromWireRequestResult(body.TerminalResult),
             (uint)body.FailureCode
         );
+        record = record with { HasPayload = body.PayloadDescriptor is not null };
         return true;
     }
 

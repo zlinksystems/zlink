@@ -120,6 +120,7 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
       uint64_t connection_id_, uint64_t pair_id_, uint64_t generation_,
       std::unique_lock<std::mutex> *commit_guard_out_);
     void set_peer_max_message_bytes (uint64_t max_message_bytes_);
+    void set_peer_initial_weight (uint32_t weight_);
 
   protected:
     session_base_t (zlink::io_thread_t *io_thread_,
@@ -199,6 +200,8 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     bool _pending_peer_routing_id_valid;
     int _pending_peer_socket_type;
     uint64_t _peer_max_message_bytes;
+    uint32_t _pending_peer_initial_weight;
+    bool _pending_peer_initial_weight_valid;
     transport_lane_t _transport_lane;
     uint64_t _transport_pair_id;
     uint64_t _transport_pair_generation;

@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 #include <zlink/json_profile.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cxxabi.h>
@@ -473,28 +474,51 @@ inline const std::vector<double> &histogram_bounds ()
     return bounds;
 }
 
+inline const std::vector<std::int64_t> &histogram_bounds_ns ()
+{
+    static const std::vector<std::int64_t> bounds_ns = [] {
+        std::vector<std::int64_t> out;
+        out.reserve (histogram_bounds ().size ());
+        for (const double bound : histogram_bounds ())
+            out.push_back (std::llround (bound * 1'000'000));
+        return out;
+    }();
+    return bounds_ns;
+}
+
 class histogram_t
 {
   public:
-    histogram_t () : _counts (histogram_bounds ().size (), 0)
-    {
-        for (const double bound : histogram_bounds ())
-            _bounds_ns.push_back (std::llround (bound * 1'000'000));
-    }
+    histogram_t () : _counts (histogram_bounds ().size (), 0) {}
     void record (std::int64_t elapsed_ns)
     {
         if (elapsed_ns < 0)
             throw std::out_of_range ("elapsed ticks are negative");
         ++_count;
-        std::size_t bucket = 0;
-        while (bucket < _bounds_ns.size () && elapsed_ns > _bounds_ns[bucket])
-            ++bucket;
-        if (bucket == _bounds_ns.size ())
+        const auto &bounds_ns = histogram_bounds_ns ();
+        // Buckets are [0, b[0]] then (b[i-1], b[i]]: lower_bound finds the first b[i] >= elapsed_ns.
+        const auto it = std::lower_bound (bounds_ns.begin (), bounds_ns.end (), elapsed_ns);
+        if (it == bounds_ns.end ())
             ++_overflow;
         else
-            ++_counts[bucket];
+            ++_counts[static_cast<std::size_t> (it - bounds_ns.begin ())];
         _sum += static_cast<unsigned __int128> (elapsed_ns);
         _max = std::max (_max, static_cast<std::uint64_t> (elapsed_ns));
+    }
+    void merge (const histogram_t &other)
+    {
+        _count += other._count;
+        _overflow += other._overflow;
+        for (std::size_t i = 0; i < _counts.size (); ++i)
+            _counts[i] += other._counts[i];
+        _sum += other._sum;
+        _max = std::max (_max, other._max);
+    }
+    void clear ()
+    {
+        std::fill (_counts.begin (), _counts.end (), 0);
+        _count = _overflow = _max = 0;
+        _sum = 0;
     }
     std::uint64_t count () const noexcept { return _count; }
     json snapshot () const
@@ -560,7 +584,6 @@ class histogram_t
         return nullptr;
     }
     std::vector<std::uint64_t> _counts;
-    std::vector<std::int64_t> _bounds_ns;
     std::uint64_t _count = 0, _overflow = 0, _max = 0;
     unsigned __int128 _sum = 0;
 };

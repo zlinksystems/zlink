@@ -184,7 +184,7 @@ Relay는 원래 요청의 correlation과 session sequence를 보존하므로 Act
 public sealed class ChatNotifications(IZLinkSpotClient spots, IZLinkActorClient actors)
 {
     public ValueTask SendToConversationAsync<TMessage>(string spotId, TMessage message) =>
-        spots.SendToSpot(spotId, message).InMesh("chat").Async();
+        spots.SendToSpot(spotId, message).Async();
 
     public ValueTask SendToDeviceAsync<TMessage>(string actorId, TMessage message) =>
         actors.SendToActor(actorId, message).Async();

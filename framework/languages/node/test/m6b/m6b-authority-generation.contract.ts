@@ -1,3 +1,4 @@
+import { encodeServiceWireFields } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import { ServiceWireCommand } from '../../../../runtime/wire/generated/node/service_wire_constants';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -90,7 +91,9 @@ async function fixture(discovery: 'newer' | 'older' | 'absent' = 'newer') {
   incoming.push({
     sourceRid: 'target',
     routeGeneration: 9n,
-    parts: [encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('target'))],
+    parts: encodeServiceWireFields([
+      encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('target'))
+    ]),
     close() {}
   });
   assert.equal(await raw.pumpOne(), 'infrastructure');

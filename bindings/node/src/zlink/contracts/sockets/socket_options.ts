@@ -31,6 +31,14 @@ export interface CommonSocketOptions {
   tcpNoDelay: boolean;
   /** TCP keep-alive: -1 OS default, 0 off, 1 on. */
   tcpKeepalive: number;
+  /** TCP keep-alive idle time in seconds (-1 OS default, >= 0 seconds). */
+  tcpKeepaliveIdle: number;
+  /** TCP keep-alive probe interval in seconds (-1 OS default, >= 0 seconds). */
+  tcpKeepaliveInterval: number;
+  /** TCP keep-alive probe count (-1 OS default, >= 0 probes). */
+  tcpKeepaliveCount: number;
+  /** Maximum TCP retransmit timeout in ms (0 OS default, >= 0 ms). */
+  tcpMaxrt: number;
   /** Maximum inbound message size in bytes; -1n means no limit. */
   maxMsgSize: bigint;
   /** The concrete endpoint the socket last bound to (resolves wildcards). */
@@ -55,7 +63,7 @@ export interface DealerSocketOptions extends CommonSocketOptions {
   probe: boolean;
   /** How long, in ms, a DEALER request waits for a reply. */
   requestTimeout: number;
-  /** This peer's relative load-balancing weight (0-100). */
+  /** This peer's relative load-balancing weight (0-10000). */
   peerWeight: number;
 }
 
@@ -73,7 +81,7 @@ export interface RouterSocketOptions extends CommonSocketOptions {
   setConnectRoutingId(routingId: RoutingId): void;
   /** How long, in ms, a ROUTER request waits for a reply. */
   requestTimeout: number;
-  /** This peer's relative load-balancing weight (0-100). */
+  /** This peer's relative load-balancing weight (0-10000). */
   peerWeight: number;
 }
 

@@ -55,7 +55,7 @@ def _require_supported_platform():
         )
 
 
-def load_native_library(bind=None):
+def load_native_library(bind=None, preferred_path=None):
     _require_supported_platform()
     candidates = []
     path = os.environ.get("ZLINK_LIBRARY_PATH")
@@ -63,6 +63,7 @@ def load_native_library(bind=None):
         candidates.append(path)
     else:
         for candidate in (
+            preferred_path,
             _find_bundled_library(),
             _find_prefix_library(),
         ):

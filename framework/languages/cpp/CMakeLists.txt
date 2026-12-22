@@ -98,7 +98,7 @@ option(ZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST
   "Use packaged Boost instead of the repository's vendored Boost" ${_zlink_use_system_boost})
 set(ZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT "$ENV{ZLINK_LOCAL_PACKAGE_ROOT}" CACHE PATH
   "Root directory containing local package outputs")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.30.1" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.32.0" CACHE STRING
   "Exact local zlink_cpp package version consumed by the C++ framework")
 set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.32.0" CACHE STRING
   "Exact local zlink Core package version embedded by zlink_cpp")
@@ -926,7 +926,7 @@ set(ZLINK_FRAMEWORK_CPP_PACKAGE_DEPENDENCY_PREFIX_PATH
 foreach(dependency_dir IN ITEMS
     "${redis++_DIR}" "${hiredis_DIR}" "${libuv_DIR}"
     "${opentelemetry-cpp_DIR}" "${nlohmann_json_DIR}" "${Protobuf_DIR}"
-    "${protobuf_DIR}" "${gRPC_DIR}")
+    "${protobuf_DIR}" "${gRPC_DIR}" "${zlink_udp_issuer_DIR}")
   if(dependency_dir)
     list(APPEND ZLINK_FRAMEWORK_CPP_PACKAGE_DEPENDENCY_PREFIX_PATH
       "${dependency_dir}")
@@ -1070,11 +1070,16 @@ if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK
   if(TARGET zlink::udp_issuer)
     if(WIN32)
       set(_zlink_issuer_destination "${CMAKE_INSTALL_BINDIR}")
+      install(FILES "$<TARGET_LINKER_FILE:zlink::udp_issuer>"
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT Framework)
     else()
       set(_zlink_issuer_destination "${CMAKE_INSTALL_LIBDIR}")
     endif()
     install(FILES "$<TARGET_FILE:zlink::udp_issuer>"
       DESTINATION "${_zlink_issuer_destination}" COMPONENT Framework)
+    if(zlink_udp_issuer_DIR)
+      zlink_framework_cpp_stage_dependency_config("${zlink_udp_issuer_DIR}")
+    endif()
   endif()
 endif()
 if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
@@ -1151,8 +1156,13 @@ endif()
 set(ZLINK_FRAMEWORK_CPP_CONFIG_IMPLEMENTATION_DEPENDENCIES "find_dependency(opentelemetry-cpp CONFIG COMPONENTS api)\n")
 set(ZLINK_HTTP_CLIENT_CONFIG_IMPLEMENTATION_DEPENDENCIES "")
 if(NOT ZLINK_FRAMEWORK_CPP_SHARED)
+  set(_zlink_framework_export_udp_issuer_dependency "")
+  if(TARGET zlink::udp_issuer)
+    set(_zlink_framework_export_udp_issuer_dependency "find_dependency(zlink_udp_issuer CONFIG)\n")
+  endif()
   string(CONCAT ZLINK_FRAMEWORK_CPP_CONFIG_IMPLEMENTATION_DEPENDENCIES
     "${ZLINK_FRAMEWORK_CPP_CONFIG_IMPLEMENTATION_DEPENDENCIES}"
+    "${_zlink_framework_export_udp_issuer_dependency}"
     "find_dependency(yyjson CONFIG)\n"
     "${ZLINK_HTTP_CLIENT_EXPORT_OPENSSL_DEPENDENCY}\n"
     "${ZLINK_FRAMEWORK_REDIS_EXPORT_DEPENDENCIES}"
@@ -2741,6 +2751,33 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_client_server_runtime
     tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_runtime.cpp
     "framework-unit;framework-regression;framework-client-server;framework-monitoring")
+  add_zlink_framework_test(
+    test_cpp_framework_client_server_observation
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_observation.cpp
+    "framework-unit;framework-regression;framework-client-server;framework-monitoring")
+  target_include_directories(test_cpp_framework_client_server_observation PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR})
+  add_dependencies(test_cpp_framework_client_server_observation
+    zlink_framework_service_wire_proto)
+  foreach(_cs_sd_target IN ITEMS
+      test_cpp_framework_client_server_single_dealer_transport
+      test_cpp_framework_client_server_single_dealer_server
+      test_cpp_framework_client_server_single_dealer_topology)
+    add_zlink_framework_test(
+      ${_cs_sd_target}
+      tests/Zlink.Framework.UnitTests/${_cs_sd_target}.cpp
+      "framework-unit;framework-regression;framework-client-server;framework-monitoring")
+    target_use_zlink_gtest_main(${_cs_sd_target})
+    target_include_directories(${_cs_sd_target} PRIVATE
+      ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+      ${CMAKE_CURRENT_BINARY_DIR})
+    add_dependencies(${_cs_sd_target}
+      zlink_framework_service_wire_proto
+      zlink_framework_channel_header_proto)
+  endforeach()
+  target_sources(test_cpp_framework_client_server_single_dealer_transport PRIVATE
+    tests/support/allocation_counter.cpp)
   add_executable(test_cpp_framework_client_server_manual_snapshot
     tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_manual_snapshot.cpp)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_client_server_manual_snapshot)
@@ -3935,12 +3972,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       "framework-unit;framework-regression;framework-client-server;liveness")
     target_include_directories(test_cpp_framework_manual_source_threads PRIVATE
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
-    add_zlink_framework_test(
-      test_cpp_framework_client_server_control_submit
-      tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_control_submit.cpp
-      "framework-unit;framework-regression;framework-client-server;liveness")
-    target_include_directories(test_cpp_framework_client_server_control_submit PRIVATE
-      ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    # test_cpp_framework_client_server_control_submit deleted per 03-client-server-channel.ko.md §3.2, §4.2
+    # and 06-wire-protocol.ko.md ("ClientServer 방향"): ClientServer no longer exchanges Framework control frames.
     target_use_zlink_gtest_main(test_cpp_framework_manual_ingress_wait)
     target_include_directories(test_cpp_framework_manual_ingress_wait PRIVATE
       ${CMAKE_CURRENT_BINARY_DIR}
@@ -4017,6 +4050,15 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_channel_reply_admission PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_use_zlink_gtest_main(test_cpp_framework_channel_reply_admission)
+  add_zlink_framework_test(
+    test_cpp_framework_channel_shutdown_reply_timeout
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_channel_shutdown_reply_timeout.cpp
+    "framework-unit;framework-regression;channel;reply;termination")
+  target_compile_definitions(test_cpp_framework_channel_shutdown_reply_timeout PRIVATE
+    ZLINK_FRAMEWORK_CPP_SOURCE_DIR="${ZLINK_FRAMEWORK_CPP_DIR}")
+  target_include_directories(test_cpp_framework_channel_shutdown_reply_timeout PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  target_use_zlink_gtest_main(test_cpp_framework_channel_shutdown_reply_timeout)
   add_zlink_framework_test(
     test_cpp_framework_channel_core_admission
     tests/Zlink.Framework.UnitTests/test_cpp_framework_channel_core_admission.cpp
@@ -5117,6 +5159,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
       list(APPEND _zlink_framework_static_archives "$<TARGET_FILE_NAME:zlink_framework_locations_postgresql>")
     endif()
+    if(NOT ZLINK_FRAMEWORK_CPP_SHARED AND TARGET zlink::udp_issuer)
+      set(_zlink_framework_exports_udp_issuer ON)
+    else()
+      set(_zlink_framework_exports_udp_issuer OFF)
+    endif()
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_install_consumer
       COMMAND ${CMAKE_COMMAND}
@@ -5128,6 +5175,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
         -DZLINK_FRAMEWORK_CPP_EXPECT_REDIS_PLUS_PLUS=${ZLINK_FRAMEWORK_REDIS_EXPORTS_REDIS_PLUS_PLUS}
         -DZLINK_FRAMEWORK_CPP_EXPECT_LIBUV=${ZLINK_FRAMEWORK_REDIS_EXPORTS_LIBUV}
         -DZLINK_FRAMEWORK_CPP_EXPECT_ETCD=${ZLINK_FRAMEWORK_CPP_WITH_ETCD}
+        -DZLINK_FRAMEWORK_CPP_EXPECT_UDP_ISSUER=${_zlink_framework_exports_udp_issuer}
         -DZLINK_FRAMEWORK_CPP_HIDES_STATIC_ARCHIVES=${ZLINK_FRAMEWORK_CPP_HIDES_STATIC_ARCHIVES}
         "-DZLINK_FRAMEWORK_CPP_STATIC_ARCHIVES=${_zlink_framework_static_archives}"
         -DZLINK_FRAMEWORK_CPP_STATIC_ARCHIVE_TOOLS_DIR=${ZLINK_STATIC_ARCHIVE_TOOLS_DIR}

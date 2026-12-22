@@ -140,8 +140,11 @@ final class ZLinkClientServerSingleDealerTest {
             clientOpts.addClientServerChannel("work").client().connect(epA).connect(epB);
 
             try (ZLinkFrameworkRuntime client = start(clientOpts)) {
+                awaitStatus(client, "work", st -> st.readyTargetCount() == 2);
                 List<RoutingId> seenClientRids = new ArrayList<>();
                 List<Integer> seenKinds = new ArrayList<>();
+                int routerACount = 0;
+                int routerBCount = 0;
                 PollEvents events = new PollEvents(8);
 
                 for (int i = 0; i < 6; i++) {
@@ -156,12 +159,18 @@ final class ZLinkClientServerSingleDealerTest {
                     while (!replied && System.nanoTime() < deadline) {
                         int n = poller.wait(events, Duration.ofMillis(20));
                         for (int e = 0; e < n; e++) {
-                            RouterSocket r = events.slot(e) == 1L ? routerA : routerB;
+                            boolean isRouterA = events.slot(e) == 1L;
+                            RouterSocket r = isRouterA ? routerA : routerB;
                             try (Received recv = new Received()) {
                                 if (!r.recv(recv, RecvFlags.DONT_WAIT)) continue;
                                 byte kind = recv.singlePartOrThrow().dataBuffer().get(0);
                                 seenKinds.add((int) kind);
                                 seenClientRids.add(recv.getRoutingId().orElseThrow());
+                                if (isRouterA) {
+                                    routerACount++;
+                                } else {
+                                    routerBCount++;
+                                }
                                 var dec =
                                         ZLinkChannelEnvelope.decodeRecord(
                                                 List.of(recv.singlePartOrThrow()), false);
@@ -186,6 +195,15 @@ final class ZLinkClientServerSingleDealerTest {
                 // Every frame received on wire must be CHANNEL (0x02), never SERVICE (0x01) hello.
                 assertEquals(6, seenKinds.size());
                 assertTrue(seenKinds.stream().allMatch(k -> k == ZLinkRecordCodec.CHANNEL));
+                // Both routers must have received requests so single-DEALER identity is actually
+                // tested across two distinct server connections.
+                assertTrue(
+                        routerACount > 0 && routerBCount > 0,
+                        "both routerA and routerB must receive requests (a="
+                                + routerACount
+                                + ", b="
+                                + routerBCount
+                                + ")");
                 // One DEALER per channel => all connections share the exact same client RoutingId.
                 assertEquals(1, Set.copyOf(seenClientRids).size());
             }
@@ -651,8 +669,8 @@ final class ZLinkClientServerSingleDealerTest {
     }
 
     /**
-     * PM Review #1 (spec 01-submit-and-completion §11): a blocking {@code thenAccept} callback
-     * registered before completion on Request #1 must NOT block Request #2 on the same channel.
+     * (spec 01-submit-and-completion §11): a blocking {@code thenAccept} callback registered before
+     * completion on Request #1 must NOT block Request #2 on the same channel.
      */
     @Test
     void blockingThenAcceptOnFirstRequestDoesNotStallSecondRequestOnSameChannel() throws Exception {
@@ -750,39 +768,54 @@ final class ZLinkClientServerSingleDealerTest {
                 var stage =
                         cli.client()
                                 .requestToChannel("bp", new EchoReq("late-admit"))
-                                .timeout(Duration.ofMillis(350))
+                                .timeout(Duration.ofMillis(400))
                                 .submit(EchoRes.class);
                 assertTrue(
                         clientRuntime.backpressuredRegistrationCount() >= 1,
                         "BACKPRESSURED request must register in backpressuredDeadlines");
 
-                // Open server at +120ms so binding admits late, while server holds reply past
-                // 350ms.
-                Thread.sleep(120);
+                // Open server at +200ms so binding admits late, while server holds reply past
+                // 400ms. A reset deadline on admission would expire near ~600ms instead of ~400ms.
+                Thread.sleep(200);
                 srv.channelRuntimeOptions()
                         .clientServerChannel("bp")
                         .configureServerSocket()
                         .weight(100);
                 stage.admitted().toCompletableFuture().get(2, TimeUnit.SECONDS);
+                long admitElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
 
                 CompletionException ex =
                         assertThrows(
                                 CompletionException.class,
                                 () -> stage.toCompletableFuture().join());
                 long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+                long postAdmitMs = elapsedMs - admitElapsedMs;
                 assertEquals(
                         ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                         assertInstanceOf(ZLinkFrameworkException.class, ex.getCause()).kind());
                 assertTrue(
-                        elapsedMs < 700,
-                        "must expire near original 350ms deadline, not reset to 350ms after late"
+                        postAdmitMs < 320 && elapsedMs < 520,
+                        "must expire near original 400ms deadline, not reset to 400ms after late"
                                 + " admission (elapsedMs="
                                 + elapsedMs
+                                + ", admitElapsedMs="
+                                + admitElapsedMs
+                                + ", postAdmitMs="
+                                + postAdmitMs
                                 + ")");
 
-                // Release slow server reply after expiration; late reply must be discarded cleanly.
+                // Release slow server reply after expiration and confirm the channel stays healthy.
                 slowHandler.countDown();
-                Thread.sleep(100);
+                EchoHandler.holdGate = null;
+                assertTrue(stage.toCompletableFuture().isCompletedExceptionally());
+                EchoRes afterExpiry =
+                        cli.client()
+                                .requestToChannel("bp", new EchoReq("after-expiry"))
+                                .timeout(Duration.ofSeconds(3))
+                                .submit(EchoRes.class)
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS);
+                assertEquals("BP:after-expiry", afterExpiry.text());
             }
         } finally {
             EchoHandler.holdGate = null;
@@ -794,17 +827,29 @@ final class ZLinkClientServerSingleDealerTest {
         EchoHandler.tag = "ISO8";
         EchoHandler.holdGate = null;
         ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        List<String> loggedWarnings = new CopyOnWriteArrayList<>();
+        java.util.logging.Logger clientLogger =
+                java.util.logging.Logger.getLogger(ZLinkClientServerClientRuntime.class.getName());
+        java.util.logging.Handler capture =
+                new java.util.logging.Handler() {
+                    @Override
+                    public void publish(java.util.logging.LogRecord record) {
+                        if (record.getLevel().intValue()
+                                >= java.util.logging.Level.WARNING.intValue()) {
+                            loggedWarnings.add(record.getMessage());
+                        }
+                    }
 
-        DefaultZLinkFrameworkOptions srvOpts = new DefaultZLinkFrameworkOptions();
-        srvOpts.addLocationStore(store);
-        srvOpts.addClientServerChannel("s8")
-                .server()
-                .setBindHost("127.0.0.1")
-                .listen()
-                .addRequestHandler(EchoHandler.class, EchoReq.class, EchoRes.class);
+                    @Override
+                    public void flush() {}
 
-        try (ZLinkFrameworkRuntime srv = start(srvOpts)) {
-            // Seed a malformed endpoint descriptor owned by a live owner in the same channel.
+                    @Override
+                    public void close() {}
+                };
+        clientLogger.addHandler(capture);
+        try {
+            // Seed a malformed endpoint descriptor BEFORE starting the healthy server so the
+            // client must encounter and isolate bad-srv while reconciling.
             var repo = new ZLinkProviderLocationRepository(store);
             ZLinkLocationOwnerToken badOwner =
                     assertInstanceOf(
@@ -832,22 +877,40 @@ final class ZLinkClientServerSingleDealerTest {
                     .toCompletableFuture()
                     .join();
 
-            DefaultZLinkFrameworkOptions cliOpts = new DefaultZLinkFrameworkOptions();
-            cliOpts.addLocationStore(store);
-            cliOpts.configureLocations().setPollingInterval(Duration.ofMillis(50));
-            cliOpts.addClientServerChannel("s8").client();
+            DefaultZLinkFrameworkOptions srvOpts = new DefaultZLinkFrameworkOptions();
+            srvOpts.addLocationStore(store);
+            srvOpts.addClientServerChannel("s8")
+                    .server()
+                    .setBindHost("127.0.0.1")
+                    .listen()
+                    .addRequestHandler(EchoHandler.class, EchoReq.class, EchoRes.class);
 
-            try (ZLinkFrameworkRuntime cli = start(cliOpts)) {
-                awaitStatus(cli, "s8", ZLinkClientServerStatus::isReady);
-                EchoRes reply =
-                        cli.client()
-                                .requestToChannel("s8", new EchoReq("healthy"))
-                                .timeout(Duration.ofSeconds(3))
-                                .submit(EchoRes.class)
-                                .toCompletableFuture()
-                                .get(3, TimeUnit.SECONDS);
-                assertEquals("ISO8:healthy", reply.text());
+            try (ZLinkFrameworkRuntime srv = start(srvOpts)) {
+                DefaultZLinkFrameworkOptions cliOpts = new DefaultZLinkFrameworkOptions();
+                cliOpts.addLocationStore(store);
+                cliOpts.configureLocations().setPollingInterval(Duration.ofMillis(50));
+                cliOpts.addClientServerChannel("s8").client();
+
+                try (ZLinkFrameworkRuntime cli = start(cliOpts)) {
+                    awaitStatus(cli, "s8", ZLinkClientServerStatus::isReady);
+                    EchoRes reply =
+                            cli.client()
+                                    .requestToChannel("s8", new EchoReq("healthy"))
+                                    .timeout(Duration.ofSeconds(3))
+                                    .submit(EchoRes.class)
+                                    .toCompletableFuture()
+                                    .get(3, TimeUnit.SECONDS);
+                    assertEquals("ISO8:healthy", reply.text());
+                    assertTrue(
+                            loggedWarnings.stream()
+                                    .anyMatch(msg -> msg.contains("not-a-valid-endpoint")),
+                            "malformed endpoint must actually be polled and isolated with a"
+                                    + " WARNING log, got: "
+                                    + loggedWarnings);
+                }
             }
+        } finally {
+            clientLogger.removeHandler(capture);
         }
     }
 

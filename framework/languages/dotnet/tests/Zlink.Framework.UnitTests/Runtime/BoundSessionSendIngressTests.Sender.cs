@@ -42,10 +42,9 @@ public sealed partial class BoundSessionSendIngressTests
         await fixture.SendToRawAsync(record, frame);
         var received = await fixture.ReceiveFromNodeAsync();
 
-        Assert.Equal(2, received.Length);
-        Assert.Equal(GoldenHead("canonical", name, frameworkPayload: false), received[0]);
+        Assert.Equal(GoldenHead("canonical", name, frameworkPayload: false), received.Head);
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(received[1], out var parts)
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(received.Payload, out var parts)
         );
         Assert.Equal(frame, Assert.Single(parts).ToArray());
         ZLinkMessageParts.DisposeAll(parts);
@@ -194,7 +193,9 @@ public sealed partial class BoundSessionSendIngressTests
                 9
             );
             Task send = Task.CompletedTask;
-            Task<byte[][]> first = Task.FromResult(Array.Empty<byte[]>());
+            Task<(byte[] Head, byte[] Payload)> first = Task.FromResult(
+                (Array.Empty<byte>(), Array.Empty<byte>())
+            );
             try
             {
                 Assert.Equal(
@@ -216,12 +217,12 @@ public sealed partial class BoundSessionSendIngressTests
             var firstWire = await first;
             Assert.Equal(
                 new Pb.ServiceRecord { BoundSessionSend = reliable }.ToByteArray(),
-                firstWire[0]
+                firstWire.Head
             );
             var secondWire = await ReceiveFromNodeAsync();
             Assert.Equal(
                 new Pb.ServiceRecord { BoundSessionSend = unreliable }.ToByteArray(),
-                secondWire[0]
+                secondWire.Head
             );
         }
 
@@ -230,41 +231,27 @@ public sealed partial class BoundSessionSendIngressTests
                 .SendBoundSessionDirectAsync(_rawRid, record, frame, CancellationToken.None)
                 .AsTask();
 
-        private static bool IsBoundSessionHead(byte[] frame)
-        {
-            try
-            {
-                return Pb.ServiceRecord.Parser.ParseFrom(frame).BoundSessionSend is not null;
-            }
-            catch (InvalidProtocolBufferException)
-            {
-                return false;
-            }
-        }
-
-        internal async Task<byte[][]> ReceiveFromNodeAsync()
+        internal async Task<(byte[] Head, byte[] Payload)> ReceiveFromNodeAsync()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            // One record is two frames: the head, then the payload frame. Mesh
-            // control records that precede it on the connection are skipped.
-            var frames = new List<byte[]>();
-            var head = -1;
-            while (head < 0 || frames.Count < head + 2)
+            while (true)
             {
                 using var received = Received.Create();
                 if (_raw.Recv(received, RecvFlags.DontWait))
-                    for (var index = 0; index < received.Parts.Count; index++)
-                    {
-                        var frame = received.Parts[index].ToArray();
-                        if (head < 0 && IsBoundSessionHead(frame))
-                            head = frames.Count;
-                        frames.Add(frame);
-                    }
+                {
+                    Assert.True(
+                        ZLinkRecordCodec.TryRead(
+                            received.Parts,
+                            ZLinkRecordKind.Service,
+                            out var record
+                        )
+                    );
+                    if (Pb.ServiceRecord.Parser.ParseFrom(record.Head).BoundSessionSend is not null)
+                        return (record.Head.ToArray(), record.Payload.ToArray());
+                }
                 else
                     await Task.Delay(10, deadline.Token);
             }
-            Assert.Equal(head + 2, frames.Count);
-            return [frames[head], frames[head + 1]];
         }
     }
 }

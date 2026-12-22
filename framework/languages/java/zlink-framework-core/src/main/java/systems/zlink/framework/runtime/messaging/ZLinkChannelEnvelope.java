@@ -290,13 +290,17 @@ public final class ZLinkChannelEnvelope {
             PreparedNames names,
             PreparedNames contentNames) {
         try {
-            PreparedNames owner =
-                    names != null ? names : channelNames != null ? channelNames : contentNames;
-            ByteString prefix = owner == null ? ByteString.EMPTY : owner.prefix(header);
+            ByteString prefix = resolvePrefix(header, channelNames, names, contentNames);
             return new HeaderEncoding(prefix, toProto(header, prefix.isEmpty()));
         } catch (RuntimeException failure) {
             throw protocolError("invalid ZLink envelope header: " + failure.getMessage(), failure);
         }
+    }
+
+    private static ByteString resolvePrefix(
+            Header header, PreparedNames channelNames, PreparedNames names, PreparedNames contentNames) {
+        PreparedNames owner = names != null ? names : channelNames != null ? channelNames : contentNames;
+        return owner == null ? ByteString.EMPTY : owner.prefix(header);
     }
 
     /** A validated header ready to write into the service frame or a standalone header part. */
@@ -320,16 +324,20 @@ public final class ZLinkChannelEnvelope {
         }
 
         public void writeTo(ByteBuffer target) {
-            try {
-                prefix.copyTo(target);
-                if (header.getSerializedSize() > 0) {
-                    var output = CodedOutputStream.newInstance(target);
-                    header.writeTo(output);
-                    output.flush();
-                }
-            } catch (IOException failure) {
-                throw protocolError("could not write ZLink envelope header", failure);
+            writeHeader(prefix, header, target);
+        }
+    }
+
+    private static void writeHeader(ByteString prefix, ChannelHeader header, ByteBuffer target) {
+        try {
+            prefix.copyTo(target);
+            if (header.getSerializedSize() > 0) {
+                var output = CodedOutputStream.newInstance(target);
+                header.writeTo(output);
+                output.flush();
             }
+        } catch (IOException failure) {
+            throw protocolError("could not write ZLink envelope header", failure);
         }
     }
 
@@ -433,8 +441,17 @@ public final class ZLinkChannelEnvelope {
             PreparedNames channelNames,
             PreparedNames names,
             PreparedNames contentNames) {
-        HeaderEncoding encoding = prepareHeader(header, channelNames, names, contentNames);
-        return ZLinkRecordCodec.channelRecordMessage(encoding.size(), encoding::writeTo, body);
+        ByteString prefix;
+        ChannelHeader encoded;
+        try {
+            prefix = resolvePrefix(header, channelNames, names, contentNames);
+            encoded = toProto(header, prefix.isEmpty());
+        } catch (RuntimeException failure) {
+            throw protocolError("invalid ZLink envelope header: " + failure.getMessage(), failure);
+        }
+        int headBytes = prefix.size() + encoded.getSerializedSize();
+        return ZLinkRecordCodec.channelRecordMessage(
+                headBytes, prefix, encoded, ZLinkChannelEnvelope::writeHeader, body);
     }
 
     public static ChannelRecord decodeRecord(List<Message> parts, boolean captureFlow) {
@@ -449,7 +466,7 @@ public final class ZLinkChannelEnvelope {
 
     public static ChannelRecord decodeRecord(ZLinkRecordCodec.Ranges ranges, boolean captureFlow) {
         return new ChannelRecord(
-                decodeHeader(ranges.head().duplicate(), captureFlow), ranges.payload());
+                decodeHeaderNonConsuming(ranges.head(), captureFlow), ranges.payload());
     }
 
     public record ChannelRecord(Header header, ByteBuffer payload) {
@@ -463,6 +480,15 @@ public final class ZLinkChannelEnvelope {
     }
 
     public static Header decodeHeader(ByteBuffer bytes, boolean captureFlow) {
+        return decodeHeaderInternal(bytes, captureFlow, true);
+    }
+
+    private static Header decodeHeaderNonConsuming(ByteBuffer bytes, boolean captureFlow) {
+        return decodeHeaderInternal(bytes, captureFlow, false);
+    }
+
+    private static Header decodeHeaderInternal(
+            ByteBuffer bytes, boolean captureFlow, boolean consume) {
         int start = bytes == null ? 0 : bytes.position();
         ChannelHeader decoded;
         try {
@@ -470,19 +496,19 @@ public final class ZLinkChannelEnvelope {
             decoded = ChannelHeader.parser().parseFrom(input);
             input.checkLastTagWas(0);
         } catch (InvalidProtocolBufferException | RuntimeException failure) {
-            if (bytes != null) bytes.position(start);
+            if (consume && bytes != null) bytes.position(start);
             if (failure instanceof ZLinkFrameworkException frameworkError) throw frameworkError;
             throw protocolError("invalid ZLink envelope header: " + failure.getMessage(), failure);
         }
         try {
             Header header = fromProto(decoded, captureFlow);
-            if (bytes != null) bytes.position(bytes.limit());
+            if (consume && bytes != null) bytes.position(bytes.limit());
             return header;
         } catch (ZLinkFrameworkException failure) {
-            if (bytes != null) bytes.position(start);
+            if (consume && bytes != null) bytes.position(start);
             throw new HeaderDecodeException(correlationCandidate(decoded), failure);
         } catch (RuntimeException failure) {
-            if (bytes != null) bytes.position(start);
+            if (consume && bytes != null) bytes.position(start);
             throw new HeaderDecodeException(
                     correlationCandidate(decoded),
                     protocolError(
@@ -504,20 +530,26 @@ public final class ZLinkChannelEnvelope {
     }
 
     private static Header fromProto(ChannelHeader proto, boolean captureFlow) {
-        Map<String, String> metadata = new HashMap<>();
+        int metadataCount = proto.getMetadataCount();
+        Map<String, String> metadata;
         int metadataBytes = 0;
-        for (MetadataEntry entry : proto.getMetadataList()) {
-            var withoutUnknownFields =
-                    entry.getUnknownFields().asMap().isEmpty()
-                            ? entry
-                            : entry.toBuilder()
-                                    .setUnknownFields(UnknownFieldSet.getDefaultInstance())
-                                    .build();
-            metadataBytes +=
-                    CodedOutputStream.computeMessageSize(
-                            ChannelHeader.METADATA_FIELD_NUMBER, withoutUnknownFields);
-            if (metadata.putIfAbsent(entry.getKey(), entry.getValue()) != null)
-                throw protocolError("duplicate envelope metadata key", null);
+        if (metadataCount == 0) {
+            metadata = Map.of();
+        } else {
+            metadata = HashMap.newHashMap(metadataCount);
+            for (MetadataEntry entry : proto.getMetadataList()) {
+                var withoutUnknownFields =
+                        entry.getUnknownFields().asMap().isEmpty()
+                                ? entry
+                                : entry.toBuilder()
+                                        .setUnknownFields(UnknownFieldSet.getDefaultInstance())
+                                        .build();
+                metadataBytes +=
+                        CodedOutputStream.computeMessageSize(
+                                ChannelHeader.METADATA_FIELD_NUMBER, withoutUnknownFields);
+                if (metadata.putIfAbsent(entry.getKey(), entry.getValue()) != null)
+                    throw protocolError("duplicate envelope metadata key", null);
+            }
         }
         boolean hasFlowId = captureFlow && proto.hasFlowId();
         boolean hasFlowOrigin = captureFlow && proto.hasFlowOrigin();
@@ -578,6 +610,7 @@ public final class ZLinkChannelEnvelope {
     }
 
     private static void validateMetadata(Map<String, String> metadata) {
+        if (metadata.isEmpty()) return;
         for (var entry : metadata.entrySet()) {
             if (entry.getKey().isEmpty())
                 throw protocolError("ZLink envelope metadata key is required", null);

@@ -15,6 +15,7 @@ test('the published Entry Spot ID resolves its local Actor Join fence', async (t
   const meshName = 'game';
   const nodeRid = 'game-node';
   const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
+    builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
     builder.addRouteMesh(meshName).objects().server();
   });
   const mesh = registration.spotNodes.get(meshName);

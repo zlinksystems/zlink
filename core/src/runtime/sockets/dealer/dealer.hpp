@@ -24,12 +24,6 @@ class dealer_t : public socket_base_t
     dealer_t (zlink::ctx_t *parent_, uint32_t tid_, int sid_);
     ~dealer_t () ZLINK_OVERRIDE;
 
-    int sendpipe_to (
-      zlink::pipe_t *pipe_, zlink::msg_t *msg_, int flags_,
-      pipe_message_admission_t *admission_out_ = NULL,
-      pipe_write_observer_fn observer_ = NULL,
-      void *observer_userdata_ = NULL,
-      pipe_write_mode_t write_mode_ = pipe_write_incremental);
 #ifdef ZLINK_BUILD_TESTS
     uint32_t test_peer_weight (zlink::pipe_t *pipe_) const;
     size_t test_peer_weight_count (uint32_t weight_) const;
@@ -70,6 +64,10 @@ class dealer_t : public socket_base_t
     int xselect_routed_submit_pipe (pipe_t **pipe_out_,
                                     bool request_only_) ZLINK_OVERRIDE;
     int xcommit_request_submit_pipe (pipe_t *pipe_) ZLINK_OVERRIDE;
+    bool xtry_send_complete_record (const zlink_routing_id_t *target_rid_,
+                                    zlink::pipe_t *selected_pipe_,
+                                    zlink::msg_t *parts_,
+                                    size_t part_count_) ZLINK_OVERRIDE;
     int xsend_selected_pipe (pipe_t *pipe_, msg_t *msg_, int flags_,
                              bool request_only_,
                              pipe_message_admission_t *admission_out_,
@@ -122,11 +120,6 @@ class dealer_t : public socket_base_t
     static bool routed_submit_candidate (pipe_t *pipe_, void *userdata_);
     static bool request_submit_candidate (pipe_t *pipe_, void *userdata_);
     static void wake_correlation_other_pipe_visitor (pipe_t *pipe_, void *userdata_);
-    int send_selected_pipe (
-      pipe_t *pipe_, msg_t *msg_, int flags_, bool request_only_,
-      pipe_t **pipe_out_, pipe_message_admission_t *admission_out_,
-      pipe_write_observer_fn observer_, void *observer_userdata_,
-      pipe_write_mode_t write_mode_ = pipe_write_incremental);
     int apply_peer_weight (pipe_t *pipe_, uint32_t weight_) ZLINK_OVERRIDE;
     void update_request_route_weight (pipe_t *pipe_, uint32_t weight_);
     void remember_request_route (pipe_t *pipe_, uint32_t weight_);

@@ -71,7 +71,8 @@ bool raw_mesh_node_owner_t::reply_infrastructure (service_mailbox_reply_view_t r
     if (!port)
         return false;
     detail::backend::raw_message_t parts{std::move (header)};
-    return port->reply (request.source_rid (), *request.reply_token (), std::move (parts));
+    return port->reply (request.source_rid (), *request.reply_token (),
+                        protocol::service_wire_parts (parts));
 }
 
 bool raw_mesh_node_owner_t::reply_user_spot_create (
@@ -124,7 +125,8 @@ bool raw_mesh_node_owner_t::reply_user_spot_create (
     }
     if (!port)
         return false;
-    return port->reply (request.source_rid (), *request.reply_token (), std::move (parts));
+    return port->reply (request.source_rid (), *request.reply_token (),
+                        protocol::service_wire_parts (parts));
 }
 
 bool raw_mesh_node_owner_t::reply_actor_create (
@@ -152,7 +154,8 @@ bool raw_mesh_node_owner_t::reply_actor_create (
     }
     if (!port)
         return false;
-    return port->reply (request.source_rid (), *request.reply_token (), std::move (parts));
+    return port->reply (request.source_rid (), *request.reply_token (),
+                        protocol::service_wire_parts (parts));
 }
 
 bool raw_mesh_node_owner_t::reply_actor_join (
@@ -177,20 +180,23 @@ bool raw_mesh_node_owner_t::reply_actor_join (
     }
     if (!port)
         return false;
-    std::optional<zlink::message_t> body;
-    if (application_reply)
-        body.emplace (protocol::encode_service_payload_frame (*application_reply));
+    const auto write_head = [&] (std::optional<std::size_t> size) {
+        return protocol::encode_actor_join_service_reply (
+          {{*request.correlation, terminal_result, failure_code},
+           join_result,
+           spot,
+           membership_epoch,
+           receive_chunk_limit_bytes},
+          application_reply ? &*application_reply : nullptr, size);
+    };
     std::vector<zlink::message_t> parts;
-    parts.push_back (protocol::encode_actor_join_service_reply (
-      {{*request.correlation, terminal_result, failure_code},
-       join_result,
-       spot,
-       membership_epoch,
-       receive_chunk_limit_bytes},
-      application_reply ? &*application_reply : nullptr,
-      body ? std::optional{body->size ()} : std::nullopt));
-    if (body)
-        parts.push_back (std::move (*body));
+    if (application_reply) {
+        parts.push_back (
+          protocol::encode_service_application_record (*application_reply, write_head));
+    } else {
+        const auto head = write_head (std::nullopt);
+        parts.push_back (protocol::encode_record (protocol::record_kind_t::service, head.bytes ()));
+    }
     return port->reply (request.source_rid (), *request.reply_token (), std::move (parts));
 }
 
@@ -219,16 +225,19 @@ bool raw_mesh_node_owner_t::reply_instance_spot_activation (
           protocol::operation_reply_t{terminal, std::move (application_reply)}, {},
           request_metric_terminal (terminal));
     }
-    std::optional<zlink::message_t> payload;
-    if (application_reply)
-        payload = protocol::encode_service_payload_frame (*application_reply);
+    const auto write_head = [&] (std::optional<std::size_t> size) {
+        return detail::backend::materialize_binding_part (protocol::encode_route_mesh_reply (
+          protocol::service_command_t::kInstanceSpot, terminal,
+          application_reply ? &*application_reply : nullptr, size));
+    };
     std::vector<zlink::message_t> parts;
-    parts.push_back (zlink::message_t::from (protocol::encode_route_mesh_reply (
-      protocol::service_command_t::kInstanceSpot, terminal,
-      application_reply ? &*application_reply : nullptr,
-      payload ? std::optional{payload->size ()} : std::nullopt)));
-    if (payload)
-        parts.push_back (std::move (*payload));
+    if (application_reply) {
+        parts.push_back (
+          protocol::encode_service_application_record (*application_reply, write_head));
+    } else {
+        const auto head = write_head (std::nullopt);
+        parts.push_back (protocol::encode_record (protocol::record_kind_t::service, head.bytes ()));
+    }
     std::shared_ptr<detail::backend::raw_route_port_t> port;
     {
         std::lock_guard lifecycle_lock (_lifecycle_mutex);

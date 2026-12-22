@@ -1,16 +1,16 @@
 import { inspectRuntime } from '../internal-observation';
 import { RuntimeDisposal } from '../disposal';
-import { UINT64_MAX } from '@zlink-systems/stream-wire';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { ReceiveFlowState } from '@zlink-systems/zlink';
 import {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException,
   ZLinkFrameworkRuntimeState,
-  type RoutingId,
   type ZLinkClientServerServerDescriptor,
   type ZLinkFanoutPublisherDescriptor
 } from '../../contracts';
 import { ZLINK_MAX_ROUTING_ID_BYTES } from '../../contracts/Common/CoreTypes';
-import type { Message } from '../../contracts/Common/Message';
+import { normalizeEndpoint } from '../../contracts/Configuration/EndpointNotation';
 import {
   isValidPublicWeight,
   ZLINK_DEFAULT_PUBLIC_WEIGHT,
@@ -19,9 +19,9 @@ import {
 import type { ZLinkChannelOptions } from '../../contracts/Configuration/RegistrationTypes';
 import {
   attachEndpointConnections,
+  detachEndpointConnections,
   endpointConnections
 } from '../../contracts/Configuration/RuntimeEndpointConnections';
-import { createAbortError, throwIfAborted } from '../abort';
 import type {
   ZLinkBackendContext,
   ZLinkBackendDealerSocket,
@@ -35,46 +35,27 @@ import type {
   ZLinkMonitoringBackendAdapter
 } from '../backend/contracts';
 import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
-import { isBackendRequestTimeoutError } from '../backend/runtime-values';
 import {
   buildAdvertisedEndpoint,
   ZLinkConfigurationException,
   type ZLinkFrameworkRegistration
 } from '../configuration';
 import { ZLinkSocketNativeEventType } from '../diagnostics/internal-event-contracts';
+import type { ClientServerTargetProjection } from '../diagnostics/topology-runtime-projections';
 import { ZLinkListenerRecords } from '../foundation/listener-records';
 import { discoveryAvailabilityForRuntimeState } from '../foundation/runtime-state-projections';
 import { ServiceDiscoveryRegistry } from '../foundation/service-discovery-registry';
 import {
-  ServiceLivenessConnection,
   DEFAULT_SERVICE_PEER_TIMEOUT_MS,
   DEFAULT_SERVICE_PROBE_INTERVAL_MS
 } from '../foundation/service-liveness-registry';
-import { routingIdWireHex } from '../routing-id';
-import {
-  ServiceWireParseError,
-  ServiceWireValidationError
-} from '../foundation/service-wire-protobuf';
+import { decodeRoutingId, routingIdWireHex } from '../routing-id';
 import {
   createInternalFrameworkException,
   ZLinkFrameworkInternalErrorKind
 } from '../framework-errors-internal';
 import type { ApplicationJobQueue } from '../host/application-job-queue';
 import type { ZLinkChannelEnvelopeHeader } from './channel-envelope';
-import {
-  ClientServerRejectReason,
-  clientServerFrameViews,
-  decodeClientServerControl,
-  encodeClientServerAdmit,
-  encodeClientServerLivenessAck,
-  encodeClientServerLivenessProbe,
-  encodeClientServerReject,
-  encodeClientServerUpdate,
-  normalizeClientServerMessageLimit,
-  requestClientServerAdmission,
-  ZLinkClientServerServiceWireError,
-  type ZLinkClientServerAdmission
-} from './client-server-service-wire';
 import {
   FANOUT_LIVENESS_PAYLOAD,
   FANOUT_LIVENESS_TOPIC,
@@ -83,10 +64,14 @@ import {
 import { ZLinkRouteMemberSnapshot } from './route-member-snapshot';
 
 const MAX_LIFECYCLE_GENERATION = 0x7fff_ffff_ffff_ffffn;
-const CLIENT_SERVER_PROBE_INTERVAL_MS = DEFAULT_SERVICE_PROBE_INTERVAL_MS;
-const CLIENT_SERVER_PEER_DEADLINE_MS = DEFAULT_SERVICE_PEER_TIMEOUT_MS;
-const CLIENT_SERVER_LIVENESS_TICK_MS = 100;
+const FANOUT_BEACON_INTERVAL_MS = DEFAULT_SERVICE_PROBE_INTERVAL_MS;
+const FANOUT_PEER_DEADLINE_MS = DEFAULT_SERVICE_PEER_TIMEOUT_MS;
+const MONITOR_DRAIN_TICK_MS = 50;
 const DEFAULT_SEND_TIMEOUT_MS = 1_000;
+const CLIENT_DEALER_UNEXPECTED_RECV_BATCH_LIMIT = 64;
+
+const CONNECTION_ATTEMPT_STATE_CONNECTING = 0;
+const CONNECTION_ATTEMPT_STATE_CONNECTED = 1;
 
 export interface ZLinkClientServerServerSocketIdentity {
   readonly serverRid: string;
@@ -94,38 +79,40 @@ export interface ZLinkClientServerServerSocketIdentity {
   readonly endpoint: string;
 }
 
-export interface ZLinkClientServerConnectionCallbacks {
-  readonly onTransportReady: (routingId: string, endpoint: string) => void;
-  readonly onTerminated: (routingId: string | undefined, endpoint: string) => void;
-}
-
-type ClientServerDiscoveryDescriptor = Parameters<ServiceDiscoveryRegistry['admitClientServer']>[0];
-
-interface ClientServerPhysicalConnection {
-  readonly channelName: string;
-  readonly endpoint: string;
-  readonly dealer: ZLinkBackendDealerSocket;
-  readablePoller?: ZLinkBackendReadablePoller;
-  monitor?: ZLinkBackendSocketMonitor;
-  readonly aliases: Set<string>;
-  readonly callbacksByAlias: Map<string, ZLinkClientServerConnectionCallbacks>;
-  physicalConnectionId: symbol;
-  readyConnectionId?: string;
-  admittedDescriptor?: ClientServerDiscoveryDescriptor;
-  liveness?: ServiceLivenessConnection;
-  admissionAttempt?: symbol;
-}
-
 export interface ZLinkFanoutConnectionCallbacks {
   readonly onReady: () => void;
   readonly onTerminated: (reason: 'disconnect' | 'deadline' | 'protocol') => void;
 }
 
-interface ClientServerServerPeer {
+interface ClientServerEndpointPeerState {
+  routingId?: string;
+  weight: number;
+  ready: boolean;
+  connectionId?: bigint;
+  closedConnectionId?: bigint;
+  hasObservedWeight: boolean;
+}
+
+interface ClientServerLocalServerInfo {
+  readonly endpoint: string;
+  readonly bindEndpoint: string;
+  readonly boundPort: number;
+  readonly family: 'ipv4' | 'ipv6' | 'other';
+  readonly bindIsLoopbackOrWildcard: boolean;
+}
+
+export interface ClientServerClientChannel {
   readonly channelName: string;
-  readonly routingId: RoutingId;
-  readonly normalizedEffectiveMaxMessageBytes: number;
-  readonly liveness: ServiceLivenessConnection;
+  readonly dealer: ZLinkBackendDealerSocket;
+  monitor?: ZLinkBackendSocketMonitor;
+  closing: boolean;
+  unexpectedDrainScheduled: boolean;
+  readonly manualEndpoints: Set<string>;
+  readonly automaticDescriptors: Map<string, ZLinkClientServerServerDescriptor>;
+  localServer?: ClientServerLocalServerInfo;
+  readonly connectedEndpoints: Set<string>;
+  readonly peersByEndpoint: Map<string, ClientServerEndpointPeerState>;
+  readonly peersByRid: Map<string, { endpoint: string; state: ClientServerEndpointPeerState }>;
 }
 
 interface FanoutPublisherConnection {
@@ -143,16 +130,17 @@ interface FanoutPublisherConnection {
 export class ZLinkChannelSocketRegistry {
   [inspectRuntime]() {
     return Object.freeze({
-      clientServerConnections: this.clientServerConnections.size,
-      fanoutConnections: this.fanoutConnections.size,
-      clientServerObservers: this.clientServerDiscovery[inspectRuntime]().clientServerObservers
+      clientServerClients: this.clientServerClients.size,
+      fanoutConnections: this.fanoutConnections.size
     });
   }
 
-  private readonly clientDealers = new Map<string, ZLinkBackendDealerSocket>();
+  private readonly clientServerClients = new Map<string, ClientServerClientChannel>();
+  private readonly manualClientServerOwners = new Set<object>();
   private readonly channelRouters = new Map<string, ZLinkBackendRouterSocket>();
   private readonly publishers = new Map<string, ZLinkBackendPublisherSocket>();
   private readonly routeRouters = new Map<string, ZLinkBackendRouterSocket>();
+  private clientServerReplyDrainDeadlineAtMs: number | undefined;
   private readonly routeMembers = new ZLinkRouteMemberSnapshot();
   private readonly clientServerIdentities = new Map<
     string,
@@ -161,25 +149,20 @@ export class ZLinkChannelSocketRegistry {
       readonly lifecycleGeneration: bigint;
     }
   >();
-  readonly clientServerConnections = new Map<string, ClientServerPhysicalConnection>();
-  private readonly clientServerDiscovery = new ServiceDiscoveryRegistry();
-  private readonly clientServerReadyIdentities = new Map<
-    string,
-    {
-      readonly channelName: string;
-      readonly serverRoutingId: string;
-      readonly lifecycleGeneration: bigint;
-    }
-  >();
+  private readonly fanoutDiscovery = new ServiceDiscoveryRegistry();
   private readonly clientServerServerDescriptors = new Map<
     string,
     ZLinkClientServerServerDescriptor
   >();
   private readonly clientServerPublicWeights = new Map<string, number>();
+  private clientServerServersFenced = false;
+  private clientServerServersDraining = false;
+  private clientServerServersStopped = false;
   private readonly routeMeshPublicWeights = new Map<string, number>();
-  private readonly clientServerServerPeers = new Map<
+  private readonly channelRouterMonitors = new Map<string, ZLinkBackendSocketMonitor>();
+  private readonly clientServerPeerAddresses = new Map<
     string,
-    Map<RoutingId, ClientServerServerPeer>
+    Map<string, { remoteAddr: string; connectionId?: bigint }>
   >();
   private readonly disposal = new RuntimeDisposal();
   private readonly ownedResources = new Set<
@@ -190,8 +173,7 @@ export class ZLinkChannelSocketRegistry {
   >();
   private readonly fanoutConnections = new Map<string, FanoutPublisherConnection>();
   private readonly fanoutPublisherNextBeacon = new Map<string, number>();
-  private clientServerLivenessTimer?: NodeJS.Timeout;
-  private nextClientServerProbeId = 1n;
+  private maintenanceTimer?: NodeJS.Timeout;
   private readonly clientServerMonitorHandlers = new Map<
     string,
     Set<(event?: ZLinkBackendSocketMonitorEvent) => void>
@@ -216,24 +198,34 @@ export class ZLinkChannelSocketRegistry {
     this.listenerRecords = listenerRecords ?? new ZLinkListenerRecords();
   }
 
-  dispose(): Promise<void> {
-    return this.disposal.run(() => this.disposeCore());
+  dispose(listenerLingerDeadline?: {
+    readonly wallTime: Date;
+    readonly signal: AbortSignal;
+  }): Promise<void> {
+    return this.disposal.run(() => this.disposeCore(listenerLingerDeadline));
   }
 
-  private async disposeCore(): Promise<void> {
-    this.clientServerDiscovery.dispose(
-      createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
-        'Channel sockets are shutting down.'
-      )
-    );
-    const clientServerConnections = [...new Set(this.clientServerConnections.values())];
-    const clientServerPollers = clientServerConnections.flatMap((connection) =>
-      connection.readablePoller === undefined ? [] : [connection.readablePoller]
-    );
+  private async disposeCore(listenerLingerDeadline?: {
+    readonly wallTime: Date;
+    readonly signal: AbortSignal;
+  }): Promise<void> {
+    for (const owner of this.manualClientServerOwners) {
+      detachEndpointConnections(owner);
+    }
+    this.manualClientServerOwners.clear();
+    for (const client of this.clientServerClients.values()) {
+      client.closing = true;
+    }
+    const listenerLingerMs = computeRemainingLingerMs(listenerLingerDeadline);
+    for (const router of this.channelRouters.values()) {
+      try {
+        router.lingerMs = listenerLingerMs;
+      } catch {
+        // Ignore sockets that do not expose lingerMs or are already closed.
+      }
+    }
     const sockets = [
-      ...this.clientDealers.values(),
-      ...clientServerConnections.map((value) => value.dealer),
+      ...[...this.clientServerClients.values()].map((value) => value.dealer),
       ...[...this.fanoutConnections.values()].map((value) => value.subscriber),
       ...this.channelRouters.values(),
       ...this.publishers.values(),
@@ -244,45 +236,39 @@ export class ZLinkChannelSocketRegistry {
       ...this.routeRouters.values()
     ]))
       this.unregisterReceiveFlowSocket(socket);
-    this.clientServerReadyIdentities.clear();
     this.clientServerServerDescriptors.clear();
     this.clientServerPublicWeights.clear();
+    this.clientServerServersDraining = true;
+    this.clientServerServersStopped = true;
     this.routeMeshPublicWeights.clear();
-    for (const peers of this.clientServerServerPeers.values()) peers.clear();
-    this.clientServerServerPeers.clear();
+    this.channelRouterMonitors.clear();
+    for (const addresses of this.clientServerPeerAddresses.values()) addresses.clear();
+    this.clientServerPeerAddresses.clear();
     this.clientServerMonitorHandlers.clear();
     this.fanoutMonitorHandlers.clear();
     this.fanoutTopologyHandlers.clear();
     this.fanoutPublisherNextBeacon.clear();
-    if (this.clientServerLivenessTimer !== undefined) {
-      clearInterval(this.clientServerLivenessTimer);
-      this.clientServerLivenessTimer = undefined;
+    if (this.maintenanceTimer !== undefined) {
+      clearInterval(this.maintenanceTimer);
+      this.maintenanceTimer = undefined;
     }
     this.routeMembers.clear();
     const cleanup = await Promise.allSettled(
-      [...new Set([...clientServerPollers, ...this.ownedResources, ...sockets])].map(
-        async (resource) => {
-          await resource.dispose();
-          this.ownedResources.delete(resource as ZLinkBackendSocketMonitor);
-          for (const owners of [
-            this.clientDealers,
-            this.channelRouters,
-            this.publishers,
-            this.routeRouters
-          ]) {
-            for (const [name, owned] of owners) if (owned === resource) owners.delete(name);
-          }
-          for (const [name, owned] of this.clientServerConnections) {
-            if (owned.dealer === resource) this.clientServerConnections.delete(name);
-            if (owned.readablePoller === resource) owned.readablePoller = undefined;
-            if (owned.monitor === resource) owned.monitor = undefined;
-          }
-          for (const [name, owned] of this.fanoutConnections) {
-            if (owned.subscriber === resource) this.fanoutConnections.delete(name);
-            if (owned.monitor === resource) owned.monitor = undefined;
-          }
+      [...new Set([...this.ownedResources, ...sockets])].map(async (resource) => {
+        await resource.dispose();
+        this.ownedResources.delete(resource as ZLinkBackendSocketMonitor);
+        for (const [name, client] of this.clientServerClients) {
+          if (client.dealer === resource) this.clientServerClients.delete(name);
+          if (client.monitor === resource) client.monitor = undefined;
         }
-      )
+        for (const owners of [this.channelRouters, this.publishers, this.routeRouters]) {
+          for (const [name, owned] of owners) if (owned === resource) owners.delete(name);
+        }
+        for (const [name, owned] of this.fanoutConnections) {
+          if (owned.subscriber === resource) this.fanoutConnections.delete(name);
+          if (owned.monitor === resource) owned.monitor = undefined;
+        }
+      })
     );
     const errors = cleanup
       .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
@@ -291,31 +277,125 @@ export class ZLinkChannelSocketRegistry {
     if (errors.length > 1) throw new AggregateError(errors, 'Channel socket cleanup failed.');
   }
 
-  clientDealer(channelName: string): ZLinkBackendDealerSocket {
-    const existing = this.clientDealers.get(channelName);
+  /**
+   * Returns (creating lazily if needed) the single DEALER socket channel for
+   * a ClientServer client role.
+   */
+  clientServerClientChannel(channelName: string): ClientServerClientChannel {
+    if (this.disposal.started) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+        `Channel '${channelName}' client is shutting down.`
+      );
+    }
+    const existing = this.clientServerClients.get(channelName);
     if (existing !== undefined) {
       return existing;
     }
 
     const channel = this.registration.channels.get(channelName);
-    const client = channel?.client;
-    if (client === undefined) {
-      throw new ZLinkConfigurationException(`Channel client '${channelName}' is not registered.`);
+    const clientConfig = channel?.client;
+    if (clientConfig === undefined) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.InvalidConfiguration,
+        `Channel client role '${channelName}' is not configured.`
+      );
     }
 
     const dealer = this.adapter.createDealerSocket(this.context);
-    this.clientDealers.set(channelName, dealer);
-    dealer.setChannelName(channelName);
-    if (channel?.routingId !== undefined && channel.routingId.length > 0) {
-      dealer.setRoutingId(deriveRoutingId(channel.routingId, 'dealer'));
+    const clientChannel: ClientServerClientChannel = {
+      channelName,
+      dealer,
+      closing: false,
+      unexpectedDrainScheduled: false,
+      manualEndpoints: new Set(),
+      automaticDescriptors: new Map(),
+      connectedEndpoints: new Set(),
+      peersByEndpoint: new Map(),
+      peersByRid: new Map()
+    };
+    this.ownedResources.add(dealer);
+    const created: (ZLinkBackendDealerSocket | ZLinkBackendSocketMonitor)[] = [dealer];
+    try {
+      dealer.setChannelName(channelName);
+      dealer.setRoutingId(
+        channel?.routingId !== undefined && channel.routingId.length > 0
+          ? deriveRoutingId(channel.routingId, 'dealer')
+          : `cs-client-${randomUUID()}`
+      );
+      dealer.immediate = true;
+      dealer.lingerMs = 0;
+      applyClientServerTcpLiveness(dealer);
+      applySocketConfig(dealer, clientConfig);
+
+      if (this.monitoringAdapter !== undefined) {
+        const monitor = this.monitoringAdapter.openSocketMonitor(dealer);
+        clientChannel.monitor = monitor;
+        created.push(monitor);
+        this.ownedResources.add(monitor);
+        monitor.onEvent((event) => this.handleClientDealerMonitorEvent(clientChannel, event));
+        this.ensureMaintenanceTimer();
+      }
+
+      dealer.setEventLoopHandler?.((receiveReady, connectReady) => {
+        if (connectReady) {
+          try {
+            drainMonitor(clientChannel.monitor);
+          } catch (error) {
+            this.oneWayFailureSink?.(error);
+          }
+          this.notifyClientServerTopology(channelName);
+        }
+        if (receiveReady) {
+          this.drainUnexpectedClientDealerReceives(clientChannel);
+        }
+      });
+
+      this.clientServerClients.set(channelName, clientChannel);
+      return clientChannel;
+    } catch (error) {
+      this.clientServerClients.delete(channelName);
+      void Promise.allSettled(
+        created.map(async (resource) => {
+          await resource.dispose();
+          this.ownedResources.delete(resource);
+        })
+      ).then((results) => {
+        for (const result of results)
+          if (result.status === 'rejected') this.oneWayFailureSink?.(result.reason);
+      });
+      throw error;
     }
-    applySocketConfig(dealer, {
-      ...client
-    });
-    return dealer;
+  }
+
+  clientDealer(channelName: string): ZLinkBackendDealerSocket {
+    return this.clientServerClientChannel(channelName).dealer;
+  }
+
+  clientDealerForOutbound(channelName: string): ZLinkBackendDealerSocket {
+    if (this.disposal.started) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+        `Channel '${channelName}' client is shutting down.`
+      );
+    }
+    const channel = this.clientServerClientChannel(channelName);
+    if (channel.closing) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+        `Channel '${channelName}' client is shutting down.`
+      );
+    }
+    return channel.dealer;
   }
 
   channelRouter(channelName: string): ZLinkBackendRouterSocket {
+    if (this.disposal.started) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+        `Channel '${channelName}' server is shutting down.`
+      );
+    }
     const existing = this.channelRouters.get(channelName);
     if (existing !== undefined) {
       return existing;
@@ -343,14 +423,36 @@ export class ZLinkChannelSocketRegistry {
     router.setRoutingId(identity.serverRid);
     const publicWeight = channel.server.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
     this.clientServerPublicWeights.set(channelName, publicWeight);
-    router.peerWeight = rawAvailabilityWeight(publicWeight);
+    router.peerWeight = this.isClientServerServerAcceptingWork(channelName) ? publicWeight : 0;
+    applyClientServerTcpLiveness(router);
     applySocketConfig(router, channel.server);
     router.bind(channel.server.bind);
     if (this.monitoringAdapter !== undefined) {
       const monitor = this.monitoringAdapter.openSocketMonitor(router);
+      this.channelRouterMonitors.set(channelName, monitor);
       this.ownedResources.add(monitor);
+      this.ensureMaintenanceTimer();
       monitor.onEvent((event) => {
         if (event.routingId === undefined) return;
+        const routingId = String(event.routingId);
+        if (
+          event.nativeEvent === ZLinkSocketNativeEventType.ConnectionReady ||
+          event.nativeEvent === ZLinkSocketNativeEventType.Accepted
+        ) {
+          let addresses = this.clientServerPeerAddresses.get(channelName);
+          if (addresses === undefined) {
+            addresses = new Map();
+            this.clientServerPeerAddresses.set(channelName, addresses);
+          }
+          const previous = addresses.get(routingId);
+          const remoteAddr =
+            event.remoteAddr.length > 0 ? event.remoteAddr : (previous?.remoteAddr ?? '');
+          addresses.set(routingId, {
+            remoteAddr,
+            connectionId: event.connectionId ?? previous?.connectionId
+          });
+          return;
+        }
         if (
           event.nativeEvent !== ZLinkSocketNativeEventType.Disconnected &&
           event.nativeEvent !== ZLinkSocketNativeEventType.Closed &&
@@ -359,8 +461,16 @@ export class ZLinkChannelSocketRegistry {
           event.nativeEvent !== ZLinkSocketNativeEventType.HandshakeFailedAuth
         )
           return;
-        const routingId = String(event.routingId);
-        this.clientServerServerPeers.get(channelName)?.delete(routingId);
+        const addresses = this.clientServerPeerAddresses.get(channelName);
+        const current = addresses?.get(routingId);
+        if (
+          current !== undefined &&
+          (event.connectionId === undefined ||
+            current.connectionId === undefined ||
+            current.connectionId === event.connectionId)
+        ) {
+          addresses!.delete(routingId);
+        }
       });
     }
     const endpoint = advertisedEndpoint(
@@ -408,6 +518,28 @@ export class ZLinkChannelSocketRegistry {
     return this.channelRouter(channelName);
   }
 
+  beginClientServerReplyDrain(remainingMs: number): void {
+    const remaining = Number.isFinite(remainingMs) ? Math.max(0, Math.ceil(remainingMs)) : 0;
+    const deadlineAtMs = performance.now() + remaining;
+    this.clientServerReplyDrainDeadlineAtMs =
+      this.clientServerReplyDrainDeadlineAtMs === undefined
+        ? deadlineAtMs
+        : Math.min(this.clientServerReplyDrainDeadlineAtMs, deadlineAtMs);
+    for (const router of this.channelRouters.values()) {
+      const current = router.sendTimeout;
+      if (current < 0 || current > remaining) router.sendTimeout = remaining;
+    }
+  }
+
+  refreshClientServerReplyDrain(): void {
+    if (this.clientServerReplyDrainDeadlineAtMs === undefined) return;
+    this.beginClientServerReplyDrain(this.clientServerReplyDrainDeadlineAtMs - performance.now());
+  }
+
+  disableClientServerReplyWait(): void {
+    this.beginClientServerReplyDrain(0);
+  }
+
   clientServerServerWeight(channelName: string): number {
     this.channelRouter(channelName);
     return this.clientServerPublicWeights.get(channelName) ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
@@ -417,347 +549,117 @@ export class ZLinkChannelSocketRegistry {
     requirePublicWeight(weight);
     const router = this.channelRouter(channelName);
     this.clientServerPublicWeights.set(channelName, weight);
-    router.peerWeight = rawAvailabilityWeight(weight);
-  }
-
-  openClientServerConnection(
-    channelName: string,
-    connectionId: string,
-    endpoint: string,
-    callbacks: ZLinkClientServerConnectionCallbacks
-  ): ZLinkBackendDealerSocket {
-    if (this.clientServerConnections.has(connectionId)) {
-      throw new ZLinkConfigurationException(
-        `ClientServer connection '${connectionId}' is already open.`
-      );
-    }
-    if (this.monitoringAdapter === undefined) {
-      throw new ZLinkConfigurationException(
-        'Automatic ClientServer admission requires socket monitoring.'
-      );
-    }
-    const channel = this.registration.channels.get(channelName);
-    const client = channel?.client;
-    if (client === undefined) {
-      throw new ZLinkConfigurationException(`Channel client '${channelName}' is not registered.`);
-    }
-    const dealer = this.adapter.createDealerSocket(this.context);
-    const connection: ClientServerPhysicalConnection = {
-      channelName,
-      endpoint,
-      dealer,
-      aliases: new Set([connectionId]),
-      callbacksByAlias: new Map([[connectionId, callbacks]]),
-      physicalConnectionId: Symbol(connectionId)
-    };
-    this.ownedResources.add(dealer);
-    const created: (
-      | ZLinkBackendSocketMonitor
-      | ZLinkBackendReadablePoller
-      | ZLinkBackendDealerSocket
-      | ZLinkBackendSubscriberSocket
-    )[] = [dealer];
-    try {
-      this.clientServerConnections.set(connectionId, connection);
-      dealer.setChannelName(channelName);
-      dealer.setRoutingId(`cs-client-${randomUUID()}`);
-      applySocketConfig(dealer, {
-        ...client
-      });
-      connection.readablePoller = this.adapter.createReadablePoller(dealer);
-      created.push(connection.readablePoller);
-      this.ownedResources.add(connection.readablePoller);
-      const monitor = this.monitoringAdapter.openSocketMonitor(dealer);
-      connection.monitor = monitor;
-      created.push(monitor);
-      this.ownedResources.add(monitor);
-      this.ensureClientServerLivenessTimer();
-      monitor.onEvent((event) => {
-        if (
-          ![...connection.aliases].some(
-            (alias) => this.clientServerConnections.get(alias) === connection
-          )
-        )
-          return;
-        for (const handler of this.clientServerMonitorHandlers.get(channelName) ?? []) {
-          handler(event);
-        }
-        const routingId = event.routingId === undefined ? undefined : String(event.routingId);
-        if (event.nativeEvent === ZLinkSocketNativeEventType.ConnectionReady) {
-          // This single-endpoint DEALER also receives its disconnected ready-count snapshot.
-          if (event.value === 0n) return;
-          connection.physicalConnectionId = Symbol(connectionId);
-          connection.admissionAttempt = undefined;
-          for (const currentCallbacks of [...connection.callbacksByAlias.values()]) {
-            currentCallbacks.onTransportReady(routingId ?? '', event.remoteAddr);
-          }
-          return;
-        }
-        if (
-          event.nativeEvent === ZLinkSocketNativeEventType.Disconnected ||
-          event.nativeEvent === ZLinkSocketNativeEventType.Closed ||
-          event.nativeEvent === ZLinkSocketNativeEventType.HandshakeFailedNoDetail ||
-          event.nativeEvent === ZLinkSocketNativeEventType.HandshakeFailedProtocol ||
-          event.nativeEvent === ZLinkSocketNativeEventType.HandshakeFailedAuth
-        ) {
-          // Core owns the endpoint reconnect (transport liveness §6); the
-          // connect intent stays and the next READY starts a new admission.
-          this.endClientServerAdmission(connectionId, connection, routingId, event.remoteAddr);
-        }
-      });
-      dealer.connect(endpoint);
-      return dealer;
-    } catch (error) {
-      this.clientServerConnections.delete(connectionId);
-      void Promise.allSettled(
-        created.map(async (resource) => {
-          await resource.dispose();
-          this.ownedResources.delete(resource);
-        })
-      ).then((results) => {
-        for (const result of results)
-          if (result.status === 'rejected') this.oneWayFailureSink?.(result.reason);
-      });
-      throw error;
-    }
-  }
-
-  async closeClientServerConnection(connectionId: string): Promise<void> {
-    const current = this.clientServerConnections.get(connectionId);
-    if (current === undefined) return;
-    current.aliases.delete(connectionId);
-    current.callbacksByAlias.delete(connectionId);
-    const ready = this.clientServerReadyIdentities.get(connectionId);
-    this.clientServerReadyIdentities.delete(connectionId);
-    if (ready !== undefined && current.readyConnectionId === connectionId) {
-      this.clientServerDiscovery.removeClientServer(
-        ready.channelName,
-        ready.serverRoutingId,
-        connectionId
-      );
-      current.readyConnectionId = undefined;
-      const replacement = current.aliases.values().next().value as string | undefined;
-      if (
-        replacement !== undefined &&
-        current.admittedDescriptor !== undefined &&
-        this.clientServerDiscovery.admitClientServer(current.admittedDescriptor, replacement)
-      ) {
-        current.readyConnectionId = replacement;
-        this.clientServerReadyIdentities.set(replacement, {
-          channelName: current.admittedDescriptor.channelName,
-          serverRoutingId: current.admittedDescriptor.serverRoutingId,
-          lifecycleGeneration: current.admittedDescriptor.lifecycleGeneration
-        });
-      }
-    }
-    this.notifyClientServerTopology(current.channelName);
-    if (current.aliases.size > 0) {
-      this.clientServerConnections.delete(connectionId);
-      return;
-    }
-    await this.disposeClientServerPhysical(connectionId, current);
-    this.clientServerConnections.delete(connectionId);
-  }
-
-  private async disposeClientServerPhysical(
-    connectionId: string,
-    current: ClientServerPhysicalConnection
-  ): Promise<void> {
-    try {
-      current.dealer.disconnect(current.endpoint);
-    } catch {
-      // The socket close below releases an endpoint that is already disconnected.
-    }
-    if (current.readablePoller !== undefined) {
-      current.readablePoller.dispose();
-      this.ownedResources.delete(current.readablePoller);
-      current.readablePoller = undefined;
-    }
-    const results = await Promise.allSettled([
-      current.monitor?.dispose(),
-      (async () => {
-        await current.dealer.dispose();
-        this.ownedResources.delete(current.dealer);
-      })()
-    ]);
-    const errors = results
-      .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
-      .map((result) => result.reason);
-    if (errors.length === 1) throw errors[0];
-    if (errors.length > 1) {
-      throw new AggregateError(errors, `ClientServer connection '${connectionId}' cleanup failed.`);
-    }
-    if (current.monitor !== undefined) this.ownedResources.delete(current.monitor);
-  }
-
-  admitClientServerConnection(
-    descriptor: ClientServerDiscoveryDescriptor,
-    connectionId: string
-  ): boolean {
-    const connection = this.clientServerConnections.get(connectionId);
-    if (connection === undefined) return false;
-    if (connection.readyConnectionId !== undefined) {
-      const admitted = this.clientServerDiscovery.admitClientServer(
-        descriptor,
-        connection.readyConnectionId
-      );
-      if (admitted) connection.admittedDescriptor = descriptor;
-      this.notifyClientServerTopology(descriptor.channelName);
-      return admitted;
-    }
-    const duplicateId = [...this.clientServerReadyIdentities].find(
-      ([, identity]) =>
-        identity.channelName === descriptor.channelName &&
-        identity.serverRoutingId === descriptor.serverRoutingId &&
-        identity.lifecycleGeneration === descriptor.lifecycleGeneration
-    )?.[0];
-    if (duplicateId !== undefined) {
-      const shared = this.clientServerConnections.get(duplicateId);
-      if (shared !== undefined && shared !== connection) {
-        this.clientServerConnections.set(connectionId, shared);
-        shared.aliases.add(connectionId);
-        const callbacks = connection.callbacksByAlias.get(connectionId);
-        if (callbacks !== undefined) shared.callbacksByAlias.set(connectionId, callbacks);
-        connection.aliases.clear();
-        connection.callbacksByAlias.clear();
-        void this.disposeClientServerPhysical(connectionId, connection).catch((error) =>
-          this.oneWayFailureSink?.(error)
-        );
-        return true;
-      }
-    }
-    const admitted = this.clientServerDiscovery.admitClientServer(descriptor, connectionId);
-    if (admitted) {
-      const now = performance.now();
-      connection.liveness = new ServiceLivenessConnection(connectionId, now);
-      connection.dealer.receiveAdmission = connection.liveness;
-      this.clientServerReadyIdentities.set(connectionId, {
-        channelName: descriptor.channelName,
-        serverRoutingId: descriptor.serverRoutingId,
-        lifecycleGeneration: descriptor.lifecycleGeneration
-      });
-      connection.readyConnectionId = connectionId;
-      connection.admittedDescriptor = descriptor;
-    }
-    this.notifyClientServerTopology(descriptor.channelName);
-    return admitted;
-  }
-
-  removeClientServerReady(
-    channelName: string,
-    serverRoutingId: string,
-    connectionId: string
-  ): boolean {
-    const removed = this.clientServerDiscovery.removeClientServer(
-      channelName,
-      serverRoutingId,
-      connectionId
-    );
-    if (removed) {
-      this.clientServerReadyIdentities.delete(connectionId);
-      const connection = this.clientServerConnections.get(connectionId);
-      if (connection?.readyConnectionId === connectionId) {
-        connection.readyConnectionId = undefined;
-        connection.liveness = undefined;
-        connection.dealer.receiveAdmission = undefined;
-      }
+    router.peerWeight = this.isClientServerServerAcceptingWork(channelName) ? weight : 0;
+    const descriptor = this.clientServerServerDescriptors.get(channelName);
+    if (descriptor !== undefined) {
+      this.clientServerServerDescriptors.set(channelName, { ...descriptor, weight });
     }
     this.notifyClientServerTopology(channelName);
-    return removed;
   }
 
-  selectClientServerDealer(channelName: string): ZLinkBackendDealerSocket | undefined {
-    const selected = this.clientServerDiscovery.selectClientServerConnection(channelName);
-    if (selected === undefined) return undefined;
-    return this.clientServerConnections.get(selected.connectionId)?.dealer;
-  }
-
-  clientDealerForOutbound(channelName: string): ZLinkBackendDealerSocket | undefined {
-    const channel = this.registration.channels.get(channelName);
-    if (channel?.client === undefined) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.InvalidConfiguration,
-        `Channel client role '${channelName}' is not configured.`
-      );
-    }
-    return this.selectClientServerDealer(channelName);
-  }
-
-  selectedClientServerRid(
-    channelName: string,
-    dealer: ZLinkBackendDealerSocket
-  ): string | undefined {
-    for (const connection of this.clientServerConnections.values()) {
-      if (connection.channelName !== channelName || connection.dealer !== dealer) continue;
-      return connection.admittedDescriptor?.serverRoutingId;
-    }
-    return undefined;
-  }
-
-  /** Observes discovery changes until a server is ready or the runtime closes. */
-  async awaitClientDealerForOutbound(
-    channelName: string,
-    signal?: AbortSignal
-  ): Promise<ZLinkBackendDealerSocket | undefined> {
-    throwIfAborted(signal);
-    const select = (): ZLinkBackendDealerSocket | undefined => {
-      const dealer = this.clientDealerForOutbound(channelName);
-      if (dealer !== undefined) return dealer;
-      if (this.clientServerDiscovery.hasReadyClientServer(channelName)) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.RouteNotConnected,
-          `Channel '${channelName}' has no eligible ClientServer member.`
-        );
+  setClientServerServersFenced(fenced: boolean): void {
+    if (this.clientServerServersFenced === fenced) return;
+    this.clientServerServersFenced = fenced;
+    for (const [channelName, router] of this.channelRouters) {
+      const publicWeight =
+        this.clientServerPublicWeights.get(channelName) ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
+      try {
+        router.peerWeight = this.isClientServerServerAcceptingWork(channelName) ? publicWeight : 0;
+      } catch {
+        // Ignore already-closed router sockets during concurrent teardown.
       }
-      return undefined;
-    };
-    const dealer = select();
-    if (dealer !== undefined) return dealer;
-    return new Promise((resolve, reject) => {
-      const cleanup = (): void => {
-        unsubscribe();
-        signal?.removeEventListener('abort', abort);
-      };
-      const abort = (): void => {
-        cleanup();
-        reject(createAbortError());
-      };
-      const changed = (error?: Error): void => {
-        try {
-          if (error !== undefined) throw error;
-          const selected = select();
-          if (selected === undefined) return;
-          cleanup();
-          resolve(selected);
-        } catch (error) {
-          cleanup();
-          reject(error);
-        }
-      };
-      const unsubscribe = this.clientServerDiscovery.onClientServerChanged(changed);
-      signal?.addEventListener('abort', abort, { once: true });
-      // Registration and selection share one event-loop turn; recheck after subscribing.
-      changed();
-      if (signal?.aborted === true) abort();
-    });
+      this.notifyClientServerTopology(channelName);
+    }
+  }
+
+  beginClientServerServersDrain(): void {
+    if (this.clientServerServersDraining) return;
+    this.clientServerServersDraining = true;
+    for (const [channelName, router] of this.channelRouters) {
+      try {
+        router.peerWeight = 0;
+      } catch {
+        // Ignore already-closed router sockets during concurrent teardown.
+      }
+      this.notifyClientServerTopology(channelName);
+    }
+  }
+
+  markClientServerServersStopped(): void {
+    this.clientServerServersDraining = true;
+    this.clientServerServersStopped = true;
+    for (const [channelName, router] of this.channelRouters) {
+      try {
+        router.peerWeight = 0;
+      } catch {
+        // Ignore already-closed router sockets during concurrent teardown.
+      }
+      this.notifyClientServerTopology(channelName);
+    }
+  }
+
+  isClientServerServerAcceptingWork(_channelName: string): boolean {
+    return (
+      !this.clientServerServersFenced &&
+      !this.clientServerServersDraining &&
+      !this.clientServerServersStopped
+    );
+  }
+
+  clientServerServerRejectionKind(): ZLinkFrameworkErrorKind {
+    return this.clientServerServersStopped
+      ? ZLinkFrameworkErrorKind.ShuttingDown
+      : ZLinkFrameworkErrorKind.Rejected;
   }
 
   startManualClientServerConnections(): void {
     for (const [channelName, channel] of this.registration.channels) {
-      const client = channel.client;
-      if (client === undefined) continue;
-      const endpoints = channel.client?.manualConnections ?? [];
-      if (endpoints.length === 0) continue;
-      const open = (endpoint: string) =>
-        this.openManualClientServerConnection(channelName, endpoint);
-      const close = (endpoint: string) => {
-        void this.closeClientServerConnection(
-          manualClientServerConnectionId(channelName, endpoint)
-        ).catch((error) => this.oneWayFailureSink?.(error));
-      };
-      attachEndpointConnections(client, { connect: open, disconnect: close });
-      for (const endpoint of endpoints) {
-        open(endpoint);
+      const clientConfig = channel.client;
+      if (clientConfig === undefined) continue;
+      const clientChannel = this.clientServerClientChannel(channelName);
+      const endpoints = clientConfig.manualConnections ?? [];
+      this.manualClientServerOwners.add(clientConfig);
+      attachEndpointConnections(clientConfig, {
+        connect: (endpoint) => {
+          if (clientChannel.closing) return;
+          const normalized = normalizeEndpoint(endpoint);
+          const hadEndpoint = clientChannel.manualEndpoints.has(normalized);
+          clientChannel.manualEndpoints.add(normalized);
+          try {
+            this.reconcileClientServerEndpoints(clientChannel, true);
+          } catch (error) {
+            if (!hadEndpoint) {
+              clientChannel.manualEndpoints.delete(normalized);
+              this.reconcileClientServerEndpoints(clientChannel, false);
+            }
+            throw error;
+          }
+        },
+        disconnect: (endpoint) => {
+          if (clientChannel.closing) return;
+          clientChannel.manualEndpoints.delete(normalizeEndpoint(endpoint));
+          this.reconcileClientServerEndpoints(clientChannel, false);
+        }
+      });
+      if (endpoints.length > 0) {
+        const added: string[] = [];
+        for (const endpoint of endpoints) {
+          const normalized = normalizeEndpoint(endpoint);
+          if (!clientChannel.manualEndpoints.has(normalized)) {
+            clientChannel.manualEndpoints.add(normalized);
+            added.push(normalized);
+          }
+        }
+        try {
+          this.reconcileClientServerEndpoints(clientChannel, true);
+        } catch (error) {
+          for (const normalized of added) {
+            if (!clientChannel.connectedEndpoints.has(normalized)) {
+              clientChannel.manualEndpoints.delete(normalized);
+            }
+          }
+          throw error;
+        }
       }
     }
   }
@@ -765,12 +667,306 @@ export class ZLinkChannelSocketRegistry {
   startLocalClientServerConnections(): void {
     for (const [channelName, channel] of this.registration.channels) {
       if (channel.client === undefined || channel.server === undefined) continue;
+      const router = this.channelRouter(channelName);
       const identity = this.clientServerServerIdentity(channelName);
-      this.openConfiguredClientServerConnection(
-        channelName,
-        localClientServerConnectionId(channelName),
-        identity.endpoint
+      const clientChannel = this.clientServerClientChannel(channelName);
+      const bindEndpoint = normalizeEndpoint(
+        router.lastEndpoint ?? channel.server.bind ?? identity.endpoint
       );
+      const parsedBind = parseTcpEndpoint(bindEndpoint);
+      clientChannel.localServer = {
+        endpoint: normalizeEndpoint(identity.endpoint),
+        bindEndpoint,
+        boundPort: parsedBind?.port ?? 0,
+        family: parsedBind?.family ?? 'other',
+        bindIsLoopbackOrWildcard: parsedBind?.isLoopbackOrWildcard ?? false
+      };
+      // If manual endpoints are also configured, defer until manual endpoints are registered
+      // or reconcile immediately (reconcileClientServerEndpoints handles dedup on both calls).
+      if ((channel.client.manualConnections?.length ?? 0) === 0) {
+        this.reconcileClientServerEndpoints(clientChannel, true);
+      }
+    }
+  }
+
+  replaceAutomaticClientServerDescriptors(
+    channelName: string,
+    descriptors: readonly ZLinkClientServerServerDescriptor[],
+    onError?: (error: unknown) => void
+  ): void {
+    if (this.disposal.started) return;
+    const channel = this.registration.channels.get(channelName);
+    if (channel?.client === undefined) return;
+    const clientChannel = this.clientServerClientChannel(channelName);
+    if (clientChannel.closing) return;
+    clientChannel.automaticDescriptors.clear();
+    for (const descriptor of descriptors) {
+      const normalized = normalizeEndpoint(descriptor.endpoint);
+      clientChannel.automaticDescriptors.set(normalized, descriptor);
+    }
+    this.reconcileClientServerEndpoints(clientChannel, false, onError);
+  }
+
+  clearAutomaticClientServerDescriptors(channelName: string): void {
+    const clientChannel = this.clientServerClients.get(channelName);
+    if (clientChannel === undefined) return;
+    clientChannel.automaticDescriptors.clear();
+    if (!clientChannel.closing) {
+      this.reconcileClientServerEndpoints(clientChannel, false);
+    }
+  }
+
+  clientServerAutomaticDescriptors(
+    channelName: string
+  ): readonly ZLinkClientServerServerDescriptor[] {
+    const clientChannel = this.clientServerClients.get(channelName);
+    if (clientChannel === undefined) return [];
+    return [...clientChannel.automaticDescriptors.values()];
+  }
+
+  private reconcileClientServerEndpoints(
+    clientChannel: ClientServerClientChannel,
+    throwOnConnectError: boolean,
+    onError?: (error: unknown) => void
+  ): void {
+    const desired = new Set<string>();
+    const localServer = clientChannel.localServer;
+    let localServerCanonicalManual: string | undefined;
+    for (const endpoint of clientChannel.manualEndpoints) {
+      if (localServer !== undefined && matchesLocalServerLoopback(localServer, endpoint)) {
+        // Spec 03-client-server-channel.ko.md §3.1: multiple manual loopback aliases
+        // pointing to the same-process Server collapse to one connection using the
+        // first-registered manual address.
+        if (localServerCanonicalManual !== undefined) continue;
+        localServerCanonicalManual = endpoint;
+      }
+      desired.add(endpoint);
+    }
+    for (const endpoint of clientChannel.automaticDescriptors.keys()) {
+      if (
+        localServer !== undefined &&
+        localServerCanonicalManual !== undefined &&
+        (endpoint === localServer.endpoint || matchesLocalServerLoopback(localServer, endpoint))
+      ) {
+        continue;
+      }
+      desired.add(endpoint);
+    }
+    if (localServer !== undefined && localServerCanonicalManual === undefined) {
+      desired.add(localServer.endpoint);
+    }
+
+    let changed = false;
+    // Disconnect removed endpoints before connecting replacements so a dynamic
+    // manual alias for a same-process Server never creates two concurrent links.
+    for (const endpoint of [...clientChannel.connectedEndpoints]) {
+      if (desired.has(endpoint)) continue;
+      try {
+        clientChannel.dealer.disconnect(endpoint);
+      } catch {
+        // Ignore already-disconnected endpoints during reconciliation.
+      }
+      clientChannel.connectedEndpoints.delete(endpoint);
+      const removedPeer = clientChannel.peersByEndpoint.get(endpoint);
+      if (removedPeer?.routingId !== undefined) {
+        const byRid = clientChannel.peersByRid.get(removedPeer.routingId);
+        if (byRid?.endpoint === endpoint) {
+          clientChannel.peersByRid.delete(removedPeer.routingId);
+        }
+      }
+      clientChannel.peersByEndpoint.delete(endpoint);
+      changed = true;
+    }
+    for (const endpoint of desired) {
+      if (clientChannel.connectedEndpoints.has(endpoint)) continue;
+      try {
+        clientChannel.dealer.connect(endpoint);
+        clientChannel.connectedEndpoints.add(endpoint);
+        changed = true;
+      } catch (error) {
+        if (throwOnConnectError) throw error;
+        (onError ?? this.oneWayFailureSink)?.(error);
+      }
+    }
+    if (changed) {
+      this.notifyClientServerTopology(clientChannel.channelName);
+    }
+  }
+
+  private handleClientDealerMonitorEvent(
+    clientChannel: ClientServerClientChannel,
+    event: ZLinkBackendSocketMonitorEvent
+  ): void {
+    if (clientChannel.closing) return;
+    for (const handler of this.clientServerMonitorHandlers.get(clientChannel.channelName) ?? []) {
+      try {
+        handler(event);
+      } catch (error) {
+        this.oneWayFailureSink?.(error);
+      }
+    }
+    const rawEndpoint = event.remoteAddr;
+    const normalizedEndpoint = rawEndpoint.length > 0 ? normalizeEndpoint(rawEndpoint) : '';
+    const endpoint =
+      normalizedEndpoint.length > 0
+        ? (resolveConnectedMonitorEndpoint(clientChannel.connectedEndpoints, normalizedEndpoint) ??
+          '')
+        : '';
+    const routingId = formatMonitorRoutingId(event.routingId);
+
+    // Ignore late monitor events for endpoints already removed from the connected set.
+    if (normalizedEndpoint.length > 0) {
+      if (endpoint.length === 0) return;
+    } else if (routingId !== undefined) {
+      const byRid = clientChannel.peersByRid.get(routingId);
+      if (byRid === undefined || !clientChannel.connectedEndpoints.has(byRid.endpoint)) return;
+    }
+
+    if (event.nativeEvent === ZLinkSocketNativeEventType.ConnectionReady) {
+      if (!event.readyEdge && event.value === 0n) return;
+      if (endpoint.length === 0) return;
+      let peer = clientChannel.peersByEndpoint.get(endpoint);
+      if (peer === undefined) {
+        peer = {
+          weight: ZLINK_DEFAULT_PUBLIC_WEIGHT,
+          ready: true,
+          hasObservedWeight: false
+        };
+        clientChannel.peersByEndpoint.set(endpoint, peer);
+      } else {
+        if (isStalePeerConnectionId(peer, event.connectionId)) {
+          return;
+        }
+        if (
+          peer.connectionId !== undefined &&
+          event.connectionId !== undefined &&
+          event.connectionId > peer.connectionId
+        ) {
+          peer.hasObservedWeight = false;
+          peer.weight = ZLINK_DEFAULT_PUBLIC_WEIGHT;
+        }
+      }
+      if (peer.routingId !== undefined && routingId !== undefined && peer.routingId !== routingId) {
+        const prev = clientChannel.peersByRid.get(peer.routingId);
+        if (prev?.endpoint === endpoint) clientChannel.peersByRid.delete(peer.routingId);
+      }
+      peer.ready = true;
+      if (event.connectionId !== undefined) {
+        peer.connectionId = event.connectionId;
+      }
+      if (routingId !== undefined && routingId.length > 0) {
+        peer.routingId = routingId;
+        clientChannel.peersByRid.set(routingId, { endpoint, state: peer });
+      }
+      if (!peer.hasObservedWeight) {
+        peer.weight = ZLINK_DEFAULT_PUBLIC_WEIGHT;
+      }
+      this.notifyClientServerTopology(clientChannel.channelName);
+      return;
+    }
+
+    if (event.nativeEvent === ZLinkSocketNativeEventType.PeerAdmissionChanged) {
+      const weight = Number(event.value);
+      let peer = endpoint.length > 0 ? clientChannel.peersByEndpoint.get(endpoint) : undefined;
+      if (peer === undefined && routingId !== undefined) {
+        peer = clientChannel.peersByRid.get(routingId)?.state;
+      }
+      if (peer === undefined && endpoint.length > 0) {
+        peer = {
+          routingId,
+          weight,
+          ready: false,
+          connectionId: event.connectionId,
+          hasObservedWeight: true
+        };
+        clientChannel.peersByEndpoint.set(endpoint, peer);
+        if (routingId !== undefined) {
+          clientChannel.peersByRid.set(routingId, { endpoint, state: peer });
+        }
+      } else if (peer !== undefined) {
+        // Core DEALER xattach_pipe replays peer weight before ConnectionReady, so a
+        // reconnected server emits PeerAdmissionChanged with a newer connectionId > old.
+        // Fence strictly older or already-closed connectionIds, and accept newer ones.
+        if (isStalePeerConnectionId(peer, event.connectionId)) {
+          return;
+        }
+        if (event.connectionId !== undefined) {
+          peer.connectionId = event.connectionId;
+        }
+        peer.weight = weight;
+        peer.hasObservedWeight = true;
+      }
+      this.notifyClientServerTopology(clientChannel.channelName);
+      return;
+    }
+
+    if (
+      event.nativeEvent === ZLinkSocketNativeEventType.Disconnected ||
+      event.nativeEvent === ZLinkSocketNativeEventType.Closed ||
+      event.nativeEvent === ZLinkSocketNativeEventType.HandshakeFailedNoDetail ||
+      event.nativeEvent === ZLinkSocketNativeEventType.HandshakeFailedProtocol ||
+      event.nativeEvent === ZLinkSocketNativeEventType.HandshakeFailedAuth
+    ) {
+      let peer = endpoint.length > 0 ? clientChannel.peersByEndpoint.get(endpoint) : undefined;
+      if (peer === undefined && routingId !== undefined) {
+        peer = clientChannel.peersByRid.get(routingId)?.state;
+      }
+      if (peer !== undefined) {
+        if (
+          event.connectionId !== undefined &&
+          (peer.closedConnectionId === undefined || event.connectionId > peer.closedConnectionId)
+        ) {
+          peer.closedConnectionId = event.connectionId;
+        }
+        if (
+          event.connectionId === undefined ||
+          peer.connectionId === undefined ||
+          event.connectionId >= peer.connectionId
+        ) {
+          if (event.connectionId !== undefined) {
+            peer.connectionId = event.connectionId;
+          }
+          peer.ready = false;
+          peer.hasObservedWeight = false;
+          peer.weight = ZLINK_DEFAULT_PUBLIC_WEIGHT;
+          this.notifyClientServerTopology(clientChannel.channelName);
+        }
+      }
+    }
+  }
+
+  private drainUnexpectedClientDealerReceives(clientChannel: ClientServerClientChannel): void {
+    if (isClientChannelClosing(clientChannel)) return;
+    let drained = 0;
+    while (drained < CLIENT_DEALER_UNEXPECTED_RECV_BATCH_LIMIT) {
+      if (isClientChannelClosing(clientChannel)) return;
+      let received: { close(): void } | undefined;
+      try {
+        received = clientChannel.dealer.recv(1);
+      } catch {
+        return;
+      }
+      if (received === undefined) return;
+      drained += 1;
+      try {
+        received.close();
+      } finally {
+        this.oneWayFailureSink?.(
+          new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.ProtocolError,
+            `ClientServer client '${clientChannel.channelName}' received an unexpected non-reply message.`
+          )
+        );
+      }
+    }
+    // Cap each drain turn so continuous unsolicited messages from one Server
+    // never starve PollCompletion / request replies on the event loop.
+    if (!isClientChannelClosing(clientChannel) && !clientChannel.unexpectedDrainScheduled) {
+      clientChannel.unexpectedDrainScheduled = true;
+      setImmediate(() => {
+        clientChannel.unexpectedDrainScheduled = false;
+        this.drainUnexpectedClientDealerReceives(clientChannel);
+      });
     }
   }
 
@@ -797,6 +993,7 @@ export class ZLinkChannelSocketRegistry {
         this.clientServerMonitorHandlers.set(channelName, handlers);
       }
       handlers.add(next);
+      this.ensureMaintenanceTimer();
     };
     return {
       nativeInstance: {},
@@ -810,7 +1007,10 @@ export class ZLinkChannelSocketRegistry {
           if (event === undefined) next();
         });
       },
-      drain: () => 0,
+      drain: () => {
+        drainMonitor(this.clientServerClients.get(channelName)?.monitor);
+        return 0;
+      },
       dispose: async () => {
         disposed = true;
         if (handler !== undefined) {
@@ -822,45 +1022,107 @@ export class ZLinkChannelSocketRegistry {
     };
   }
 
-  clientServerActiveTargets(
-    channelName: string
-  ): readonly Pick<ClientServerDiscoveryDescriptor, 'serverRoutingId' | 'weight' | 'state'>[] {
-    const descriptors = this.clientServerDiscovery.clientServerDescriptors(channelName);
-    const local = this.clientServerServerDescriptors.get(channelName);
-    if (
-      local === undefined ||
-      descriptors.some(
-        (descriptor) =>
-          descriptor.serverRoutingId === local.serverRid &&
-          descriptor.lifecycleGeneration === local.lifecycleGeneration
-      )
-    )
-      return descriptors;
-
-    return [
-      ...descriptors,
-      {
-        serverRoutingId: local.serverRid,
-        weight: local.weight,
-        state: discoveryAvailabilityForRuntimeState(local.state)
+  clientServerActiveTargets(channelName: string): readonly ClientServerTargetProjection[] {
+    const channel = this.registration.channels.get(channelName);
+    const clientChannel = this.clientServerClients.get(channelName);
+    if (channel?.client !== undefined) {
+      if (clientChannel === undefined) return [];
+      drainMonitor(clientChannel.monitor);
+      const attemptStates = new Map<string, number>();
+      for (const attempt of clientChannel.dealer.connectionAttemptsSnapshot?.() ?? []) {
+        attemptStates.set(normalizeEndpoint(attempt.endpoint), attempt.state);
       }
-    ].sort((left, right) =>
-      left.serverRoutingId < right.serverRoutingId
-        ? -1
-        : left.serverRoutingId > right.serverRoutingId
-          ? 1
-          : 0
-    );
+      const byRid = new Map<string, ClientServerTargetProjection>();
+      const endpoints = new Set<string>([
+        ...clientChannel.connectedEndpoints,
+        ...clientChannel.automaticDescriptors.keys()
+      ]);
+      for (const endpoint of endpoints) {
+        const peer = clientChannel.peersByEndpoint.get(endpoint);
+        const autoDesc = clientChannel.automaticDescriptors.get(endpoint);
+        const rid =
+          peer?.routingId ??
+          (autoDesc !== undefined ? formatMonitorRoutingId(autoDesc.serverRid) : undefined);
+        // Spec 01-runtime-monitoring.ko.md:277-278: never include a manual target
+        // whose RID has never been observed; never place an endpoint in nodeRid.
+        if (rid === undefined || rid.length === 0) continue;
+
+        let state: ClientServerTargetProjection['state'];
+        if (
+          autoDesc !== undefined &&
+          (autoDesc.state === ZLinkFrameworkRuntimeState.Draining ||
+            autoDesc.state === ZLinkFrameworkRuntimeState.Relocating ||
+            autoDesc.state === ZLinkFrameworkRuntimeState.Relocated)
+        ) {
+          state = 'retiring';
+        } else if (peer?.ready === true) {
+          state = 'serving';
+        } else {
+          const attemptState = attemptStates.get(endpoint);
+          state =
+            attemptState === CONNECTION_ATTEMPT_STATE_CONNECTING ||
+            attemptState === CONNECTION_ATTEMPT_STATE_CONNECTED
+              ? 'preparing'
+              : 'disconnected';
+        }
+
+        const weight =
+          peer?.hasObservedWeight === true
+            ? peer.weight
+            : peer?.ready === true
+              ? ZLINK_DEFAULT_PUBLIC_WEIGHT
+              : (autoDesc?.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT);
+
+        const candidate: ClientServerTargetProjection = {
+          serverRoutingId: rid,
+          weight,
+          state
+        };
+        const existing = byRid.get(rid);
+        if (
+          existing === undefined ||
+          (existing.state !== 'serving' && candidate.state === 'serving')
+        ) {
+          byRid.set(rid, candidate);
+        }
+      }
+      return [...byRid.values()].sort((left, right) =>
+        left.serverRoutingId < right.serverRoutingId
+          ? -1
+          : left.serverRoutingId > right.serverRoutingId
+            ? 1
+            : 0
+      );
+    }
+
+    // Server-only role: its own Server is the single target (spec 01-runtime-monitoring.ko.md:276).
+    const local = this.clientServerServerDescriptors.get(channelName);
+    if (local === undefined) return [];
+    const effectiveWeight = this.isClientServerServerAcceptingWork(channelName)
+      ? (this.clientServerPublicWeights.get(channelName) ?? local.weight)
+      : 0;
+    const state = this.clientServerServersStopped
+      ? 'stopped'
+      : this.clientServerServersDraining
+        ? 'retiring'
+        : discoveryAvailabilityForRuntimeState(local.state);
+    return [
+      {
+        serverRoutingId: formatMonitorRoutingId(local.serverRid) ?? String(local.serverRid),
+        weight: effectiveWeight,
+        state
+      }
+    ];
   }
 
   fanoutActiveTargets(channelName: string) {
-    return this.clientServerDiscovery.fanoutEndpoints(channelName);
+    return this.fanoutDiscovery.fanoutEndpoints(channelName);
   }
 
   admitFanoutPublisher(descriptor: ZLinkFanoutPublisherDescriptor, connectionId: string): boolean {
     const connection = this.fanoutConnections.get(connectionId);
     if (connection === undefined || !connection.ready) return false;
-    const admitted = this.clientServerDiscovery.admitFanoutPublisher(
+    const admitted = this.fanoutDiscovery.admitFanoutPublisher(
       {
         channelName: descriptor.channelName,
         publisherRoutingId: String(descriptor.publisherRid),
@@ -876,7 +1138,7 @@ export class ZLinkChannelSocketRegistry {
   }
 
   removeFanoutPublisher(descriptor: ZLinkFanoutPublisherDescriptor, connectionId: string): boolean {
-    const removed = this.clientServerDiscovery.removeFanoutPublisher(
+    const removed = this.fanoutDiscovery.removeFanoutPublisher(
       descriptor.channelName,
       String(descriptor.publisherRid),
       fanoutDiscoveryConnectionId(connectionId)
@@ -893,157 +1155,22 @@ export class ZLinkChannelSocketRegistry {
       this.clientServerServerDescriptors.delete(channelName);
     } else {
       this.clientServerServerDescriptors.set(channelName, descriptor);
-      this.pushClientServerDescriptorUpdate(channelName, descriptor);
     }
     this.notifyClientServerTopology(channelName);
   }
 
   private notifyClientServerTopology(channelName: string): void {
-    for (const handler of this.clientServerMonitorHandlers.get(channelName) ?? []) handler();
-  }
-
-  clientServerServerPeersForChannel(channelName: string): Map<RoutingId, ClientServerServerPeer> {
-    let peers = this.clientServerServerPeers.get(channelName);
-    if (peers === undefined) {
-      peers = new Map();
-      this.clientServerServerPeers.set(channelName, peers);
-    }
-    return peers;
-  }
-
-  tryHandleClientServerControl(
-    channelName: string,
-    received: {
-      readonly parts: readonly Message[];
-      readonly replyToken: unknown | null;
-      readonly routingId: unknown;
-    },
-    router: ZLinkBackendRouterSocket,
-    peers = this.clientServerServerPeersForChannel(channelName),
-    applicationHeader?: ZLinkChannelEnvelopeHeader
-  ): boolean {
-    const routingId = String(received.routingId) as RoutingId;
-    const peer = peers.get(routingId);
-    peer?.liveness.recordReceived();
-    if (applicationHeader !== undefined) return false;
-
-    const replyToken = received.replyToken;
-    let reply: Buffer | undefined;
-    let record: ReturnType<typeof decodeClientServerControl> | undefined;
-    try {
-      record = decodeClientServerControl(clientServerFrameViews(received.parts));
-    } catch (error) {
-      if (error instanceof ServiceWireParseError) {
-        // The application dispatcher owns malformed multipart ChannelHeader records.
-        if (received.parts.length >= 2) return false;
-      } else if (error instanceof ServiceWireValidationError) {
-        if (error.record?.command === undefined && received.parts.length >= 2) return false;
-        if (
-          error.rule === 'wire-major' &&
-          error.record?.command === 'hello' &&
-          replyToken !== null
-        ) {
-          reply = encodeClientServerReject(ClientServerRejectReason.ProtocolVersionUnsupported);
-        }
-      } else if (error instanceof ZLinkClientServerServiceWireError) {
-        if (error.helloRejectReason !== undefined && replyToken !== null) {
-          reply = encodeClientServerReject(error.helloRejectReason);
-        }
-      } else {
-        throw error;
-      }
-      this.reportClientServerProtocolError(channelName, error);
-    }
-
-    if (record?.kind === 'livenessProbe' && replyToken !== null) {
-      reply = encodeClientServerLivenessAck(record.probeId);
-    } else if (record?.kind === 'livenessAck' && replyToken === null) {
-      if (!this.acceptClientServerServerLivenessAck(peer, record.probeId)) {
-        this.reportStaleClientServerLivenessAck(channelName, routingId, record.probeId);
-      }
-    } else if (record?.kind === 'hello' && replyToken !== null) {
-      const descriptor = this.clientServerServerDescriptors.get(channelName);
-      if (descriptor === undefined || record.hello.channelName !== channelName) {
-        reply = encodeClientServerReject(ClientServerRejectReason.IdentityMismatch);
-      } else if (record.hello.securityIdentity !== descriptor.securityIdentity) {
-        reply = encodeClientServerReject(ClientServerRejectReason.SecurityIdentityMismatch);
-      } else {
-        const normalizedEffectiveMaxMessageBytes = Math.min(
-          normalizeClientServerMessageLimit(router.maxMessageSize),
-          record.hello.normalizedEffectiveMaxMessageBytes
-        );
-        reply = encodeClientServerAdmit(descriptor, normalizedEffectiveMaxMessageBytes);
-        this.admitClientServerServerPeer(
-          channelName,
-          routingId,
-          normalizedEffectiveMaxMessageBytes
-        );
-      }
-    } else if (record !== undefined) {
-      this.reportClientServerProtocolError(
-        channelName,
-        new ZLinkClientServerServiceWireError(
-          `Unexpected ${record.kind} for the received operation.`
-        )
-      );
-    }
-
-    if (reply !== undefined && replyToken !== null) {
-      const message = RuntimeMessage.from(reply);
+    for (const handler of this.clientServerMonitorHandlers.get(channelName) ?? []) {
       try {
-        router.reply(routingId, replyToken, message);
-      } finally {
-        message.close();
+        handler();
+      } catch (error) {
+        this.oneWayFailureSink?.(error);
       }
     }
-    return true;
-  }
-
-  private reportClientServerProtocolError(channelName: string, error: Error): void {
-    this.oneWayFailureSink?.(
-      createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.RequestProtocolError,
-        `ClientServer '${channelName}' received an invalid service wire record.`,
-        error
-      )
-    );
   }
 
   tickClientServerLiveness(nowMs = performance.now()): void {
     this.drainSocketMonitors();
-    for (const connection of new Set(this.clientServerConnections.values())) {
-      const connectionId =
-        connection.readyConnectionId ??
-        (connection.aliases.values().next().value as string | undefined);
-      if (connectionId === undefined) continue;
-      this.drainClientServerControl(connectionId, connection);
-      if (connection.liveness === undefined) continue;
-      if (connection.liveness.isExpired(nowMs)) {
-        this.restartClientServerAdmission(connectionId, connection);
-        continue;
-      }
-      const probeId = connection.liveness.tryGetProbe(nowMs, () =>
-        this.allocateClientServerProbeId()
-      );
-      if (probeId === undefined) continue;
-      this.requestClientServerLiveness(connectionId, connection, probeId);
-    }
-
-    for (const peers of this.clientServerServerPeers.values()) {
-      for (const [routingId, peer] of peers) {
-        if (peer.liveness.isExpired(nowMs)) {
-          peers.delete(routingId);
-          try {
-            this.channelRouters.get(peer.channelName)?.disconnectPeer(peer.routingId);
-          } catch (error) {
-            this.oneWayFailureSink?.(error);
-          }
-          continue;
-        }
-        const probeId = peer.liveness.tryGetProbe(nowMs, () => this.allocateClientServerProbeId());
-        if (probeId !== undefined) this.requestClientServerServerLiveness(peer, probeId);
-      }
-    }
     this.tickFanoutLiveness(nowMs);
   }
 
@@ -1092,7 +1219,7 @@ export class ZLinkChannelSocketRegistry {
       connection.monitor = monitor;
       created.push(monitor);
       this.ownedResources.add(monitor);
-      this.ensureClientServerLivenessTimer();
+      this.ensureMaintenanceTimer();
       monitor.onEvent((event) => {
         if (this.fanoutConnections.get(connectionId) !== connection) return;
         for (const handler of this.fanoutMonitorHandlers.get(channelName) ?? []) {
@@ -1193,7 +1320,7 @@ export class ZLinkChannelSocketRegistry {
       connection.callbacks.onTerminated('protocol');
       return { consumed: true };
     }
-    connection.deadlineAt = nowMs + CLIENT_SERVER_PEER_DEADLINE_MS;
+    connection.deadlineAt = nowMs + FANOUT_PEER_DEADLINE_MS;
     if (!connection.ready) {
       connection.ready = true;
       connection.callbacks.onReady();
@@ -1290,7 +1417,7 @@ export class ZLinkChannelSocketRegistry {
     for (const [channelName, publisher] of this.publishers) {
       const next = this.fanoutPublisherNextBeacon.get(channelName) ?? nowMs;
       if (nowMs < next) continue;
-      this.fanoutPublisherNextBeacon.set(channelName, nowMs + CLIENT_SERVER_PROBE_INTERVAL_MS);
+      this.fanoutPublisherNextBeacon.set(channelName, nowMs + FANOUT_BEACON_INTERVAL_MS);
       const payload = RuntimeMessage.from(FANOUT_LIVENESS_PAYLOAD);
       try {
         publisher.publish(FANOUT_LIVENESS_TOPIC, payload);
@@ -1313,376 +1440,37 @@ export class ZLinkChannelSocketRegistry {
     }
   }
 
-  private openManualClientServerConnection(channelName: string, endpoint: string): void {
-    this.openConfiguredClientServerConnection(
-      channelName,
-      manualClientServerConnectionId(channelName, endpoint),
-      endpoint
-    );
-  }
-
-  private openConfiguredClientServerConnection(
-    channelName: string,
-    connectionId: string,
-    endpoint: string
-  ): void {
-    if (this.clientServerConnections.has(connectionId)) return;
-    this.openClientServerConnection(channelName, connectionId, endpoint, {
-      onTransportReady: () => {
-        void this.admitConfiguredClientServerConnection(channelName, connectionId).catch((error) =>
-          this.oneWayFailureSink?.(error)
-        );
-      },
-      onTerminated: () => this.removeReadyConnection(connectionId)
-    });
-  }
-
-  private async admitConfiguredClientServerConnection(
-    channelName: string,
-    connectionId: string
-  ): Promise<void> {
-    const connection = this.clientServerConnections.get(connectionId);
-    if (connection === undefined) return;
-    const physicalConnectionId = connection.physicalConnectionId;
-    if (connection.admissionAttempt !== undefined) return;
-    const admissionAttempt = Symbol(connectionId);
-    connection.admissionAttempt = admissionAttempt;
-    let retryAdmission = false;
-    try {
-      const admission = await requestClientServerAdmission(
-        connection.dealer,
-        channelName,
-        'default',
-        15_000
-      );
-      if (
-        this.clientServerConnections.get(connectionId) !== connection ||
-        connection.physicalConnectionId !== physicalConnectionId ||
-        connection.admissionAttempt !== admissionAttempt
-      )
-        return;
-      if (admission.channelName !== channelName || admission.securityIdentity !== 'default') {
-        throw new ZLinkConfigurationException(
-          `ClientServer '${channelName}' admission does not match its configured identity.`
-        );
-      }
-      if (
-        !this.admitClientServerConnection(admissionToDiscoveryDescriptor(admission), connectionId)
-      ) {
-        throw new ZLinkConfigurationException(`ClientServer '${channelName}' admission was stale.`);
-      }
-    } catch (error) {
-      if (
-        this.clientServerConnections.get(connectionId) !== connection ||
-        connection.physicalConnectionId !== physicalConnectionId ||
-        connection.admissionAttempt !== admissionAttempt
-      )
-        return;
-      this.removeReadyConnection(connectionId);
-      if (isBackendRequestTimeoutError(error)) {
-        retryAdmission = true;
-        return;
-      }
-      throw error;
-    } finally {
-      if (
-        this.clientServerConnections.get(connectionId) === connection &&
-        connection.physicalConnectionId === physicalConnectionId &&
-        connection.admissionAttempt === admissionAttempt
-      ) {
-        connection.admissionAttempt = undefined;
-        if (retryAdmission) {
-          void this.admitConfiguredClientServerConnection(channelName, connectionId).catch(
-            (error) => this.oneWayFailureSink?.(error)
-          );
-        }
-      }
-    }
-  }
-
-  private drainClientServerControl(
-    connectionId: string,
-    connection: ClientServerPhysicalConnection
-  ): void {
-    const admission = connection.liveness;
-    for (;;) {
-      if (connection.readablePoller === undefined || !connection.readablePoller.wait(0)) return;
-      const received = connection.dealer.recv(1);
-      if (received === undefined) {
-        connection.readablePoller.markDrained();
-        return;
-      }
-      admission?.recordReceived();
-      try {
-        const record = decodeClientServerControl(clientServerFrameViews(received.parts));
-        if (record.kind === 'livenessProbe') {
-          const ack = RuntimeMessage.from(encodeClientServerLivenessAck(record.probeId));
-          void connection.dealer
-            .send(ack)
-            .catch((error) => {
-              this.removeReadyConnection(connectionId);
-              this.oneWayFailureSink?.(error);
-            })
-            .finally(() => ack.close());
-          continue;
-        }
-        if (record.kind !== 'update') {
-          throw new ZLinkConfigurationException(
-            `ClientServer '${connection.channelName}' received an invalid pushed control record.`
-          );
-        }
-        this.applyClientServerDescriptorUpdate(connectionId, connection, record.admission);
-      } catch (error) {
-        this.restartClientServerAdmission(connectionId, connection);
-        this.oneWayFailureSink?.(error);
-        return;
-      } finally {
-        received.close();
-      }
-    }
-  }
-
-  /**
-   * Ends the current logical admission of this connection: later replies of
-   * the fenced attempt no longer apply and its ready target is withdrawn.
-   */
-  private endClientServerAdmission(
-    connectionId: string,
-    connection: ClientServerPhysicalConnection,
-    routingId: string | undefined,
-    endpoint: string
-  ): void {
-    connection.physicalConnectionId = Symbol(connectionId);
-    connection.admissionAttempt = undefined;
-    if (connection.readyConnectionId !== undefined) {
-      this.removeReadyConnection(connection.readyConnectionId);
-    }
-    for (const callbacks of [...connection.callbacksByAlias.values()]) {
-      callbacks.onTerminated(routingId, endpoint);
-    }
-  }
-
-  /**
-   * A peer deadline or an invalid pushed control ends only the current logical
-   * admission. The connect intent stays with Core, which owns the endpoint
-   * reconnect (transport liveness §6); the service handshake starts again on
-   * the existing admission path.
-   */
-  private restartClientServerAdmission(
-    connectionId: string,
-    connection: ClientServerPhysicalConnection
-  ): void {
-    this.endClientServerAdmission(connectionId, connection, undefined, connection.endpoint);
-    for (const callbacks of [...connection.callbacksByAlias.values()]) {
-      callbacks.onTransportReady('', connection.endpoint);
-    }
-  }
-
-  applyClientServerDescriptorUpdate(
-    connectionId: string,
-    connection: { readonly channelName: string; readonly physicalConnectionId: symbol },
-    admission: ZLinkClientServerAdmission
-  ): void {
-    const currentConnection = this.clientServerConnections.get(connectionId);
-    if (
-      currentConnection === undefined ||
-      currentConnection.physicalConnectionId !== connection.physicalConnectionId
-    )
-      return;
-    const identity = this.clientServerReadyIdentities.get(connectionId);
-    if (identity === undefined) return;
-    const current = this.clientServerDiscovery
-      .clientServerDescriptors(connection.channelName)
-      .find((value) => value.serverRoutingId === identity.serverRoutingId);
-    if (current === undefined) return;
-    const candidate = admissionToDiscoveryDescriptor(admission);
-    if (
-      candidate.channelName !== current.channelName ||
-      candidate.serverRoutingId !== current.serverRoutingId ||
-      admission.lifecycleGeneration !== current.lifecycleGeneration ||
-      admission.securityIdentity !== current.securityIdentity ||
-      admission.advertisedEndpoint !== current.advertisedEndpoint
-    ) {
-      throw new ZLinkConfigurationException(
-        `ClientServer '${connection.channelName}' descriptor update changed immutable identity.`
-      );
-    }
-    if (candidate.effectiveMaxMessageBytes !== current.effectiveMaxMessageBytes) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.RequestProtocolError,
-        `ClientServer '${connection.channelName}' descriptor update changed the admitted message bound.`,
-        false
-      );
-    }
-    if (candidate.descriptorRevision < current.descriptorRevision) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.RequestProtocolError,
-        `ClientServer '${connection.channelName}' descriptor revision is stale.`,
-        false
-      );
-    }
-    if (candidate.descriptorRevision === current.descriptorRevision) {
-      if (!sameClientServerDiscoveryDescriptor(candidate, current)) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.RequestProtocolError,
-          `ClientServer '${connection.channelName}' descriptor revision conflicts.`,
-          false
-        );
-      }
-      return;
-    }
-    if (!this.admitClientServerConnection(candidate, connectionId)) {
-      throw new ZLinkConfigurationException(
-        `ClientServer '${connection.channelName}' descriptor update was fenced.`
-      );
-    }
-  }
-
-  private ensureClientServerLivenessTimer(): void {
-    if (this.clientServerLivenessTimer !== undefined) return;
-    this.clientServerLivenessTimer = setInterval(
+  private ensureMaintenanceTimer(): void {
+    if (this.maintenanceTimer !== undefined) return;
+    this.maintenanceTimer = setInterval(
       () => this.tickClientServerLiveness(),
-      CLIENT_SERVER_LIVENESS_TICK_MS
+      MONITOR_DRAIN_TICK_MS
     );
-    this.clientServerLivenessTimer.unref();
+    this.maintenanceTimer.unref();
+  }
+
+  drainClientServerRouterMonitor(channelName: string): void {
+    drainMonitor(this.channelRouterMonitors.get(channelName));
+  }
+
+  clientServerPeerAddress(channelName: string, routingId: unknown): string | undefined {
+    if (routingId === undefined || routingId === null) return undefined;
+    const address = this.clientServerPeerAddresses
+      .get(channelName)
+      ?.get(String(routingId))?.remoteAddr;
+    return address !== undefined && address.length > 0 ? address : undefined;
   }
 
   drainSocketMonitors(): void {
-    for (const monitor of this.ownedResources) if ('drain' in monitor) monitor.drain();
-  }
-
-  private removeReadyConnection(connectionId: string): void {
-    const identity = this.clientServerReadyIdentities.get(connectionId);
-    if (identity === undefined) return;
-    this.clientServerDiscovery.markClientServerDisconnected(
-      identity.channelName,
-      identity.serverRoutingId,
-      connectionId
-    );
-    this.clientServerReadyIdentities.delete(connectionId);
-    const connection = this.clientServerConnections.get(connectionId);
-    if (connection !== undefined) {
-      if (connection.readyConnectionId === connectionId) {
-        connection.readyConnectionId = undefined;
-      }
-      connection.liveness = undefined;
-      connection.dealer.receiveAdmission = undefined;
-    }
-    this.notifyClientServerTopology(identity.channelName);
-  }
-
-  private requestClientServerLiveness(
-    connectionId: string,
-    connection: ClientServerPhysicalConnection,
-    probeId: bigint
-  ): void {
-    const admission = connection.liveness;
-    const message = RuntimeMessage.from(encodeClientServerLivenessProbe(probeId));
-    void connection.dealer
-      .request(message, CLIENT_SERVER_PEER_DEADLINE_MS)
-      .then((parts) => {
+    for (const monitor of this.ownedResources) {
+      if ('drain' in monitor) {
         try {
-          const current = this.clientServerConnections.get(connectionId);
-          if (
-            current === undefined ||
-            current.physicalConnectionId !== connection.physicalConnectionId ||
-            current.liveness !== admission
-          )
-            return;
-          const record = decodeClientServerControl(clientServerFrameViews(parts));
-          if (record.kind !== 'livenessAck') return;
-          if (
-            admission === undefined ||
-            !admission.acknowledge(record.probeId, performance.now())
-          ) {
-            this.reportStaleClientServerLivenessAck(
-              connection.channelName,
-              connectionId,
-              record.probeId
-            );
-            return;
-          }
-        } finally {
-          closeMessages(parts);
-        }
-      })
-      .catch((error) => this.oneWayFailureSink?.(error))
-      .finally(() => message.close());
-  }
-
-  private admitClientServerServerPeer(
-    channelName: string,
-    routingId: RoutingId,
-    normalizedEffectiveMaxMessageBytes: number
-  ): void {
-    const peer: ClientServerServerPeer = {
-      channelName,
-      routingId,
-      normalizedEffectiveMaxMessageBytes,
-      liveness: new ServiceLivenessConnection(
-        clientServerServerPeerKey(channelName, routingId),
-        performance.now()
-      )
-    };
-    this.clientServerServerPeersForChannel(channelName).set(routingId, peer);
-    this.ensureClientServerLivenessTimer();
-  }
-
-  private requestClientServerServerLiveness(peer: ClientServerServerPeer, probeId: bigint): void {
-    const router = this.channelRouters.get(peer.channelName);
-    if (router === undefined) return;
-    const message = RuntimeMessage.from(encodeClientServerLivenessProbe(probeId));
-    void router
-      .send(peer.routingId, message)
-      .catch((error) => this.oneWayFailureSink?.(error))
-      .finally(() => message.close());
-  }
-
-  private acceptClientServerServerLivenessAck(
-    peer: ClientServerServerPeer | undefined,
-    probeId: bigint
-  ): boolean {
-    return peer?.liveness.acknowledge(probeId, performance.now()) ?? false;
-  }
-
-  private reportStaleClientServerLivenessAck(
-    channelName: string,
-    peer: string,
-    probeId: bigint
-  ): void {
-    this.oneWayFailureSink?.(
-      createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.RequestProtocolError,
-        `ClientServer '${channelName}' ignored stale or duplicate liveness ACK '${probeId}' from '${peer}'.`,
-        false
-      )
-    );
-  }
-
-  private pushClientServerDescriptorUpdate(
-    channelName: string,
-    descriptor: ZLinkClientServerServerDescriptor
-  ): void {
-    const router = this.channelRouters.get(channelName);
-    const peers = this.clientServerServerPeers.get(channelName);
-    if (router === undefined || peers === undefined) return;
-    for (const [routingId, peer] of peers) {
-      const message = RuntimeMessage.from(
-        encodeClientServerUpdate(descriptor, peer.normalizedEffectiveMaxMessageBytes)
-      );
-      void router
-        .send(routingId, message)
-        .catch((error) => {
+          monitor.drain();
+        } catch (error) {
           this.oneWayFailureSink?.(error);
-        })
-        .finally(() => message.close());
+        }
+      }
     }
-  }
-
-  private allocateClientServerProbeId(): bigint {
-    const result = this.nextClientServerProbeId;
-    this.nextClientServerProbeId = result === UINT64_MAX ? 1n : result + 1n;
-    return result;
   }
 
   publisher(channelName: string): ZLinkBackendPublisherSocket {
@@ -1715,11 +1503,8 @@ export class ZLinkChannelSocketRegistry {
     if (endpoint !== undefined && endpoint.length > 0) {
       this.recordListener('fanout', channelName, endpoint);
     }
-    this.fanoutPublisherNextBeacon.set(
-      channelName,
-      performance.now() + CLIENT_SERVER_PROBE_INTERVAL_MS
-    );
-    this.ensureClientServerLivenessTimer();
+    this.fanoutPublisherNextBeacon.set(channelName, performance.now() + FANOUT_BEACON_INTERVAL_MS);
+    this.ensureMaintenanceTimer();
     return publisher;
   }
 
@@ -1750,7 +1535,7 @@ export class ZLinkChannelSocketRegistry {
     );
     const publicWeight = routeChannel.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
     this.routeMeshPublicWeights.set(routerChannelId, publicWeight);
-    router.peerWeight = rawAvailabilityWeight(publicWeight);
+    router.peerWeight = publicWeight;
     applySocketConfig(router, routeChannel);
     this.trackRouteMonitor(routerChannelId, router);
     if ((routeChannel.manualConnections ?? []).length > 0) {
@@ -1781,7 +1566,7 @@ export class ZLinkChannelSocketRegistry {
     requirePublicWeight(weight);
     const router = this.routeRouter(routerChannelId);
     this.routeMeshPublicWeights.set(routerChannelId, weight);
-    router.peerWeight = rawAvailabilityWeight(weight);
+    router.peerWeight = weight;
   }
 
   private registerReceiveFlowSocket(socket: ZLinkBackendRouterSocket): void {
@@ -1850,75 +1635,83 @@ export class ZLinkChannelSocketRegistry {
   }
 }
 
-function manualClientServerConnectionId(channelName: string, endpoint: string): string {
-  return `manual:${channelName.length}:${channelName}:${endpoint.length}:${endpoint}`;
+function formatMonitorRoutingId(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  const hex = routingIdWireHex(value as never);
+  if (hex !== undefined) {
+    const decoded = decodeRoutingId(String(value), hex);
+    return typeof decoded === 'string' ? decoded : hex;
+  }
+  const text = String(value);
+  return text.length > 0 ? text : undefined;
 }
 
-function localClientServerConnectionId(channelName: string): string {
-  return `local:${channelName.length}:${channelName}`;
+interface ParsedTcpEndpoint {
+  readonly host: string;
+  readonly port: number;
+  readonly family: 'ipv4' | 'ipv6' | 'other';
+  readonly isLoopback: boolean;
+  readonly isLoopbackOrWildcard: boolean;
 }
 
-function clientServerServerPeerKey(channelName: string, routingId: RoutingId): string {
-  return `${channelName.length}:${channelName}:${String(routingId)}`;
+function parseTcpEndpoint(normalizedEndpoint: string): ParsedTcpEndpoint | undefined {
+  if (!normalizedEndpoint.startsWith('tcp://')) return undefined;
+  const rest = normalizedEndpoint.slice('tcp://'.length);
+  const slashIndex = rest.search(/[/?#]/);
+  const authority = slashIndex >= 0 ? rest.slice(0, slashIndex) : rest;
+  const atIndex = authority.lastIndexOf('@');
+  const hostPort = atIndex >= 0 ? authority.slice(atIndex + 1) : authority;
+  let host: string;
+  let portText: string;
+  if (hostPort.startsWith('[')) {
+    const closeBracket = hostPort.indexOf(']');
+    if (closeBracket < 0) return undefined;
+    host = hostPort.slice(0, closeBracket + 1);
+    const tail = hostPort.slice(closeBracket + 1);
+    if (!tail.startsWith(':')) return undefined;
+    portText = tail.slice(1);
+  } else {
+    const colon = hostPort.indexOf(':');
+    if (colon < 0) return undefined;
+    host = hostPort.slice(0, colon);
+    portText = hostPort.slice(colon + 1);
+  }
+  if (!/^\d+$/.test(portText)) return undefined;
+  const port = Number(portText);
+  const isIpv4Loopback = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+  const isIpv4Wildcard = host === '0.0.0.0';
+  const isIpv6Loopback = host === '[::1]';
+  const isIpv6Wildcard = host === '[::]';
+  const isLocalhostName = host === 'localhost';
+  const family: 'ipv4' | 'ipv6' | 'other' =
+    isIpv4Loopback || isIpv4Wildcard || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)
+      ? 'ipv4'
+      : host.startsWith('[')
+        ? 'ipv6'
+        : 'other';
+  const isLoopback = isIpv4Loopback || isIpv6Loopback || isLocalhostName;
+  const isLoopbackOrWildcard = isLoopback || isIpv4Wildcard || isIpv6Wildcard;
+  return { host, port, family, isLoopback, isLoopbackOrWildcard };
 }
 
 /**
- * The one place a server routing id (opaque bytes on the wire) becomes the discovery descriptor's
- * string identity: printable ids stay text, opaque ids use their hex (NUL-free and injective).
+ * Spec 03-client-server-channel.ko.md:172-175:
+ * When the local Server binds to wildcard or loopback, a manual TCP endpoint
+ * on the same port using a loopback address deduplicates the local Server
+ * (keeping the manual address). Numeric loopback addresses must match the
+ * listener's IP family; non-numeric `localhost` matches without DNS lookup.
  */
-export function toClientServerDiscoveryDescriptor(
-  source: Pick<
-    ZLinkClientServerServerDescriptor,
-    | 'channelName'
-    | 'serverRid'
-    | 'lifecycleGeneration'
-    | 'descriptorRevision'
-    | 'weight'
-    | 'state'
-    | 'securityIdentity'
-    | 'endpoint'
-  >,
-  effectiveMaxMessageBytes: number
-) {
-  return {
-    channelName: source.channelName,
-    serverRoutingId: routingIdWireHex(source.serverRid) ?? String(source.serverRid),
-    lifecycleGeneration: source.lifecycleGeneration,
-    descriptorRevision: source.descriptorRevision,
-    weight: source.weight,
-    state: discoveryAvailabilityForRuntimeState(source.state),
-    securityIdentity: source.securityIdentity,
-    effectiveMaxMessageBytes,
-    advertisedEndpoint: source.endpoint
-  };
-}
-
-function admissionToDiscoveryDescriptor(admission: ZLinkClientServerAdmission) {
-  return toClientServerDiscoveryDescriptor(
-    { ...admission, endpoint: admission.advertisedEndpoint },
-    admission.normalizedEffectiveMaxMessageBytes
-  );
-}
-
-function sameClientServerDiscoveryDescriptor(
-  left: ClientServerDiscoveryDescriptor,
-  right: ClientServerDiscoveryDescriptor
+function matchesLocalServerLoopback(
+  localServer: ClientServerLocalServerInfo,
+  endpoint: string
 ): boolean {
-  return (
-    left.channelName === right.channelName &&
-    left.serverRoutingId === right.serverRoutingId &&
-    left.lifecycleGeneration === right.lifecycleGeneration &&
-    left.descriptorRevision === right.descriptorRevision &&
-    left.weight === right.weight &&
-    left.state === right.state &&
-    left.securityIdentity === right.securityIdentity &&
-    left.effectiveMaxMessageBytes === right.effectiveMaxMessageBytes &&
-    left.advertisedEndpoint === right.advertisedEndpoint
-  );
-}
-
-function closeMessages(parts: readonly Message[]): void {
-  for (const part of parts) part.close();
+  if (!localServer.bindIsLoopbackOrWildcard || localServer.boundPort <= 0) return false;
+  const parsed = parseTcpEndpoint(endpoint);
+  if (parsed === undefined || parsed.port !== localServer.boundPort || !parsed.isLoopback) {
+    return false;
+  }
+  if (parsed.host === 'localhost') return true;
+  return localServer.family === 'other' || parsed.family === localServer.family;
 }
 
 function setFanoutSubscriptions(
@@ -1978,10 +1771,67 @@ function requirePublicWeight(weight: number): void {
   }
 }
 
-function rawAvailabilityWeight(weight: number): number {
-  // Core raw peer weight remains a transport availability signal in 0..100.
-  // Framework descriptors and selectors retain the exact public weight.
-  return weight === 0 ? 0 : 100;
+function computeRemainingLingerMs(deadline?: {
+  readonly wallTime: Date;
+  readonly signal: AbortSignal;
+}): number {
+  if (deadline === undefined || deadline.signal.aborted) return 0;
+  const remaining = Math.ceil(deadline.wallTime.getTime() - Date.now());
+  return remaining > 0 ? Math.min(remaining, 2_147_483_647) : 0;
+}
+
+function resolveConnectedMonitorEndpoint(
+  connectedEndpoints: ReadonlySet<string>,
+  normalizedEventEndpoint: string
+): string | undefined {
+  if (connectedEndpoints.has(normalizedEventEndpoint)) {
+    return normalizedEventEndpoint;
+  }
+  // Core v1.32.0 (before 31723f7418) reports the resolved numeric loopback IP
+  // (tcp://127.0.0.1:<port> or tcp://[::1]:<port>) in reconnect monitor events
+  // for a connect intent registered as tcp://localhost:<port>. Map that numeric
+  // loopback event back to the active localhost:<port> intent without letting
+  // removed endpoints through.
+  const parsed = parseTcpEndpoint(normalizedEventEndpoint);
+  if (parsed === undefined || !parsed.isLoopback || parsed.host === 'localhost') {
+    return undefined;
+  }
+  const localhostAlias = `tcp://localhost:${parsed.port}`;
+  return connectedEndpoints.has(localhostAlias) ? localhostAlias : undefined;
+}
+
+function isStalePeerConnectionId(
+  peer: ClientServerEndpointPeerState,
+  connectionId: bigint | undefined
+): boolean {
+  if (connectionId === undefined) return false;
+  if (peer.connectionId !== undefined && connectionId < peer.connectionId) return true;
+  if (peer.closedConnectionId !== undefined && connectionId <= peer.closedConnectionId) return true;
+  return false;
+}
+
+function isClientChannelClosing(clientChannel: ClientServerClientChannel): boolean {
+  return clientChannel.closing;
+}
+
+function drainMonitor(monitor: ZLinkBackendSocketMonitor | undefined): void {
+  (monitor as { readonly drain?: () => number } | undefined)?.drain?.();
+}
+
+const CLIENT_SERVER_TCP_KEEPALIVE = 1;
+const CLIENT_SERVER_TCP_KEEPALIVE_IDLE_SECONDS = 5;
+const CLIENT_SERVER_TCP_KEEPALIVE_INTERVAL_SECONDS = 5;
+const CLIENT_SERVER_TCP_KEEPALIVE_COUNT = 2;
+const CLIENT_SERVER_TCP_MAXRT_MS = 15_000;
+
+function applyClientServerTcpLiveness(
+  socket: ZLinkBackendDealerSocket | ZLinkBackendRouterSocket
+): void {
+  socket.tcpKeepalive = CLIENT_SERVER_TCP_KEEPALIVE;
+  socket.tcpKeepaliveIdle = CLIENT_SERVER_TCP_KEEPALIVE_IDLE_SECONDS;
+  socket.tcpKeepaliveInterval = CLIENT_SERVER_TCP_KEEPALIVE_INTERVAL_SECONDS;
+  socket.tcpKeepaliveCount = CLIENT_SERVER_TCP_KEEPALIVE_COUNT;
+  socket.tcpMaxrt = CLIENT_SERVER_TCP_MAXRT_MS;
 }
 
 function applySocketConfig(

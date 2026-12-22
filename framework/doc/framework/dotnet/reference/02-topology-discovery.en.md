@@ -213,10 +213,12 @@ options.AddStreamNode("public-gateway")
 
 | Modifier | Default | Meaning |
 | --- | --- | --- |
-| `.Bind(endpoint)` / `.Bind(port)` | `0` if the port is omitted (automatic discovery auto-binds whether the port is omitted or `0`) | this STREAM listener's inbound port. A `Bind(string endpoint)` overload also exists |
+| `.Bind(endpoint)` / `.Bind(port)` | `0` if the port is omitted (automatic discovery auto-binds whether the port is omitted or `0`) | this STREAM listener's inbound port or endpoint. For `ws://`/`wss://`, one trailing `/` is trimmed and the remaining path is preserved; Core parses `host:port/path` (defaulting to `/`) and reports it in the bound endpoint. The server WebSocket handshake (`async_accept`) does not filter incoming requests by path |
 | `.SetBindHost(string)` / `.SetAdvertiseHost(string)` | follows the root `ConfigureNetwork()` default | the bind·advertise host that applies only to this listener |
+| `.SetHeartbeat(interval, timeout)` | `interval` 1s, `timeout` 5s | heartbeat ping interval and no-inbound timeout (`timeout > interval > 0`); closes the session with `heartbeat_timeout` on expiry |
+| `.SetIdleTimeout(timeout)` | `0` (disabled) | idle close duration since the last application packet (`0` disables it); closes the session with `idle_timeout` on expiry |
 | `.MaxMessageSize(bytes)` | `64 KiB` | the complete STREAM message cap from client to server; `0` means no Framework cap |
-| `.ConfigureSocket()` | socket defaults | tuning of this listener socket's remaining HWM·buffer·timeout options (`IZLinkStreamSocketConfig`) |
+| `.ConfigureSocket()` | socket defaults | tuning of this listener socket's HWM·buffer·receive timeout options (`IZLinkStreamSocketConfig`) |
 | `.EnableActorDispatch()` | disabled | dispatches incoming messages to the Actor bound to the Session |
 | `.SetTlsServer(certPath, keyPath, requireClientCertificate?)` | no TLS | the TLS server certificate/key and whether mutual authentication is required |
 | `.AddSession<TSession>()` | none | registers the Session type to create per connection |

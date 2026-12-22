@@ -27,6 +27,7 @@ import {
 } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
 import {
   decodeServiceWireRecord,
+  encodeServiceWireFields,
   encodeServiceWireMessage,
   parseServiceWireMessage,
   ServiceWireParseError,
@@ -71,7 +72,7 @@ for (const name of ['user-spot-create', 'user-spot-close', 'actor-create']) {
   for (const entry of fixture.canonical) {
     test(`Creation wire: ${entry.name}`, () => {
       const parts = entry.framesHex.map((hex) => Buffer.from(hex, 'hex'));
-      const { value } = decodeServiceWireRecord(parts);
+      const { value } = decodeServiceWireRecord(encodeServiceWireFields(parts));
       const projection = decodeStatefulHeader(value);
       assert.deepEqual(handCommandRoundTrip(projection), parts[0]);
       if (projection.kind === 'userSpotCreate' || projection.kind === 'actorCreate') {
@@ -84,7 +85,10 @@ for (const name of ['user-spot-create', 'user-spot-close', 'actor-create']) {
   for (const entry of fixture.reject ?? []) {
     test(`Creation wire rejects ${entry.name}`, () => {
       assert.throws(
-        () => decodeServiceWireRecord(entry.framesHex.map((hex) => Buffer.from(hex, 'hex'))),
+        () =>
+          decodeServiceWireRecord(
+            encodeServiceWireFields(entry.framesHex.map((hex) => Buffer.from(hex, 'hex')))
+          ),
         (error: unknown) => {
           if (entry.layer === 'parse') return error instanceof ServiceWireParseError;
           const field = rejectedCreationFields[entry.name];

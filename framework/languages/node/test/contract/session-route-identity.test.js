@@ -10,9 +10,9 @@ const {
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const { withTestSessionOwners } = require('./fixtures/session-owner-descriptors');
 
-const { decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
-const readSessionSeal = (bytes) => wire.projectSessionRelocationSeal(decodeServiceWireRecord([bytes]).value);
-const readSessionRoute = (bytes) => wire.projectSessionRelocationRoute(decodeServiceWireRecord([bytes]).value);
+const { decodeServiceWireFields } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const readSessionSeal = (bytes) => wire.projectSessionRelocationSeal(decodeServiceWireFields([bytes]).value);
+const readSessionRoute = (bytes) => wire.projectSessionRelocationRoute(decodeServiceWireFields([bytes]).value);
 
 test('command 44 cross-node route preserves the binding for the next Actor Join command 42', async (t) => {
   const actorId = 'actor-consecutive-join';

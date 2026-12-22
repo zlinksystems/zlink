@@ -12,12 +12,17 @@ internal static class ZLinkActorReplyDecoder
     // captureFlow threads the live diagnostics gate into the reply ingress
     // decode (spec 27 §4): an Off host neither reads nor validates the
     // observation-only flow fields on the terminal reply.
-    public static TReply Decode<TReply>(IReadOnlyList<Message> reply, bool captureFlow = true)
+    public static TReply Decode<TReply>(
+        IReadOnlyList<Message> reply,
+        bool captureFlow = true,
+        ZLinkCodecRegistryBuilder? codecs = null
+    )
     {
-        var payload = DecodeResponsePayload(reply, captureFlow);
+        var payload = DecodeResponsePayload(reply, captureFlow, out var codec);
         try
         {
-            return ZLinkFrameworkJsonPayloadCodec.Deserialize<TReply>(payload)
+            var serializer = ZLinkEnvelopeCodec.ResolveReceivedSerializer(codec, codecs);
+            return (TReply?)ZLinkEnvelopeCodec.DeserializeSpan(serializer, payload, typeof(TReply))
                 ?? throw ProtocolError("Actor request reply payload is null.");
         }
         catch (Exception error)
@@ -33,13 +38,14 @@ internal static class ZLinkActorReplyDecoder
 
     public static void DecodeTerminal(IReadOnlyList<Message> reply, bool captureFlow = true)
     {
-        _ = DecodeResponsePayload(reply, captureFlow);
+        _ = DecodeResponsePayload(reply, captureFlow, out _);
         GC.KeepAlive(reply);
     }
 
     private static ReadOnlySpan<byte> DecodeResponsePayload(
         IReadOnlyList<Message> reply,
-        bool captureFlow
+        bool captureFlow,
+        out ZlinkStreamCodec codec
     )
     {
         if (reply.Count != 1)
@@ -68,6 +74,7 @@ internal static class ZLinkActorReplyDecoder
         if (header.Kind != ZlinkStreamMessageKind.Response)
             throw ProtocolError($"Actor request reply kind '{header.Kind}' is not a response.");
 
+        codec = header.Codec;
         return payload;
     }
 

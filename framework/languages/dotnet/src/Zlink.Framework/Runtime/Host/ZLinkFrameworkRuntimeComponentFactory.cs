@@ -68,13 +68,16 @@ internal static class ZLinkFrameworkRuntimeComponentFactory
                     ),
                     registration.Codecs,
                     () => channelDispatchErrors.Flow.CaptureEnabled,
-                    channelDispatchErrors
+                    channelDispatchErrors,
+                    loggerFactory?.CreateLogger<ZLinkClientServerDispatcher>()
                 ),
                 registration.TimeProvider
             ),
             services.GetService<ZLinkFanoutRuntimeService>()
                 ?? new ZLinkFanoutRuntimeService(registration),
-            () => runtime.Flow
+            () => runtime.Flow,
+            loggerFactory,
+            channelDispatchErrors
         );
         var streams = new ZLinkStreamRuntimeManager(services, backendAdapterFactory, registration);
         var spots = new ZLinkSpotRuntimeManager(

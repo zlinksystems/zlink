@@ -49,6 +49,20 @@ const overflowSources = [
   }
 ];
 
+const stderrRetry = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+
+function writeStderr(chunk: Buffer, offset: number): number {
+  for (;;) {
+    try {
+      return writeSync(2, chunk, offset, chunk.length - offset);
+    } catch (error) {
+      // A full non-blocking pipe refuses the write. Wait for the reader instead of losing the rest.
+      if ((error as NodeJS.ErrnoException).code !== 'EAGAIN') throw error;
+      Atomics.wait(stderrRetry, 0, 0, 1);
+    }
+  }
+}
+
 // Worker stdio is forwarded through the parent thread by default. Write to the
 // stderr descriptor here so a slow destination can only stall this worker.
 const diagnosticStderr = new Writable({
@@ -56,7 +70,7 @@ const diagnosticStderr = new Writable({
     try {
       let offset = 0;
       while (offset < chunk.length) {
-        const written = writeSync(2, chunk, offset, chunk.length - offset);
+        const written = writeStderr(chunk, offset);
         if (written === 0) throw new Error('Diagnostic stderr made no write progress.');
         offset += written;
       }

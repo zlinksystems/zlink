@@ -259,6 +259,217 @@ test('stream connector protobuf codec dispatches typed payloads through connecto
   }
 });
 
+test('typed wait surfaces forward the awaited constructor to the protobuf codec', async () => {
+  const wireType = createLengthPrefixedJsonType();
+  class TypeA {
+    constructor(data) {
+      this.alpha = data.alpha ?? 'wrong-default';
+    }
+    static encode(value) { return wireType.encode(value); }
+    static decode(bytes) { return new TypeA(wireType.decode(bytes)); }
+  }
+  class TypeB {
+    static get packetName() { return 'wire.type-b'; }
+    constructor(data) {
+      this.beta = data.beta;
+    }
+    static encode(value) { return wireType.encode(value); }
+    static decode(bytes) { return new TypeB(wireType.decode(bytes)); }
+  }
+  const baseCodec = protobuf.createZlinkStreamProtobufCodec(TypeA);
+  const decodeCalls = [];
+  const codec = {
+    encode: (payload, messageType) => baseCodec.encode(payload, messageType),
+    decode: (payload, messageType) => {
+      const value = baseCodec.decode(payload, messageType);
+      decodeCalls.push({ messageType, value });
+      return value;
+    }
+  };
+  const pushProtobuf = (connection, name, value) => {
+    connection.pushFrame(protocolCodecs.ZlinkStreamFrameCodec.encode(
+      protocolCodecs.ZlinkStreamHeaderCodec.encode({
+        kind: connector.ZlinkStreamMessageKind.Send,
+        codec: connector.ZlinkStreamCodec.Protobuf,
+        flags: connector.ZlinkStreamHeaderFlags.None,
+        name,
+        metadata: connector.ZlinkStreamMetadataMap.empty
+      }),
+      protobuf.toProto(value, TypeB).payload
+    ));
+  };
+  const transportFactory = new MemoryTransportFactory();
+  const instance = connector.zlinkStreamConnectorFactory.create({
+    endpoint: 'ws://browser.test/stream',
+    transportFactory,
+    heartbeat: { enabled: false },
+    codec
+  });
+  try {
+    await instance.connect();
+
+    // waitFor(TypeB) with where checking TypeB fields skips non-matching beta and returns TypeB.
+    decodeCalls.length = 0;
+    const waited = instance
+      .waitFor(TypeB)
+      .where((message) => message.payload instanceof TypeB && message.payload.beta === 42)
+      .timeout(1000)
+      .submit();
+    pushProtobuf(transportFactory.connection, 'wire.type-b', { beta: 1 });
+    pushProtobuf(transportFactory.connection, 'wire.type-b', { beta: 42 });
+    await instance.dispatch();
+    const waitedMessage = await waited;
+    assert.ok(waitedMessage.payload instanceof TypeB);
+    assert.equal(waitedMessage.payload.beta, 42);
+    assert.deepEqual(decodeCalls.map((call) => call.messageType), [TypeB, TypeB]);
+
+    // Consume the skipped beta=1 frame so the sequence check starts from an empty queue.
+    const skipped = await instance.waitFor(TypeB).timeout(1000).submit();
+    assert.ok(skipped.payload instanceof TypeB);
+    assert.equal(skipped.payload.beta, 1);
+
+    // waitForSequence(TypeB) with expect checking TypeB fields decodes every element as TypeB.
+    decodeCalls.length = 0;
+    const sequence = instance
+      .waitForSequence(TypeB)
+      .expect((message) => message.payload instanceof TypeB && message.payload.beta === 10)
+      .expect((message) => message.payload instanceof TypeB && message.payload.beta === 20)
+      .timeout(1000)
+      .run();
+    pushProtobuf(transportFactory.connection, 'wire.type-b', { beta: 10 });
+    await instance.dispatch();
+    pushProtobuf(transportFactory.connection, 'wire.type-b', { beta: 20 });
+    await instance.dispatch();
+    const sequenceMessages = await sequence;
+    assert.equal(sequenceMessages.length, 2);
+    assert.ok(sequenceMessages.every((message) => message.payload instanceof TypeB));
+    assert.deepEqual(sequenceMessages.map((message) => message.payload.beta), [10, 20]);
+    assert.deepEqual(decodeCalls.map((call) => call.messageType), [TypeB, TypeB]);
+
+    // expectNone(TypeB) has no predicate in the public contract, but still decodes arrivals as TypeB.
+    decodeCalls.length = 0;
+    const unexpected = instance.expectNone(TypeB).within(1000).run();
+    const unexpectedRejected = assert.rejects(
+      () => unexpected,
+      (error) => error.error?.code === connector.ZlinkStreamErrorCode.ValidationFailed
+    );
+    pushProtobuf(transportFactory.connection, 'wire.type-b', { beta: 99 });
+    await instance.dispatch();
+    await unexpectedRejected;
+    assert.equal(decodeCalls.length, 1);
+    assert.equal(decodeCalls[0].messageType, TypeB);
+    assert.ok(decodeCalls[0].value instanceof TypeB);
+    assert.equal(decodeCalls[0].value.beta, 99);
+
+    // Name-only wait keeps default codec interpretation (messageType is undefined -> TypeA).
+    decodeCalls.length = 0;
+    const namedWait = instance.waitFor('wire.type-b').timeout(1000).submit();
+    pushProtobuf(transportFactory.connection, 'wire.type-b', { alpha: 'a-only' });
+    await instance.dispatch();
+    const namedMessage = await namedWait;
+    assert.ok(namedMessage.payload instanceof TypeA);
+    assert.equal(namedMessage.payload.alpha, 'a-only');
+    assert.deepEqual(decodeCalls.map((call) => call.messageType), [undefined]);
+  } finally {
+    await instance.close();
+  }
+});
+
+test('wait surfaces preserve JSON codec and unconfigured codec behavior', async () => {
+  class Notice {
+    static get packetName() { return 'Notice'; }
+  }
+  const pushFrame = (connection, name, codecId, bytes) => {
+    connection.pushFrame(protocolCodecs.ZlinkStreamFrameCodec.encode(
+      protocolCodecs.ZlinkStreamHeaderCodec.encode({
+        kind: connector.ZlinkStreamMessageKind.Send,
+        codec: codecId,
+        flags: connector.ZlinkStreamHeaderFlags.None,
+        name,
+        metadata: connector.ZlinkStreamMetadataMap.empty
+      }),
+      bytes
+    ));
+  };
+
+  // Explicit JSON codec: typed wait forwards the constructor, name-only wait passes undefined.
+  const jsonDecodeTypes = [];
+  const jsonFactory = new MemoryTransportFactory();
+  const jsonConnector = connector.zlinkStreamConnectorFactory.create({
+    endpoint: 'ws://browser.test/stream',
+    transportFactory: jsonFactory,
+    heartbeat: { enabled: false },
+    codec: {
+      encode: (payload, messageType) => connector.zlinkStreamJsonCodec.encode(payload, messageType),
+      decode: (payload, messageType) => {
+        jsonDecodeTypes.push(messageType);
+        return connector.zlinkStreamJsonCodec.decode(payload, messageType);
+      }
+    }
+  });
+  try {
+    await jsonConnector.connect();
+    const typedWait = jsonConnector
+      .waitFor(Notice)
+      .where((message) => message.payload.value === 7)
+      .timeout(1000)
+      .submit();
+    pushFrame(jsonFactory.connection, 'Notice', connector.ZlinkStreamCodec.Json,
+      new TextEncoder().encode('{"value":7}'));
+    await jsonConnector.dispatch();
+    assert.deepEqual((await typedWait).payload, { value: 7 });
+
+    const namedWait = jsonConnector.waitFor('Notice').timeout(1000).submit();
+    pushFrame(jsonFactory.connection, 'Notice', connector.ZlinkStreamCodec.Json,
+      new TextEncoder().encode('{"value":8}'));
+    await jsonConnector.dispatch();
+    assert.deepEqual((await namedWait).payload, { value: 8 });
+    assert.deepEqual(jsonDecodeTypes, [Notice, undefined]);
+  } finally {
+    await jsonConnector.close();
+  }
+
+  // No codec configured: Raw stays encoded payload, Json is still decoded as JSON.
+  const bareFactory = new MemoryTransportFactory();
+  const bareConnector = connector.zlinkStreamConnectorFactory.create({
+    endpoint: 'ws://browser.test/stream',
+    transportFactory: bareFactory,
+    heartbeat: { enabled: false }
+  });
+  try {
+    await bareConnector.connect();
+    const rawNamed = bareConnector.waitFor('Notice').timeout(1000).submit();
+    pushFrame(bareFactory.connection, 'Notice', connector.ZlinkStreamCodec.Raw,
+      new TextEncoder().encode('raw-1'));
+    await bareConnector.dispatch();
+    const rawNamedMessage = await rawNamed;
+    assert.equal(rawNamedMessage.payload.codec, connector.ZlinkStreamCodec.Raw);
+    assert.equal(new TextDecoder().decode(rawNamedMessage.payload.payload), 'raw-1');
+
+    const rawTyped = bareConnector.waitFor(Notice).timeout(1000).submit();
+    pushFrame(bareFactory.connection, 'Notice', connector.ZlinkStreamCodec.Raw,
+      new TextEncoder().encode('raw-2'));
+    await bareConnector.dispatch();
+    const rawTypedMessage = await rawTyped;
+    assert.equal(rawTypedMessage.payload.codec, connector.ZlinkStreamCodec.Raw);
+    assert.equal(new TextDecoder().decode(rawTypedMessage.payload.payload), 'raw-2');
+
+    const jsonNamed = bareConnector.waitFor('Notice').timeout(1000).submit();
+    pushFrame(bareFactory.connection, 'Notice', connector.ZlinkStreamCodec.Json,
+      new TextEncoder().encode('{"value":9}'));
+    await bareConnector.dispatch();
+    assert.deepEqual((await jsonNamed).payload, { value: 9 });
+
+    const jsonTyped = bareConnector.waitFor(Notice).timeout(1000).submit();
+    pushFrame(bareFactory.connection, 'Notice', connector.ZlinkStreamCodec.Json,
+      new TextEncoder().encode('{"value":10}'));
+    await bareConnector.dispatch();
+    assert.deepEqual((await jsonTyped).payload, { value: 10 });
+  } finally {
+    await bareConnector.close();
+  }
+});
+
 test('generated Bingo browser codec is deterministic and round-trips without filesystem lookup', async () => {
   const root = path.resolve(__dirname, '../..');
   const sample = path.join(root, 'samples/Bingo.Ts');

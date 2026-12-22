@@ -548,7 +548,10 @@ int recv_router_record (const socket_handle_t &handle_,
                                 uint64_t *transport_pair_id_out_ = NULL,
                                 uint64_t *transport_pair_generation_out_ = NULL,
                                 uint64_t *route_generation_out_ = NULL,
-                                zlink::pipe_t **source_pipe_pin_out_ = NULL);
+                                zlink::pipe_t **source_pipe_pin_out_ = NULL,
+                                zlink_msg_t *direct_parts_out_ = NULL,
+                                size_t direct_parts_capacity_ = 0,
+                                bool *direct_parts_adopted_out_ = NULL);
 // General whole-record DEALER receive for both DATA and REQUEST records.
 int recv_dealer_record (const socket_handle_t &handle_,
                                 zlink_msg_t **parts_out_,
@@ -557,7 +560,13 @@ int recv_dealer_record (const socket_handle_t &handle_,
                                 zlink_msg_t *terminal_part_out_ = NULL,
                                 bool *terminal_part_returned_out_ = NULL,
                                 bool public_part_receive_ = false,
-                                bool *public_part_delivery_hold_out_ = NULL);
+                                bool *public_part_delivery_hold_out_ = NULL,
+                                zlink_msg_t *direct_parts_out_ = NULL,
+                                size_t direct_parts_capacity_ = 0,
+                                bool *direct_parts_adopted_out_ = NULL);
+#ifdef ZLINK_BUILD_TESTS
+uint64_t test_multipart_direct_adopt_count ();
+#endif
 void forget_dealer_reply_targets_for_pipe (
   const std::shared_ptr<socket_request_reply_state_t> &state_,
   zlink::pipe_t *application_pipe_);

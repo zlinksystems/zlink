@@ -196,7 +196,7 @@ interface ZLinkChannelTransportRuntime {
     packetName: string | undefined,
     message: unknown,
     metadata?: ReadonlyMap<string, string>
-  ): Promise<ZLinkSubmitResult>;
+  ): ZLinkSubmitResult | Promise<ZLinkSubmitResult>;
   request<TReply>(
     channelName: string,
     packetName: string | undefined,
