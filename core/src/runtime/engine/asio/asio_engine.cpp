@@ -113,9 +113,6 @@ void close_gather_body (zlink::msg_t *message_)
 
 const bool asio_trace_on = zlink::asio_stream_fastpath_policy::trace_enabled ();
 
-const bool asio_stream_enable_handler_alloc =
-  zlink::asio_stream_fastpath_policy::enable_handler_alloc ();
-
 const bool asio_stream_enable_read_drain = zlink::asio_stream_fastpath_policy::enable_read_drain ();
 
 const size_t asio_stream_spec_write_budget_bytes =
@@ -178,8 +175,6 @@ zlink::asio_engine_t::asio_engine_t (fd_t fd_,
     //  _pipeline.read_buffer is allocated lazily on the first handshake
     //  read (see start_async_read/speculative_read). Raw engines create
     //  their decoder at plug time and never use it.
-    _connection_facade.callback_guard =
-      std::make_shared<connection_facade_t::callback_guard_t> ();
     _pipeline.stream_decoder_read_target_size =
       zlink::asio_stream_fastpath_policy::decoder_initial_read_target (options_);
     _pipeline.stream_decoder_read_target_max =
@@ -276,6 +271,51 @@ void zlink::asio_engine_t::plug (io_thread_t *io_thread_, session_base_t *sessio
     plug_internal ();
 }
 
+bool zlink::asio_engine_t::begin_async_operation ()
+{
+    if (_connection_facade.terminating)
+        return false;
+    ++_connection_facade.in_flight_ops;
+    return true;
+}
+
+bool zlink::asio_engine_t::finish_async_operation ()
+{
+    zlink_assert (_connection_facade.in_flight_ops > 0);
+    --_connection_facade.in_flight_ops;
+    if (!_connection_facade.terminating)
+        return true;
+    maybe_schedule_destroy ();
+    return false;
+}
+
+void zlink::asio_engine_t::on_handshake_callback (void *ctx,
+                                                  const boost::system::error_code &ec,
+                                                  std::size_t)
+{
+    asio_engine_t *const self = static_cast<asio_engine_t *> (ctx);
+    if (self->finish_async_operation ())
+        self->on_transport_handshake (ec);
+}
+
+void zlink::asio_engine_t::on_read_callback (void *ctx,
+                                             const boost::system::error_code &ec,
+                                             std::size_t bytes)
+{
+    asio_engine_t *const self = static_cast<asio_engine_t *> (ctx);
+    if (self->finish_async_operation ())
+        self->on_read_complete (ec, bytes);
+}
+
+void zlink::asio_engine_t::on_write_callback (void *ctx,
+                                              const boost::system::error_code &ec,
+                                              std::size_t bytes)
+{
+    asio_engine_t *const self = static_cast<asio_engine_t *> (ctx);
+    if (self->finish_async_operation ())
+        self->on_write_complete (ec, bytes);
+}
+
 void zlink::asio_engine_t::start_transport_handshake ()
 {
     ENGINE_DBG ("start_transport_handshake");
@@ -285,30 +325,11 @@ void zlink::asio_engine_t::start_transport_handshake ()
         set_handshake_timer ();
 
     const int handshake_type = _endpoint_uri_pair.local_type == endpoint_type_connect ? 0 : 1;
-    const std::weak_ptr<connection_facade_t::callback_guard_t> callback_guard =
-      _connection_facade.callback_guard;
-
-    const bool use_stream_handler_alloc =
-      _options.type == ZLINK_CORE_SOCKET_STREAM && asio_stream_enable_handler_alloc;
-    if (use_stream_handler_alloc) {
-        _transport_adapter.transport->async_handshake (
-          handshake_type,
-          make_custom_alloc_handler (
-            _stream_handshake_handler_allocator,
-            [this, callback_guard] (const boost::system::error_code &ec, std::size_t) {
-                if (callback_guard.expired ())
-                    return;
-                on_transport_handshake (ec);
-            }));
-    } else {
-        _transport_adapter.transport->async_handshake (
-          handshake_type,
-          [this, callback_guard] (const boost::system::error_code &ec, std::size_t) {
-              if (callback_guard.expired ())
-                  return;
-              on_transport_handshake (ec);
-          });
-    }
+    if (!begin_async_operation ())
+        return;
+    _transport_adapter.transport->async_handshake (
+      handshake_type,
+      i_asio_transport::completion_callback_t (&asio_engine_t::on_handshake_callback, this));
 }
 
 void zlink::asio_engine_t::on_transport_handshake (const boost::system::error_code &ec)
@@ -317,9 +338,6 @@ void zlink::asio_engine_t::on_transport_handshake (const boost::system::error_co
                 _connection_facade.terminating);
 
     _pipeline.handshake_pending = false;
-    if (_connection_facade.terminating)
-        return;
-
     if (!_connection_facade.plugged)
         return;
 
@@ -376,7 +394,7 @@ void zlink::asio_engine_t::unplug ()
     //  The decoder may still hold a frame reservation for a partially
     //  received message. That reservation lives inside the session and is
     //  released through a session back-pointer. This engine is deleted later,
-    //  on a posted io_context handler (destroy_after_callbacks), which can run
+    //  on a posted io_context handler (maybe_schedule_destroy), which can run
     //  after the session that owns us has been freed: a terminating session
     //  deletes itself right after calling terminate(). Sever the decoder's
     //  session references now, while the session is guaranteed alive.
@@ -400,7 +418,6 @@ void zlink::asio_engine_t::terminate ()
 
     //  Mark as terminating to prevent callbacks from processing
     _connection_facade.terminating = true;
-    _connection_facade.callback_guard.reset ();
 
     emit_disconnected (
       _connection_facade.socket && _connection_facade.socket->is_ctx_terminated ()
@@ -408,10 +425,9 @@ void zlink::asio_engine_t::terminate ()
         : ZLINK_DISCONNECT_UNKNOWN);
     unplug ();
 
-    //  Avoid re-entrant poll() during teardown: SSL/WebSocket callbacks can still
-    //  be completing while close() is in progress. Let io_context serialize final
-    //  callbacks and delete on its queue.
-    destroy_after_callbacks ();
+    //  Wait for all in-flight transport/timer callbacks to drain before
+    //  posting release_heap_owned(this) on io_context.
+    maybe_schedule_destroy ();
 }
 
 bool zlink::asio_engine_t::build_gather_header (const msg_t &msg_,
@@ -491,30 +507,11 @@ void zlink::asio_engine_t::start_async_read ()
     _pipeline.last_read_request_size = read_size;
 
     ENGINE_DBG ("start_async_read: reading up to %zu bytes", read_size);
-    if (_transport_adapter.transport) {
-        const std::weak_ptr<connection_facade_t::callback_guard_t> callback_guard =
-          _connection_facade.callback_guard;
-        const bool use_stream_handler_alloc =
-          _options.type == ZLINK_CORE_SOCKET_STREAM && asio_stream_enable_handler_alloc;
-        if (use_stream_handler_alloc) {
-            _transport_adapter.transport->async_read_some (
-              _pipeline.read_buffer_ptr, read_size,
-              make_custom_alloc_handler (
-                _stream_read_handler_allocator,
-                [this, callback_guard] (const boost::system::error_code &ec, std::size_t bytes) {
-                    if (callback_guard.expired ())
-                        return;
-                    on_read_complete (ec, bytes);
-                }));
-        } else {
-            _transport_adapter.transport->async_read_some (
-              _pipeline.read_buffer_ptr, read_size,
-              [this, callback_guard] (const boost::system::error_code &ec, std::size_t bytes) {
-                  if (callback_guard.expired ())
-                      return;
-                  on_read_complete (ec, bytes);
-              });
-        }
+    if (_transport_adapter.transport && begin_async_operation ()) {
+        _transport_adapter.transport->async_read_some (
+          _pipeline.read_buffer_ptr, read_size,
+          i_asio_transport::completion_callback_t (&asio_engine_t::on_read_callback, this,
+                                                   &_read_handler_allocator));
     }
 }
 
@@ -675,30 +672,11 @@ void zlink::asio_engine_t::start_async_write ()
     _pipeline.write_pending = true;
     _pipeline.async_zero_copy = true;
 
-    if (_transport_adapter.transport) {
-        const std::weak_ptr<connection_facade_t::callback_guard_t> callback_guard =
-          _connection_facade.callback_guard;
-        const bool use_stream_handler_alloc =
-          _options.type == ZLINK_CORE_SOCKET_STREAM && asio_stream_enable_handler_alloc;
-        if (use_stream_handler_alloc) {
-            _transport_adapter.transport->async_write_some (
-              _outpos, _outsize,
-              make_custom_alloc_handler (
-                _stream_write_handler_allocator,
-                [this, callback_guard] (const boost::system::error_code &ec, std::size_t bytes) {
-                    if (callback_guard.expired ())
-                        return;
-                    on_write_complete (ec, bytes);
-                }));
-        } else {
-            _transport_adapter.transport->async_write_some (
-              _outpos, _outsize,
-              [this, callback_guard] (const boost::system::error_code &ec, std::size_t bytes) {
-                  if (callback_guard.expired ())
-                      return;
-                  on_write_complete (ec, bytes);
-              });
-        }
+    if (_transport_adapter.transport && begin_async_operation ()) {
+        _transport_adapter.transport->async_write_some (
+          _outpos, _outsize,
+          i_asio_transport::completion_callback_t (&asio_engine_t::on_write_callback, this,
+                                                   &_write_handler_allocator));
     }
 }
 
@@ -754,8 +732,7 @@ bool zlink::asio_engine_t::prepare_gather_output ()
     return true;
 }
 
-void zlink::asio_engine_t::start_async_gather_write (
-  const std::shared_ptr<msg_t> &body_owner_)
+void zlink::asio_engine_t::start_async_gather_write ()
 {
     zlink_assert (_pipeline.async_gather);
     zlink_assert (!_pipeline.write_pending);
@@ -766,8 +743,6 @@ void zlink::asio_engine_t::start_async_gather_write (
     _pipeline.write_pending = true;
     _pipeline.async_zero_copy = false;
 
-    const std::weak_ptr<connection_facade_t::callback_guard_t> callback_guard =
-      _connection_facade.callback_guard;
     std::array<boost::asio::const_buffer, 3> buffers;
     size_t buffer_count = 0;
     if (split_offset == bounded_gather_no_prefix) {
@@ -790,14 +765,12 @@ void zlink::asio_engine_t::start_async_gather_write (
         buffers[buffer_count++] = boost::asio::buffer (
           _pipeline.gather_body, _pipeline.gather_body_size);
     }
+    if (!begin_async_operation ())
+        return;
     _transport_adapter.transport->async_writev (
       buffers.data (), buffer_count,
-      [this, callback_guard, body_owner_] (const boost::system::error_code &ec,
-                                           std::size_t bytes) {
-          if (callback_guard.expired ())
-              return;
-          on_write_complete (ec, bytes);
-      });
+      i_asio_transport::completion_callback_t (&asio_engine_t::on_write_callback, this,
+                                               &_write_handler_allocator));
 }
 
 void zlink::asio_engine_t::finish_gather_output ()
@@ -815,6 +788,7 @@ void zlink::asio_engine_t::finish_gather_output ()
       pending_body ? bounded_gather_pending_body : 0;
     _pipeline.gather_body = NULL;
     _pipeline.gather_body_size = 0;
+    _pipeline.gather_body_owner.reset ();
     _outpos = NULL;
     _outsize = 0;
 
@@ -887,7 +861,7 @@ void zlink::asio_engine_t::on_read_complete (const boost::system::error_code &ec
                 _input_stop_reason != input_running);
 
     //  A terminal error waits for the current output before closing input.
-    if (_connection_facade.terminating || _deferred_terminal_error)
+    if (_deferred_terminal_error)
         return;
 
     if (!_connection_facade.plugged)
@@ -1038,10 +1012,6 @@ void zlink::asio_engine_t::on_write_complete (const boost::system::error_code &e
     ENGINE_DBG ("on_write_complete: ec=%s, bytes=%zu, terminating=%d", ec.message ().c_str (),
                 bytes_transferred, _connection_facade.terminating);
 
-    //  If terminating, just return - terminate() is draining handlers
-    if (_connection_facade.terminating)
-        return;
-
     if (!_connection_facade.plugged)
         return;
 
@@ -1071,32 +1041,12 @@ void zlink::asio_engine_t::on_write_complete (const boost::system::error_code &e
 
         if (_outsize > 0) {
             _pipeline.write_pending = true;
-            if (_transport_adapter.transport) {
-                const std::weak_ptr<connection_facade_t::callback_guard_t> callback_guard =
-                  _connection_facade.callback_guard;
-                const bool use_stream_handler_alloc =
-                  _options.type == ZLINK_CORE_SOCKET_STREAM && asio_stream_enable_handler_alloc;
-                if (use_stream_handler_alloc) {
-                    _transport_adapter.transport->async_write_some (
-                      _outpos, _outsize,
-                      make_custom_alloc_handler (
-                        _stream_write_handler_allocator,
-                        [this, callback_guard] (const boost::system::error_code &wec,
-                                                std::size_t bytes) {
-                            if (callback_guard.expired ())
-                                return;
-                            on_write_complete (wec, bytes);
-                        }));
-                } else {
-                    _transport_adapter.transport->async_write_some (
-                      _outpos, _outsize,
-                      [this, callback_guard] (const boost::system::error_code &wec,
-                                              std::size_t bytes) {
-                          if (callback_guard.expired ())
-                              return;
-                          on_write_complete (wec, bytes);
-                      });
-                }
+            if (_transport_adapter.transport && begin_async_operation ()) {
+                _transport_adapter.transport->async_write_some (
+                  _outpos, _outsize,
+                  i_asio_transport::completion_callback_t (&asio_engine_t::on_write_callback,
+                                                           this,
+                                                           &_write_handler_allocator));
             }
             return;
         }
@@ -1264,7 +1214,6 @@ bool zlink::asio_engine_t::prepare_output_buffer ()
     size_t target_out_batch =
       zlink::asio_stream_fastpath_policy::output_target_batch (*this, _options);
 
-    std::shared_ptr<msg_t> gather_body_owner;
     size_t prepared_size = _outsize;
     bool have_pending_pointer_body =
       _pipeline.gather_split_offset == bounded_gather_pending_body;
@@ -1301,7 +1250,7 @@ bool zlink::asio_engine_t::prepare_output_buffer ()
                 const int rc = owned_message->init ();
                 errno_assert (rc == 0);
                 try {
-                    gather_body_owner = std::shared_ptr<msg_t> (
+                    _pipeline.gather_body_owner = std::shared_ptr<msg_t> (
                       owned_message, &close_gather_body);
                 }
                 catch (const std::bad_alloc &) {
@@ -1311,10 +1260,11 @@ bool zlink::asio_engine_t::prepare_output_buffer ()
             }
         }
 
-        if (gather_body_owner && !_pipeline.async_gather) {
+        if (_pipeline.gather_body_owner && !_pipeline.async_gather) {
             size_t header_size = 0;
             if (!build_gather_header (_pipeline.tx_msg, _pipeline.gather_header,
                                       sizeof (_pipeline.gather_header), header_size)) {
+                _pipeline.gather_body_owner.reset ();
                 _outpos = NULL;
                 _outsize = 0;
                 const int rc = _pipeline.tx_msg.close ();
@@ -1336,10 +1286,10 @@ bool zlink::asio_engine_t::prepare_output_buffer ()
                 _pipeline.gather_split_offset = _outsize;
             }
             _pipeline.gather_header_size = header_size;
-            const int rc = gather_body_owner->move (_pipeline.tx_msg);
+            const int rc = _pipeline.gather_body_owner->move (_pipeline.tx_msg);
             errno_assert (rc == 0);
             _pipeline.gather_body = static_cast<const unsigned char *> (
-              gather_body_owner->data ());
+              _pipeline.gather_body_owner->data ());
             _pipeline.gather_body_size = body_size;
             _pipeline.async_gather = true;
             _output_stopped = false;
@@ -1383,7 +1333,7 @@ bool zlink::asio_engine_t::prepare_output_buffer ()
     maybe_schedule_stream_encoder_growth (prepared_size);
 
     if (_pipeline.async_gather) {
-        start_async_gather_write (gather_body_owner);
+        start_async_gather_write ();
         return true;
     }
 
@@ -1758,7 +1708,6 @@ void zlink::asio_engine_t::error (error_reason_t reason_,
         return;
     _deferred_terminal_error.reset ();
     _connection_facade.terminating = true;
-    _connection_facade.callback_guard.reset ();
 
     zlink_assert (_connection_facade.session);
     session_base_t *const session = _connection_facade.session;
@@ -1815,7 +1764,7 @@ void zlink::asio_engine_t::error (error_reason_t reason_,
     unplug ();
     session->engine_error (!_connection_facade.handshaking, reason_);
 
-    destroy_after_callbacks ();
+    maybe_schedule_destroy ();
 }
 
 void zlink::asio_engine_t::emit_disconnected (uint64_t reason_)
@@ -1834,8 +1783,12 @@ void zlink::asio_engine_t::emit_disconnected (uint64_t reason_)
     }
 }
 
-void zlink::asio_engine_t::destroy_after_callbacks ()
+void zlink::asio_engine_t::maybe_schedule_destroy ()
 {
+    if (_connection_facade.in_flight_ops != 0 || _connection_facade.destroy_posted)
+        return;
+    _connection_facade.destroy_posted = true;
+
     if (_transport_adapter.io_context) {
         boost::asio::post (*_transport_adapter.io_context,
                            [this] () { zlink::release_heap_owned (this); });
@@ -1876,13 +1829,12 @@ void zlink::asio_engine_t::add_timer (int timeout_, int id_)
     }
     _transport_adapter.current_timer_id = id_;
     _transport_adapter.timer->expires_after (std::chrono::milliseconds (timeout_));
+    if (!begin_async_operation ())
+        return;
     _transport_adapter.timer->async_wait (
-      [this, id_,
-       callback_guard = std::weak_ptr<connection_facade_t::callback_guard_t> (
-         _connection_facade.callback_guard)] (const boost::system::error_code &ec) {
-          if (callback_guard.expired ())
-              return;
-          on_timer (id_, ec);
+      [this, id_] (const boost::system::error_code &ec) {
+          if (finish_async_operation ())
+              on_timer (id_, ec);
       });
 }
 
@@ -1902,10 +1854,6 @@ void zlink::asio_engine_t::on_timer (int id_, const boost::system::error_code &e
                 _connection_facade.terminating);
 
     if (ec == boost::asio::error::operation_aborted)
-        return;
-
-    //  If terminating, just return - terminate() is draining handlers
-    if (_connection_facade.terminating)
         return;
 
     if (!_connection_facade.plugged)

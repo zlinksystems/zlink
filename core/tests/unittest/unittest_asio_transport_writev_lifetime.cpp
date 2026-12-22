@@ -110,42 +110,42 @@ void assert_immediate_writev_releases_completion (Transport &transport_,
     boost::asio::io_context io_context;
     TEST_ASSERT_TRUE (transport_.open (io_context, connection_.writer));
 
-    int completion_count = 0;
-    std::size_t completion_bytes = 0;
-    boost::system::error_code completion_error;
-    bool call_returned = false;
-    bool completed_inline = false;
-    std::shared_ptr<int> lifetime (new int (1));
-    const std::weak_ptr<int> weak_lifetime = lifetime;
+    struct completion_ctx_t
+    {
+        int completion_count = 0;
+        std::size_t completion_bytes = 0;
+        boost::system::error_code completion_error;
+        bool call_returned = false;
+        bool completed_inline = false;
+    } ctx;
+
     const unsigned char header = 0x01;
     const unsigned char body = 0x02;
 
-    auto completion = [lifetime, &completion_count, &completion_bytes, &completion_error,
-                       &call_returned,
-                       &completed_inline] (const boost::system::error_code &ec,
-                                           std::size_t bytes) {
-        ++completion_count;
-        completion_bytes = bytes;
-        completion_error = ec;
-        completed_inline = !call_returned;
+    const auto on_complete = [] (void *raw_ctx, const boost::system::error_code &ec,
+                                 std::size_t bytes) {
+        completion_ctx_t *const c = static_cast<completion_ctx_t *> (raw_ctx);
+        ++c->completion_count;
+        c->completion_bytes = bytes;
+        c->completion_error = ec;
+        c->completed_inline = !c->call_returned;
     };
-    lifetime.reset ();
 
     const std::array<boost::asio::const_buffer, 2> buffers = {
       boost::asio::buffer (&header, sizeof (header)),
       boost::asio::buffer (&body, sizeof (body))};
-    transport_.async_writev (buffers.data (), buffers.size (),
-                             std::move (completion));
-    call_returned = true;
+    transport_.async_writev (
+      buffers.data (), buffers.size (),
+      zlink::i_asio_transport::completion_callback_t (on_complete, &ctx));
+    ctx.call_returned = true;
 
-    TEST_ASSERT_EQUAL_INT (1, completion_count);
-    TEST_ASSERT_EQUAL_UINT64 (sizeof (header) + sizeof (body), completion_bytes);
-    TEST_ASSERT_FALSE (completion_error);
-    TEST_ASSERT_TRUE (completed_inline);
-    TEST_ASSERT_TRUE (weak_lifetime.expired ());
+    TEST_ASSERT_EQUAL_INT (1, ctx.completion_count);
+    TEST_ASSERT_EQUAL_UINT64 (sizeof (header) + sizeof (body), ctx.completion_bytes);
+    TEST_ASSERT_FALSE (ctx.completion_error);
+    TEST_ASSERT_TRUE (ctx.completed_inline);
 
     io_context.poll ();
-    TEST_ASSERT_EQUAL_INT (1, completion_count);
+    TEST_ASSERT_EQUAL_INT (1, ctx.completion_count);
 
     transport_.close ();
     TEST_ASSERT_EQUAL_INT (0, close (connection_.reader));
@@ -159,38 +159,40 @@ void assert_pending_writev_releases_completion (Transport &transport_,
     TEST_ASSERT_TRUE (transport_.open (io_context, connection_.writer));
     fill_send_buffer (connection_.writer);
 
-    int completion_count = 0;
-    std::size_t completion_bytes = 0;
-    boost::system::error_code completion_error;
-    std::shared_ptr<int> lifetime (new int (1));
-    const std::weak_ptr<int> weak_lifetime = lifetime;
+    struct completion_ctx_t
+    {
+        int completion_count = 0;
+        std::size_t completion_bytes = 0;
+        boost::system::error_code completion_error;
+    } ctx;
+
     const unsigned char header = 0x01;
     const unsigned char body = 0x02;
+
+    const auto on_complete = [] (void *raw_ctx, const boost::system::error_code &ec,
+                                 std::size_t bytes) {
+        completion_ctx_t *const c = static_cast<completion_ctx_t *> (raw_ctx);
+        ++c->completion_count;
+        c->completion_bytes = bytes;
+        c->completion_error = ec;
+    };
 
     const std::array<boost::asio::const_buffer, 2> buffers = {
       boost::asio::buffer (&header, sizeof (header)),
       boost::asio::buffer (&body, sizeof (body))};
     transport_.async_writev (
       buffers.data (), buffers.size (),
-      [lifetime, &completion_count, &completion_bytes,
-       &completion_error] (const boost::system::error_code &ec, std::size_t bytes) {
-          ++completion_count;
-          completion_bytes = bytes;
-          completion_error = ec;
-      });
-    lifetime.reset ();
+      zlink::i_asio_transport::completion_callback_t (on_complete, &ctx));
 
-    TEST_ASSERT_EQUAL_INT (0, completion_count);
-    TEST_ASSERT_FALSE (weak_lifetime.expired ());
+    TEST_ASSERT_EQUAL_INT (0, ctx.completion_count);
 
     transport_.close ();
     io_context.run ();
 
-    TEST_ASSERT_EQUAL_INT (1, completion_count);
-    TEST_ASSERT_EQUAL_UINT64 (0, completion_bytes);
-    TEST_ASSERT_TRUE (completion_error == boost::asio::error::operation_aborted
-                      || completion_error == boost::asio::error::bad_descriptor);
-    TEST_ASSERT_TRUE (weak_lifetime.expired ());
+    TEST_ASSERT_EQUAL_INT (1, ctx.completion_count);
+    TEST_ASSERT_EQUAL_UINT64 (0, ctx.completion_bytes);
+    TEST_ASSERT_TRUE (ctx.completion_error == boost::asio::error::operation_aborted
+                      || ctx.completion_error == boost::asio::error::bad_descriptor);
     TEST_ASSERT_EQUAL_INT (0, close (connection_.reader));
 }
 }

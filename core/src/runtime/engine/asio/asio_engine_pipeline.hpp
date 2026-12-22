@@ -5,6 +5,7 @@
 
 #include "core/msg.hpp"
 
+#include <memory>
 #include <vector>
 
 namespace zlink
@@ -50,6 +51,7 @@ struct asio_engine_pipeline_t
     size_t gather_split_offset;
     const unsigned char *gather_body;
     size_t gather_body_size;
+    std::shared_ptr<msg_t> gather_body_owner;
     unsigned char *read_buffer_ptr;
     size_t last_read_request_size;
     size_t stream_decoder_read_target_size;

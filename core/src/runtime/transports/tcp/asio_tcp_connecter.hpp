@@ -78,9 +78,6 @@ class asio_tcp_connecter_t ZLINK_FINAL : public own_t, public io_object_t
     //  Close the socket
     void close ();
 
-    //  Reference to the io_context from asio_poller
-    boost::asio::io_context &_io_context;
-
     //  The ASIO socket for connecting
     boost::asio::ip::tcp::socket _socket;
 
@@ -108,14 +105,9 @@ class asio_tcp_connecter_t ZLINK_FINAL : public own_t, public io_object_t
     bool _reconnect_timer_started;
     bool _connect_timer_started;
 
-    //  True iff an async_connect is in progress
+    //  True from async_connect until its completion callback runs, even after
+    //  the socket is closed
     bool _connecting;
-
-    //  True if process_term has been called
-    bool _terminating;
-
-    //  Linger value saved from process_term for deferred termination
-    int _linger;
 
     //  Current reconnect ivl, updated for backoff strategy
     int _current_reconnect_ivl;

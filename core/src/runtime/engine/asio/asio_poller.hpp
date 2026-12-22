@@ -94,7 +94,8 @@ class asio_poller_t ZLINK_FINAL : public worker_poller_base_t
     //  The Asio io_context that drives the event loop
     boost::asio::io_context _io_context;
 
-    //  Work guard to keep io_context running even when no handlers are pending
+    //  Keeps io_context running while no handler is pending. loop() releases it
+    //  after stop() to run the remaining handlers.
     boost::asio::executor_work_guard<boost::asio::io_context::executor_type> _work_guard;
 
     //  List of retired event sources (to be deleted after loop iteration)

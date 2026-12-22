@@ -58,18 +58,18 @@ class ws_transport_t : public i_asio_transport
 
     void async_read_some (unsigned char *buffer,
                           std::size_t buffer_size,
-                          completion_handler_t handler) ZLINK_OVERRIDE;
+                          completion_callback_t handler) ZLINK_OVERRIDE;
 
     std::size_t read_some (std::uint8_t *buffer, std::size_t len) ZLINK_OVERRIDE;
     bool has_message_boundaries () const ZLINK_OVERRIDE { return true; }
     bool read_message_binary () const ZLINK_OVERRIDE
     {
-        return ws_transport_common_internal::read_message_binary (_connection);
+        return ws_transport_common_internal::read_message_binary (_connection.get ());
     }
 
     void async_write_some (const unsigned char *buffer,
                            std::size_t buffer_size,
-                           completion_handler_t handler) ZLINK_OVERRIDE;
+                           completion_callback_t handler) ZLINK_OVERRIDE;
 
     std::size_t write_some (const std::uint8_t *data, std::size_t len) ZLINK_OVERRIDE;
 
@@ -79,14 +79,14 @@ class ws_transport_t : public i_asio_transport
     {
         return ZLINK_CONNECTION_STAGE_WEBSOCKET;
     }
-    void async_handshake (int handshake_type, completion_handler_t handler) ZLINK_OVERRIDE;
+    void async_handshake (int handshake_type, completion_callback_t handler) ZLINK_OVERRIDE;
     bool supports_speculative_write () const ZLINK_OVERRIDE { return false; }
     // STREAM 64 KiB echo relies on this capability to avoid copying the body
     // through the encoder batch buffer. Keep it aligned with async_writev().
     bool supports_gather_write () const ZLINK_OVERRIDE { return true; }
     void async_writev (const boost::asio::const_buffer *buffers,
                        std::size_t buffer_count,
-                       completion_handler_t handler) ZLINK_OVERRIDE;
+                       completion_callback_t handler) ZLINK_OVERRIDE;
     bool is_encrypted () const ZLINK_OVERRIDE { return false; }
     const char *name () const ZLINK_OVERRIDE { return "ws"; }
 
@@ -117,9 +117,9 @@ class ws_transport_t : public i_asio_transport
     std::string _path;
     std::string _host;
     //  The Beast stream and boundary snapshot are one connection generation.
-    //  Async callbacks retain this aggregate after close() without a second
-    //  allocation or reference-count operation.
-    std::shared_ptr<connection_generation_t> _connection;
+    //  It stays until this transport is destroyed because pending operations
+    //  still use it after close().
+    std::unique_ptr<connection_generation_t> _connection;
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (ws_transport_t)
 };

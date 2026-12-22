@@ -7,6 +7,8 @@
 #include <utils/ip.hpp>
 
 #include <boost/asio.hpp>
+#include <chrono>
+#include <memory>
 #include <unity.h>
 
 void setUp ()
@@ -155,6 +157,33 @@ void test_stop_drains_queued_handlers ()
     TEST_ASSERT_TRUE (nested);
 }
 
+void test_stop_waits_for_operations_that_complete_later ()
+{
+    zlink::thread_ctx_t thread_ctx;
+    bool completed = false;
+    bool posted_by_completion = false;
+    {
+        zlink::poller_t poller (thread_ctx);
+        boost::asio::io_context &io = poller.get_io_context ();
+        //  The timer stands for a cancelled operation whose completion the OS
+        //  delivers after stop(). Its handler owns it.
+        const std::shared_ptr<boost::asio::steady_timer> late =
+          std::make_shared<boost::asio::steady_timer> (io);
+        boost::asio::post (io, [&, late] () {
+            late->expires_after (std::chrono::milliseconds (50));
+            late->async_wait ([&, late] (const boost::system::error_code &ec) {
+                completed = !ec;
+                boost::asio::post (io, [&] () { posted_by_completion = true; });
+            });
+            poller.stop ();
+        });
+        poller.start ();
+        // The destructor joins the worker before the results are read.
+    }
+    TEST_ASSERT_TRUE (completed);
+    TEST_ASSERT_TRUE (posted_by_completion);
+}
+
 int main (void)
 {
     UNITY_BEGIN ();
@@ -164,6 +193,7 @@ int main (void)
 
     RUN_TEST (test_create);
     RUN_TEST (test_stop_drains_queued_handlers);
+    RUN_TEST (test_stop_waits_for_operations_that_complete_later);
     RUN_TEST (test_add_fd_and_start_and_receive_data);
 
     zlink::shutdown_network ();

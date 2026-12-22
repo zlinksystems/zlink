@@ -158,20 +158,28 @@ struct contract_zmp_transport_state_t
         messages (messages_),
         encrypted (encrypted_),
         hold_writes (false),
+        defer_read_abort (false),
+        destroyed (0),
         sync_write_attempts (0),
         read_buffer (NULL),
         read_capacity (0)
     {
     }
     boost::asio::io_context *io;
-    bool opened, messages, encrypted, hold_writes;
+    bool opened, messages, encrypted, hold_writes, defer_read_abort;
+    //  The engine deletes its transport from its destructor, so this counts
+    //  engine deletions.
+    size_t destroyed;
     size_t sync_write_attempts;
     unsigned char *read_buffer;
     size_t read_capacity;
-    zlink::i_asio_transport::completion_handler_t read_handler;
+    zlink::i_asio_transport::completion_callback_t read_handler;
     std::deque<std::vector<unsigned char>> incoming, outgoing;
     std::deque<size_t> outgoing_buffer_counts;
-    std::deque<std::pair<zlink::i_asio_transport::completion_handler_t, size_t>> writes;
+    //  The buffers of the last async_writev(), as a real transport would keep
+    //  referencing them until it completes.
+    std::vector<boost::asio::const_buffer> writev_buffers;
+    std::deque<std::pair<zlink::i_asio_transport::completion_callback_t, size_t>> writes;
 
     void deliver ()
     {
@@ -184,8 +192,8 @@ struct contract_zmp_transport_state_t
         front.erase (front.begin (), front.begin () + size);
         if (front.empty ())
             incoming.pop_front ();
-        zlink::i_asio_transport::completion_handler_t handler = read_handler;
-        read_handler = zlink::i_asio_transport::completion_handler_t ();
+        const zlink::i_asio_transport::completion_callback_t handler = read_handler;
+        read_handler = zlink::i_asio_transport::completion_callback_t ();
         boost::asio::post (*io, [handler, size] { handler (boost::system::error_code (), size); });
     }
     void feed (const std::vector<unsigned char> &bytes_)
@@ -197,7 +205,7 @@ struct contract_zmp_transport_state_t
     void drain_writes ()
     {
         while (!writes.empty ()) {
-            const std::pair<zlink::i_asio_transport::completion_handler_t, size_t> next =
+            const std::pair<zlink::i_asio_transport::completion_callback_t, size_t> next =
               writes.front ();
             writes.pop_front ();
             boost::asio::post (*io,
@@ -251,6 +259,7 @@ class contract_zmp_transport_t : public zlink::i_asio_transport
         state (state_)
     {
     }
+    ~contract_zmp_transport_t () ZLINK_OVERRIDE { ++state->destroyed; }
     bool open (boost::asio::io_context &io_, zlink::fd_t) ZLINK_OVERRIDE
     {
         state->io = &io_;
@@ -261,12 +270,26 @@ class contract_zmp_transport_t : public zlink::i_asio_transport
     void close () ZLINK_OVERRIDE
     {
         state->opened = false;
-        state->read_handler = completion_handler_t ();
-        state->writes.clear ();
+        const completion_callback_t pending_read = state->read_handler;
+        state->read_handler = completion_callback_t ();
+        if (pending_read && !state->defer_read_abort && state->io) {
+            boost::asio::post (*state->io, [pending_read] {
+                pending_read (boost::asio::error::operation_aborted, 0);
+            });
+        }
+        while (!state->writes.empty ()) {
+            const completion_callback_t pending_write = state->writes.front ().first;
+            state->writes.pop_front ();
+            if (pending_write && state->io) {
+                boost::asio::post (*state->io, [pending_write] {
+                    pending_write (boost::asio::error::operation_aborted, 0);
+                });
+            }
+        }
     }
     void async_read_some (unsigned char *buffer_,
                           size_t size_,
-                          completion_handler_t handler_) ZLINK_OVERRIDE
+                          completion_callback_t handler_) ZLINK_OVERRIDE
     {
         TEST_ASSERT_FALSE (bool (state->read_handler));
         state->read_buffer = buffer_;
@@ -286,7 +309,7 @@ class contract_zmp_transport_t : public zlink::i_asio_transport
     const char *name () const ZLINK_OVERRIDE { return "unit-memory"; }
     void async_write_some (const unsigned char *buffer_,
                            size_t size_,
-                           completion_handler_t handler_) ZLINK_OVERRIDE
+                           completion_callback_t handler_) ZLINK_OVERRIDE
     {
         state->outgoing.push_back (std::vector<unsigned char> (buffer_, buffer_ + size_));
         state->outgoing_buffer_counts.push_back (1);
@@ -296,7 +319,7 @@ class contract_zmp_transport_t : public zlink::i_asio_transport
     }
     void async_writev (const boost::asio::const_buffer *buffers_,
                        size_t buffer_count_,
-                       completion_handler_t handler_) ZLINK_OVERRIDE
+                       completion_callback_t handler_) ZLINK_OVERRIDE
     {
         std::vector<unsigned char> bytes;
         for (size_t i = 0; i != buffer_count_; ++i) {
@@ -306,6 +329,7 @@ class contract_zmp_transport_t : public zlink::i_asio_transport
         }
         state->outgoing.push_back (bytes);
         state->outgoing_buffer_counts.push_back (buffer_count_);
+        state->writev_buffers.assign (buffers_, buffers_ + buffer_count_);
         state->writes.push_back (std::make_pair (handler_, bytes.size ()));
         if (!state->hold_writes)
             state->drain_writes ();
@@ -381,7 +405,8 @@ struct contract_zmp_engine_t
                            bool messages_ = false,
                            bool encrypted_ = false,
                            size_t out_batch_size_ = 0,
-                           bool hold_initial_writes_ = false) :
+                           bool hold_initial_writes_ = false,
+                           int handshake_ivl_ = 0) :
         core (as_socket_handle (socket_).socket),
         io (zlink::ctx_termination_test_access_t::make_fixture_io (core->get_ctx ())),
         state (new contract_zmp_transport_state_t (messages_, encrypted_)),
@@ -394,7 +419,7 @@ struct contract_zmp_engine_t
         zlink::options_t options = zlink::session_termination_test_access_t::options_for (core);
         if (out_batch_size_ != 0)
             options.out_batch_size = static_cast<int> (out_batch_size_);
-        options.handshake_ivl = 0;
+        options.handshake_ivl = handshake_ivl_;
         options.linger.store (0);
         options.transport_pair_initiator = false;
         session = new contract_zmp_session_t (io.get (), core, options, &alive);
