@@ -1129,6 +1129,7 @@ static void finish_quic(connection *io, client_state *client, int result,
         result == NGTCP2_ERR_DROP_CONN || result == NGTCP2_ERR_HANDSHAKE_TIMEOUT)
         return;
 
+    const bool handshake_completed = ngtcp2_conn_get_handshake_completed2(io->quic);
     ngtcp2_duration period = 3 * ngtcp2_conn_get_pto2(io->quic);
     ngtcp2_tstamp end = quic_platform_monotonic_ns() + period;
     io->pending = 0;
@@ -1155,13 +1156,21 @@ static void finish_quic(connection *io, client_state *client, int result,
 
     /* Ignore inbound traffic in closing and draining. Only the last close
      * packet can still be pending on the nonblocking UDP socket. */
-    while (quic_platform_monotonic_ns() < end) {
+    for (;;) {
         if (io->pending) {
             if (send_pending(io) != 0)
                 io->pending = 0;
             else if (!io->pending)
                 end = quic_platform_monotonic_ns() + period;
         }
+        /* RFC 9000 section 10.2: endpoints "able to close the UDP socket, MAY end these
+         * states earlier". The caller closes this attempt's socket on return, so only a
+         * live handle whose handshake completed waits for the period. */
+        quic_platform_mutex_lock(&client->mutex);
+        const bool wait = handshake_completed && !client->retired;
+        quic_platform_mutex_unlock(&client->mutex);
+        if (!wait || quic_platform_monotonic_ns() >= end)
+            return;
         quic_platform_udp_wait udp = {
             .socket = io->pending ? io->udp : QUIC_PLATFORM_INVALID_SOCKET,
             .want_write = true

@@ -16,6 +16,7 @@
 #include <array>
 #include <chrono>
 #include <cstdlib>
+#include <deque>
 #include <thread>
 #include <vector>
 
@@ -471,6 +472,7 @@ class ack_gate_t
     }
 
     std::atomic<bool> block{false};
+    std::atomic<int> return_delay_ms{0};
     std::atomic<unsigned> withheld{0}, errors{0};
     std::atomic<size_t> forwarded_client_bytes{0};
 
@@ -479,7 +481,13 @@ class ack_gate_t
     {
         sockaddr_in client_address = {};
         std::array<uint8_t, 65536> datagram;
+        std::deque<std::pair<clock_type::time_point, bytes_t>> delayed;
         while (!stop) {
+            for (; !delayed.empty () && delayed.front ().first <= clock_type::now ();
+                 delayed.pop_front ()) {
+                const auto &bytes = delayed.front ().second;
+                forward (client_address, bytes.data (), bytes.size ());
+            }
             pollfd ready = {fd, POLLIN, 0};
             const int count = ::poll (&ready, 1, 10);
             if (count <= 0) {
@@ -501,16 +509,28 @@ class ack_gate_t
                 ++withheld;
                 continue;
             }
+            if (from_server && return_delay_ms) {
+                delayed.emplace_back (
+                  clock_type::now () + std::chrono::milliseconds (return_delay_ms),
+                  bytes_t (datagram.begin (), datagram.begin () + bytes));
+                continue;
+            }
             if (!from_server)
                 client_address = source;
-            const auto &target = from_server ? client_address : server_address;
-            if (sendto (fd, datagram.data (), bytes, 0,
-                        reinterpret_cast<const sockaddr *> (&target), sizeof target)
-                != bytes)
-                ++errors;
-            else if (!from_server)
+            if (forward (from_server ? client_address : server_address, datagram.data (), bytes)
+                && !from_server)
                 forwarded_client_bytes += bytes;
         }
+    }
+
+    bool forward (const sockaddr_in &target_, const uint8_t *data_, size_t size_)
+    {
+        const bool sent = sendto (fd, data_, size_, 0,
+                                  reinterpret_cast<const sockaddr *> (&target_), sizeof target_)
+                          == static_cast<ssize_t> (size_);
+        if (!sent)
+            ++errors;
+        return sent;
     }
 
     int fd;
@@ -535,6 +555,34 @@ uint16_t start_ack_gate (uint16_t server_port_)
     TEST_ASSERT_SUCCESS_ERRNO (getsockname (fd, reinterpret_cast<sockaddr *> (&address), &length));
     ack_gate.reset (new ack_gate_t (fd, server_address));
     return ntohs (address.sin_port);
+}
+
+void test_destroy_ends_closing_period ()
+{
+    const auto port = start_ack_gate (bind_core_listener ());
+    // A 600 ms RTT keeps the PTO above 1 s (RTT + 4 * variance), so the closing
+    // period of the completed connection lasts more than 3 s.
+    ack_gate->return_delay_ms = 600;
+    connect_client (port, nullptr, certificates.ca_cert.c_str ());
+    // The connection is only a precondition, so wait for its outcome: the
+    // module reports one within its 30 s handshake deadline.
+    constexpr int connect_outcome_wait_ms = 35000;
+    auto connected = wait_for_client_event (client, connect_outcome_wait_ms, false).event;
+    TEST_ASSERT_EQUAL_INT (ZLINK_QUIC_CONNECTED, connected.type);
+    zlink_quic_event_release (&connected);
+    wait_for_server_event (monitor, ZLINK_EVENT_CONNECTION_READY, connect_outcome_wait_ms, true);
+    TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_close (client));
+    TEST_ASSERT_EQUAL_INT_MESSAGE (0, zlink_quic_client_wait (client, 200),
+                                   "A completed connection skipped its closing period");
+
+    const auto started = clock_type::now ();
+    zlink_quic_client_destroy (&client);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
+      clock_type::now () - started).count ();
+    printf ("destroy during closing period elapsed_ms=%lld\n", static_cast<long long> (elapsed));
+    // Half of the shortest period separates waiting for its end from not waiting.
+    TEST_ASSERT_LESS_THAN_INT64 (1500, elapsed);
+    next_server_event (ZLINK_EVENT_DISCONNECTED, true);
 }
 
 void observe_real_congestion ()
@@ -1226,6 +1274,10 @@ int main (int argc, char **argv)
         RUN_TEST (observe_real_congestion);
         return UNITY_END ();
     }
+    if (argc == 2 && strcmp (argv[1], "--closing-period") == 0) {
+        RUN_TEST (test_destroy_ends_closing_period);
+        return UNITY_END ();
+    }
 #endif
     if (argc == 2) {
         if (strcmp (argv[1], "--rss") == 0) {
@@ -1252,6 +1304,7 @@ int main (int argc, char **argv)
     RUN_TEST (test_datagram_replacement);
     RUN_TEST (test_datagram_blocked);
     RUN_TEST (test_datagram_udp_eagain);
+    RUN_TEST (test_destroy_ends_closing_period);
 #endif
     RUN_TEST (test_large_echo);
     RUN_TEST (test_server_read_resumes_client);

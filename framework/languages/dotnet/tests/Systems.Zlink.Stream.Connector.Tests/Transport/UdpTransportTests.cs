@@ -1939,9 +1939,109 @@ public sealed partial class StreamConnectorTests
         }
     }
 
-    private static IZlinkUdpClient CreateNativeQuicClient() =>
+    [NativeUdpClientFact]
+    public async Task UnansweredNativeQuicAttemptDoesNotDelaySecureFallback()
+    {
+        using var certificate = CreateSelfSignedCertificate();
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.ConfigureKestrel(options =>
+            options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(certificate))
+        );
+        await using var app = builder.Build();
+        app.UseWebSockets();
+        app.Map(
+            "/echo",
+            async (HttpContext context) =>
+            {
+                using var socket = await context.WebSockets.AcceptWebSocketAsync();
+                await socket.ReceiveAsync(new byte[1], context.RequestAborted);
+            }
+        );
+        await app.StartAsync();
+        using var silent = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var udpEndpoint = SilentEndpoint(silent);
+
+        foreach (var scheme in new[] { "tls", "wss" })
+        {
+            var secure = new ZlinkStreamConnectorOptions
+            {
+                Endpoint = new UriBuilder(app.Urls.Single())
+                {
+                    Scheme = scheme,
+                    Path = "/echo",
+                }.Uri,
+                SkipServerCertificateValidation = true,
+            };
+            ValueTask<IZlinkStreamConnection> DialSecure(CancellationToken token) =>
+                ZlinkStreamTransportFactory.ConnectAsync(secure, token);
+
+            var started = Stopwatch.StartNew();
+            var connection = await DialSecure(CancellationToken.None);
+            var direct = started.Elapsed;
+            await connection.CloseAsync(CancellationToken.None);
+
+            started.Restart();
+            connection = await ZlinkStreamUdpFallback.ConnectAsync(
+                udpEndpoint,
+                token =>
+                    UdpStreamConnection.ConnectAsync(CreateNativeQuicClient(udpEndpoint), token),
+                [new(secure.Endpoint, DialSecure)],
+                CancellationToken.None,
+                memory: new ZlinkStreamUdpFallback.Memory(() => TimeSpan.Zero)
+            );
+            var fallback = started.Elapsed;
+            await connection.CloseAsync(CancellationToken.None);
+
+            Assert.True(silent.Available > 0);
+            // The UDP head start is 1.5 s. Waiting for the losing attempt's closing period
+            // (3 PTO, about 3 s without a reply) takes at least 4.5 s.
+            Assert.True(
+                fallback < TimeSpan.FromSeconds(4),
+                $"{scheme} direct={direct} fallback={fallback}"
+            );
+        }
+    }
+
+    [NativeUdpClientFact]
+    public async Task NativeQuicCloseAndDisposeDoNotWaitForAnUnansweredHandshake()
+    {
+        // The closing period of an attempt without a reply is 3 PTO, about 3 s.
+        var limit = TimeSpan.FromSeconds(1.5);
+        using var silent = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var endpoint = SilentEndpoint(silent);
+
+        using (var closing = CreateNativeQuicClient(endpoint))
+        {
+            closing.Connect();
+            await silent.ReceiveAsync().WaitAsync(UdpTestTimeout);
+            var waiting = Task.Run(closing.WaitForEvent);
+            var started = Stopwatch.StartNew();
+            closing.Close();
+            Assert.True(await waiting.WaitAsync(UdpTestTimeout));
+            var closed = started.Elapsed;
+            using var entry = closing.Poll();
+            Assert.Equal(ZlinkUdpEventType.Disconnected, entry.Type);
+            Assert.Equal(ZlinkQuicDisconnectReason.ClosedByApp, entry.DisconnectReason);
+            Assert.True(closed < limit, $"close to Disconnected: {closed}");
+        }
+
+        while (silent.Available > 0)
+            await silent.ReceiveAsync();
+        var disposing = CreateNativeQuicClient(endpoint);
+        disposing.Connect();
+        await silent.ReceiveAsync().WaitAsync(UdpTestTimeout);
+        var disposal = Stopwatch.StartNew();
+        // No native call is in flight, so destroy runs on this thread.
+        disposing.Dispose();
+        Assert.True(disposal.Elapsed < limit, $"dispose: {disposal.Elapsed}");
+    }
+
+    private static Uri SilentEndpoint(UdpClient silent) =>
+        new($"udp://127.0.0.1:{((IPEndPoint)silent.Client.LocalEndPoint!).Port}");
+
+    private static IZlinkUdpClient CreateNativeQuicClient(Uri? endpoint = null) =>
         ZlinkUdpNativeClient.Create(
-            new Uri("udp://127.0.0.1:12345"),
+            endpoint ?? new Uri("udp://127.0.0.1:12345"),
             Environment.GetEnvironmentVariable("ZLINK_QUIC_TEST_CA_FILE")
         );
 

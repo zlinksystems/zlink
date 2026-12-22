@@ -700,10 +700,11 @@ static void test_destroy_wakes_event_wait(void)
     CHECK(zlink_quic_client_wait(NULL, 0) == -1 && errno == EFAULT);
 }
 
-static void test_disconnect_once(bool break_wake, bool wait_for_close)
+/* The peer socket receives the client's packets and never answers them. */
+static zlink_quic_client *create_unanswered_client(quic_platform_socket *peer)
 {
     CHECK(quic_platform_network_acquire());
-    quic_platform_socket fd = test_udp_peer(AF_INET);
+    const quic_platform_socket fd = test_udp_peer(AF_INET);
     CHECK(fd != QUIC_PLATFORM_INVALID_SOCKET);
     struct sockaddr_in address = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     CHECK(bind(fd, (struct sockaddr *)&address, sizeof(address)) == 0);
@@ -714,6 +715,14 @@ static void test_disconnect_once(bool break_wake, bool wait_for_close)
     config.port = ntohs(address.sin_port);
     zlink_quic_client *client = zlink_quic_client_create(&config);
     CHECK(client);
+    *peer = fd;
+    return client;
+}
+
+static void test_disconnect_once(bool break_wake, bool wait_for_close)
+{
+    quic_platform_socket fd;
+    zlink_quic_client *client = create_unanswered_client(&fd);
     quic_platform_mutex_lock(&event_mutex);
     unsigned previous = event_count;
     quic_platform_mutex_unlock(&event_mutex);
@@ -754,6 +763,55 @@ static void test_disconnect_once(bool break_wake, bool wait_for_close)
     CHECK(zlink_quic_client_close(client) == 0);
     CHECK(zlink_quic_client_poll(client, &event, 1) == 0);
     zlink_quic_client_destroy(&client);
+    CHECK(test_udp_peer_close(fd) == 0);
+    quic_platform_network_release();
+}
+
+/* Returns the number of datagrams received before the peer stays quiet. */
+static unsigned drain_peer(quic_platform_socket peer, int quiet_ms)
+{
+    unsigned count = 0;
+    char packet[2048];
+    for (; test_udp_peer_ready(peer, quiet_ms); ++count)
+        CHECK(recv(peer, packet, sizeof(packet), 0) > 0);
+    return count;
+}
+
+/* An attempt without a reply has a PTO of about 1 s (RFC 9002 initial RTT of 333 ms),
+ * so its closing period is about 3 s. Half of that separates waiting for the period
+ * from not waiting, and leaves 1.5 s for scheduling. */
+enum { UNANSWERED_SHUTDOWN_LIMIT_MS = 1500 };
+
+static void test_unanswered_shutdown(bool close_first, bool destroy)
+{
+    quic_platform_socket fd;
+    zlink_quic_client *client = create_unanswered_client(&fd);
+    CHECK(zlink_quic_client_connect(client) == 0);
+    CHECK(test_udp_peer_ready(fd, 3000));
+    CHECK(drain_peer(fd, 100) > 0);
+
+    const uint64_t started = quic_platform_monotonic_ns();
+    if (close_first)
+        CHECK(zlink_quic_client_close(client) == 0);
+    if (destroy)
+        zlink_quic_client_destroy(&client);
+    else
+        CHECK(zlink_quic_client_wait(client, 5000) == 1);
+    const unsigned elapsed_ms =
+        (unsigned)((quic_platform_monotonic_ns() - started) / UINT64_C(1000000));
+    printf("unanswered close=%d destroy=%d elapsed_ms=%u\n", close_first, destroy, elapsed_ms);
+    CHECK(elapsed_ms < UNANSWERED_SHUTDOWN_LIMIT_MS);
+    /* The first probe is due only after 1 s, so this is CONNECTION_CLOSE. */
+    CHECK(drain_peer(fd, 100) > 0);
+
+    if (!destroy) {
+        zlink_quic_event event;
+        CHECK(zlink_quic_client_poll(client, &event, 1) == 1);
+        CHECK(event.type == ZLINK_QUIC_DISCONNECTED && event.reason == ZLINK_QUIC_CLOSED_BY_APP);
+        zlink_quic_event_release(&event);
+        CHECK(zlink_quic_client_wait(client, 0) == 0);
+        zlink_quic_client_destroy(&client);
+    }
     CHECK(test_udp_peer_close(fd) == 0);
     quic_platform_network_release();
 }
@@ -945,6 +1003,13 @@ int main(int argc, char **argv)
         test_send_budget_before_wait();
         test_overlapped_wait_keeps_send_budget();
         puts("PASS send budget recovery wakes wait after BUSY");
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--unanswered-shutdown") == 0) {
+        test_unanswered_shutdown(false, true);
+        test_unanswered_shutdown(true, true);
+        test_unanswered_shutdown(true, false);
+        puts("PASS destroy and close of an unanswered attempt skip the closing period");
         return 0;
     }
     if (argc == 2 && strcmp(argv[1], "--race") == 0) {

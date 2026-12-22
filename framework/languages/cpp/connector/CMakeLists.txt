@@ -364,6 +364,12 @@ if(ZLINK_STREAM_CONNECTOR_WITH_QUIC AND
     SKIP_RETURN_CODE 77)
   list(APPEND _connector_quic_tests test_cpp_stream_connector_quic_close_pending
     test_cpp_stream_connector_quic_packet_round_trip)
+  if(ZLINK_STREAM_CONNECTOR_WITH_TLS AND OpenSSL_FOUND AND ZLINK_STREAM_CONNECTOR_WITH_WEBSOCKET)
+    add_test(NAME test_cpp_stream_connector_udp_fallback_unanswered
+      COMMAND test_cpp_stream_connector_quic fallback-unanswered
+        "${_connector_quic_test_cert}" "${_connector_quic_test_key}")
+    list(APPEND _connector_quic_tests test_cpp_stream_connector_udp_fallback_unanswered)
+  endif()
   set_tests_properties(${_connector_quic_tests} PROPERTIES
     LABELS "contract;connector-contract;connector-transport" TIMEOUT 30)
 endif()

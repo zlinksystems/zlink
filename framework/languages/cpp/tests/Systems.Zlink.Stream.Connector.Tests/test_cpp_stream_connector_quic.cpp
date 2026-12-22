@@ -186,45 +186,109 @@ struct message_t
     }
 };
 
+// Core S1 fixture contract: PACKET receive mode, PEM TLS options and an
+// ephemeral bind. A Core build without the QUIC transport cannot bind udp://.
+struct stream_listener_t
+{
+    std::unique_ptr<void, decltype (&zlink_ctx_term)> context{zlink_ctx_new (), &zlink_ctx_term};
+    std::unique_ptr<void, decltype (&zlink_close)> server{nullptr, &zlink_close};
+    std::string endpoint;
+
+    stream_listener_t (const char *cert, const char *key)
+    {
+        require (static_cast<bool> (context), "create Core context");
+        server.reset (zlink_socket (context.get (), ZLINK_SOCKET_STREAM));
+        require (static_cast<bool> (server), "create STREAM listener");
+        const auto mode = ZLINK_STREAM_RECV_MODE_PACKET;
+        const int linger = 0;
+        const int timeout = 2000;
+        require (
+          zlink_set_stream_option (server.get (), ZLINK_STREAM_OPT_RECV_MODE, &mode, sizeof mode)
+            == ZLINK_CONFIG_OK,
+          "set PACKET receive mode");
+        require (zlink_set_option (server.get (), ZLINK_OPT_LINGER, &linger, sizeof linger)
+                     == ZLINK_CONFIG_OK
+                   && zlink_set_option (server.get (), ZLINK_OPT_RCVTIMEO, &timeout, sizeof timeout)
+                        == ZLINK_CONFIG_OK,
+                 "configure STREAM listener lifetime");
+        require (zlink_set_option (server.get (), ZLINK_OPT_TLS_CERT, cert, std::strlen (cert))
+                     == ZLINK_CONFIG_OK
+                   && zlink_set_option (server.get (), ZLINK_OPT_TLS_KEY, key, std::strlen (key))
+                        == ZLINK_CONFIG_OK,
+                 "configure STREAM listener certificate");
+    }
+
+    auto bind (const char *address)
+    {
+        const auto bound = zlink_bind (server.get (), address);
+        if (bound == ZLINK_BIND_OK) {
+            char buffer[256]{};
+            std::size_t length = sizeof buffer;
+            require (zlink_get_option (server.get (), ZLINK_OPT_LAST_ENDPOINT, buffer, &length)
+                       == ZLINK_CONFIG_OK,
+                     "get bound STREAM endpoint");
+            endpoint = buffer;
+        }
+        return bound;
+    }
+};
+
+std::chrono::milliseconds connect_time (const sc::connector_options_t &options)
+{
+    auto client = sc::connector_factory_t::create (options);
+    const auto started = std::chrono::steady_clock::now ();
+    const auto connected = client.connect ();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
+      std::chrono::steady_clock::now () - started);
+    if (!connected)
+        throw std::runtime_error (connected.error ()->message);
+    return elapsed;
+}
+
+void udp_fallback_unanswered (const char *cert, const char *key)
+{
+    // The UDP head start is 1.5 s. Waiting for the losing attempt's closing
+    // period (3 PTO, about 3 s without a reply) takes at least 4.5 s, so 4 s
+    // separates the two and leaves 2.5 s for scheduling.
+    constexpr auto connect_limit = 4000ms;
+    for (const bool tls : {true, false}) {
+        stream_listener_t listener (cert, key);
+        require (listener.bind (tls ? "tls://127.0.0.1:*" : "wss://127.0.0.1:*") == ZLINK_BIND_OK,
+                 "bind secure STREAM listener");
+        sc::connector_options_t options;
+        options.endpoint = listener.endpoint;
+        options.skip_server_certificate_validation = true;
+        options.reconnect.enabled = false;
+        options.connect_timeout = 10s;
+        const auto direct = connect_time (options);
+
+        udp_probe_t probe;
+        options.endpoint = probe.endpoint ();
+        options.ca_certificate_path = cert;
+        options.server_name = "localhost";
+        (tls ? options.fallback_tls_endpoint : options.fallback_wss_endpoint) = listener.endpoint;
+        const auto fallback = connect_time (options);
+        std::cout << (tls ? "tls" : "wss") << " direct_ms=" << direct.count ()
+                  << " fallback_ms=" << fallback.count () << '\n';
+        require (probe.received_initial (), "the connect attempt tried UDP first");
+        require (fallback < connect_limit,
+                 "an unanswered UDP attempt delayed the secure connection");
+    }
+}
+
 int quic_packet_round_trip (const char *cert, const char *key)
 {
-    // Core S1 fixture contract: PACKET receive mode, PEM TLS options and
-    // ephemeral UDP bind. A Core build without the QUIC transport cannot run it.
-    std::unique_ptr<void, decltype (&zlink_ctx_term)> context (zlink_ctx_new (), &zlink_ctx_term);
-    require (static_cast<bool> (context), "create Core context");
-    std::unique_ptr<void, decltype (&zlink_close)> server (
-      zlink_socket (context.get (), ZLINK_SOCKET_STREAM), &zlink_close);
-    require (static_cast<bool> (server), "create STREAM listener");
-    const auto mode = ZLINK_STREAM_RECV_MODE_PACKET;
-    const int linger = 0;
-    const int timeout = 2000;
-    require (zlink_set_stream_option (server.get (), ZLINK_STREAM_OPT_RECV_MODE, &mode, sizeof mode)
-               == ZLINK_CONFIG_OK,
-             "set PACKET receive mode");
-    require (zlink_set_option (server.get (), ZLINK_OPT_LINGER, &linger, sizeof linger)
-                 == ZLINK_CONFIG_OK
-               && zlink_set_option (server.get (), ZLINK_OPT_RCVTIMEO, &timeout, sizeof timeout)
-                    == ZLINK_CONFIG_OK,
-             "configure STREAM listener lifetime");
-    require (zlink_set_option (server.get (), ZLINK_OPT_TLS_CERT, cert, std::strlen (cert))
-                 == ZLINK_CONFIG_OK
-               && zlink_set_option (server.get (), ZLINK_OPT_TLS_KEY, key, std::strlen (key))
-                    == ZLINK_CONFIG_OK,
-             "configure STREAM listener certificate");
-    const auto bound = zlink_bind (server.get (), "udp://127.0.0.1:*");
+    stream_listener_t listener (cert, key);
+    auto &server = listener.server;
+    const auto bound = listener.bind ("udp://127.0.0.1:*");
     if (bound == ZLINK_BIND_NOT_SUPPORTED) {
         std::cout << "Core STREAM QUIC transport is unavailable\n";
         return 77;
     }
     require (bound == ZLINK_BIND_OK, "bind STREAM QUIC listener");
-    char endpoint[256]{};
-    std::size_t length = sizeof endpoint;
-    require (zlink_get_option (server.get (), ZLINK_OPT_LAST_ENDPOINT, endpoint, &length)
-               == ZLINK_CONFIG_OK,
-             "get bound UDP endpoint");
 
     sc::connector_options_t options;
-    options.endpoint = endpoint;
+    options.endpoint = listener.endpoint;
     options.ca_certificate_path = cert;
     options.server_name = "localhost";
     options.reconnect.enabled = false;
@@ -413,6 +477,8 @@ int main (int argc, char **argv)
             quic_missing_pem ();
         else if (argc == 3 && std::string_view (argv[1]) == "close-pending")
             quic_close_pending (argv[2]);
+        else if (argc == 4 && std::string_view (argv[1]) == "fallback-unanswered")
+            udp_fallback_unanswered (argv[2], argv[3]);
         else if (argc == 4 && std::string_view (argv[1]) == "round-trip")
             return quic_packet_round_trip (argv[2], argv[3]);
         else

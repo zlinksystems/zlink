@@ -130,14 +130,16 @@ zlink_quic_submit_result zlink_quic_client_send_unreliable(
     uint16_t header_length, const uint8_t *body, size_t body_size);
 
 /* §5.1 (7, 9): The I/O thread sends CONNECTION_CLOSE and reports
- * DISCONNECTED(CLOSED_BY_APP) after the closing period, also when the attempt
- * had not reported CONNECTED yet. Without an attempt it does nothing. Returns
- * 0, or -1 with errno EFAULT for a released or unknown handle. */
+ * DISCONNECTED(CLOSED_BY_APP), also when the attempt had not reported CONNECTED
+ * yet. Only a connection whose handshake completed waits for the closing period
+ * first. Without an attempt it does nothing. Returns 0, or -1 with errno EFAULT
+ * for a released or unknown handle. */
 int zlink_quic_client_close(zlink_quic_client *client);
 
 /* §5.1 (7, 9): May run on another thread. Waits for in-flight calls, closes
- * an open connection, releases the handle and sets *client to NULL. Handle
- * values are never reused within the process. */
+ * an open connection without waiting for the closing period (or ends one in
+ * progress), releases the handle and sets *client to NULL. Handle values are
+ * never reused within the process. */
 void zlink_quic_client_destroy(zlink_quic_client **client);
 
 /* §5.1 (5, 7, 9): Reads up to max_events queued events and returns the
