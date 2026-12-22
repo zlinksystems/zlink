@@ -936,6 +936,9 @@ baseline과 별도 결과를 만들며, 한 실행에서 언어 하나와 mode �
   시작한다(§4.3).** 동시에 admission을 기다리는 call은 logical stream 수까지 존재한다. Source 전체를 한
   loop로 돌며 call마다 admission을 기다리면 동시 수가 1이 되어, 한쪽만 그렇게 하면 제출 방식의 차이가
   결과에 섞이기 때문이다.
+- **Binding source는 logical stream 수만큼 메시지를 낼 때마다 완료를 한 번 꺼낸다.** 낼 메시지가 없을 때만
+  꺼내면, admission이 바로 끝나는 동안에는 끝난 reply가 Core HWM에 막힐 때까지 쌓여 완료로 세어지지 않는다.
+  메시지마다 꺼내면 그 비용이 binding 쪽에만 더해진다.
 - **Target은 두 측정 모두 받은 operation마다 identity와 전체 payload를 검증하고 request에만 같은
   identity·payload의 echo를 돌려준다.** Request·reply 표현은 §12·§15.2의 `PerfEchoRequest`·`PerfEchoReply`
   JSON이며, binding target은 그 언어 Framework 기본 serializer와 같은 JSON 엔진으로 decode·encode한다.
