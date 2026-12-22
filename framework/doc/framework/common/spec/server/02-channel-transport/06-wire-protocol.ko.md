@@ -492,8 +492,8 @@ Recovery 적용 범위와 caller에게 보이는 결과는
 
 이 절의 recovery는 일반적인 owner-loss reactivation이 아니다. 최초 cold activation이 Ready를
 publish했지만 첫 operation의 terminal completion과 recovery pointer 제거를 끝내지 못한 경우에만,
-authority가 가리키는 동일 target node와 lifecycle generation에서 그 operation을 재개한다. Steady
-`Ready` owner process 종료나 owner lease 만료에는 이 root를 사용하지 않으며, 다른 node를 선택하거나
+authority가 가리키는 동일 target node와 lifecycle generation에서, 그 authority의 owner lease가 유효한 동안 그
+operation을 재개한다. Owner process 종료나 owner lease 만료 뒤에는 이 root로 재개하지 않으며, 다른 node를 선택하거나
 factory를 실행하지 않는다.
 
 ### Missing+Instance intent envelope
@@ -528,7 +528,7 @@ type·descriptor version·deadline과 metadata presence나 parse한 값이 다�
 
 ### Target host의 scan과 recovery
 
-- Target host는 startup 첫 scan과 한 번에 도는 양을 제한한 background scan에서 자신이 소유한 Pending 기록 또는 미완료 최초 operation을 가리키는 Ready Instance activation recovery root를 재개한다. Authority의 target node RID와 lifecycle generation이 현재 host와 정확히 같아야 한다.
+- Target host는 startup 첫 scan과 한 번에 도는 양을 제한한 background scan에서 자신이 소유한 Pending 기록 또는 미완료 최초 operation을 가리키는 Ready Instance activation recovery root를 재개한다. Authority의 target node RID와 lifecycle generation이 현재 host와 정확히 같고, 그 authority에 기록된 owner lease가 유효해야 한다. 같은 host가 새로 얻은 lease는 옛 authority의 재개 근거가 아니다.
 - Scan과 late control record는 object key, object·owner generation과 owner lease로 key를 정한 local barrier 하나로 수렴한다.
 Recovery pointer를 지우기까지의 순서는 다음과 같다.
 
@@ -545,7 +545,7 @@ Recovery pointer를 지우기까지의 순서는 다음과 같다.
   과정인 [Cold activation](../00-foundation/02-glossary.ko.md#cold-activation) recovery 실패는
   local barrier를 seal하고 request를 한 번만 terminal 처리한 뒤 one-way drop event를 기록한다.
 - 그 다음 fence 값이 일치할 때만 지우고, 지운 결과를 다시 읽어 맞추는 순서로 진행한다.
-- Delete 전 process가 종료되면 target scan은 retry-safe factory를 다시 실행할 수 있다.
+- Delete 전 process가 종료되면 그 record는 [Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의 해제를 따른다.
 - `Missing`이 확인되기 전에는 새 activation을 시작하지 않는다.
 
 ### 8.1 User Spot terminal service operation
