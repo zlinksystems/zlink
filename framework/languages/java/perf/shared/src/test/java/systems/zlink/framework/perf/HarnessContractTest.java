@@ -98,22 +98,53 @@ class HarnessContractTest {
     }
 
     @Test
+    void comparisonRequestMatchesFixedJsonLiteral() {
+        var serializer = new systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer();
+        String[] expected = {
+            "{\"runId\":\"run\",\"cellId\":\"cell\",\"resetSeq\":\"0\",\"phase\":\"warmup\",\"clientId\":3,\"sequence\":\"7\",\"correlationId\":\"cell/warmup/3/7\",\"sentTicks\":\"101\",\"clockDomainId\":\"clock\",\"returnSpotId\":null,\"returnChannel\":null,\"payload\":\"AQID\"}",
+            "{\"runId\":\"run\",\"cellId\":\"cell\",\"resetSeq\":\"1\",\"phase\":\"measured\",\"clientId\":3,\"sequence\":\"8\",\"correlationId\":\"cell/measured/3/8\",\"sentTicks\":\"202\",\"clockDomainId\":\"clock\",\"returnSpotId\":null,\"returnChannel\":null,\"payload\":\"AQID\"}"
+        };
+        var reused =
+                new PerfEchoRequest(
+                        "run",
+                        "cell",
+                        "0",
+                        "warmup",
+                        3,
+                        "0",
+                        "cell/warmup/3/0",
+                        "0",
+                        "clock",
+                        null,
+                        null,
+                        "AQID");
+        String[] phases = {"warmup", "measured"};
+        for (int i = 0; i < phases.length; i++) {
+            reused.updatePhase(phases[i], Integer.toString(i));
+            reused.updateOperation(7L + i, 101L * (i + 1));
+            var actual = serializer.serialize(reused).bytes();
+            assertEquals(expected[i], new String(actual, java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
     void comparisonSendSubmitsEveryStreamWhileAdmissionsArePending() throws Exception {
-        var config = config("java", 0, null, 1, 1, "stream-clientserver-comparison", "send");
         var issued = new java.util.concurrent.CountDownLatch(2);
         var admission = new CompletableFuture<Void>();
         var done = new CompletableFuture<Void>();
         var streams = java.util.concurrent.ConcurrentHashMap.<Integer>newKeySet();
-        CompletionLoop.runRequests(
+        CompletionLoop.runComparison(
                 done,
                 2,
-                stream -> {
-                    if (!streams.add(stream)) return java.util.Optional.empty();
+                Long.MAX_VALUE,
+                PerfClock::now,
+                (slot, issuedTicks, sink) -> {
+                    if (!streams.add(slot)) return false;
                     issued.countDown();
-                    return java.util.Optional.of(
-                            new CompletionLoop.Iteration<>(admission, (value, error) -> {}));
-                },
-                config.useComparisonSlots());
+                    admission.whenComplete(
+                            (value, error) -> sink.enqueueAndRelease(slot, () -> {}));
+                    return true;
+                });
         try {
             assertTrue(issued.await(2, java.util.concurrent.TimeUnit.SECONDS));
         } finally {
@@ -712,6 +743,27 @@ class HarnessContractTest {
         assertFalse(measurement.windowContainsTicks(end));
 
         measurement.phaseTask().get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void histogramFirstBucketFastPathMatchesBounds() {
+        long[] boundsNs = Histogram.boundsNsCopy();
+        assertTrue(boundsNs.length > 1);
+        long b0 = boundsNs[0];
+        long[] samples = {0L, b0 - 1, b0, b0 + 1};
+        Histogram histogram = new Histogram();
+        long[] expected = new long[boundsNs.length];
+        for (long sample : samples) {
+            histogram.record(sample);
+            int bucket = sample <= b0 ? 0 : 1;
+            expected[bucket]++;
+        }
+        Map<String, Object> snap = histogram.snapshot();
+        @SuppressWarnings("unchecked")
+        List<String> counts = (List<String>) snap.get("counts");
+        assertEquals(Long.toString(samples.length), snap.get("count"));
+        assertEquals(Long.toString(expected[0]), counts.get(0));
+        assertEquals(Long.toString(expected[1]), counts.get(1));
     }
 
     @Test

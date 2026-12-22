@@ -204,6 +204,7 @@ Shell runner의 옵션 이름과 consumer는 다음과 같다. 미적용 옵션�
 | `--channel-topology` | `routemesh` | `channel-echo-only` bootstrap이 `routemesh`/`clientserver`를 소비; 나머지 S2S Channel은 RouteMesh 고정 |
 | `--codec` | `json`만 수락 | Typed payload 설정 검증과 serializer metadata 기록 |
 | `--package-source` | `published`; `published` 또는 `local` | 공통 runner가 build에 넘기는 참조 방식(§6.5) |
+| `--prebuilt` | 꺼짐 | Role을 빌드하지 않고 이미 빌드한 출력을 실행한다. 빌드 없이 묶음만 푼 측정 장비에서 쓴다. `--package-source local`에서만 허용하고 실행 폴더의 `env.json`에 `prebuilt`로 남긴다 |
 | `--output` | `perf-results/<run-id>` | Writer·공통 runner가 사용하는 run root |
 | `--run-id` | UTC 표기+고유 suffix | 공통 runner가 자원·로그·결과 identity에 사용; `[A-Za-z0-9_-]+` |
 | `--endpoint-config` | 공통 runner 생성 파일 | Standalone client가 읽는 실제 endpoint manifest |
@@ -916,9 +917,11 @@ baseline과 별도 결과를 만들며, 한 실행에서 언어 하나와 mode �
 - **Kotlin의 source와 target은 Kotlin 프로그램이고, 두 process가 같은 Java binding 빌드를 쓴다.**
   Kotlin에는 별도 binding이 없고, Kotlin Framework도 Java Framework core와 Java binding 위에서
   동작하기 때문이다(`zlink-framework-kotlin`의 `api(project(":zlink-framework-core"))`).
-- **Request는 logical stream마다 typed echo 검증이 끝난 뒤 같은 stream에 다음 request를 낸다.**
-  두 측정의 동시 미완료 request 수가 logical stream 수 이하로 같아야 하기 때문이다. 이 셀만
-  §4.3의 "reply를 기다리지 않는다"를 따르지 않는다.
+- **Request는 reply를 기다리지 않고 다음 request를 낸다(§4.3).** Reply를 기다리면 동시 미완료 수가 logical
+  stream 수에 묶여, 처리 능력 대신 harness가 정한 동시 수를 재게 되기 때문이다. 동시 미완료 수는 두
+  측정의 admission과 완료 속도가 정하므로 서로 다를 수 있다. 측정 구간의 최댓값과 시간 가중 평균을 두
+  결과의 `load.inflight.max`와 `load.inflight.mean`에 남긴다. Reply의 identity와 payload는 request마다
+  그 request의 값으로 검증한다(2026-12-19 사용자 결정).
 - **두 측정 모두 `PerfEchoRequest`를 logical stream마다 한 번 만들어 두고, operation마다 `sequence`·
   `correlationId`·`sentTicks`만 바꾼다(phase가 바뀌면 `phase`·`resetSeq`도). 직렬화와 전송은 operation마다
   한다.** 요청 값의 조립(문자열·Base64 payload 복사)은 binding·Framework 계층이 아니라 harness의 비용이고,
@@ -929,10 +932,10 @@ baseline과 별도 결과를 만들며, 한 실행에서 언어 하나와 mode �
   `sequence`의 `correlationId`도 같다. 식별자 길이가 다르면 메시지 크기 차이가 Framework 계층의 비용으로
   섞이기 때문이다. Runner는 binding 결과의 `runId`·`cellId`가 셀과 다르면 측정을 시작하지 않는다.
   `clockDomainId`는 각 process의 clock을 나타내므로 다를 수 있다.
-- **Send는 두 측정 모두 logical stream마다 그 stream의 이전 send admission 뒤에 다음 send를 시작한다
-  (§4.3).** 동시에 admission을 기다리는 send는 logical stream 수까지 존재한다. Source 전체를 한 loop로
-  돌며 send마다 admission을 기다리면 동시 수가 1이 되어, 한쪽만 그렇게 하면 제출 방식의 차이가 결과에
-  섞이기 때문이다.
+- **Request와 send는 두 측정 모두 logical stream마다 그 stream의 이전 call admission 뒤에 다음 call을
+  시작한다(§4.3).** 동시에 admission을 기다리는 call은 logical stream 수까지 존재한다. Source 전체를 한
+  loop로 돌며 call마다 admission을 기다리면 동시 수가 1이 되어, 한쪽만 그렇게 하면 제출 방식의 차이가
+  결과에 섞이기 때문이다.
 - **Target은 두 측정 모두 받은 operation마다 identity와 전체 payload를 검증하고 request에만 같은
   identity·payload의 echo를 돌려준다.** Request·reply 표현은 §12·§15.2의 `PerfEchoRequest`·`PerfEchoReply`
   JSON이며, binding target은 그 언어 Framework 기본 serializer와 같은 JSON 엔진으로 decode·encode한다.

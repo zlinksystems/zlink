@@ -1,6 +1,7 @@
 package systems.zlink.framework.perf;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -9,51 +10,188 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.junit.jupiter.api.Test;
 
 final class CompletionLoopTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void requestStreamBoundary(boolean waitForCompletion) throws Exception {
+    void requestStreamBoundary(boolean perStream) throws Exception {
         CompletableFuture<Void> admission = new CompletableFuture<>();
         CompletableFuture<Void> firstReply = new CompletableFuture<>();
         CompletableFuture<Void> secondReply = new CompletableFuture<>();
         CompletableFuture<Void> done = new CompletableFuture<>();
+        CountDownLatch firstIssued = new CountDownLatch(1);
+        CountDownLatch secondIssued = new CountDownLatch(1);
         AtomicInteger issued = new AtomicInteger();
         AtomicInteger completed = new AtomicInteger();
-        CompletionLoop.runRequests(done, 1, stream -> {
-            if (issued.get() == 2) return Optional.empty();
-            int number = issued.incrementAndGet();
-            return Optional.of(new CompletionLoop.Iteration<>(
-                    number == 1 ? firstReply : secondReply,
-                    number == 1 ? admission : CompletableFuture.completedFuture(null),
-                    (ignored, error) -> completed.incrementAndGet()));
-        }, waitForCompletion);
+        if (perStream) {
+            CompletionLoop.runComparison(
+                    done,
+                    1,
+                    Long.MAX_VALUE,
+                    PerfClock::now,
+                    (slot, issuedTicks, sink) -> {
+                        if (issued.get() == 2) return false;
+                        int number = issued.incrementAndGet();
+                        if (number == 1) firstIssued.countDown();
+                        if (number == 2) secondIssued.countDown();
+                        CompletableFuture<Void> reply = number == 1 ? firstReply : secondReply;
+                        CompletableFuture<Void> admitted =
+                                number == 1 ? admission : CompletableFuture.completedFuture(null);
+                        reply.whenComplete(
+                                (ignored, error) -> sink.enqueue(completed::incrementAndGet));
+                        admitted.handle(
+                                (ignored, error) -> {
+                                    sink.releaseSlot(slot);
+                                    return null;
+                                });
+                        return true;
+                    });
+        } else {
+            CompletionLoop.runRequests(
+                    done,
+                    1,
+                    stream -> {
+                        if (issued.get() == 2) return Optional.empty();
+                        int number = issued.incrementAndGet();
+                        if (number == 1) firstIssued.countDown();
+                        if (number == 2) secondIssued.countDown();
+                        return Optional.of(
+                                new CompletionLoop.Iteration<>(
+                                        number == 1 ? firstReply : secondReply,
+                                        number == 1
+                                                ? admission
+                                                : CompletableFuture.completedFuture(null),
+                                        (ignored, error) -> completed.incrementAndGet()));
+                    });
+        }
 
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (issued.get() == 0 && System.nanoTime() < deadline) Thread.sleep(1);
-        Thread.sleep(30);
-        assertEquals(1, issued.get());
-        admission.complete(null);
-        long replyCheck = waitForCompletion
-                ? System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(80) : deadline;
-        while (issued.get() < 2 && System.nanoTime() < replyCheck) Thread.sleep(1);
-        int beforeReply = issued.get();
-        assertEquals(0, completed.get());
-        firstReply.complete(null);
-        secondReply.complete(null);
-        done.get(5, TimeUnit.SECONDS);
+        try {
+            assertTrue(firstIssued.await(5, TimeUnit.SECONDS), "first request was not issued");
+            assertFalse(
+                    secondIssued.await(50, TimeUnit.MILLISECONDS),
+                    "second request started before admission completed");
+            assertEquals(1, issued.get());
+            admission.complete(null);
+            boolean advancedBeforeReply = secondIssued.await(200, TimeUnit.MILLISECONDS);
+            assertEquals(0, completed.get());
+            assertTrue(advancedBeforeReply, "outstanding requests before first reply");
+        } finally {
+            admission.complete(null);
+            firstReply.complete(null);
+            secondReply.complete(null);
+            done.get(5, TimeUnit.SECONDS);
+        }
         assertEquals(2, completed.get());
-        assertEquals(waitForCompletion ? 1 : 2, beforeReply, "outstanding requests before first reply");
+    }
+
+    @Test
+    void comparisonRequestCountsSingleFailureWhenAdmissionAndReplyFail() throws Exception {
+        CompletableFuture<Void> admission = new CompletableFuture<>();
+        CompletableFuture<Void> reply = new CompletableFuture<>();
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        AtomicInteger issued = new AtomicInteger();
+        CopyOnWriteArrayList<Throwable> errors = new CopyOnWriteArrayList<>();
+        IllegalStateException admissionFailure = new IllegalStateException("admission failed");
+        IllegalStateException replyFailure = new IllegalStateException("reply failed");
+        CompletionLoop.runComparison(
+                done,
+                1,
+                Long.MAX_VALUE,
+                PerfClock::now,
+                (slot, issuedTicks, sink) -> {
+                    if (issued.incrementAndGet() > 1) return false;
+                    reply.whenComplete(
+                            (ignored, error) ->
+                                    sink.enqueue(
+                                            () -> {
+                                                if (error != null) errors.add(error);
+                                            }));
+                    admission.handle(
+                            (ignored, error) -> {
+                                sink.releaseSlot(slot);
+                                return null;
+                            });
+                    return true;
+                });
+
+        admission.completeExceptionally(admissionFailure);
+        reply.completeExceptionally(replyFailure);
+        done.get(5, TimeUnit.SECONDS);
+        assertEquals(1, errors.size());
+        assertSame(replyFailure, errors.getFirst());
+    }
+
+    @Test
+    void comparisonRequestLateSlotReturnDoesNotKeepIssuerAlive() throws Exception {
+        CompletableFuture<Void> firstAdmission = new CompletableFuture<>();
+        CompletableFuture<Void> secondAdmission = new CompletableFuture<>();
+        CompletableFuture<Void> firstReply = new CompletableFuture<>();
+        CompletableFuture<Void> secondReply = new CompletableFuture<>();
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        AtomicInteger issued = new AtomicInteger();
+        AtomicReference<Thread> issuerThread = new AtomicReference<>();
+        CountDownLatch stopped = new CountDownLatch(1);
+        CompletionLoop.runComparison(
+                done,
+                2,
+                Long.MAX_VALUE,
+                PerfClock::now,
+                (slot, issuedTicks, sink) -> {
+                    issuerThread.set(Thread.currentThread());
+                    int number = issued.incrementAndGet();
+                    if (number == 1) {
+                        firstReply.whenComplete((ignored, error) -> sink.enqueue(() -> {}));
+                        firstAdmission.handle(
+                                (ignored, error) -> {
+                                    sink.releaseSlot(slot);
+                                    return null;
+                                });
+                        return true;
+                    }
+                    if (number == 2) {
+                        secondReply.whenComplete((ignored, error) -> sink.enqueue(() -> {}));
+                        secondAdmission.handle(
+                                (ignored, error) -> {
+                                    sink.releaseSlot(slot);
+                                    return null;
+                                });
+                        return true;
+                    }
+                    stopped.countDown();
+                    return false;
+                });
+
+        try {
+            firstAdmission.complete(null);
+            assertTrue(stopped.await(2, TimeUnit.SECONDS), "issuer did not reach empty iteration");
+            // In runComparison (matching B JavaComparison.runWindow), the loop thread drains active
+            // replies before exiting. Settle both replies while leaving secondAdmission pending to
+            // prove the late slot return does not keep the issuer alive.
+            firstReply.complete(null);
+            secondReply.complete(null);
+            Thread issuer = issuerThread.get();
+            issuer.join(2_000);
+            assertFalse(issuer.isAlive(), "issuer thread stayed alive waiting for late slot");
+        } finally {
+            firstAdmission.complete(null);
+            secondAdmission.complete(null);
+            firstReply.complete(null);
+            secondReply.complete(null);
+            done.get(5, TimeUnit.SECONDS);
+        }
     }
 
     @Test
@@ -63,17 +201,53 @@ final class CompletionLoopTest {
         CompletableFuture<Void> done = new CompletableFuture<>();
         AtomicInteger issued = new AtomicInteger();
         AtomicBoolean onCommonPool = new AtomicBoolean();
-        CompletionLoop.runRequests(done, 3, stream -> {
-            if (Thread.currentThread() instanceof java.util.concurrent.ForkJoinWorkerThread) {
-                onCommonPool.set(true);
-            }
-            if (issued.incrementAndGet() > 6) return Optional.empty();
-            return Optional.of(new CompletionLoop.Iteration<>(
-                    CompletableFuture.completedFuture(null), (ignored, error) -> {}));
-        }, true);
+        CompletionLoop.runComparison(
+                done,
+                3,
+                Long.MAX_VALUE,
+                PerfClock::now,
+                (slot, issuedTicks, sink) -> {
+                    if (Thread.currentThread() instanceof java.util.concurrent.ForkJoinWorkerThread) {
+                        onCommonPool.set(true);
+                    }
+                    if (issued.incrementAndGet() > 6) return false;
+                    sink.enqueueAndRelease(slot, () -> {});
+                    return true;
+                });
         done.get(5, TimeUnit.SECONDS);
         assertTrue(issued.get() > 6);
         assertEquals(false, onCommonPool.get(), "comparison slot submitted on the common pool");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void comparisonSlotsEveryStreamSubmitsWhenCompletedImmediately(boolean isRequest)
+            throws Exception {
+        int streams = 1_000;
+        AtomicLongArray counts = new AtomicLongArray(streams);
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500);
+        CompletionLoop.runComparison(
+                done,
+                streams,
+                end,
+                System::nanoTime,
+                (slot, issuedTicks, sink) -> {
+                    counts.incrementAndGet(slot);
+                    if (isRequest) {
+                        sink.enqueue(() -> {});
+                        sink.releaseSlot(slot);
+                    } else {
+                        sink.enqueueAndRelease(slot, () -> {});
+                    }
+                    return true;
+                });
+        done.get(5, TimeUnit.SECONDS);
+        int zeroStreams = 0;
+        for (int stream = 0; stream < streams; stream++) {
+            if (counts.get(stream) == 0) zeroStreams++;
+        }
+        assertEquals(0, zeroStreams, zeroStreams + " of " + streams + " streams never submitted");
     }
 
     @Test

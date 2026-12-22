@@ -414,10 +414,17 @@ class payload_pattern_t
     }
     static void validate_identity (const echo_request_t &request, const echo_reply_t &reply)
     {
+        validate_identity (request, reply, request.sequence, request.correlation_id);
+    }
+    static void validate_identity (const echo_request_t &request,
+                                   const echo_reply_t &reply,
+                                   std::string_view sequence,
+                                   std::string_view correlation_id)
+    {
         if (request.run_id != reply.run_id || request.cell_id != reply.cell_id
             || request.reset_seq != reply.reset_seq || request.phase != reply.phase
-            || request.client_id != reply.client_id || request.sequence != reply.sequence
-            || request.correlation_id != reply.correlation_id || reply.clock_domain_id.empty ())
+            || request.client_id != reply.client_id || sequence != reply.sequence
+            || correlation_id != reply.correlation_id || reply.clock_domain_id.empty ())
             throw validation_error_t ("IdentityMismatch",
                                       "Echo identity differs from the submitted operation.");
         (void) parse_i64 (reply.received_ticks);
@@ -490,18 +497,28 @@ class histogram_t
 {
   public:
     histogram_t () : _counts (histogram_bounds ().size (), 0) {}
-    void record (std::int64_t elapsed_ns)
+    static std::size_t bucket_index (std::int64_t elapsed_ns)
     {
         if (elapsed_ns < 0)
             throw std::out_of_range ("elapsed ticks are negative");
-        ++_count;
         const auto &bounds_ns = histogram_bounds_ns ();
+        if (bounds_ns.empty ())
+            return 0;
+        // Fast path for the common case: most comparison calls fall in the first bucket [0, b[0]].
+        if (elapsed_ns <= bounds_ns[0]) [[likely]]
+            return 0;
         // Buckets are [0, b[0]] then (b[i-1], b[i]]: lower_bound finds the first b[i] >= elapsed_ns.
-        const auto it = std::lower_bound (bounds_ns.begin (), bounds_ns.end (), elapsed_ns);
-        if (it == bounds_ns.end ())
+        const auto it = std::lower_bound (bounds_ns.begin () + 1, bounds_ns.end (), elapsed_ns);
+        return static_cast<std::size_t> (it - bounds_ns.begin ());
+    }
+    void record (std::int64_t elapsed_ns)
+    {
+        const auto idx = bucket_index (elapsed_ns);
+        ++_count;
+        if (idx == histogram_bounds_ns ().size ())
             ++_overflow;
         else
-            ++_counts[static_cast<std::size_t> (it - bounds_ns.begin ())];
+            ++_counts[idx];
         _sum += static_cast<unsigned __int128> (elapsed_ns);
         _max = std::max (_max, static_cast<std::uint64_t> (elapsed_ns));
     }
