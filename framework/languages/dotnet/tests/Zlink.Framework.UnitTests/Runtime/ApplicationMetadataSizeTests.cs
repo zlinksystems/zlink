@@ -101,7 +101,6 @@ public sealed class ApplicationMetadataSizeTests
                     Assert.True(
                         ZLinkServiceWireCodec.TryDecodeServiceRecord(
                             receivedFrame,
-                            2,
                             out var record,
                             out _,
                             payloadBytes: 0
@@ -140,7 +139,6 @@ public sealed class ApplicationMetadataSizeTests
                     Assert.False(
                         ZLinkServiceWireCodec.TryDecodeServiceRecord(
                             receivedFrame,
-                            2,
                             out _,
                             out _,
                             payloadBytes: 0
@@ -176,15 +174,13 @@ public sealed class ApplicationMetadataSizeTests
     [InlineData("82011812160a02503112106170706c69636174696f6e2f6a736f6e", true)]
     public void Application_ingress_enforces_metadata_and_record_framing(string hex, bool valid)
     {
+        using var record = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            Convert.FromHexString(hex)
+        );
         Assert.Equal(
             valid,
-            ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                Convert.FromHexString(hex),
-                2,
-                out _,
-                out _,
-                payloadBytes: 0
-            )
+            ZLinkServiceWireCodec.TryDecodeWireRecord([record], out _, out _, out _)
         );
     }
 }

@@ -430,7 +430,9 @@ TEST (ReceiveAllocations, AutomaticClientServerSendRecordHasFixedAllocationCount
             // unique_ptr plus its shared_ptr control block (#4145).
             // Structural tokens no longer grow the nlohmann lexer token buffer (#4354).
             // Claim slot metadata lives in one slot array instead of three parallel arrays.
-            EXPECT_EQ (actual.count, 18u);
+            // A handler that completes inline needs no coroutine frame, shared result state or
+            // type-erased terminal in invoke_on_handler_executor (#56).
+            EXPECT_EQ (actual.count, 15u);
 #endif
             EXPECT_EQ (receive_handler_t::calls, ++expected_calls);
             EXPECT_EQ (
@@ -439,17 +441,17 @@ TEST (ReceiveAllocations, AutomaticClientServerSendRecordHasFixedAllocationCount
         }
         if (records == 1) {
             single = created;
-            // dispatch_server_record -> dispatch_send_on_handler_executor ->
-            // invoke_on_handler_executor: three coroutine states, no other task state.
-            EXPECT_EQ (single.shared_states, 3u);
-            EXPECT_EQ (single.coroutine_states, 3u);
+            // dispatch_server_record -> dispatch_send_on_handler_executor: two coroutine
+            // states, no other task state. invoke_on_handler_executor returns inline.
+            EXPECT_EQ (single.shared_states, 2u);
+            EXPECT_EQ (single.coroutine_states, 2u);
         }
         EXPECT_EQ (created.payload_copies, 0u);
         std::printf ("receive creations: records=%u shared=%zu coroutine=%zu copies=%zu\n", records,
                      created.shared_states, created.coroutine_states, created.payload_copies);
         // A repeated record follows the same claim/handler/terminal/release path.
-        EXPECT_EQ (created.shared_states, single.shared_states + 3u * (records - 1));
-        EXPECT_EQ (created.coroutine_states, single.coroutine_states + 3u * (records - 1));
+        EXPECT_EQ (created.shared_states, single.shared_states + 2u * (records - 1));
+        EXPECT_EQ (created.coroutine_states, single.coroutine_states + 2u * (records - 1));
     }
     server->close ();
 }

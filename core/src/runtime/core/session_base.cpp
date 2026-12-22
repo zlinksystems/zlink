@@ -9,6 +9,7 @@
 #include "utils/env.hpp"
 #include "core/pipe.hpp"
 #include "utils/likely.hpp"
+#include "protocol/wire.hpp"
 #include "core/address.hpp"
 #include "sockets/common/socket_base.hpp"
 
@@ -192,6 +193,18 @@ void zlink::session_base_t::set_peer_initial_weight (uint32_t weight_)
 void zlink::session_base_t::snapshot_peer_routing_id (blob_t *routing_id_) const
 {
     zlink_assert (routing_id_);
+    if (options.type == ZLINK_CORE_SOCKET_STREAM) {
+        const uint32_t stream_rid =
+          _pipe ? _pipe->get_server_socket_routing_id ()
+                : (_socket_pipe ? _socket_pipe->get_server_socket_routing_id ()
+                                : 0);
+        if (stream_rid != 0) {
+            unsigned char buf[4];
+            put_uint32 (buf, stream_rid);
+            routing_id_->set (buf, sizeof buf);
+            return;
+        }
+    }
     if (_pipe)
         _pipe->snapshot_routing_id (routing_id_);
     else if (_socket_pipe)

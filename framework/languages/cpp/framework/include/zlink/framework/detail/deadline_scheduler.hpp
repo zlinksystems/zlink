@@ -69,7 +69,10 @@ class deadline_scheduler_t
 
     ~deadline_scheduler_t ()
     {
-        _worker.request_stop ();
+        {
+            std::lock_guard lock (_mutex);
+            _worker.request_stop ();
+        }
         _changed.notify_all ();
     }
 

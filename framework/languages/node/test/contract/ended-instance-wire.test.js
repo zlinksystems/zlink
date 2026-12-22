@@ -1,3 +1,4 @@
+const { serviceRecord } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const golden = require('../fixtures/service-record-v2-protoc.json');
@@ -83,7 +84,7 @@ test('kind 2 malformed canonical route is rejected as protocolError before autho
       sourceRid: peer.nodeRoutingId,
       sourceRoute: Buffer.from(peer.nodeRoutingId),
       routeGeneration: 1n,
-      parts,
+      parts: serviceRecord(parts),
       close() {}
     });
     assert.equal(await raw.pumpOne(now), 'protocolError');

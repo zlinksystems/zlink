@@ -42,8 +42,9 @@ final class ZLinkCanonicalRelocationTransitionOwnerTest {
                         .orElseThrow();
         byte[] prepareBytes =
                 HexFormat.of().parseHex(prepareFixture.path("framesHex").get(0).asText());
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(prepareBytes));
-        ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
+        var record =
+                ZLinkServiceM6AWireCodec.decodeRecord(
+                        ByteBuffer.wrap(ZLinkWireFiles.serviceRecord(prepareBytes)));
         var prepare = record.getRelocationPrepare();
         var source = RoutingId.from("node-a");
         var arrival = Instant.now();

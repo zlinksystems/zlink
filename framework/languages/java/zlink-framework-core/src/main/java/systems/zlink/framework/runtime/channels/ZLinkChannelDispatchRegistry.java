@@ -1,8 +1,10 @@
 package systems.zlink.framework.runtime.channels;
 
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 
 import java.util.HashMap;
@@ -39,6 +41,7 @@ final class ZLinkChannelDispatchRegistry {
             new HashMap<>();
 
     private final Map<String, ZLinkSerialExecutionQueue> internalQueues = new HashMap<>();
+    private volatile boolean closing;
 
     ZLinkChannelDispatchRegistry(Executor executor) {
         this(
@@ -130,6 +133,109 @@ final class ZLinkChannelDispatchRegistry {
         return internalQueues.get(channelName);
     }
 
+    ZLinkApplicationExecutionScheduler.ChannelRecord stageClientServer(
+            ZLinkClientServerServerState serverState,
+            Received received,
+            ZLinkApplicationJobQueue.Permit permit,
+            java.util.function.Function<
+                            ZLinkApplicationExecutionScheduler.ChannelRecord, CompletionStage<Void>>
+                    operation,
+            ZLinkApplicationExecutionScheduler.FailureHandler onFailure) {
+        if (!handlerDrains.tryAcquire("channels")) {
+            return null;
+        }
+        if (serverState != null && !serverState.isAcceptingWork()) {
+            handlerDrains.release("channels");
+            return null;
+        }
+        return new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                received,
+                permit,
+                handlerDrains,
+                "channels",
+                scheduler.executor(),
+                operation,
+                onFailure);
+    }
+
+    /**
+     * Offers the staged records and empties {@code batch}. Records that were not accepted, which
+     * includes every record of a channel without an {@code owner}, all go to {@code onRejected};
+     * its failures are thrown after the last one.
+     */
+    int flushClientServerBatch(
+            ZLinkApplicationExecutionScheduler.Owner owner,
+            List<ZLinkApplicationExecutionScheduler.ChannelRecord> batch,
+            java.util.function.Consumer<ZLinkApplicationExecutionScheduler.ChannelRecord>
+                    onRejected) {
+        int count = batch.size();
+        if (count == 0) {
+            return 0;
+        }
+        int accepted = 0;
+        Throwable rejectedFailure = null;
+        try {
+            accepted = owner == null ? 0 : owner.offerClientServerBatch(batch);
+            if (accepted == 0) {
+                for (int i = 0; i < count; i++) {
+                    try {
+                        onRejected.accept(batch.get(i));
+                    } catch (RuntimeException | Error failure) {
+                        if (rejectedFailure == null) {
+                            rejectedFailure = failure;
+                        } else if (rejectedFailure != failure) {
+                            rejectedFailure.addSuppressed(failure);
+                        }
+                    }
+                }
+            }
+        } finally {
+            batch.clear();
+        }
+        if (rejectedFailure instanceof RuntimeException runtime) {
+            throw runtime;
+        }
+        if (rejectedFailure instanceof Error error) {
+            throw error;
+        }
+        return accepted;
+    }
+
+    boolean enqueueClientServer(
+            ZLinkApplicationExecutionScheduler.Owner owner,
+            ZLinkClientServerServerState serverState,
+            Received received,
+            ZLinkApplicationJobQueue.Permit permit,
+            java.util.function.Function<
+                            ZLinkApplicationExecutionScheduler.ChannelRecord, CompletionStage<Void>>
+                    operation,
+            ZLinkApplicationExecutionScheduler.FailureHandler onFailure) {
+        if (!handlerDrains.tryAcquire("channels")) {
+            return false;
+        }
+        boolean accepted = false;
+        try {
+            if (serverState != null && !serverState.isAcceptingWork()) {
+                return false;
+            }
+            var record =
+                    new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                            received,
+                            permit,
+                            handlerDrains,
+                            "channels",
+                            scheduler.executor(),
+                            operation,
+                            onFailure);
+            accepted = owner.offerClientServer(record);
+            return accepted;
+        } finally {
+            if (!accepted) {
+                handlerDrains.release("channels");
+            }
+        }
+    }
+
     CompletionStage<Void> enqueueChannel(
             ZLinkApplicationExecutionScheduler.Owner owner,
             Supplier<CompletionStage<Void>> operation,
@@ -179,7 +285,12 @@ final class ZLinkChannelDispatchRegistry {
                 .thenCompose(ignored -> handlerDrains.sealAndAwaitZero("channels"));
     }
 
+    boolean isClosing() {
+        return closing;
+    }
+
     void sealClosingAdmission() {
+        closing = true;
         queues().forEach(ZLinkSerialExecutionQueue::sealClosingAdmission);
         Stream.concat(clientServerQueues.values().stream(), routeQueues.values().stream())
                 .forEach(ZLinkApplicationExecutionScheduler.Owner::sealClosingAdmission);

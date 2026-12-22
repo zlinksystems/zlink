@@ -118,12 +118,26 @@ final class ZLinkJavaInstanceSpotRegistry {
                     restoreFirst,
             long payloadBytes) {
         return activate(
+                spotId, requestedType, route, deadlineUnixMs, restoreFirst, payloadBytes, true);
+    }
+
+    CompletionStage<Activation> activate(
+            String spotId,
+            String requestedType,
+            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+            long deadlineUnixMs,
+            BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
+                    restoreFirst,
+            long payloadBytes,
+            boolean request) {
+        return activate(
                 spotId,
                 requestedType,
                 deadlineUnixMs,
                 () -> CompletableFuture.completedFuture(route),
                 restoreFirst,
-                payloadBytes);
+                payloadBytes,
+                request);
     }
 
     CompletionStage<Activation> activate(
@@ -133,7 +147,7 @@ final class ZLinkJavaInstanceSpotRegistry {
             Supplier<CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence>> authority,
             BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
                     restoreFirst) {
-        return activate(spotId, requestedType, deadlineUnixMs, authority, restoreFirst, 0L);
+        return activate(spotId, requestedType, deadlineUnixMs, authority, restoreFirst, 0L, true);
     }
 
     CompletionStage<Activation> activate(
@@ -144,6 +158,19 @@ final class ZLinkJavaInstanceSpotRegistry {
             BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
                     restoreFirst,
             long payloadBytes) {
+        return activate(
+                spotId, requestedType, deadlineUnixMs, authority, restoreFirst, payloadBytes, true);
+    }
+
+    CompletionStage<Activation> activate(
+            String spotId,
+            String requestedType,
+            long deadlineUnixMs,
+            Supplier<CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence>> authority,
+            BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
+                    restoreFirst,
+            long payloadBytes,
+            boolean request) {
         Objects.requireNonNull(spotId, "spotId");
         String selected = selectType(spotId, requestedType);
         String recorded = stableTypes.putIfAbsent(spotId, selected);
@@ -168,7 +195,8 @@ final class ZLinkJavaInstanceSpotRegistry {
                                             restoreFirst,
                                             candidate,
                                             current,
-                                            payloadBytes);
+                                            payloadBytes,
+                                            request);
                             CompletableFuture.allOf(
                                             current == null
                                                     ? CompletableFuture.completedFuture(null)
@@ -195,7 +223,8 @@ final class ZLinkJavaInstanceSpotRegistry {
                     restoreFirst,
             ActivationOperation candidate,
             ActivationOperation current,
-            long payloadBytes) {
+            long payloadBytes,
+            boolean request) {
         var metrics = factories.get(selected).metrics();
         boolean cold = current == null || !current.isDone();
         long startedNanos = current == null && metrics != null ? System.nanoTime() : 0L;
@@ -294,7 +323,8 @@ final class ZLinkJavaInstanceSpotRegistry {
                                                                                                 firstTerminal
                                                                                                         .completeExceptionally(
                                                                                                                 failure);
-                                                                                        }))
+                                                                                        }),
+                                                                request)
                                                         .whenComplete(
                                                                 (ignored, failure) -> {
                                                                     if (failure != null)

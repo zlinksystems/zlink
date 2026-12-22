@@ -1,3 +1,4 @@
+const { channelFields } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -38,7 +39,7 @@ test('class instance payload supplies packetName to channel send envelopes', asy
     await client.sendToChannel('api', new GetProfileReq(7)).submit();
 
     const received = await recvRouterMessage(router);
-    const envelope = decodeDotnetEnvelope(received.parts);
+    const envelope = decodeClientServerEnvelope(received.parts);
     assert.equal(envelope.header.channelName, 'api');
     assert.equal(envelope.header.messageName, 'GetProfileReq');
     assert.deepEqual(envelope.body, { id: 7 });
@@ -108,10 +109,10 @@ async function recvRouterMessage(router) {
   assert.fail('router did not receive message');
 }
 
-function decodeDotnetEnvelope(parts) {
-  assert.equal(parts.length, 2);
+function decodeClientServerEnvelope(parts) {
+  const [head, payload] = channelFields(parts);
   return {
-    header: decodeChannelHeader(parts[0].data()),
-    body: JSON.parse(parts[1].data().toString())
+    header: decodeChannelHeader(head),
+    body: JSON.parse(payload.toString())
   };
 }

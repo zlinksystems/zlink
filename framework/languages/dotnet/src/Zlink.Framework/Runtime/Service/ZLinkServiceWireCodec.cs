@@ -100,10 +100,7 @@ internal static partial class ZLinkServiceWireCodec
             },
             _ => throw new ArgumentOutOfRangeException(nameof(command)),
         };
-        if (
-            ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is
-            { } error
-        )
+        if (ServiceWireValidator.Validate(wire, new ValidatorContext()) is { } error)
             throw new ArgumentOutOfRangeException(nameof(probeId), error.Rule);
         return wire.ToByteArray();
     }
@@ -172,8 +169,7 @@ internal static partial class ZLinkServiceWireCodec
         var wire = new Pb.ServiceRecord { Reply = body };
         var context = new ValidatorContext
         {
-            FrameCount = payloadBytes.HasValue ? 2 : 1,
-            PayloadBytes = payloadBytes,
+            PayloadBytes = payloadBytes ?? 0,
             OriginalOperationKind = (int)Pb.MeshOperationKind.ActorJoin,
         };
         if (ServiceWireValidator.Validate(wire, context) is { } error)
@@ -189,19 +185,25 @@ internal static partial class ZLinkServiceWireCodec
         out ReplyRecord reply,
         out ActorJoinReplyCompletion? completion,
         out DecodeError error
+    ) => TryDecodeActorJoinReply(parts, out reply, out completion, out error, out _);
+
+    internal static bool TryDecodeActorJoinReply(
+        IReadOnlyList<Message> parts,
+        out ReplyRecord reply,
+        out ActorJoinReplyCompletion? completion,
+        out DecodeError error,
+        out ZLinkRecordView record
     )
     {
         reply = default;
         completion = null;
         error = DecodeError.TruncatedField;
         if (
-            parts.Count == 0
-            || !TryDecodeServiceRecord(
-                parts[0].AsReadOnlySpan(),
-                parts.Count,
+            !TryDecodeWireRecord(
+                parts,
                 out var wire,
+                out record,
                 out error,
-                parts.Count == 2 ? parts[1].Size : null,
                 Pb.MeshOperationKind.ActorJoin
             )
         )
@@ -238,6 +240,7 @@ internal static partial class ZLinkServiceWireCodec
             (int)FromWireRequestResult(body.TerminalResult),
             (uint)body.FailureCode
         );
+        record = record with { HasPayload = body.PayloadDescriptor is not null };
         return true;
     }
 
@@ -296,10 +299,7 @@ internal static partial class ZLinkServiceWireCodec
 
     private static byte[] EncodeControlRecord(Pb.ServiceRecord wire)
     {
-        if (
-            ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is
-            { } error
-        )
+        if (ServiceWireValidator.Validate(wire, new ValidatorContext()) is { } error)
             throw new ArgumentException($"Invalid control record at {error.Field} ({error.Rule}).");
         return wire.ToByteArray();
     }
@@ -433,13 +433,7 @@ internal static partial class ZLinkServiceWireCodec
         if (!string.IsNullOrEmpty(sourceSpotId))
             body.SourceSpotId = sourceSpotId;
         var wire = new Pb.ServiceRecord { InstanceSpotFollow = body };
-        if (
-            ServiceWireValidator.Validate(
-                wire,
-                new() { FrameCount = 2, PayloadBytes = payloadBytes }
-            ) is
-            { } error
-        )
+        if (ServiceWireValidator.Validate(wire, new() { PayloadBytes = payloadBytes }) is { } error)
             throw new ArgumentException(
                 $"Invalid Instance Spot Follow record at {error.Field} ({error.Rule})."
             );
@@ -509,7 +503,7 @@ internal static partial class ZLinkServiceWireCodec
         if (!string.IsNullOrEmpty(sourceSpotId))
             body.SourceSpotId = sourceSpotId;
         var wire = new Pb.ServiceRecord { InstanceSpot = body };
-        var context = new ValidatorContext { FrameCount = 2, PayloadBytes = payloadBytes };
+        var context = new ValidatorContext { PayloadBytes = payloadBytes };
         if (ServiceWireValidator.Validate(wire, context) is { } error)
             throw new ArgumentException(
                 $"Invalid Instance Spot record at {error.Field} ({error.Rule})."
@@ -630,10 +624,7 @@ internal static partial class ZLinkServiceWireCodec
             WireCommand.Update => new Pb.ServiceRecord { Update = new() { Admission = admission } },
             _ => throw new ArgumentOutOfRangeException(nameof(command)),
         };
-        if (
-            ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is
-            { } error
-        )
+        if (ServiceWireValidator.Validate(wire, new ValidatorContext()) is { } error)
             throw new ArgumentException(
                 $"Invalid RouteMesh admission at {error.Field} ({error.Rule})."
             );
@@ -649,7 +640,7 @@ internal static partial class ZLinkServiceWireCodec
     {
         command = default;
         admission = default;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
+        if (!TryDecodeServiceRecord(bytes, out var wire, out error))
             return false;
         command = wire.CommandCase;
         if (TryProjectRouteAdmission(wire, out admission))
@@ -756,8 +747,7 @@ internal static partial class ZLinkServiceWireCodec
             {
                 var context = new ValidatorContext
                 {
-                    FrameCount = payloadBytes.HasValue ? 2 : 1,
-                    PayloadBytes = payloadBytes,
+                    PayloadBytes = payloadBytes ?? 0,
                     OriginalOperationKind = (int)operationKind,
                 };
                 if (ServiceWireValidator.Validate(_wire, context) is { } error)
@@ -777,19 +767,18 @@ internal static partial class ZLinkServiceWireCodec
         IReadOnlyList<Message> parts,
         out ReplyRecord reply,
         Pb.MeshOperationKind operationKind = Pb.MeshOperationKind.InstanceSpotRequest
+    ) => TryDecodeInstanceSpotReply(parts, out reply, out _, operationKind);
+
+    internal static bool TryDecodeInstanceSpotReply(
+        IReadOnlyList<Message> parts,
+        out ReplyRecord reply,
+        out ZLinkRecordView record,
+        Pb.MeshOperationKind operationKind = Pb.MeshOperationKind.InstanceSpotRequest
     )
     {
         reply = default;
         if (
-            parts.Count == 0
-            || !TryDecodeServiceRecord(
-                parts[0].AsReadOnlySpan(),
-                parts.Count,
-                out var wire,
-                out _,
-                parts.Count == 2 ? parts[1].Size : null,
-                originalOperationKind: operationKind
-            )
+            !TryDecodeWireRecord(parts, out var wire, out record, out _, operationKind)
             || wire.Reply is not { Tail.OtherwiseCase: not null } body
             || (
                 body.PayloadDescriptor is { } descriptor
@@ -803,6 +792,7 @@ internal static partial class ZLinkServiceWireCodec
             (int)FromWireRequestResult(body.TerminalResult),
             (uint)body.FailureCode
         );
+        record = record with { HasPayload = body.PayloadDescriptor is not null };
         return true;
     }
 
@@ -838,13 +828,50 @@ internal static partial class ZLinkServiceWireCodec
 
     internal static bool TryDecodeServiceRecord(
         ReadOnlySpan<byte> head,
-        int frameCount,
         out Pb.ServiceRecord wire,
         out DecodeError error,
         long? payloadBytes = null,
         Pb.MeshOperationKind? originalOperationKind = null,
         bool discardUnknownFields = false,
         Pb.ServiceRecord? scratch = null
+    )
+    {
+        if (!TryParseServiceHead(head, out wire, discardUnknownFields, scratch))
+        {
+            error = DecodeError.TruncatedField;
+            return false;
+        }
+        return ValidateDecodedRecord(wire, payloadBytes, originalOperationKind, out error);
+    }
+
+    internal static bool TryDecodeWireRecord(
+        IReadOnlyList<Message> parts,
+        out Pb.ServiceRecord wire,
+        out ZLinkRecordView record,
+        out DecodeError error,
+        Pb.MeshOperationKind? originalOperationKind = null,
+        bool discardUnknownFields = false,
+        Pb.ServiceRecord? scratch = null,
+        long maxHeadBytes = int.MaxValue
+    )
+    {
+        wire = null!;
+        error = DecodeError.TruncatedField;
+        if (
+            !ZLinkRecordCodec.TryRead(parts, ZLinkRecordKind.Service, out record)
+            || record.HeadLength > maxHeadBytes
+            || !TryParseServiceHead(record.Head, out wire, discardUnknownFields, scratch)
+        )
+            return false;
+
+        return ValidateDecodedRecord(wire, record.PayloadLength, originalOperationKind, out error);
+    }
+
+    private static bool TryParseServiceHead(
+        ReadOnlySpan<byte> head,
+        out Pb.ServiceRecord wire,
+        bool discardUnknownFields,
+        Pb.ServiceRecord? scratch
     )
     {
         try
@@ -860,14 +887,22 @@ internal static partial class ZLinkServiceWireCodec
         catch (InvalidProtocolBufferException)
         {
             wire = null!;
-            error = DecodeError.TruncatedField;
             return false;
         }
 
+        return true;
+    }
+
+    private static bool ValidateDecodedRecord(
+        Pb.ServiceRecord wire,
+        long? payloadBytes,
+        Pb.MeshOperationKind? originalOperationKind,
+        out DecodeError error
+    )
+    {
         var context = new ValidatorContext
         {
-            FrameCount = frameCount,
-            PayloadBytes = payloadBytes,
+            PayloadBytes = payloadBytes ?? 0,
             OriginalOperationKind = (int?)originalOperationKind,
         };
         error = ServiceWireValidator.Validate(wire, context) is null

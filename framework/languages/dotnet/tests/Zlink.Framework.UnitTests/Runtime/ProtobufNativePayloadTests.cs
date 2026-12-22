@@ -175,7 +175,7 @@ public sealed class ProtobufNativePayloadTests
             Assert.Equal(0, counts.GetValueOrDefault("packed-array"));
             Assert.Equal(1, counts.GetValueOrDefault("packed-write"));
             Assert.Equal(1, counts.GetValueOrDefault("wire-list"));
-            Assert.Equal(2, disposed);
+            Assert.Equal(1, disposed);
         }
         finally
         {
@@ -220,12 +220,15 @@ public sealed class ProtobufNativePayloadTests
             );
             try
             {
-                Assert.Equal(expected.Length, actual.Count);
-                for (var i = 0; i < actual.Count; i++)
-                    Assert.Equal(expected[i], actual[i].ToArray());
+                Assert.Single(actual);
+                Assert.True(
+                    ZLinkRecordCodec.TryRead(actual, ZLinkRecordKind.Service, out var record)
+                );
+                Assert.Equal(expected[0], record.Head.ToArray());
+                Assert.Equal(expected[1], record.Payload.ToArray());
                 Assert.True(
                     ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
-                        actual[^1],
+                        record,
                         out var view
                     )
                 );
@@ -348,7 +351,11 @@ public sealed class ProtobufNativePayloadTests
             );
             try
             {
-                Assert.Equal(expected, native[0].ToArray());
+                Assert.Single(native);
+                Assert.True(
+                    ZLinkRecordCodec.TryRead(native, ZLinkRecordKind.Service, out var record)
+                );
+                Assert.Equal(expected, record.Head.ToArray());
                 Assert.Equal(
                     expected,
                     ZLinkServiceWireCodec.EncodeApplicationRecord(
@@ -356,16 +363,15 @@ public sealed class ProtobufNativePayloadTests
                         correlation,
                         channel,
                         frame,
-                        native[1].Size
+                        record.PayloadLength
                     )
                 );
                 Assert.True(
                     ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                        native[0].AsReadOnlySpan(),
-                        native.Count,
+                        record.Head,
                         out var decoded,
                         out _,
-                        native[1].Size
+                        record.PayloadLength
                     )
                 );
                 Assert.Equal(

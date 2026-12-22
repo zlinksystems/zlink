@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "runtime/protocol/record_envelope.hpp"
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
 
@@ -182,8 +183,10 @@ int decode_reply (zlink::framework::serializer_registry_t &serializers,
                   const std::vector<zlink::message_t> &parts)
 {
     std::vector<zlink::message_t> copied;
-    for (const auto &part : parts)
-        copied.push_back (zlink::message_t::from (part.to_string ()));
+    const auto wire = zlink::framework::runtime::protocol::decode_record (
+      parts, zlink::framework::runtime::protocol::record_kind_t::channel);
+    copied.push_back (zlink::message_t::from (wire.head));
+    copied.push_back (zlink::message_t::from (wire.payload));
     zlink::framework::runtime::messaging::message_parts_t message (std::move (copied));
     zlink::framework::runtime::messaging::envelope_codec_t codec;
     const auto body = codec.decode_body (message);
@@ -254,14 +257,10 @@ TEST (ChannelCoreAdmission, WeightZeroServerStillRunsRequestsItAlreadyReceived)
             header.correlation_id = "core-admission-" + std::to_string (value);
             auto parts = zlink::framework::runtime::messaging::envelope_codec_t{}.encode_parts (
               header, request_t{value}, serializers);
-            zlink::message_t first = parts[0];
-            zlink::message_t second = parts[1];
-            pending.push_back (source.request (server_rid)
-                                 .message (first)
-                                 .message (second)
-                                 .timeout (5s)
-                                 .async ()
-                                 .reply);
+            auto record = zlink::framework::runtime::protocol::encode_record_parts (
+              zlink::framework::runtime::protocol::record_kind_t::channel, parts.items ());
+            pending.push_back (
+              source.request (server_rid).message (record).timeout (5s).async ().reply);
         };
         submit (1);
         ASSERT_TRUE (handler.wait_until_entered (2s));
@@ -334,14 +333,9 @@ TEST (ChannelCoreAdmission, ServerDeliversRepliesWhileItWaitsForAPermit)
             header.correlation_id = "permit-wait-" + std::to_string (value);
             auto parts = zlink::framework::runtime::messaging::envelope_codec_t{}.encode_parts (
               header, request_t{value}, serializers);
-            zlink::message_t first = parts[0];
-            zlink::message_t second = parts[1];
-            return source.request (server_rid)
-              .message (first)
-              .message (second)
-              .timeout (5s)
-              .async ()
-              .reply;
+            auto record = zlink::framework::runtime::protocol::encode_record_parts (
+              zlink::framework::runtime::protocol::record_kind_t::channel, parts.items ());
+            return source.request (server_rid).message (record).timeout (5s).async ().reply;
         };
         auto first = submit (1);
         ASSERT_TRUE (handler.wait_until_entered (2s));

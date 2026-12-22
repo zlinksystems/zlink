@@ -58,7 +58,7 @@ void verify_cost ()
 {
     // Calibrate the owning FIFO, its owner index and its ready index on this
     // ABI/runtime. Record payload storage is prepared before either measurement.
-    std::unordered_map<std::string, std::list<record_t>> owners;
+    std::unordered_map<std::string, mesh::service_mailbox_record_list_t> owners;
     std::list<std::string> ready_owners;
     auto reference_record = record ();
     const auto reference = fw::tests::measure_allocations ([&] {

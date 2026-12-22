@@ -131,6 +131,12 @@ public sealed class ChannelEchoOnlyScenario(
 
     public Task RunAsync()
     {
+        if (!comparison)
+            return ServerDrivenStreams.RunRequestsAsync(
+                measurement,
+                config.workload.logicalStreams!.Value,
+                IssueNonComparison
+            );
         var phase = measurement.Phase;
         var resetSeq = measurement.ResetSeq;
         foreach (var request in comparisonRequests)
@@ -138,67 +144,142 @@ public sealed class ChannelEchoOnlyScenario(
             request.phase = phase;
             request.resetSeq = resetSeq;
         }
-        return ServerDrivenStreams.RunRequestsAsync(
-            measurement,
-            config.workload.logicalStreams!.Value,
-            Issue
-        );
+        var streams = config.workload.logicalStreams!.Value;
+        return config.mode == "send"
+            ? Task.WhenAll(
+                Enumerable
+                    .Range(0, streams)
+                    .Select(stream => Task.Run(() => RunComparisonSendStreamAsync(stream)))
+            )
+            : Task.WhenAll(
+                Enumerable
+                    .Range(0, streams)
+                    .Select(stream => Task.Run(() => RunComparisonRequestStreamAsync(stream)))
+            );
     }
 
-    private (ValueTask Admitted, Task Completed) Issue(int stream)
+    private async Task IssueNonComparison(int stream)
     {
         if (
             !measurement.BeginOperation(out var started, config.mode == "send" ? "send" : "request")
         )
-            return (ValueTask.CompletedTask, Task.CompletedTask);
+            return;
         var sequence = checked((ulong)Interlocked.Increment(ref sequences[stream]));
-        var request = comparison
-            ? comparisonRequests[stream]
-            : measurement.Request(stream, sequence);
-        if (comparison)
-            request.UpdateComparisonOperation(sequence, started);
-        else
-            request.sentTicks = DecimalText.Of(started);
+        var request = measurement.Request(stream, sequence);
+        request.sentTicks = DecimalText.Of(started);
+        var expectedSequence = request.sequence;
+        var expectedCorrelationId = request.correlationId;
         try
         {
-            if (comparison && config.mode == "send")
-                return (new ValueTask(CompleteSendAsync(request, started)), Task.CompletedTask);
             var pending = client
                 .RequestToChannel(config.channelName!, request)
                 .Timeout(measurement.CallTimeout())
                 .Async<PerfEchoReply>();
-            return (pending.Admitted, CompleteRequestAsync(pending, request, started));
+            var completion = CompleteRequestAsync(
+                pending,
+                request,
+                expectedSequence,
+                expectedCorrelationId,
+                started
+            );
+            await ServerDrivenStreams.AwaitAdmissionAsync(pending.Admitted, completion);
         }
         catch (Exception error)
         {
             measurement.CompleteOperation(started, error);
-            return (ValueTask.CompletedTask, Task.CompletedTask);
         }
     }
 
-    private async Task CompleteSendAsync(PerfEchoRequest request, long started)
+    private async Task RunComparisonSendStreamAsync(int stream)
     {
-        try
+        var request = comparisonRequests[stream];
+        while (measurement.CanIssue)
         {
-            await client.SendToChannel(config.channelName!, request).Async();
-            measurement.CompleteOperation(started);
+            var started = PerfClock.Now;
+            if (!measurement.BeginOperation(started, "send"))
+                return;
+            var sequence = checked((ulong)++sequences[stream]);
+            request.UpdateComparisonOperation(sequence, PerfClock.Now);
+            bool admittedInline;
+            try
+            {
+                var pending = client.SendToChannel(config.channelName!, request).Async();
+                admittedInline = pending.IsCompleted;
+                await pending.ConfigureAwait(false);
+                measurement.CompleteOperation(started);
+            }
+            catch (Exception error)
+            {
+                measurement.CompleteOperation(started, error);
+                return;
+            }
+            // Release the worker thread when admission finishes inline so completions and other streams run.
+            if (admittedInline)
+                await Task.Yield();
         }
-        catch (Exception error)
+    }
+
+    private async Task RunComparisonRequestStreamAsync(int stream)
+    {
+        var request = comparisonRequests[stream];
+        while (measurement.CanIssue)
         {
-            measurement.CompleteOperation(started, error);
+            var started = PerfClock.Now;
+            if (!measurement.BeginOperation(started, "request"))
+                return;
+            var sequence = checked((ulong)++sequences[stream]);
+            request.UpdateComparisonOperation(sequence, PerfClock.Now);
+            // Capture per-operation identity before submit because reused requests advance at admission.
+            var expectedSequence = request.sequence;
+            var expectedCorrelationId = request.correlationId;
+            bool admittedInline;
+            bool replyStarted = false;
+            try
+            {
+                var pending = client
+                    .RequestToChannel(config.channelName!, request)
+                    .Timeout(measurement.CallTimeoutFrom(started))
+                    .Async<PerfEchoReply>();
+                replyStarted = true;
+                _ = CompleteRequestAsync(
+                    pending,
+                    request,
+                    expectedSequence,
+                    expectedCorrelationId,
+                    started
+                );
+                admittedInline = pending.Admitted.IsCompleted;
+                await pending.Admitted.ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                if (!replyStarted)
+                    measurement.CompleteOperation(started, error);
+                return;
+            }
+            // Release the worker thread when admission finishes inline so completions and other streams run.
+            if (admittedInline)
+                await Task.Yield();
         }
     }
 
     private async Task CompleteRequestAsync(
         ZLinkRequest<PerfEchoReply> pending,
         PerfEchoRequest request,
+        string expectedSequence,
+        string expectedCorrelationId,
         long started
     )
     {
         try
         {
             var reply = await pending.ConfigureAwait(false);
-            PayloadPattern.ValidateIdentity(request, reply);
+            PayloadPattern.ValidateIdentity(
+                request,
+                reply,
+                expectedSequence,
+                expectedCorrelationId
+            );
             measurement.Pattern.Validate(reply.payload);
             measurement.CompleteOperation(started);
         }
@@ -251,7 +332,7 @@ public sealed class ChannelEchoHandler(Measurement measurement)
         {
             measurement.ValidateRequest(request);
             var reply = PayloadPattern.Reply(request, received);
-            measurement.RecordReply(request);
+            measurement.RecordReply(request, received);
             if (measurement.Phase == "setup")
                 measurement.SetupEvidence =
                 [

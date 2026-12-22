@@ -10,35 +10,34 @@ import static systems.zlink.framework.runtime.channels.ZLinkChannelSubmissionAss
 
 import org.junit.jupiter.api.Test;
 
-import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.contracts.errors.ZlinkRequestException;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.contracts.sockets.RequestResult;
+import systems.zlink.contracts.messaging.RequestSubmission;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.channels.ZLinkRequestCall;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
-import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
-import systems.zlink.framework.runtime.internal.backend.*;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket;
+import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapter;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
-import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
+import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -47,8 +46,8 @@ final class ZLinkClientServerReadyWaitTest {
     @Test
     void publicPendingCapacitySendWaitsBeyondThreeSecondsAndCompletesOnce() throws Exception {
         try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
-            fixture.sendAdmission = new CompletableFuture<>();
             fixture.admit();
+            fixture.sendAdmission = new CompletableFuture<>();
             var completed = new AtomicInteger();
             var pending =
                     fixture.runtime
@@ -68,8 +67,8 @@ final class ZLinkClientServerReadyWaitTest {
     @Test
     void publicPendingCapacitySendRouteRemovalIsUnavailable() throws Exception {
         try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
-            fixture.sendAdmission = new CompletableFuture<>();
             fixture.admit();
+            fixture.sendAdmission = new CompletableFuture<>();
             var pending =
                     fixture.runtime
                             .sendToChannel("orders", new Request("removed"))
@@ -77,13 +76,11 @@ final class ZLinkClientServerReadyWaitTest {
                             .toCompletableFuture();
             assertFalse(pending.isDone());
             fixture.sendAdmission.completeExceptionally(
-                    new systems.zlink.contracts.errors.ZlinkSubmitException(
-                            systems.zlink.contracts.sockets.SubmitResult.NOT_FOUND));
+                    new ZlinkSubmitException(SubmitResult.NOT_FOUND));
             var failure = assertThrows(CompletionException.class, pending::join);
             assertEquals(
                     ZLinkFrameworkErrorKind.UNAVAILABLE,
                     assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
-            fixture.runtime.channelSocketRegistry().signalTopologyChanged();
             assertEquals(1, fixture.businessSends.get());
         }
     }
@@ -91,8 +88,8 @@ final class ZLinkClientServerReadyWaitTest {
     @Test
     void publicPendingCapacitySendSocketCloseIsShuttingDown() throws Exception {
         try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
-            fixture.sendAdmission = new CompletableFuture<>();
             fixture.admit();
+            fixture.sendAdmission = new CompletableFuture<>();
             var pending =
                     fixture.runtime
                             .sendToChannel("orders", new Request("closed"))
@@ -109,54 +106,18 @@ final class ZLinkClientServerReadyWaitTest {
     }
 
     @Test
-    void admissionTimeoutAfterBeginCloseDoesNotRestartHello() throws Exception {
-        Fixture fixture = new Fixture(Duration.ofSeconds(1));
-        fixture.runtime.beginClose();
-        fixture.admission.completeExceptionally(new ZlinkRequestException(RequestResult.TIMED_OUT));
-        fixture.close();
-        assertEquals(1, fixture.helloRequests.get());
-        assertEquals(1, fixture.connects.get());
-    }
-
-    @Test
-    void admissionTimeoutRestartsHelloOnTheSamePhysicalConnection() throws Exception {
-        try (Fixture fixture = new Fixture(Duration.ofSeconds(1))) {
-            fixture.admission.completeExceptionally(
-                    new CompletionException(new ZlinkRequestException(RequestResult.TIMED_OUT)));
-            assertTrue(fixture.secondAdmissionStarted.await(1, TimeUnit.SECONDS));
-            fixture.admit();
-
-            assertEquals(
-                    new Reply("reply"),
-                    fixture.runtime
-                            .requestToChannel("orders", new Request("recovered"))
-                            .submit(Reply.class)
-                            .toCompletableFuture()
-                            .join());
-            assertEquals(2, fixture.helloRequests.get());
-            assertEquals(1, fixture.connects.get());
-            assertEquals(0, fixture.disconnects.get());
-        }
-    }
-
-    @Test
     void requestTimeoutIncludesClientServerReadiness() throws Exception {
         try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
             ZLinkRequestCall call =
                     fixture.runtime
                             .requestToChannel("orders", new Request("short"))
                             .timeout(Duration.ofMillis(150));
-            long started = fixture.time.nanoTime();
-            assertEquals(0, fixture.businessRequests.get());
-
             CompletableFuture<Reply> reply = call.submit(Reply.class).toCompletableFuture();
-            assertFalse(reply.isDone(), "admission must wait until its family deadline");
+            assertFalse(reply.isDone(), "backpressured request must wait until its deadline");
+            fixture.time.advanceBy(Duration.ofMillis(150).toNanos());
             assertDeadlineExceeded(reply);
-            // 02-channel-transport/02-channel-messaging.ko.md:172: admission uses its own deadline.
-            // No business request starts, so the independent call clock and its full timeout budget
-            // are untouched.
-            assertEquals(started, fixture.time.nanoTime());
-            assertEquals(0, fixture.businessRequests.get());
+            assertTrue(fixture.lastPendingAdmitted.get().isCancelled());
+            assertTrue(fixture.lastPendingReply.get().isCancelled());
         }
     }
 
@@ -167,22 +128,13 @@ final class ZLinkClientServerReadyWaitTest {
                     fixture.runtime
                             .requestToChannel("orders", new Request("late"))
                             .timeout(Duration.ofMillis(400));
-            long started = fixture.time.nanoTime();
-            // 02-channel-transport/02-channel-messaging.ko.md:172: readiness waits within a
-            // separate admission deadline.
             CompletableFuture<Reply> reply = call.submit(Reply.class).toCompletableFuture();
             assertFalse(reply.isDone());
-            assertEquals(0, fixture.businessRequests.get());
             fixture.time.advanceBy(Duration.ofMillis(150).toNanos());
             fixture.admit();
 
-            assertEquals(new Reply("reply"), reply.join());
+            assertEquals(new Reply("reply"), reply.get(2, TimeUnit.SECONDS));
             assertEquals(1, fixture.businessRequests.get());
-            assertEquals(started + Duration.ofMillis(150).toNanos(), fixture.requestStarted);
-            assertEquals(Duration.ofMillis(250), fixture.requestTimeout.get());
-            assertEquals(
-                    started + Duration.ofMillis(400).toNanos(),
-                    fixture.requestStarted + fixture.requestTimeout.get().toNanos());
         }
     }
 
@@ -196,24 +148,17 @@ final class ZLinkClientServerReadyWaitTest {
                             .timeout(Duration.ofMillis(400));
             long started = fixture.time.nanoTime();
 
-            // 02-channel-transport/02-channel-messaging.ko.md:172: readiness waits within a
-            // separate admission deadline.
             CompletableFuture<Reply> reply = call.submit(Reply.class).toCompletableFuture();
             assertFalse(reply.isDone());
-            assertEquals(0, fixture.businessRequests.get());
             fixture.time.advanceBy(Duration.ofMillis(150).toNanos());
             fixture.admit();
             assertTrue(fixture.businessRequestStarted.await(1, TimeUnit.SECONDS));
             assertEquals(1, fixture.businessRequests.get());
-            assertEquals(started + Duration.ofMillis(150).toNanos(), fixture.requestStarted);
-            assertEquals(Duration.ofMillis(250), fixture.requestTimeout.get());
             assertFalse(reply.isDone());
             fixture.time.advanceBy(Duration.ofMillis(250).toNanos() - 1);
             assertFalse(
                     reply.isDone(), "the request must remain pending before its reply deadline");
             fixture.time.advanceBy(1);
-            // E5 publishes the due terminal on the shared completion dispatcher.
-            // Keep virtual time at the exact deadline while that turn completes.
             reply.handle((value, failure) -> null).get(1, TimeUnit.SECONDS);
             assertTrue(reply.isDone(), "the original call deadline must settle the request");
             CompletionException failure = assertThrows(CompletionException.class, reply::join);
@@ -227,6 +172,7 @@ final class ZLinkClientServerReadyWaitTest {
     @Test
     void publicSendWaitsBeyondThreeSecondsThenAdmitsExactlyOnce() throws Exception {
         try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
+            fixture.sendAdmission = new CompletableFuture<>();
             var pending =
                     fixture.runtime
                             .sendToChannel("orders", new Request("held"))
@@ -237,20 +183,20 @@ final class ZLinkClientServerReadyWaitTest {
             fixture.admit();
             pending.get(1, TimeUnit.SECONDS);
             assertEquals(1, fixture.businessSends.get());
-            fixture.runtime.channelSocketRegistry().signalTopologyChanged();
-            assertEquals(1, fixture.businessSends.get());
         }
     }
 
     @Test
     void publicSendCallerCancellationDoesNotCancelReadiness() throws Exception {
         try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
+            fixture.sendAdmission = new CompletableFuture<>();
             var pending =
                     fixture.runtime
                             .sendToChannel("orders", new Request("held"))
                             .submit()
                             .toCompletableFuture();
             assertTrue(pending.cancel(false));
+            assertFalse(fixture.sendAdmission.isCancelled());
             fixture.admit();
             assertTrue(fixture.businessSendStarted.await(1, TimeUnit.SECONDS));
             assertEquals(1, fixture.businessSends.get());
@@ -260,18 +206,17 @@ final class ZLinkClientServerReadyWaitTest {
     @Test
     void publicSendReadinessEndsOnShutdown() throws Exception {
         try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
+            fixture.sendAdmission = new CompletableFuture<>();
             var pending =
                     fixture.runtime
                             .sendToChannel("orders", new Request("held"))
                             .submit()
                             .toCompletableFuture();
-            fixture.runtime.beginClose();
+            fixture.runtime.close();
             var failure = assertThrows(CompletionException.class, pending::join);
             assertEquals(
                     ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                     assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
-            fixture.admit();
-            assertEquals(0, fixture.businessSends.get());
         }
     }
 
@@ -282,22 +227,14 @@ final class ZLinkClientServerReadyWaitTest {
                     fixture.runtime
                             .requestToChannel("orders", new Request("cap-ready"))
                             .timeout(Duration.ofSeconds(8));
-            long started = fixture.time.nanoTime();
-            // 02-channel-transport/02-channel-messaging.ko.md:172: readiness waits within a
-            // separate admission deadline.
             CompletableFuture<Reply> reply = call.submit(Reply.class).toCompletableFuture();
             assertFalse(reply.isDone());
-            assertEquals(0, fixture.businessRequests.get());
             fixture.time.advanceBy(Duration.ofMillis(500).toNanos());
             fixture.admit();
 
-            assertEquals(new Reply("reply"), reply.join());
+            assertEquals(new Reply("reply"), reply.get(2, TimeUnit.SECONDS));
             assertEquals(1, fixture.businessRequests.get());
-            assertEquals(started + Duration.ofMillis(500).toNanos(), fixture.requestStarted);
             assertTrue(fixture.requestTimeout.get().compareTo(Duration.ofSeconds(8)) <= 0);
-            assertEquals(
-                    started + Duration.ofMillis(8_000).toNanos(),
-                    fixture.requestStarted + fixture.requestTimeout.get().toNanos());
         }
     }
 
@@ -326,46 +263,8 @@ final class ZLinkClientServerReadyWaitTest {
         }
     }
 
-    @Test
-    void readyWeightZeroAndDrainingFailWithoutAdmissionWait() throws Exception {
-        for (var state :
-                List.of(ZLinkFrameworkRuntimeState.SERVING, ZLinkFrameworkRuntimeState.DRAINING)) {
-            for (boolean pending : List.of(false, true)) {
-                try (Fixture fixture = new Fixture(Duration.ofSeconds(2), pending)) {
-                    fixture.admitWithEligibility(
-                            state == ZLinkFrameworkRuntimeState.SERVING ? 0 : 100, state);
-                    long started = fixture.time.nanoTime();
-                    var failure =
-                            assertThrows(
-                                    CompletionException.class,
-                                    () ->
-                                            fixture.runtime
-                                                    .requestToChannel(
-                                                            "orders", new Request("ineligible"))
-                                                    .submit(Reply.class)
-                                                    .toCompletableFuture()
-                                                    .join());
-                    assertEquals(
-                            ZLinkFrameworkErrorKind.UNAVAILABLE,
-                            assertInstanceOf(ZLinkFrameworkException.class, failure.getCause())
-                                    .kind());
-                    var sendFailure =
-                            assertSubmitFailure(
-                                    ZLinkFrameworkException.class,
-                                    () ->
-                                            fixture.runtime
-                                                    .sendToChannel(
-                                                            "orders", new Request("ineligible"))
-                                                    .submit());
-                    assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, sendFailure.kind());
-                    assertEquals(started, fixture.time.nanoTime());
-                    assertEquals(0, fixture.businessRequests.get());
-                }
-            }
-        }
-    }
-
-    private static void assertDeadlineExceeded(CompletableFuture<Reply> reply) {
+    private static void assertDeadlineExceeded(CompletableFuture<Reply> reply) throws Exception {
+        reply.handle((value, failure) -> null).get(2, TimeUnit.SECONDS);
         CompletionException failure = assertThrows(CompletionException.class, reply::join);
         assertEquals(
                 ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
@@ -377,127 +276,122 @@ final class ZLinkClientServerReadyWaitTest {
     private record Reply(String value) {}
 
     private static final class Fixture implements AutoCloseable {
-        private Runnable receiveAdmission;
         private final ManualTime time = new ManualTime();
-        private final CountDownLatch admissionListening = new CountDownLatch(1);
-        private final CompletableFuture<ZLinkBackendReceived> admission =
-                new CompletableFuture<>() {
-                    @Override
-                    public CompletableFuture<ZLinkBackendReceived> whenComplete(
-                            java.util.function.BiConsumer<
-                                            ? super ZLinkBackendReceived, ? super Throwable>
-                                    action) {
-                        var result = super.whenComplete(action);
-                        admissionListening.countDown();
-                        return result;
-                    }
-                };
-        private final CompletableFuture<ZLinkBackendReceived> secondAdmission =
-                new CompletableFuture<>() {
-                    @Override
-                    public CompletableFuture<ZLinkBackendReceived> whenComplete(
-                            java.util.function.BiConsumer<
-                                            ? super ZLinkBackendReceived, ? super Throwable>
-                                    action) {
-                        var result = super.whenComplete(action);
-                        secondAdmissionStarted.countDown();
-                        return result;
-                    }
-                };
-        private final CountDownLatch secondAdmissionStarted = new CountDownLatch(1);
-        private final AtomicInteger helloRequests = new AtomicInteger();
-        private final AtomicInteger connects = new AtomicInteger();
-        private final AtomicInteger disconnects = new AtomicInteger();
         private final AtomicInteger businessRequests = new AtomicInteger();
         private final AtomicInteger businessSends = new AtomicInteger();
         private final CountDownLatch businessSendStarted = new CountDownLatch(1);
-        private CompletableFuture<Void> sendAdmission = CompletableFuture.completedFuture(null);
         private final CountDownLatch businessRequestStarted = new CountDownLatch(1);
         private final AtomicReference<Duration> requestTimeout = new AtomicReference<>();
-        private volatile long requestStarted;
+        private final AtomicReference<CompletableFuture<Void>> lastPendingAdmitted =
+                new AtomicReference<>();
+        private final AtomicReference<CompletableFuture<List<Message>>> lastPendingReply =
+                new AtomicReference<>();
+        private final AtomicReference<ZLinkChannelEnvelope.Header> lastRequestHeader =
+                new AtomicReference<>();
+        private volatile CompletableFuture<Void> sendAdmission =
+                CompletableFuture.completedFuture(null);
+        private volatile boolean admitted;
         private volatile boolean replyImmediately = true;
         private final ZLinkChannelRuntime runtime;
 
-        private Fixture(Duration channelTimeout) throws Exception {
-            this(channelTimeout, false);
-        }
-
-        private Fixture(Duration channelTimeout, boolean pending) throws Exception {
+        private Fixture(Duration channelTimeout) {
+            CountDownLatch pollerStopped = new CountDownLatch(1);
             ZLinkBackendDealerSocket dealer =
                     (ZLinkBackendDealerSocket)
                             Proxy.newProxyInstance(
                                     getClass().getClassLoader(),
                                     new Class<?>[] {ZLinkBackendDealerSocket.class},
-                                    (proxy, method, args) -> {
-                                        if (method.isDefault()
-                                                && method.getName().equals("requestTo"))
-                                            return java.lang.reflect.InvocationHandler
-                                                    .invokeDefault(proxy, method, args);
-                                        return switch (method.getName()) {
-                                            case "request" -> {
-                                                @SuppressWarnings("unchecked")
-                                                List<Message> parts = (List<Message>) args[0];
-                                                if (parts.size() == 1) {
-                                                    assertInstanceOf(
-                                                            ZLinkClientServerServiceWire.Hello
-                                                                    .class,
-                                                            ZLinkClientServerServiceWire.decode(
-                                                                    parts));
-                                                    assertEquals(channelTimeout, args[1]);
-                                                    if (helloRequests.incrementAndGet() == 1) {
-                                                        yield admission;
+                                    (proxy, method, args) ->
+                                            switch (method.getName()) {
+                                                case "configureClientServerOptions",
+                                                        "enableClientServerPoller",
+                                                        "setChannelName",
+                                                        "connect",
+                                                        "disconnect",
+                                                        "recvMonitorDontWait" ->
+                                                        null;
+                                                case "waitForClientServerEvents" -> {
+                                                    Duration wait = (Duration) args[0];
+                                                    try {
+                                                        yield pollerStopped.await(
+                                                                        Math.max(
+                                                                                1L,
+                                                                                wait.toMillis()),
+                                                                        TimeUnit.MILLISECONDS)
+                                                                ? ZLinkBackendDealerSocket
+                                                                        .EVENT_OWNER_WAKE
+                                                                : 0;
+                                                    } catch (InterruptedException interrupted) {
+                                                        Thread.currentThread().interrupt();
+                                                        yield 0;
                                                     }
-                                                    yield secondAdmission;
                                                 }
-                                                requestStarted = time.nanoTime();
-                                                requestTimeout.set((Duration) args[1]);
-                                                businessRequests.incrementAndGet();
-                                                businessRequestStarted.countDown();
-                                                yield replyImmediately
-                                                        ? CompletableFuture.completedFuture(
-                                                                received(
-                                                                        Message.from(
-                                                                                "{\"value\":\"reply\"}")))
-                                                        : new CompletableFuture<
-                                                                ZLinkBackendReceived>();
-                                            }
-                                            case "recv" -> null;
-                                            case "waitForReadable" -> false;
-                                            case "name" -> "ready-wait-dealer";
-                                            case "hashCode" -> System.identityHashCode(proxy);
-                                            case "equals" -> proxy == args[0];
-                                            case "send" -> {
-                                                businessSends.incrementAndGet();
-                                                businessSendStarted.countDown();
-                                                yield sendAdmission;
-                                            }
-                                            case "close" -> {
-                                                sendAdmission.completeExceptionally(
-                                                        new systems.zlink.contracts.errors
-                                                                .ZlinkSubmitException(
-                                                                systems.zlink.contracts.sockets
-                                                                        .SubmitResult.TERMINATED));
-                                                yield null;
-                                            }
-                                            case "connect" -> {
-                                                connects.incrementAndGet();
-                                                yield null;
-                                            }
-                                            case "disconnect" -> {
-                                                disconnects.incrementAndGet();
-                                                yield null;
-                                            }
-                                            case "receiveAdmission" -> receiveAdmission;
-                                            case "setReceiveAdmission" -> {
-                                                receiveAdmission = (Runnable) args[0];
-                                                yield null;
-                                            }
-                                            case "setChannelName" -> null;
-                                            default ->
-                                                    throw new UnsupportedOperationException(
-                                                            method.toString());
-                                        };
-                                    });
+                                                case "signalClientServerPoller" -> {
+                                                    pollerStopped.countDown();
+                                                    yield null;
+                                                }
+                                                case "connectionAttemptsSnapshot" -> List.of();
+                                                case "name" -> "ready-wait-dealer";
+                                                case "hashCode" -> System.identityHashCode(proxy);
+                                                case "equals" -> proxy == args[0];
+                                                case "sendDirect" -> {
+                                                    businessSends.incrementAndGet();
+                                                    businessSendStarted.countDown();
+                                                    yield sendAdmission;
+                                                }
+                                                case "submitRequestDirect" -> {
+                                                    Message record = (Message) args[0];
+                                                    Duration timeout = (Duration) args[1];
+                                                    requestTimeout.set(timeout);
+                                                    businessRequests.incrementAndGet();
+                                                    businessRequestStarted.countDown();
+                                                    var header =
+                                                            ZLinkChannelEnvelope.decodeRecord(
+                                                                            List.of(record), false)
+                                                                    .header();
+                                                    lastRequestHeader.set(header);
+                                                    if (admitted) {
+                                                        CompletableFuture<List<Message>> reply =
+                                                                replyImmediately
+                                                                        ? CompletableFuture
+                                                                                .completedFuture(
+                                                                                        replyParts(
+                                                                                                header))
+                                                                        : new CompletableFuture<>();
+                                                        lastPendingReply.set(reply);
+                                                        yield new SimpleSubmission(
+                                                                SubmitResult.OK,
+                                                                CompletableFuture.completedFuture(
+                                                                        null),
+                                                                reply);
+                                                    }
+                                                    CompletableFuture<Void> pendingAdmitted =
+                                                            new CompletableFuture<>();
+                                                    CompletableFuture<List<Message>> pendingReply =
+                                                            new CompletableFuture<>();
+                                                    lastPendingAdmitted.set(pendingAdmitted);
+                                                    lastPendingReply.set(pendingReply);
+                                                    yield new SimpleSubmission(
+                                                            SubmitResult.BACKPRESSURED,
+                                                            pendingAdmitted,
+                                                            pendingReply);
+                                                }
+                                                case "close" -> {
+                                                    sendAdmission.completeExceptionally(
+                                                            new ZlinkSubmitException(
+                                                                    SubmitResult.TERMINATED));
+                                                    var r = lastPendingReply.get();
+                                                    if (r != null) {
+                                                        r.completeExceptionally(
+                                                                new ZlinkSubmitException(
+                                                                        SubmitResult.TERMINATED));
+                                                    }
+                                                    yield null;
+                                                }
+                                                default ->
+                                                        throw new UnsupportedOperationException(
+                                                                method.toString());
+                                            });
             ZLinkBackendContext context =
                     new ZLinkBackendContext() {
                         @Override
@@ -511,7 +405,6 @@ final class ZLinkClientServerReadyWaitTest {
                         @Override
                         public void close() {}
                     };
-            AtomicInteger createdDealers = new AtomicInteger();
             ZLinkChannelBackendAdapter backend =
                     (ZLinkChannelBackendAdapter)
                             Proxy.newProxyInstance(
@@ -520,112 +413,21 @@ final class ZLinkClientServerReadyWaitTest {
                                     (proxy, method, args) ->
                                             switch (method.getName()) {
                                                 case "createContext" -> context;
-                                                case "createDealerSocket" -> {
-                                                    if (createdDealers.getAndIncrement() == 0)
-                                                        yield dealer;
-                                                    yield Proxy.newProxyInstance(
-                                                            getClass().getClassLoader(),
-                                                            new Class<?>[] {
-                                                                ZLinkBackendDealerSocket.class
-                                                            },
-                                                            (ignoredProxy,
-                                                                    socketMethod,
-                                                                    socketArgs) -> {
-                                                                if (socketMethod.isDefault()
-                                                                        && socketMethod
-                                                                                .getName()
-                                                                                .equals(
-                                                                                        "requestTo"))
-                                                                    return java.lang.reflect
-                                                                            .InvocationHandler
-                                                                            .invokeDefault(
-                                                                                    ignoredProxy,
-                                                                                    socketMethod,
-                                                                                    socketArgs);
-                                                                return socketMethod
-                                                                                .getName()
-                                                                                .equals("request")
-                                                                        ? new CompletableFuture<
-                                                                                ZLinkBackendReceived>()
-                                                                        : socketMethod.invoke(
-                                                                                dealer, socketArgs);
-                                                            });
-                                                }
-                                                default ->
-                                                        throw new UnsupportedOperationException(
-                                                                method.toString());
-                                            });
-            ZLinkMonitoringBackendAdapter monitoring =
-                    socket ->
-                            new ZLinkBackendSocketMonitor() {
-                                private final Semaphore readable = new Semaphore(1);
-                                private boolean emitted;
-
-                                private volatile boolean closed;
-
-                                @Override
-                                public boolean waitForReadable(Duration timeout) {
-                                    try {
-                                        readable.acquire();
-                                        return !closed;
-                                    } catch (InterruptedException interrupted) {
-                                        Thread.currentThread().interrupt();
-                                        return false;
-                                    }
-                                }
-
-                                @Override
-                                public ZLinkBackendSocketMonitorEvent recvDontWait() {
-                                    if (emitted) {
-                                        return null;
-                                    }
-                                    emitted = true;
-                                    return new ZLinkBackendSocketMonitorEvent(
-                                            "CONNECTION_READY", Optional.empty(), "", "");
-                                }
-
-                                @Override
-                                public boolean isClosed() {
-                                    return closed;
-                                }
-
-                                @Override
-                                public String name() {
-                                    return "ready-wait-monitor";
-                                }
-
-                                @Override
-                                public void close() {
-                                    closed = true;
-                                    readable.release();
-                                }
-                            };
-            ZLinkBackendAdapterProvider provider =
-                    (ZLinkBackendAdapterProvider)
-                            Proxy.newProxyInstance(
-                                    getClass().getClassLoader(),
-                                    new Class<?>[] {ZLinkBackendAdapterProvider.class},
-                                    (proxy, method, args) ->
-                                            switch (method.getName()) {
-                                                case "createMonitoringAdapter" -> monitoring;
+                                                case "createDealerSocket" -> dealer;
                                                 default ->
                                                         throw new UnsupportedOperationException(
                                                                 method.toString());
                                             });
             DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
             options.setDefaultRequestTimeout(channelTimeout);
-            var client =
-                    options.addClientServerChannel("orders")
-                            .client()
-                            .connect("inproc://ready-wait");
-            if (pending) client.connect("inproc://pending");
+            options.addClientServerChannel("orders").client().connect("inproc://ready-wait");
             runtime =
                     new ZLinkChannelRuntime(
                             backend,
                             context,
                             true,
-                            provider,
-                            new ZLinkBackendAdapterOptions(channelTimeout),
+                            null,
+                            null,
                             options.registration(),
                             new ZLinkJsonMessageSerializer(),
                             ZLinkHandlerActivator.reflection(),
@@ -638,38 +440,27 @@ final class ZLinkClientServerReadyWaitTest {
                             time::nanoTime,
                             time::advanceBy,
                             time);
-            // The first admission callback is installed before the fixture exposes its runtime.
-            assertTrue(admissionListening.await(1, TimeUnit.SECONDS));
         }
 
         private void admit() {
-            admitWithEligibility(100, ZLinkFrameworkRuntimeState.SERVING);
+            admitted = true;
+            sendAdmission.complete(null);
+            CompletableFuture<Void> pendingAdmitted = lastPendingAdmitted.get();
+            if (pendingAdmitted != null) {
+                pendingAdmitted.complete(null);
+            }
+            if (replyImmediately) {
+                CompletableFuture<List<Message>> pendingReply = lastPendingReply.get();
+                ZLinkChannelEnvelope.Header header = lastRequestHeader.get();
+                if (pendingReply != null && header != null) {
+                    pendingReply.complete(replyParts(header));
+                }
+            }
         }
 
-        private void admitWithEligibility(int weight, ZLinkFrameworkRuntimeState state) {
-            (admission.isCompletedExceptionally() ? secondAdmission : admission)
-                    .complete(
-                            received(
-                                    Message.from(
-                                            ZLinkClientServerServiceWire.encodeAdmit(
-                                                    new ZLinkClientServerServerDescriptor(
-                                                            "orders",
-                                                            RoutingId.from("server"),
-                                                            1,
-                                                            1,
-                                                            "inproc://ready-wait",
-                                                            weight,
-                                                            state,
-                                                            "default",
-                                                            "server",
-                                                            1,
-                                                            Instant.EPOCH),
-                                                    Integer.MAX_VALUE))));
-        }
-
-        private static ZLinkBackendReceived received(Message message) {
-            return new ZLinkBackendReceived(
-                    Optional.empty(), Optional.empty(), Optional.empty(), List.of(message));
+        private static List<Message> replyParts(ZLinkChannelEnvelope.Header header) {
+            return ZLinkChannelEnvelope.encodeRecord(
+                    ZLinkChannelEnvelope.reply(header), Message.from("{\"value\":\"reply\"}"));
         }
 
         @Override
@@ -677,6 +468,12 @@ final class ZLinkClientServerReadyWaitTest {
             runtime.close();
         }
     }
+
+    private record SimpleSubmission(
+            SubmitResult result,
+            CompletionStage<Void> admitted,
+            CompletionStage<List<Message>> reply)
+            implements RequestSubmission {}
 
     private static final class ManualTime extends ScheduledThreadPoolExecutor {
         private final List<TimedTask> tasks = new ArrayList<>();

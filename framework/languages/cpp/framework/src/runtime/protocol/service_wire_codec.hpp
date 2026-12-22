@@ -890,6 +890,8 @@ std::optional<std::span<const std::uint8_t>> decode_application_frame (
   std::string_view packet, std::string_view content, std::span<const std::uint8_t> body);
 
 std::vector<std::uint8_t> encode_raw_application_payload (const application_payload_t &payload);
+zlink::message_t encode_service_application_record (const application_payload_t &application,
+                                                    const service_head_writer_t &write_head);
 zlink::message_t encode_service_payload_frame (const application_payload_t &payload);
 application_payload_t::multipart_t decode_service_multipart (zlink::message_t &&bytes);
 zlink::message_t encode_route_mesh_send (std::optional<std::string_view> channel_name,
@@ -916,12 +918,10 @@ encode_route_mesh_reply (service_command_t request,
 reply_header_t decode_route_mesh_reply (service_command_t request,
                                         std::uint64_t correlation,
                                         std::span<const std::uint8_t> head,
-                                        std::size_t frames,
                                         std::optional<std::size_t> payload_size,
                                         std::pair<std::string, std::string> *descriptor = nullptr);
 reply_header_t decode_instance_spot_service_reply (std::uint64_t correlation,
                                                    std::span<const std::uint8_t> head,
-                                                   std::size_t frames,
                                                    std::optional<std::size_t> payload_size,
                                                    std::pair<std::string, std::string> &descriptor);
 std::vector<std::uint8_t> encode_bound_session_bind (const bound_session_bind_t &record);
@@ -947,8 +947,7 @@ std::vector<std::uint8_t> encode_reply_relay_ack (const reply_relay_ack_t &recor
 std::vector<std::uint8_t> encode_relocation_service_record (const relocation_control_t &control);
 std::vector<zlink::message_t> encode_relocation_data_parts (const relocation_data_t &source);
 void prepare_relocation_data (relocation_data_t &record);
-relocation_control_t decode_relocation_service_reply (std::span<const std::uint8_t> head,
-                                                      std::size_t frame_count = 1);
+relocation_control_t decode_relocation_service_reply (std::span<const std::uint8_t> head);
 /* CRC-32C (Castagnoli): poly 0x1EDC6F41, init 0xFFFFFFFF, reflected
  * input/output, xorout 0xFFFFFFFF, check("123456789") = 0xE3069283.
  * Shared checksum for relocation payload manifests and cutover boundaries. */
@@ -968,7 +967,8 @@ std::vector<std::uint8_t> encode_application_payload (const application_payload_
 zlink::message_t
 encode_application_envelope_message (std::size_t header_size,
                                      const std::function<void (std::span<std::byte>)> &write_header,
-                                     std::span<const std::byte> body);
+                                     std::span<const std::byte> body,
+                                     const service_head_writer_t &write_head);
 /* capture_flow gates the observation-only flow pair (flow-correlation §4):
  * false skips it structurally — no semantic validation, no materialization —
  * so malformed observation fields cannot fail a frame at Off or at pure

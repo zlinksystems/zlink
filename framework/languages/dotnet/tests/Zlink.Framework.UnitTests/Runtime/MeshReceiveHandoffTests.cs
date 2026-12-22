@@ -738,14 +738,12 @@ public sealed class MeshReceiveHandoffTests
             {
                 if (!InnerSocket.Recv(result, flags))
                     return false;
-                var header = result.Parts[0].AsReadOnlySpan();
                 if (
-                    ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                        header,
-                        result.Parts.Count,
+                    ZLinkServiceWireCodec.TryDecodeWireRecord(
+                        result.Parts,
                         out var record,
                         out _,
-                        result.Parts.Count == 2 ? result.Parts[1].Size : null
+                        out _
                     )
                     && record.CommandCase
                         == (channelRequests ? WireCommand.ChannelRequest : WireCommand.NodeSend)

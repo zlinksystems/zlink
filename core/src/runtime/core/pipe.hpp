@@ -259,6 +259,7 @@ class pipe_t ZLINK_FINAL : public object_t,
 
     //  Specifies the object to send events to.
     void set_event_sink (i_pipe_events *sink_);
+    i_pipe_events *published_event_sink () const;
 
     //  Pipe endpoint can store an routing ID to be used by its clients.
     void set_server_socket_routing_id (uint32_t server_socket_routing_id_);
@@ -267,9 +268,11 @@ class pipe_t ZLINK_FINAL : public object_t,
     //  Pipe endpoint can store an opaque ID to be used by its clients.
     void set_router_socket_routing_id (const blob_t &router_socket_routing_id_);
     //  Copies the routing ID while holding the cold publication lock. Use this
-    //  only from foreign-thread control/error paths; socket-owner hot paths
-    //  retain the zero-overhead get_routing_id() view.
+    //  from foreign threads, peer-pipe lookups, and cross-lock/cold paths.
     void snapshot_routing_id (blob_t *routing_id_) const;
+    //  Lock-free view allowed ONLY on this pipe's owning socket serialized hot
+    //  path (or while holding the owner's route-lifecycle lock); all other
+    //  callers must use snapshot_routing_id().
     const blob_t &get_routing_id () const;
     // ROUTER publishes the application-facing source RID once per physical
     // pipe. Current-route publication follows it with an exact-route fence;
@@ -287,6 +290,7 @@ class pipe_t ZLINK_FINAL : public object_t,
     //  caller must release_lifetime_ref() after its last dereference.
     pipe_t *retain_peer_snapshot () const;
     bool is_session_pipe () const;
+    bool is_session_io_writer () const;
     void set_peer_routing_id (const unsigned char *data_, size_t size_);
     void set_peer_socket_type (int socket_type_);
     void set_inproc_socket_types (pipe_t *connector_, int connector_type_,
@@ -782,6 +786,9 @@ class pipe_t ZLINK_FINAL : public object_t,
                                      uint64_t bytes_read_);
     pipe_t *retain_peer_snapshot_unlocked () const;
     void release_inbound_frame (const msg_t *msg_, bool batch_exhausted_);
+    //  Same snapshot, but NULL once this endpoint has acknowledged the peer's
+    //  termination. Until then the socket owning the peer cannot be destroyed.
+    pipe_t *retain_unacknowledged_peer_unlocked () const;
     void account_inbound_frame (const msg_t *msg_,
                                 bool prefetched_batch_exhausted_);
     void snapshot_outbound_queue_accounting (const pipe_t *reader_,
@@ -999,6 +1006,10 @@ class pipe_t ZLINK_FINAL : public object_t,
 
     //  Sink to send events to.
     i_pipe_events *_sink;
+    //  Same value for the socket on the other side: it can end the connection
+    //  while this pipe's own socket is still assigning the sink. The owner
+    //  keeps the plain member because every message reads it.
+    std::atomic<i_pipe_events *> _published_sink;
 
     //  Lifecycle state. Written only by the pipe's own owner (every write
     //  goes through transition_to_inactive_state_unlocked() under

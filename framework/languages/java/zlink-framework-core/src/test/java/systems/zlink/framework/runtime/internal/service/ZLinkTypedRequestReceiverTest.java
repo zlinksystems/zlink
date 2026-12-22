@@ -506,15 +506,20 @@ final class ZLinkTypedRequestReceiverTest {
     }
 
     private static void verifyConversionPaths(String source) {
-        for (String name :
-                new String[] {"submitRouter", "submitNode", "submitClient", "submitMesh"}) {
-            int start = source.indexOf("CompletionStage<TReply> " + name + "(");
-            assertTrue(start >= 0);
+        for (String signature :
+                new String[] {
+                    "CompletionStage<TReply> submitRouter(",
+                    "CompletionStage<TReply> submitNode(",
+                    "ZLinkRequestStage<TReply> submitClientDirect(",
+                    "CompletionStage<TReply> submitMesh("
+                }) {
+            int start = source.indexOf(signature);
+            assertTrue(start >= 0, "missing conversion path: " + signature);
             int end = source.indexOf("\n    private ", start);
             String method = source.substring(start, end);
-            assertFalse(method.contains("whenComplete("), name);
-            assertFalse(method.contains("forwardCancellation("), name);
-            assertFalse(method.contains("new CompletableFuture"), name);
+            assertFalse(method.contains("whenComplete("), signature);
+            assertFalse(method.contains("forwardCancellation("), signature);
+            assertFalse(method.contains("new CompletableFuture"), signature);
         }
         assertTrue(source.contains("prepareOperation("));
     }

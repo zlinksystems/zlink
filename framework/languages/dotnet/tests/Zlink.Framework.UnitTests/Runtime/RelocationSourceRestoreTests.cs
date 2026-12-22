@@ -695,8 +695,9 @@ internal class PrepareRequestRecorder : DispatchProxy
         public RequestSubmitOperation Message(Message message)
         {
             if (
-                ServiceWireIngressTestDecoders.TryDecodeRelocationPrepare(
-                    message.AsReadOnlyMemory().Span,
+                ZLinkRecordCodec.TryRead([message], ZLinkRecordKind.Service, out var record)
+                && ServiceWireIngressTestDecoders.TryDecodeRelocationPrepare(
+                    record.Head,
                     out var prepare,
                     out _
                 )

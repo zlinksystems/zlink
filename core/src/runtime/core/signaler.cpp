@@ -386,6 +386,7 @@ int zlink::signaler_t::wait (int timeout_) const
 
 void zlink::signaler_t::recv ()
 {
+    zlink_assert (!_coalescing);
 //  Attempt to read a signal.
 #if defined ZLINK_HAVE_EVENTFD
     uint64_t dummy;
@@ -456,7 +457,7 @@ int zlink::signaler_t::recv_failable ()
 {
 #if !defined ZLINK_HAVE_WINDOWS
     if (_coalescing)
-        _signaled.store (false, std::memory_order_release);
+        _signaled.exchange (false, std::memory_order_acq_rel);
 #endif
 //  Attempt to read a signal.
 #if defined ZLINK_HAVE_EVENTFD

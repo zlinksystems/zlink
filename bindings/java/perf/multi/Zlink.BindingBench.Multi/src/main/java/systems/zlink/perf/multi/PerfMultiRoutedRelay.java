@@ -22,9 +22,6 @@ import systems.zlink.perf.PerfSocketPollSet;
 
 /** Common asynchronous routed echo relay used by SENDSEND multi benchmarks. */
 final class PerfMultiRoutedRelay {
-    private static final int ENOTCONN_WIN = 10057;
-    private static final int EHOSTUNREACH_WIN = 10065;
-
     private PerfMultiRoutedRelay() {
     }
 
@@ -151,7 +148,7 @@ final class PerfMultiRoutedRelay {
         int errno = zlink.getNativeErrno();
         return errno == PerfErrno.ENOTCONN
             || errno == PerfErrno.EHOSTUNREACH
-            || errno == ENOTCONN_WIN
-            || errno == EHOSTUNREACH_WIN;
+            || errno == PerfErrno.ENOTCONN_WIN
+            || errno == PerfErrno.EHOSTUNREACH_WIN;
     }
 }

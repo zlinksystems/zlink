@@ -243,7 +243,9 @@ class channel_request_call_t
                                               "channel request has no serializer registry");
         }
         try {
-            return result_t<TReply>::success (serializers->get<TReply> ().deserialize (reply));
+            return result_t<TReply>::success (
+              detail::serializer_registry_access_t::deserialize_direct<TReply> (*serializers,
+                                                                                reply));
         }
         catch (const framework_exception_t &) {
             return detail::current_exception_result<TReply> ();

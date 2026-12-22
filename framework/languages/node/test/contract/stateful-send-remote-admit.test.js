@@ -1,3 +1,4 @@
+const { serviceRecord, serviceHead } = require('./helpers/framework-record');
 'use strict';
 const { SERVICE_WIRE_REQUIRED_CAPABILITY: generatedRequiredCapability } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
@@ -44,7 +45,7 @@ test('remote Spot send requires ADMIT on the selected route for its owner lifecy
   const sent = [];
   let routeGeneration = 9n;
   const record = (_rid, parts) => {
-    sent.push(wire.decodeHeader(parts[0]).command);
+    sent.push(wire.decodeHeader(serviceHead(parts)).command);
   };
   const raw = new RawServiceMeshRuntime({
     descriptor: descriptor('source'),
@@ -52,7 +53,7 @@ test('remote Spot send requires ADMIT on the selected route for its owner lifecy
     bindingPort: {
       createHost: () => ({
         createRouter: () => ({
-          setRoutingId() {},
+    setRoutingId() {},
           setReceiveFlowState() {},
           bind() {},
           localEndpoint: () => descriptor('source').advertisedEndpoint,
@@ -84,7 +85,7 @@ test('remote Spot send requires ADMIT on the selected route for its owner lifecy
     incoming.push({
       sourceRid: 'target',
       routeGeneration,
-      parts: [frame],
+      parts: serviceRecord([frame]),
       close() {}
     });
     assert.equal(await raw.pumpOne(), 'infrastructure');

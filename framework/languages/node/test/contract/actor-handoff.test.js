@@ -15,7 +15,7 @@ const {
   encodeActorHeader
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const {
-  decodeServiceWireRecord
+  decodeServiceWireFields
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const {
   decodeMultipartParts,
@@ -543,7 +543,7 @@ function decodeFollowRelay(route, parts, wire, requestOperation) {
       contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
     }
   );
-  const { value, payload } = decodeServiceWireRecord([head, encodeMultipartPayload(parts)]);
+  const { value, payload } = decodeServiceWireFields([head, encodeMultipartPayload(parts)]);
   return {
     record: decodeStatefulHeader(value),
     parts: decodeMultipartParts(payload, (part) => part)

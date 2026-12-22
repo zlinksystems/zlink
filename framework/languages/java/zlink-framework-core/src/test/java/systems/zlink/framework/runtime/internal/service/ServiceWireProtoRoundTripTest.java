@@ -33,7 +33,7 @@ final class ServiceWireProtoRoundTripTest {
         var record = ServiceWireV1.ServiceRecord.parseFrom(head);
         var context =
                 new ServiceWireValidator.ValidatorContext(
-                        1, -1, false, 0, JOIN, ServiceWireValidator.NO_CONTEXT);
+                        0, false, 0, JOIN, ServiceWireValidator.NO_CONTEXT);
         assertNull(ServiceWireValidator.validate(record, context));
         var reply = record.getReply();
         var join = reply.getTail().getCase2().getJoin();
@@ -81,7 +81,6 @@ final class ServiceWireProtoRoundTripTest {
         var decoded = ServiceWireV1.ServiceRecord.parseFrom(head);
         var context =
                 new ServiceWireValidator.ValidatorContext(
-                        2,
                         2,
                         false,
                         0,

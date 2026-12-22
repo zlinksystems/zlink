@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/protocol/record_envelope.hpp"
 #include "m6a_runtime_tests.hpp"
 #include "../support/m6a_mesh_fixture.hpp"
 
@@ -85,7 +86,7 @@ void verify_node_send_forwarding_allocations ()
       [&] { submission.emplace (source.send_to_node_result (target, std::move (payload))); });
     assert (submission->await_ready ());
     assert (submission->result ().value () == zlink::submit_result_t::not_connected);
-    // A missing peer returns before creating either ServiceRecord frame.
+    // A missing peer returns before creating the ServiceRecord envelope.
     std::fprintf (stderr, "node send allocations before admission=%zu\n", rejected_allocations);
     assert (rejected_allocations == 0);
     auto temporary_target = source.send_to_node_result (
@@ -96,18 +97,19 @@ void verify_node_send_forwarding_allocations ()
     assert (source.topology ().admit (admitted, admitted.node_routing_id)
             == mesh::peer_admission_result_t::admitted);
     // The admitted path reaches the submit boundary even before the port starts.
-    // Account for the two wire frames and the ready result without copying the RID.
+    // Account for the single wire record and the ready result without copying the RID.
     protocol::application_payload_t admitted_payload{"Forwarding", "application/octet-stream", {}};
-    std::optional<zlink::message_t> head;
-    std::optional<zlink::message_t> body;
+    std::optional<zlink::message_t> wire;
     std::optional<fw::task_t<zlink::submit_result_t>> ready;
     const auto wire_allocations = count_allocations ([&] {
-        body.emplace (protocol::encode_service_payload_frame (admitted_payload));
-        head.emplace (protocol::encode_route_mesh_send ({}, admitted_payload, body->size ()));
+        wire.emplace (
+          protocol::encode_service_application_record (admitted_payload, [&] (std::size_t size) {
+              return protocol::encode_route_mesh_send ({}, admitted_payload, size);
+          }));
         ready.emplace (
           fw::result_t<zlink::submit_result_t>::success (zlink::submit_result_t::terminated));
     });
-    assert (head->size () != 0);
+    assert (wire->size () >= protocol::record_prefix_size);
     std::optional<fw::task_t<zlink::submit_result_t>> admitted_submission;
     const auto admitted_allocations = count_allocations ([&] {
         admitted_submission.emplace (
@@ -115,7 +117,7 @@ void verify_node_send_forwarding_allocations ()
     });
     assert (admitted_submission->await_ready ());
     assert (admitted_submission->result ().value () == zlink::submit_result_t::terminated);
-    std::fprintf (stderr, "node send allocations after admission=%zu frames and result=%zu\n",
+    std::fprintf (stderr, "node send allocations after admission=%zu record and result=%zu\n",
                   admitted_allocations, wire_allocations);
     assert (admitted_allocations == wire_allocations);
     auto temporary_admitted_target = source.send_to_node_result (

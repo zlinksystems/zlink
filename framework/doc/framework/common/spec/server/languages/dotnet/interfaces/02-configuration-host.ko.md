@@ -149,7 +149,7 @@ MeshName으로 node placement weight를, ChannelName으로 local Server의 `Weig
 서로 다른 selection에 적용한다. 각 topology가 제공하는 transport option은 startup 전에만 설정하며 runtime
 setter를 제공하지 않는다. RouteMesh SS에는 Framework-level `MaxMessageSize` option이 없다.
 
-Framework service liveness의 5초 probe와 15초 peer deadline은 고정값이다. Deadline 갱신 규칙은
+RouteMesh service liveness의 5초 probe와 15초 peer deadline은 고정값이다. Deadline 갱신 규칙은
 [Transport liveness §3](../../../02-channel-transport/05-transport-liveness.ko.md#3-routemesh와-clientserver)이 정한다. 이 값을 바꾸는 C# public option은 제공하지 않으며 owner lease renew interval과 같은 설정으로
 취급하지 않는다.
 

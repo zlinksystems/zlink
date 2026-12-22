@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "runtime/protocol/record_envelope.hpp"
 #include <zlink/json.hpp>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -100,7 +101,10 @@ TEST (EnvelopeAllocations, DisabledTypedChannelDispatchAllocationProbe)
               dispatcher.dispatch_server_message ("c", parts, provider, serializers, handlers);
             succeeded = succeeded && static_cast<bool> (result);
             if (request && result) {
-                const auto reply = msg::envelope_codec_t{}.decode_header (result.value ());
+                namespace wire = fw::runtime::protocol;
+                const auto record =
+                  wire::decode_record (result.value ().items (), wire::record_kind_t::channel);
+                const auto reply = msg::envelope_codec_t{}.decode_header (record.head, false);
                 succeeded =
                   succeeded && reply && reply.value ().kind == msg::message_kind_t::response;
             }

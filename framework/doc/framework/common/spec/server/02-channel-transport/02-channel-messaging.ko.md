@@ -110,8 +110,9 @@ target으로 바꾸지 않고 `NotFound`로 끝낸다.
 정리하는 상태를 drain 중이라고 한다.
 
 1. 현재 process에서 ChannelName에 등록된 송신 경로 하나를 찾는다.
-2. RouteMesh 경로이면 같은 ChannelName의 Server membership만 후보로 사용한다.
-3. ClientServer 경로이면 해당 ChannelName의 ready server만 후보로 사용한다.
+2. ClientServer 경로이면 그 채널의 `DEALER` socket에 바로 제출한다. Server를 고르는 일은 Core가 하며
+   아래 3~5는 적용하지 않는다([ClientServer §4](03-client-server-channel.ko.md#4-weight와-target-선택)).
+3. RouteMesh 경로이면 같은 ChannelName의 Server membership만 후보로 사용한다.
 4. Weight가 0인 target과
    [drain 중인 target](../00-foundation/02-glossary.ko.md#drain과-draining)을 제외한다.
 5. [Weight](../00-foundation/02-glossary.ko.md#weight) 비율을 반영하여 weight가 0보다 큰 ready target 중
@@ -124,13 +125,16 @@ Framework는 eligibility와 drain 조건을 적용한 뒤 남은 positive weight
 <a id="weighted-round-robin-selection-order"></a>
 ### 가중 라운드로빈 선택 순서
 
+이 절차는 RouteMesh 경로에 적용한다. RouteMesh는 `ROUTER` 하나로 여러 ChannelName을 함께 나르고 target RID를
+지정해 보내므로 Core가 ChannelName 단위로 고를 수 없다. ClientServer는 채널마다 `DEALER`가 따로 있어 Core의
+[같은 절차](../../../../../../../core/doc/spec/core/socket/06-dealer.ko.md#3-outbound-peer-선택)를 쓴다.
+
 Framework는 후보마다 누적값 하나를 유지하며 다음 절차로 target을 고른다. 누적값의 초기값은
 `0`이다.
 
 1. 모든 후보의 누적값에 자기 weight를 더한다.
 2. 누적값이 가장 큰 후보를 고른다. 같으면 **후보 식별자 오름차순**으로 앞선 후보를 고른다.
-   식별자는 topology마다 다르다 — RouteMesh 경로는
-   [NodeRid](../00-foundation/02-glossary.ko.md#meshnode), ClientServer 경로는 Server RID다. 비교는
+   식별자는 [NodeRid](../00-foundation/02-glossary.ko.md#meshnode)다. 비교는
    식별자의 byte 열을 부호 없는 값으로 앞에서부터 비교하며, 짧은 쪽이 접두사이면 짧은 쪽이
    앞선다. 연결 경로나 등록 출처처럼 같은 target을 가리키는 다른 값을 식별자로 사용하면
    구현마다 순서가 갈린다.
@@ -141,21 +145,17 @@ Framework는 후보마다 누적값 하나를 유지하며 다음 절차로 targ
 
 이 절차는 장기 비율을 지키면서 **연속 선택이 한 후보에 몰리지 않게** 한다. weight가 `100`과
 `300`인 두 후보 A·B에 네 번 연속 호출하면 `B, A, B, B`가 되고(식별자는 A가 앞선다고 가정),
-`A, B, B, B`처럼 몰리지 않는다. weight가 같은 후보들은 번갈아 선택되므로
-Client가 send/request를 시작하고 Server가 handler 실행과 reply를 담당하는 단방향 service
-경계인 [ClientServer Channel](../00-foundation/02-glossary.ko.md#clientserver-channel)이 정의하는
-[순환 요구](03-client-server-channel.ko.md)를 함께 만족한다.
+`A, B, B, B`처럼 몰리지 않는다. weight가 같은 후보들은 번갈아 선택된다.
 
 같은 후보 목록과 같은 누적값 상태에서는 항상 같은 순서가 나온다. Application은 이 재현성에
 의존할 수 있다.
 
-ClientServer의 local Server도 remote Server와 같은 후보다. Local Server는 listener bind와
-ClientServer service admission을 마쳐 ready이고, weight가 0보다 크며, draining 상태가
-아닐 때만 후보에 들어간다. Framework는 같은 process라는 이유로 local Server를 먼저
+ClientServer의 local Server도 remote Server와 같은 후보다. 채널의 `DEALER`가 local Server의 endpoint에도
+연결하며, Core는 둘을 구분하지 않는다. Framework는 같은 process라는 이유로 local Server를 먼저
 선택하거나 후보에서 제외하지 않는다.
 
 Local Server가 선택되어도 handler를 직접 호출하지 않는다. Client `DEALER`에서 Server
-`ROUTER`로 실제 ClientServer record를 전송한다. Codec, admission, HWM, timeout, correlation과
+`ROUTER`로 실제 ClientServer record를 전송한다. Codec, HWM, timeout, correlation과
 reply 처리를 생략하는 local transport 우회 경로는 제공하지 않는다.
 
 이 local 후보 규칙은 ClientServer 경로에만 적용한다. RouteMesh 경로에서는 보내는 MeshNode
@@ -170,37 +170,37 @@ process에서 처리하려면 ClientServer 경로를 사용한다.
 
 <a id="clientserver-ready-wait"></a>
 두 경로는 후보가 아직 없을 때의 처리도 다르다. RouteMesh는 위와 같이 기다리지 않는다.
-ClientServer는 ready target이 없으면 ready target이 생길 때까지 기다린다. Send의 대기 종료는
+ClientServer는 ready target이 없으면 ready target이 생길 때까지 기다린다. 연결된 Server가 모두 weight `0`인
+경우도 같다. 기다리는 일은 Core의 [대기 토큰](../../../../../../../core/doc/spec/core/socket/README.ko.md#whole-message-send와-pending-admission)과
+binding의 재제출이 하고 Framework는 대기 목록을 두지 않는다. Send의 대기 종료는
 [Submit과 완료 §7](../01-execution/01-submit-and-completion.ko.md#7-one-way-send의-대기-종료와-classic-fanout-send-timeout)이, request의 대기 종료는
 남은 request timeout([Submit과 완료 §9](../01-execution/01-submit-and-completion.ko.md#9-request-completion--완료-경쟁과-timeout-budget))이
 정한다. 두 경로의 결과는 [Framework API의 Channel 선택 결과](../00-foundation/06-framework-api.ko.md#channel-selection-result)를 따른다.
-Framework startup은 local ClientServer admission 완료를 기다리지 않는다.
+Framework startup은 local ClientServer 연결 완료를 기다리지 않는다.
 
 두 경로를 다르게 정하는 이유는 후보가 없다는 사실의 의미가 다르기 때문이다. RouteMesh에서
 후보 없음은 그 ChannelName의 Server membership을 게시한 peer가 없다는 뜻이고, 기다린다고
-생기지 않는다. ClientServer에서 local Server는 같은 process 설정에 이미 존재하며 admission만
+생기지 않는다. ClientServer에서 local Server는 같은 process 설정에 이미 존재하며 연결만
 아직 끝나지 않은 상태다. 이 구간에서 즉시 실패하면 application은 startup 직후 호출에서
-설정이 옳은데도 no-target을 받는다. 이 대기는 admission을 유발하지 않고 이미 진행 중인
-admission이 끝나기를 기다릴 뿐이며, local 여부와 무관하게 remote ClientServer 후보에도
-같게 적용한다.
+설정이 옳은데도 no-target을 받는다. Remote Server에도 같게 적용한다.
 
 ```mermaid
 sequenceDiagram
     participant Caller
     participant Index as Process Channel index
     participant Selector as Target selector
-    participant Transport as Selected send route
+    participant Transport as Send route
     participant Target as Selected server
 
     Caller->>Index: ChannelName과 message 제출
     Index->>Index: 등록된 송신 경로 확인
     alt RouteMesh 경로
         Index->>Selector: 같은 ChannelName의 ready Server 후보 전달
+        Selector->>Selector: weight 0과 drain 중인 target 제외
+        Selector->>Transport: 선택한 target으로 message 제출
     else ClientServer 경로
-        Index->>Selector: 같은 ChannelName의 ready server 후보 전달
+        Index->>Transport: 채널의 DEALER에 message 제출(선택은 Core)
     end
-    Selector->>Selector: weight 0과 drain 중인 target 제외
-    Selector->>Transport: 선택한 target으로 message 제출
     Transport-->>Index: Source-local queue 수락 완료
     Index-->>Caller: 반환 데이터 없이 정상 완료
     Transport->>Target: message 전달
@@ -211,6 +211,8 @@ sequenceDiagram
 Framework는 선택한 RID 또는 server identity를 application 결과로 반환하지 않는다.
 
 ### 후보 목록과 선택 순서는 변경 시점에 미리 준비한다
+
+이 절은 RouteMesh 경로의 후보 목록과 선택 순서에 적용한다.
 
 - **후보 목록은 peer 상태가 바뀌는 시점에만 다시 만들고, 호출 경로는 읽기만 한다.** 호출마다
   전체 peer를 훑어 weight와 drain 조건을 확인하면 peer 수에 비례하는 비용이 모든 호출에
@@ -245,31 +247,27 @@ Framework는 선택한 RID 또는 server identity를 application 결과로 반�
   - 후보 배열·정렬·집합 생성은 호출 경로에 두지 않는다. 후보 목록과 선택 순서를 함께
     준비해 두고, 호출은 읽기만 한다.
 
-### Framework가 target을 고르고 Core는 연결을 관리한다
+### Target을 고르는 쪽은 경로마다 하나다
 
-MeshNode(RouteMesh) 경로와 ChannelName select-one 경로는 모두 target을 framework가 고른다.
-RouteMesh는 논리 node를 고른 뒤 그 NodeRid로 직접 지정해 보내고, ChannelName select-one은
-후보 server 중 하나를 고른 뒤 그 server 전용 연결로 제출한다. 두 경로 모두 target을 정한
-뒤 이미 존재하는 연결로 보내므로, 하위 transport에는 그 시점에 고를 여지가 남지 않는다.
+**Core에 있는 기능을 Framework가 다시 만들지 않는다.** 연결은 두 경로 모두 Core가 관리한다.
 
-ClientServer transport가 등록되지 않은 channel에서만 사용하는 수동 연결 fallback은 다르다. 이
-경로는 socket 하나에 후보 endpoint를 모두 알리고 대상을 지정하지 않은 채 제출하므로, 실제
-선택은 Core의 load balancer가 한다.
+| 경로 | Target을 고르는 쪽 | 이유 |
+|---|---|---|
+| RouteMesh | Framework가 논리 node를 골라 NodeRid로 지정한다. | `ROUTER`는 지정한 RID로만 보내며 ChannelName을 알지 못한다. |
+| ClientServer | Core의 `DEALER`가 고른다. | 채널마다 socket이 하나이고 어느 Server가 받아도 된다. |
 
-- **Framework는 socket 하나에 속한 connection 집합을 Core 대신 관리하지 않는다.** Framework가
-  후보 endpoint와 각 후보의 weight만 Core에 전달하면, Core가 각 endpoint에 언제 연결할지,
+`DEALER`를 쓰는 경로에서는 업무 message든 확인용 message든 특정 Server를 지정해 보내지 않는다.
+
+- **Framework는 socket 하나에 속한 connection 집합을 Core 대신 관리하지 않는다.** Client의 Framework가
+  후보 endpoint를 Core에 알리고 각 Server가 자기 weight를 Core에 설정하면, Core가 각 endpoint에 언제 연결할지,
   연결이 끊겼을 때 언제 다시 연결할지, 지금 있는 connection 중 어느 것으로 message를 보낼지를
   결정한다. 이 경계를 framework가 넘어서 대상까지 고르려 하면 연결 수명, 재연결 backoff, HWM과
   operation completion까지 함께 떠안는다. 후보마다 socket을 하나씩 만들어 framework가 고르는
-  구조로 바꿔도 겉보기에는 "framework가 고른다"가 성립하지만, socket·fd·monitor 자원이 후보
-  수에 비례해 늘어나고 연결 수명·재연결을 framework가 떠안는 대가가 있다.
+  구조도 쓰지 않는다. Socket·fd·monitor 자원이 후보 수에 비례해 늘어나고, 고른 Server가 막혀도
+  여유 있는 다른 Server로 넘어가지 못한다.
 - **연결 순서로 Core의 선택을 유도할 수 없다.** 계산한 winner가 앞에 오도록 후보 목록을
   회전해도, 받는 쪽이 그 순서를 자기 집합에 넣는 순간 순서 정보는 사라진다. Core는 연결
   순서를 약속하지 않으므로, 이 방식으로는 선택 결과가 적용되지 않는다.
-
-수동 연결 fallback 경로에서 이 계약을 만족하려면 Core의 load balancer가
-[가중 라운드로빈 선택 순서](#weighted-round-robin-selection-order)와 같은 순서를 내야 한다 — framework
-안에서는 이 경로의 선택 절차를 대신 닫을 수 없다.
 
 ## 4. 등록되지 않은 ChannelName
 
@@ -596,7 +594,7 @@ Classic fanout publish에 적용하지 않는다.
 문자열이면 reply 경로가 남아 있다. 이때 다른 header field가 잘못되었으면 error reply로 완료한다. 이 조건을
 충족하지 못하면 reply를 만들지 않고 runtime 관측 정보에 실패를 한 번 기록한다.
 
-ChannelName 호출은 Framework가 Server member 하나를 선택한다. 기존 작업을 마치며 새 작업
+ChannelName 호출은 RouteMesh에서는 Framework가, ClientServer에서는 Core가 Server 하나를 선택한다. 기존 작업을 마치며 새 작업
 수락을 중단하는 drain 상태의 member는 이 선택 후보에서 제외하므로 새로운 ChannelName
 message를 보내지 않는다.
 
@@ -604,8 +602,8 @@ Node direct는 caller가 target RID를 직접 지정하므로 동작이 다르�
 상태여도 Framework가 다른 RID로 바꾸지 않는다. 이 호출의 성공 여부는 지정한 node의 연결과
 수락 상태에 따라 결정된다.
 
-ClientServer는 별도 client transport를 사용하므로, client가 제출한 request와 일치하지 않는
-server message는 `ProtocolError`로 기록하고 application handler에 전달하지 않는다.
+ClientServer는 별도 client transport를 사용하므로, server가 보낸 message 가운데 reply가 아닌 것은
+`ProtocolError`로 기록하고 application handler에 전달하지 않는다.
 
 각 service runtime은 transport 전용 오류를 공통 Framework 결과로 변환한다. Transport
 library의 내부 result를 public call에 직접 노출하지 않는다.
@@ -704,7 +702,7 @@ Metadata는 message와 논리적으로 함께 전달되지만, packet 내부의 
 | ChannelName | 어떤 논리 Channel 호출인지 나타낸다. |
 | 송신 경로 종류 | RouteMesh와 ClientServer 중 어떤 경로를 사용했는지 나타낸다. |
 | MeshName | RouteMesh 경로를 사용한 경우의 물리 mesh를 나타낸다. |
-| Source와 target RID 또는 [server identity](../00-foundation/02-glossary.ko.md#server-identity) | 실제 message가 이동한 node를 식별한다. |
+| Source와 target RID 또는 [server identity](../00-foundation/02-glossary.ko.md#server-identity) | 실제 message가 이동한 node를 식별한다. ClientServer에서는 Core가 Server를 고르므로 client의 송신 기록에는 target이 없고, 받은 Server의 기록이 server identity를 남긴다. 두 기록은 `flow_id`와 `correlation_id`로 잇는다. |
 | 선택 결과와 송신 경로 수락 여부 | Target 선택과 source-local queue의 admission을 구분해 관측한다. |
 | Handler 전달 결과 | Target queue와 handler에 전달한 결과를 나타낸다. |
 | Drain state | Target이 새로운 선택에서 제외된 이유를 나타낸다. |
@@ -725,9 +723,9 @@ contract test 하나로 이어진다.
 - 등록되지 않은 ChannelName을 다른 경로로 자동 전달하지 않는다.
 - ChannelName select-one은 weight, ready와 drain 상태를 모두 반영한다.
 - RouteMesh의 Node direct와 ChannelName은 같은 MeshNode ROUTER를 사용한다.
-- ClientServer Channel은 별도 client transport를 사용한다.
+- ClientServer Channel은 별도 client transport를 사용하고, 선택은 [ClientServer §9](03-client-server-channel.ko.md#9-검증-요구)로 확인한다.
 - 서로 다른 MeshName의 target과 handler 범위가 섞이지 않는다.
-- Weight가 같은 후보들은 연속 호출에서 번갈아 선택된다.
+- RouteMesh에서 weight가 같은 후보들은 연속 호출에서 번갈아 선택된다.
 - Weight가 `100`과 `300`인 두 후보에 네 번 연속 호출하면 `B, A, B, B` 순서로 선택된다(후보
   식별자가 더 작은 쪽이 A일 때).
 - 같은 후보 목록과 같은 선택기 상태에서는 항상 같은 순서가 나온다.

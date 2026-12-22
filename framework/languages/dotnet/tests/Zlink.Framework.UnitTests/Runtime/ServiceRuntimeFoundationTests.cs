@@ -15,6 +15,7 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -64,7 +65,7 @@ public sealed class ServiceRuntimeFoundationTests
         Assert.True(
             ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(encoded, out var decoded)
         );
-        Assert.NotNull(decoded);
+        Assert.Equal(parts.Count, decoded.Count);
         Assert.Equal(new byte[] { 1, 2, 3 }, decoded.GetSpan(0).ToArray());
         Assert.Equal(new byte[] { 4, 5, 6, 7 }, decoded.GetSpan(1).ToArray());
         var copiedView = decoded;
@@ -109,7 +110,7 @@ public sealed class ServiceRuntimeFoundationTests
         Assert.Equal(1U, parsed.MessageFollow.Route.HopCount);
         Assert.Equal(encoded, parsed.ToByteArray());
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeServiceRecord(encoded, 1, out var wire, out var error)
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(encoded, out var wire, out var error)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
         Assert.True(
@@ -148,7 +149,6 @@ public sealed class ServiceRuntimeFoundationTests
         Assert.False(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 missingHop.ToByteArray(),
-                1,
                 out _,
                 out var fieldError
             )
@@ -157,7 +157,7 @@ public sealed class ServiceRuntimeFoundationTests
 
         var trailing = encoded.Concat(new byte[] { 0 }).ToArray();
         Assert.False(
-            ZLinkServiceWireCodec.TryDecodeServiceRecord(trailing, 1, out _, out var trailingError)
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(trailing, out _, out var trailingError)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, trailingError);
 
@@ -173,7 +173,6 @@ public sealed class ServiceRuntimeFoundationTests
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 ZLinkServiceWireCodec.EncodeMessageFollow(volumeRecord),
-                1,
                 out var volumeWire,
                 out var volumeError
             )
@@ -221,7 +220,7 @@ public sealed class ServiceRuntimeFoundationTests
         var encoded = ZLinkServiceWireCodec.EncodeBoundSessionReplaced(record);
         Assert.Equal(expected, encoded);
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeServiceRecord(encoded, 1, out var wire, out var error)
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(encoded, out var wire, out var error)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
         Assert.Equal(
@@ -231,7 +230,7 @@ public sealed class ServiceRuntimeFoundationTests
 
         var trailing = encoded.Append((byte)0).ToArray();
         Assert.False(
-            ZLinkServiceWireCodec.TryDecodeServiceRecord(trailing, 1, out _, out var trailingError)
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(trailing, out _, out var trailingError)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, trailingError);
     }
@@ -417,9 +416,7 @@ public sealed class ServiceRuntimeFoundationTests
             null,
             1
         );
-        Assert.True(
-            ZLinkServiceWireCodec.TryDecodeServiceRecord(head, 2, out var record, out _, 1)
-        );
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(head, out var record, out _, 1));
         Assert.Equal("가", record.ChannelSend.ChannelName);
         Assert.Throws<ArgumentException>(() =>
             ZLinkServiceWireCodec.EncodeApplicationRecord(
@@ -435,7 +432,8 @@ public sealed class ServiceRuntimeFoundationTests
     [Fact]
     public void InfrastructureIngress_ValidatesCommandAndMultipartBounds()
     {
-        using var liveness = Message.From(
+        using var liveness = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
             ZLinkServiceWireCodec.EncodeLiveness(WireCommand.LivenessProbe, 1)
         );
         Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([liveness], out var command));
@@ -455,9 +453,14 @@ public sealed class ServiceRuntimeFoundationTests
                 applicationPayload.Size
             )
         );
+        using var applicationRecordFrame = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            application.AsReadOnlySpan(),
+            applicationPayload.AsReadOnlySpan()
+        );
         Assert.True(
             ZLinkManagedMeshNode.TryDecodeIngressRecord(
-                [application, applicationPayload],
+                [applicationRecordFrame],
                 out var applicationRecord
             )
         );
@@ -477,8 +480,11 @@ public sealed class ServiceRuntimeFoundationTests
             var reply = ZLinkManagedMeshNode.DecodeDirectApplicationReply(
                 1,
                 [
-                    Message.From(applicationReply.AsReadOnlySpan()),
-                    Message.From(applicationPayload.AsReadOnlySpan()),
+                    ZLinkRecordCodec.Encode(
+                        ZLinkRecordKind.Service,
+                        applicationReply.AsReadOnlySpan(),
+                        applicationPayload.AsReadOnlySpan()
+                    ),
                 ]
             )
         )
@@ -493,8 +499,11 @@ public sealed class ServiceRuntimeFoundationTests
             var reply = ZLinkManagedMeshNode.DecodeDirectApplicationReply(
                 1,
                 [
-                    Message.From(applicationReply.AsReadOnlySpan()),
-                    Message.From(largeReplyPayload.AsReadOnlySpan()),
+                    ZLinkRecordCodec.Encode(
+                        ZLinkRecordKind.Service,
+                        applicationReply.AsReadOnlySpan(),
+                        largeReplyPayload.AsReadOnlySpan()
+                    ),
                 ]
             )
         )
@@ -505,8 +514,11 @@ public sealed class ServiceRuntimeFoundationTests
             ZLinkManagedMeshNode.DecodeDirectApplicationReply(
                 1,
                 [
-                    Message.From(applicationReply.AsReadOnlySpan()),
-                    Message.From(invalidReplyPayload.AsReadOnlySpan()),
+                    ZLinkRecordCodec.Encode(
+                        ZLinkRecordKind.Service,
+                        applicationReply.AsReadOnlySpan(),
+                        invalidReplyPayload.AsReadOnlySpan()
+                    ),
                 ]
             )
         );
@@ -515,8 +527,11 @@ public sealed class ServiceRuntimeFoundationTests
             ZLinkManagedMeshNode.DecodeDirectApplicationReply(
                 1,
                 [
-                    Message.From(applicationReply.AsReadOnlySpan()),
-                    Message.From(applicationPayload.AsReadOnlySpan()),
+                    ZLinkRecordCodec.Encode(
+                        ZLinkRecordKind.Service,
+                        applicationReply.AsReadOnlySpan(),
+                        applicationPayload.AsReadOnlySpan()
+                    ),
                     Message.From(extraReplyPart.AsReadOnlySpan()),
                 ]
             )
@@ -536,7 +551,8 @@ public sealed class ServiceRuntimeFoundationTests
                 .EnumerateArray()
                 .Select(frame => Convert.FromHexString(frame.GetString()!))
                 .ToArray();
-        using var relocationData = Message.From(
+        using var relocationData = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
             ReadData("relocationDataWithoutDescriptorOrFrame")[0]
         );
         Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([relocationData], out command));
@@ -544,12 +560,12 @@ public sealed class ServiceRuntimeFoundationTests
 
         using var relocationHead = Message.From(ReadData("relocationDataPostCaptureIngress")[0]);
         using var largeRelocationPayload = Message.From(new byte[(256 * 1024) + 1]);
-        Assert.True(
-            ZLinkManagedMeshNode.TryDecodeIngressRecord(
-                [relocationHead, largeRelocationPayload],
-                out command
-            )
+        using var relocationRecord = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            relocationHead.AsReadOnlySpan(),
+            largeRelocationPayload.AsReadOnlySpan()
         );
+        Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([relocationRecord], out command));
         Assert.Equal(Pb.ServiceRecord.CommandOneofCase.RelocationData, command.CommandCase);
         Assert.False(
             ZLinkManagedMeshNode.TryDecodeIngressRecord([relocationData, applicationPayload], out _)
@@ -570,7 +586,7 @@ public sealed class ServiceRuntimeFoundationTests
             encoder.WriteTag(1000, WireFormat.WireType.LengthDelimited);
             encoder.WriteBytes(ByteString.CopyFrom(new byte[256 * 1024]));
         }
-        using var oversized = Message.From(outer.ToArray());
+        using var oversized = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, outer.ToArray());
         Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([oversized], out _));
 
         var tooMany = Enumerable
@@ -1026,7 +1042,6 @@ public sealed class ServiceRuntimeFoundationTests
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 tailed,
-                1,
                 out var decoded,
                 out var decodeError,
                 originalOperationKind: Pb.MeshOperationKind.ActorLookup
@@ -1037,7 +1052,6 @@ public sealed class ServiceRuntimeFoundationTests
         Assert.False(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 tailed,
-                1,
                 out _,
                 out _,
                 originalOperationKind: Pb.MeshOperationKind.NodeRequest
@@ -1078,29 +1092,27 @@ public sealed class ServiceRuntimeFoundationTests
         );
         try
         {
+            Assert.Single(request);
+            Assert.True(ZLinkRecordCodec.TryRead(request, ZLinkRecordKind.Service, out var frame));
             Assert.Equal(
                 Convert.FromHexString(
                     "9A014408291206776F726B65721A380A175A4C696E6B4672616D65776F726B4D756C746970617274121D6170706C69636174696F6E2F782D7A6C696E6B2D6D756C746970617274"
                 ),
-                request[0].ToArray()
+                frame.Head.ToArray()
             );
             Assert.True(
-                ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                    request[0].AsReadOnlySpan(),
-                    2,
+                ZLinkServiceWireCodec.TryDecodeWireRecord(
+                    request,
                     out var application,
-                    out var requestError,
-                    request[1].Size
+                    out _,
+                    out var requestError
                 )
             );
             Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, requestError);
             Assert.Equal(41UL, application.ChannelRequest.Correlation);
             Assert.Equal("worker", application.ChannelRequest.ChannelName);
             Assert.True(
-                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
-                    request[1],
-                    out var view
-                )
+                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(frame, out var view)
             );
             using var receivedHeader = Message.From(view.GetSpan(0));
             Assert.Equal(
@@ -1128,7 +1140,6 @@ public sealed class ServiceRuntimeFoundationTests
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 legal,
-                1,
                 out var terminal,
                 out var replyError,
                 originalOperationKind: Pb.MeshOperationKind.ChannelRequest
@@ -1163,7 +1174,6 @@ public sealed class ServiceRuntimeFoundationTests
             Assert.False(
                 ZLinkServiceWireCodec.TryDecodeServiceRecord(
                     illegal,
-                    1,
                     out var parsed,
                     out var illegalError,
                     originalOperationKind: Pb.MeshOperationKind.ChannelRequest
@@ -1174,7 +1184,7 @@ public sealed class ServiceRuntimeFoundationTests
             var rejection = Assert.Throws<ZlinkRequestException>(() =>
                 ZLinkManagedMeshNode.DecodeDirectApplicationReply(
                     41,
-                    [Message.From(illegal)],
+                    [ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, illegal)],
                     Pb.MeshOperationKind.ChannelRequest
                 )
             );
@@ -1185,7 +1195,6 @@ public sealed class ServiceRuntimeFoundationTests
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 protocolError,
-                1,
                 out var valid,
                 out var protocolErrorDecode,
                 originalOperationKind: Pb.MeshOperationKind.ChannelRequest
@@ -1196,7 +1205,7 @@ public sealed class ServiceRuntimeFoundationTests
         var terminalError = Assert.Throws<ZLinkRequestTerminalException>(() =>
             ZLinkManagedMeshNode.DecodeDirectApplicationReply(
                 41,
-                [Message.From(protocolError)],
+                [ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, protocolError)],
                 Pb.MeshOperationKind.ChannelRequest
             )
         );
@@ -3086,9 +3095,9 @@ public sealed class ServiceRuntimeFoundationTests
             new Dictionary<string, uint>(StringComparer.Ordinal),
             objectRole: (byte)ZLinkMeshNodeObjectRole.Client
         );
-        using (var firstHello = Message.From(encodedHello))
+        using (var firstHello = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, encodedHello))
             await source.Send().Message(firstHello).Async(CancellationToken.None).Admitted;
-        using (var repeatedHello = Message.From(encodedHello))
+        using (var repeatedHello = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, encodedHello))
             await source.Send().Message(repeatedHello).Async(CancellationToken.None).Admitted;
 
         await WaitUntilAsync(() =>
@@ -3637,7 +3646,8 @@ public sealed class ServiceRuntimeFoundationTests
         source.Connect(targetEndpoint);
         using var sourceCompletionOwner = new TestCompletionPollerDriver(source);
         using (
-            var hello = Message.From(
+            var hello = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
                     WireCommand.Hello,
                     "orders",

@@ -544,8 +544,9 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                   const auto now = std::chrono::duration_cast<std::chrono::milliseconds> (
                                      std::chrono::system_clock::now ().time_since_epoch ())
                                      .count ();
-                  if (original->original_activation->activation.target.authority_owner_generation
-                        == 0
+                  if (original->original_activation->activation.request
+                      && original->original_activation->activation.target.authority_owner_generation
+                           == 0
                       && original->original_activation->activation.target.deadline_unix_ms <= now) {
                       complete ([state, completion, admission_terminal] {
                           settle_handler_admission_once (admission_terminal);

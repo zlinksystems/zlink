@@ -1299,37 +1299,65 @@ int recv_dealer_record (
                                                            : NULL);
     if (first_recv_rc != 0)
         return -1;
-    if (public_part_receive_ && public_delivery_hold_admission.began)
-        handle_.socket->bind_public_part_receive_delivery_hold (source_pipe);
 
     const bool first_has_more =
       (current.flags () & zlink::msg_t::more) != 0;
     current.reset_request_reply_metadata ();
+
+    if (!first_has_more && receive_terminal_direct) {
+        //  Complete single-part record already delivered directly to caller;
+        //  release the hold inside the retained receive turn without binding
+        //  or transferring it outward.
+        if (public_part_receive_ && public_delivery_hold_admission.began) {
+            handle_.socket->end_public_part_receive_delivery_hold_in_turn (
+              source_pipe);
+            public_delivery_hold_guard.release ();
+        }
+        *terminal_part_returned_out_ = true;
+        return 0;
+    }
 
     request_reply_frame_buffer_t raw_parts;
     if (first_has_more
         && collect_multipart_payload_parts (
              handle_.socket, &current, receive_terminal_direct,
              receive_record_scope, source_pipe, &raw_parts)
-             != 0)
+             != 0) {
+        if (public_part_receive_ && public_delivery_hold_admission.began)
+            handle_.socket->bind_public_part_receive_delivery_hold (
+              source_pipe);
         return -1;
+    }
 
     int export_rc = 0;
     if (!first_has_more) {
-        if (receive_terminal_direct) {
-            *terminal_part_returned_out_ = true;
-        } else {
-            export_rc = export_single_payload (
-              &current, parts_out_, part_count_out_);
-        }
+        export_rc = export_single_payload (
+          &current, parts_out_, part_count_out_);
     } else {
         export_rc = export_or_adopt_multipart_payload (
           &raw_parts, direct_parts_out_, direct_parts_capacity_,
           direct_parts_adopted_out_, parts_out_, part_count_out_);
     }
-    if (export_rc != 0)
+    if (export_rc != 0) {
+        if (public_part_receive_ && public_delivery_hold_admission.began)
+            handle_.socket->bind_public_part_receive_delivery_hold (
+              source_pipe);
         return -1;
+    }
+    if (direct_parts_adopted_out_ && *direct_parts_adopted_out_) {
+        //  Complete multipart record already adopted directly into caller
+        //  slots (never staged for ENOBUFS); release the hold inside the
+        //  retained receive turn without bind, _transport_pairs.find(), or
+        //  outward transfer.
+        if (public_part_receive_ && public_delivery_hold_admission.began) {
+            handle_.socket->end_public_part_receive_delivery_hold_in_turn (
+              source_pipe);
+            public_delivery_hold_guard.release ();
+        }
+        return 0;
+    }
     if (public_part_receive_ && public_delivery_hold_admission.began) {
+        handle_.socket->bind_public_part_receive_delivery_hold (source_pipe);
         *public_part_delivery_hold_out_ = true;
         public_delivery_hold_guard.release ();
     }

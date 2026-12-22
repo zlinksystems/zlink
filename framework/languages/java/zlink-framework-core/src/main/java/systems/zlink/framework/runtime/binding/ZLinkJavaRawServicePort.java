@@ -16,9 +16,16 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgress;
 
+import zlink.framework.service.v1.ServiceWireV1;
+
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.AbstractList;
 import java.util.LinkedHashMap;
@@ -792,22 +799,19 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
         }
     }
 
-    /**
-     * A received record. For a native record it is also its own header-frame view, so no separate
-     * adapter is allocated per record; a synthetic record keeps its supplied frames. The list view
-     * always matches {@link #frames()}.
-     */
+    /** Retains the Core record while its decoded head and payload ranges are in use. */
     static final class Inbound extends AbstractList<byte[]> implements AutoCloseable {
         private final RoutingId source;
         private final ReplyToken requestSequence;
         private final List<byte[]> frames;
         private final Received received;
+        private ZLinkRecordCodec.Ranges ranges;
 
         Inbound(RoutingId source, ReplyToken requestSequence, Received received) {
             this.source = Objects.requireNonNull(source, "source");
             this.requestSequence = requestSequence;
             this.received = Objects.requireNonNull(received, "received");
-            frames = this;
+            frames = null;
         }
 
         // Synthetic records can supply their existing frame representation without a native owner.
@@ -831,35 +835,55 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
         }
 
         List<byte[]> frames() {
-            return frames;
-        }
-
-        long payloadFrameSize() {
-            return frames.size() == 2 ? received.parts().get(1).size() : -1;
-        }
-
-        java.nio.ByteBuffer payloadBuffer() {
-            return frames == this
-                    ? received.parts().get(1).dataBuffer()
-                    : java.nio.ByteBuffer.wrap(frames.get(1));
-        }
-
-        Message retainPayload() {
-            return frames == this ? received.parts().get(1).copy() : Message.from(frames.get(1));
-        }
-
-        Received received() {
-            return received;
+            return frames == null ? this : frames;
         }
 
         @Override
         public byte[] get(int index) {
-            return frames == this ? received.parts().get(index).toByteArray() : frames.get(index);
+            return frames == null ? received.parts().get(index).toByteArray() : frames.get(index);
         }
 
         @Override
         public int size() {
-            return frames == this ? received.parts().size() : frames.size();
+            return frames == null ? received.parts().size() : frames.size();
+        }
+
+        ZLinkRecordCodec.Ranges ranges() {
+            if (ranges == null) {
+                ranges =
+                        frames == null
+                                ? ZLinkServiceM6AWireCodec.serviceMessages(received.parts())
+                                : ZLinkServiceM6AWireCodec.serviceBytes(frames);
+            }
+            return ranges;
+        }
+
+        ByteBuffer payloadBuffer() {
+            return ranges().payload().duplicate();
+        }
+
+        byte[] payloadBytes() {
+            return ranges().copyPayload();
+        }
+
+        ZLinkFrameworkMultipartView retainParts(ServiceWireV1.PayloadDescriptor descriptor) {
+            if (frames != null) {
+                return ZLinkRouteMeshApplicationWire.ownedParts(descriptor, payloadBuffer(), null);
+            }
+            Message retained = received.parts().getFirst().copy();
+            try {
+                int offset = ZLinkRecordCodec.PREFIX_BYTES + ranges().head().remaining();
+                ByteBuffer payload =
+                        retained.dataBuffer().slice(offset, ranges().payload().remaining());
+                return ZLinkRouteMeshApplicationWire.ownedParts(descriptor, payload, retained);
+            } catch (RuntimeException | Error failure) {
+                retained.close();
+                throw failure;
+            }
+        }
+
+        Received received() {
+            return received;
         }
 
         /** The Core route generation that delivered this record (Core ROUTER §10.1). */

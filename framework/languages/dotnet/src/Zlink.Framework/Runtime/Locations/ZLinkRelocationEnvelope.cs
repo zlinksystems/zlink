@@ -942,12 +942,7 @@ internal static class ZLinkRelocationEnvelopeCodec
         if (actor is null && spot is null && ready is null)
             return job;
 
-        var descriptor =
-            head.Body.Case9?.PayloadDescriptor
-            ?? head.Body.Case10?.PayloadDescriptor
-            ?? head.Body.Case5?.PayloadDescriptor
-            ?? head.Body.Case6?.PayloadDescriptor
-            ?? instance!.PayloadDescriptor;
+        var descriptor = ZLinkServiceWireCodec.FrozenPayloadDescriptor(head.Body)!;
         var targetId = actor?.ActorId ?? spot?.SpotId ?? ready!.TargetSpotId;
         var targetGeneration =
             actor?.ActorObjectGeneration

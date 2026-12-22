@@ -20,6 +20,8 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <memory_resource>
+#include <new>
 #include <latch>
 #include <optional>
 #include <string>
@@ -126,8 +128,7 @@ std::optional<std::size_t> allocation_containing (const allocation_sample_t &sam
 }
 
 void expect_public_and_physical_reply_allocations (const allocation_sample_t &sample,
-                                                   const fw::request_task_t<payload_t> &pending,
-                                                   bool coallocated = false)
+                                                   const fw::request_task_t<payload_t> &pending)
 {
     auto physical = fw::detail::request_task_access_t::physical_reply (pending);
     ASSERT_TRUE (physical.await_ready ());
@@ -137,16 +138,11 @@ void expect_public_and_physical_reply_allocations (const allocation_sample_t &sa
       allocation_containing (sample, std::addressof (physical.result ()));
     ASSERT_TRUE (public_allocation.has_value ());
     ASSERT_TRUE (physical_allocation.has_value ());
-    if (coallocated) {
-        if (pending.result ())
-            EXPECT_EQ (std::addressof (pending.result ()), std::addressof (physical.result ()));
-        EXPECT_EQ (*public_allocation, *physical_allocation);
-        const auto admission = fw::detail::request_task_access_t::admission_source (pending);
-        EXPECT_EQ (allocation_containing (sample, admission.get ()), public_allocation);
-    } else {
-        EXPECT_NE (std::addressof (pending.result ()), std::addressof (physical.result ()));
-        EXPECT_NE (*public_allocation, *physical_allocation);
-    }
+    if (pending.result ())
+        EXPECT_EQ (std::addressof (pending.result ()), std::addressof (physical.result ()));
+    EXPECT_EQ (*public_allocation, *physical_allocation);
+    const auto admission = fw::detail::request_task_access_t::admission_source (pending);
+    EXPECT_EQ (allocation_containing (sample, admission.get ()), public_allocation);
 }
 
 TEST (RequestCallAllocations, PreparedReceiverAndCodecCapturesUseOneOwnershipBlock)
@@ -430,12 +426,12 @@ void encode_request_primitive (fw::serializer_registry_t &serializers,
                                std::string channel_name,
                                std::string packet_name,
                                std::chrono::milliseconds timeout,
-                               fw::channel_request_call_t::metadata_map_t metadata)
+                               const fw::channel_request_call_t::metadata_map_t &metadata)
 {
     fw::runtime::messaging::client_call_codec_t codec;
     auto header = codec.create_envelope (fw::runtime::messaging::message_kind_t::request,
                                          channel_name, packet_name, timeout);
-    header.metadata = std::move (metadata);
+    header.metadata = metadata;
     (void) codec.encode_payload_parts (
       std::move (header), serializers.get<payload_t> ().serialize_with_content_type (payload_t{}));
 }
@@ -451,30 +447,39 @@ allocation_sample_t encode_allocations (fw::serializer_registry_t &serializers,
     });
 }
 
-allocation_sample_t channel_projection_allocations (channel_transport_t channel_transport)
+// The channel call prepares one receiver for the final reply and connects the selected
+// transport request to it, as channel_request_call_t::start and route_client_t do.
+allocation_sample_t channel_receiver_allocations (channel_transport_t channel_transport,
+                                                  fw::serializer_registry_t &registry)
 {
     fw::task_completion_source_t<transport_reply_t> source;
     auto admitted = std::make_shared<fw::task_completion_source_t<void>> ();
     admitted->complete (fw::result_t<void>::success ());
-    // The transport fixture has already registered its public-reply observer.
-    // Preserve that vector population before measuring the next registration.
     fw::request_task_t<transport_reply_t> selected (source.task (), admitted);
-    std::optional<fw::request_task_t<zlink::message_t>> projected;
+    std::optional<fw::request_task_t<payload_t>> pending;
     const std::shared_ptr<fw::detail::route_client_state_t> state;
     std::string packet_name = payload_t::packet_name;
     std::string channel_name = "c";
     return sample_allocations ([&] {
-        projected.emplace (fw::detail::project_request_reply<zlink::message_t> (
-          selected,
-          [state, transport = std::move (channel_transport), packet_name = std::move (packet_name),
-           channel_name = std::move (channel_name)] (
-            const fw::result_t<transport_reply_t> &) -> fw::result_t<zlink::message_t> {
-              (void) state;
-              (void) transport;
-              (void) packet_name;
-              (void) channel_name;
-              return fw::result_t<zlink::message_t>::success (zlink::message_t{});
-          }));
+        pending.emplace (
+          fw::detail::request_task_access_t::receive_public<payload_t, zlink::message_t> (
+            [&] (auto receiver) {
+                auto projected = receiver.template project<transport_reply_t> (
+                  [state, transport = std::move (channel_transport),
+                   packet_name = std::move (packet_name), channel_name = std::move (channel_name)] (
+                    const fw::result_t<transport_reply_t> &) {
+                      (void) state;
+                      (void) transport;
+                      (void) packet_name;
+                      (void) channel_name;
+                      return fw::result_t<zlink::message_t>::success (zlink::message_t{});
+                  });
+                projected.observe (std::move (selected));
+            },
+            [serializers = &registry] (const fw::result_t<zlink::message_t> &) {
+                (void) serializers;
+                return fw::result_t<payload_t>::success (payload_t{});
+            }));
     });
 }
 
@@ -605,7 +610,7 @@ TEST (RequestCallAllocations, NodeReplyConstructsOnlyFinalPublicAndPhysicalResul
 #endif
     ASSERT_TRUE (pending->result ());
     EXPECT_EQ (pending->result ().value ().value, 41);
-    expect_public_and_physical_reply_allocations (sample, *pending, true);
+    expect_public_and_physical_reply_allocations (sample, *pending);
     EXPECT_EQ (target_allocation, allocation_containing (sample, &pending->result ()));
 }
 
@@ -769,7 +774,7 @@ TEST (RequestCallAllocations, NodeRequestUsesOnlyItsPreparedReceiverAboveTheTran
     const auto &reply = pending->result ();
     ASSERT_TRUE (reply);
     EXPECT_EQ (reply.value ().value, 41);
-    expect_public_and_physical_reply_allocations (actual, *pending, true);
+    expect_public_and_physical_reply_allocations (actual, *pending);
 }
 
 TEST (RequestCallAllocations, ChannelRequestAddsOneReplyPerReplyTypeAboveTheTransport)
@@ -792,15 +797,12 @@ TEST (RequestCallAllocations, ChannelRequestAddsOneReplyPerReplyTypeAboveTheTran
     auto client = builder.route_client (serializers);
     (void) encode_allocations (serializers, "c");
     const auto encode = encode_allocations (serializers, "c");
-    const auto internal_projection =
-      channel_projection_allocations (channel_transport_t (std::in_place_index<1>, requester));
-    const auto public_projection = public_projection_allocations (serializers);
+    const auto receiver = channel_receiver_allocations (
+      channel_transport_t (std::in_place_index<1>, requester), serializers);
     print_allocation_sizes ("channel encode reference", encode);
-    print_allocation_sizes ("channel internal projection reference", internal_projection);
-    print_allocation_sizes ("channel public projection reference", public_projection);
+    print_allocation_sizes ("channel receiver reference", receiver);
     SCOPED_TRACE ("channel encode reference\n" + encode.diagnostics);
-    SCOPED_TRACE ("channel internal projection reference\n" + internal_projection.diagnostics);
-    SCOPED_TRACE ("channel public projection reference\n" + public_projection.diagnostics);
+    SCOPED_TRACE ("channel receiver reference\n" + receiver.diagnostics);
     prepared.emplace (physical.task (), admitted);
     auto call = client.request_to_channel ("c", payload_t{});
     std::optional<fw::request_task_t<payload_t>> pending;
@@ -808,11 +810,14 @@ TEST (RequestCallAllocations, ChannelRequestAddsOneReplyPerReplyTypeAboveTheTran
     print_allocation_sizes ("channel request above transport", actual);
     SCOPED_TRACE ("channel request above transport\n" + actual.diagnostics);
     // Channel selection reads the published transport snapshot without a state-lane turn, so it
-    // adds no allocation: the request owns only its encoded envelope and the two projections.
-    EXPECT_EQ (actual.total, encode.total + internal_projection.total + public_projection.total);
+    // adds no allocation: the request owns only its encoded envelope and one receiver, which
+    // holds the admission, the physical reply and the public reply together (#56).
+    EXPECT_EQ (actual.total, encode.total + receiver.total);
 
     ASSERT_TRUE (pending.has_value ());
-    EXPECT_EQ (fw::detail::request_task_access_t::admission_source (*pending), admitted);
+    // The receiver owns the admission source and follows the transport's admission.
+    EXPECT_FALSE (pending->await_ready ());
+    EXPECT_TRUE (pending->admitted ().result ());
     EXPECT_TRUE (physical.complete (
       fw::result_t<transport_reply_t>::success (transport_reply_t::success (reply_parts (43)))));
     const auto &reply = pending->result ();
@@ -1042,7 +1047,7 @@ TEST (RequestCallAllocations, SpotFinalReceiverUsesFewerAllocationsThanTheConver
             // The typed Framework path adds no copy above this same transport.
             EXPECT_EQ (native[6], transport_copies);
 #endif
-            expect_public_and_physical_reply_allocations (actual, *pending, true);
+            expect_public_and_physical_reply_allocations (actual, *pending);
         }
         if (records == 1) {
             single = created;
@@ -1489,7 +1494,7 @@ TEST (RequestCallAllocations, AppClassifiedNodeFailureAddsNoTransportReplyState)
         auto call = client.request_to_node ("m", target, payload_t{});
         auto sample = sample_allocations ([&] { pending.emplace (call.async<payload_t> ()); });
         EXPECT_EQ (pending->result ().error_kind (), fw::framework_error_kind_t::not_found);
-        expect_public_and_physical_reply_allocations (sample, *pending, true);
+        expect_public_and_physical_reply_allocations (sample, *pending);
         auto physical = fw::detail::request_task_access_t::physical_reply (*pending);
         EXPECT_NE (std::addressof (pending->result ()), std::addressof (physical.result ()));
         const auto admission = fw::detail::request_task_access_t::admission_source (*pending);
@@ -1599,6 +1604,43 @@ TEST (RequestCallAllocations, CsitesRequestCompletionKeepsStorageUntilEveryTermi
 TEST (RequestCallAllocations, CsitesReplyDescriptorsUseRequestStorageUntilProjectionReturns)
 {
     namespace protocol = fw::runtime::protocol;
+    // On MSVC /MD, std::pmr::new_delete_resource() lives in msvcp140.dll and
+    // imports operator new from vcruntime140.dll rather than the test binary's
+    // allocation_counter override. Route the default pmr resource through this
+    // binary's global ::operator new so both the ordinary baseline and any
+    // upstream overflow from receiver.complete.resource() are tracked on every ABI.
+    struct tracked_pmr_resource_t final : std::pmr::memory_resource
+    {
+        void *do_allocate (std::size_t bytes, std::size_t alignment) override
+        {
+            if (alignment > __STDCPP_DEFAULT_NEW_ALIGNMENT__) {
+                return ::operator new (bytes, std::align_val_t{alignment});
+            }
+            return ::operator new (bytes);
+        }
+        void do_deallocate (void *ptr, std::size_t bytes, std::size_t alignment) override
+        {
+            if (alignment > __STDCPP_DEFAULT_NEW_ALIGNMENT__) {
+                ::operator delete (ptr, bytes, std::align_val_t{alignment});
+                return;
+            }
+            ::operator delete (ptr, bytes);
+        }
+        bool do_is_equal (const std::pmr::memory_resource &other) const noexcept override
+        {
+            return this == &other;
+        }
+    } tracked_resource;
+    struct default_resource_guard_t
+    {
+        std::pmr::memory_resource *previous;
+        explicit default_resource_guard_t (std::pmr::memory_resource *resource) :
+            previous (std::pmr::set_default_resource (resource))
+        {
+        }
+        ~default_resource_guard_t () { std::pmr::set_default_resource (previous); }
+    } default_resource_guard (&tracked_resource);
+
     std::vector<zlink::message_t> parts;
     parts.push_back (zlink::message_t::from ("header"));
     parts.push_back (zlink::message_t::from (std::string (1024, 'x')));
@@ -1618,11 +1660,36 @@ TEST (RequestCallAllocations, CsitesReplyDescriptorsUseRequestStorageUntilProjec
             projected.complete (fw::result_t<int>::success (7));
         });
         EXPECT_EQ (before.total, 0u) << before.diagnostics;
+        struct counting_pmr_resource_t final : std::pmr::memory_resource
+        {
+            std::size_t allocations = 0;
+
+          private:
+            void *do_allocate (std::size_t bytes, std::size_t alignment) override
+            {
+                ++allocations;
+                if (alignment > __STDCPP_DEFAULT_NEW_ALIGNMENT__)
+                    return ::operator new (bytes, std::align_val_t{alignment});
+                return ::operator new (bytes);
+            }
+            void do_deallocate (void *ptr, std::size_t bytes, std::size_t alignment) override
+            {
+                if (alignment > __STDCPP_DEFAULT_NEW_ALIGNMENT__)
+                    ::operator delete (ptr, bytes, std::align_val_t{alignment});
+                else
+                    ::operator delete (ptr, bytes);
+            }
+            bool do_is_equal (const std::pmr::memory_resource &other) const noexcept override
+            {
+                return this == &other;
+            }
+        } ordinary_resource;
         const auto ordinary = fw::tests::count_allocations ([&] {
             auto descriptors = protocol::decode_service_multipart_views (
-              protocol::message_bytes (encoded), std::pmr::get_default_resource ());
+              protocol::message_bytes (encoded), &ordinary_resource);
             EXPECT_EQ (descriptors.size (), 2u);
         });
+        EXPECT_EQ (ordinary_resource.allocations, 1u);
         EXPECT_EQ (ordinary, 1u);
         std::printf ("csites descriptors request=%zu ordinary=%zu\n", before.total, ordinary);
     });

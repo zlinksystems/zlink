@@ -1654,7 +1654,11 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                         ServiceWireV1.ServiceRecord.RELOCATION_DATA_FIELD_NUMBER,
                                         receivedData));
         ZLinkCanonicalRelocationProtocolTest.deliverControl(
-                        fixture.target, prepare.sourceNodeRid(), List.of(head, frozen.payload()))
+                        fixture.target,
+                        prepare.sourceNodeRid(),
+                        List.of(
+                                systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(
+                                        head, frozen.payload())))
                 .toCompletableFuture()
                 .join();
 

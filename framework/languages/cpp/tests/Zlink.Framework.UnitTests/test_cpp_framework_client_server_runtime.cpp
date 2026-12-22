@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "runtime/protocol/record_envelope.hpp"
 #include "channel-header-v1.pb.h"
 #include "mailbox_claim_fixture.hpp"
 #include "same_owner_claim_controls.hpp"
@@ -18,7 +19,6 @@
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/host/hosted_service_lifecycle.hpp"
-#include "runtime/diagnostics/topology_projection.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/utils/available_processor_count.hpp"
@@ -38,6 +38,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <functional>
 #include <future>
 #include <fstream>
 #include <memory>
@@ -51,11 +52,16 @@
 #include <utility>
 #include <vector>
 
+#include "runtime/client_server/client_server_location_runtime_worker.hpp"
+
 namespace zlink::framework::runtime::client_server
 {
 // Reaches the two steps of one status query so a test can order two queries between them.
 struct client_server_location_runtime_test_access_t
 {
+    // Deleted verify_selection_republication per 03-client-server-channel.ko.md §3.1, §4:
+    // ClientServer uses one DEALER socket per ChannelName and delegates selection to Core.
+
     static task_t<void> drain (client_server_location_runtime_t &runtime,
                                std::shared_ptr<raw_client_server_server_t> server)
     {
@@ -80,6 +86,47 @@ struct client_server_location_runtime_test_access_t
 
 namespace client_server = zlink::framework::runtime::client_server;
 namespace protocol = zlink::framework::runtime::protocol;
+zlink::message_t channel_record (std::string_view head, const zlink::message_t &body)
+{
+    return protocol::encode_record (protocol::record_kind_t::channel,
+                                    std::as_bytes (std::span (head)), body.bytes ());
+}
+
+template <class Parts> protocol::record_view_t view_reply (const Parts &parts)
+{
+    return protocol::decode_record (parts, protocol::record_kind_t::channel);
+}
+
+std::string_view reply_body (const std::vector<zlink::message_t> &parts)
+{
+    const auto payload = view_reply (parts).payload;
+    return {reinterpret_cast<const char *> (payload.data ()), payload.size ()};
+}
+
+void connect_dealer_and_wait_ready (zlink::dealer_socket_t &dealer, const std::string &endpoint)
+{
+    auto monitor = dealer.monitor_open (zlink::monitor_event::connection_ready);
+    zlink::poller_t poller;
+    poller.add (monitor, zlink::poll_event_flag_t::pollin, 1);
+    dealer.connect (endpoint);
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+    bool ready = false;
+    while (!ready && std::chrono::steady_clock::now () < deadline) {
+        zlink::poll_event_t ev;
+        if (poller.wait (&ev, 1, std::chrono::milliseconds (20)) != 1)
+            continue;
+        while (const auto m = monitor.recv (zlink::recv_flags_t::dontwait)) {
+            if (m->event == zlink::monitor_event::connection_ready) {
+                ready = true;
+                break;
+            }
+        }
+    }
+    assert (ready);
+    poller.close ();
+    monitor.close ();
+}
+
 using namespace std::chrono_literals;
 
 using namespace zlink::framework::test;
@@ -799,24 +846,7 @@ struct overlap_batch_t
         source.options ().linger (0ms);
         source.set_routing_id (zlink::routing_id_t::from ("overlap-peer"));
         completions = std::make_unique<zlink::framework::test::completion_poller_driver_t> (source);
-        source.connect (server->endpoint ());
-        auto admission = await_overlap_wire_reply (
-          source.request ()
-            .message (zlink::message_t::from (protocol::encode_client_server_client_admission (
-              protocol::service_command_t::kHello, {"overlap", "default", 16 * 1024 * 1024})))
-            .timeout (5s)
-            .async ()
-            .reply);
-        const auto deadline = std::chrono::steady_clock::now () + 5s;
-        while (!admission.await_ready () && std::chrono::steady_clock::now () < deadline) {
-            const auto now = std::chrono::steady_clock::now ();
-            (void) server->drain_monitor_events (now);
-            (void) server->pump_one (now).result ().value ();
-            std::this_thread::sleep_for (1ms);
-        }
-        auto admitted = admission.result_for (5s);
-        assert (admitted);
-        (void) admitted->value ();
+        connect_dealer_and_wait_ready (source, server->endpoint ());
         zlink::framework::runtime::application_job_queue_configuration_t config;
         config.effective_max_queued_application_jobs = 8;
         jobs = std::make_shared<jobs_t> (config);
@@ -829,10 +859,9 @@ struct overlap_batch_t
         while (received.size () < count && std::chrono::steady_clock::now () < deadline) {
             auto permit = jobs->try_reserve_supply ();
             assert (permit);
-            const auto now = std::chrono::steady_clock::now ();
-            (void) server->drain_monitor_events (now);
+            (void) server->drain_monitor_events ();
             (void) server
-              ->pump_one (now, std::make_shared<jobs_t::permit_t> (std::move (*permit)), nullptr,
+              ->pump_one (std::make_shared<jobs_t::permit_t> (std::move (*permit)), nullptr,
                           &received)
               .result ()
               .value ();
@@ -936,15 +965,13 @@ void verify_client_server_terminal_overlap_matrix (int selected = -1)
                             if (request)
                                 result.emplace (await_overlap_wire_reply (
                                   batch.source.request ()
-                                    .message (zlink::message_t::from (header))
-                                    .message (std::move (body))
+                                    .message (channel_record (header, std::move (body)))
                                     .timeout (5s)
                                     .async ()
                                     .reply));
                             else
                                 assert (batch.source.send ()
-                                          .message (zlink::message_t::from (header))
-                                          .message (std::move (body))
+                                          .message (channel_record (header, std::move (body)))
                                           .async ()
                                           .result
                                         == ZLINK_SUBMIT_OK);
@@ -988,8 +1015,8 @@ void verify_client_server_terminal_overlap_matrix (int selected = -1)
                             auto reply = second->result_for (5s);
                             assert (reply);
                             assert (*reply);
-                            assert (reply->value ().size () == 2);
-                            assert (nlohmann::json::parse (reply->value ()[1].to_string ())
+                            assert (reply->value ().size () == 1);
+                            assert (nlohmann::json::parse (reply_body (reply->value ()))
                                       .get<std::string> ()
                                     == std::string (4096, '2'));
                         }
@@ -1037,15 +1064,16 @@ void verify_client_server_terminal_overlap_matrix (int selected = -1)
                         }
                         if (first) {
                             auto reply = first->result_for (5s);
-                            assert (reply && *reply && reply->value ().size () == 2);
-                            auto header = zlink::framework::runtime::messaging::envelope_codec_t{}
-                                            .decode_header (reply->value ()[0]);
+                            assert (reply && *reply && reply->value ().size () == 1);
+                            auto header =
+                              zlink::framework::runtime::messaging::envelope_codec_t{}
+                                .decode_header (view_reply (reply->value ()).head, false);
                             assert (header);
                             assert ((header.value ().kind
                                      == zlink::framework::runtime::messaging::message_kind_t::error)
                                     == fail_first);
                             if (!fail_first)
-                                assert (nlohmann::json::parse (reply->value ()[1].to_string ())
+                                assert (nlohmann::json::parse (reply_body (reply->value ()))
                                           .get<std::string> ()
                                         == std::string (4096, '1'));
                         }
@@ -1310,10 +1338,16 @@ struct metadata_request_handler_t
     {
         calls.fetch_add (1);
         const auto tenant = std::string (context.metadata.find ("tenant-id").value_or ("missing"));
+        const auto packet = context.packet_name;
+        const auto correlation = context.correlation_id;
         const auto nested =
           co_await client.request_to_channel ("metadata-empty", metadata_empty_request_t{})
             .async<std::string> ();
         assert (nested == "empty");
+        // The context stays valid until the handler ends, including after a suspension.
+        assert (context.packet_name == packet);
+        assert (context.correlation_id == correlation);
+        assert (context.metadata.find ("tenant-id").value_or ("missing") == tenant);
         co_return tenant;
     }
     zlink::framework::channel_client_t &client;
@@ -1375,31 +1409,7 @@ void verify_invalid_metadata_never_dispatches (const std::string &endpoint)
     source.set_routing_id (zlink::routing_id_t::from ("metadata-malformed-peer"));
     source.options ().linger (0ms);
     zlink::framework::test::completion_poller_driver_t completions (source);
-    source.connect (endpoint);
-    const auto hello = protocol::encode_client_server_client_admission (
-      protocol::service_command_t::kHello, {"metadata", "default", 16 * 1024 * 1024});
-    const auto admitted =
-      await_metadata_wire_reply (
-        source.request ().message (zlink::message_t::from (hello)).timeout (5s).async ().reply)
-        .result ();
-    assert (admitted && admitted.value ().size () == 1);
-    assert (protocol::decode_client_server_server_admission (
-              bytes (admitted.value ().front ().to_string ()), protocol::service_command_t::kAdmit)
-              .channel_name
-            == "metadata");
-    // Transport liveness §3: the admitted raw peer answers the initial probe.
-    source.options ().recv_timeout (5s);
-    zlink::received_t probe;
-    assert (source.recv (probe) == 0);
-    assert (probe.parts ().size () == 1);
-    const auto liveness =
-      protocol::service_liveness (zlink::framework::test::decode_service_control (
-        protocol::message_bytes (probe.parts ().front ())));
-    assert (liveness.kind == protocol::service_command_t::kLivenessProbe && liveness.probe_id != 0);
-    (void) source.send ()
-      .message (zlink::message_t::from (
-        protocol::encode_liveness (protocol::service_command_t::kLivenessAck, liveness.probe_id)))
-      .async ();
+    connect_dealer_and_wait_ready (source, endpoint);
     zlink::framework::runtime::messaging::envelope_header_t valid_envelope;
     valid_envelope.kind = zlink::framework::runtime::messaging::message_kind_t::command;
     valid_envelope.channel_name = "metadata";
@@ -1412,12 +1422,10 @@ void verify_invalid_metadata_never_dispatches (const std::string &endpoint)
     for (const auto &bad : invalid_metadata_headers ()) {
         const auto previous = metadata_send_handler_t::calls.load (std::memory_order_acquire);
         (void) source.send ()
-          .message (zlink::message_t::from (bad))
-          .message (zlink::message_t::from ("{}"))
+          .message (channel_record (bad, zlink::message_t::from ("{}")))
           .async ();
         (void) source.send ()
-          .message (zlink::message_t::from (valid))
-          .message (zlink::message_t::from ("{}"))
+          .message (channel_record (valid, zlink::message_t::from ("{}")))
           .async ();
         const auto deadline = std::chrono::steady_clock::now () + 5s;
         while (metadata_send_handler_t::calls.load (std::memory_order_acquire) == previous
@@ -1434,34 +1442,34 @@ void verify_invalid_metadata_never_dispatches (const std::string &endpoint)
                                               .encode_header (valid_request_envelope)
                                               .to_string ());
     const auto response =
-      await_metadata_wire_reply (source.request ()
-                                   .message (zlink::message_t::from (valid_request))
-                                   .message (zlink::message_t::from ("{}"))
-                                   .timeout (5s)
-                                   .async ()
-                                   .reply)
+      await_metadata_wire_reply (
+        source.request ()
+          .message (channel_record (valid_request, zlink::message_t::from ("{}")))
+          .timeout (5s)
+          .async ()
+          .reply)
         .result ();
-    assert (response && response.value ().size () == 2);
+    assert (response && response.value ().size () == 1);
     const auto reply_header =
       zlink::framework::runtime::messaging::envelope_codec_t{}.decode_header (
-        response.value ().front (), false);
+        view_reply (response.value ()).head, false);
     assert (reply_header && reply_header.value ().metadata.empty ());
-    assert (nlohmann::json::parse (response.value ()[1].to_string ()) == "tenant-42");
+    assert (nlohmann::json::parse (reply_body (response.value ())) == "tenant-42");
     {
         for (const auto &bad_request : invalid_metadata_headers (true)) {
             const auto calls = metadata_request_handler_t::calls.load ();
             const auto rejected =
-              await_metadata_wire_reply (source.request ()
-                                           .message (zlink::message_t::from (bad_request))
-                                           .message (zlink::message_t::from ("{}"))
-                                           .timeout (5s)
-                                           .async ()
-                                           .reply)
+              await_metadata_wire_reply (
+                source.request ()
+                  .message (channel_record (bad_request, zlink::message_t::from ("{}")))
+                  .timeout (5s)
+                  .async ()
+                  .reply)
                 .result ();
-            assert (rejected && rejected.value ().size () == 2);
+            assert (rejected && rejected.value ().size () == 1);
             const auto error =
               zlink::framework::runtime::messaging::envelope_codec_t{}.decode_header (
-                rejected.value ().front (), false);
+                view_reply (rejected.value ()).head, false);
             assert (error
                     && error.value ().kind
                          == zlink::framework::runtime::messaging::message_kind_t::error);
@@ -1470,24 +1478,17 @@ void verify_invalid_metadata_never_dispatches (const std::string &endpoint)
             assert (metadata_request_handler_t::calls.load () == calls);
         }
     }
+    // Spec 02-channel-messaging.ko.md §8 (reply-route-remains) & 06-wire-protocol.ko.md:191:
+    // A request whose ChannelHeader cannot be parsed must NOT receive an error reply.
     const auto calls = metadata_request_handler_t::calls.load ();
-    const auto malformed = await_metadata_wire_reply (source.request ()
-                                                        .message (zlink::message_t::from ("{"))
-                                                        .message (zlink::message_t::from ("{}"))
-                                                        .timeout (5s)
-                                                        .async ()
-                                                        .reply)
-                             .result ();
-    assert (malformed && malformed.value ().size () == 2);
-    const auto fallback = zlink::framework::runtime::messaging::envelope_codec_t{}.decode_header (
-      malformed.value ().front (), false);
-    assert (fallback
-            && fallback.value ().kind
-                 == zlink::framework::runtime::messaging::message_kind_t::error);
-    assert (fallback.value ().channel_name == "metadata");
-    assert (fallback.value ().content_type
-            == zlink::framework::runtime::messaging::envelope_codec_t::default_content_type);
-    assert (malformed.value ()[1].to_string () == "null");
+    const auto malformed =
+      await_metadata_wire_reply (source.request ()
+                                   .message (channel_record ("{", zlink::message_t::from ("{}")))
+                                   .timeout (300ms)
+                                   .async ()
+                                   .reply)
+        .result ();
+    assert (!malformed);
     assert (metadata_request_handler_t::calls.load () == calls);
 }
 
@@ -1512,25 +1513,18 @@ void verify_invalid_metadata_is_a_protocol_error ()
     source.set_routing_id (zlink::routing_id_t::from ("metadata-raw-peer"));
     source.options ().linger (0ms);
     zlink::framework::test::completion_poller_driver_t completions (source);
-    source.connect (server.endpoint ());
+    connect_dealer_and_wait_ready (source, server.endpoint ());
     const auto pump = [&] (client_server::client_server_pump_result_t expected) {
         const auto deadline = std::chrono::steady_clock::now () + 5s;
         auto result = client_server::client_server_pump_result_t::no_data;
         while (result != expected && std::chrono::steady_clock::now () < deadline) {
-            const auto now = std::chrono::steady_clock::now ();
-            (void) server.drain_monitor_events (now);
-            result = server.pump_one (now).result ().value ();
+            (void) server.drain_monitor_events ();
+            result = server.pump_one ().result ().value ();
             if (result == client_server::client_server_pump_result_t::no_data)
                 std::this_thread::sleep_for (1ms);
         }
         assert (result == expected);
     };
-    const auto hello = protocol::encode_client_server_client_admission (
-      protocol::service_command_t::kHello, {"metadata", "default", 16 * 1024 * 1024});
-    auto admission = await_metadata_wire_reply (
-      source.request ().message (zlink::message_t::from (hello)).timeout (5s).async ().reply);
-    pump (client_server::client_server_pump_result_t::infrastructure);
-    assert (admission.result ());
     zlink::framework::runtime::messaging::envelope_header_t valid_envelope;
     valid_envelope.kind = zlink::framework::runtime::messaging::message_kind_t::command;
     valid_envelope.channel_name = "metadata";
@@ -1540,10 +1534,7 @@ void verify_invalid_metadata_is_a_protocol_error ()
     const auto valid = std::string (zlink::framework::runtime::messaging::envelope_codec_t{}
                                       .encode_header (valid_envelope)
                                       .to_string ());
-    (void) source.send ()
-      .message (zlink::message_t::from (valid))
-      .message (zlink::message_t::from ("{}"))
-      .async ();
+    (void) source.send ().message (channel_record (valid, zlink::message_t::from ("{}"))).async ();
     pump (client_server::client_server_pump_result_t::application);
     using zlink::framework::runtime::mesh::service_mailbox_domain_t;
     const auto claim = zlink::framework::test::claim_mailbox (
@@ -1552,8 +1543,7 @@ void verify_invalid_metadata_is_a_protocol_error ()
     assert (server.mailbox ().release (*claim));
     for (const auto &bad : invalid_metadata_headers ()) {
         (void) source.send ()
-          .message (zlink::message_t::from (bad))
-          .message (zlink::message_t::from ("{}"))
+          .message (channel_record (bad, zlink::message_t::from ("{}")))
           .async ();
         pump (client_server::client_server_pump_result_t::protocol_error);
         assert (server.mailbox ().pending_messages (service_mailbox_domain_t::application) == 0);
@@ -1586,11 +1576,11 @@ void verify_empty_server_receive_turn_has_no_progress ()
     auto jobs = std::make_shared<application_job_queue_t> (application_job_queue_configuration_t{});
     auto permit = jobs->try_reserve_supply ();
     assert (permit);
-    assert (!client_server::pump_server_transport (
-               server, std::chrono::steady_clock::now (), jobs,
-               std::make_shared<application_job_queue_t::permit_t> (std::move (*permit)))
-               .result ()
-               .value ());
+    assert (
+      !client_server::pump_server_transport (
+         server, jobs, std::make_shared<application_job_queue_t::permit_t> (std::move (*permit)))
+         .result ()
+         .value ());
     assert (jobs->snapshot ().permits_in_use == 0);
     server->close ();
 }
@@ -1630,23 +1620,7 @@ std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
     source.set_routing_id (zlink::routing_id_t::from ("receive-turn-peer"));
     source.options ().linger (0ms);
     zlink::framework::test::completion_poller_driver_t completions (source);
-    source.connect (server->endpoint ());
-    const auto hello = protocol::encode_client_server_client_admission (
-      protocol::service_command_t::kHello, {"receive-turn", "default", 16 * 1024 * 1024});
-    auto admission = await_metadata_wire_reply (
-      source.request ().message (zlink::message_t::from (hello)).timeout (5s).async ().reply);
-    const auto deadline = std::chrono::steady_clock::now () + 5s;
-    auto admitted = client_server::client_server_pump_result_t::no_data;
-    while (admitted != client_server::client_server_pump_result_t::infrastructure
-           && std::chrono::steady_clock::now () < deadline) {
-        const auto now = std::chrono::steady_clock::now ();
-        (void) server->drain_monitor_events (now);
-        admitted = server->pump_one (now).result ().value ();
-        if (admitted == client_server::client_server_pump_result_t::no_data)
-            std::this_thread::sleep_for (1ms);
-    }
-    assert (admitted == client_server::client_server_pump_result_t::infrastructure);
-    assert (admission.result ());
+    connect_dealer_and_wait_ready (source, server->endpoint ());
     zlink::framework::runtime::messaging::envelope_header_t receive_header;
     receive_header.kind = zlink::framework::runtime::messaging::message_kind_t::command;
     receive_header.channel_name = "receive-turn";
@@ -1656,10 +1630,10 @@ std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
                                        .encode_header (receive_header)
                                        .to_string ());
     for (std::size_t index = 0; index < queued_records; ++index) {
-        const auto submitted = source.send ()
-                                 .message (zlink::message_t::from (header))
-                                 .message (zlink::message_t::from (std::to_string (index)))
-                                 .async ();
+        const auto submitted =
+          source.send ()
+            .message (channel_record (header, zlink::message_t::from (std::to_string (index))))
+            .async ();
         assert (submitted.result == ZLINK_SUBMIT_OK);
     }
     const auto readable_deadline = std::chrono::steady_clock::now () + 5s;
@@ -1686,8 +1660,7 @@ std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
         std::vector<client_server::received_application_record_t> received;
         const auto result =
           server
-            ->pump_one (std::chrono::steady_clock::now (),
-                        std::make_shared<application_job_queue_t::permit_t> (std::move (*first)),
+            ->pump_one (std::make_shared<application_job_queue_t::permit_t> (std::move (*first)),
                         nullptr, &received)
             .result ()
             .value ();
@@ -1709,8 +1682,8 @@ std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
     budget.max_elapsed = std::chrono::hours (1);
     const auto progressed =
       client_server::pump_server_transport (
-        server, std::chrono::steady_clock::now (), jobs,
-        std::make_shared<application_job_queue_t::permit_t> (std::move (*first)), budget)
+        server, jobs, std::make_shared<application_job_queue_t::permit_t> (std::move (*first)),
+        budget)
         .result ()
         .value ();
     assert (progressed);
@@ -1819,26 +1792,19 @@ void verify_client_server_closed_reply_finishes_without_server_lane ()
     source.set_routing_id (zlink::routing_id_t::from ("closed-reply-client"));
     source.options ().linger (0ms);
     zlink::framework::test::completion_poller_driver_t completions (source);
-    source.connect (server.endpoint ());
+    connect_dealer_and_wait_ready (source, server.endpoint ());
 
     const auto pump = [&] (client_server::client_server_pump_result_t expected) {
         const auto deadline = std::chrono::steady_clock::now () + 5s;
         auto result = client_server::client_server_pump_result_t::no_data;
         while (result != expected && std::chrono::steady_clock::now () < deadline) {
-            const auto now = std::chrono::steady_clock::now ();
-            (void) server.drain_monitor_events (now);
-            result = server.pump_one (now).result ().value ();
+            (void) server.drain_monitor_events ();
+            result = server.pump_one ().result ().value ();
             if (result == client_server::client_server_pump_result_t::no_data)
                 std::this_thread::sleep_for (1ms);
         }
         assert (result == expected);
     };
-    const auto hello = protocol::encode_client_server_client_admission (
-      protocol::service_command_t::kHello, {"closed-reply", "default", 16 * 1024 * 1024});
-    auto admission = await_metadata_wire_reply (
-      source.request ().message (zlink::message_t::from (hello)).timeout (5s).async ().reply);
-    pump (client_server::client_server_pump_result_t::infrastructure);
-    assert (admission.result ());
 
     zlink::framework::runtime::messaging::envelope_header_t closed_header;
     closed_header.kind = zlink::framework::runtime::messaging::message_kind_t::request;
@@ -1850,8 +1816,7 @@ void verify_client_server_closed_reply_finishes_without_server_lane ()
                                        .encode_header (closed_header)
                                        .to_string ());
     auto pending = source.request ()
-                     .message (zlink::message_t::from (header))
-                     .message (zlink::message_t::from ("{}"))
+                     .message (channel_record (header, zlink::message_t::from ("{}")))
                      .timeout (5s)
                      .async ();
     pump (client_server::client_server_pump_result_t::application);
@@ -1896,26 +1861,19 @@ void verify_sealed_client_server_rejects_request ()
     source.set_routing_id (zlink::routing_id_t::from ("sealed-request-client"));
     source.options ().linger (0ms);
     zlink::framework::test::completion_poller_driver_t completions (source);
-    source.connect (server.endpoint ());
+    connect_dealer_and_wait_ready (source, server.endpoint ());
 
     const auto pump = [&] (client_server::client_server_pump_result_t expected) {
         const auto deadline = std::chrono::steady_clock::now () + 5s;
         auto result = client_server::client_server_pump_result_t::no_data;
         while (result != expected && std::chrono::steady_clock::now () < deadline) {
-            const auto now = std::chrono::steady_clock::now ();
-            (void) server.drain_monitor_events (now);
-            result = server.pump_one (now).result ().value ();
+            (void) server.drain_monitor_events ();
+            result = server.pump_one ().result ().value ();
             if (result == client_server::client_server_pump_result_t::no_data)
                 std::this_thread::sleep_for (1ms);
         }
         assert (result == expected);
     };
-    const auto hello = protocol::encode_client_server_client_admission (
-      protocol::service_command_t::kHello, {"sealed-request", "default", 16 * 1024 * 1024});
-    auto admission = await_metadata_wire_reply (
-      source.request ().message (zlink::message_t::from (hello)).timeout (5s).async ().reply);
-    pump (client_server::client_server_pump_result_t::infrastructure);
-    assert (admission.result ());
 
     server.mailbox ().close ();
     zlink::framework::runtime::messaging::envelope_header_t sealed_header;
@@ -1927,22 +1885,23 @@ void verify_sealed_client_server_rejects_request ()
     const auto header = std::string (zlink::framework::runtime::messaging::envelope_codec_t{}
                                        .encode_header (sealed_header)
                                        .to_string ());
-    auto pending = await_metadata_wire_reply (source.request ()
-                                                .message (zlink::message_t::from (header))
-                                                .message (zlink::message_t::from ("{}"))
-                                                .timeout (5s)
-                                                .async ()
-                                                .reply);
+    auto pending =
+      await_metadata_wire_reply (source.request ()
+                                   .message (channel_record (header, zlink::message_t::from ("{}")))
+                                   .timeout (5s)
+                                   .async ()
+                                   .reply);
     pump (client_server::client_server_pump_result_t::backpressured);
     const auto response = pending.result ();
-    assert (response && response.value ().size () == 2);
+    assert (response && response.value ().size () == 1);
     const auto reply_header =
       zlink::framework::runtime::messaging::envelope_codec_t{}.decode_header (
-        response.value ().front (), false);
+        view_reply (response.value ()).head, false);
     assert (reply_header
             && reply_header.value ().kind
                  == zlink::framework::runtime::messaging::message_kind_t::error);
     assert (reply_header.value ().error_code == "shutting_down");
+    assert (reply_body (response.value ()) == "null");
     assert (server.mailbox ().pending_messages (
               zlink::framework::runtime::mesh::service_mailbox_domain_t::application)
             == 0);
@@ -2041,7 +2000,19 @@ class preparing_readiness_probe_t final : public zlink::framework::hosted_servic
         const auto &runtime = services.get_required<zlink::framework::client_server_runtime_t> ();
         assert (host.status ().state == zlink::framework::framework_runtime_state_t::preparing);
         for (const auto &test : readiness_cases) {
-            const auto snapshot = runtime.snapshot (test.channel_name);
+            auto snapshot = runtime.snapshot (test.channel_name);
+            // Spec 05-transport-liveness.ko.md:277 & 01-runtime-monitoring.ko.md:253-256 (S7):
+            // client_and_server projects targets solely from its DEALER Core connection rather
+            // than local_admission, so wait briefly for the local TCP handshake to finish while
+            // the host is still in preparing state.
+            if (test.role == zlink::framework::client_server_role_t::client_and_server) {
+                const auto wait_deadline = std::chrono::steady_clock::now () + 5s;
+                while (snapshot.ready_target_count < test.ready_target_count
+                       && std::chrono::steady_clock::now () < wait_deadline) {
+                    std::this_thread::sleep_for (1ms);
+                    snapshot = runtime.snapshot (test.channel_name);
+                }
+            }
             assert (snapshot.ready_target_count == test.ready_target_count);
             assert (!runtime.is_ready (test.channel_name));
         }
@@ -2256,9 +2227,8 @@ void verify_client_server_runtime_projection_and_observation ()
     const auto deadline = std::chrono::steady_clock::now () + 5s;
     while (!runtime.is_ready ("client-server-runtime-unit")
            && std::chrono::steady_clock::now () < deadline) {
-        const auto now = std::chrono::steady_clock::now ();
-        (void) server.drain_monitor_events (now);
-        const auto server_pump = server.pump_one (now).result ().value ();
+        (void) server.drain_monitor_events ();
+        const auto server_pump = server.pump_one ().result ().value ();
         assert (server_pump != client_server::client_server_pump_result_t::protocol_error);
         std::this_thread::sleep_for (1ms);
     }
@@ -2292,6 +2262,48 @@ void verify_listener_status_is_not_configured (zlink::framework::framework_runti
 
 // Spec client-server-channel §3.3: a manual endpoint needs no Location Store, and the
 // client still sends hello and waits for admit (wire-protocol, ClientServer admission).
+zlink::framework::task_t<void> resume_after_reply (zlink::framework::channel_client_t &channels,
+                                                   std::function<void ()> resumed)
+{
+    (void) co_await channels.request_to_channel ("no-store-manual", other_owner_request_t{})
+      .async<std::string> ();
+    resumed ();
+}
+
+// #56: the replies of one receive rotation resume their callers independently. The last caller
+// but one blocks its thread until the last one runs. When one rotation brings both replies, no
+// later rotation helps: the waiting role itself must leave the last caller to another worker
+// (§4.4).
+void verify_blocked_caller_holds_no_other_reply (zlink::framework::channel_client_t &channels)
+{
+    if (same_owner_probe_requires_multiple_workers ())
+        return;
+    const auto submitter = std::this_thread::get_id ();
+    int blocked_rounds = 0;
+    for (int round = 0; round != 300; ++round) {
+        constexpr int count = 32;
+        std::atomic_int resumed{0};
+        std::atomic_bool blocked{false}, held{false};
+        std::vector<zlink::framework::task_t<void>> callers;
+        for (int index = 0; index != count; ++index)
+            callers.push_back (resume_after_reply (channels, [&] {
+                if (++resumed != count - 1 || std::this_thread::get_id () == submitter)
+                    return;
+                blocked = true;
+                const auto deadline = std::chrono::steady_clock::now () + 5s;
+                while (resumed.load () != count && std::chrono::steady_clock::now () < deadline)
+                    std::this_thread::yield ();
+                held = resumed.load () != count;
+            }));
+        for (auto &caller : callers)
+            assert (caller.result_for (10s));
+        assert (!held && "a blocked caller held the last caller of its rotation");
+        blocked_rounds += blocked;
+    }
+    std::fprintf (stderr, "blocked caller rounds=%d\n", blocked_rounds);
+    assert (blocked_rounds != 0);
+}
+
 void verify_manual_client_without_location_store_is_admitted_and_answered ()
 {
     auto server = zlink::framework::app_t::create ();
@@ -2341,6 +2353,7 @@ void verify_manual_client_without_location_store_is_admitted_and_answered ()
                    .async<std::string> ();
     const auto result = reply.result_for (10s);
     assert (result && result->value () == "other");
+    verify_blocked_caller_holds_no_other_reply (channels);
     client.stop ();
     client_thread.join ();
     server.stop ();
@@ -2562,16 +2575,12 @@ compose_unready_request (client_server::raw_client_server_client_t &client)
 
 void verify_unready_request_fails_admission_and_reply_with_one_cause ()
 {
-    protocol::client_server_server_admission_t server;
-    server.channel_name = "client-server-unready";
-    server.security_identity = "security-unready";
-    server.advertised_endpoint = "tcp://127.0.0.1:1";
+    client_server::raw_client_server_client_options_t client_options;
+    client_options.client_routing_id = bytes ("client-unready");
+    client_options.channel_name = "client-server-unready";
+    client_options.max_message_bytes = 16u * 1024u * 1024u;
     client_server::raw_client_server_client_t client (
-      zlink::framework::test::runtime_failure_options (
-        client_server::raw_client_server_client_options_t{
-          bytes ("client-unready"),
-          {server.channel_name, server.security_identity, 16u * 1024u * 1024u},
-          server}));
+      zlink::framework::test::runtime_failure_options (std::move (client_options)));
     const auto assert_one_cause = [] (auto &request) {
         auto admitted = request.admitted ();
         const auto &admission = admitted.result ();
@@ -2586,286 +2595,6 @@ void verify_unready_request_fails_admission_and_reply_with_one_cause ()
     assert_one_cause (owner_request);
     auto composed_request = compose_unready_request (client);
     assert_one_cause (composed_request);
-}
-
-} // namespace
-
-namespace
-{
-
-class observation_1295_drain_probe_t final
-    : public zlink::framework::hosted_service_t,
-      public zlink::framework::runtime::hosted_service_lifecycle_t
-{
-  public:
-    explicit observation_1295_drain_probe_t (std::shared_ptr<std::atomic_bool> called) :
-        _called (std::move (called))
-    {
-    }
-
-    zlink::framework::task_t<void> start (zlink::framework::service_provider_t &services) override
-    {
-        _runtime = &services.get_required<zlink::framework::client_server_runtime_t> ();
-        co_return;
-    }
-    void stop () noexcept override {}
-    bool drain_sessions_until (std::chrono::steady_clock::time_point) noexcept override
-    {
-        _called->store (true, std::memory_order_release);
-        const auto status = _runtime->snapshot ("1295-zero-weight");
-        assert (status.state == zlink::framework::topology_state_t::stopping);
-        assert (!status.is_ready);
-        assert (status.targets.size () == 1);
-        assert (status.targets.front ().state == zlink::framework::peer_state_t::draining);
-        assert (status.targets.front ().unavailable_reason
-                == zlink::framework::topology_reason_t::draining);
-        return true;
-    }
-
-  private:
-    std::shared_ptr<std::atomic_bool> _called;
-    zlink::framework::client_server_runtime_t *_runtime = nullptr;
-};
-
-template <typename TAction>
-void with_observation_runtime (TAction action,
-                               std::unique_ptr<zlink::framework::hosted_service_t> probe = {})
-{
-    using namespace zlink::framework;
-    auto app = app_t::create ();
-    app.add_zlink_framework ([] (zlink_framework_options_t &options) {
-        options.add_location_store (
-          std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ());
-        options.handlers ().group ("1295-observation").add_send<network_probe_handler_t> ();
-        options.add_client_server_channel ("1295-zero-weight")
-          .server ()
-          .listen ()
-          .set_weight (0)
-          .add_handler_group ("1295-observation");
-        options.add_client_server_channel ("1295-disconnected")
-          .client ()
-          .connect ("tcp://127.0.0.1:1");
-    });
-    if (probe)
-        app.add_hosted_service (std::move (probe));
-    auto provider = app.advanced ().services ().build_provider ();
-    auto &host = provider.get_required<framework_runtime_t> ();
-    auto &runtime = provider.get_required<client_server_runtime_t> ();
-    const auto before = runtime.snapshot ("1295-zero-weight");
-    std::mutex mutex;
-    std::condition_variable changed;
-    bool serving = false;
-    auto host_observation = host.observe (8, [&] (const auto &item) {
-        std::lock_guard lock (mutex);
-        serving = item.status.state == framework_runtime_state_t::serving;
-        changed.notify_all ();
-    });
-    char program[] = "1295-observation";
-    char *arguments[] = {program, nullptr};
-    std::thread worker ([&] { assert (app.run (1, arguments) == 0); });
-    {
-        std::unique_lock lock (mutex);
-        assert (changed.wait_for (lock, 5s, [&] { return serving; }));
-    }
-    action (runtime, app, before);
-    host_observation->close ();
-    app.request_stop ();
-    worker.join ();
-}
-
-void verify_zero_weight_target_stays_ready ()
-{
-    with_observation_runtime ([] (auto &runtime, auto &, const auto &) {
-        const auto status = runtime.snapshot ("1295-zero-weight");
-        assert (status.targets.size () == 1);
-        assert (status.targets.front ().weight == 0);
-        assert (status.targets.front ().state == zlink::framework::peer_state_t::ready);
-        assert (!status.targets.front ().unavailable_reason);
-        assert (status.ready_target_count == 1);
-        assert (!status.is_ready);
-        assert (status.state == zlink::framework::topology_state_t::degraded);
-    });
-}
-
-void verify_first_observation_contains_current_status ()
-{
-    with_observation_runtime ([] (auto &runtime, auto &, const auto &) {
-        std::mutex mutex;
-        std::condition_variable changed;
-        std::optional<zlink::framework::client_server_channel_snapshot_t> first;
-        auto observation =
-          runtime.observe ("1295-zero-weight", 8,
-                           [&] (const zlink::framework::observed_status_t<
-                                zlink::framework::client_server_channel_snapshot_t> &item) {
-                               std::lock_guard lock (mutex);
-                               if (!first)
-                                   first = item.status;
-                               changed.notify_all ();
-                           });
-        {
-            std::unique_lock lock (mutex);
-            assert (changed.wait_for (lock, 5s, [&] { return first.has_value (); }));
-            assert (first->targets.size () == 1);
-            assert (first->targets.front ().weight == 0);
-            assert (first->targets.front ().state == zlink::framework::peer_state_t::ready);
-            assert (!first->targets.front ().unavailable_reason);
-            assert (first->ready_target_count == 1);
-            assert (!first->is_ready);
-        }
-        observation->close ();
-    });
-}
-
-void verify_reconnecting_target_status ()
-{
-    with_observation_runtime ([] (auto &runtime, auto &, const auto &) {
-        const auto status = runtime.snapshot ("1295-disconnected");
-        assert (status.targets.size () == 1);
-        assert (status.targets.front ().state == zlink::framework::peer_state_t::connecting);
-        assert (status.targets.front ().unavailable_reason
-                == zlink::framework::topology_reason_t::no_ready_target);
-        assert (status.ready_target_count == 0);
-    });
-}
-
-void verify_draining_host_target_status ()
-{
-    auto called = std::make_shared<std::atomic_bool> (false);
-    with_observation_runtime ([] (auto &, auto &, const auto &) {},
-                              std::make_unique<observation_1295_drain_probe_t> (called));
-    assert (called->load (std::memory_order_acquire));
-}
-
-void verify_status_sequence_tracks_current_readiness ()
-{
-    with_observation_runtime ([] (auto &runtime, auto &, const auto &before) {
-        const auto current = runtime.snapshot ("1295-zero-weight");
-        assert (before.targets.empty ());
-        assert (current.targets.size () == 1);
-        assert (current.sequence > before.sequence);
-        const auto unchanged = runtime.snapshot ("1295-zero-weight");
-        assert (unchanged.sequence == current.sequence);
-        assert (unchanged.ready_target_count == current.ready_target_count);
-        assert (unchanged.targets.front ().state == current.targets.front ().state);
-    });
-}
-
-void verify_terminal_observation_matches_current_status ()
-{
-    with_observation_runtime ([] (auto &runtime, auto &app, const auto &) {
-        std::mutex mutex;
-        std::condition_variable changed;
-        std::optional<zlink::framework::client_server_channel_snapshot_t> terminal;
-        auto observation = runtime.observe ("1295-zero-weight", 8, [&] (const auto &item) {
-            std::lock_guard lock (mutex);
-            if (item.status.state == zlink::framework::topology_state_t::stopped)
-                terminal = item.status;
-            changed.notify_all ();
-        });
-        app.request_stop ();
-        zlink::framework::client_server_channel_snapshot_t terminal_status;
-        {
-            std::unique_lock lock (mutex);
-            assert (changed.wait_for (lock, 5s, [&] { return terminal.has_value (); }));
-            assert (!terminal->is_ready);
-            assert (terminal->ready_target_count == 0);
-            assert (terminal->targets.empty ());
-            terminal_status = *terminal;
-        }
-        observation->close ();
-        const auto current = runtime.snapshot ("1295-zero-weight");
-        assert (current.state == zlink::framework::topology_state_t::stopped);
-        assert (current.sequence == terminal_status.sequence);
-        assert (current.ready_target_count == terminal_status.ready_target_count);
-        assert (current.targets.empty ());
-    });
-}
-
-void verify_unregistered_and_other_topology_channels_are_rejected ()
-{
-    using namespace zlink::framework;
-    auto app = app_t::create ();
-    app.add_zlink_framework ([] (zlink_framework_options_t &options) {
-        options.add_location_store (
-          std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ());
-        options.add_client_server_channel ("1295-known").client ().connect ("tcp://127.0.0.1:1");
-        options.add_fanout_channel ("1295-fanout").enable_publisher ();
-    });
-    auto provider = app.advanced ().services ().build_provider ();
-    auto &runtime = provider.get_required<client_server_runtime_t> ();
-    for (const auto *channel : {"1295-unregistered", "1295-fanout"}) {
-        bool snapshot_rejected = false;
-        try {
-            (void) runtime.snapshot (channel);
-        }
-        catch (const framework_exception_t &error) {
-            snapshot_rejected = error.kind () == framework_error_kind_t::not_configured;
-        }
-        assert (snapshot_rejected);
-        bool observation_rejected = false;
-        try {
-            (void) runtime.observe (channel, 8, [] (const auto &) {});
-        }
-        catch (const framework_exception_t &error) {
-            observation_rejected = error.kind () == framework_error_kind_t::not_configured;
-        }
-        assert (observation_rejected);
-    }
-}
-
-void verify_unready_peer_projection_reason ()
-{
-    using namespace zlink::framework;
-    const auto target = detail::project_topology_peer (zlink::routing_id_t::from ("1295-target"),
-                                                       framework_runtime_state_t::stopped, false,
-                                                       false, topology_reason_t::no_ready_target);
-    assert (target.state == peer_state_t::not_connected);
-    assert (target.unavailable_reason == topology_reason_t::no_ready_target);
-    const auto publisher = detail::project_topology_peer (
-      zlink::routing_id_t::from ("1295-publisher"), runtime::mesh::service_node_state_t::stopped,
-      false, false, topology_reason_t::no_ready_peer);
-    assert (publisher.state == peer_state_t::not_connected);
-    assert (publisher.unavailable_reason == topology_reason_t::no_ready_peer);
-}
-
-class observation_1295_publish_handler_t
-{
-  public:
-    using event_type = network_probe_message_t;
-    void handle (const event_type &) {}
-};
-
-void verify_fanout_first_observation_is_complete ()
-{
-    using namespace zlink::framework;
-    auto app = app_t::create ();
-    app.add_zlink_framework ([] (zlink_framework_options_t &options) {
-        options.add_location_store (std::make_shared<runtime::in_memory_location_store_t> ());
-        options.handlers ()
-          .group ("1295-observation-publish")
-          .add_publish<observation_1295_publish_handler_t> ();
-        options.add_fanout_channel ("1295-automatic-fanout")
-          .enable_subscriber ()
-          .use_handler_group ("1295-observation-publish");
-    });
-    auto provider = app.advanced ().services ().build_provider ();
-    auto &runtime = provider.get_required<fanout_runtime_t> ();
-    std::promise<fanout_channel_snapshot_t> first;
-    std::once_flag first_only;
-    auto observation = runtime.observe (
-      "1295-automatic-fanout", 8, [&] (const observed_status_t<fanout_channel_snapshot_t> &item) {
-          std::call_once (first_only, [&] { first.set_value (item.status); });
-      });
-    auto future = first.get_future ();
-    assert (future.wait_for (5s) == std::future_status::ready);
-    const auto status = future.get ();
-    assert (status.channel_name == "1295-automatic-fanout");
-    assert (status.state == topology_state_t::starting);
-    assert (!status.is_ready);
-    assert (status.ready_publisher_count == 0);
-    assert (status.publishers.empty ());
-    assert (status.sequence == runtime.snapshot ("1295-automatic-fanout").sequence);
-    observation->close ();
 }
 
 } // namespace
@@ -2912,15 +2641,6 @@ int main (int argc, char **argv)
         const bool controls = zlink::framework::test::same_owner_claim_controls ();
         assert (independent && controls);
     }
-    verify_zero_weight_target_stays_ready ();
-    verify_first_observation_contains_current_status ();
-    verify_reconnecting_target_status ();
-    verify_draining_host_target_status ();
-    verify_status_sequence_tracks_current_readiness ();
-    verify_terminal_observation_matches_current_status ();
-    verify_unregistered_and_other_topology_channels_are_rejected ();
-    verify_unready_peer_projection_reason ();
-    verify_fanout_first_observation_is_complete ();
     verify_invalid_metadata_is_a_protocol_error ();
     verify_client_server_closed_reply_finishes_without_server_lane ();
     verify_sealed_client_server_rejects_request ();

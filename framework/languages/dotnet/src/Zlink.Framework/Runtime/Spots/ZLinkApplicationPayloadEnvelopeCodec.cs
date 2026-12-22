@@ -163,7 +163,7 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         return size;
     }
 
-    private static long GetMultipartPayloadLength(IReadOnlyList<ReadOnlyMemory<byte>> parts)
+    internal static long GetMultipartPayloadLength(IReadOnlyList<ReadOnlyMemory<byte>> parts)
     {
         EnsureParts(parts);
         long size = sizeof(uint);
@@ -181,7 +181,10 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
             );
     }
 
-    private static void EnsureRepresentableEncodedLength(long encodedLength)
+    internal static long GetMultipartPayloadLength(int headerSize, int bodyLength) =>
+        3L * sizeof(uint) + headerSize + bodyLength;
+
+    internal static void EnsureRepresentableEncodedLength(long encodedLength)
     {
         if (encodedLength > int.MaxValue)
             throw new ArgumentOutOfRangeException(
@@ -195,19 +198,12 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         ReadOnlySpan<byte> body
     )
     {
-        var headerSize = header.Size;
-        var encodedLength = 3L * sizeof(uint) + headerSize + body.Length;
+        var encodedLength = GetMultipartPayloadLength(header.Size, body.Length);
         EnsureRepresentableEncodedLength(encodedLength);
         var result = Message.Allocate(checked((int)encodedLength));
         try
         {
-            var destination = result.AsSpan();
-            ObserveEncoding("packed-write");
-            var offset = 0;
-            BinaryPrimitives.WriteUInt32BigEndian(destination[offset..], 2);
-            offset += sizeof(uint);
-            header.WriteTo(WritePartLength(destination, ref offset, headerSize));
-            body.CopyTo(WritePartLength(destination, ref offset, body.Length));
+            WriteMultipartPayload(result.AsSpan(), 0, header, body);
             return result;
         }
         catch
@@ -215,6 +211,20 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
             result.Dispose();
             throw;
         }
+    }
+
+    internal static void WriteMultipartPayload(
+        Span<byte> destination,
+        int offset,
+        ZLinkEnvelopeCodec.EncodedHeader header,
+        ReadOnlySpan<byte> body
+    )
+    {
+        ObserveEncoding("packed-write");
+        BinaryPrimitives.WriteUInt32BigEndian(destination[offset..], 2);
+        offset += sizeof(uint);
+        header.WriteTo(WritePartLength(destination, ref offset, header.Size));
+        body.CopyTo(WritePartLength(destination, ref offset, body.Length));
     }
 
     private static Span<byte> WritePartLength(Span<byte> result, scoped ref int offset, int size)
@@ -237,7 +247,7 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         );
     }
 
-    private static void WriteMultipartPayload(
+    internal static void WriteMultipartPayload(
         Span<byte> result,
         int offset,
         IReadOnlyList<Message> parts
@@ -255,7 +265,7 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         }
     }
 
-    private static void WriteMultipartPayload(
+    internal static void WriteMultipartPayload(
         Span<byte> result,
         int offset,
         IReadOnlyList<ReadOnlyMemory<byte>> parts
@@ -347,12 +357,26 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         return true;
     }
 
-    internal static bool TryDecodeMultipartView(Message frame, out ZLinkMultipartPayloadView parts)
+    internal static bool TryDecodeMultipartView(
+        Message frame,
+        out ZLinkMultipartPayloadView parts
+    ) => TryDecodeMultipartView(frame, 0, out parts);
+
+    internal static bool TryDecodeMultipartView(
+        ZLinkRecordView record,
+        out ZLinkMultipartPayloadView parts
+    ) => TryDecodeMultipartView(record.Message, record.PayloadOffset, out parts);
+
+    private static bool TryDecodeMultipartView(
+        Message frame,
+        int offset,
+        out ZLinkMultipartPayloadView parts
+    )
     {
         parts = default;
         if (
             !TryReadMultipartRanges(
-                frame.AsReadOnlySpan(),
+                frame.AsReadOnlySpan()[offset..],
                 out var count,
                 out var first,
                 out var second,
@@ -360,7 +384,7 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
             )
         )
             return false;
-        parts = new ZLinkMultipartPayloadView(frame, count, first, second, ranges);
+        parts = new ZLinkMultipartPayloadView(frame, count, first, second, ranges, offset);
         return true;
     }
 

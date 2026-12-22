@@ -1321,7 +1321,6 @@ bool zlink::stream_t::identify_peer (pipe_t *pipe_, bool locally_initiated_)
             published = publish_route_locked (routing_id_value, pipe_);
             if (published) {
                 pipe_->set_router_socket_routing_id (routing_id);
-                peer->set_router_socket_routing_id (routing_id);
                 pipe_->set_server_socket_routing_id (routing_id_value);
             }
         }

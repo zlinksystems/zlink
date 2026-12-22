@@ -296,7 +296,11 @@ chosen as a new placement target.
 
 A ClientServer Server in the same process is also a candidate on equal
 footing with a remote Server. Status provides target count and each
-target's state/weight. `client_and_server` means both roles are registered
+target's state/weight. The values are built from the connection state and Server
+weight that Core reports for the channel's `DEALER`, matched by endpoint with the
+automatic discovery descriptors. Weight shows the default `100` until Core reports a
+changed value. A manual endpoint has no descriptor announcing the host's state, so a
+Server preparing to stop shows weight `0` rather than `draining`. `client_and_server` means both roles are registered
 under the same `ChannelName` — it isn't a separate registration role.
 
 **The ready judgment of an automatic fanout publisher is owned by
@@ -310,11 +314,17 @@ rule. A connection plan or `connect` acceptance alone doesn't make it ready.
 The peer state and unavailable reason of a ClientServer target and an automatic fanout publisher follow the first
 matching rule in this order. When the target's host has announced `relocating`, `relocated` or `draining`, both the
 state and the reason are `draining`. Otherwise a ready target has state `ready` and no reason. Readiness follows
-[transport liveness §3](../02-channel-transport/05-transport-liveness.en.md#3-routemesh-and-clientserver) for ClientServer and the owner named in the
+[transport liveness §5](../02-channel-transport/05-transport-liveness.en.md#5-ready-and-failure-determination) for ClientServer and the owner named in the
 paragraph above for a fanout publisher. While a connection is starting or reconnecting, or is connected but its ready
 judgment hasn't started yet, the state is `connecting`. Otherwise it's `not_connected`. The reason of a non-ready target
 that isn't `draining` is `no_ready_target` for a ClientServer target and `no_ready_peer` for a fanout publisher. A
 ClientServer target's weight is a separate field and doesn't change its peer state or unavailable reason.
+
+The ClientServer ready target count is the number of targets whose state is `ready`, including targets with weight `0`. The
+topology's `IsReady` is `true` when the host is `Serving` and at least one ready target has a weight above `0`. When only the
+Server role is registered, its own Server is that target. When only weight `0` targets remain, new calls wait, so it is `false`. A manual target that has never
+connected has no known RID and isn't listed. An endpoint is never written in place of the RID. When a process that registered
+both roles without a Store prepares to stop, its own Server appears with weight `0`, like any other manual Server.
 
 ## 6. Observing State Changes — Sequence and the Complete Status
 
@@ -487,6 +497,7 @@ objects move to.
 | `zlink.runtime.relocation.changed` | An Actor or Spot relocation phase/recovery state changed, or one unit's admission interruption time exceeded 1 second. |
 | `zlink.runtime.client_server.state_changed` | ClientServer local role, lifecycle, or ready state changed. |
 | `zlink.runtime.client_server.server_changed` | A ClientServer target's weight, ready, or service state changed. |
+| `zlink.runtime.client_server.wrong_channel` | A Server received a message for another ChannelName. Written at error level for every message ([messages for another channel](../02-channel-transport/03-client-server-channel.en.md#wrong-channel)). |
 | `zlink.runtime.fanout.publisher_changed` | An automatic publisher's connection target or ready state changed. |
 | `zlink.runtime.location.store_changed` | The Location Store changed between ready and degraded. |
 | `zlink.runtime.host.local_job_backlog_exceeded` | The number of same-host jobs waiting for a host permit exceeded the Application job queue's effective maximum. |

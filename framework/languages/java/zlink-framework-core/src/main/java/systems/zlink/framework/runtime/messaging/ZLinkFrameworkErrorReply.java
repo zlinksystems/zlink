@@ -4,6 +4,7 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
@@ -16,6 +17,7 @@ import java.util.Map;
  */
 public final class ZLinkFrameworkErrorReply {
     private static final String PACKET_NAME = "ZLinkFrameworkError";
+    private static final byte[] NULL_JSON_BODY = "null".getBytes(StandardCharsets.UTF_8);
 
     private ZLinkFrameworkErrorReply() {}
 
@@ -44,7 +46,7 @@ public final class ZLinkFrameworkErrorReply {
             Map<String, String> metadata) {
         return ZLinkChannelEnvelope.encode(
                 ZLinkChannelEnvelope.error(request, kind, message, metadata),
-                Message.from(new byte[0]));
+                Message.from(NULL_JSON_BODY));
     }
 
     /**

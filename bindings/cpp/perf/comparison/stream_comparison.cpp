@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-#include "comparison_wire.hpp"
-#include "../common/perf_socket_adapter.hpp"
+#include "comparison_source.hpp"
 
 #include <unistd.h>
 #include <utility>
@@ -9,77 +8,32 @@ namespace perf::comparison
 {
 namespace
 {
-struct source_t
+struct socket_submit_t
 {
     zlink::dealer_socket_t &socket;
     std::chrono::milliseconds timeout;
-    std::string mode, run, cell, payload;
-    std::vector<uint64_t> sequence;
-    std::vector<stream_request_t> requests{};
-    application_ready_queue_t queue{};
-    int64_t start = 0, end = 0;
-    double depth_area = 0;
-    uint64_t submitted = 0, completed = 0;
-    int streams_running = 0, in_flight = 0, peak = 0, window_peak = 0;
-    std::exception_ptr error{};
 
-    void change_depth (int delta, int64_t now)
+    zlink::request_submission_t request (zlink::message_t &message)
     {
-        depth_area += delta * static_cast<double> (end - std::clamp (now, start, end));
-        in_flight += delta;
-        if (now < end)
-            window_peak = std::max (window_peak, in_flight);
-        peak = std::max (peak, in_flight);
+        return socket.request ().message (message).timeout (timeout).async ();
+    }
+
+    zlink::send_submission_t send (zlink::message_t &message)
+    {
+        return socket.send ().message (message).async ();
     }
 };
 
-detached_async_task_t submit_stream (source_t &source, int stream, std::string_view phase)
+detached_async_task_t acknowledge (source_state_t &source,
+                                   zlink::dealer_socket_t &socket,
+                                   std::chrono::milliseconds timeout,
+                                   const std::string &command)
 {
     ++source.streams_running;
     try {
-        auto &request = source.requests[stream];
-        while (true) {
-            co_await source.queue.schedule ();
-            const auto sent = ticks ();
-            if (sent >= source.end || source.error)
-                break;
-            const identity_t id{source.run, source.cell, phase, stream, ++source.sequence[stream]};
-            auto message = zlink::message_t::from (request.serialize (id, sent));
-            ++source.submitted;
-            source.change_depth (1, sent);
-            if (source.mode == "request") {
-                auto pending =
-                  source.socket.request ().message (message).timeout (source.timeout).async ();
-                co_await std::move (pending.admitted);
-                const auto parts = co_await std::move (pending.reply);
-                if (parts.size () != 1)
-                    throw std::runtime_error ("expected one reply part");
-                const parsed_t reply (body (parts.front ()));
-                id.validate (reply, source.payload);
-                decimal<int64_t> (reply.text ("receivedTicks"));
-            } else {
-                auto pending = source.socket.send ().message (message).async ();
-                co_await std::move (pending.admitted);
-            }
-            const auto terminal = ticks ();
-            if (terminal < source.end)
-                ++source.completed;
-            source.change_depth (-1, terminal);
-        }
-    }
-    catch (...) {
-        source.error = std::current_exception ();
-    }
-    --source.streams_running;
-}
-
-detached_async_task_t acknowledge (source_t &source, const std::string &command)
-{
-    ++source.streams_running;
-    try {
-        auto pending = source.socket.request ()
+        auto pending = socket.request ()
                          .message (zlink::message_t::from (command))
-                         .timeout (source.timeout)
+                         .timeout (timeout)
                          .async ();
         co_await std::move (pending.admitted);
         const auto parts = co_await std::move (pending.reply);
@@ -90,24 +44,6 @@ detached_async_task_t acknowledge (source_t &source, const std::string &command)
         source.error = std::current_exception ();
     }
     --source.streams_running;
-}
-
-constexpr auto poll_wait = std::chrono::milliseconds (10);
-
-void drive (source_t &source, zlink::poller_t &poller, int64_t deadline)
-{
-    while (source.streams_running) {
-        if (ticks () >= deadline) {
-            std::cerr << "comparison drain timed out\n";
-            std::_Exit (1);
-        }
-        if (!source.queue.run_ready_round (source.sequence.size ())) {
-            zlink::poll_event_t event;
-            poller.wait (&event, 1, poll_wait);
-        }
-    }
-    if (source.error)
-        std::rethrow_exception (source.error);
 }
 
 void run_source (const std::string &mode,
@@ -130,35 +66,35 @@ void run_source (const std::string &mode,
     std::string start;
     if (!std::getline (std::cin, start) || start != "START")
         throw std::runtime_error ("comparison start was not authorized");
-    source_t source{socket,
-                    std::chrono::milliseconds (drain_timeout_ms),
-                    mode,
-                    run,
-                    cell,
-                    payload_pattern (size),
-                    std::vector<uint64_t> (static_cast<size_t> (streams))};
+    const auto timeout = std::chrono::milliseconds (drain_timeout_ms);
+    socket_submit_t submitter{socket, timeout};
+    source_state_t source{mode,
+                          run,
+                          cell,
+                          payload_pattern (size),
+                          std::vector<uint64_t> (static_cast<size_t> (streams))};
     source.requests.reserve (streams);
     for (int stream = 0; stream < streams; ++stream)
         source.requests.emplace_back (identity_t{source.run, source.cell, "warmup", stream, 0},
                                       source.payload);
+    const auto wait_events = [&poller] (std::chrono::milliseconds wait) {
+        zlink::poll_event_t event;
+        poller.wait (&event, 1, wait);
+    };
     const auto drain = static_cast<int64_t> (drain_timeout_ms) * 1000000;
     const auto barrier = [&] (const std::string &command) {
-        acknowledge (source, command);
-        drive (source, poller, ticks () + drain);
+        acknowledge (source, socket, timeout, command);
+        drive (source, wait_events, ticks () + drain);
     };
     const auto window = [&] (std::string_view phase, int span) {
-        source.completed = 0;
-        source.depth_area = 0;
-        source.window_peak = 0;
         const std::string_view reset = identity_t{source.run, source.cell, phase, 0, 0}.reset ();
         for (auto &request : source.requests)
             request.set_phase (phase, reset);
-        source.start = ticks ();
-        source.end = source.start + static_cast<int64_t> (span) * 1000000000;
+        source.open_window (static_cast<int64_t> (span) * 1000000000);
         const auto applied_hwm = context.core_hwm_budget_snapshot ().total_applied_hwm_bytes ();
         for (int stream = 0; stream < streams; ++stream)
-            submit_stream (source, stream, phase);
-        drive (source, poller, source.end + drain);
+            submit_stream (source, stream, phase, submitter);
+        drive (source, wait_events, source.end + drain);
         return std::pair{(source.end - source.start) / 1e9, applied_hwm};
     };
 
@@ -181,6 +117,7 @@ void run_source (const std::string &mode,
     result.number ("appliedHwmBytes", applied_hwm);
     result.number ("errors", 0);
     result.real ("measuredSeconds", measured);
+    result.real ("sourceCpuSeconds", source.cpu_end.value () - source.cpu_start);
     result.text ("completionBoundary", mode == "request" ? "typed-echo" : "send-admission");
     json_t metrics;
     metrics.text ("load.inflight.max", std::to_string (source.window_peak));
@@ -196,11 +133,12 @@ int main (int argc, char **argv)
 {
     using namespace perf::comparison;
     try {
-        if ((argc != 5 && argc != 10) || !*argv[argc - 2] || !*argv[argc - 1])
-            throw std::runtime_error (
-              "expected target or source workload arguments with run and cell IDs");
-        if (argc == 5)
-            run_peer (argv[1], decimal<int> (argv[2]), argv[3], argv[4]);
+        const bool target = argc == 6;
+        if ((!target && argc != 10) || !*argv[target ? 3 : 8] || !*argv[target ? 4 : 9])
+            throw std::runtime_error ("expected target or source workload arguments with run and "
+                                      "cell IDs, and the handling for a target");
+        if (target)
+            run_peer (argv[1], decimal<int> (argv[2]), argv[3], argv[4], argv[5]);
         else
             run_source (argv[1], decimal<int> (argv[2]), decimal<int> (argv[3]),
                         decimal<int> (argv[4]), decimal<int> (argv[5]), decimal<int> (argv[6]),

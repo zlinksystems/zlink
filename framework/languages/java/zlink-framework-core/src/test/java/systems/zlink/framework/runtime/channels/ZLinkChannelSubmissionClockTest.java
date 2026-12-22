@@ -163,14 +163,7 @@ final class ZLinkChannelSubmissionClockTest {
         return switch (route) {
             case "channel" ->
                     sockets.submitToChannel(
-                            "orders",
-                            timeoutOverride,
-                            defaultTimeout,
-                            (client, remaining) -> {
-                                throw new AssertionError("unexpected client");
-                            },
-                            submission,
-                            failure -> {});
+                            "orders", timeoutOverride, defaultTimeout, submission, failure -> {});
             case "node" ->
                     sockets.submitToNode(
                             "orders",

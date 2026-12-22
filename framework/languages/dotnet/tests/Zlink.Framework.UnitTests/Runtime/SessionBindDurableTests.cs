@@ -98,9 +98,7 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.Equal(1, attempts);
             Assert.True(timeout > TimeSpan.Zero);
             var frame = ZLinkServiceWireCodec.EncodeBoundSessionBind(request);
-            Assert.True(
-                ZLinkServiceWireCodec.TryDecodeServiceRecord(frame, 1, out var wire, out _)
-            );
+            Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(frame, out var wire, out _));
             Assert.Equal(Pb.ServiceRecord.CommandOneofCase.BoundSessionBind, wire.CommandCase);
             var decoded = wire.BoundSessionBind;
             Assert.Equal("actor-a", decoded.Actor.ActorId);

@@ -37,12 +37,28 @@ final class ZLinkSendPacketNameTest {
                 fixture.submission = admission;
                 var submitted = original.submit();
                 assertFalse(submitted.toCompletableFuture().isDone());
-                assertSame(payload, fixture.payload);
+                if (kind == ZLinkSendAdmissionAllocationTest.Kind.CLIENT) {
+                    assertEquals(1, fixture.parts.size());
+                    assertEquals(
+                            "payload",
+                            java.nio.charset.StandardCharsets.UTF_8
+                                    .decode(
+                                            ZLinkChannelEnvelope.decodeRecord(fixture.parts, false)
+                                                    .payload())
+                                    .toString());
+                    assertConsumed(payload);
+                } else {
+                    assertSame(payload, fixture.payload);
+                }
                 assertDuplicate(original);
                 assertSame(original, original.metadata("after", "submit"));
                 assertDuplicate(original);
 
-                var header = ZLinkChannelEnvelope.decodeHeader(fixture.parts.getFirst(), false);
+                var header =
+                        kind == ZLinkSendAdmissionAllocationTest.Kind.CLIENT
+                                ? ZLinkChannelEnvelope.decodeRecord(fixture.parts, false).header()
+                                : ZLinkChannelEnvelope.decodeHeader(
+                                        fixture.parts.getFirst(), false);
                 assertEquals("Selected", header.messageName());
                 // A remote route send carries metadata in the service record, not the envelope.
                 var sentMetadata =
@@ -80,13 +96,30 @@ final class ZLinkSendPacketNameTest {
     }
 
     @Test
-    void absentPacketNameKeepsTheBarePayloadAndClosesItOnAdmission() {
+    void absentPacketNamePreservesPayloadAndReleasesItsOwner() {
         for (var kind : ZLinkSendAdmissionAllocationTest.Kind.values()) {
             try (var fixture = new ZLinkSendAdmissionAllocationTest.Fixture(kind)) {
                 Message payload = Message.from("bare");
-                call(fixture, payload, null).submit().toCompletableFuture().join();
-                assertEquals(1, fixture.parts.size());
-                assertSame(payload, fixture.payload);
+                var admission = new CompletableFuture<Void>();
+                fixture.submission = admission;
+                var submitted = call(fixture, payload, null).submit();
+                try {
+                    assertEquals(1, fixture.parts.size());
+                    if (kind == ZLinkSendAdmissionAllocationTest.Kind.CLIENT) {
+                        var record = ZLinkChannelEnvelope.decodeRecord(fixture.parts, false);
+                        assertEquals("", record.header().messageName());
+                        assertEquals(
+                                "bare",
+                                java.nio.charset.StandardCharsets.UTF_8
+                                        .decode(record.payload())
+                                        .toString());
+                    } else {
+                        assertSame(payload, fixture.payload);
+                    }
+                } finally {
+                    admission.complete(null);
+                    submitted.toCompletableFuture().join();
+                }
                 assertConsumed(payload);
             }
         }

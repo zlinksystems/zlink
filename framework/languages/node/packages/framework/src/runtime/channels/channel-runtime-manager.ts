@@ -2,11 +2,7 @@ import type { Type } from '../../contracts/Common/CoreTypes';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation, OperationObserver } from '../foundation/operation-registry';
 import type { ZLinkMeshDispatchAdmission } from '../admission';
-import {
-  identityRequestReply,
-  rejectZLinkRequestReply,
-  type ZLinkRequestResult
-} from '../messaging/request-result';
+import type { ZLinkRequestResult } from '../messaging/request-result';
 import type { ZLinkListenerRecords } from '../foundation/listener-records';
 import type { ZLinkLocationOptionOverrides } from '../../contracts/Locations/Options';
 import type { RoutingId } from '../../contracts';
@@ -56,6 +52,14 @@ export class ZLinkChannelRuntimeManager {
   private readonly spotRoutes: ZLinkSpotRouteDispatchStrategy;
   private readonly outbound: ZLinkChannelOutboundOperations;
   private readonly lifecycle: ZLinkChannelRuntimeLifecycle;
+
+  beginClientServerReplyDrain(remainingMs: number): void {
+    this.sockets.beginClientServerReplyDrain(remainingMs);
+  }
+
+  disableClientServerReplyWait(): void {
+    this.sockets.disableClientServerReplyWait();
+  }
 
   constructor(
     registration: ZLinkFrameworkRegistration,
@@ -187,6 +191,14 @@ export class ZLinkChannelRuntimeManager {
     return this.sockets.channelRouter(channelName);
   }
 
+  clientServerServerWeight(channelName: string): number {
+    return this.sockets.clientServerServerWeight(channelName);
+  }
+
+  setClientServerServerWeight(channelName: string, weight: number): void {
+    this.sockets.setClientServerServerWeight(channelName, weight);
+  }
+
   routeMeshSocket(routerChannelId: string): ZLinkBackendRouterSocket {
     return this.sockets.routeRouter(routerChannelId);
   }
@@ -262,7 +274,7 @@ export class ZLinkChannelRuntimeManager {
     packetName: string | undefined,
     message: unknown,
     metadata?: ReadonlyMap<string, string>
-  ): Promise<ZLinkSubmitResult> {
+  ): ZLinkSubmitResult | Promise<ZLinkSubmitResult> {
     return this.outbound.send(channelName, packetName, message, metadata);
   }
 
@@ -277,33 +289,17 @@ export class ZLinkChannelRuntimeManager {
     requestOperation?: PendingOperation<unknown>,
     replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply> {
-    try {
-      const operation = this.requests.begin(
-        timeoutMs,
-        signal,
-        requestOperation,
-        undefined,
-        replyType
-      );
-      const pending = this.outbound.request<TReply>(
-        channelName,
-        packetName,
-        request,
-        timeoutMs,
-        signal,
-        metadata,
-        onAdmitted,
-        operation
-      );
-      return {
-        pending,
-        decode: identityRequestReply<TReply>,
-        mapFailure: identityRequestReply,
-        operation: operation as PendingOperation<TReply>
-      };
-    } catch (error) {
-      return rejectZLinkRequestReply(error);
-    }
+    return this.outbound.requestResult<TReply>(
+      channelName,
+      packetName,
+      request,
+      timeoutMs,
+      signal,
+      metadata,
+      onAdmitted,
+      requestOperation,
+      replyType
+    );
   }
 
   tryPublish(
@@ -480,9 +476,29 @@ export class ZLinkChannelRuntimeManager {
     return this.spotRoutes.canRoutePacketChannel(routerChannelId);
   }
 
-  async dispose(signal?: AbortSignal): Promise<void> {
+  beginClientServerDrain(signal?: AbortSignal): Promise<void> {
+    return this.lifecycle.beginClientServerDrain(signal);
+  }
+
+  waitForClientServerDrain(signal?: AbortSignal): Promise<void> {
+    return this.lifecycle.waitForClientServerDrain(signal);
+  }
+
+  removeClientServerDescriptors(signal?: AbortSignal): Promise<void> {
+    return this.lifecycle.removeClientServerDescriptors(signal);
+  }
+
+  markClientServerStopped(): void {
+    this.lifecycle.markClientServerStopped();
+  }
+
+  async dispose(
+    signal?: AbortSignal,
+    listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
+  ): Promise<void> {
     this.requests.close();
-    await this.lifecycle.dispose(signal);
+    this.sockets.disableClientServerReplyWait();
+    await this.lifecycle.dispose(signal, listenerLingerDeadline);
   }
 }
 

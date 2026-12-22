@@ -352,6 +352,8 @@ The ClientServer application listener's `MaxMessageSize` default is `16,777,216`
 (16 MiB). `MaxMessageSize` is a single-message cap independent of the Core memory budget and
 Application job queue capacity. `0` means Framework adds no separate cap, and it isn't
 cross-validated with another HWM or queue setting.
+The value applies to messages that listener receives. Setting a smaller value on the sending client
+doesn't block the messages it sends.
 
 This regular application-listener rule applies to ClientServer, not RouteMesh ServerServer.
 RouteMesh SS provides no Framework-level message-size setting or cap.
@@ -417,14 +419,15 @@ request that names the RID doesn't go through this selection and follows "Reques
 - A RouteMesh send path doesn't wait. If the [ready target](02-glossary.en.md#ready-target)
   snapshot itself doesn't exist, it ends with `NotFound`; if there's no ready target pipe, it
   ends with `Unavailable`.
-- A ClientServer send path with no ready target waits until a ready target appears
+- A ClientServer send path with no ready target waits until a ready target appears. The same holds
+  when every connected Server has weight `0` or is draining
   ([Channel messaging](../02-channel-transport/02-channel-messaging.en.md#clientserver-ready-wait)).
   A send's wait termination follows [Submit and completion §7](../01-execution/01-submit-and-completion.en.md#7-one-way-send-wait-termination-and-classic-fanout-send-timeout), and a request's follows
   [Submit and completion §9](../01-execution/01-submit-and-completion.en.md#9-request-completion--the-completion-race-and-timeout-budget).
 
 <a id="no-eligible-select-one-member"></a>
-When a [select-one](02-glossary.en.md#select-one) ChannelName has a ready target but applying
-eligibility and drain leaves no member at all, both paths end with `Unavailable` without
+When a RouteMesh [select-one](02-glossary.en.md#select-one) ChannelName has a ready target but applying
+eligibility and drain leaves no member at all, the call ends with `Unavailable` without
 waiting, and a request and a one-way
 send end with the same kind. A member dropped because its [weight](02-glossary.en.md#weight) is
 `0` or because it is draining falls here; the send path and the connection are still there, so

@@ -241,12 +241,14 @@ int zlink::socket_base_t::xterm_peer_rid (const zlink_routing_id_t *peer_rid_,
         if (!pipe)
             continue;
 
-        const blob_t &routing_id = pipe->get_routing_id ();
+        blob_t routing_id;
+        pipe->snapshot_routing_id (&routing_id);
         bool matches = routing_id.size () == peer_rid_->size && routing_id.size () > 0
                        && memcmp (routing_id.data (), peer_rid_->data, peer_rid_->size) == 0;
         pipe_t *const peer = pipe->retain_peer_snapshot ();
         if (!matches && peer) {
-            const blob_t &peer_routing_id = peer->get_routing_id ();
+            blob_t peer_routing_id;
+            peer->snapshot_routing_id (&peer_routing_id);
             matches = peer_routing_id.size () == peer_rid_->size && peer_routing_id.size () > 0
                       && memcmp (peer_routing_id.data (), peer_rid_->data, peer_rid_->size) == 0;
         }
@@ -621,7 +623,8 @@ void zlink::socket_base_t::attach_pipe (pipe_t *pipe_,
         endpoint_uri_pair_t endpoint_pair =
           ready_application->get_endpoint_pair ();
         endpoint_pair.connection_id = ready_connection_id;
-        const blob_t &routing_id = ready_application->get_routing_id ();
+        blob_t routing_id;
+        ready_application->snapshot_routing_id (&routing_id);
         if (routing_id.size () > 0)
             event_connection_ready_changed (
               endpoint_pair, routing_id.data (), routing_id.size (),
@@ -1367,6 +1370,55 @@ void zlink::socket_base_t::end_public_part_receive_delivery_hold ()
     }
 }
 
+void zlink::socket_base_t::end_public_part_receive_delivery_hold_in_turn (
+  pipe_t *source_pipe_)
+{
+    //  Called inside the retained receive turn (receive.sync held) right
+    //  after a complete record (single-part or direct-adopted multipart) is
+    //  consumed from source_pipe_.
+    //  In the common case no other pipe was suppressed into the hold slot,
+    //  so clearing the hold avoids _transport_pairs.find(), refcount churn,
+    //  receive_runtime() re-entry, and notify_receive_progress().
+    pipe_t *suppressed_pipe = NULL;
+    {
+        scoped_lock_t lock (_transport_pairs_sync);
+        if (!_public_part_receive_delivery_hold_active)
+            return;
+
+        if (_public_part_receive_delivery_hold_pipe) {
+            const transport_pairs_t::const_iterator it =
+              _transport_pairs.find (
+                _public_part_receive_delivery_hold_key);
+            if (it != _transport_pairs.end () && it->second.ready
+                && it->second.expected_lane_count == 1u
+                && it->second.application
+                     == _public_part_receive_delivery_hold_pipe) {
+                pipe_t *const candidate = it->second.application;
+                if (candidate->retain_lifetime_ref ()) {
+                    if (candidate->retain_inbound_read_ref ())
+                        suppressed_pipe = candidate;
+                    else
+                        candidate->release_lifetime_ref ();
+                }
+            }
+        }
+
+        _public_part_receive_delivery_hold_active = false;
+        _public_part_receive_delivery_hold_pipe = NULL;
+        _public_part_receive_delivery_hold_key =
+          transport_pair_key_t (0, 0);
+    }
+
+    if (suppressed_pipe) {
+        (void) reclassify_transport_pair_application_head (suppressed_pipe);
+        notify_receive_progress ();
+        suppressed_pipe->release_inbound_read_ref ();
+        suppressed_pipe->release_lifetime_ref ();
+    }
+    if (source_pipe_ && source_pipe_ != suppressed_pipe)
+        (void) reclassify_transport_pair_application_head (source_pipe_);
+}
+
 #ifdef ZLINK_BUILD_TESTS
 bool zlink::socket_base_t::test_completion_pair_queued (
   uint64_t transport_pair_id_, uint64_t transport_pair_generation_) const
@@ -1869,7 +1921,9 @@ void zlink::socket_base_t::pipe_peer_terminated (pipe_t *pipe_, bool drain_compl
     const uint64_t pair_generation = pipe_->get_transport_pair_generation ();
     const bool completion =
       pair_id != 0 && pipe_->get_transport_lane () == transport_lane_completion;
-    const blob_t &routing_id = pipe_->get_routing_id ();
+    // A connecting session's I/O thread may still publish the handshake ID.
+    blob_t routing_id;
+    pipe_->snapshot_routing_id (&routing_id);
     const unsigned char *routing_id_data = routing_id.data ();
     const size_t routing_id_size = routing_id.size ();
     if (pair_id != 0 && !pipe_->is_locally_initiated ()) {
@@ -1928,16 +1982,15 @@ void zlink::socket_base_t::pipe_terminated (pipe_t *pipe_)
     const bool term_pipe_ack_expected = is_terminating () && _term_pipes.erase (pipe_) != 0;
 
     endpoint_uri_pair_t endpoint_pair;
-    std::vector<unsigned char> routing_id_copy;
+    blob_t routing_id;
     if (pipe_) {
         endpoint_pair = pipe_->get_endpoint_pair ();
         endpoint_pair.connection_id = pipe_->get_transport_connection_id ();
-        const blob_t &routing_id = pipe_->get_routing_id ();
-        if (routing_id.size () > 0)
-            routing_id_copy.assign (routing_id.data (), routing_id.data () + routing_id.size ());
+        // A connecting session's I/O thread may still publish the handshake ID.
+        pipe_->snapshot_routing_id (&routing_id);
     }
-    const unsigned char *routing_id_data = routing_id_copy.empty () ? NULL : &routing_id_copy[0];
-    const size_t routing_id_size = routing_id_copy.size ();
+    const unsigned char *routing_id_data = routing_id.data ();
+    const size_t routing_id_size = routing_id.size ();
 
     pipe_t *paired_pipe = NULL;
     const uint64_t pair_id = pipe_ ? pipe_->get_transport_pair_id () : 0;
@@ -2108,9 +2161,10 @@ zlink::socket_base_t::completion_pipe_for_peer (const zlink_routing_id_t *peer_r
         pipe_t *application = it->second.application;
         if (!application || !it->second.completion || !it->second.ready)
             continue;
-        const blob_t &rid = application->get_routing_id ().size () > 0
-                              ? application->get_routing_id ()
-                              : it->second.completion->get_routing_id ();
+        blob_t rid;
+        application->snapshot_routing_id (&rid);
+        if (rid.size () == 0)
+            it->second.completion->snapshot_routing_id (&rid);
         if (rid.size () == peer_rid_->size
             && memcmp (rid.data (), peer_rid_->data, rid.size ()) == 0
             && (!selected || it->first.second > selected_generation)) {
@@ -2197,10 +2251,10 @@ zlink::pipe_t *zlink::socket_base_t::retain_current_transport_pair_pipe (
                  != it->second.expected_lane_count)
             continue;
 
-        const blob_t &application_rid = application->get_routing_id ();
-        const blob_t &candidate_rid = candidate->get_routing_id ();
-        const blob_t &rid = application_rid.size () != 0 ? application_rid
-                                                         : candidate_rid;
+        blob_t rid;
+        application->snapshot_routing_id (&rid);
+        if (rid.size () == 0)
+            candidate->snapshot_routing_id (&rid);
         if (rid.size () != peer_rid_->size
             || memcmp (rid.data (), peer_rid_->data, rid.size ()) != 0)
             continue;

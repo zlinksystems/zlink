@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using Google.Protobuf;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -282,7 +283,7 @@ public sealed class ServiceWireRelocationCodecTests
             )
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, missingCount);
-        using (var cutoverHead = Message.From(goldenCutover))
+        using (var cutoverHead = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, goldenCutover))
         using (var unexpected = Message.From(new byte[] { 1 }))
             Assert.False(
                 ZLinkManagedMeshNode.TryDecodeIngressRecord([cutoverHead, unexpected], out _)
@@ -338,7 +339,7 @@ public sealed class ServiceWireRelocationCodecTests
         );
 
         var withFrame = ReadRelocationControlV2("reject", "relocationPrepareWithFrame");
-        using var head = Message.From(withFrame[0]);
+        using var head = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, withFrame[0]);
         using var payload = Message.From(withFrame[1]);
         Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([head], out var command));
         Assert.Equal(Pb.ServiceRecord.CommandOneofCase.RelocationPrepare, command.CommandCase);
@@ -431,7 +432,7 @@ public sealed class ServiceWireRelocationCodecTests
         var encoded = ZLinkServiceWireCodec.EncodeRelocationState(
             new(new(4, 5), 6, Coordinator(), ZLinkRelocationRole.Source, Object(), 0, chunk)
         );
-        using var head = Message.From(encoded);
+        using var head = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, encoded);
         using var extra = Message.From(new byte[] { 1 });
         Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([head], out var command));
         Assert.Equal(Pb.ServiceRecord.CommandOneofCase.RelocationState, command.CommandCase);
@@ -710,10 +711,18 @@ public sealed class ServiceWireRelocationCodecTests
             )
         );
         Assert.Equal(successful, decoded);
-        Assert.False(
-            ZLinkServiceWireCodec.TryDecodeReplyRelay(withPayload, out _, out var missing)
+        Assert.True(
+            ZLinkServiceWireCodec.TryDecodeReplyRelay(
+                withPayload,
+                out var empty,
+                out var emptyError
+            )
         );
-        Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, missing);
+        Assert.Equal(successful, empty);
+        Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, emptyError);
+        Assert.False(
+            ZLinkServiceWireCodec.TryDecodeReplyRelay(encoded, out _, out _, payload.Length)
+        );
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             ZLinkServiceWireCodec.EncodeReplyRelay(expected, payload.Length)
         );
@@ -795,7 +804,7 @@ public sealed class ServiceWireRelocationCodecTests
         invalidSender.RelocationReady.SenderRole = Pb.RelocationRole.Source;
         Assert.False(decode(invalidSender.ToByteArray(), out _, out var senderError));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, senderError);
-        using var head = Message.From(encoded);
+        using var head = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, encoded);
         using var unexpected = Message.From(new byte[] { 1 });
         Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([head, unexpected], out _));
     }
@@ -834,14 +843,15 @@ public sealed class ServiceWireRelocationCodecTests
             )
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, trailing);
-        Assert.False(
+        Assert.True(
             ServiceWireIngressTestDecoders.TryDecodeRelocationData(
                 [frames[0]],
-                out _,
-                out var missingFrame
+                out var empty,
+                out var emptyError
             )
         );
-        Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, missingFrame);
+        Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, emptyError);
+        Assert.True(empty.FrozenRecord.Payload!.Value.IsEmpty);
         return decoded;
     }
 

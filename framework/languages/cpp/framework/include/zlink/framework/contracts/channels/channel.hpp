@@ -850,15 +850,14 @@ class route_client_t
     route_send_call_t send_to_channel (std::string channel_name, TMessage message)
     {
         auto state = _state;
-        auto message_value = std::make_shared<TMessage> (std::move (message));
         return route_send_call_t (
           state, detail::message_name<TMessage> (),
-          [state, channel_name = std::move (channel_name),
-           message_value] (const std::string &packet_name,
-                           const route_send_call_t::metadata_map_t &metadata) -> task_t<void> {
-              auto encode_payload = [message_value] (serializer_registry_t &serializers) {
-                  return serializers.template get<TMessage> ().serialize_with_content_type (
-                    *message_value);
+          [state, channel_name = std::move (channel_name), message_value = std::move (message)] (
+            const std::string &packet_name,
+            const route_send_call_t::metadata_map_t &metadata) -> task_t<void> {
+              auto encode_payload = [&message_value] (serializer_registry_t &serializers) {
+                  return detail::serializer_registry_access_t::serialize_direct_with_content_type<
+                    TMessage> (serializers, message_value);
               };
               return submit_channel_send_erased (state, channel_name, packet_name,
                                                  std::type_index (typeid (TMessage)),
@@ -907,21 +906,20 @@ class route_client_t
     channel_request_call_t request_to_channel (std::string channel_name, TRequest request)
     {
         auto state = _state;
-        auto request_value = std::make_shared<TRequest> (std::move (request));
         auto call = channel_request_call_t (
-          detail::message_name<TRequest> (), _serializers,
-          [state, channel_name = std::move (channel_name),
-           request_value] (const std::string &packet_name, std::chrono::milliseconds timeout,
-                           const channel_request_call_t::metadata_map_t &metadata)
-            -> request_task_t<zlink::message_t> {
-              auto encode_payload = [request_value] (serializer_registry_t &serializers) {
-                  return serializers.template get<TRequest> ().serialize_with_content_type (
-                    *request_value);
+          detail::request_projection_t{}, detail::message_name<TRequest> (), _serializers,
+          [state, channel_name = std::move (channel_name), request_value = std::move (request)] (
+            const std::string &packet_name, std::chrono::milliseconds timeout,
+            const channel_request_call_t::metadata_map_t &metadata,
+            detail::request_receiver_t<encoded_payload_t> receiver) {
+              auto encode_payload = [&request_value] (serializer_registry_t &serializers) {
+                  return detail::serializer_registry_access_t::serialize_direct_with_content_type<
+                    TRequest> (serializers, request_value);
               };
               // Erased submit consumes this encoder before its first suspension.
-              return submit_channel_request_reply_message_erased (
+              submit_channel_request_reply_message_erased (
                 state, channel_name, packet_name, std::type_index (typeid (TRequest)),
-                std::ref (encode_payload), timeout, metadata);
+                std::ref (encode_payload), timeout, metadata, std::move (receiver));
           });
         call._admit = [state] { admit_call (state); };
         return call;
@@ -1002,9 +1000,9 @@ class route_client_t
                         const route_send_call_t::metadata_map_t &metadata);
 
     static task_t<void>
-    submit_channel_send_erased (std::shared_ptr<detail::route_client_state_t> state,
-                                std::string channel_name,
-                                std::string packet_name,
+    submit_channel_send_erased (const std::shared_ptr<detail::route_client_state_t> &state,
+                                const std::string &channel_name,
+                                const std::string &packet_name,
                                 std::type_index message_type,
                                 payload_encoder_t encode_payload,
                                 const route_send_call_t::metadata_map_t &metadata);
@@ -1044,14 +1042,15 @@ class route_client_t
                                          const std::map<std::string, std::string> &metadata,
                                          detail::request_receiver_t<encoded_payload_t> receiver);
 
-    static request_task_t<zlink::message_t> submit_channel_request_reply_message_erased (
+    static void submit_channel_request_reply_message_erased (
       const std::shared_ptr<detail::route_client_state_t> &state,
       std::string channel_name,
       std::string packet_name,
       std::type_index request_type,
       payload_encoder_t encode_payload,
       std::chrono::milliseconds timeout,
-      std::map<std::string, std::string> metadata);
+      const std::map<std::string, std::string> &metadata,
+      detail::request_receiver_t<encoded_payload_t> receiver);
 
     static void submit_spot_request_reply_message_erased (
       const std::shared_ptr<detail::route_client_state_t> &state,

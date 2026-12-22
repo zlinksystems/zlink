@@ -60,6 +60,7 @@ class ZLinkNodeChannelBackendAdapter implements ZLinkChannelBackendAdapter {
   createDealerSocket(context: ZLinkBackendContext): ZLinkBackendDealerSocket {
     return wrapSocket(
       zlink.createDealerSocket(asNodeContext(context)),
+      true,
       true
     ) as unknown as ZLinkBackendDealerSocket;
   }

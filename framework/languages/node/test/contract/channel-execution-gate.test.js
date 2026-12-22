@@ -1,10 +1,10 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
+  ChannelDispatchQueue,
   ZLinkChannelReceiveLoop,
   ZLinkRouteReceiveLoop,
-  ZLinkSubscriberReceiveLoop,
-  createChannelApplicationDispatchQueue
+  ZLinkSubscriberReceiveLoop
 } = require('../../packages/framework/dist/runtime/channels/channel-receive-loops');
 const {
   ApplicationJobQueue,
@@ -299,7 +299,7 @@ for (const batch of ['same', 'next', 'failure']) {
 }
 
 test('subscriber connections of one ChannelName start FIFO without holding an application gate', async () => {
-  const shared = createChannelApplicationDispatchQueue();
+  const shared = new ChannelDispatchQueue();
   const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
   const first = subscriberRecord(1);
   const second = subscriberRecord(2);

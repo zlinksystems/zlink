@@ -36,17 +36,16 @@ wire_message::ServiceRecord parse (std::span<const std::uint8_t> head, std::size
 {
     wire_message::ServiceRecord result;
     require (protocol::parse_service_record_head (head, result), "invalid Instance Spot head");
-    protocol::validate_service_record (result, 2, payload_bytes);
+    protocol::validate_service_record (result, payload_bytes);
     return result;
 }
 
 void reject (const wire_message::ServiceRecord &record,
-             std::size_t frames,
              std::optional<std::size_t> payload_bytes,
              std::string_view rule)
 {
     try {
-        protocol::validate_service_record (record, frames, payload_bytes);
+        protocol::validate_service_record (record, payload_bytes);
     }
     catch (const protocol::service_wire_validation_error_t &error) {
         require (error.rule == rule, "unexpected Instance Spot validation rule");
@@ -131,7 +130,7 @@ void check_instance_shapes ()
                      "Instance Spot route projection changed fields");
             if (route.target.authority_owner_generation == 0) {
                 record.mutable_instance_spot ()->clear_operation ();
-                reject (record, 2, 2, "cold-activation-operation-id-nonzero-for-send-and-request");
+                reject (record, 2, "cold-activation-operation-id-nonzero-for-send-and-request");
             }
         }
     }
@@ -147,9 +146,11 @@ void check_instance_shapes ()
     auto record = parse (with_metadata, 2);
     require (protocol::read_instance_spot_service_record (record).metadata == metadata,
              "nonempty Instance Spot metadata changed");
-    reject (record, 1, std::nullopt, "payload-descriptor-frame");
+    auto without_descriptor = record;
+    without_descriptor.mutable_instance_spot ()->clear_payload_descriptor ();
+    reject (without_descriptor, 2, "payload-descriptor-frame");
     record.mutable_instance_spot ()->mutable_metadata ()->clear_items ();
-    reject (record, 2, 2, "metadata-entry-total");
+    reject (record, 2, "metadata-entry-total");
 }
 } // namespace
 

@@ -144,7 +144,7 @@ public sealed class SessionOwnerIdentityContractTests
     )
     {
         var bytes = Convert.FromHexString(golden);
-        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(bytes, 1, out var wire, out _));
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(bytes, out var wire, out _));
         if (replacement)
         {
             Assert.NotNull(wire.BoundSessionReplaced);
