@@ -838,16 +838,17 @@ class channel_host_service_t::subscriber_loop_t
         auto shared_parts =
           std::make_shared<zlink::framework::runtime::messaging::message_parts_t> (
             std::move (parts));
-        auto work = [this, shared_parts, application_job, received_at] () mutable {
+        auto work = [this, shared_parts, application_job = std::move (application_job),
+                     received_at] () mutable {
             _runtime.runtime_failures ()->capture ([&] {
                 auto scope = detail::service_scope_t::create (
                   *_services, detail::service_scope_kind_t::handler_invocation);
                 auto pending = _dispatcher.dispatch_server_message_in_handler (
                   _channel_name, std::move (*shared_parts), *_services, *_serializers, *_handlers,
-                  [application_job] { application_job->release_for_handler_entry (); },
+                  [job = std::move (application_job)] { job->release_for_handler_entry (); },
                   std::move (scope), _handler_executor.get (),
-                  [this, application_job] (const result_t<messaging::message_parts_t> &result,
-                                           const messaging::message_parts_t &parts) {
+                  [this] (const result_t<messaging::message_parts_t> &result,
+                          const messaging::message_parts_t &parts) {
                       if (!result)
                           report_dispatch_failure (_runtime, _channel_name, parts,
                                                    result.exception ());
