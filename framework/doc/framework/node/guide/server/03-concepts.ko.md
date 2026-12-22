@@ -397,15 +397,15 @@ Actor는 Spot에 들어갈 때(Join)와 노드를 옮길 때 다른 노드로 �
 #### 단일 서버의 `api` 역할 배치 — 같은 프로세스 ClientServer 채널
 
 서버 하나로 시작하는 앱도 DB 같은 외부 자원 요청을 Spot handler 안에서 직접 호출하지 않는다.
-같은 프로세스 안에 별도 `clientServer` 채널(예: `api`)을 두고 `Client`와 `Server` 역할을 함께 등록한다.
+같은 프로세스 안에 별도 `ClientServer` 채널(예: `api`)을 두고 `Client`와 `Server` 역할을 함께 등록한다.
 소스를 역할별로 정리하고 수명을 분리할 수 있으며, 나중에 `api` 역할을 별도 프로세스나 서버로 옮겨도 호출 코드를 바꾸지 않는다.
 
-- 한 프로세스가 같은 `clientServer` 채널에 `Client`와 `Server`를 함께 등록할 수 있다([ClientServer 채널 스펙 §2](../../../common/spec/server/02-channel-transport/03-client-server-channel.ko.md#2-client와-server-role-등록)).
+- 한 프로세스가 같은 `ClientServer` 채널에 `Client`와 `Server`를 함께 등록할 수 있다([ClientServer 채널 스펙 §2](../../../common/spec/server/02-channel-transport/03-client-server-channel.ko.md#2-client와-server-role-등록)).
 - 같은 프로세스의 `Server`도 다른 후보와 같은 자격으로 선택된다. 반면 `routeMesh`는 자기 자신 노드를 후보에서 제외하므로 자기 노드만으로 채널을 구성할 수 없다([Channel 메시징 스펙 §3](../../../common/spec/server/02-channel-transport/02-channel-messaging.ko.md#3-target을-선택하는-방법--channelname-select-one-선택-순서가중-라운드로빈)).
 - Spot은 `RequestToChannel("api", …)`로 호출한다. `requestToNode`는 `routeMesh` 노드 직접 호출이므로 이 구성에 사용하지 않는다.
 - 게임이 진행 중인 Spot handler 안에서는 응답을 기다리며 실행권을 붙잡지 않는다. 같은 Spot의 실행권을 반납하고 기다리는 종결자(`Yield` / `yield`)를 사용하거나, 응답이 필요 없는 one-way send를 사용한다([실행 모델 §5](32-execution-model.ko.md#5-직렬-실행과-thread-점유), [Timer와 worker §3](36-timer-worker.ko.md#3-실행권을-반납하는-종결자)). 동기 blocking 종결자(언어별 이름은 아래 탭과 [Submit과 완료 §2](../../../common/spec/server/01-execution/01-submit-and-completion.ko.md#2-terminator별-완료-의미와-언어별-이름) 참고)는 handler·Spot turn에서 `InvalidOperation`으로 실패한다.
 - 임시 포트(`0`)로 바인딩할 때 `Client`가 같은 프로세스 `Server`의 주소를 자동으로 찾으려면 Location Store를 함께 등록하는 구성이 기본이다. Location Store 없이 쓰려면 고정 포트를 바인딩하고 `Client`에 manual `connect("tcp://127.0.0.1:<port>")`를 지정한다. 현재 .NET은 Location Store가 없을 때도 같은 프로세스 `Server`의 바인딩 주소로 직접 연결한다.
-- 현재는 같은 프로세스 안의 `clientServer` 호출도 loopback TCP를 통과한다. `inproc` 지원은 이슈 #507에서 다룬다.
+- 현재는 같은 프로세스 안의 `ClientServer` 호출도 loopback TCP를 통과한다. `inproc` 지원은 이슈 #507에서 다룬다.
 
 ```ts
 const api = builder.addClientServerChannel('api');

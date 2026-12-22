@@ -1028,8 +1028,7 @@ retention does not shorten §6.1's release wait.
     invalid, this cleanup starts §6.1's release without any application create call. It waits
     `3·margin` after first observing that token invalid, then checks authority `StoreVersion`,
     owner-lease invalidity, descriptor, and capacity as conditions of one batch and releases the
-    authority and capacity. No new incarnation is created, so the create path's type relocation
-    policy condition does not apply. Never `Delete` with an invalid token.
+    authority and capacity. No new incarnation is created. Never `Delete` with an invalid token.
   - If authority changed to another owner or incarnation, or is `Missing`, cleanup for that
     object ends.
 - Clean a discarded User Spot only after confirming cleanup of every discarded local member
@@ -1208,28 +1207,18 @@ lease is valid and the descriptor is the same lifecycle, the reservation isn't r
 operation that creates a new incarnation of the same ID is an Actor `Create` or `GetOrCreate`, a User
 Spot `GetOrCreate`, or a new message with [Instance intent](../00-foundation/02-glossary.en.md#instance-intent). When such an operation reads a
 steady `Ready` record whose owner lease is missing, has a different `LeaseGeneration`, or has
-expired, and the relocation policy registered for that type on the node that will run the new
-incarnation's factory is `Disabled`, the Location repository releases that record. A User Spot's `Closing` and
-an incomplete initial activation aren't eligible merely because their allocation is `Active`; they
-follow their own lifecycle or recovery procedures. An Actor's `Closing` is a state in which the destroy
+expired, the Location repository releases that record. **The type's relocation policy isn't considered.**
+The policy configures planned moves, and no policy has state to bring back after the owner has ended. A User Spot's `Closing`
+isn't eligible merely because its allocation is `Active`; it follows its own lifecycle procedure.
+**A `Ready` Instance Spot that still has an activation recovery pointer counts as a steady `Ready` for
+this release.** The same holds for "steady `Ready`" in other documents that refer to this release. An Actor's `Closing` is a state in which the destroy
 has already closed admission, so if its owner lease is missing, has a different `LeaseGeneration`, or
-has expired, it's released by the same conditional batch. In that case the relocation policy condition
-doesn't apply, and both a creating operation and a call that destroys the same generation start this
-release. The node that runs the factory is the target the create operation selected for this attempt for an
-Actor or User Spot, and the target that received the activation envelope for an Instance Spot. When
-an Actor or User Spot create operation reads a steady `Ready` record whose owner lease is invalid, it
-first selects this attempt's target by the existing placement rules ([Actor model §6.3](../03-spot-actor/04-actor-model.en.md#63-selecting-mesh-and-placement-target),
-User Spot creation target selection) before deciding the release. If `Reserve` fails after the
-release commits and another target is chosen, the record is already `Missing`, so the ordinary
-creation procedure applies. The node
-that requested creation doesn't need to register the type — in a deployment that splits session
-nodes from play nodes, the requesting node has no factory. The policy is read from the `policy` of
-the `objectCapabilities` element ([§3.4](#34-how-different-languages-read-and-write-the-same-redis-record)) with the same `objectKind` and `stableType` in the MeshNode
-descriptor that target published; when the requesting node is the target, this equals its own
-registration. Only `disabled` counts as `Disabled`; a missing element or any other value doesn't.
-Only in a release that checks the policy, the same batch also conditions on the `StoreVersion` of
-the target descriptor record the policy was read from, in addition to the batch conditions below.
-The Actor `Closing` release and the §5.1 cleanup, which don't check the policy, don't add this condition. A
+has expired, it's released by the same conditional batch. Both a creating
+operation and a call that destroys the same generation start this release. For an Instance Spot, the target
+that received the activation envelope requests the release. If no placement target exists or `Reserve` fails
+after the release commits, the record is already `Missing`, so the ordinary creation procedure applies. The
+node that requested creation doesn't need to register the type — in a deployment that splits session nodes
+from play nodes, the requesting node has no factory. A
 User Spot is released only when every Actor membership remaining for that SpotId and
 `ObjectGeneration` belongs to an **ended-owner member**; no membership at all satisfies this. An
 ended-owner member is an Actor whose authority is a steady `Ready` record pointing at the same
@@ -1243,8 +1232,13 @@ the same snapshot. Membership-addition commit conditions follow [Spot and Actor 
 so no membership commits to that incarnation once its lease is invalid. An expired snapshot
 discards prior pages and is read again; Store failure or an incomplete scan isn't treated as empty
 membership, and neither is a process-local list. A record that carries relocation progress
-or belongs to an aggregate, and an Instance Spot that still has an activation recovery pointer,
-aren't subject to this release and follow their own recovery procedures. The release checks, in
+or belongs to an aggregate isn't subject to this release and follows its own recovery procedure.
+A `Ready` that still has an activation recovery pointer can be released because, once the owner lease is
+invalid and the release wait has passed, the old execution can no longer change the Store, and no
+execution remains to take over the first message. After the release commits, the stored first message isn't run. The
+releasing side deletes the payload that pointer referenced only after it confirms the commit. A payload
+it fails to delete is removed when its retention ends. While the release isn't committed or its result
+is unknown, the payload isn't deleted. The release checks, in
 one batch, the same conditions as the reservation release above (authority `StoreVersion`, owner
 lease state, descriptor state, and capacity record), removes the authority together with that
 incarnation's membership, and returns the active capacity. If ended-owner members exist, the same
@@ -1261,8 +1255,7 @@ and the release conditions aren't met, `Unavailable` is returned. Ordinary messa
 don't start this release. This release is a conditional repository batch, distinct from `Delete`,
 which requires a valid owner lease. Besides create operations and a call that destroys an Actor in `Closing`, only the post-discard cleanup of
 §5.1 starts this release, when the owner's own same-incarnation record points at its own old
-invalid token. The conditions are the same, but no new incarnation is created, so the type's
-relocation policy condition does not apply.
+invalid token. The conditions are the same, and no new incarnation is created.
 
 **An operation that receives `Conflict` continues after re-checking its eligibility.** A provider
 `Conflict` changed nothing but doesn't say which condition failed. The Framework re-reads the
@@ -1485,7 +1478,11 @@ It isn't used for Actor, other Spot kinds, `Creating`, `Closing`, `Relocating`, 
 |---|---|
 | After storing payload, before recording `Creating` | Data pointed to by no location record, so it's deleted once retention ends. |
 | After recording `Creating`, before `Ready` | Follows the reservation release decision of [§6.1](#61-read-and-cas). |
-| After `Ready`, before restoring the first message | Restores starting from the first message using the stored data. No new message is received before that. |
+| After `Ready`, before removing the activation recovery pointer | The restarted host is a different execution, so it doesn't take over the first message. The record becomes `Missing` after the [§6.1](#61-read-and-cas) release. The first message's handler may not have run, may have been cut off partway, or may already have finished; in no case is it run again. |
+
+Resuming a restoration interrupted within the same execution lifecycle, while that authority's owner lease is
+valid, is defined by
+[Wire protocol §8](../02-channel-transport/06-wire-protocol.en.md#8-instance-spot-cold-activation-recovery).
 
 A steady `Ready` authority with an invalid owner lease first requests the [§6.1](#61-read-and-cas) release, and
 after the release commits, `Reserve`s from `Missing`. If an existing `Ready` authority points to
@@ -1753,6 +1750,8 @@ selection or a timeout.
 
 A record that participates in an aggregate is read as the `Committed` row when the aggregate record ([§8.3](#83-storage-format-of-aggregate-records-and-the-participant-inventory)) is `committed`, even if its `aggregate.relocation.phase` is still `prepared`. When an authority read ([§6.1](#61-read-and-cas)) returns this record as `Found(currentRecord)`, its `aggregate.relocation` carries phase `committed` and keeps every other recorded value, including `target`. The field is not omitted.
 
+If the aggregate record is `aborted`, that aggregate's `aggregate.relocation` (the one whose `relocationId` equals the marker's `aggregateId`) is read as absent, together with the marker. The change that removes this marker removes this relocation in the same write.
+
 An Actor move that doesn't change User Spot membership changes owner with a single
 `NewOwner` CAS. Re-preparing on the same target process only replaces the target attempt
 number and prep info — it doesn't swap in a different target. A previous attempt can't
@@ -1939,6 +1938,8 @@ of the same `(aggregateId, aggregateGeneration)` aren't rewritten with different
 content uses a new `aggregateGeneration`. Cleaning up these records after commit or abort is done
 by the progress-information removal change of §8.1.
 
+**The inventory and the aggregate record are deleted only after every authority record's marker for this aggregate
+has been removed.** If the record a marker points to disappears first, a live record can no longer be read.
 **Cleanup deletes the pages and participant change records first, the inventory root next, and the aggregate
 record last.** It can be split across batches because of the batch key limit. A reader that finds the
 aggregate record `committed` or `aborted` without an inventory root treats cleanup as finished, and one that
@@ -2449,17 +2450,27 @@ store record golden fixture. Each item maps to one test.
 
 - Even concurrent requests for the same ID create only one `Creating`, and only one
   target runs the factory.
+- If the process is forcibly ended while an Instance Spot's first-message handler is running and is then
+  restarted, the next Instance intent message for the same ID succeeds with a new `ObjectGeneration` after
+  lease expiry and the release wait. The interrupted first message isn't run again. Its stored
+  payload is deleted, or, if the deletion fails, removed after its retention ends. When the same process loses its
+  owner lease and obtains a new one, it doesn't continue the old authority, and the result is the same. While
+  the owner lease is valid, no release happens.
+- If the lease becomes invalid while the old execution's first handler is still running, the release wait
+  passes, and a new incarnation of the same ID is created, then when the old handler finishes, the completion record the old execution writes to
+  the Location Store is rejected, and the new incarnation's authority and stored first message
+  remain unchanged.
 - The [§6.1](#61-read-and-cas) ended-owner release applies the same inputs to the provider and in-memory
-  repositories in all four implementations. Released inputs (a Disabled Actor, a User Spot with no members or only
-  ended-owner members, a new Instance intent for a steady `Ready` Instance Spot) verify a new `ObjectGeneration`,
+  repositories in all four implementations. Released inputs (an Actor, a User Spot with no members or only
+  ended-owner members, a new Instance intent for a steady `Ready` Instance Spot) verify, for every relocation policy
+  (including a `PerActor` User Spot), a new `ObjectGeneration`,
   return of the old allocation's capacity, and one factory execution. Inputs that break one release
-  condition each (a valid lease, a type that isn't `Disabled` or isn't registered, a User Spot with a
-  member whose owner lease is valid or that is moving, members exceeding the provider's single-batch bound, a recovery pointer, a User Spot's `Closing`, an Actor `Closing` with a valid owner lease, aggregate or relocation progress, an ordinary
+  condition each (a valid lease, a User Spot with a
+  member whose owner lease is valid or that is moving, members exceeding the provider's single-batch bound, a User Spot's `Closing`, an Actor `Closing` with a valid owner lease, aggregate or relocation progress, an ordinary
   message or `Find`) verify that authority, membership, capacity, and factory execution count don't
-  change. Inputs whose registered policies differ between the requesting node and the factory
-  target (for an Instance, the source and the receiving target) verify that the policy comes from the
-  factory target, including a split deployment where the requesting node doesn't register the type
-  and the target's `disabled` policy releases the record. Releasing a User
+  change. Include an input that is released in a split
+  deployment where the requesting node doesn't register the type. For an input with no placement target after the
+  release, verify that the record becomes `Missing`, the capacity is returned, and no factory runs. Releasing a User
   Spot with only ended-owner members verifies that those member Actor authorities and capacity are released in the same
   batch and that a later creation of the same ActorId starts a new incarnation.
 - A scan with a member after the first page, snapshot expiry, and Store failure aren't treated as

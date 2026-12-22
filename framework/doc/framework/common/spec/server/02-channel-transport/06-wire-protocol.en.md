@@ -532,10 +532,10 @@ This section describes only the wire-record, durable-root, and scan structure
 that implements that scope.
 
 Recovery in this section is not general owner-loss reactivation. It resumes an operation on the
-same target node and lifecycle generation only when the first cold activation published Ready but
-didn't finish recording that operation's terminal completion and removing the recovery pointer. A
-steady `Ready` owner process termination or owner-lease expiry doesn't use this root, select another
-node, or run a factory.
+same target node and lifecycle generation, while the authority's owner lease is valid, only when the
+first cold activation published Ready but didn't finish recording that operation's terminal completion
+and removing the recovery pointer. After the owner process terminates or its owner lease expires, this
+root isn't used to resume, select another node, or run a factory.
 
 ### Missing+Instance Intent Envelope
 
@@ -575,7 +575,7 @@ and a mismatch leaves authority, membership, and capacity unchanged.
 
 ### Target Host Scan and Recovery
 
-- During the startup first scan and a rate-limited background scan, the target host resumes any Pending record it owns, or a Ready Instance activation recovery root that points to an incomplete first operation. The authority's target node RID and lifecycle generation must exactly match the current host.
+- During the startup first scan and a rate-limited background scan, the target host resumes any Pending record it owns, or a Ready Instance activation recovery root that points to an incomplete first operation. The authority's target node RID and lifecycle generation must exactly match the current host, and the owner lease recorded in that authority must be valid. A new lease obtained by the same host isn't grounds for resuming an old authority.
 - The scan and late control records converge on a single local barrier, keyed by object key, object/owner generation, and owner lease.
 
 The recovery pointer is removed in the following order:
@@ -592,7 +592,7 @@ The recovery pointer is removed in the following order:
   specified Instance intent — recovery failure seals the local barrier, terminal-processes
   the request exactly once, and records a one-way drop event.
 - It is then deleted only when the fence value matches, and the deletion result is read back for reconciliation.
-- If the process ends before the delete, the target scan can safely re-run the retry-safe factory.
+- If the process ends before the delete, the record follows the release in [Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas).
 - No new activation starts before `Missing` is confirmed.
 
 ### 8.1 User Spot Terminal Service Operation

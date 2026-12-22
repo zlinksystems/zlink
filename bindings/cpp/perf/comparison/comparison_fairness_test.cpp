@@ -159,14 +159,18 @@ struct polled_submit_t
     }
 };
 
-void check_polling (const std::string &mode, bool one_ready)
+void check_polling (const std::string &mode, bool one_ready, size_t workers)
 {
     constexpr int streams = 50;
     constexpr int64_t window_ns = 100'000'000;
     constexpr uint64_t extra_polls = 5;
     const std::string phase = "measured";
-    source_state_t source{mode, "polling-run", "binding-cpp-polling", payload_pattern (64),
-                          std::vector<uint64_t> (streams, 0)};
+    source_state_t source{mode,
+                          "polling-run",
+                          "binding-cpp-polling",
+                          payload_pattern (64),
+                          std::vector<uint64_t> (streams, 0),
+                          workers};
     for (int stream = 0; stream < streams; ++stream)
         source.requests.emplace_back (identity_t{source.run, source.cell, phase, stream, 0},
                                       source.payload);
@@ -177,15 +181,16 @@ void check_polling (const std::string &mode, bool one_ready)
         submit_stream (source, stream, phase, submit);
     drive (source, [&] (std::chrono::milliseconds) { submit.poll (); }, source.end + 5'000'000'000);
 
-    const auto summary = mode + (one_ready ? ", one ready stream" : ", all streams ready")
+    const auto summary = mode + ", " + std::to_string (workers) + " reply workers"
+                         + (one_ready ? ", one ready stream" : ", all streams ready")
                          + ": submitted " + std::to_string (source.submitted) + ", completed "
-                         + std::to_string (source.completed) + " and polled "
+                         + std::to_string (source.total.completed) + " and polled "
                          + std::to_string (submit.polls_in_window) + " times in the window, "
                          + std::to_string (submit.polls) + " in all";
     std::cout << summary << std::endl;
-    if (source.completed == 0 || submit.polls_in_window == 0)
+    if (source.total.completed == 0 || submit.polls_in_window == 0)
         throw std::runtime_error ("results waited for the end of the window: " + summary);
-    if (submit.polls > source.submitted / streams + extra_polls)
+    if (submit.polls_in_window > source.submitted / streams + extra_polls)
         throw std::runtime_error ("polled more than once per round of messages: " + summary);
 }
 
@@ -253,7 +258,7 @@ void check_fairness (const std::string &mode)
         throw std::runtime_error ("binding comparison " + mode + " fairness failed: "
                                   + std::to_string (zero_streams) + " of "
                                   + std::to_string (streams) + " streams submitted 0 times");
-    if (source.submitted == 0 || source.completed == 0 || source.failures != 0)
+    if (source.submitted == 0 || source.total.completed == 0 || source.total.failures != 0)
         throw std::runtime_error ("binding comparison " + mode
                                   + " unexpected accounting summary");
 }
@@ -265,7 +270,8 @@ int main ()
         check_cpu_window ();
         for (const auto mode : {"request", "send"})
             for (const bool one_ready : {false, true})
-                check_polling (mode, one_ready);
+                for (const size_t workers : {0, 4})
+                    check_polling (mode, one_ready, workers);
         check_fairness ("send");
         check_fairness ("request");
         std::cout << "binding cpp comparison fairness tests passed\n";

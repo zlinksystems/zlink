@@ -812,7 +812,8 @@ eligible target으로 전송한다. Source는 owner claim이나 reservation을 �
 않는다.
 
 Recovery pointer는 첫 handler terminal completion을 durable하게 기록하고 cursor를 inbox sequence까지 갱신한 뒤에만
-Preserve CAS로 제거한다. Queue admission만으로 제거하지 않는다.
+Preserve CAS로 제거한다. Queue admission만으로 제거하지 않는다. Owner lease가 무효가 되어
+[Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas)로 authority를 해제하면 함께 없어진다.
 
 다음 그림은 두 target이 같은 Missing Instance Spot message를 동시에 받았을 때, 한 쪽만 reservation을
 확보해 생성을 진행하고 다른 쪽은 합류하지 않는 경쟁 흐름을 보여준다.

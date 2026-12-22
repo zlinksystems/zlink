@@ -2,16 +2,12 @@
 #pragma once
 
 #include "comparison_wire.hpp"
+#include "comparison_workers.hpp"
 
-#include <sched.h>
-
-#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
-#include <deque>
 #include <exception>
 #include <iostream>
-#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -25,59 +21,6 @@ namespace perf::comparison
 // Messages received but not finished, per worker. The Framework's default (Balanced) application
 // job queue holds the same number per CPU.
 inline constexpr size_t queue_limit_per_worker = 128;
-
-// std::thread::hardware_concurrency() counts online CPUs and ignores the affinity mask.
-inline size_t usable_cpus ()
-{
-    cpu_set_t cpus;
-    if (sched_getaffinity (0, sizeof cpus, &cpus) != 0)
-        throw std::runtime_error ("cannot read the CPU affinity of the target");
-    return static_cast<size_t> (CPU_COUNT (&cpus));
-}
-
-// Zero workers means that the receiving thread handles the workload itself.
-inline size_t worker_count (std::string_view handling)
-{
-    if (handling == "receive-thread")
-        return 0;
-    if (handling == "workers")
-        return usable_cpus ();
-    throw std::runtime_error ("unknown target handling: " + std::string (handling));
-}
-
-template <typename T> class blocking_queue_t
-{
-  public:
-    void push (T item)
-    {
-        {
-            std::lock_guard<std::mutex> lock (_mutex);
-            _items.push_back (item);
-        }
-        _changed.notify_one ();
-    }
-
-    T pop ()
-    {
-        std::unique_lock<std::mutex> lock (_mutex);
-        _changed.wait (lock, [this] { return !_items.empty (); });
-        const T item = _items.front ();
-        _items.pop_front ();
-        return item;
-    }
-
-    // Only for a queue with one waiting thread.
-    void wait_for_size (size_t size)
-    {
-        std::unique_lock<std::mutex> lock (_mutex);
-        _changed.wait (lock, [this, size] { return _items.size () == size; });
-    }
-
-  private:
-    std::mutex _mutex;
-    std::condition_variable _changed;
-    std::deque<T> _items;
-};
 
 // The target's side of the comparison protocol. handle() may run on several threads at once; it
 // only reads the run state, which control() and settle() change while no message is being handled.
