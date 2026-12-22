@@ -308,7 +308,8 @@ public sealed partial class RelocationBehaviorConformanceTests
                 try
                 {
                     await WaitUntilAsync(() => Volatile.Read(ref completed) == 1, RecordTimeout);
-                    // Dispatch is open, so an outage observed now preserves this Actor.
+                    // Dispatch is open, so an outage observed now selects this Actor for
+                    // preservation.
                     Assert.True(target.Runtime.TryGetActorState(actorId, out var actor));
                     Assert.False(actor.IsDispatchBlocked || actor.Handoff.BlocksLocalDispatch);
                     var current = Assert
@@ -320,9 +321,11 @@ public sealed partial class RelocationBehaviorConformanceTests
                         .Snapshot;
                     Assert.Equal(Pb.RelocationPhase.Completed, current.Relocation?.Phase);
                     var ownership = target.Runtime.LocationLifecycle!.ActorOwnership;
-                    await WaitUntilAsync(async () =>
-                        (await ownership.ReadPreservedAuthorityAsync(actor))?.StoreVersion
-                        == current.StoreVersion
+                    await WaitUntilAsync(
+                        async () =>
+                            (await ownership.ReadPreservedAuthorityAsync(actor))?.StoreVersion
+                            == current.StoreVersion,
+                        RecordTimeout
                     );
                 }
                 finally

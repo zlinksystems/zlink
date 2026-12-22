@@ -33,8 +33,9 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
 {
     private const int MaxConflictRetries = 8;
 
-    // Dispatch can open before the last phase is written. Each stored phase is recorded, so an
-    // outage observed in between preserves the Actor.
+    // Dispatch opens before the last phase is written, and an Actor with open dispatch is selected
+    // for preservation when an outage is observed. Each stored phase is recorded, so its record
+    // still matches the Store.
     private ValueTask<ZLinkAuthorityCompareExchangeResult> WriteAsync(
         ZLinkAuthorityKey key,
         string expectedStoreVersion,

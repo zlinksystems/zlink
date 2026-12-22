@@ -5093,7 +5093,7 @@ internal sealed class BehaviorEntrySpot(
         CancellationToken cancellationToken
     )
     {
-        Assert.Equal("source", node.Name);
+        Assert.Contains(node.Name, trace.CaptureNodes);
         if (trace.ObserveSourceLeave is { } observe)
             await observe(actor, cancellationToken);
         trace.Record("sourceMembershipLeaveStarted");

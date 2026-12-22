@@ -258,7 +258,8 @@ public sealed partial class LocationRuntimeTests
         };
         await AdoptAsync(returned);
         Assert.Equal(returned, await actors.ReadPreservedAuthorityAsync(actor));
-        await AdoptAsync(left);
+        // An older owner generation does not replace the record.
+        await Assert.ThrowsAsync<ZLinkFrameworkException>(() => AdoptAsync(left).AsTask());
         await actors.UpdateTrackedSnapshotAsync("moving", left);
         Assert.Equal(returned, await actors.ReadPreservedAuthorityAsync(actor));
 
@@ -302,6 +303,115 @@ public sealed partial class LocationRuntimeTests
                 snapshot,
                 null
             );
+    }
+
+    [Fact]
+    public async Task RelocationFailedBeforeCapture_KeepsTheRecordOfTheRunningLeave()
+    {
+        var timeout = TimeSpan.FromSeconds(30);
+        var time = new ControllableTimeProvider();
+        var store = new OutageLeaseStore(new ZLinkInMemoryLocationStore(time));
+        await using var host = await DiscardedAuthorityHost.Start(
+            store,
+            time,
+            relocateActors: true
+        );
+        await host
+            .Provider.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate("room", "outage-execution")
+            .InMesh("discarded-authority")
+            .Async();
+        await host
+            .Provider.GetRequiredService<IZLinkActorManager>()
+            .GetOrCreate("moving", "outage-actor")
+            .InMesh("discarded-authority")
+            .Async();
+        var spot = Assert.Single(host.Runtime.GetSpotNodeRuntime("discarded-authority").Spots);
+        Assert.True(host.Runtime.TryGetActorState("moving", out var actor));
+        var instance = Assert.IsType<OutageExecutionActor>(actor.Actor);
+        Assert.True(
+            (
+                await spot.JoinActorAsync(instance, ZLinkMessage.Empty, CancellationToken.None)
+            ).Accepted
+        );
+        var local = Assert.Single(
+            (await store.ListMeshNodesAsync("discarded-authority", default)).Items
+        );
+        var handlerStarted = Signal();
+        var releaseLeave = Signal();
+        var moveStarted = Signal();
+        var failureRead = Signal();
+        var releaseFailureRead = Signal();
+        var handler = spot
+            ._serial.ExecuteActorAsync(
+                "moving",
+                async (room, member, _) =>
+                {
+                    handlerStarted.SetResult();
+                    await releaseLeave.Task;
+                    await ((IZLinkSpotContext)room).LeaveActorAsync(member);
+                },
+                instance,
+                CancellationToken.None
+            )
+            .AsTask();
+        await handlerStarted.Task.WaitAsync(timeout);
+        var reads = 0;
+        store.AfterAuthorityRead = async () =>
+        {
+            if (Interlocked.Increment(ref reads) == 1)
+            {
+                moveStarted.SetResult();
+                return;
+            }
+            store.AfterAuthorityRead = null;
+            failureRead.SetResult();
+            await releaseFailureRead.Task;
+        };
+        using var move = new CancellationTokenSource();
+        var relocation = host
+            .Runtime.StandaloneActorRelocationRuntime.RelocateSourceAsync(
+                actor,
+                local with
+                {
+                    Rid = RoutingId.From("another-host"),
+                },
+                DateTimeOffset.UtcNow + timeout,
+                move.Token
+            )
+            .AsTask();
+        try
+        {
+            // The running handler holds the turn, so the move fails before its capture. The read
+            // that follows the failure has its reply, and the handler leaves the Spot now.
+            await moveStarted.Task.WaitAsync(timeout);
+            await move.CancelAsync();
+            await failureRead.Task.WaitAsync(timeout);
+            releaseLeave.SetResult();
+            await handler.WaitAsync(timeout);
+        }
+        finally
+        {
+            releaseLeave.TrySetResult();
+            releaseFailureRead.TrySetResult();
+        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => relocation);
+        Assert.False(spot.ContainsActor("moving"));
+
+        var stored = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await store.ReadAuthorityAsync(ZLinkActorAuthorityPayloadCodec.AuthorityKey("moving"))
+        );
+        Assert.Equal(
+            stored.Snapshot.StoreVersion,
+            (
+                await host.Runtime.LocationLifecycle!.ActorOwnership.ReadPreservedAuthorityAsync(
+                    actor
+                )
+            )?.StoreVersion
+        );
+
+        static TaskCompletionSource Signal() =>
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     [Fact]

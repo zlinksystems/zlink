@@ -186,6 +186,22 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         ZLinkSourceSettlement? settled = null;
         using var sourceStop = runtime.CreateSourceStopDeadline();
         var stopDeadline = sourceStop.Token;
+        //  A failure here happened before the cutover submission, so no target
+        //  commit can exist (the settlement owns every outcome after it).
+        void RequireSourceAuthority(ZLinkAuthorityReadResult current, bool requireStoreVersion)
+        {
+            if (
+                !ZLinkStandaloneActorRelocationPrecommitCoordinator.IsExactSourceAuthority(
+                    current,
+                    found.Snapshot,
+                    sourceAuthority,
+                    requireStoreVersion
+                )
+            )
+                throw DataLost(
+                    $"Actor '{actorState.ActorId}' authority changed to an unrelated owner during relocation."
+                );
+        }
         //  Returns every retained copy to the source and reopens it: a failure
         //  before the cutover submission or a confirmed source Preserve.
         async ValueTask RestoreSourceAsync()
@@ -473,13 +489,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             {
                 if (!settlementStarted)
                 {
+                    var authorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(
+                        actorState.ActorId
+                    );
                     var authority = await authorityStore
-                        .ReadAuthorityAsync(
-                            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorState.ActorId),
-                            stopDeadline
-                        )
+                        .ReadAuthorityAsync(authorityKey, stopDeadline)
                         .ConfigureAwait(false);
-                    var restoredPrecommit = false;
                     if (
                         authority is ZLinkAuthorityReadResult.Found current
                         && ZLinkStandaloneActorRelocationPrecommitCoordinator.IsSourcePrecommit(
@@ -490,36 +505,24 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     {
                         var restored = await precommit
                             .AbortSourceAsync(
-                                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorState.ActorId),
+                                authorityKey,
                                 relocationId,
                                 stopDeadline,
                                 () => settled = ZLinkSourceSettlement.SourcePreserved
                             )
                             .ConfigureAwait(false);
-                        authority = new ZLinkAuthorityReadResult.Found(restored);
-                        restoredPrecommit = true;
-                    }
-                    if (
-                        authority is not ZLinkAuthorityReadResult.Found source
-                        || !ZLinkStandaloneActorRelocationPrecommitCoordinator.IsExactSourceAuthority(
-                            source,
-                            found.Snapshot,
-                            sourceAuthority,
-                            requireStoreVersion: !restoredPrecommit
-                        )
-                    )
-                        //  A failure here happened before the cutover submission,
-                        //  so no target commit can exist (the settlement owns every
-                        //  outcome after it).
-                        throw DataLost(
-                            $"Actor '{actorState.ActorId}' authority changed to an unrelated owner during relocation."
+                        RequireSourceAuthority(
+                            new ZLinkAuthorityReadResult.Found(restored),
+                            requireStoreVersion: false
                         );
-                    await runtime
-                        .RecordAuthorityWriteAsync(
-                            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorState.ActorId),
-                            source.Snapshot
-                        )
-                        .ConfigureAwait(false);
+                        await runtime
+                            .RecordAuthorityWriteAsync(authorityKey, restored)
+                            .ConfigureAwait(false);
+                    }
+                    else
+                        // Nothing was written here. The Actor can still run before its capture, so
+                        // this read can be older than its own membership write.
+                        RequireSourceAuthority(authority, requireStoreVersion: true);
                     await RestoreSourceAsync().ConfigureAwait(false);
                 }
                 if (

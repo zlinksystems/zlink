@@ -111,6 +111,11 @@ internal sealed record ZLinkAuthoritySnapshot(
         ObjectGeneration == other.ObjectGeneration
         && AuthorityOwnerGeneration == other.AuthorityOwnerGeneration
         && string.Equals(OwnerId, other.OwnerId, StringComparison.Ordinal);
+
+    internal bool HasOlderOwnershipThan(ZLinkAuthoritySnapshot other) =>
+        ObjectGeneration < other.ObjectGeneration
+        || ObjectGeneration == other.ObjectGeneration
+            && AuthorityOwnerGeneration < other.AuthorityOwnerGeneration;
 }
 
 internal abstract record ZLinkAuthorityReadResult
