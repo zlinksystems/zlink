@@ -296,8 +296,8 @@ class BindingComparisonTests(unittest.TestCase):
                    "peerFramesPerSecond": 24 / 5.01, "peerBytesPerSecond": 24576 / 5.01,
                    "sendHwmBytes": HWM_FIELDS["targetSendHwmBytes"],
                    "appliedHwmBytes": HWM_FIELDS["targetAppliedHwmBytes"]}
+        observation["sourceCpuSeconds"] = 6.0
         if args.target_handling is not None:
-            observation["sourceCpuSeconds"] = 6.0
             metrics |= self.HANDLED[args.target_handling]
         source.write_text(json.dumps(observation | changes.get("source", {})))
         target.write_text(json.dumps(metrics | changes.get("target", {})))
@@ -337,8 +337,9 @@ class BindingComparisonTests(unittest.TestCase):
                 self.assertAlmostEqual(result["cpuSecondsPerOperation"]["source"], 6.0 / 24)
                 self.assertAlmostEqual(result["cpuSecondsPerOperation"]["target"], 1.1 * 5.01 / 24)
         unlisted = self.result(language="node")
-        for key in (*self.HANDLED["workers"], "cpuSecondsPerOperation"):
+        for key in self.HANDLED["workers"]:
             self.assertNotIn(key, unlisted)
+        self.assertAlmostEqual(unlisted["cpuSecondsPerOperation"]["source"], 6.0 / 24)
 
     def test_wrong_target_handling_or_cpu_record_rejected(self):
         for handling, changes, error in (

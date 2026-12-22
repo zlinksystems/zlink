@@ -137,10 +137,8 @@ def target_handling_fields(args, target):
     return fields
 
 
-def cpu_seconds_per_operation(args, observation, target):
+def cpu_seconds_per_operation(observation, target):
     """Each role's CPU seconds in its measured span, per message it finished in that span."""
-    if args.target_handling is None and "sourceCpuSeconds" not in observation:
-        return {}  # this language's source does not report its CPU time yet
     source_cpu = observation.get("sourceCpuSeconds")
     if type(source_cpu) not in (int, float) or not 0 <= source_cpu < float("inf"):
         raise ValueError("artifact sourceCpuSeconds must be finite and nonnegative")
@@ -217,7 +215,7 @@ def result_from_artifacts(args, command, source_artifact, target_artifact, sourc
     result["sourceAppliedHwmBytes"] = observation["appliedHwmBytes"]
     result["targetAppliedHwmBytes"] = target["appliedHwmBytes"]
     result.update(target_handling_fields(args, target))
-    result.update(cpu_seconds_per_operation(args, observation, target))
+    result.update(cpu_seconds_per_operation(observation, target))
     return result
 
 
