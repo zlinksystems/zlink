@@ -161,7 +161,7 @@ function stringifyWithSchema(
     if (
       source !== null &&
       (typeof source === 'object' || typeof source === 'function' || typeof source === 'bigint') &&
-      // Bytes are encoded from the source, so Buffer.toJSON's array matters only to a replacer.
+      // Bytes are encoded from the source, so an array from their toJSON matters only to a replacer.
       (replacer !== undefined || !(source instanceof Uint8Array))
     ) {
       const toJSON = (source as { toJSON?: unknown }).toJSON;

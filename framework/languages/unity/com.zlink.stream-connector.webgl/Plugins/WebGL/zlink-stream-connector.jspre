@@ -937,7 +937,7 @@ var ZlinkStreamConnectorBundle = (() => {
       const isRoot = holder === root;
       const source = holder[key];
       let item = source;
-      if (source !== null && (typeof source === "object" || typeof source === "function" || typeof source === "bigint") && // Bytes are encoded from the source, so Buffer.toJSON's array matters only to a replacer.
+      if (source !== null && (typeof source === "object" || typeof source === "function" || typeof source === "bigint") && // Bytes are encoded from the source, so an array from their toJSON matters only to a replacer.
       (replacer !== void 0 || !(source instanceof Uint8Array))) {
         const toJSON = source.toJSON;
         if (typeof toJSON === "function") item = toJSON.call(source, key);
