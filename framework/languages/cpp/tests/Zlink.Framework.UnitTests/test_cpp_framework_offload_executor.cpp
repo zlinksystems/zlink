@@ -912,36 +912,30 @@ void receive_role_exception_terminates ()
 void retired_worker_join_does_not_block_mutex ()
 {
     rt::offload_executor_t executor (1, 2, 20ms);
-    std::atomic_int entered_both{0};
-    std::promise<void> release_both;
-    auto release_both_future = release_both.get_future ().share ();
-    for (int i = 0; i < 2; ++i) {
-        assert (executor.try_submit ([&] {
-            entered_both.fetch_add (1, std::memory_order_acq_rel);
-            release_both_future.wait ();
+    std::atomic_int entered{0};
+    std::promise<void> release_idle;
+    auto release_idle_future = release_idle.get_future ().share ();
+    std::promise<void> release_busy;
+    auto release_busy_future = release_busy.get_future ().share ();
+    for (const auto &release : {release_idle_future, release_busy_future}) {
+        assert (executor.try_submit ([&entered, release] {
+            entered.fetch_add (1, std::memory_order_acq_rel);
+            release.wait ();
         }));
     }
-    await ([&] { return entered_both.load (std::memory_order_acquire) == 2; });
+    await ([&] { return entered.load (std::memory_order_acquire) == 2; });
     assert (executor.live_worker_count () == 2);
-    release_both.set_value ();
+    release_idle.set_value ();
     await ([&] { return executor.live_worker_count () == 1; });
 
     std::promise<void> release_join;
     rt::offload_executor_test_access_t::hold_retired_worker_join (
       executor, release_join.get_future ().share ());
 
-    // The remaining worker is busy, so the next submission starts a worker and joins the retired one.
-    std::promise<void> blocker_entered;
-    auto blocker_entered_future = blocker_entered.get_future ();
-    std::promise<void> release_workers;
-    auto release_workers_future = release_workers.get_future ().share ();
-    assert (executor.try_submit ([&] {
-        blocker_entered.set_value ();
-        release_workers_future.wait ();
-    }));
-    await (blocker_entered_future);
+    // The other worker has been busy all along, so this submission starts a worker and joins the
+    // retired one.
     std::thread submitter (
-      [&] { assert (executor.try_submit ([&] { release_workers_future.wait (); })); });
+      [&] { assert (executor.try_submit ([&] { release_busy_future.wait (); })); });
 
     // The new worker is counted before the join, so its count is visible only through a free mutex.
     std::promise<void> counted;
@@ -956,7 +950,7 @@ void retired_worker_join_does_not_block_mutex ()
     release_join.set_value ();
     submitter.join ();
     observer.join ();
-    release_workers.set_value ();
+    release_busy.set_value ();
     executor.drain ();
 
     assert (mutex_was_free && "live_worker_count() blocked while retired worker join() waited");
