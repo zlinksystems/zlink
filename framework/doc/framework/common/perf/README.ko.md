@@ -945,6 +945,31 @@ baseline과 별도 결과를 만들며, 한 실행에서 언어 하나와 mode �
 - **Target process의 CPU는 두 측정 모두 기록하되 포화를 이유로 셀을 무효로 하지 않는다.** Target도
   측정 대상이기 때문이다.
 
+Binding target은 아래 두 구조 가운데 언어와 mode마다 정해 둔 하나로 돈다. Framework는 받은 메시지를 여러
+스레드에서 처리한다. Binding target이 한 스레드로만 처리하면 그 스레드가 먼저 가득 차서, 두 측정의 차이에
+Framework 계층의 비용과 스레드를 나눈 효과가 섞이기 때문이다.
+
+| `targetHandling` | 받기 | Decode·검증·reply |
+|---|---|---|
+| `receive-thread` | 스레드 하나 | 받은 스레드가 이어서 한다 |
+| `workers` | 스레드 하나 | process가 쓸 수 있는 CPU 수만큼의 처리 스레드가 나눠 한다 |
+
+- **구조는 `bindings/perf/comparison/target_handling.json`이 정한다.** 두 구조를 짝지어 재서 더 빠른 쪽을 적고,
+  비교 측정은 그 값으로만 한다. 비교 측정의 결과를 보고 구조를 고르면 우연히 높게 나온 값을 고르게 되기
+  때문이다. Node.js는 두 측정 모두 JavaScript 스레드 하나에서 처리하므로 이 파일에 없다.
+- **`workers`에서 받았지만 처리가 끝나지 않은 메시지는 처리 스레드마다 128개까지다.** Framework의 기본
+  Application job queue 한도와 같다. 한도에 닿으면 받기를 멈춰 나머지를 Core HWM에 맡긴다. 한도가 없으면
+  send에서 처리 속도가 아니라 받는 속도를 재게 된다.
+- **처리 스레드 수를 Framework의 worker 수에 맞추지 않는다.** Framework가 그 수를 줄여 느려졌을 때 binding도
+  함께 느려져 회귀가 보이지 않기 때문이다.
+- **Warmup과 measured의 경계는 받은 메시지를 모두 처리한 뒤에 넘어간다.** 앞 구간의 메시지가 뒤 구간의 규칙으로
+  검증되거나 뒤 구간의 수에 들어가지 않는다.
+
+Binding 결과에는 `targetHandling`, `targetWorkers`(`receive-thread`면 0), `targetQueueLimit`(`receive-thread`면
+null)과 `cpuSecondsPerOperation`의 `source`·`target`을 기록한다. `cpuSecondsPerOperation`은 측정 구간에 그
+process가 쓴 CPU 초를 그 구간에 끝낸 메시지 수로 나눈 값이다. 처리량이 어느 process에서 막히는지 보는 데
+쓴다. Source가 CPU를 다 쓰는 셀에서는 target의 구조를 바꿔도 처리량이 거의 달라지지 않는다.
+
 `--binding-result` 파일에는 `transport`=`DEALER-ROUTER`, `runId`, `cellId`, `language`, `mode`, `payloadSize`,
 `concurrency`, `warmupSeconds`, `durationSeconds`, `completionBoundary`(`send-admission` 또는
 `typed-echo`), `unit`=`operations/s`, 양수 `operationsPerSecond`를 기록한다. `provenance`에는
