@@ -129,6 +129,7 @@ void verify_spot_route_fence_admission_precedes_body_decode ()
 void verify_public_host_route_fence_reads_store_without_second_cache (bool release_lease)
 {
     using namespace zlink::framework;
+    constexpr auto fencing_margin = 3s;
     auto store = std::make_shared<runtime::in_memory_location_repository_t> ();
     store->configure_reclaim_margin (std::chrono::milliseconds::zero ());
     const auto lease = std::get<owner_lease_claimed_t> (
@@ -175,7 +176,7 @@ void verify_public_host_route_fence_reads_store_without_second_cache (bool relea
           std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()},
       "entry",
       {"framework.spot"},
-      3s});
+      fencing_margin});
     auto target = std::make_shared<host::public_host_runtime_t> (
       host::host_options_t{mesh::raw_mesh_node_options_t{
         .descriptor = descriptor ("route-cache-target"),
@@ -219,8 +220,10 @@ void verify_public_host_route_fence_reads_store_without_second_cache (bool relea
         // send must reach the next send, not be hidden by a host-side copy.
         assert (std::holds_alternative<owner_lease_released_t> (
           store->release_owner_lease (owner).result ().value ()));
-    } else
-        std::this_thread::sleep_until (lease.lease_expires_at);
+    } else {
+        // The fence closes one margin before the lease expires, on the Store's clock.
+        std::this_thread::sleep_until (lease.lease_expires_at - fencing_margin);
+    }
     assert (send () == zlink::submit_result_t::not_found);
 
     source->close ();
