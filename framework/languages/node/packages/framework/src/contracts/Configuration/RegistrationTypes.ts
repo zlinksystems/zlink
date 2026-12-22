@@ -499,7 +499,7 @@ export interface ZLinkChannelRequestHandlerRegistration {
   readonly packetName: string;
   readonly messageType?: ZLinkHandlerMessageType;
   readonly handler?: {
-    handle(payload: unknown, context: ZLinkMessageContext): Promise<unknown>;
+    handle(payload: unknown, context: ZLinkMessageContext): unknown | Promise<unknown>;
   };
   readonly handlerType?: Type;
 }
@@ -508,19 +508,19 @@ export interface ZLinkChannelSendHandlerRegistration {
   readonly packetName: string;
   readonly messageType?: ZLinkHandlerMessageType;
   readonly handler?: {
-    handle(payload: unknown, context: ZLinkMessageContext): Promise<void>;
+    handle(payload: unknown, context: ZLinkMessageContext): void | Promise<void>;
   };
   readonly handlerType?: Type;
 }
 
 export interface ZLinkChannelPublishHandler {
-  handle(payload: unknown, context: ZLinkPublishMessageContext): Promise<void>;
+  handle(payload: unknown, context: ZLinkPublishMessageContext): void | Promise<void>;
 }
 
 export interface ZLinkRouteChannelSendHandler {
-  handle(payload: unknown, context: ZLinkRouteMessageContext): Promise<void>;
+  handle(payload: unknown, context: ZLinkRouteMessageContext): void | Promise<void>;
 }
 
 export interface ZLinkRouteChannelRequestHandler {
-  handle(payload: unknown, context: ZLinkRouteMessageContext): Promise<unknown>;
+  handle(payload: unknown, context: ZLinkRouteMessageContext): unknown | Promise<unknown>;
 }
