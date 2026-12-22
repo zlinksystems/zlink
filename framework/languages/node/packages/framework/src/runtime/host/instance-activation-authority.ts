@@ -68,7 +68,8 @@ export interface ZLinkInstanceActivationAuthorityOptions {
   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
   readonly onReady?: (
     target: ServiceInstanceActivationTarget,
-    route: ServiceInstanceRouteFence
+    route: ServiceInstanceRouteFence,
+    authority: ZLinkAuthoritySnapshot
   ) => void;
   readonly recordAuthorityWrite?: ZLinkLocationLifecycle['recordAuthorityWrite'];
 }
@@ -394,7 +395,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     if (result.kind === 'committed' || result.kind === 'alreadyCommitted') {
       this.pending.delete(reservation.token);
       const route = routeFromSnapshot(result.ready);
-      this.options.onReady?.(target, route);
+      this.options.onReady?.(target, route, result.ready);
       return { kind: 'committed', route };
     }
     const current = await this.options.store.readAuthority(authorityKey(target.targetSpotId));

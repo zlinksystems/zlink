@@ -626,7 +626,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       return Promise.resolve();
     if (retained.phase instanceof Promise) return retained.phase;
     const operation = (async () => {
-      const recovered = await retained.recover?.run(
+      const outcome = await retained.recover?.run(
         owner,
         () =>
           this.storeOutage === outage &&
@@ -636,7 +636,19 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
           this.monotonicNowMs() + this.options.ownerLeaseRenewTimeoutMs <= outage.cutoffMs,
         signal
       );
-      if (recovered !== true) {
+      if (outcome === 'unconfirmed') {
+        retained.phase = 'recovering';
+        return;
+      }
+      if (outcome === 'relocating') {
+        // Outside retention: the relocation seal and its settlement own this object.
+        outage.retained.delete(reference);
+        const execution = reference.deref();
+        if (execution !== undefined) outage.retainedByOwner.delete(execution);
+        this.wakeExecution();
+        return;
+      }
+      if (outcome !== 'recovered') {
         const execution = reference.deref();
         if (execution !== undefined) this.discardExecution(execution);
         return;

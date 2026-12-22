@@ -2185,7 +2185,7 @@ export class ZLinkFrameworkRuntimeHost
           owner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
           metrics: this.metrics,
           recordAuthorityWrite: this.recordAuthorityWrite,
-          onReady: (target, route) => {
+          onReady: (target, route, authority) => {
             activationNode.registerInstanceIntent(target.stableType, route);
             const activation = spotManager?.activations.activationForClose(
               meshName,
@@ -2202,6 +2202,7 @@ export class ZLinkFrameworkRuntimeHost
               ownerId: route.ownerId,
               ownerLeaseGeneration: route.leaseGeneration,
               storeVersion: route.storeVersion,
+              authority,
               executionOwner: activation === undefined ? undefined : new WeakRef(activation.spot),
               deactivate: async () => {
                 await spotManager?.close(meshName, target.targetSpotId as never);

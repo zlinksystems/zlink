@@ -188,7 +188,8 @@ export class ZLinkSpotLocationClaims {
           ...tracked,
           objectGeneration: reincarnated.objectGeneration,
           authorityOwnerGeneration: reincarnated.authorityOwnerGeneration,
-          storeVersion: reincarnated.storeVersion.value
+          storeVersion: reincarnated.storeVersion.value,
+          authority: { ...reincarnated, kind: 'snapshot' }
         });
         this.invalidateSpotRoute?.(spotId);
         try {
@@ -222,19 +223,19 @@ export class ZLinkSpotLocationClaims {
     const authority = tracked?.kind === 'legacy' ? tracked.authority : tracked;
     if (
       authority?.objectGeneration === stored.objectGeneration &&
-      stored.authorityOwnerGeneration >= authority.authorityOwnerGeneration
+      authority.authorityOwnerGeneration === stored.authorityOwnerGeneration &&
+      authority.ownerId === stored.ownerId
     )
       this.confirmAuthority(meshName, spotId, stored);
   }
 
   confirmAuthority(meshName: string, spotId: RoutingId, authority: ZLinkAuthoritySnapshot): void {
     const tracked = this.spots.get(ZLinkLocationKeyCodec.encodeSpotKey({ meshName, spotId }));
-    if (tracked?.kind === 'legacy') {
-      tracked.authority = authority;
-    } else if (tracked?.kind === 'authority') {
+    if (tracked !== undefined) tracked.authority = authority;
+    if (tracked?.kind === 'authority') {
       tracked.storeVersion = authority.storeVersion.value;
       tracked.ownerLeaseGeneration = authority.ownerLeaseGeneration;
-    } else {
+    } else if (tracked === undefined) {
       const spot = decodeServiceReadySpotAuthority(authority.payload);
       if (spot === undefined || spot.kind !== 'user_spot') return;
       this.spots.set(ZLinkLocationKeyCodec.encodeSpotKey({ meshName, spotId }), {
@@ -258,40 +259,18 @@ export class ZLinkSpotLocationClaims {
     this.observeSpotAuthorityVersion?.(spotId, authority.storeVersion.value);
   }
 
-  recoveryAuthority(owner: object):
-    | {
-        key: ReturnType<typeof encodeAuthorityKey>;
-        fence: import('./lifecycle').ZLinkRecoveryAuthorityFence;
-      }
-    | undefined {
+  recoveryAuthority(
+    owner: object
+  ): { key: ReturnType<typeof encodeAuthorityKey>; fence: ZLinkAuthoritySnapshot } | undefined {
     const canonical = this.executionKeys.get(owner);
     const tracked = canonical === undefined ? undefined : this.spots.get(canonical);
-    if (tracked?.executionOwner?.deref() === owner) {
-      if (tracked.kind === 'authority')
-        return {
-          key: encodeAuthorityKey('instance_spot', String(tracked.spotId)),
-          fence: {
-            storeVersion: { value: tracked.storeVersion } as ZLinkAuthorityStoreVersion,
-            ownerId: tracked.ownerId,
-            ownerLeaseGeneration: tracked.ownerLeaseGeneration,
-            objectGeneration: tracked.objectGeneration,
-            authorityOwnerGeneration: tracked.authorityOwnerGeneration,
-            allocation: {
-              descriptor: { meshName: tracked.meshName, rid: tracked.nodeRid },
-              descriptorLifecycleGeneration: tracked.nodeGeneration
-            }
-          }
-        };
-      if (tracked.authority !== undefined)
-        return {
-          key: encodeAuthorityKey(
-            tracked.authority.allocation.objectKind,
-            String(tracked.row.spotId)
-          ),
-          fence: tracked.authority
-        };
-    }
-    return undefined;
+    if (tracked?.executionOwner?.deref() !== owner || tracked.authority === undefined)
+      return undefined;
+    const spotId = tracked.kind === 'authority' ? tracked.spotId : tracked.row.spotId;
+    return {
+      key: encodeAuthorityKey(tracked.authority.allocation.objectKind, String(spotId)),
+      fence: tracked.authority
+    };
   }
 
   bindExecution(meshName: string, id: RoutingId, owner: object): void {
@@ -387,6 +366,8 @@ export class ZLinkSpotLocationClaims {
 }
 
 export interface ZLinkTrackedInstanceAuthority {
+  /** The record that owner lease recovery compares with the Store. */
+  authority?: ZLinkAuthoritySnapshot;
   executionOwner?: WeakRef<object>;
   readonly meshName: string;
   readonly spotId: RoutingId;

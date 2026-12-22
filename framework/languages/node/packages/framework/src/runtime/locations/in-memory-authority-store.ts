@@ -5,6 +5,7 @@ import {
   capacityKey,
   emptyCapacityRecord,
   projectCapacity,
+  sameCapacity,
   type CapacityRecord
 } from './placement-capacity';
 import { isDeepStrictEqual } from 'node:util';
@@ -1598,16 +1599,6 @@ function cloneCapacity(value: ZLinkCapacityVector): ZLinkCapacityVector {
     spots: value.spots,
     ...(value.spotType === undefined ? {} : { spotType: { ...value.spotType } })
   };
-}
-
-function sameCapacity(left: ZLinkCapacityVector, right: ZLinkCapacityVector): boolean {
-  return (
-    left.actors === right.actors &&
-    left.spots === right.spots &&
-    left.spotType?.objectKind === right.spotType?.objectKind &&
-    left.spotType?.stableType === right.spotType?.stableType &&
-    left.spotType?.count === right.spotType?.count
-  );
 }
 
 function creationKey(key: ZLinkObjectReserveRequest['key']): string {

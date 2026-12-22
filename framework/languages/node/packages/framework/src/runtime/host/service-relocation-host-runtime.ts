@@ -6495,23 +6495,13 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
         authority.objectGeneration,
         authority.authorityOwnerGeneration
       );
+      // Tracking starts first, so that publication binds the execution to its record.
       if (hidden.participant.objectKind === 'user_spot') {
         this.options.confirmAuthority?.(
           { value: hidden.authorityKey } as ZLinkAuthorityKey,
           authority
         );
-      }
-      await this.requireSpotManager().publishRelocationSpot(
-        hidden.activation,
-        applicationSignaled || hidden.replayPackets.length !== 0
-          ? async () => {
-              if (applicationSignaled) await hidden.activation.notifyRelocatedBoundary();
-              this.admitSpotReplay(hidden);
-            }
-          : undefined
-      );
-      publishRelocatedSpotRoutes(node, String(hidden.activation.spotId), authority);
-      if (hidden.participant.objectKind === 'instance_spot') {
+      } else {
         this.options.trackInstanceSpot?.({
           meshName: this.meshName,
           spotId: hidden.activation.spotId,
@@ -6523,10 +6513,20 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
           ownerId: authority.ownerId,
           ownerLeaseGeneration: authority.ownerLeaseGeneration,
           storeVersion: authority.storeVersion.value,
-          executionOwner: new WeakRef(hidden.activation.spot),
+          authority,
           deactivate: () => this.requireSpotManager().abortRelocationSpot(hidden.activation!)
         });
       }
+      await this.requireSpotManager().publishRelocationSpot(
+        hidden.activation,
+        applicationSignaled || hidden.replayPackets.length !== 0
+          ? async () => {
+              if (applicationSignaled) await hidden.activation.notifyRelocatedBoundary();
+              this.admitSpotReplay(hidden);
+            }
+          : undefined
+      );
+      publishRelocatedSpotRoutes(node, String(hidden.activation.spotId), authority);
     }
     hidden.initialized = true;
   }

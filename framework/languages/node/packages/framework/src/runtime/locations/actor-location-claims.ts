@@ -370,7 +370,8 @@ export class ZLinkActorLocationClaims {
     const authority = tracked?.authority;
     if (
       authority?.objectGeneration === stored.objectGeneration &&
-      stored.authorityOwnerGeneration >= authority.authorityOwnerGeneration
+      authority.authorityOwnerGeneration === stored.authorityOwnerGeneration &&
+      authority.ownerId === stored.ownerId
     )
       this.confirmAuthority(actorId, stored);
   }
