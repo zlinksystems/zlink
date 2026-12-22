@@ -14,6 +14,12 @@ const {
   closeMessages
 } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
 const {
+  ZLinkChannelSocketRegistry
+} = require('../../packages/framework/dist/runtime/channels/channel-socket-registry');
+const {
+  ZLinkSocketNativeEventType
+} = require('../../packages/framework/dist/runtime/diagnostics/internal-event-contracts');
+const {
   ZLinkNodeBackendAdapterFactory
 } = require('../../packages/framework/dist/runtime/backend/node/node-backend-adapter-factory');
 const {
@@ -278,6 +284,88 @@ test('Unexpected envelope kind follows unified reply-route-remains rule (Protoco
   assert.equal(reported[1].action, 'drop');
 });
 
+test('Wrong-channel log keeps the live sender address when a second connection with its RID is rejected', async () => {
+  capturedLogs.length = 0;
+  let emit;
+  const registration = framework.createFrameworkRegistration({
+    channels: {
+      orders: {
+        server: { bind: 'tcp://127.0.0.1:9100', routingId: 'srv-orders' },
+        sendHandlers: [{ packetName: 'Notify', handler: { handle() {} } }]
+      }
+    }
+  });
+  const router = {
+    lastEndpoint: 'tcp://127.0.0.1:9100',
+    bind() {},
+    setChannelName() {},
+    setRoutingId() {},
+    async dispose() {}
+  };
+  const monitor = {
+    onEvent(handler) {
+      emit = handler;
+    },
+    drain: () => 0,
+    async dispose() {}
+  };
+  const sockets = new ZLinkChannelSocketRegistry(
+    registration,
+    { createRouterSocket: () => router },
+    {},
+    { openSocketMonitor: () => monitor }
+  );
+  sockets.channelRouter('orders');
+  const dispatcher = new ZLinkChannelRequestDispatcher({
+    channelName: 'orders',
+    dispatchErrors: new ZLinkDispatchErrorReporter(),
+    peerAddress: (rid) => sockets.clientServerPeerAddress('orders', rid),
+    handlers: new Map(),
+    sendHandlers: new Map()
+  });
+  const { ConnectionReady, Disconnected } = ZLinkSocketNativeEventType;
+  const live = { remoteAddr: 'tcp://127.0.0.1:50001', connectionId: 10n };
+  const rejected = { remoteAddr: 'tcp://127.0.0.1:50002', connectionId: 11n };
+  const loggedAddressAfter = async (nativeEvent, readyEdge, connection, value) => {
+    emit({ nativeEvent, readyEdge, routingId: 'client-9', value, ...connection });
+    const parts = encodeChannelEnvelopeParts(
+      3, // Command
+      'billing',
+      'Notify',
+      {},
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      'record'
+    );
+    try {
+      await dispatcher.dispatch({ parts, routingId: 'client-9', replyToken: null }, router);
+    } finally {
+      closeMessages(parts);
+    }
+    return capturedLogs.at(-1).attributes.sender_address;
+  };
+  try {
+    // Core reports the end of any connection as DISCONNECTED and then the remaining ready count.
+    const transportError = 4n;
+    assert.equal(await loggedAddressAfter(ConnectionReady, true, live, 1n), live.remoteAddr);
+    assert.equal(
+      await loggedAddressAfter(Disconnected, false, rejected, transportError),
+      live.remoteAddr
+    );
+    assert.equal(await loggedAddressAfter(ConnectionReady, false, rejected, 1n), live.remoteAddr);
+    // The count that follows the live connection's own end must not bring its address back.
+    assert.equal(await loggedAddressAfter(Disconnected, false, live, transportError), 'unknown');
+    assert.equal(await loggedAddressAfter(ConnectionReady, false, live, 0n), 'unknown');
+    assert.equal(capturedLogs.length, 5);
+  } finally {
+    await sockets.dispose();
+  }
+});
+
 test('Live wrong-channel request keeps connection open and logs actual sender_rid and sender_address', async () => {
   const monitors = [];
   const backendAdapterFactory = new ZLinkNodeBackendAdapterFactory();
@@ -310,10 +398,13 @@ test('Live wrong-channel request keeps connection open and logs actual sender_ri
   const host = new framework.ZLinkFrameworkRuntimeHost({ registration }, { backendAdapterFactory });
   await host.start();
   // The Server logs 'unknown' until Core reports the peer. This handler runs after the Server's own.
-  const peerKnown = new Promise((resolve) => {
+  const peerKnown = new Promise((resolve, reject) => {
+    const limit = setTimeout(() => reject(new Error('Core did not report the peer.')), 10_000);
     for (const monitor of monitors)
       monitor.onEvent((event) => {
-        if (event.readyEdge && String(event.routingId) === 'live-client-rid') resolve();
+        if (!event.readyEdge || String(event.routingId) !== 'live-client-rid') return;
+        clearTimeout(limit);
+        resolve();
       });
   });
   const ctx = zlink.createContext();
