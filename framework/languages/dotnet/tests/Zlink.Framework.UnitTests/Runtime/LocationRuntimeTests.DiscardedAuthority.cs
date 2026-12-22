@@ -1322,14 +1322,31 @@ public sealed partial class LocationRuntimeTests
         }
     }
 
-    private sealed class DiscardedAuthoritySpot(IZLinkSpotContext context)
-        : IZLinkSpot<OutageExecutionActor>
+    private sealed class DiscardedAuthoritySpot(
+        IZLinkSpotContext context,
+        OutageExecutionProbe probe
+    ) : IZLinkSpot<OutageExecutionActor>
     {
         public IZLinkSpotContext Context { get; } = context;
         public int Messages;
 
-        public void Configure() =>
+        public void Configure()
+        {
             Context.Handlers.AddPacket<DiscardedAuthoritySpotRequestHandler>();
+            Context.Handlers.AddActorPacket<
+                DiscardedAuthorityMemberRequestHandler,
+                OutageExecutionActor
+            >(nameof(String));
+        }
+
+        public async ValueTask OnClosingAsync(ZLinkSpotClosingContext closing, CancellationToken ct)
+        {
+            if (Context.SpotId == "closing")
+            {
+                probe.ClosingEntered.TrySetResult();
+                await probe.ReleaseClosing.Task.WaitAsync(ct);
+            }
+        }
 
         public ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
             string actorId,
@@ -1355,6 +1372,23 @@ public sealed partial class LocationRuntimeTests
         ) => ValueTask.FromResult(new OutageExecutionReply(++spot.Messages));
     }
 
+    private sealed class DiscardedAuthorityMemberRequestHandler
+        : IZLinkSpotActorRequestHandler<
+            DiscardedAuthoritySpot,
+            OutageExecutionActor,
+            string,
+            OutageExecutionReply
+        >
+    {
+        public ValueTask<OutageExecutionReply> HandleAsync(
+            DiscardedAuthoritySpot spot,
+            OutageExecutionActor actor,
+            IZLinkMessageContext context,
+            string request,
+            CancellationToken ct
+        ) => ValueTask.FromResult(new OutageExecutionReply(++actor.Messages));
+    }
+
     private sealed class DiscardedAuthorityHost(ServiceProvider provider) : IAsyncDisposable
     {
         internal ServiceProvider Provider => provider;
@@ -1369,7 +1403,8 @@ public sealed partial class LocationRuntimeTests
             ControllableTimeProvider time,
             bool spots = true,
             bool trace = false,
-            ILoggerProvider? logs = null
+            ILoggerProvider? logs = null,
+            bool retention = true
         )
         {
             var services = new ServiceCollection().AddSingleton(new OutageExecutionProbe());
@@ -1385,7 +1420,7 @@ public sealed partial class LocationRuntimeTests
                 if (trace)
                     builder.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
                 options = builder.ConfigureLocations();
-                options.StoreOutageRetention = true;
+                options.StoreOutageRetention = retention;
                 var server = builder
                     .AddRouteMesh("discarded-authority")
                     .Listen("tcp://127.0.0.1:0")

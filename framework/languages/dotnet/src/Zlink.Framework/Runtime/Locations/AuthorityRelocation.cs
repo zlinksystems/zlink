@@ -106,6 +106,13 @@ internal sealed record ZLinkAuthoritySnapshot(
 )
 {
     internal Zlink.Framework.Runtime.Locations.ZLinkAuthorityRelocation? Relocation { get; init; }
+
+    /// <summary>
+    /// The record belongs to an aggregate that is still preparing or prepared (location runtime
+    /// §3.4). An aborted aggregate leaves its relocation phase on member records, so that phase
+    /// alone does not tell whether the aggregate is still open.
+    /// </summary>
+    internal bool HasOpenAggregate { get; init; }
 }
 
 internal abstract record ZLinkAuthorityReadResult

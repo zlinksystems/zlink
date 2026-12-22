@@ -345,7 +345,6 @@ public sealed partial class LocationRuntimeTests
             timeline.Mark("outageInjected");
             Assert.False(await locations.RenewOwnerLeaseOnceAsync());
             var episode = locations.GetHealthSnapshot().StoreOutage!;
-            await episode.CaptureCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             timeline.Mark("outageCaptured");
             flaky.HoldRecoveryCas = true;
             flaky.HoldRecoveryDescriptor = true;
@@ -569,7 +568,6 @@ public sealed partial class LocationRuntimeTests
             flaky.Fail = true;
             Assert.False(await locations.RenewOwnerLeaseOnceAsync());
             var episode = locations.GetHealthSnapshot().StoreOutage!;
-            await episode.CaptureCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             flaky.HoldRecoveryCas = true;
             flaky.HoldRecoveryDescriptor = true;
             flaky.Fail = false;
@@ -760,7 +758,6 @@ public sealed partial class LocationRuntimeTests
             flaky.Fail = true;
             Assert.False(await locations.RenewOwnerLeaseOnceAsync());
             var episode = locations.GetHealthSnapshot().StoreOutage!;
-            await episode.CaptureCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var calls = 0;
             var mailbox = actor._dispatchMailbox._queue;
             void BeginRecovery()
@@ -1585,7 +1582,6 @@ public sealed partial class LocationRuntimeTests
             await renewal.SettledAsync();
             Assert.False(renewal.Renewed);
             var episode = locations.GetHealthSnapshot().StoreOutage!;
-            await episode.CaptureCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             flaky.Fail = false;
             var claims = flaky.Claims;
             renewal.Arm();
@@ -1830,7 +1826,6 @@ public sealed partial class LocationRuntimeTests
             flaky.Fail = true;
             Assert.False(await locations.RenewOwnerLeaseOnceAsync());
             var episode = locations.GetHealthSnapshot().StoreOutage!;
-            await episode.CaptureCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             flaky.Fail = false;
             time.Advance(
                 TimeSpan.FromSeconds(31) - time.GetElapsedTime(episode.LeaseOperationStartedAt)
@@ -3444,7 +3439,9 @@ public sealed partial class LocationRuntimeTests
         : ZLinkLocationStoreTestDouble
     {
         internal Func<ValueTask>? AfterMembershipCommit;
+        internal Func<ValueTask>? AfterClosingCommit;
         internal Func<ValueTask>? BeforeAuthorityRead;
+        internal Func<ZLinkAuthorityKey, bool, ValueTask>? AroundAuthorityRead;
         internal int DiscardedCleanupCalls;
 
         public override ValueTask<bool> CleanupDiscardedAuthorityAsync(
@@ -3535,7 +3532,12 @@ public sealed partial class LocationRuntimeTests
         {
             if (BeforeAuthorityRead is { } before)
                 await before();
-            return await inner.ReadAuthorityAsync(key, cancellationToken);
+            if (AroundAuthorityRead is not { } around)
+                return await inner.ReadAuthorityAsync(key, cancellationToken);
+            await around(key, false);
+            var result = await inner.ReadAuthorityAsync(key, cancellationToken);
+            await around(key, true);
+            return result;
         }
 
         public override async ValueTask<ZLinkAuthorityCompareExchangeResult> CompareExchangeAuthorityAsync(
@@ -3584,6 +3586,16 @@ public sealed partial class LocationRuntimeTests
                 && AfterMembershipCommit is { } afterMembership
             )
                 await afterMembership();
+            if (
+                mutation is ZLinkAuthorityMutation.Put closingPut
+                && ZLinkUserSpotAuthorityPayloadCodec.TryDecode(
+                    closingPut.Payload.Span,
+                    out var closing
+                )
+                && closing.State == ZLinkUserSpotAuthorityState.Closing
+                && AfterClosingCommit is { } afterClosing
+            )
+                await afterClosing();
             if (
                 recovery
                 && HoldRecoveryCas

@@ -1,11 +1,11 @@
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Locations;
 
 internal sealed partial class ZLinkLocationRuntime
 {
-    internal Func<ZLinkStoreOutageEpisode, ValueTask>? CaptureRecoveryAuthoritiesAsync { get; set; }
     internal Func<
         object,
         ValueTask<ZLinkAuthoritySnapshot?>
@@ -19,6 +19,16 @@ internal sealed partial class ZLinkLocationRuntime
         CancellationToken,
         ValueTask<IReadOnlyDictionary<ZLinkMeshNodeDescriptorKey, Task<bool>>>
     >? SubmitRecoveryDescriptorsAsync { get; set; }
+
+    private enum RecoveryDecision
+    {
+        Keep,
+
+        // Not decidable now: the object stays preserved and the next heartbeat confirms it again.
+        Defer,
+        OwnerChanged,
+        RetentionLimit,
+    }
 
     private async ValueTask<ZLinkOwnerLeaseRecovery> EvaluateOwnerRecoveryAsync(
         ZLinkLocationOwnerToken owner,
@@ -123,7 +133,6 @@ internal sealed partial class ZLinkLocationRuntime
         if (renewingOwner is null && owner == episode.Owner)
             return;
         await _lane.RunAsync(() => episode.BeginRecovery(owner)).ConfigureAwait(false);
-        await episode.CaptureCompleted.Task.ConfigureAwait(false);
         using var timeout = new CancellationTokenSource(_options.OwnerLeaseRenewTimeout, _time);
         var executions = await Task.WhenAll(
                 episode.Executions.Select(async execution =>
@@ -172,14 +181,19 @@ internal sealed partial class ZLinkLocationRuntime
                 && publications.TryGetValue(key, out var confirmation)
                     ? confirmation
                 : Task.FromResult(false);
-            bool recovered;
+            RecoveryDecision decision;
             try
             {
-                recovered =
-                    !(
-                        descriptorConfirmation.IsCompletedSuccessfully
-                        && !await descriptorConfirmation.ConfigureAwait(false)
-                    ) && await RecoverExecutionAsync(execution, preserved).ConfigureAwait(false);
+                decision =
+                    descriptorConfirmation.IsCompletedSuccessfully
+                    && !await descriptorConfirmation.ConfigureAwait(false)
+                        ? RecoveryDecision.OwnerChanged
+                        : await RecoverExecutionAsync(execution, preserved).ConfigureAwait(false);
+                if (
+                    decision == RecoveryDecision.Keep
+                    && !await descriptorConfirmation.ConfigureAwait(false)
+                )
+                    decision = RecoveryDecision.OwnerChanged;
             }
             catch (Exception error)
                 when (error
@@ -190,84 +204,61 @@ internal sealed partial class ZLinkLocationRuntime
                         is ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.Unavailable }
                 )
             {
-                return; // Keep the same snapshot for confirmation on the next heartbeat.
+                // The next heartbeat uses the same snapshot, publication and exact confirmation.
+                decision = RecoveryDecision.Defer;
             }
-            if (!recovered)
-            {
-                await _lane
-                    .RunAsync(() =>
-                        DiscardExecutionsOnLane(
-                            new HashSet<object> { execution },
-                            ZLinkExecutionDiscardReason.OwnerChanged
-                        )
-                    )
-                    .ConfigureAwait(false);
-                await _lane
-                    .RunAsync(() => episode.CompleteExecution(execution))
-                    .ConfigureAwait(false);
-                return;
-            }
-            try
-            {
-                if (!await descriptorConfirmation.ConfigureAwait(false))
-                {
-                    await _lane
-                        .RunAsync(() =>
-                            DiscardExecutionsOnLane(
-                                new HashSet<object> { execution },
-                                ZLinkExecutionDiscardReason.OwnerChanged
-                            )
-                        )
-                        .ConfigureAwait(false);
-                    await _lane
-                        .RunAsync(() => episode.CompleteExecution(execution))
-                        .ConfigureAwait(false);
-                    return;
-                }
-            }
-            catch (Exception error)
-                when (error
-                        is TimeoutException
-                            or OperationCanceledException
-                            or ZLinkDescriptorPublicationUnconfirmedException
-                    || error
-                        is ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.Unavailable }
-                )
-            {
-                return; // The next heartbeat uses the same publication and exact confirmation.
-            }
-            await _lane
-                .RunAsync(() =>
-                {
-                    if (!IsBeforeRecoveryDeadline(episode) || IsDiscarded(execution))
-                        return;
-                    episode.CompleteExecution(execution, recovered: true);
-                    ExecutionResumed?.Invoke(execution);
-                })
-                .ConfigureAwait(false);
+            await _lane.RunAsync(() => SettleOnLane(execution, decision)).ConfigureAwait(false);
         }
 
-        async Task<bool> RecoverExecutionAsync(object execution, ZLinkAuthoritySnapshot? preserved)
+        void SettleOnLane(object execution, RecoveryDecision decision)
         {
-            if (!IsBeforeRecoveryDeadline(episode) || IsDiscarded(execution))
-                return false;
+            if (HasEnded(execution))
+            {
+                // An object that ended, or whose Close is committed, finishes its own lifecycle.
+                // Work that Close still has to end may have been held by the recovery gate.
+                episode.CompleteExecution(execution);
+                if (execution is ZLinkSpotActivation { IsDisposed: false })
+                    ExecutionResumed?.Invoke(execution);
+                return;
+            }
+            // After T, FinishRecoveryOnLane discards everything that is still preserved.
+            if (decision == RecoveryDecision.Defer || !IsBeforeRecoveryDeadline(episode))
+                return;
+            if (decision == RecoveryDecision.Keep)
+            {
+                episode.CompleteExecution(execution, recovered: true);
+                ExecutionResumed?.Invoke(execution);
+                return;
+            }
+            DiscardExecutionsOnLane(
+                new HashSet<object> { execution },
+                decision == RecoveryDecision.RetentionLimit
+                    ? ZLinkExecutionDiscardReason.RetentionLimit
+                    : ZLinkExecutionDiscardReason.OwnerChanged
+            );
+            episode.CompleteExecution(execution);
+        }
+
+        async Task<RecoveryDecision> RecoverExecutionAsync(
+            object execution,
+            ZLinkAuthoritySnapshot? preserved
+        )
+        {
+            if (!IsBeforeRecoveryDeadline(episode) || HasEnded(execution))
+                return RecoveryDecision.Defer;
             if (execution is ZLinkSpotActivation { SpotKind: ZLinkSpotKind.Entry })
-                return true;
+                return RecoveryDecision.Keep;
             if (preserved is null)
-                return false;
+                return RecoveryDecision.OwnerChanged;
             var key = execution is ZLinkActorRuntimeState actor
                 ? ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.ActorId)
                 : ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(
                     ((ZLinkSpotActivation)execution).SpotId
                 );
-            var current = await _store
-                .ReadAuthorityAsync(key, timeout.Token)
-                .AsTask()
-                .WaitAsync(timeout.Token)
-                .ConfigureAwait(false);
-            if (current is not ZLinkAuthorityReadResult.Found found)
-                return false;
-            var snapshot = found.Snapshot;
+            if (owner == episode.Owner)
+                return await ConfirmSameTokenAsync(execution, key, preserved).ConfigureAwait(false);
+            if (await ReadStoredAsync(key).ConfigureAwait(false) is not { } snapshot)
+                return RecoveryDecision.OwnerChanged;
             if (
                 snapshot.ObjectGeneration != preserved.ObjectGeneration
                 || snapshot.AuthorityOwnerGeneration != preserved.AuthorityOwnerGeneration
@@ -275,21 +266,10 @@ internal sealed partial class ZLinkLocationRuntime
                 || snapshot.Allocation != preserved.Allocation
                 || snapshot.Allocation.State != ZLinkPlacementAllocationState.Active
             )
-                return false;
-            if (owner == episode.Owner)
-            {
-                var meshDescriptors = await descriptors[preserved.Allocation.Descriptor.MeshName]
-                    .ConfigureAwait(false);
-                return snapshot.StoreVersion == preserved.StoreVersion
-                    && snapshot.OwnerLeaseGeneration == owner.LeaseGeneration
-                    && meshDescriptors.Any(descriptor =>
-                        ZLinkAuthorityMutation.MatchesPreservedDescriptor(preserved, descriptor)
-                        && descriptor.LeaseGeneration == owner.LeaseGeneration
-                    );
-            }
+                return RecoveryDecision.OwnerChanged;
             var payload = ReplacementPayload(execution, preserved, owner);
             if (payload.IsEmpty)
-                return false;
+                return RecoveryDecision.OwnerChanged;
             // §10: an applied write whose response was lost is confirmed by its exact intended value.
             if (
                 snapshot.OwnerLeaseGeneration == owner.LeaseGeneration
@@ -298,15 +278,17 @@ internal sealed partial class ZLinkLocationRuntime
             {
                 if (ApplyRecoveredAuthorityAsync is { } confirm)
                     await confirm(execution, snapshot).ConfigureAwait(false);
-                return IsBeforeRecoveryDeadline(episode) && !IsDiscarded(execution);
+                return RecoveryDecision.Keep;
             }
             if (
                 snapshot.StoreVersion != preserved.StoreVersion
                 || snapshot.OwnerLeaseGeneration != episode.Owner.LeaseGeneration
-                || IsDiscarded(execution)
-                || !IsBeforeRecoveryDeadline(episode, _options.OwnerLeaseRenewTimeout)
             )
-                return false;
+                return RecoveryDecision.OwnerChanged;
+            if (HasEnded(execution))
+                return RecoveryDecision.Defer;
+            if (!IsBeforeRecoveryDeadline(episode, _options.OwnerLeaseRenewTimeout))
+                return RecoveryDecision.RetentionLimit;
             ZLinkAuthoritySnapshot confirmed;
             try
             {
@@ -326,7 +308,7 @@ internal sealed partial class ZLinkLocationRuntime
                     .WaitAsync(timeout.Token)
                     .ConfigureAwait(false);
                 if (exchanged is not ZLinkAuthorityCompareExchangeResult.Stored stored)
-                    return false;
+                    return RecoveryDecision.OwnerChanged;
                 confirmed = stored.Snapshot;
             }
             catch (Exception error)
@@ -352,16 +334,114 @@ internal sealed partial class ZLinkLocationRuntime
                     || observed.Snapshot.Allocation != preserved.Allocation
                     || !observed.Snapshot.Payload.Span.SequenceEqual(payload.Span)
                 )
-                    return false;
+                    return RecoveryDecision.OwnerChanged;
                 confirmed = observed.Snapshot;
             }
             if (ApplyRecoveredAuthorityAsync is { } apply)
                 await apply(execution, confirmed).ConfigureAwait(false);
-            return IsBeforeRecoveryDeadline(episode) && !IsDiscarded(execution);
+            return RecoveryDecision.Keep;
+        }
+
+        async Task<ZLinkAuthoritySnapshot?> ReadStoredAsync(ZLinkAuthorityKey key)
+        {
+            timeout.Token.ThrowIfCancellationRequested();
+            var read = await _store
+                .ReadAuthorityAsync(key, timeout.Token)
+                .AsTask()
+                .WaitAsync(timeout.Token)
+                .ConfigureAwait(false);
+            return (read as ZLinkAuthorityReadResult.Found)?.Snapshot;
+        }
+
+        // The Store and this host's record are two reads, and the host keeps writing while recovery
+        // confirms. A difference is therefore final only when a second read of both, started while
+        // no lifecycle operation of the object was in progress, finds neither of them changed.
+        async Task<RecoveryDecision> ConfirmSameTokenAsync(
+            object execution,
+            ZLinkAuthorityKey key,
+            ZLinkAuthoritySnapshot preserved
+        )
+        {
+            ZLinkAuthoritySnapshot? recorded = preserved;
+            var stored = await ReadStoredAsync(key).ConfigureAwait(false);
+            if (IsRelocating(execution, stored))
+                return RecoveryDecision.Defer;
+            if (
+                stored?.StoreVersion != recorded.StoreVersion
+                || !HasSameContent(recorded, stored, owner)
+            )
+                while (true)
+                {
+                    var steady = IsSteady(execution);
+                    var (previousStored, previousRecorded) = (stored, recorded);
+                    stored = await ReadStoredAsync(key).ConfigureAwait(false);
+                    if (IsRelocating(execution, stored))
+                        return RecoveryDecision.Defer;
+                    recorded = await ReadPreservedAuthorityAsync!(execution).ConfigureAwait(false);
+                    if (HasSameContent(recorded, stored, owner))
+                        break;
+                    if (
+                        stored?.StoreVersion == previousStored?.StoreVersion
+                        && recorded?.StoreVersion == previousRecorded?.StoreVersion
+                    )
+                        return steady ? RecoveryDecision.OwnerChanged : RecoveryDecision.Defer;
+                }
+            var meshDescriptors = await descriptors[preserved.Allocation.Descriptor.MeshName]
+                .ConfigureAwait(false);
+            if (
+                !meshDescriptors.Any(descriptor =>
+                    ZLinkAuthorityMutation.MatchesPreservedDescriptor(preserved, descriptor)
+                    && descriptor.LeaseGeneration == owner.LeaseGeneration
+                )
+            )
+                return RecoveryDecision.OwnerChanged;
+            // The next CAS of this object expects the version that the Store has now.
+            if (
+                stored!.StoreVersion != recorded!.StoreVersion
+                && ApplyRecoveredAuthorityAsync is { } apply
+            )
+                await apply(execution, stored).ConfigureAwait(false);
+            return RecoveryDecision.Keep;
         }
     }
 
-    private static bool IsDiscarded(object execution) =>
+    private static bool HasSameContent(
+        ZLinkAuthoritySnapshot? recorded,
+        ZLinkAuthoritySnapshot? stored,
+        ZLinkLocationOwnerToken owner
+    ) =>
+        recorded is not null
+        && stored is not null
+        && stored.OwnerId == owner.OwnerId
+        && stored.OwnerLeaseGeneration == owner.LeaseGeneration
+        && stored.Allocation.State == ZLinkPlacementAllocationState.Active
+        && stored.OwnerId == recorded.OwnerId
+        && stored.OwnerLeaseGeneration == recorded.OwnerLeaseGeneration
+        && stored.ObjectGeneration == recorded.ObjectGeneration
+        && stored.AuthorityOwnerGeneration == recorded.AuthorityOwnerGeneration
+        && stored.Allocation == recorded.Allocation
+        && stored.Payload.Span.SequenceEqual(recorded.Payload.Span);
+
+    // The relocation flow settles these objects (§5.1, relocation flow §9). Member records keep
+    // Prepared after an aborted aggregate, so Prepared without an open aggregate counts only while
+    // this Actor's own relocation is running.
+    private static bool IsRelocating(object execution, ZLinkAuthoritySnapshot? stored) =>
+        stored
+            is { HasOpenAggregate: true }
+                or { Relocation.Phase: Pb.RelocationPhase.Preparing or Pb.RelocationPhase.Captured }
+        || stored is { Relocation.Phase: Pb.RelocationPhase.Prepared }
+            && execution is ZLinkActorRuntimeState actor
+            && IsRelocationLifecycleOwned(actor);
+
+    private static bool IsSteady(object execution) =>
+        execution switch
+        {
+            ZLinkActorRuntimeState actor => IsSteadyActor(actor),
+            ZLinkSpotActivation spot => IsSteadySpot(spot),
+            _ => true,
+        };
+
+    private static bool HasEnded(object execution) =>
         execution switch
         {
             ZLinkActorRuntimeState actor => actor.ContextInvalidated,

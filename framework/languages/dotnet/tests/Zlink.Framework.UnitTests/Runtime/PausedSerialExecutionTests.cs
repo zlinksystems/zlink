@@ -93,19 +93,27 @@ public sealed class PausedSerialExecutionTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task LifecycleYieldResumeWaitsForLocationRecovery(bool shared)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task LifecycleYieldResumeWaitsForLocationRecovery(bool shared, bool closing)
     {
         using var errors = new ZLinkRuntimeErrorSink();
+        var closeSealed = false;
         var status = ZLinkObjectExecutionStatus.Allowed;
         await using var queue = new ZLinkSerialExecutionQueue(
             new ZLinkRuntimeTaskRunner(errors, CancellationToken.None),
             errors,
             CancellationToken.None,
             ZLinkExecutionLanePolicy.Default,
+            // A Close seal admits only the continuations of turns that already started.
             applicationStartAllowed: item =>
-                item.ExecutionStatus != ZLinkObjectExecutionStatus.Paused,
+                item.ExecutionStatus != ZLinkObjectExecutionStatus.Paused
+                && (
+                    !closeSealed
+                    || item is { Lane: ZLinkSerialWorkLane.Application, ReservationHeld: false }
+                ),
             sharedGate: shared,
             executionAllowed: () => status
         );
@@ -137,6 +145,8 @@ public sealed class PausedSerialExecutionTests
             await (await started.Task.WaitAsync(TimeSpan.FromSeconds(5))).WaitAsync(
                 TimeSpan.FromSeconds(5)
             );
+            // Close seals the queue from the lifecycle turn that already runs.
+            closeSealed = closing;
             status = ZLinkObjectExecutionStatus.Paused;
             completeIo.TrySetResult();
             await paused.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -151,6 +161,7 @@ public sealed class PausedSerialExecutionTests
         {
             queue.GateOperation = null;
             status = ZLinkObjectExecutionStatus.Allowed;
+            closeSealed = false;
             completeIo.TrySetResult();
             queue.NotifyReadiness();
         }

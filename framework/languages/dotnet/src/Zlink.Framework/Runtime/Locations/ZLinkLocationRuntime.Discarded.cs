@@ -90,7 +90,8 @@ internal sealed partial class ZLinkLocationRuntime
                     if (CaptureExecutions is { } capture)
                         DiscardExecutionsOnLane(
                             capture().Where(IsIsolated).ToHashSet(),
-                            ZLinkExecutionDiscardReason.AuthorityIsolated
+                            ZLinkExecutionDiscardReason.AuthorityIsolated,
+                            retried: failed
                         );
                 }
                 return _discardedExecutions
@@ -173,7 +174,8 @@ internal sealed partial class ZLinkLocationRuntime
 
     private void DiscardExecutionsOnLane(
         IReadOnlySet<object> executions,
-        ZLinkExecutionDiscardReason reason
+        ZLinkExecutionDiscardReason reason,
+        IReadOnlySet<object>? retried = null
     )
     {
         var discarded = new HashSet<object>(executions);
@@ -193,8 +195,11 @@ internal sealed partial class ZLinkLocationRuntime
         // Publish the terminal fence immediately; local resources remain until the captured
         // authority and the existing disposal continuation have both completed.
         ExecutionsDiscarded?.Invoke(discarded);
-        var actors = snapshots.Count(item => item.Execution is ZLinkActorRuntimeState);
-        ReportDiscardedExecutions?.Invoke(reason, actors, snapshots.Length - actors);
+        // A retry of a failed local disposal repeats a discard that was already reported.
+        var reported = snapshots.Where(item => retried?.Contains(item.Execution) != true).ToArray();
+        var actors = reported.Count(item => item.Execution is ZLinkActorRuntimeState);
+        if (reported.Length != 0)
+            ReportDiscardedExecutions?.Invoke(reason, actors, reported.Length - actors);
         var localCompletion = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
             Task.Run(DiscardLocalAsync)
         );

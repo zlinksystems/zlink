@@ -9,6 +9,7 @@ using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -116,12 +117,28 @@ public sealed partial class LocationRuntimeTests
                 var current = Assert.IsType<ZLinkAuthorityReadResult.Found>(
                     await store.ReadAuthorityAsync(key)
                 );
+                var payload = current.Snapshot.Payload;
+                if (foreignWrite)
+                {
+                    Assert.True(
+                        ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+                            payload.Span,
+                            out var instance
+                        )
+                    );
+                    payload = ZLinkInstanceSpotAuthorityPayloadCodec.Encode(
+                        instance with
+                        {
+                            StableType = "written-by-another-host",
+                        }
+                    );
+                }
                 var stored = Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
                     await store.CompareExchangeAuthorityAsync(
                         key,
                         current.Snapshot.StoreVersion,
                         new ZLinkAuthorityMutation.Put(
-                            current.Snapshot.Payload,
+                            payload,
                             ZLinkAuthorityGenerationTransition.Preserve,
                             null,
                             null
@@ -196,7 +213,6 @@ public sealed partial class LocationRuntimeTests
         Assert.False(await host.Locations.RenewOwnerLeaseOnceAsync());
         var episode = host.Locations.GetHealthSnapshot().StoreOutage!;
         Assert.Contains(actor, episode.Executions);
-        await episode.CaptureCompleted.Task;
         store.Fail = false;
         if (join)
             await JoinAsync();
@@ -255,13 +271,24 @@ public sealed partial class LocationRuntimeTests
         );
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
     public async Task Recovery_BeforeAdmissionDeadline_AcceptsRequestsWhileConfirming(
-        bool confirmationFails
+        bool confirmationFails,
+        bool retention,
+        bool member
     )
     {
-        await using var recovery = await RecoveryRequests.StartAsync();
+        await using var recovery = await RecoveryRequests.StartAsync(
+            retention: retention,
+            member: member
+        );
         var locations = recovery.Host.Locations;
         await recovery.FailRenewalAsync();
         var reads = recovery.HoldConfirmationReads();
@@ -354,18 +381,452 @@ public sealed partial class LocationRuntimeTests
     }
 
     [Theory]
-    [InlineData("lease-expired")]
-    [InlineData("retention-limit")]
-    [InlineData("owner-changed")]
-    [InlineData("one-mismatched-spot")]
-    public async Task DiscardingObjects_WarnsOnceWithTheirCounts(string cause)
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(int.MaxValue)]
+    public async Task Recovery_OwnWritesBetweenConfirmationReads_KeepTheActor(int writes)
     {
-        const string category = "Zlink.Framework.Location";
-        const string marker = "discard-log-marker";
-        using var logs = new BlockingDiagnosticLogger<ZLinkLocationRuntime>(
-            marker,
-            captured => captured == category
+        await using var recovery = await RecoveryRequests.StartAsync();
+        var locations = recovery.Host.Locations;
+        var discarded = ObserveDiscards(locations);
+        await recovery.FailRenewalAsync();
+        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(recovery.Actor.ActorId);
+        var writing = 0;
+        var written = 0;
+        recovery.Store.AroundAuthorityRead = async (read, afterRead) =>
+        {
+            // The first write lands between the record read and the Store read. Each later write
+            // lands after the Store read and before the record is read again.
+            if (
+                read != key
+                || afterRead != (written > 0)
+                || written >= writes
+                || Interlocked.Exchange(ref writing, 1) != 0
+            )
+                return;
+            if (recovery.Spot.ContainsActor(recovery.Actor.ActorId))
+                await recovery.LeaveAsync();
+            else
+                await recovery.JoinAsync();
+            // Endless writes end with the confirmation's own time limit.
+            if (++written == 8)
+                recovery.Time.Advance(new ZLinkLocationOptions().OwnerLeaseRenewTimeout);
+            Volatile.Write(ref writing, 0);
+        };
+
+        await locations.RenewOwnerLeaseOnceAsync();
+
+        Assert.Equal(Math.Min(writes, 8), written);
+        Assert.Equal(writes > 8, locations.GetHealthSnapshot().StoreOutage is not null);
+        Assert.Empty(discarded);
+        recovery.Store.AroundAuthorityRead = null;
+        Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+        Assert.Null(locations.GetHealthSnapshot().StoreOutage);
+        Assert.Empty(discarded);
+        await recovery.AssertAcceptedAsync();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Recovery_KeepsMembersOfAnAbortedSpotRelocation(bool abortedBeforeRecovery)
+    {
+        const string mesh = "discarded-authority";
+        var time = new ControllableTimeProvider();
+        var repository = new ZLinkProviderLocationRepository(
+            new ZLinkInMemoryProviderLocationStore(time),
+            time
         );
+        await using var recovery = await RecoveryRequests.StartAsync(
+            member: true,
+            time: time,
+            repository: repository
+        );
+        var locations = recovery.Host.Locations;
+        var lifecycle = recovery.Host.Runtime.LocationLifecycle!;
+        var discarded = ObserveDiscards(locations);
+        var source = Assert.Single(await repository.ListAllMeshNodesAsync(mesh));
+        var target = Assert
+            .IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
+                await repository.ClaimOwnerLeaseAsync("target", TimeSpan.FromMinutes(5))
+            )
+            .Token;
+        var targetDescriptor = source with
+        {
+            Rid = RoutingId.From("target"),
+            OwnerId = target.OwnerId,
+            LeaseGeneration = target.LeaseGeneration,
+        };
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (
+                await repository.UpdateMeshNodeAsync(
+                    targetDescriptor,
+                    ZLinkLocationWriteIntent.NewClaim
+                )
+            ).Status
+        );
+        var spotKey = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(recovery.Spot.SpotId);
+        var actorKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(recovery.Actor.ActorId);
+        var spot = await ReadAsync(spotKey);
+        var actor = await ReadAsync(actorKey);
+        var relocationId = Guid.NewGuid();
+        var digest = Enumerable.Repeat((byte)0x5a, 32).ToArray();
+        ZLinkAuthorityRelocation.Fence sourceFence = new(
+            source.Rid.ToHex(),
+            source.LifecycleGeneration,
+            source.OwnerId,
+            checked((ulong)source.LeaseGeneration)
+        );
+        var prepared = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+            await repository.PrepareAggregateAsync(
+                new ZLinkAggregatePrepareRequest(
+                    relocationId,
+                    1,
+                    [Participant(spotKey, spot), Participant(actorKey, actor)],
+                    digest,
+                    new ZLinkMeshNodeDescriptorKey(mesh, targetDescriptor.Rid),
+                    targetDescriptor.LifecycleGeneration,
+                    new ZLinkCapacityVector(
+                        1,
+                        1,
+                        new ZLinkSpotTypeCapacityDelta(
+                            ZLinkPlacementObjectKind.UserSpot,
+                            spot.Allocation.StableType,
+                            1
+                        )
+                    ),
+                    target
+                )
+                {
+                    Relocation = new ZLinkAuthorityRelocation(
+                        relocationId,
+                        Pb.RelocationPhase.Prepared,
+                        sourceFence,
+                        new(
+                            targetDescriptor.Rid.ToHex(),
+                            targetDescriptor.LifecycleGeneration,
+                            target.OwnerId,
+                            checked((ulong)target.LeaseGeneration),
+                            1
+                        ),
+                        new(
+                            sourceFence.NodeRid,
+                            sourceFence.NodeGeneration,
+                            sourceFence.OwnerId,
+                            sourceFence.OwnerLeaseGeneration,
+                            spot.StoreVersion
+                        ),
+                        Convert.ToHexString(digest).ToLowerInvariant(),
+                        1
+                    ),
+                }
+            )
+        );
+        if (abortedBeforeRecovery)
+            await AbortAsync();
+        await recovery.FailRenewalAsync();
+
+        Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+
+        Assert.Empty(discarded);
+        if (!abortedBeforeRecovery)
+        {
+            // An open aggregate belongs to the relocation flow: neither kept nor discarded yet.
+            var pending = locations.GetHealthSnapshot().StoreOutage;
+            Assert.NotNull(pending);
+            Assert.Contains(recovery.Actor, pending.Executions);
+            await AbortAsync();
+            Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+            Assert.Empty(discarded);
+        }
+        Assert.Null(locations.GetHealthSnapshot().StoreOutage);
+        await recovery.AssertAcceptedAsync();
+        Assert.Equal(
+            (await ReadAsync(actorKey)).StoreVersion,
+            (
+                await lifecycle.ActorOwnership.ReadPreservedAuthorityAsync(recovery.Actor)
+            )!.StoreVersion
+        );
+        // The first writes after recovery use the versions that recovery recorded.
+        await recovery.LeaveAsync();
+        await recovery.AssertAcceptedAsync();
+        Assert.True(
+            await recovery
+                .Host.Provider.GetRequiredService<IZLinkSpotManager>()
+                .CloseAsync(recovery.SpotAddress)
+        );
+
+        // The source aborts its own record, then the aggregate, and then clears its progress. The
+        // aggregate cleanup rewrites the member record without telling this host.
+        async Task AbortAsync()
+        {
+            var open = await ReadAsync(spotKey);
+            await WriteProgressAsync(
+                open,
+                open.Relocation! with
+                {
+                    Phase = Pb.RelocationPhase.Aborted,
+                },
+                clear: false
+            );
+            await repository.AbortAggregateAsync(prepared.Fence);
+            var aborted = await ReadAsync(spotKey);
+            await WriteProgressAsync(aborted, aborted.Relocation!, clear: true);
+            Assert.NotEqual(actor.StoreVersion, (await ReadAsync(actorKey)).StoreVersion);
+        }
+
+        async Task WriteProgressAsync(
+            ZLinkAuthoritySnapshot expected,
+            ZLinkAuthorityRelocation progress,
+            bool clear
+        ) =>
+            await lifecycle.RecordAuthorityWriteAsync(
+                spotKey,
+                Assert
+                    .IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
+                        await repository.CompareExchangeAuthorityAsync(
+                            spotKey,
+                            expected.StoreVersion,
+                            new ZLinkAuthorityMutation.Put(
+                                expected.Payload,
+                                ZLinkAuthorityGenerationTransition.Preserve,
+                                null,
+                                null
+                            )
+                            {
+                                Relocation = progress,
+                                ClearRelocation = clear,
+                            }
+                        )
+                    )
+                    .Snapshot
+            );
+
+        async Task<ZLinkAuthoritySnapshot> ReadAsync(ZLinkAuthorityKey key) =>
+            Assert
+                .IsType<ZLinkAuthorityReadResult.Found>(await repository.ReadAuthorityAsync(key))
+                .Snapshot;
+
+        static ZLinkAggregateParticipant Participant(
+            ZLinkAuthorityKey key,
+            ZLinkAuthoritySnapshot snapshot
+        ) =>
+            new(
+                key,
+                snapshot.StoreVersion,
+                ZLinkAuthorityGenerationTransition.NewOwner,
+                snapshot.Payload,
+                ZLinkAggregateInventory.NoMembershipMutation
+            );
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Recovery_SameTokenRenewalsRestartRetentionWhileConfirmationIsLate(
+        bool retention
+    )
+    {
+        await using var recovery = await RecoveryRequests.StartAsync(retention: retention);
+        var locations = recovery.Host.Locations;
+        var discarded = ObserveDiscards(locations);
+        await recovery.FailRenewalAsync();
+        var originalT = locations.GetHealthSnapshot().StoreOutage!.RemainingTime(recovery.Time);
+        recovery.Store.BeforeAuthorityRead = () =>
+            throw new TimeoutException("Confirmation read lost its reply.");
+        var interval = new ZLinkLocationOptions().OwnerLeaseRenewInterval;
+
+        for (var elapsed = TimeSpan.Zero; elapsed <= originalT; elapsed += interval)
+        {
+            recovery.Time.Advance(interval);
+            Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+            Assert.NotNull(locations.GetHealthSnapshot().StoreOutage);
+            Assert.Equal(ZLinkObjectExecutionStatus.Allowed, recovery.Spot.ExecutionStatus);
+            Assert.Equal(ZLinkObjectExecutionStatus.Allowed, recovery.Actor.ExecutionStatus);
+        }
+
+        Assert.Empty(discarded);
+        recovery.Store.BeforeAuthorityRead = null;
+        Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+        Assert.Null(locations.GetHealthSnapshot().StoreOutage);
+        Assert.Empty(discarded);
+        await recovery.AssertAcceptedAsync();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Recovery_RetentionEndsFromTheLastSuccessfulRenewalRequest(bool retention)
+    {
+        await using var recovery = await RecoveryRequests.StartAsync(retention: retention);
+        var locations = recovery.Host.Locations;
+        var discarded = ObserveDiscards(locations);
+        await recovery.FailRenewalAsync();
+        var options = new ZLinkLocationOptions();
+        recovery.Store.BeforeAuthorityRead = () =>
+            throw new TimeoutException("Confirmation read lost its reply.");
+        recovery.Time.Advance(options.OwnerLeaseRenewInterval);
+        var requested = recovery.Time.GetTimestamp();
+        recovery.Store.HoldRenew = true;
+        var renewal = locations.RenewOwnerLeaseOnceAsync().AsTask();
+        await recovery.Store.RenewStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        recovery.Time.Advance(TimeSpan.FromSeconds(2));
+        recovery.Store.HoldRenew = false;
+        recovery.Store.ReleaseRenew.SetResult();
+        Assert.True(await renewal.WaitAsync(TimeSpan.FromSeconds(5)));
+        var lifetime = retention
+            ? options.OwnerLeaseTtl + 2 * options.OwnerLeaseFencingMargin
+            : options.OwnerLeaseTtl - options.OwnerLeaseFencingMargin;
+
+        recovery.Store.Fail = true;
+        recovery.Time.Advance(options.OwnerLeaseRenewInterval);
+        Assert.False(await locations.RenewOwnerLeaseOnceAsync());
+
+        var remaining = lifetime - recovery.Time.GetElapsedTime(requested);
+        Assert.Equal(
+            remaining,
+            locations.GetHealthSnapshot().StoreOutage!.RemainingTime(recovery.Time)
+        );
+        recovery.Time.AdvanceMonotonicWithoutTimers(remaining - TimeSpan.FromTicks(1));
+        Assert.False(await locations.RenewOwnerLeaseOnceAsync());
+        Assert.Empty(discarded);
+        recovery.Time.AdvanceMonotonicWithoutTimers(TimeSpan.FromTicks(1));
+        // This response arrives at T. It renews the lease but does not undo the discard.
+        recovery.Store.Fail = false;
+        await locations.RenewOwnerLeaseOnceAsync();
+        Assert.Contains(recovery.Spot, discarded);
+        Assert.Contains(recovery.Actor, discarded);
+        Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, recovery.Spot.ExecutionStatus);
+        Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, recovery.Actor.ExecutionStatus);
+    }
+
+    [Fact]
+    public async Task Recovery_NewClaimKeepsTheOriginalRetentionLimit()
+    {
+        await using var recovery = await RecoveryRequests.StartAsync();
+        var locations = recovery.Host.Locations;
+        var discarded = ObserveDiscards(locations);
+        var original = locations.OwnerToken;
+        await recovery.FailRenewalAsync();
+        var episode = locations.GetHealthSnapshot().StoreOutage!;
+        var options = new ZLinkLocationOptions();
+        recovery.Store.BeforeAuthorityRead = () =>
+            throw new TimeoutException("Confirmation read lost its reply.");
+        recovery.Time.Advance(
+            episode.RemainingTime(recovery.Time) - options.OwnerLeaseRenewInterval
+        );
+
+        // The first renewal claims a new token, and the second one renews that token.
+        await locations.RenewOwnerLeaseOnceAsync();
+        Assert.NotEqual(original, locations.OwnerToken);
+        recovery.Time.Advance(TimeSpan.FromSeconds(1));
+        await locations.RenewOwnerLeaseOnceAsync();
+
+        var remaining = options.OwnerLeaseRenewInterval - TimeSpan.FromSeconds(1);
+        Assert.Equal(
+            remaining,
+            locations.GetHealthSnapshot().StoreOutage!.RemainingTime(recovery.Time)
+        );
+        Assert.Empty(discarded);
+        recovery.Time.AdvanceMonotonicWithoutTimers(remaining);
+        await locations.RenewOwnerLeaseOnceAsync();
+        Assert.Contains(recovery.Spot, discarded);
+        Assert.Contains(recovery.Actor, discarded);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Recovery_DuringClose_LetsTheCloseFinish(
+        bool closingReplyPending,
+        bool admissionExpired
+    )
+    {
+        const string mesh = "discarded-authority";
+        await using var recovery = await RecoveryRequests.StartAsync();
+        var host = recovery.Host;
+        var store = recovery.Store;
+        var manager = host.Provider.GetRequiredService<IZLinkSpotManager>();
+        var created = await manager.GetOrCreate("closing", "outage-execution").InMesh(mesh).Async();
+        var spot = Assert.Single(
+            host.Runtime.GetSpotNodeRuntime(mesh).Spots,
+            item => item.SpotId == "closing"
+        );
+        var discarded = ObserveDiscards(host.Locations);
+        await recovery.FailRenewalAsync();
+        Assert.Contains(spot, host.Locations.GetHealthSnapshot().StoreOutage!.Executions);
+        var closingCommitted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseReply = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        if (closingReplyPending)
+            store.AfterClosingCommit = async () =>
+            {
+                closingCommitted.TrySetResult();
+                await releaseReply.Task;
+            };
+        var close = manager.CloseAsync(created.Spot).AsTask();
+        await (
+            closingReplyPending ? closingCommitted.Task : host.Probe.ClosingEntered.Task
+        ).WaitAsync(TimeSpan.FromSeconds(5));
+        if (admissionExpired)
+            await recovery.PassAdmissionDeadlineAsync(runTimer: true);
+
+        Assert.True(await host.Locations.RenewOwnerLeaseOnceAsync());
+
+        // Until the Closing reply arrives, the Spot is neither confirmed nor discarded.
+        Assert.Equal(
+            closingReplyPending,
+            host.Locations.GetHealthSnapshot().StoreOutage?.Executions.Contains(spot) == true
+        );
+        var heldByGate = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        spot._serial.ActorIngressOwner!.GateOperation = operation =>
+        {
+            if (operation == ZLinkSerialGateOperation.PausedRestored)
+                heldByGate.TrySetResult();
+        };
+        releaseReply.SetResult();
+        host.Probe.ReleaseClosing.SetResult();
+        // A Close held by the closed gate goes on after a later heartbeat confirms its Closing write.
+        if (closingReplyPending && admissionExpired)
+            await heldByGate.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        do Assert.True(await host.Locations.RenewOwnerLeaseOnceAsync());
+        while (!close.IsCompleted && waited.Elapsed < TimeSpan.FromSeconds(5));
+        Assert.True(await close.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await host.Locations.RenewOwnerLeaseOnceAsync());
+        Assert.Null(host.Locations.GetHealthSnapshot().StoreOutage);
+        Assert.Empty(discarded);
+        Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+            await store.ReadAuthorityAsync(
+                ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey("closing")
+            )
+        );
+        var recreated = await manager
+            .GetOrCreate("closing", "outage-execution")
+            .InMesh(mesh)
+            .Async();
+        Assert.NotEqual(created.Spot.ObjectGeneration, recreated.Spot.ObjectGeneration);
+        await recovery.AssertAcceptedAsync();
+    }
+
+    [Theory]
+    [InlineData("lease-expired", nameof(ZLinkExecutionDiscardReason.LeaseExpired))]
+    [InlineData("retention-limit", nameof(ZLinkExecutionDiscardReason.RetentionLimit))]
+    [InlineData("retention-limit-confirming", nameof(ZLinkExecutionDiscardReason.RetentionLimit))]
+    [InlineData("owner-changed", nameof(ZLinkExecutionDiscardReason.OwnerChanged))]
+    [InlineData("one-mismatched-spot", nameof(ZLinkExecutionDiscardReason.OwnerChanged))]
+    [InlineData("ended-objects", null)]
+    public async Task DiscardingObjects_WarnsOnceWithTheirCounts(string cause, string? reason)
+    {
+        using var logs = NewDiscardLogs();
         await using var recovery = await RecoveryRequests.StartAsync(logs);
         var locations = recovery.Host.Locations;
         var captured = locations.CaptureExecutions!();
@@ -386,6 +847,21 @@ public sealed partial class LocationRuntimeTests
                     .StoreOutage!.RemainingTime(recovery.Time);
                 await recovery.Time.AdvanceMonotonicAndFireTimerAsync(remaining, remaining);
                 break;
+            case "retention-limit-confirming":
+                await recovery.FailRenewalAsync();
+                // T passes after the renewal succeeded and before its objects are confirmed.
+                var readRecord = locations.ReadPreservedAuthorityAsync!;
+                var passed = 0;
+                locations.ReadPreservedAuthorityAsync = execution =>
+                {
+                    if (Interlocked.Exchange(ref passed, 1) == 0)
+                        recovery.Time.AdvanceMonotonicWithoutTimers(
+                            locations.GetHealthSnapshot().StoreOutage!.RemainingTime(recovery.Time)
+                        );
+                    return readRecord(execution);
+                };
+                await locations.RenewOwnerLeaseOnceAsync();
+                break;
             case "owner-changed":
                 await recovery.FailRenewalAsync();
                 var owner = locations.OwnerToken;
@@ -399,31 +875,124 @@ public sealed partial class LocationRuntimeTests
                 );
                 Assert.False(await locations.RenewOwnerLeaseOnceAsync());
                 break;
-            default:
+            case "one-mismatched-spot":
                 (actors, spots) = (0, 1);
                 await recovery.FailRenewalAsync();
                 await recovery.ReplaceSpotAuthorityAsync();
                 Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+                break;
+            default:
+                await recovery.FailRenewalAsync();
+                await recovery.EndObjectsAsync();
+                Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+                Assert.Null(locations.GetHealthSnapshot().StoreOutage);
                 break;
         }
 
         // The next failed renewal finds the same objects already discarded.
         recovery.Store.Fail = true;
         Assert.False(await locations.RenewOwnerLeaseOnceAsync());
-        recovery.Host.Runtime.TelemetrySubmission.LogDiagnostic(
-            logs.CreateLogger(category),
+        await AssertDiscardWarningAsync(
+            recovery.Host,
+            logs,
+            reason is null ? null : Enum.Parse<ZLinkExecutionDiscardReason>(reason),
+            actors,
+            spots
+        );
+    }
+
+    [Fact]
+    public async Task DiscardingIsolatedObjects_WarnsOnceWhenLocalDisposalIsRetried()
+    {
+        const string mesh = "discarded-authority";
+        var time = new ControllableTimeProvider();
+        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkProviderLocationRepository(backing, time);
+        using var logs = NewDiscardLogs();
+        await using var host = await DiscardedAuthorityHost.Start(store, time, logs: logs);
+        await host
+            .Provider.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate("isolated", "outage-execution")
+            .InMesh(mesh)
+            .Async();
+        var dispose = host.Locations.DiscardExecutionsAsync!;
+        var attempts = 0;
+        host.Locations.DiscardExecutionsAsync = executions =>
+            ++attempts == 1
+                ? ValueTask.FromException(new IOException("The first local disposal fails."))
+                : dispose(executions);
+        var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey("isolated");
+        await backing.WriteAsync(
+            new(
+                [],
+                [
+                    new ZLinkStoreMutation.Put(
+                        ZLinkProviderLocationRepository.AuthorityMetaKey(key),
+                        "{"u8.ToArray(),
+                        null
+                    ),
+                ]
+            )
+        );
+        await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            store.ReadTypedAuthorityAsync(key).AsTask()
+        );
+
+        Assert.False(await host.Locations.RenewOwnerLeaseOnceAsync());
+        Assert.True(await host.Locations.RenewOwnerLeaseOnceAsync());
+
+        Assert.Equal(2, attempts);
+        await AssertDiscardWarningAsync(
+            host,
+            logs,
+            ZLinkExecutionDiscardReason.AuthorityIsolated,
+            actors: 0,
+            spots: 1
+        );
+    }
+
+    private const string DiscardLogCategory = "Zlink.Framework.Location";
+    private const string DiscardLogMarker = "discard-log-marker";
+
+    private static BlockingDiagnosticLogger<ZLinkLocationRuntime> NewDiscardLogs() =>
+        new(DiscardLogMarker, category => category == DiscardLogCategory);
+
+    /// <summary>Asserts the only discard warning, or that there is none without a reason.</summary>
+    private static async Task AssertDiscardWarningAsync(
+        DiscardedAuthorityHost host,
+        BlockingDiagnosticLogger<ZLinkLocationRuntime> logs,
+        ZLinkExecutionDiscardReason? reason,
+        int actors,
+        int spots
+    )
+    {
+        host.Runtime.TelemetrySubmission.LogDiagnostic(
+            logs.CreateLogger(DiscardLogCategory),
             LogLevel.Information,
             null,
-            marker
+            DiscardLogMarker
         );
         await logs.WaitUntilBlockedAsync();
+        var warnings = logs.Entries.Where(entry => entry.Level == LogLevel.Warning).ToArray();
+        if (reason is null)
+        {
+            Assert.Empty(warnings);
+            return;
+        }
+        var warning = Assert.Single(warnings);
+        Assert.Equal(reason, Field("Reason"));
+        Assert.Equal(actors, Field("ActorCount"));
+        Assert.Equal(spots, Field("SpotCount"));
 
-        var warning = Assert.Single(logs.Entries, entry => entry.Level == LogLevel.Warning);
-        Assert.Equal(actors, Count("ActorCount"));
-        Assert.Equal(spots, Count("SpotCount"));
+        object? Field(string name) =>
+            Assert.Single(warning.Fields!, field => field.Key == name).Value;
+    }
 
-        int Count(string name) =>
-            Assert.IsType<int>(Assert.Single(warning.Fields!, field => field.Key == name).Value);
+    private static HashSet<object> ObserveDiscards(ZLinkLocationRuntime locations)
+    {
+        var discarded = new HashSet<object>();
+        locations.ExecutionsDiscarded += executions => discarded.UnionWith(executions);
+        return discarded;
     }
 
     private sealed class MemberRecoveryOrder
@@ -600,36 +1169,83 @@ public sealed partial class LocationRuntimeTests
         internal required DiscardedAuthorityHost Host { get; init; }
         internal ZLinkSpotActivation Spot { get; private set; } = null!;
         internal ZLinkActorRuntimeState Actor { get; private set; } = null!;
+        internal SpotRef SpotAddress { get; private set; }
+        internal ActorRef ActorAddress { get; private set; }
 
-        internal static async Task<RecoveryRequests> StartAsync(ILoggerProvider? logs = null)
+        internal static async Task<RecoveryRequests> StartAsync(
+            ILoggerProvider? logs = null,
+            bool retention = true,
+            bool member = false,
+            ControllableTimeProvider? time = null,
+            IZLinkLocationRepository? repository = null
+        )
         {
-            var time = new ControllableTimeProvider();
-            var store = new OutageLeaseStore(new ZLinkInMemoryLocationStore(time));
+            time ??= new ControllableTimeProvider();
+            var store = new OutageLeaseStore(repository ?? new ZLinkInMemoryLocationStore(time));
             var result = new RecoveryRequests
             {
                 Time = time,
                 Store = store,
-                Host = await DiscardedAuthorityHost.Start(store, time, logs: logs),
+                Host = await DiscardedAuthorityHost.Start(
+                    store,
+                    time,
+                    logs: logs,
+                    retention: retention
+                ),
             };
             var services = result.Host.Provider;
-            await services
-                .GetRequiredService<IZLinkSpotManager>()
-                .GetOrCreate(SpotId, "outage-execution")
-                .InMesh(Mesh)
-                .Async();
-            await services
-                .GetRequiredService<IZLinkActorManager>()
-                .Create(ActorId, "outage-actor")
-                .InMesh(Mesh)
-                .Async();
+            result.SpotAddress = (
+                await services
+                    .GetRequiredService<IZLinkSpotManager>()
+                    .GetOrCreate(SpotId, "outage-execution")
+                    .InMesh(Mesh)
+                    .Async()
+            ).Spot;
+            result.ActorAddress = Assert
+                .IsType<ZLinkActorCreateResult.Created>(
+                    await services
+                        .GetRequiredService<IZLinkActorManager>()
+                        .Create(ActorId, "outage-actor")
+                        .InMesh(Mesh)
+                        .Async()
+                )
+                .Actor;
             result.Spot = Assert.Single(result.Host.Runtime.GetSpotNodeRuntime(Mesh).Spots);
             Assert.True(result.Host.Runtime.TryGetActorState(ActorId, out var actor));
             result.Actor = actor;
             result._spotInstance = result.Spot.Spot;
             result._actorInstance = actor.Actor;
+            if (member)
+                await result.JoinAsync();
             await result.AssertAcceptedAsync();
             return result;
         }
+
+        /// <summary>Destroys the Actor and closes the Spot through their managers.</summary>
+        internal async Task EndObjectsAsync()
+        {
+            Assert.True(
+                await Host
+                    .Provider.GetRequiredService<IZLinkActorManager>()
+                    .DestroyAsync(ActorAddress)
+            );
+            Assert.True(
+                await Host.Provider.GetRequiredService<IZLinkSpotManager>().CloseAsync(SpotAddress)
+            );
+        }
+
+        internal async Task JoinAsync() =>
+            Assert.True(
+                (
+                    await Spot.JoinActorAsync(
+                        Actor.Actor!,
+                        ZLinkMessage.Empty,
+                        CancellationToken.None
+                    )
+                ).Accepted
+            );
+
+        internal ValueTask LeaveAsync() => ((IZLinkSpotContext)Spot).LeaveActorAsync(Actor.Actor!);
 
         internal async Task FailRenewalAsync()
         {
@@ -670,12 +1286,20 @@ public sealed partial class LocationRuntimeTests
             var current = Assert
                 .IsType<ZLinkAuthorityReadResult.Found>(await Store.ReadAuthorityAsync(key))
                 .Snapshot;
+            Assert.True(
+                ZLinkUserSpotAuthorityPayloadCodec.TryDecode(current.Payload.Span, out var spot)
+            );
             Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
                 await Store.CompareExchangeAuthorityAsync(
                     key,
                     current.StoreVersion,
                     new ZLinkAuthorityMutation.Put(
-                        current.Payload,
+                        ZLinkUserSpotAuthorityPayloadCodec.Encode(
+                            spot with
+                            {
+                                StableType = "written-by-another-host",
+                            }
+                        ),
                         ZLinkAuthorityGenerationTransition.Preserve,
                         null,
                         null
@@ -705,10 +1329,16 @@ public sealed partial class LocationRuntimeTests
             Assert.Equal(ZLinkObjectExecutionStatus.Allowed, Actor.ExecutionStatus);
             await RequestActorAsync("host");
             var direct = await RequestSpotAsync();
-            var relayed = await RequestActorAsync(
-                OutageExecutionActorRequestHandler.RelayPrefix + SpotId
-            );
-            Assert.Equal(direct.Count + 1, relayed.Count);
+            // A member runs on the Spot's own turn, so only an Actor outside it can relay.
+            if (!Spot.ContainsActor(ActorId))
+                Assert.Equal(
+                    direct.Count + 1,
+                    (
+                        await RequestActorAsync(
+                            OutageExecutionActorRequestHandler.RelayPrefix + SpotId
+                        )
+                    ).Count
+                );
             Assert.Same(_spotInstance, Spot.Spot);
             Assert.Same(_actorInstance, Actor.Actor);
         }

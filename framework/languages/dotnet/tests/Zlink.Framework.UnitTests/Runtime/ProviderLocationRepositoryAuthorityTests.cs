@@ -692,7 +692,16 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     null,
                     null
                 ),
-                _ => new ZLinkAuthorityMutation.Restore(snapshot.Payload, owner),
+                // Recovery compares the content, not only the version.
+                _ => new ZLinkAuthorityMutation.Restore(
+                    ZLinkActorAuthorityPayloadCodec.Encode(
+                        payload with
+                        {
+                            StableType = "written-by-another-host",
+                        }
+                    ),
+                    owner
+                ),
             };
             await store.CompareExchangeAuthorityAsync(
                 reservation.Key,

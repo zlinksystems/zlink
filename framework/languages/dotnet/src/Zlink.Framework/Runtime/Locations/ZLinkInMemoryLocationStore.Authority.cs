@@ -91,6 +91,8 @@ internal sealed partial class ZLinkInMemoryLocationStore
                     snapshot with
                     {
                         StoreNow = _time.GetUtcNow(),
+                        HasOpenAggregate =
+                            snapshot.Relocation is not null && IsAuthorityInPreparedAggregate(key),
                     }
                 );
             })

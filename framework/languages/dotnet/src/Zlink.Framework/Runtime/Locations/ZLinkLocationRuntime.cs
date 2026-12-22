@@ -105,9 +105,6 @@ internal sealed record ZLinkStoreOutageEpisode(
             }
         );
     }
-
-    internal TaskCompletionSource CaptureCompleted { get; } =
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
 
 internal sealed class ZLinkOwnerLeaseClaimRejectedException(ZLinkOwnerLeaseClaimResult result)
@@ -241,12 +238,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         var candidates = CaptureExecutions?.Invoke() ?? new HashSet<object>();
         var executions = new HashSet<object>();
         foreach (var spot in candidates.OfType<ZLinkSpotActivation>())
-            if (
-                !spot.IsDisposed
-                && !spot.HasCommittedClose
-                && !spot._serial.IsPreparing
-                && !spot.HasRelocationBarrier
-            )
+            if (IsSteadySpot(spot))
                 executions.Add(spot);
         foreach (var actor in candidates.OfType<ZLinkActorRuntimeState>())
             if (
@@ -256,6 +248,12 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                 executions.Add(actor);
         return executions;
     }
+
+    private static bool IsSteadySpot(ZLinkSpotActivation spot) =>
+        !spot.IsDisposed
+        && !spot.HasCommittedClose
+        && !spot._serial.IsPreparing
+        && !spot.HasRelocationBarrier;
 
     private static bool IsSteadyActor(ZLinkActorRuntimeState actor) =>
         actor.Actor is not null
@@ -1077,23 +1075,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                 catch (Exception exception)
                 {
                     if (readingOrRenewing)
-                    {
-                        var episode = await _lane
-                            .RunAsync(ObserveStoreOutageOnLane)
-                            .ConfigureAwait(false);
-                        if (episode is not null)
-                        {
-                            try
-                            {
-                                if (CaptureRecoveryAuthoritiesAsync is { } capture)
-                                    await capture(episode).ConfigureAwait(false);
-                            }
-                            finally
-                            {
-                                episode.CaptureCompleted.TrySetResult();
-                            }
-                        }
-                    }
+                        await _lane.RunAsync(ObserveStoreOutageOnLane).ConfigureAwait(false);
                     if (
                         (
                             exception is not OperationCanceledException
@@ -1164,7 +1146,20 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                     || leaseOperationStartedAt >= previous.Deadline.LeaseOperationStartedAt
                 )
                     _lastSuccessfulLease = new ZLinkSuccessfulOwnerLease(owner, deadline);
-                ScheduleOwnerDeadlinesOnLane();
+                // T runs from the last successful renewal request of the outage's token. A new
+                // claim keeps the original T, and a discarded outage stays discarded.
+                var outage = GetHealthSnapshot().StoreOutage;
+                if (
+                    renewingOwner == owner
+                    && outage is { Discarded: false }
+                    && outage.Owner == owner
+                )
+                    outage = outage with
+                    {
+                        LeaseOperationStartedAt = leaseOperationStartedAt,
+                        Lifetime = RetentionLifetime(deadline),
+                    };
+                ScheduleOwnerDeadlinesOnLane(outage, OwnerAdmissionRemaining());
                 return (owner, publish);
             })
             .ConfigureAwait(false);
@@ -1230,7 +1225,14 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         return true;
     }
 
-    private ZLinkStoreOutageEpisode? ObserveStoreOutageOnLane()
+    private TimeSpan RetentionLifetime(ZLinkOwnerAdmissionDeadline deadline) =>
+        _options.StoreOutageRetention
+            ? _options.OwnerLeaseTtl
+                + _options.OwnerLeaseFencingMargin
+                + _options.OwnerLeaseFencingMargin
+            : deadline.Lifetime;
+
+    private void ObserveStoreOutageOnLane()
     {
         if (
             _lastSuccessfulLease is not { } lease
@@ -1241,23 +1243,17 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                 )
             || Volatile.Read(ref _disposeState) != 0
         )
-            return null;
-        var lifetime = _options.StoreOutageRetention
-            ? _options.OwnerLeaseTtl
-                + _options.OwnerLeaseFencingMargin
-                + _options.OwnerLeaseFencingMargin
-            : lease.Deadline.Lifetime;
+            return;
         var episode = new ZLinkStoreOutageEpisode(
             _time.GetTimestamp(),
             lease.Deadline.LeaseOperationStartedAt,
-            lifetime,
+            RetentionLifetime(lease.Deadline),
             lease.Token
         )
         {
             Executions = CaptureSteadyExecutionsOnLane(),
         };
         ScheduleOwnerDeadlinesOnLane(episode, OwnerAdmissionRemaining());
-        return episode;
     }
 
     private void ScheduleOwnerDeadlinesOnLane() =>

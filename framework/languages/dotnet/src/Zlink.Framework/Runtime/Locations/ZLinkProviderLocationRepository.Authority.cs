@@ -3717,6 +3717,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             if (meta is null)
                 continue;
             var visibleVersion = found.Version;
+            var openAggregate = false;
             if (projectCommittedAggregate && meta.Participant is { } marker)
             {
                 var aggregate = await ReadAggregateAsync(
@@ -3740,6 +3741,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                                         $"Authority '{key.Value}' has no visible aggregate version."
                                     )
                             );
+                            openAggregate = true;
                             break;
                         case "aborted":
                             break;
@@ -3786,7 +3788,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 key,
                 meta,
                 found.Version,
-                Snapshot(meta, visibleVersion, found.StoreNow, meta.Payload)
+                Snapshot(meta, visibleVersion, found.StoreNow, meta.Payload, openAggregate)
             );
         }
         throw new IOException($"Authority '{key.Value}' changed continuously while it was read.");
@@ -4009,7 +4011,8 @@ internal sealed partial class ZLinkProviderLocationRepository
         AuthorityMeta meta,
         ZLinkStoreVersion version,
         DateTimeOffset now,
-        ReadOnlyMemory<byte> payload
+        ReadOnlyMemory<byte> payload,
+        bool hasOpenAggregate = false
     ) =>
         new(
             version.Value,
@@ -4026,6 +4029,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             Relocation = meta.Aggregate is { } aggregate
                 ? ZLinkAuthorityAggregateCodec.Read(aggregate)
                 : null,
+            HasOpenAggregate = hasOpenAggregate,
         };
 
     private static bool IsEligible(

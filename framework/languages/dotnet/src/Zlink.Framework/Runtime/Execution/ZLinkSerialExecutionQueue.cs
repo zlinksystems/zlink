@@ -1799,6 +1799,10 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         {
             // Selection already placed this item ahead of the unready prefix.
             // Preserve that decision when invocation pauses.
+            // A lifecycle continuation waits on this lane too, so a Close seal cannot hold back
+            // the turn that finishes the Close.
+            if (!item.ReservationHeld)
+                item.Lane = ZLinkSerialWorkLane.Application;
             _applicationQueue.InsertAfter(item, null);
             if (ReferenceEquals(_active, item))
             {

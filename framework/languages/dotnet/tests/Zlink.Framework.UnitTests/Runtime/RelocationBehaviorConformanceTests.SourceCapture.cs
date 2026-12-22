@@ -251,7 +251,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             );
     }
 
-    // Recovery keeps an object only while its recorded version is still the Store version.
+    // The next write of an object expects its recorded version to be the Store version.
     private static Task WaitForRecordedSpotAuthorityAsync(
         ZLinkFrameworkRuntime runtime,
         IZLinkLocationRepository repository,

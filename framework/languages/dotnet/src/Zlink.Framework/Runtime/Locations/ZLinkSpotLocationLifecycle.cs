@@ -255,8 +255,9 @@ internal sealed class ZLinkSpotLocationLifecycle(ZLinkLocationRuntime runtime)
 
     /// <summary>
     /// Records the snapshot that a confirmed authority write of this host left in the Store.
-    /// Recovery compares that exact version (location runtime §5.1), so every such write to a
-    /// tracked Spot is recorded, including one that completes after an outage was observed.
+    /// Recovery compares this record with the Store (location runtime §5.1), and the next write
+    /// expects its version, so every such write to a tracked Spot is recorded, including one that
+    /// completes after an outage was observed.
     /// StoreVersion is opaque and cannot be ordered: a writer awaits this call before its next
     /// write to the same Spot.
     /// </summary>
