@@ -329,8 +329,7 @@ void zlink::asio_engine_t::start_transport_handshake ()
         return;
     _transport_adapter.transport->async_handshake (
       handshake_type,
-      i_asio_transport::completion_callback_t (&asio_engine_t::on_handshake_callback, this,
-                                               &_handshake_handler_allocator));
+      i_asio_transport::completion_callback_t (&asio_engine_t::on_handshake_callback, this));
 }
 
 void zlink::asio_engine_t::on_transport_handshake (const boost::system::error_code &ec)

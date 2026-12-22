@@ -290,11 +290,11 @@ class asio_engine_t : public i_engine
     //  buffer; frames are parsed incrementally so a small buffer only costs
     //  extra reads.
     static const size_t handshake_read_buffer_size = 512;
-    //  Custom allocator slots wired directly into Boost.Asio via
-    //  asio_op_handler_t / completion_callback_t for all transports.
+    //  Operation memory wired directly into Boost.Asio via
+    //  asio_op_handler_t / completion_callback_t for all transports. The
+    //  transport handshake runs once per connection and keeps none.
     handler_allocator _read_handler_allocator;
     handler_allocator _write_handler_allocator;
-    handler_allocator _handshake_handler_allocator;
 
     struct transport_adapter_t
     {

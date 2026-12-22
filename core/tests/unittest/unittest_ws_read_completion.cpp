@@ -2,6 +2,7 @@
 
 #include "../testutil_unity.hpp"
 
+#include "transports/tcp/tcp_transport.hpp"
 #include "transports/ws/ws_transport.hpp"
 #include "transports/ws/ws_transport_common_internal.hpp"
 
@@ -22,8 +23,24 @@
 #include <cerrno>
 #include <functional>
 #include <memory>
+#include <new>
 #include <string>
 #include <vector>
+
+//  The tests run on one thread.
+static size_t heap_allocations = 0;
+
+void *operator new (size_t size_)
+{
+    ++heap_allocations;
+    void *const result = std::malloc (size_ ? size_ : 1);
+    if (!result)
+        throw std::bad_alloc ();
+    return result;
+}
+
+void operator delete (void *value_) noexcept { std::free (value_); }
+void operator delete (void *value_, size_t) noexcept { std::free (value_); }
 
 namespace
 {
@@ -488,6 +505,115 @@ close_result_t close_server_after_steps (MakeTransport make_transport_, size_t s
     return result;
 }
 
+//  One direction of a connection: writes a message and reads all of it, with
+//  the operation memory an engine gives each direction.
+struct one_way_t
+{
+    one_way_t (zlink::i_asio_transport &from_, zlink::i_asio_transport &to_) :
+        from (from_), to (to_), received (0), written (false)
+    {
+    }
+
+    static void on_write (void *ctx_, const error_t &ec_, size_t)
+    {
+        one_way_t *const self = static_cast<one_way_t *> (ctx_);
+        self->error = self->error ? self->error : ec_;
+        self->written = true;
+    }
+
+    static void on_read (void *ctx_, const error_t &ec_, size_t bytes_)
+    {
+        one_way_t *const self = static_cast<one_way_t *> (ctx_);
+        self->error = self->error ? self->error : ec_;
+        self->received += bytes_;
+        if (!ec_ && self->received < sizeof (self->output))
+            self->read ();
+    }
+
+    void read ()
+    {
+        to.async_read_some (
+          input, sizeof (input),
+          zlink::i_asio_transport::completion_callback_t (&on_read, this, &read_memory));
+    }
+
+    void start ()
+    {
+        received = 0;
+        written = false;
+        read ();
+        from.async_write_some (
+          output, sizeof (output),
+          zlink::i_asio_transport::completion_callback_t (&on_write, this, &write_memory));
+    }
+
+    bool finished () const { return error || (written && received == sizeof (output)); }
+
+    zlink::i_asio_transport &from, &to;
+    zlink::handler_allocator read_memory, write_memory;
+    unsigned char output[64] = {}, input[256];
+    size_t received;
+    bool written;
+    error_t error;
+};
+
+template <typename MakeTransport>
+void assert_settled_io_does_not_allocate (MakeTransport make_transport_, bool handshake_)
+{
+    net::io_context io;
+    const auto server = make_transport_ (true);
+    const auto client = make_transport_ (false);
+    {
+        net::io_context connect_io;
+        common::socket_t server_socket (connect_io), client_socket (connect_io);
+        connect_pair (server_socket, client_socket, connect_io);
+        TEST_ASSERT_TRUE (server->open (io, server_socket.release ()));
+        TEST_ASSERT_TRUE (client->open (io, client_socket.release ()));
+    }
+    if (handshake_) {
+        completion_t server_done, client_done;
+        client->async_handshake (0, client_done.callback ());
+        server->async_handshake (1, server_done.callback ());
+        while ((!server_done.count || !client_done.count) && io.run_one ()) {
+        }
+        TEST_ASSERT_FALSE (server_done.error);
+        TEST_ASSERT_FALSE (client_done.error);
+    }
+
+    //  A WebSocket client masks its payload, so the two directions run
+    //  different operations.
+    one_way_t request (*client, *server), reply (*server, *client);
+    const auto run_rounds = [&] (size_t rounds_) {
+        for (size_t i = 0; i != rounds_; ++i) {
+            io.restart ();
+            request.start ();
+            reply.start ();
+            while (!(request.finished () && reply.finished ()) && io.run_one ()) {
+            }
+            TEST_ASSERT_TRUE (request.finished () && reply.finished ());
+            TEST_ASSERT_FALSE (request.error);
+            TEST_ASSERT_FALSE (reply.error);
+        }
+    };
+    run_rounds (16);
+    heap_allocations = 0;
+    run_rounds (256);
+    TEST_ASSERT_EQUAL_UINT64 (0, heap_allocations);
+
+    server->close ();
+    client->close ();
+    io.restart ();
+    io.run ();
+}
+
+void test_settled_tcp_and_ws_io_does_not_allocate ()
+{
+    assert_settled_io_does_not_allocate (
+      [] (bool) { return std::make_unique<zlink::tcp_transport_t> (); }, false);
+    assert_settled_io_does_not_allocate (
+      [] (bool) { return std::make_unique<zlink::ws_transport_t> (); }, true);
+}
+
 void test_ws_close_rejects_io_at_every_handshake_step ()
 {
     size_t steps = 0;
@@ -556,6 +682,23 @@ void test_wss_close_rejects_io_at_every_handshake_step ()
         previous_error = result.error;
     }
     TEST_ASSERT_TRUE (websocket_stage_seen);
+}
+
+void test_settled_tls_and_wss_io_does_not_allocate ()
+{
+    tls12_contexts_t contexts;
+    assert_settled_io_does_not_allocate (
+      [&] (bool server_) {
+          return std::make_unique<zlink::ssl_transport_t> (server_ ? contexts.server
+                                                                   : contexts.client);
+      },
+      true);
+    assert_settled_io_does_not_allocate (
+      [&] (bool server_) {
+          return std::make_unique<zlink::wss_transport_t> (server_ ? contexts.server
+                                                                   : contexts.client);
+      },
+      true);
 }
 
 void test_wss_buffered_reads_yield_at_quantum ()
@@ -633,8 +776,10 @@ int main ()
     RUN_SELECTED (test_pending_lower_read_cancels_after_turn_returns);
     RUN_SELECTED (test_buffered_reads_stop_until_resubmitted);
     RUN_SELECTED (test_ws_close_rejects_io_at_every_handshake_step);
+    RUN_SELECTED (test_settled_tcp_and_ws_io_does_not_allocate);
 #if defined ZLINK_HAVE_ASIO_WSS
     RUN_SELECTED (test_wss_buffered_reads_yield_at_quantum);
+    RUN_SELECTED (test_settled_tls_and_wss_io_does_not_allocate);
     RUN_SELECTED (test_ssl_close_rejects_io_at_every_handshake_step);
     RUN_SELECTED (test_wss_close_rejects_io_at_every_handshake_step);
 #endif
