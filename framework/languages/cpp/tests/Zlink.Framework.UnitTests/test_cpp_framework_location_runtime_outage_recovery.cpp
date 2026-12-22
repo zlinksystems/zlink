@@ -7,6 +7,7 @@
 #include "../support/manual_deadlines.hpp"
 #include "../support/allocation_counter.hpp"
 #include "../support/manual_internal_scheduler.hpp"
+#include "../support/spot_authority_fixture.hpp"
 
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/locations/authority_aggregate_relocation.hpp"
@@ -398,66 +399,105 @@ TEST_P (StoreOutageRetention, ReviewMembershipCasDoesNotAcceptSupersedingFence)
 
 using execution_status_t = serial_execution_queue_t::execution_status_t;
 
-// One Ready Actor with its Store record, object record and execution queue.
-struct recovery_actor_t
+// Publishes a node that can host the Actors and User Spots of these cases.
+mesh_node_descriptor_t publish_recovery_node (location_repository_t &store,
+                                              const std::string &id,
+                                              const location_owner_token_t &token)
 {
-    recovery_actor_t (location_repository_t &store,
-                      location_runtime_t &runtime,
-                      std::string id,
-                      monotonic_time ready_at) :
-        store (store), runtime (runtime), id (std::move (id)), key (actor_authority_key (this->id))
+    mesh_node_descriptor_t descriptor;
+    descriptor.mesh_name = "recovery-mesh";
+    descriptor.rid = zlink::routing_id_t::from ("node-" + id);
+    descriptor.lifecycle_generation = 1;
+    descriptor.descriptor_revision = 1;
+    descriptor.endpoint = "tcp://127.0.0.1:7001";
+    descriptor.owner_id = token.owner_id;
+    descriptor.lease_generation = token.lease_generation;
+    descriptor.object_role = object_role_t::server;
+    descriptor.security_identity = "default";
+    descriptor.state = framework_runtime_state_t::serving;
+    descriptor.object_capabilities = {
+      {placement_object_kind_t::actor, "player", maintenance_policy_kind_t::snapshot, true, 0},
+      {placement_object_kind_t::user_spot, "room", maintenance_policy_kind_t::snapshot, true, 10}};
+    descriptor.capacity.actors.limit = 10;
+    descriptor.capacity.spots.limit = 10;
+    descriptor.capacity.spot_types.push_back (
+      {placement_object_kind_t::user_spot, "room", {0, 0, 10}});
+    EXPECT_EQ (location_write_status_t::stored,
+               store.update_mesh_node (descriptor, location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status);
+    return descriptor;
+}
+
+object_creation_target_t recovery_target (const mesh_node_descriptor_t &descriptor,
+                                          const location_owner_token_t &token)
+{
+    return {descriptor.mesh_name, node_rid_t::from_string (descriptor.rid.to_string ()),
+            descriptor.lifecycle_generation, token};
+}
+
+// One Ready Actor or User Spot with its Store record, object record and execution queue. An Actor
+// is in the Entry Spot, or in the given User Spot on the same node.
+struct recovery_object_t
+{
+    recovery_object_t (location_repository_t &store,
+                       location_runtime_t &runtime,
+                       std::string id,
+                       monotonic_time ready_at,
+                       placement_object_kind_t kind = placement_object_kind_t::actor,
+                       const recovery_object_t *room = nullptr) :
+        store (store),
+        runtime (runtime),
+        id (std::move (id)),
+        key (kind == placement_object_kind_t::actor ? actor_authority_key (this->id)
+                                                    : spot_authority_key (this->id))
     {
+        const bool actor = kind == placement_object_kind_t::actor;
+        const std::string type = actor ? "player" : "room";
         const auto token = *lease_access::snapshot (runtime)->token;
-        descriptor.mesh_name = "recovery-mesh";
-        descriptor.rid = zlink::routing_id_t::from ("node-" + this->id);
-        descriptor.lifecycle_generation = 1;
-        descriptor.descriptor_revision = 1;
-        descriptor.endpoint = "tcp://127.0.0.1:7001";
-        descriptor.owner_id = token.owner_id;
-        descriptor.lease_generation = token.lease_generation;
-        descriptor.object_role = object_role_t::server;
-        descriptor.security_identity = "default";
-        descriptor.state = framework_runtime_state_t::serving;
-        descriptor.object_capabilities = {
-          {placement_object_kind_t::actor, "player", maintenance_policy_kind_t::snapshot, true, 0}};
-        descriptor.capacity.actors.limit = 10;
-        EXPECT_EQ (location_write_status_t::stored,
-                   store.update_mesh_node (descriptor, location_write_intent_t::new_claim)
-                     .result ()
-                     .value ()
-                     .status);
-        const auto node_rid = node_rid_t::from_string (descriptor.rid.to_string ());
+        descriptor = room ? room->descriptor : publish_recovery_node (store, this->id, token);
         object_reserve_request_t request;
-        request.key = {placement_object_kind_t::actor, this->id};
-        request.intent.stable_type = "player";
-        request.target = {descriptor.mesh_name, node_rid, 1, token};
-        request.creating_payload = {std::byte{0}};
-        request.capacity_bundle.actor_slots = 1;
+        request.key = {kind, this->id};
+        request.intent.stable_type = type;
+        request.target = recovery_target (descriptor, token);
+        if (actor) {
+            request.creating_payload = {std::byte{0}};
+            request.capacity_bundle.actor_slots = 1;
+        } else {
+            request.creating_payload = test::spot_authority_fixture (request, true);
+            request.capacity_bundle.spot_slots = 1;
+            request.capacity_bundle.spot_type = spot_type_capacity_delta_t{kind, type, 1};
+        }
         const auto reservation =
           std::get<object_reserved_t> (store.reserve (request).result ().value ());
         payload = {.state = actor_authority_state_t::ready,
                    .stable_type = "player",
                    .actor_id = this->id,
-                   .current_spot_id = "entry",
-                   .current_spot_generation = 1,
-                   .current_spot_kind = actor_authority_spot_kind_t::entry,
+                   .current_spot_id = room ? room->id : "entry",
+                   .current_spot_generation = room ? room->object.object_generation : 1,
+                   .current_spot_kind =
+                     room ? actor_authority_spot_kind_t::user : actor_authority_spot_kind_t::entry,
                    .owner_id = token.owner_id,
                    .owner_lease_generation = static_cast<std::uint64_t> (token.lease_generation),
                    .mesh_name = descriptor.mesh_name,
-                   .node_rid = node_rid,
+                   .node_rid = request.target.node_rid,
                    .node_generation = 1};
         const auto ready = std::get<object_committed_t> (
-          store.commit ({request.key, reservation.fence, encode_actor_authority_payload (payload)})
+          store
+            .commit ({request.key, reservation.fence,
+                      actor ? encode_actor_authority_payload (payload)
+                            : test::spot_authority_fixture (request, false)})
             .result ()
             .value ());
-        object = {stateful::object_kind_t::actor,
+        object = {actor ? stateful::object_kind_t::actor : stateful::object_kind_t::user_spot,
                   this->id,
                   reservation.fence.object_generation,
                   reservation.fence.authority_owner_generation,
                   descriptor.mesh_name,
                   descriptor.rid.to_string ()};
         const auto created =
-          objects->begin_reserved_object_async (object, "player", {}).result ().value ();
+          objects->begin_reserved_object_async (object, type, {}).result ().value ();
         EXPECT_EQ (stateful::stateful_error_t::none, created.error);
         EXPECT_EQ (stateful::stateful_error_t::none, objects->commit_create (created.attempt));
         queue->set_execution_policy (runtime.execution_policy ());
@@ -466,15 +506,16 @@ struct recovery_actor_t
           ->confirm_location_ready (object, ready.ready, queue->ready_confirmation (), ready_at)
           .result ()
           .value ();
-        lease_access::publisher (runtime, [this] (auto intent, auto, auto) {
-            const auto owner = this->runtime.descriptor_publication_owner ().value ();
-            descriptor.lease_generation = owner.lease_generation;
-            ++descriptor.descriptor_revision;
-            const auto written =
-              this->store.update_mesh_node (descriptor, intent).result ().value ();
-            return task_t<bool> (
-              result_t<bool>::success (written.status == location_write_status_t::stored));
-        });
+        if (!room)
+            lease_access::publisher (runtime, [this] (auto intent, auto, auto) {
+                const auto owner = this->runtime.descriptor_publication_owner ().value ();
+                descriptor.lease_generation = owner.lease_generation;
+                ++descriptor.descriptor_revision;
+                const auto written =
+                  this->store.update_mesh_node (descriptor, intent).result ().value ();
+                return task_t<bool> (
+                  result_t<bool>::success (written.status == location_write_status_t::stored));
+            });
         runtime
           .on_execution_discard (
             [queue = queue] (auto admission) {
@@ -492,7 +533,7 @@ struct recovery_actor_t
         scheduler.run_all ();
     }
 
-    ~recovery_actor_t ()
+    ~recovery_object_t ()
     {
         queue->cancel_pending ();
         scheduler.run_all ();
@@ -538,6 +579,56 @@ struct recovery_actor_t
         return objects->exchange_location_record (object, {}, {}).result ().value ().value ();
     }
 
+    // The payload that the object has after it moved to the target.
+    std::vector<std::byte> payload_on (const object_creation_target_t &target) const
+    {
+        if (object.kind != stateful::object_kind_t::actor)
+            return test::spot_authority_fixture ({placement_object_kind_t::user_spot, id}, "room",
+                                                 target, false);
+        auto moved = payload;
+        moved.owner_id = target.owner.owner_id;
+        moved.owner_lease_generation = static_cast<std::uint64_t> (target.owner.lease_generation);
+        moved.mesh_name = target.mesh_name;
+        moved.node_rid = target.node_rid;
+        moved.node_generation = target.node_lifecycle_generation;
+        return encode_actor_authority_payload (moved);
+    }
+
+    // Writes the relocation phase that a coordinator keeps on the record. A target belongs to
+    // the phases from Prepared on.
+    authority_snapshot_t mark_relocation (const std::string &phase,
+                                          const object_creation_target_t *target = nullptr)
+    {
+        namespace codec = authority_aggregate_codec;
+        const auto before = stored ();
+        const auto fence = [] (const zlink::routing_id_t &rid,
+                               const location_owner_token_t &owner) {
+            return codec::json_t{{"nodeRid", rid.to_hex ()},
+                                 {"nodeGeneration", "1"},
+                                 {"ownerId", owner.owner_id},
+                                 {"ownerLeaseGeneration", std::to_string (owner.lease_generation)}};
+        };
+        const auto source = fence (descriptor.rid, before.owner);
+        auto coordinator = source;
+        coordinator["expectedStoreVersion"] = before.store_version;
+        codec::json_t moving_to = nullptr;
+        if (target) {
+            moving_to = fence (zlink::routing_id_t::from (std::string (target->node_rid.value ())),
+                               target->owner);
+            moving_to["attemptGeneration"] = "1";
+        }
+        authority_put_t put{before.payload};
+        put.replace_aggregate =
+          codec::replace (before.aggregate, {{"relocationId", codec::wire_uuid (31, 7)},
+                                             {"phase", phase},
+                                             {"source", source},
+                                             {"target", moving_to},
+                                             {"coordinator", coordinator},
+                                             {"sourceInventorySha256", std::string (64, 'a')},
+                                             {"applicationVersion", "1"}});
+        return write (std::move (put));
+    }
+
     authority_snapshot_t write (authority_put_t put)
     {
         return std::get<authority_stored_t> (
@@ -568,7 +659,7 @@ struct held_confirmation_t
     held_confirmation_t (outage_memory_t &memory,
                          outage_provider_t &provider,
                          bool use_provider,
-                         const recovery_actor_t &actor) :
+                         const recovery_object_t &actor) :
         memory (memory),
         provider (provider),
         use_provider (use_provider),
@@ -632,7 +723,7 @@ TEST_P (StoreOutageRetention, RecoveryBeforeAdmissionDeadlineAcceptsRequestsWhil
         location_runtime_t runtime (store (), options, id);
         lease_access::clock (runtime, [&] { return clock_now.load (); });
         claim (runtime);
-        recovery_actor_t actor (store (), runtime, id, clock_now.load ());
+        recovery_object_t actor (store (), runtime, id, clock_now.load ());
         advance (5s);
         lease_access::communication_failure (runtime);
         const auto episode = lease_access::snapshot (runtime)->outage;
@@ -678,7 +769,7 @@ TEST_P (StoreOutageRetention, RecoveryAdmissionDeadlinePassingWhileConfirmingClo
             location_runtime_t runtime (store (), options, id);
             lease_access::clock (runtime, [&] { return clock_now.load (); });
             claim (runtime);
-            recovery_actor_t actor (store (), runtime, id, clock_now.load ());
+            recovery_object_t actor (store (), runtime, id, clock_now.load ());
             advance (5s);
             lease_access::communication_failure (runtime);
             const auto episode = lease_access::snapshot (runtime)->outage;
@@ -728,7 +819,7 @@ TEST_P (StoreOutageRetention, RecoveryAfterAdmissionDeadlineWithSameTokenClosesU
         location_runtime_t runtime (store (), options, id);
         lease_access::clock (runtime, [&] { return clock_now.load (); });
         claim (runtime);
-        recovery_actor_t actor (store (), runtime, id, clock_now.load ());
+        recovery_object_t actor (store (), runtime, id, clock_now.load ());
         advance (5s);
         lease_access::communication_failure (runtime);
         const auto episode = lease_access::snapshot (runtime)->outage;
@@ -756,7 +847,7 @@ TEST_P (StoreOutageRetention, RecoveryDelayedDeadlineCallbackDoesNotCloseARenewe
     location_runtime_t runtime (store (), options, "delayed-expiry");
     lease_access::clock (runtime, [&] { return clock_now.load (); });
     claim (runtime);
-    recovery_actor_t actor (store (), runtime, "delayed-expiry", clock_now.load ());
+    recovery_object_t actor (store (), runtime, "delayed-expiry", clock_now.load ());
     advance (5s);
     lease_access::communication_failure (runtime);
     const auto episode = lease_access::snapshot (runtime)->outage;
@@ -786,7 +877,7 @@ TEST_P (StoreOutageRetention, RecoveryRetentionEndsFromTheLastSuccessfulRenewalR
         lease_access::clock (runtime, [&] { return clock_now.load (); });
         claim (runtime);
         const auto initial = lease_access::snapshot (runtime);
-        recovery_actor_t actor (store (), runtime, id, clock_now.load ());
+        recovery_object_t actor (store (), runtime, id, clock_now.load ());
         advance (5s);
         lease_access::communication_failure (runtime);
         const auto episode = lease_access::snapshot (runtime)->outage;
@@ -876,7 +967,7 @@ TEST_P (StoreOutageRetention, RecoveryKeepsUnchangedContentAndRemembersItsNewSto
         location_runtime_t runtime (store (), options, id);
         lease_access::clock (runtime, [&] { return clock_now.load (); });
         claim (runtime);
-        recovery_actor_t actor (store (), runtime, id, clock_now.load ());
+        recovery_object_t actor (store (), runtime, id, clock_now.load ());
         advance (5s);
         lease_access::communication_failure (runtime);
         auto episode = lease_access::snapshot (runtime)->outage;
@@ -923,7 +1014,7 @@ TEST_P (StoreOutageRetention, RecoveryBeforeAdmissionDeadlineDiscardsOnlyChanged
         location_runtime_t runtime (store (), options, id);
         lease_access::clock (runtime, [&] { return clock_now.load (); });
         claim (runtime);
-        recovery_actor_t actor (store (), runtime, id, clock_now.load ());
+        recovery_object_t actor (store (), runtime, id, clock_now.load ());
         advance (5s);
         lease_access::communication_failure (runtime);
         const auto episode = lease_access::snapshot (runtime)->outage;
@@ -954,7 +1045,7 @@ TEST_P (StoreOutageRetention, RecoveryOwnWriteWhileConfirmingKeepsTheActor)
         location_runtime_t runtime (store (), options, id);
         lease_access::clock (runtime, [&] { return clock_now.load (); });
         claim (runtime);
-        recovery_actor_t actor (store (), runtime, id, clock_now.load ());
+        recovery_object_t actor (store (), runtime, id, clock_now.load ());
         advance (5s);
         lease_access::communication_failure (runtime);
         const auto episode = lease_access::snapshot (runtime)->outage;
@@ -983,44 +1074,20 @@ TEST_P (StoreOutageRetention, RecoveryOwnWriteWhileConfirmingKeepsTheActor)
 
 TEST_P (StoreOutageRetention, RecoveryLeavesARelocatingRecordToItsRelocation)
 {
-    namespace codec = authority_aggregate_codec;
     options.store_outage_retention = true;
     for (const bool expired : {false, true})
-        for (const std::string phase : {"preparing", "prepared"}) {
+        for (const std::string phase : {"preparing", "captured"}) {
             SCOPED_TRACE (::testing::Message () << "expired=" << expired << " phase=" << phase);
             const auto id = "relocating-" + phase + std::to_string (expired);
             location_runtime_t runtime (store (), options, id);
             lease_access::clock (runtime, [&] { return clock_now.load (); });
             claim (runtime);
-            recovery_actor_t actor (store (), runtime, id, clock_now.load ());
+            recovery_object_t actor (store (), runtime, id, clock_now.load ());
             advance (5s);
             lease_access::communication_failure (runtime);
             const auto episode = lease_access::snapshot (runtime)->outage;
             const auto before = actor.remembered ();
-            const codec::json_t source{
-              {"nodeRid", actor.descriptor.rid.to_hex ()},
-              {"nodeGeneration", "1"},
-              {"ownerId", before.owner.owner_id},
-              {"ownerLeaseGeneration", std::to_string (before.owner.lease_generation)}};
-            auto coordinator = source;
-            coordinator["expectedStoreVersion"] = before.store_version;
-            codec::json_t target = nullptr;
-            if (phase == "prepared") {
-                target = source;
-                target["nodeRid"] = zlink::routing_id_t::from ("relocation-target").to_hex ();
-                target["ownerId"] = "relocation-target-owner";
-                target["attemptGeneration"] = "1";
-            }
-            authority_put_t relocating{before.payload};
-            relocating.replace_aggregate =
-              codec::replace (before.aggregate, {{"relocationId", codec::wire_uuid (31, 7)},
-                                                 {"phase", phase},
-                                                 {"source", source},
-                                                 {"target", target},
-                                                 {"coordinator", coordinator},
-                                                 {"sourceInventorySha256", std::string (64, 'a')},
-                                                 {"applicationVersion", "1"}});
-            actor.write (std::move (relocating));
+            actor.mark_relocation (phase);
             if (expired)
                 move_to (*lease_access::snapshot (runtime)->admission_deadline);
             else
@@ -1043,6 +1110,150 @@ TEST_P (StoreOutageRetention, RecoveryLeavesARelocatingRecordToItsRelocation)
             EXPECT_EQ ("accepted", actor.request ());
             EXPECT_EQ (settled.store_version, actor.remembered ().store_version);
         }
+}
+
+// Prepares the move of a User Spot and its member Actor to another host, as a target host does.
+aggregate_fence_t prepare_spot_relocation (location_repository_t &store,
+                                           recovery_object_t &room,
+                                           recovery_object_t &member,
+                                           bool member_marked,
+                                           unsigned char aggregate)
+{
+    const auto target_id = "target-" + room.id;
+    const auto token =
+      std::get<owner_lease_claimed_t> (store.claim_owner_lease (target_id, 30s).result ().value ())
+        .token;
+    const auto target = recovery_target (publish_recovery_node (store, target_id, token), token);
+    room.mark_relocation ("prepared", &target);
+    if (member_marked)
+        member.mark_relocation ("prepared", &target);
+    aggregate_prepare_request_t request;
+    request.aggregate_id.value[15] = std::byte{aggregate};
+    request.aggregate_generation = 1;
+    // Participants are in the order of their keys: Actors precede Spots.
+    for (const auto *object : {&member, &room})
+        request.participants.push_back ({object->key,
+                                         object->stored ().store_version,
+                                         authority_generation_transition_t::new_owner,
+                                         object->payload_on (target),
+                                         {}});
+    request.target_descriptor = {
+      target.mesh_name, zlink::routing_id_t::from (std::string (target.node_rid.value ()))};
+    request.target_descriptor_lifecycle_generation = target.node_lifecycle_generation;
+    request.target_owner = token;
+    request.capacity_bundle.actor_slots = 1;
+    request.capacity_bundle.spot_slots = 1;
+    request.capacity_bundle.spot_type =
+      spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1};
+    return std::get<aggregate_prepared_t> (
+             store.prepare_aggregate (std::move (request)).result ().value ())
+      .fence;
+}
+
+TEST_P (StoreOutageRetention, RecoveryKeepsObjectsOfASpotRelocationAbortedAfterPrepared)
+{
+    options.store_outage_retention = true;
+    // Each bit is one choice, so every combination runs once.
+    for (unsigned char choice = 0; choice != 16; ++choice) {
+        const bool expired = choice & 1;
+        const bool aborted_before_recovery = choice & 2;
+        const bool aggregate_deleted = choice & 4;
+        const bool member_marked = choice & 8;
+        SCOPED_TRACE (::testing::Message ()
+                      << "expired=" << expired << " aborted_before_recovery="
+                      << aborted_before_recovery << " aggregate_deleted=" << aggregate_deleted
+                      << " member_marked=" << member_marked);
+        const auto id = "aborted-" + std::to_string (choice);
+        location_runtime_t runtime (store (), options, id);
+        lease_access::clock (runtime, [&] { return clock_now.load (); });
+        claim (runtime);
+        recovery_object_t room (store (), runtime, id + "-room", clock_now.load (),
+                                placement_object_kind_t::user_spot);
+        recovery_object_t member (store (), runtime, id + "-member", clock_now.load (),
+                                  placement_object_kind_t::actor, &room);
+        const std::array objects{&room, &member};
+        advance (5s);
+        lease_access::communication_failure (runtime);
+        const auto episode = lease_access::snapshot (runtime)->outage;
+        const auto fence = prepare_spot_relocation (store (), room, member, member_marked,
+                                                    static_cast<unsigned char> (choice + 1));
+        const auto renew = [&] {
+            lease_access::heartbeat (runtime, clock_now.load ());
+            return room.confirmation_settled () && member.confirmation_settled ();
+        };
+        const auto abort_relocation = [&] {
+            EXPECT_EQ (aggregate_abort_result_t::aborted,
+                       store ().abort_aggregate (fence).result ().value ());
+            if (aggregate_deleted)
+                EXPECT_TRUE (store ().delete_relocation_inventory (fence).result ().value ());
+            // The abort ends the aggregate, but it leaves the phase on the record.
+            const auto left = room.stored ();
+            EXPECT_FALSE (left.open_aggregate);
+            ASSERT_TRUE (left.aggregate && left.aggregate->relocation);
+            EXPECT_EQ ("prepared", left.aggregate->relocation->phase);
+            EXPECT_FALSE (member.stored ().open_aggregate);
+        };
+        if (aborted_before_recovery)
+            ASSERT_NO_FATAL_FAILURE (abort_relocation ());
+        if (expired)
+            move_to (*lease_access::snapshot (runtime)->admission_deadline);
+        else
+            advance (1s);
+        ASSERT_TRUE (renew ());
+        if (!aborted_before_recovery) {
+            // The open aggregate decides who owns the objects: they are neither opened nor lost.
+            EXPECT_EQ (episode, lease_access::snapshot (runtime)->outage);
+            for (auto *object : objects) {
+                EXPECT_TRUE (object->stored ().open_aggregate) << object->id;
+                EXPECT_TRUE (object->queue->execution_unconfirmed ()) << object->id;
+                EXPECT_EQ (expired ? "ShuttingDown" : "accepted", object->request ()) << object->id;
+            }
+            ASSERT_NO_FATAL_FAILURE (abort_relocation ());
+            advance (options.owner_lease_renew_interval);
+            ASSERT_TRUE (renew ());
+        }
+        ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+        EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
+        for (auto *object : objects) {
+            EXPECT_FALSE (object->queue->execution_unconfirmed ()) << object->id;
+            EXPECT_EQ ("accepted", object->request ()) << object->id;
+            EXPECT_EQ (object->stored ().store_version, object->remembered ().store_version)
+              << object->id;
+        }
+    }
+}
+
+TEST_P (StoreOutageRetention, RecoveryDoesNotConfirmAnActorWhoseOwnMoveStarted)
+{
+    options.store_outage_retention = true;
+    location_runtime_t runtime (store (), options, "own-move");
+    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    claim (runtime);
+    recovery_object_t actor (store (), runtime, "own-move", clock_now.load ());
+    advance (5s);
+    lease_access::communication_failure (runtime);
+    const auto episode = lease_access::snapshot (runtime)->outage;
+    move_to (*lease_access::snapshot (runtime)->admission_deadline);
+    held_confirmation_t confirmation (memory, provider, GetParam (), actor);
+    lease_access::heartbeat (runtime, clock_now.load ());
+    ASSERT_TRUE (confirmation.entered ());
+
+    const stateful::object_ref_t elsewhere{
+      stateful::object_kind_t::user_spot, "elsewhere", 1, 1, "recovery-mesh", "another-node"};
+    const auto [error, move] =
+      actor.objects->begin_remote_membership_move_async (actor.object, elsewhere)
+        .result ()
+        .value ();
+    ASSERT_EQ (stateful::stateful_error_t::none, error);
+    const auto target = recovery_target (actor.descriptor, actor.stored ().owner);
+    actor.mark_relocation ("prepared", &target);
+    confirmation.release ();
+    ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+    // The late read neither proves the Actor Ready nor ends its execution.
+    EXPECT_FALSE (actor.queue->execution_ready_at ());
+    EXPECT_NE (execution_status_t::ownership_lost, actor.status ());
+    EXPECT_EQ (stateful::stateful_error_t::none,
+               actor.objects->abort_membership_move_async (move).result ().value ());
 }
 
 TEST_P (StoreOutageRetention, RecoveryBeforeAdmissionDeadlineKeepsAnActorThatJoinsWhileConfirming)

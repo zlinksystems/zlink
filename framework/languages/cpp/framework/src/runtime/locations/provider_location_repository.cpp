@@ -864,6 +864,8 @@ provider_location_repository_t::compare_exchange_authority_core (
               authority_deleted_t{snapshot.store_version, applied->store_now}};
         }
         snapshot.store_now = applied->store_now;
+        // Any other write of a participant aborted its aggregate.
+        snapshot.open_aggregate = replaces_attempt;
         if (!replaces_attempt)
             snapshot.store_version = version_of (*applied, row_key);
         co_return authority_compare_exchange_result_t{authority_stored_t{std::move (snapshot)}};
@@ -2264,6 +2266,7 @@ provider_location_repository_t::project_authority_async (const store_key_t &auth
     if (status == aggregate_status::preparing || status == aggregate_status::prepared) {
         snapshot.store_version =
           record.at (location_record_fields::visibleStoreVersion).get<std::string> ();
+        snapshot.open_aggregate = true;
         co_return resolved_authority_t{
           std::move (snapshot),
           stored_aggregate_t{std::move (key), found->value.version, std::move (state)},

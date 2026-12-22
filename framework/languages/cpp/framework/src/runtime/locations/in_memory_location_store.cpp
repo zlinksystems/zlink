@@ -477,6 +477,7 @@ in_memory_location_repository_t::read_authority_core (authority_key_t key,
             return completed (authority_read_result_t{authority_missing_t{now}});
         auto snapshot = found->second;
         snapshot.store_now = now;
+        snapshot.open_aggregate = authority_mutation_locked_on_lane (key.value);
         return completed (authority_read_result_t{std::move (snapshot)});
     });
 }
@@ -710,8 +711,11 @@ in_memory_location_repository_t::list_authorities (std::string prefix,
             authority_scan_state_t state;
             state.created_at = now;
             for (const auto &[authority_key, snapshot] : _authorities) {
-                if (authority_key.starts_with (prefix))
-                    state.entries.push_back ({{authority_key}, snapshot});
+                if (!authority_key.starts_with (prefix))
+                    continue;
+                state.entries.push_back ({{authority_key}, snapshot});
+                state.entries.back ().snapshot.open_aggregate =
+                  authority_mutation_locked_on_lane (authority_key);
             }
             _authority_scans.emplace (scan_id, std::move (state));
         }

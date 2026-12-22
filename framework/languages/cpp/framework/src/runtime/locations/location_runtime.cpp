@@ -1207,9 +1207,16 @@ location_runtime_t::confirm_same_token (location_runtime_t *runtime,
             co_return detail::propagate_failure<authority_read_result_t> (
               read, "Location recovery authority read failed");
         const auto *stored = std::get_if<authority_snapshot_t> (&read.value ());
-        // The relocation settles this record. The next renewal confirms the object again.
-        if (stored && stored->aggregate && stored->aggregate->relocation
-            && authority_aggregate_codec::source_precommit (stored->aggregate->relocation->phase))
+        // A relocation in progress settles this record. The next renewal confirms the object again.
+        // Prepared alone does not count, because an aborted aggregate leaves it on the record. An
+        // object whose own relocation runs on this host has already withdrawn this confirmation.
+        const auto *relocation = stored && stored->aggregate && stored->aggregate->relocation
+                                   ? &*stored->aggregate->relocation
+                                   : nullptr;
+        if (stored
+            && (stored->open_aggregate
+                || (relocation && relocation->phase != "prepared"
+                    && authority_aggregate_codec::source_precommit (relocation->phase))))
             co_return result_t<authority_read_result_t>::failure (
               framework_error_kind_t::unavailable, "Location authority relocation is in progress");
         const bool same = stored && recorded.same_content (*stored);

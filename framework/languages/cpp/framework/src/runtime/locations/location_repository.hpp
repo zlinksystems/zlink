@@ -140,6 +140,9 @@ struct authority_snapshot_t
     placement_allocation_t allocation;
     std::optional<pending_object_creation_t> pending_creation;
     std::shared_ptr<const authority_aggregate_t> aggregate{};
+    // The aggregate that names this record was still preparing or prepared. The Store derives it
+    // on every read; it is not part of the record.
+    bool open_aggregate = false;
 
     bool same_incarnation (const authority_snapshot_t &other) const
     {
