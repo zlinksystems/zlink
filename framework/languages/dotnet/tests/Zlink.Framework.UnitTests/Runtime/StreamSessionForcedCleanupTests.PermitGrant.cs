@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Streams;
@@ -78,6 +79,92 @@ public sealed partial class StreamSessionForcedCleanupTests
         }
         finally
         {
+            await node.DisposeAsync();
+            await runner.StopAsync();
+        }
+    }
+
+    // Sessions finish through the socket completions of the receive source, so the
+    // source outlives them. A grant it did not take must not wait for that.
+    [Fact]
+    public async Task StoppedReader_ReturnsAnUntakenGrantBeforeItsSessionsFinish()
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        var lifetime = new SessionOrderingLifetime();
+        ZLinkFrameworkRuntime runtime = null!;
+        await using var provider = new ServiceCollection()
+            .AddSingleton(registration)
+            .AddSingleton(lifetime)
+            .AddSingleton(_ => runtime)
+            .BuildServiceProvider();
+        runtime = CreateRuntime(provider, registration);
+        var socket = new TestStreamSocket { BlockDisconnect = true };
+        var monitor = new TestSocketMonitor();
+        var runner = new ZLinkRuntimeTaskRunner(
+            new ZLinkRuntimeErrorSink(),
+            CancellationToken.None,
+            runtime.ExecutionOwner
+        );
+        using var queue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+        );
+        var node = new ZLinkStreamNodeRuntime(
+            "stream-untaken-grant",
+            provider,
+            socket,
+            monitor,
+            typeof(SessionOrderingSession),
+            runner,
+            "test",
+            applicationJobQueue: queue
+        );
+        // Holds the reader between the start of its permit wait and its next stop check.
+        using var waitStarted = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        socket.PermitWaitStarted = () =>
+        {
+            waitStarted.Set();
+            release.Wait();
+        };
+        var shutdown = Task.CompletedTask;
+        try
+        {
+            var routingId = RoutingId.From("untaken-grant");
+            node.Start();
+            monitor.Emit(
+                new ZLinkBackendSocketMonitorEvent(
+                    ZLinkSocketNativeEventType.ConnectionReady,
+                    routingId,
+                    "tcp://local",
+                    "remote",
+                    1,
+                    MonitorEventFlags.ConnectionReadyEdge
+                )
+            );
+            await lifetime.WaitConnectedAsync(routingId).WaitAsync(TestTimeouts.Hang);
+            var held = await queue.AcquireAsync(
+                CancellationToken.None,
+                ZLinkApplicationJobOrigin.Remote
+            );
+            socket.EnqueueUnidentifiedPacket([], []);
+            Assert.True(waitStarted.Wait(TestTimeouts.Hang));
+            held.Dispose();
+            Assert.Equal(1UL, queue.GetStatus().ReservedSupplyPermits);
+
+            shutdown = node.DisposeAsync().AsTask();
+            await socket.DisconnectStarted.Task.WaitAsync(TestTimeouts.Hang);
+            release.Set();
+            Assert.True(
+                SpinWait.SpinUntil(() => queue.GetStatus().PermitsInUse == 0, TestTimeouts.Hang)
+            );
+            Assert.False(shutdown.IsCompleted);
+            Assert.Equal(0, socket.DequeuedPacketCount);
+        }
+        finally
+        {
+            release.Set();
+            socket.AllowDisconnect.TrySetResult();
+            await shutdown.WaitAsync(TestTimeouts.Hang);
             await node.DisposeAsync();
             await runner.StopAsync();
         }

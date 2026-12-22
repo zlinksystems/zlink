@@ -82,7 +82,6 @@ public sealed class ReceiveSourcePermitTests
         Assert.False(Take(closed, queue, out _));
         Assert.False(Take(next, queue, out _));
         await closed.DisposeAsync();
-        Assert.Equal(2UL, queue.GetStatus().CapacityWaiters);
 
         held.Dispose();
         Assert.False(next.AwaitsPermit);
@@ -160,25 +159,51 @@ public sealed class ReceiveSourcePermitTests
         AssertIdle(queue);
     }
 
+    // A closed queue never grants again, so the source waits until its owner stops it.
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task QueueClose_ReportsToTheSourceAndKeepsNoPermit(bool grantFirst)
+    [InlineData("waiting")]
+    [InlineData("granted")]
+    [InlineData("idle")]
+    public async Task QueueClose_LeavesTheSourceWaitingWithoutAPermit(string before)
     {
         var queue = CreateQueue(1);
         var held = Acquire(queue);
         await using var source = ZLinkProcessExecutionPool.CreateReceiveSource();
-        Assert.False(Take(source, queue, out _));
-        var waiting = source
-            .WaitAsync(new ZLinkProcessExecutionPool.ReceiveEvent[1], Timeout.InfiniteTimeSpan)
-            .AsTask();
-        if (grantFirst)
+        if (before != "idle")
+            Assert.False(Take(source, queue, out _));
+        if (before == "granted")
+        {
             held.Dispose();
+            Assert.Equal(1UL, queue.GetStatus().ReservedSupplyPermits);
+        }
         queue.Dispose();
-        // The end of the wait resumes the source without a socket event.
-        Assert.Equal(0, await waiting.WaitAsync(TestTimeouts.Hang));
-        Assert.Throws<ObjectDisposedException>(() => Take(source, queue, out _, readable: false));
+        for (var turn = 0; turn < 2; turn++)
+        {
+            Assert.False(Take(source, queue, out var budget));
+            Assert.Equal(0, budget.Count);
+            Assert.True(source.AwaitsPermit);
+        }
         held.Dispose();
+        AssertIdle(queue);
+    }
+
+    [Fact]
+    public async Task StoppedSource_ReturnsAndRefusesGrantsBeforeItCloses()
+    {
+        using var queue = CreateQueue(1);
+        var held = Acquire(queue);
+        using var stop = new CancellationTokenSource();
+        await using var granted = ZLinkProcessExecutionPool.CreateReceiveSource();
+        await using var waiting = ZLinkProcessExecutionPool.CreateReceiveSource();
+        granted.SetCancellationToken(stop.Token);
+        waiting.SetCancellationToken(stop.Token);
+        Assert.False(Take(granted, queue, out _));
+        // This wait is not cancelled in the queue, so its grant reaches the source.
+        Assert.False(Take(waiting, queue, out _));
+        held.Dispose();
+        Assert.Equal(1UL, queue.GetStatus().ReservedSupplyPermits);
+
+        stop.Cancel();
         AssertIdle(queue);
     }
 
@@ -222,6 +247,13 @@ public sealed class ReceiveSourcePermitTests
     [Fact]
     public async Task PermitWait_KeepsCompletionsOfTheSameSocket()
     {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(ReceiveSourcePermitTests),
+                nameof(PermitWait_KeepsCompletionsOfTheSameSocket)
+            )
+        )
+            return;
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var router = context.CreateRouterSocket();
         await using var dealer = context.CreateDealerSocket();
@@ -230,40 +262,60 @@ public sealed class ReceiveSourcePermitTests
         dealer.Connect(endpoint);
         using var queue = CreateQueue(1);
         using var held = Acquire(queue);
-        await using var source = ZLinkProcessExecutionPool.CreateReceiveSource();
+        var poller = new TestUnderlyingSocketPoller();
+        await using var source = ZLinkProcessExecutionPool.CreateReceiveSource(() => poller);
         source.Add(dealer, PollEventFlags.PollIn | PollEventFlags.PollCompletion, 1);
         await source.WaitRegisteredAsync();
         Assert.False(Take(source, queue, out _));
-        var events = new ZLinkProcessExecutionPool.ReceiveEvent[1];
-        var waiting = source.WaitAsync(events, Timeout.InfiniteTimeSpan).AsTask();
-
-        using var body = Message.From("ping");
-        var reply = dealer.Request().Message(body).Timeout(TestTimeouts.Hang).Async().Reply;
-        using (var request = Received.Create())
+        var ordinary = 0;
+        using var stop = new CancellationTokenSource();
+        source.SetCancellationToken(stop.Token);
+        var turns = Task.Run(async () =>
         {
+            var events = new ZLinkProcessExecutionPool.ReceiveEvent[1];
+            while (!stop.IsCancellationRequested)
+                if (
+                    await source.WaitAsync(events, Timeout.InfiniteTimeSpan) != 0
+                    && (events[0].Revents & PollEventFlags.PollIn) != 0
+                )
+                    Interlocked.Increment(ref ordinary);
+        });
+        WaitUntil(() => Volatile.Read(ref source.Continuation) is not null);
+
+        // The second reply proves that the receive role polled with the wait's interest.
+        RoutingId peer = default!;
+        for (var round = 0; round < 2; round++)
+        {
+            using var body = Message.From("ping");
+            var reply = dealer.Request().Message(body).Timeout(TestTimeouts.Hang).Async().Reply;
+            using var request = Received.Create();
             Assert.True(router.Recv(request));
+            peer = request.RoutingId!.Value;
             using var pong = Message.From("pong");
-            router.Reply(request.RoutingId!.Value, request.ReplyToken!).Message(pong).Submit();
-            // Ordinary data follows the reply on the same connection.
-            using var data = Message.From("data");
-            router.Send(request.RoutingId!.Value).Message(data).Submit();
+            router.Reply(peer, request.ReplyToken!).Message(pong).Submit();
+            foreach (var part in await reply.WaitAsync(TestTimeouts.Hang))
+                part.Dispose();
         }
-        foreach (var part in await reply.WaitAsync(TestTimeouts.Hang))
-            part.Dispose();
-        // The completion may resume the source; the waiting data does not.
         Assert.True(source.AwaitsPermit);
-        if (waiting.IsCompleted)
-            Assert.Equal(PollEventFlags.None, events[0].Revents & PollEventFlags.PollIn);
+        Assert.Equal(PollEventFlags.PollCompletion, poller.LastSocketInterest);
+
+        // Reading the record here proves that it had arrived while the source slept.
+        using var data = Message.From("data");
+        router.Send(peer).Message(data).Submit();
+        using var received = Received.Create();
+        WaitUntil(() => dealer.Recv(received, RecvFlags.DontWait));
+        Assert.Equal(0, Volatile.Read(ref ordinary));
 
         held.Dispose();
-        await waiting.WaitAsync(TestTimeouts.Hang);
+        WaitUntil(() => !source.AwaitsPermit);
         Assert.True(Take(source, queue, out var budget, readable: false));
         budget.Dispose();
-        do await source.WaitAsync(events, TestTimeouts.Hang);
-        while ((events[0].Revents & PollEventFlags.PollIn) == 0);
-        using var received = Received.Create();
-        Assert.True(dealer.Recv(received, RecvFlags.DontWait));
         AssertIdle(queue);
+        using var next = Message.From("next");
+        router.Send(peer).Message(next).Submit();
+        WaitUntil(() => Volatile.Read(ref ordinary) != 0);
+        stop.Cancel();
+        await turns.WaitAsync(TestTimeouts.Hang);
     }
 
     // Two threads start the grant and the other end of the wait together. Whatever
@@ -305,8 +357,7 @@ public sealed class ReceiveSourcePermitTests
                 if (Take(source, queue, out var budget, token: stop.Token))
                     budget.Dispose();
             }
-            catch (Exception error)
-                when (error is OperationCanceledException or ObjectDisposedException) { }
+            catch (OperationCanceledException) { }
             await Task.WhenAll(granting, ending).WaitAsync(TestTimeouts.Hang);
             await source.DisposeAsync().AsTask().WaitAsync(TestTimeouts.Hang);
             // A grant refused by the closed source returns on the releasing thread.

@@ -74,62 +74,56 @@ public sealed class PermitGrantReceiveRoleTests
             nameof(PermitGrant_ResumesOnReceiveRole_RouteMesh),
             () =>
             {
-                using var inner = Systems.Zlink.Zlink.CreateContext();
-                using var queue = CreateQueue(1);
-                var claims = new ClaimLog();
-                var context = new CapturingRouterContext(
-                    inner,
-                    router => new ObservedRouter(router, claims)
-                );
-                var endpoint = $"inproc://permit-mesh-{Guid.NewGuid():N}";
-                using var ownerMayWait = new ManualResetEventSlim(true);
-                using var ownerHeld = new ManualResetEventSlim();
-                var node = new ZLinkManagedMeshNode(
-                    context,
-                    "permit-mesh",
-                    applicationJobQueue: queue,
-                    receivePollerFactory: () =>
-                        new TestUnderlyingSocketPoller
-                        {
-                            BeforeWait = () =>
-                            {
-                                if (!ownerMayWait.IsSet)
-                                    ownerHeld.Set();
-                                ownerMayWait.Wait();
-                            },
-                        }
-                );
-                node.SetRoutingId(RoutingId.From("permit-mesh"));
-                node.SetBind(endpoint);
-                node.Start();
-                using var dealer = inner.CreateDealerSocket();
-                dealer.Connect(endpoint);
-                try
-                {
-                    AssertGrantResumesOnReceiveRole(
-                        queue,
-                        claims,
-                        () => SendEmpty(dealer),
-                        () =>
-                        {
-                            // A full host pauses its senders, so the record arrives first
-                            // while the receive owner stays outside its poll.
-                            ownerMayWait.Reset();
-                            node.SignalReceiveOwner();
-                            Assert.True(ownerHeld.Wait(TestTimeouts.Hang));
-                            SendEmpty(dealer);
-                            var held = Acquire(queue);
-                            ownerMayWait.Set();
-                            return held;
-                        }
-                    );
-                }
-                finally
-                {
-                    Assert.True(node.DisposeAsync().AsTask().Wait(TestTimeouts.Hang));
-                }
+                using var host = new MeshHost();
+                AssertGrantResumesOnReceiveRole(host.Queue, host.Claims, host.SendEmpty);
             }
         );
+
+    // The host closes its queue before it stops the mesh nodes. A record that no
+    // permit can admit any more stays in Core and must not fail or spin the node.
+    [Fact]
+    public Task ClosedQueue_KeepsAWaitingRouteMeshNodeRunning() =>
+        RunIsolatedAsync(
+            nameof(ClosedQueue_KeepsAWaitingRouteMeshNodeRunning),
+            () =>
+            {
+                using var host = new MeshHost();
+                using var held = Acquire(host.Queue);
+                host.SendEmpty();
+                WaitUntil(() => host.Queue.GetStatus().CapacityWaiters == 1);
+                host.Queue.Dispose();
+                AssertClosedQueueStopsOnlyOrdinaryData(host);
+            }
+        );
+
+    [Fact]
+    public Task ClosedQueue_KeepsARouteMeshNodeRunningWhenDataArrivesLater() =>
+        RunIsolatedAsync(
+            nameof(ClosedQueue_KeepsARouteMeshNodeRunningWhenDataArrivesLater),
+            () =>
+            {
+                using var host = new MeshHost();
+                host.Queue.Dispose();
+                host.SendEmpty();
+                AssertClosedQueueStopsOnlyOrdinaryData(host);
+            }
+        );
+
+    private static void AssertClosedQueueStopsOnlyOrdinaryData(MeshHost host)
+    {
+        // Completions of the same socket still arrive on the receive role.
+        for (var round = 0; round < 20; round++)
+            host.RequestReplyFromNode();
+        Assert.Equal(MeshNodeState.Started, host.Node.Status().State);
+        WaitUntil(() => (host.Poller.LastSocketInterest & PollEventFlags.PollIn) == 0);
+        Assert.Equal(1, host.Claims.Count);
+        // A repeated rotation reaches this count at once; a waiting one never does.
+        var waits = host.Waits;
+        Assert.False(
+            SpinWait.SpinUntil(() => host.Waits > waits + 1000, TimeSpan.FromMilliseconds(500))
+        );
+        Assert.Equal(MeshNodeState.Started, host.Node.Status().State);
+    }
 
     [Fact]
     public Task PermitWait_KeepsMonitorEventsAndCompletionInterest() =>
@@ -259,8 +253,7 @@ public sealed class PermitGrantReceiveRoleTests
     internal static void AssertGrantResumesOnReceiveRole(
         ZLinkApplicationJobQueue queue,
         ClaimLog claims,
-        Action send,
-        Func<ZLinkApplicationJobQueueLease>? fillAndSend = null
+        Action send
     )
     {
         var first = claims.Count;
@@ -268,14 +261,8 @@ public sealed class PermitGrantReceiveRoleTests
         WaitUntil(() => claims.Count > first && queue.GetStatus().PermitsInUse == 0);
         var receiveThread = claims.LastThread;
         var before = claims.Count;
-        ZLinkApplicationJobQueueLease held;
-        if (fillAndSend is null)
-        {
-            held = Acquire(queue);
-            send();
-        }
-        else
-            held = fillAndSend();
+        var held = Acquire(queue);
+        send();
         WaitUntil(() => queue.GetStatus().CapacityWaiters == 1);
         Assert.Equal(before, claims.Count);
 
@@ -376,6 +363,94 @@ public sealed class PermitGrantReceiveRoleTests
         public void Dispose() => _release.Set();
     }
 
+    private sealed class MeshHost : IDisposable
+    {
+        private static readonly RoutingId NodeRid = RoutingId.From("permit-mesh");
+        private static readonly RoutingId PeerRid = RoutingId.From("permit-mesh-peer");
+        private readonly IContext _context = Systems.Zlink.Zlink.CreateContext();
+        private readonly IRouterSocket _peer;
+        private ObservedRouter _router = null!;
+        private int _waits;
+
+        internal MeshHost()
+        {
+            Poller = new TestUnderlyingSocketPoller
+            {
+                BeforeWait = () => Interlocked.Increment(ref _waits),
+            };
+            var endpoint = $"inproc://permit-mesh-{Guid.NewGuid():N}";
+            Node = new ZLinkManagedMeshNode(
+                new CapturingRouterContext(
+                    _context,
+                    router => _router = new UnpausedRouter(router, Claims)
+                ),
+                "permit-mesh",
+                applicationJobQueue: Queue,
+                receivePollerFactory: () => Poller
+            );
+            Node.SetRoutingId(NodeRid);
+            Node.SetBind(endpoint);
+            Node.Start();
+            _peer = _context.CreateRouterSocket();
+            _peer.Options.Mandatory = true;
+            _peer.SetRoutingId(PeerRid);
+            _peer.Connect(endpoint);
+            // The first accepted record establishes the route in both directions.
+            WaitUntil(() =>
+            {
+                try
+                {
+                    SendEmpty();
+                    return true;
+                }
+                catch (ZlinkSubmitException)
+                {
+                    return false;
+                }
+            });
+            WaitUntil(() => Claims.Count == 1 && Queue.GetStatus().PermitsInUse == 0);
+        }
+
+        internal ZLinkApplicationJobQueue Queue { get; } = CreateQueue(1);
+        internal ClaimLog Claims { get; } = new();
+        internal TestUnderlyingSocketPoller Poller { get; }
+        internal ZLinkManagedMeshNode Node { get; }
+        internal int Waits => Volatile.Read(ref _waits);
+
+        internal void SendEmpty()
+        {
+            using var empty = Message.From(ReadOnlySpan<byte>.Empty);
+            _peer.Send(NodeRid).Message(empty).Submit();
+        }
+
+        internal void RequestReplyFromNode()
+        {
+            using var body = Message.From("ping");
+            var reply = _router
+                .Native.Request(PeerRid)
+                .Message(body)
+                .Timeout(TestTimeouts.Hang)
+                .Async()
+                .Reply;
+            using var request = Received.Create();
+            do Assert.True(_peer.Recv(request));
+            while (request.ReplyToken is null);
+            using var pong = Message.From("pong");
+            _peer.Reply(NodeRid, request.ReplyToken!).Message(pong).Submit();
+            Assert.True(reply.Wait(TestTimeouts.Hang));
+            foreach (var part in reply.Result)
+                part.Dispose();
+        }
+
+        public void Dispose()
+        {
+            Assert.True(Node.DisposeAsync().AsTask().Wait(TestTimeouts.Hang));
+            Queue.Dispose();
+            _peer.Dispose();
+            _context.Dispose();
+        }
+    }
+
     private sealed class ClientServerHost : IDisposable
     {
         private readonly IContext _context = Systems.Zlink.Zlink.CreateContext();
@@ -456,7 +531,15 @@ public sealed class PermitGrantReceiveRoleTests
         }
     }
 
-    private sealed class ObservedRouter(IRouterSocket inner, ClaimLog claims)
+    // A full host also pauses its senders. The records of these tests must reach
+    // Core while no permit is free, so the socket keeps its senders running.
+    private sealed class UnpausedRouter(IRouterSocket inner, ClaimLog claims)
+        : ObservedRouter(inner, claims)
+    {
+        public override void SetReceiveFlowState(ReceiveFlowState state) { }
+    }
+
+    private class ObservedRouter(IRouterSocket inner, ClaimLog claims)
         : PressureRouter(inner),
             IRouterSocket
     {

@@ -1198,7 +1198,13 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             // The rearm belongs to the process receive role, whose failure ends
             // every source and is reported by the source's disposal.
             if (failRearm)
-                await Assert.ThrowsAnyAsync<Exception>(() => shutdown);
+            {
+                var failure = await Assert.ThrowsAnyAsync<Exception>(() => shutdown);
+                Assert.All(
+                    new AggregateException(failure).Flatten().InnerExceptions,
+                    error => Assert.Same(poller.RearmFailure, error)
+                );
+            }
             else
                 await shutdown;
         }
@@ -1867,6 +1873,9 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         internal int OwnerThread { get; private set; }
         internal int ResumeThread { get; private set; }
         internal bool FailRearm { get; init; }
+        internal readonly InvalidOperationException RearmFailure = new(
+            "Controlled receive rearm failure."
+        );
         internal bool RespectTimeoutAfterWake { get; init; }
         internal bool CaptureIdleWait { get; init; }
         internal Func<bool>? CanObserveIdleWait { get; set; }
@@ -1957,7 +1966,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
                 if (FailRearm)
                 {
                     RearmObserved.TrySetResult();
-                    throw new InvalidOperationException("Controlled receive rearm failure.");
+                    throw RearmFailure;
                 }
             }
             _inner.Modify(NativeSocket(socket), events);

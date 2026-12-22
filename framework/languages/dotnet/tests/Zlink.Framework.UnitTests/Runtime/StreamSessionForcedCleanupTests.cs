@@ -4727,6 +4727,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         public Func<bool>? BeforeRecvPacket { get; set; }
         public Action? PollWaitStarted { get; set; }
         public Action? PollReceiveTurn { get; set; }
+        public Action? PermitWaitStarted { get; set; }
         public Action<RoutingId, byte[]>? FrameSent { get; set; }
 
         public bool AllPullsHadPermit => Volatile.Read(ref _pullWithoutPermit) == 0;
@@ -4760,7 +4761,8 @@ public sealed partial class StreamSessionForcedCleanupTests
                 _receivePoller = new TestStreamSocketPoller(
                     () => !_receivedPackets.IsEmpty,
                     () => PollWaitStarted?.Invoke(),
-                    () => PollReceiveTurn?.Invoke()
+                    () => PollReceiveTurn?.Invoke(),
+                    () => PermitWaitStarted?.Invoke()
                 )
             );
 
@@ -4913,7 +4915,8 @@ public sealed partial class StreamSessionForcedCleanupTests
     private sealed class TestStreamSocketPoller(
         Func<bool> isReadable,
         Action? onWaitStarted = null,
-        Action? onReceiveTurn = null
+        Action? onReceiveTurn = null,
+        Action? onPermitWait = null
     ) : IZLinkBackendSocketPoller
     {
         private readonly ZLinkProcessExecutionPool.ReceiveSource _source =
@@ -4946,7 +4949,14 @@ public sealed partial class StreamSessionForcedCleanupTests
             int maximum,
             CancellationToken cancellationToken,
             out ZLinkApplicationJobQueueReservation budget
-        ) => _source.TryTakeBudget(readable, queue, maximum, cancellationToken, out budget);
+        )
+        {
+            if (_source.TryTakeBudget(readable, queue, maximum, cancellationToken, out budget))
+                return true;
+            if (_source.AwaitsPermit)
+                onPermitWait?.Invoke();
+            return false;
+        }
 
         public ValueTask DisposeAsync() => _source.DisposeAsync();
     }

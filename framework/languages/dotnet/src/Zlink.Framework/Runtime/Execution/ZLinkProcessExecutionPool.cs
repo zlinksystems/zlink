@@ -815,7 +815,7 @@ internal sealed class ZLinkProcessExecutionPool
             _wakeOnStop.Dispose();
             _cancellationToken = token;
             _wakeOnStop = token.UnsafeRegister(
-                static state => ((ReceiveSource)state!).Wake(),
+                static state => ((ReceiveSource)state!).StopReceiving(),
                 this
             );
         }
@@ -1004,29 +1004,28 @@ internal sealed class ZLinkProcessExecutionPool
                     return false;
                 budget = TakeGrantUnderLock();
             }
-            if (budget.Count != 0)
+            try
             {
                 // The grant carries the permits that were free when it was made.
                 // Older waiters keep their turn: with one waiting this adds none.
-                try
-                {
+                if (budget.Count != 0)
                     budget.ReserveAvailable(maximum);
-                    return true;
-                }
-                catch
-                {
-                    budget.Dispose();
-                    throw;
-                }
+                else
+                    budget = queue.AcquireOrResume(
+                        this,
+                        maximum,
+                        cancellationToken,
+                        ZLinkApplicationJobOrigin.Remote
+                    );
             }
-            // A wait that ended without a grant asks again: the queue itself reports
-            // its close or the cancellation.
-            budget = queue.AcquireOrResume(
-                this,
-                maximum,
-                cancellationToken,
-                ZLinkApplicationJobOrigin.Remote
-            );
+            catch (Exception error)
+            {
+                budget.Dispose();
+                if (error is not ObjectDisposedException)
+                    throw;
+                // A closed queue never grants again, so this source waits for a
+                // permit until its owner stops it. Only ordinary data stops.
+            }
             if (budget.Count != 0)
                 return true;
             lock (pool._gate)
@@ -1047,7 +1046,7 @@ internal sealed class ZLinkProcessExecutionPool
         {
             lock (pool._gate)
             {
-                if (Closing)
+                if (Closing || _cancellationToken.IsCancellationRequested)
                     return false;
                 _granted = reservation;
                 _permitWait = PermitWait.Settled;
@@ -1056,7 +1055,24 @@ internal sealed class ZLinkProcessExecutionPool
             }
         }
 
-        public void EndWait(Exception reason) => TryDeliver(default);
+        // A cancelled wait lets the next turn ask again. The close of the queue
+        // ends no wait: see TryTakeBudget.
+        public void EndWait(Exception reason)
+        {
+            if (reason is not ObjectDisposedException)
+                TryDeliver(default);
+        }
+
+        // A stopped owner claims no more records, so a grant it did not take returns
+        // now. The source stays registered for the completions its owner still awaits.
+        private void StopReceiving()
+        {
+            ZLinkApplicationJobQueueReservation untaken;
+            lock (pool._gate)
+                untaken = TakeGrantUnderLock();
+            untaken.Dispose();
+            Wake();
+        }
 
         private ZLinkApplicationJobQueueReservation TakeGrantUnderLock()
         {

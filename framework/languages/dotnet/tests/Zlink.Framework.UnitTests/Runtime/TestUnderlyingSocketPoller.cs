@@ -35,8 +35,11 @@ internal sealed class TestUnderlyingSocketPoller : IPoller
 
     public int Size => _inner.Size;
 
-    public void Add(IZlinkSocket socket, PollEventFlags events, nuint slot) =>
+    public void Add(IZlinkSocket socket, PollEventFlags events, nuint slot)
+    {
         _inner.Add(Unwrap(socket), events, slot);
+        Volatile.Write(ref _lastSocketInterest, (int)events);
+    }
 
     public void Add(ISocketMonitor monitor, PollEventFlags events, nuint slot) =>
         _inner.Add(Unwrap(monitor), events, slot);
