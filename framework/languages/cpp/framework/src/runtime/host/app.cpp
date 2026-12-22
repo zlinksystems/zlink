@@ -118,12 +118,15 @@ app_state_t::enter_serving_after_publication (std::shared_ptr<app_state_access_t
     }
 }
 
-void app_state_t::close_framework_resources (service_provider_t &provider) noexcept
+void app_state_t::close_framework_resources (service_provider_t &provider,
+                                             bool shutdown_coroutine_executor) noexcept
 {
     const auto &failures = monitoring->runtime_failures;
     failures->capture ([&] { channel_runtime_t::from (zlink.message_bus ()).shutdown (); });
     failures->capture ([&] { drain_zlink_builder_runtime (zlink); });
-    failures->capture ([&] { runtime::shutdown_handler_coroutine_executor (); });
+    if (shutdown_coroutine_executor) {
+        failures->capture ([&] { runtime::shutdown_handler_coroutine_executor (); });
+    }
     failures->capture ([&] { shutdown_stream_dispatch_executor (); });
     failures->capture ([&] { shutdown_handler_invocation_executor (); });
     failures->capture ([&] { provider.close (); });
@@ -407,6 +410,7 @@ try {
     const auto completion_dispatcher = detail::borrow_completion_dispatcher ();
     std::optional<service_provider_t> provider;
     std::vector<hosted_service_t *> started;
+    bool coroutine_executor_configured = false;
     task_t<void> startup_publication (result_t<void>::success ());
     std::exception_ptr startup_failure;
     try {
@@ -435,6 +439,7 @@ try {
         runtime::configure_handler_coroutine_executor (
           _state->framework_options ? _state->framework_options->handler_coroutine_workers () : 0,
           completion_dispatcher);
+        coroutine_executor_configured = true;
         _state->start_hosted_services (*provider, started);
         startup_publication = detail::app_state_t::enter_serving_after_publication (
           _state->status_access, _state->startup_publication ());
@@ -480,7 +485,7 @@ try {
     _state->wait_relocation_cleanup ();
     _state->stop_hosted_services (started);
     if (provider)
-        _state->close_framework_resources (*provider);
+        _state->close_framework_resources (*provider, coroutine_executor_configured);
     {
         std::lock_guard lock (_state->termination_teardown_mutex);
         _state->run_active = false;

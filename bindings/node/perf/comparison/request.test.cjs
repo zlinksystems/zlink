@@ -55,7 +55,7 @@ test("binding comparison send submits on every stream when admitted immediately"
   const streamRequests = sequences.map((_, clientId) =>
     streamRequest("run", "cell", clientId, payload),
   );
-  await runWindow({
+  const { window } = await runWindow({
     mode: "send",
     phase: "measured",
     durationNs: 500_000_000n,
@@ -69,6 +69,7 @@ test("binding comparison send submits on every stream when admitted immediately"
     },
     submitSend: () => Promise.resolve(),
   });
+  assert.ok(window.sourceCpuSeconds > 0);
   const zeroStreams = sequences.filter((count) => count === 0).length;
   assert.equal(
     zeroStreams,

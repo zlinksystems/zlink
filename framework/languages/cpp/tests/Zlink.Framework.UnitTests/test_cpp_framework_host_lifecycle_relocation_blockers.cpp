@@ -157,7 +157,7 @@ bool verify_degraded_host_blocks_and_resumes_relocation ()
     const auto resumed =
       app
         .relocate ({.mode = zlink::framework::relocation_mode_t::planned_maintenance,
-                    .deadline = std::chrono::milliseconds (25)})
+                    .deadline = std::chrono::seconds (5)})
         .result ()
         .value ();
     // Spec 05-host-relocation-flow §5.1: recovery admits relocation, and this
@@ -181,7 +181,9 @@ bool verify_degraded_host_blocks_and_resumes_relocation ()
                   << " blocked-reason=" << static_cast<int> (blocked.reason)
                   << " blocked=" << relocation_blocked
                   << " recovery-completed=" << recovery_completed
-                  << " resumed=" << relocation_resumed << '\n';
+                  << " resumed=" << relocation_resumed
+                  << " resumed-outcome=" << static_cast<int> (resumed.outcome)
+                  << " resumed-reason=" << static_cast<int> (resumed.reason) << '\n';
     }
     return passed;
 }

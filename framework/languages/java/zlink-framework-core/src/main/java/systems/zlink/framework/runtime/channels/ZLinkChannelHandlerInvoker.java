@@ -26,6 +26,7 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Future;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -66,11 +67,14 @@ final class ZLinkChannelHandlerInvoker {
 
     <T> CompletionStage<T> executeHandler(Supplier<CompletionStage<T>> operation) {
         try {
-            return ZLinkFlowContext.propagate(
-                    Objects.requireNonNull(operation.get(), "handler stage"));
+            return finishExecuteHandler(Objects.requireNonNull(operation.get(), "handler stage"));
         } catch (RuntimeException error) {
             return CompletableFuture.failedFuture(error);
         }
+    }
+
+    <T> CompletionStage<T> finishExecuteHandler(CompletionStage<T> stage) {
+        return ZLinkFlowContext.propagate(Objects.requireNonNull(stage, "handler stage"));
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -188,18 +192,30 @@ final class ZLinkChannelHandlerInvoker {
                             contentTypeFor(registration.requestType(), wireContentType),
                             metadata,
                             receivedAt);
-            return this.<Object>invokeWithFilters(
+            CompletionStage<Object> stage =
+                    this.<Object>invokeWithFilters(
                             ZLinkHandlerDispatchKind.CHANNEL_REQUEST,
                             context,
                             registration.handlerType(),
                             registration.invocation(),
                             request,
                             beforeHandler,
-                            null)
-                    .thenApply(
-                            reply ->
-                                    ZLinkMessagePayloads.retained(
-                                            serializer, reply, registration.replyType()));
+                            null);
+            if (!isSucceededExactFuture(stage)) {
+                return stage.thenApply(
+                        reply ->
+                                ZLinkMessagePayloads.retained(
+                                        serializer, reply, registration.replyType()));
+            }
+            try {
+                return CompletableFuture.completedFuture(
+                        ZLinkMessagePayloads.retained(
+                                serializer,
+                                stage.toCompletableFuture().resultNow(),
+                                registration.replyType()));
+            } catch (Throwable failure) {
+                return CompletableFuture.failedFuture(failure);
+            }
         } catch (RuntimeException ex) {
             return CompletableFuture.failedFuture(ex);
         }
@@ -453,15 +469,25 @@ final class ZLinkChannelHandlerInvoker {
         if (filterTypes.isEmpty()) {
             var activation = ZLinkHandlerInstanceOwner.openActivation(handlerFactory, handlerType);
             Object handler = ZLinkHandlerInstanceOwner.createSingle(activation, handlerType);
+            CompletionStage<T> stage;
             try {
-                return invokeHandlerCore(
-                                handler, invocation, message, context, beforeHandler, mapper)
-                        .whenComplete(
-                                (ignored, failure) ->
-                                        ZLinkHandlerInstanceOwner.closeSingle(activation, handler));
-            } catch (RuntimeException failure) {
+                stage =
+                        invokeHandlerCore(
+                                handler, invocation, message, context, beforeHandler, mapper);
+                if (!isSucceededExactFuture(stage)) {
+                    return stage.whenComplete(
+                            (ignored, failure) ->
+                                    ZLinkHandlerInstanceOwner.closeSingle(activation, handler));
+                }
+            } catch (RuntimeException | Error failure) {
                 ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
                 throw failure;
+            }
+            try {
+                ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
+                return stage;
+            } catch (Throwable closeFailure) {
+                return CompletableFuture.failedFuture(closeFailure);
             }
         }
         return withDispatchHandlers(
@@ -518,6 +544,16 @@ final class ZLinkChannelHandlerInvoker {
         } catch (RuntimeException ex) {
             return CompletableFuture.failedFuture(ex);
         }
+    }
+
+    /**
+     * Whether the value can be consumed in place instead of through a dependent stage. Failed and
+     * cancelled futures are excluded: only {@link CompletableFuture} knows how it wraps their
+     * exception for a dependent stage.
+     */
+    static boolean isSucceededExactFuture(CompletionStage<?> stage) {
+        return stage.getClass() == CompletableFuture.class
+                && ((CompletableFuture<?>) stage).state() == Future.State.SUCCESS;
     }
 
     private static <T> CompletionStage<T> invokeHandlerCore(

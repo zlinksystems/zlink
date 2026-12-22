@@ -30,8 +30,10 @@ runtime::offload_executor_t &blocking_call_executor ()
         return *blocking_call_executor_for_tests;
 #endif
     static runtime::offload_executor_t executor (
-      0, std::max<std::size_t> (1, ::zlink::framework::runtime::available_processor_count ()),
-      std::chrono::milliseconds (100), "zlink-call");
+      0, ::zlink::framework::runtime::default_channel_handler_worker_count (),
+      ::zlink::framework::runtime::default_worker_idle_timeout, "zlink-call",
+      ::zlink::framework::runtime::default_channel_handler_worker_count (),
+      ::zlink::framework::runtime::default_application_worker_budget ());
     return executor;
 }
 

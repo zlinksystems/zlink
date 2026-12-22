@@ -1449,4 +1449,560 @@ final class ZLinkSpringHandlerFactoryTest {
             return bean;
         }
     }
+
+    @Test
+    void plainSingletonHandlerSkipsBeanWrapperImplAllocation() throws Exception {
+        var javaBin =
+                ProcessHandle.current()
+                        .info()
+                        .command()
+                        .orElse(
+                                java.nio.file.Path.of(
+                                                System.getProperty("java.home"), "bin", "java")
+                                        .toString());
+        var process =
+                new ProcessBuilder(
+                                javaBin,
+                                "-XX:-UseTLAB",
+                                "-XX:-DoEscapeAnalysis",
+                                "-XX:ActiveProcessorCount=2",
+                                "-cp",
+                                System.getProperty("java.class.path"),
+                                PlainSingletonBeanWrapperProbe.class.getName())
+                        .redirectErrorStream(true)
+                        .start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        int exitCode = process.waitFor();
+        assertEquals(0, exitCode, output);
+    }
+
+    public static final class PlainSingletonBeanWrapperProbe {
+        public static void main(String[] args) throws Exception {
+            try (var context = new AnnotationConfigApplicationContext()) {
+                context.registerBean(ActivationDependency.class);
+                context.refresh();
+                var dependency = context.getBean(ActivationDependency.class);
+                var services =
+                        ZLinkHandlerActivator.services(
+                                new ZLinkSpringHandlerFactory(context.getBeanFactory()));
+                services.prepare(PlainSingletonRequestHandler.class);
+
+                PlainSingletonRequestHandler previous = null;
+                for (int index = 0; index < 10; index++) {
+                    var activation =
+                            ZLinkHandlerInstanceOwner.openActivation(
+                                    services, PlainSingletonRequestHandler.class);
+                    var handler =
+                            (PlainSingletonRequestHandler)
+                                    ZLinkHandlerInstanceOwner.createSingle(
+                                            activation, PlainSingletonRequestHandler.class);
+                    assertSame(dependency, handler.dependency);
+                    if (previous != null) {
+                        assertNotSame(previous, handler);
+                    }
+                    ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
+                    previous = handler;
+                }
+
+                java.nio.file.Path jfrFile =
+                        java.nio.file.Files.createTempFile("zlink-beanwrapper-", ".jfr");
+                long beanWrapperAllocations = 0L;
+                try {
+                    try (var recording = new jdk.jfr.Recording()) {
+                        recording.enable("jdk.ObjectAllocationOutsideTLAB");
+                        recording.start();
+                        try {
+                            for (int index = 0; index < 100; index++) {
+                                var activation =
+                                        ZLinkHandlerInstanceOwner.openActivation(
+                                                services, PlainSingletonRequestHandler.class);
+                                var handler =
+                                        (PlainSingletonRequestHandler)
+                                                ZLinkHandlerInstanceOwner.createSingle(
+                                                        activation,
+                                                        PlainSingletonRequestHandler.class);
+                                assertSame(dependency, handler.dependency);
+                                assertNotSame(previous, handler);
+                                ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
+                                previous = handler;
+                            }
+                        } finally {
+                            recording.stop();
+                            recording.dump(jfrFile);
+                        }
+                    }
+                    try (var reader = new jdk.jfr.consumer.RecordingFile(jfrFile)) {
+                        while (reader.hasMoreEvents()) {
+                            var event = reader.readEvent();
+                            if (event.getEventType()
+                                            .getName()
+                                            .equals("jdk.ObjectAllocationOutsideTLAB")
+                                    && event.getClass("objectClass")
+                                            .getName()
+                                            .equals("org.springframework.beans.BeanWrapperImpl")) {
+                                beanWrapperAllocations++;
+                            }
+                        }
+                    }
+                } finally {
+                    java.nio.file.Files.deleteIfExists(jfrFile);
+                }
+                assertEquals(
+                        0L,
+                        beanWrapperAllocations,
+                        "plain singleton handler must not allocate BeanWrapperImpl on each"
+                                + " dispatch");
+            }
+        }
+    }
+
+    @Test
+    void springBootStyleRegisterSingletonWithStandardBppsSkipsBeanWrapperImplAllocation()
+            throws Exception {
+        var javaBin =
+                ProcessHandle.current()
+                        .info()
+                        .command()
+                        .orElse(
+                                java.nio.file.Path.of(
+                                                System.getProperty("java.home"), "bin", "java")
+                                        .toString());
+        var process =
+                new ProcessBuilder(
+                                javaBin,
+                                "-XX:-UseTLAB",
+                                "-XX:-DoEscapeAnalysis",
+                                "-XX:ActiveProcessorCount=2",
+                                "-cp",
+                                System.getProperty("java.class.path"),
+                                SpringBootStyleBeanWrapperProbe.class.getName())
+                        .redirectErrorStream(true)
+                        .start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        int exitCode = process.waitFor();
+        assertEquals(0, exitCode, output);
+    }
+
+    public static final class SpringBootStyleBeanWrapperProbe {
+        public static void main(String[] args) throws Exception {
+            try (var context = new AnnotationConfigApplicationContext()) {
+                var dependency = new ActivationDependency();
+                context.getDefaultListableBeanFactory()
+                        .registerSingleton("activationDependency", dependency);
+                org.springframework.boot.context.properties
+                        .ConfigurationPropertiesBindingPostProcessor.register(
+                        context.getDefaultListableBeanFactory());
+                try {
+                    Class<?> autoProxy =
+                            Class.forName(
+                                    "org.springframework.aop.framework.autoproxy"
+                                            + ".InfrastructureAdvisorAutoProxyCreator");
+                    context.getDefaultListableBeanFactory()
+                            .registerBeanDefinition(
+                                    "org.springframework.aop.config.internalAutoProxyCreator",
+                                    new RootBeanDefinition(autoProxy));
+                } catch (ClassNotFoundException ignored) {
+                    // spring-aop is not on every standalone unit-test classpath.
+                }
+                context.refresh();
+                var services =
+                        ZLinkHandlerActivator.services(
+                                new ZLinkSpringHandlerFactory(context.getBeanFactory()));
+                services.prepare(PlainSingletonRequestHandler.class);
+
+                PlainSingletonRequestHandler previous = null;
+                for (int index = 0; index < 10; index++) {
+                    var activation =
+                            ZLinkHandlerInstanceOwner.openActivation(
+                                    services, PlainSingletonRequestHandler.class);
+                    var handler =
+                            (PlainSingletonRequestHandler)
+                                    ZLinkHandlerInstanceOwner.createSingle(
+                                            activation, PlainSingletonRequestHandler.class);
+                    assertSame(dependency, handler.dependency);
+                    if (previous != null) {
+                        assertNotSame(previous, handler);
+                    }
+                    ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
+                    previous = handler;
+                }
+
+                java.nio.file.Path jfrFile =
+                        java.nio.file.Files.createTempFile("zlink-sb-beanwrapper-", ".jfr");
+                long beanWrapperAllocations = 0L;
+                try {
+                    try (var recording = new jdk.jfr.Recording()) {
+                        recording.enable("jdk.ObjectAllocationOutsideTLAB");
+                        recording.start();
+                        try {
+                            for (int index = 0; index < 100; index++) {
+                                var activation =
+                                        ZLinkHandlerInstanceOwner.openActivation(
+                                                services, PlainSingletonRequestHandler.class);
+                                var handler =
+                                        (PlainSingletonRequestHandler)
+                                                ZLinkHandlerInstanceOwner.createSingle(
+                                                        activation,
+                                                        PlainSingletonRequestHandler.class);
+                                assertSame(dependency, handler.dependency);
+                                assertNotSame(previous, handler);
+                                ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
+                                previous = handler;
+                            }
+                        } finally {
+                            recording.stop();
+                            recording.dump(jfrFile);
+                        }
+                    }
+                    try (var reader = new jdk.jfr.consumer.RecordingFile(jfrFile)) {
+                        while (reader.hasMoreEvents()) {
+                            var event = reader.readEvent();
+                            if (event.getEventType()
+                                            .getName()
+                                            .equals("jdk.ObjectAllocationOutsideTLAB")
+                                    && event.getClass("objectClass")
+                                            .getName()
+                                            .equals("org.springframework.beans.BeanWrapperImpl")) {
+                                beanWrapperAllocations++;
+                            }
+                        }
+                    }
+                } finally {
+                    java.nio.file.Files.deleteIfExists(jfrFile);
+                }
+                assertEquals(
+                        0L,
+                        beanWrapperAllocations,
+                        "Spring Boot registerSingleton + standard BPPs must not allocate"
+                                + " BeanWrapperImpl on each dispatch");
+            }
+        }
+    }
+
+    @Test
+    void mixedScopeHandlerCreatesFreshPrototypeDependencyPerDispatch() {
+        ScopedDependency.instances.set(0);
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(ActivationDependency.class);
+            var protoDef =
+                    new RootBeanDefinition(
+                            ScopedDependency.class, () -> new ScopedDependency("proto"));
+            protoDef.setScope(BeanDefinition.SCOPE_PROTOTYPE);
+            context.getDefaultListableBeanFactory()
+                    .registerBeanDefinition("protoDependency", protoDef);
+            context.refresh();
+            var singleton = context.getBean(ActivationDependency.class);
+            var services =
+                    ZLinkHandlerActivator.services(
+                            new ZLinkSpringHandlerFactory(context.getBeanFactory()));
+            services.prepare(MixedScopeRequestHandler.class);
+
+            ScopedDependency previousProto = null;
+            for (int index = 0; index < 3; index++) {
+                var activation =
+                        ZLinkHandlerInstanceOwner.openActivation(
+                                services, MixedScopeRequestHandler.class);
+                var handler =
+                        (MixedScopeRequestHandler)
+                                ZLinkHandlerInstanceOwner.createSingle(
+                                        activation, MixedScopeRequestHandler.class);
+                assertSame(singleton, handler.singleton);
+                if (previousProto != null) {
+                    assertNotSame(previousProto, handler.prototype);
+                }
+                previousProto = handler.prototype;
+                ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
+            }
+            assertEquals(3, ScopedDependency.instances.get());
+        }
+    }
+
+    @Test
+    void handlersWithSpringInjectionLifecycleAwareOrCustomBppKeepExistingPath() {
+        LifecycleCallbacksHandler.postConstructCalls.set(0);
+        LifecycleCallbacksHandler.afterPropertiesCalls.set(0);
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(ActivationDependency.class);
+            var customBppCalls = new AtomicInteger();
+            context.getDefaultListableBeanFactory()
+                    .addBeanPostProcessor(
+                            new BeanPostProcessor() {
+                                @Override
+                                public Object postProcessAfterInitialization(
+                                        Object bean, String beanName) {
+                                    if (bean instanceof PlainSingletonRequestHandler) {
+                                        customBppCalls.incrementAndGet();
+                                    }
+                                    return bean;
+                                }
+                            });
+            context.refresh();
+            var dependency = context.getBean(ActivationDependency.class);
+            var services =
+                    ZLinkHandlerActivator.services(
+                            new ZLinkSpringHandlerFactory(context.getBeanFactory()));
+
+            // @Autowired field injection
+            services.prepare(AutowiredFieldHandler.class);
+            var autowiredActivation =
+                    ZLinkHandlerInstanceOwner.openActivation(services, AutowiredFieldHandler.class);
+            var autowiredHandler =
+                    (AutowiredFieldHandler)
+                            ZLinkHandlerInstanceOwner.createSingle(
+                                    autowiredActivation, AutowiredFieldHandler.class);
+            assertSame(dependency, autowiredHandler.fieldDependency);
+            ZLinkHandlerInstanceOwner.closeSingle(autowiredActivation, autowiredHandler);
+
+            // @PostConstruct + InitializingBean + BeanFactoryAware
+            services.prepare(LifecycleCallbacksHandler.class);
+            var lifecycleActivation =
+                    ZLinkHandlerInstanceOwner.openActivation(
+                            services, LifecycleCallbacksHandler.class);
+            var lifecycleHandler =
+                    (LifecycleCallbacksHandler)
+                            ZLinkHandlerInstanceOwner.createSingle(
+                                    lifecycleActivation, LifecycleCallbacksHandler.class);
+            assertEquals(1, LifecycleCallbacksHandler.postConstructCalls.get());
+            assertEquals(1, LifecycleCallbacksHandler.afterPropertiesCalls.get());
+            assertSame(context.getBeanFactory(), lifecycleHandler.beanFactory);
+            ZLinkHandlerInstanceOwner.closeSingle(lifecycleActivation, lifecycleHandler);
+
+            // Plain handler with custom BeanPostProcessor must still go through initializeBean
+            services.prepare(PlainSingletonRequestHandler.class);
+            var plainActivation =
+                    ZLinkHandlerInstanceOwner.openActivation(
+                            services, PlainSingletonRequestHandler.class);
+            var plainHandler =
+                    (PlainSingletonRequestHandler)
+                            ZLinkHandlerInstanceOwner.createSingle(
+                                    plainActivation, PlainSingletonRequestHandler.class);
+            assertEquals(1, customBppCalls.get());
+            ZLinkHandlerInstanceOwner.closeSingle(plainActivation, plainHandler);
+        }
+    }
+
+    @Test
+    void configurationPropertiesHandlerBindsPropertiesInSpringBootStyleContext() {
+        try (var context = new AnnotationConfigApplicationContext()) {
+            var environment = new org.springframework.core.env.StandardEnvironment();
+            environment
+                    .getPropertySources()
+                    .addFirst(
+                            new org.springframework.core.env.MapPropertySource(
+                                    "test", java.util.Map.of("zlink.test.prefix", "bound-value")));
+            context.setEnvironment(environment);
+            var dependency = new ActivationDependency();
+            context.getDefaultListableBeanFactory()
+                    .registerSingleton("activationDependency", dependency);
+            org.springframework.boot.context.properties.ConfigurationPropertiesBindingPostProcessor
+                    .register(context.getDefaultListableBeanFactory());
+            context.refresh();
+            var services =
+                    ZLinkHandlerActivator.services(
+                            new ZLinkSpringHandlerFactory(context.getBeanFactory()));
+            services.prepare(ConfigurationPropertiesRequestHandler.class);
+
+            var activation =
+                    ZLinkHandlerInstanceOwner.openActivation(
+                            services, ConfigurationPropertiesRequestHandler.class);
+            var handler =
+                    (ConfigurationPropertiesRequestHandler)
+                            ZLinkHandlerInstanceOwner.createSingle(
+                                    activation, ConfigurationPropertiesRequestHandler.class);
+            try {
+                assertSame(dependency, handler.dependency);
+                assertEquals("bound-value", handler.getPrefix());
+            } finally {
+                ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
+            }
+        }
+    }
+
+    @Test
+    void infrastructureAdvisorAutoProxyCreatorWrapsMatchingHandler() throws Exception {
+        ProxiedRequestHandler.adviceCalls.set(0);
+        try (var context = new AnnotationConfigApplicationContext()) {
+            var dependency = new ActivationDependency();
+            context.getDefaultListableBeanFactory()
+                    .registerSingleton("activationDependency", dependency);
+            var autoProxyDef =
+                    new RootBeanDefinition(
+                            org.springframework.aop.framework.autoproxy
+                                    .InfrastructureAdvisorAutoProxyCreator.class);
+            autoProxyDef.setRole(BeanDefinition.ROLE_INFRASTRUCTURE);
+            autoProxyDef.getPropertyValues().add("proxyTargetClass", true);
+            context.getDefaultListableBeanFactory()
+                    .registerBeanDefinition(
+                            "org.springframework.aop.config.internalAutoProxyCreator",
+                            autoProxyDef);
+
+            var pointcut =
+                    new org.springframework.aop.support.StaticMethodMatcherPointcut() {
+                        @Override
+                        public boolean matches(
+                                java.lang.reflect.Method method, Class<?> targetClass) {
+                            return targetClass == ProxiedRequestHandler.class
+                                    && method.getName().equals("handle");
+                        }
+                    };
+            org.aopalliance.intercept.MethodInterceptor advice =
+                    invocation -> {
+                        ProxiedRequestHandler.adviceCalls.incrementAndGet();
+                        Object result = invocation.proceed();
+                        if (result instanceof CompletionStage<?> stage) {
+                            @SuppressWarnings("unchecked")
+                            CompletionStage<String> typed = (CompletionStage<String>) stage;
+                            return typed.thenApply(value -> "proxied:" + value);
+                        }
+                        return result;
+                    };
+            var advisor =
+                    new org.springframework.aop.support.DefaultPointcutAdvisor(pointcut, advice);
+            var advisorDef =
+                    new RootBeanDefinition(
+                            org.springframework.aop.support.DefaultPointcutAdvisor.class,
+                            () -> advisor);
+            advisorDef.setRole(BeanDefinition.ROLE_INFRASTRUCTURE);
+            context.getDefaultListableBeanFactory()
+                    .registerBeanDefinition("testInfrastructureAdvisor", advisorDef);
+            context.refresh();
+
+            var services =
+                    ZLinkHandlerActivator.services(
+                            new ZLinkSpringHandlerFactory(context.getBeanFactory()));
+            services.prepare(ProxiedRequestHandler.class);
+
+            var activation =
+                    ZLinkHandlerInstanceOwner.openActivation(services, ProxiedRequestHandler.class);
+            var handler =
+                    (ProxiedRequestHandler)
+                            ZLinkHandlerInstanceOwner.createSingle(
+                                    activation, ProxiedRequestHandler.class);
+            try {
+                assertTrue(
+                        org.springframework.aop.support.AopUtils.isAopProxy(handler),
+                        "Matching handler must be wrapped by InfrastructureAdvisorAutoProxyCreator");
+                String response =
+                        handler.handle("hello", null)
+                                .toCompletableFuture()
+                                .get(2, java.util.concurrent.TimeUnit.SECONDS);
+                assertEquals("proxied:hello", response);
+                assertEquals(1, ProxiedRequestHandler.adviceCalls.get());
+            } finally {
+                ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
+            }
+        }
+    }
+
+    @org.springframework.boot.context.properties.ConfigurationProperties(prefix = "zlink.test")
+    public static final class ConfigurationPropertiesRequestHandler
+            implements ZLinkRequestHandler<String, String> {
+        final ActivationDependency dependency;
+        private String prefix;
+
+        public ConfigurationPropertiesRequestHandler(ActivationDependency dependency) {
+            this.dependency = dependency;
+        }
+
+        public String getPrefix() {
+            return prefix;
+        }
+
+        public void setPrefix(String prefix) {
+            this.prefix = prefix;
+        }
+
+        @Override
+        public CompletionStage<String> handle(String request, ZLinkMessageContext context) {
+            return CompletableFuture.completedFuture(prefix + ":" + request);
+        }
+    }
+
+    public static class ProxiedRequestHandler implements ZLinkRequestHandler<String, String> {
+        static final AtomicInteger adviceCalls = new AtomicInteger();
+        final ActivationDependency dependency;
+
+        public ProxiedRequestHandler(ActivationDependency dependency) {
+            this.dependency = dependency;
+        }
+
+        @Override
+        public CompletionStage<String> handle(String request, ZLinkMessageContext context) {
+            return CompletableFuture.completedFuture(request);
+        }
+    }
+
+    public static final class PlainSingletonRequestHandler
+            implements ZLinkRequestHandler<String, String> {
+        final ActivationDependency dependency;
+
+        public PlainSingletonRequestHandler(ActivationDependency dependency) {
+            this.dependency = dependency;
+        }
+
+        @Override
+        public CompletionStage<String> handle(String request, ZLinkMessageContext context) {
+            return CompletableFuture.completedFuture(request);
+        }
+    }
+
+    public static final class MixedScopeRequestHandler
+            implements ZLinkRequestHandler<String, String> {
+        final ActivationDependency singleton;
+        final ScopedDependency prototype;
+
+        public MixedScopeRequestHandler(
+                ActivationDependency singleton, ScopedDependency prototype) {
+            this.singleton = singleton;
+            this.prototype = prototype;
+        }
+
+        @Override
+        public CompletionStage<String> handle(String request, ZLinkMessageContext context) {
+            return CompletableFuture.completedFuture(request);
+        }
+    }
+
+    public static final class AutowiredFieldHandler implements ZLinkRequestHandler<String, String> {
+        @Autowired ActivationDependency fieldDependency;
+
+        @Override
+        public CompletionStage<String> handle(String request, ZLinkMessageContext context) {
+            return CompletableFuture.completedFuture(request);
+        }
+    }
+
+    public static final class LifecycleCallbacksHandler
+            implements ZLinkRequestHandler<String, String>,
+                    InitializingBean,
+                    org.springframework.beans.factory.BeanFactoryAware {
+        static final AtomicInteger postConstructCalls = new AtomicInteger();
+        static final AtomicInteger afterPropertiesCalls = new AtomicInteger();
+        final ActivationDependency dependency;
+        org.springframework.beans.factory.BeanFactory beanFactory;
+
+        public LifecycleCallbacksHandler(ActivationDependency dependency) {
+            this.dependency = dependency;
+        }
+
+        @jakarta.annotation.PostConstruct
+        void init() {
+            postConstructCalls.incrementAndGet();
+        }
+
+        @Override
+        public void afterPropertiesSet() {
+            afterPropertiesCalls.incrementAndGet();
+        }
+
+        @Override
+        public void setBeanFactory(org.springframework.beans.factory.BeanFactory beanFactory) {
+            this.beanFactory = beanFactory;
+        }
+
+        @Override
+        public CompletionStage<String> handle(String request, ZLinkMessageContext context) {
+            return CompletableFuture.completedFuture(request);
+        }
+    }
 }
