@@ -7,6 +7,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -25,6 +26,15 @@ inline int64_t ticks ()
     return std::chrono::duration_cast<std::chrono::nanoseconds> (
              clock_t::now ().time_since_epoch ())
       .count ();
+}
+
+// User and system time of every thread of this process.
+inline double cpu_seconds ()
+{
+    timespec cpu{};
+    if (clock_gettime (CLOCK_PROCESS_CPUTIME_ID, &cpu) != 0)
+        throw std::runtime_error ("cannot read the process CPU clock");
+    return cpu.tv_sec + cpu.tv_nsec / 1e9;
 }
 
 inline std::string_view body (const zlink::message_t &message)
@@ -245,5 +255,9 @@ inline void configure_hwm (zlink::context_t &context)
     options.core_hwm_profile (zlink::auto_hwm_profile::balanced);
 }
 
-void run_peer (const std::string &mode, int size, const std::string &run, const std::string &cell);
+void run_peer (const std::string &mode,
+               int size,
+               const std::string &run,
+               const std::string &cell,
+               const std::string &handling);
 } // namespace perf::comparison

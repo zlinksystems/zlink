@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "perf/comparison"))
+from run_cell import TARGET_HANDLINGS
 from test_target import CELL_ID, RUN_ID, check_target
 
 CELL = Path(__file__).resolve().parents[3] / "perf/comparison/run_cell.py"
@@ -18,14 +19,20 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--runner", type=Path, required=True)
     args = parser.parse_args()
-    check_target(args.runner.resolve())
+    for handling in TARGET_HANDLINGS:
+        check_target(args.runner.resolve(), [handling])
+        check_cells(args.runner, handling)
+
+
+def check_cells(runner, handling):
     with tempfile.TemporaryDirectory() as folder:
         for mode in ("request", "send"):
             output = Path(folder) / f"{mode}.json"
             subprocess.run([
-                sys.executable, str(CELL), "--language", "cpp", "--launcher", str(args.runner),
-                "--peer-binary", str(args.runner), "--binary", str(args.runner),
-                "--build-provenance", str(args.runner) + ".build.json", "--mode", mode,
+                sys.executable, str(CELL), "--language", "cpp", "--launcher", str(runner),
+                "--peer-binary", str(runner), "--binary", str(runner),
+                "--build-provenance", str(runner) + ".build.json", "--mode", mode,
+                "--target-handling", handling,
                 "--payload-size", "1024", "--concurrency", "4",
                 "--warmup-seconds", "1", "--duration-seconds", "1", "--output", str(output),
                 "--run-id", RUN_ID, "--cell-id", CELL_ID,
@@ -34,6 +41,8 @@ def main():
             assert result["peerFramesTotal"] == result["submitted"]
             assert result["peerBytesReceived"] == result["peerFramesReceived"] * 1024
             assert result["transport"] == "DEALER-ROUTER"
+            assert result["targetHandling"] == handling
+            assert all(seconds > 0 for seconds in result["cpuSecondsPerOperation"].values())
             if mode == "request":
                 source = json.loads(Path(f"{output}.source.json").read_bytes())
                 assert int(source["metrics"]["load.inflight.max"]) > 4
