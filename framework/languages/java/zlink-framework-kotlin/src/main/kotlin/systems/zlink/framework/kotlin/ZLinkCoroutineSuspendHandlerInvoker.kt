@@ -153,47 +153,47 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
                 }
             }
             .takeUnless { it === UNREFLECTABLE }
+}
 
-    private class UnconfinedContinuation(
-        override val context: CoroutineContext,
-        private val job: CompletableJob,
-    ) : CompletableFuture<Any?>(), Continuation<Any?> {
-        override fun cancel(mayInterruptIfRunning: Boolean): Boolean {
-            val cancelled = super.cancel(mayInterruptIfRunning)
-            if (cancelled) {
-                job.cancel()
-            }
-            return cancelled
-        }
+// Private top-level declarations compile to package-private JVM classes/members,
+// keeping the Kotlin public API snapshot unchanged.
+private val UNREFLECTABLE: MethodHandle = MethodHandles.constant(Any::class.java, Any())
 
-        @Suppress("UNCHECKED_CAST")
-        fun completeSynchronously(value: Any?): Boolean {
-            if (job.isCancelled) {
-                completeExceptionally(CancellationException("Coroutine job was cancelled"))
-                return false
-            }
-            val completed = complete(if (value === Unit) null else value)
-            if (completed) {
-                job.complete()
-            }
-            return completed
+private class UnconfinedContinuation(
+    override val context: CoroutineContext,
+    private val job: CompletableJob,
+) : CompletableFuture<Any?>(), Continuation<Any?> {
+    override fun cancel(mayInterruptIfRunning: Boolean): Boolean {
+        val cancelled = super.cancel(mayInterruptIfRunning)
+        if (cancelled) {
+            job.cancel()
         }
-
-        fun failSynchronously(error: Throwable): Boolean {
-            val completed = completeExceptionally(error)
-            job.completeExceptionally(error)
-            return completed
-        }
-
-        override fun resumeWith(result: Result<Any?>) {
-            result.fold(
-                onSuccess = { value -> completeSynchronously(value) },
-                onFailure = { error -> failSynchronously(error) },
-            )
-        }
+        return cancelled
     }
 
-    private companion object {
-        val UNREFLECTABLE: MethodHandle = MethodHandles.constant(Any::class.java, Any())
+    @Suppress("UNCHECKED_CAST")
+    fun completeSynchronously(value: Any?): Boolean {
+        if (job.isCancelled) {
+            completeExceptionally(CancellationException("Coroutine job was cancelled"))
+            return false
+        }
+        val completed = complete(if (value === Unit) null else value)
+        if (completed) {
+            job.complete()
+        }
+        return completed
+    }
+
+    fun failSynchronously(error: Throwable): Boolean {
+        val completed = completeExceptionally(error)
+        job.completeExceptionally(error)
+        return completed
+    }
+
+    override fun resumeWith(result: Result<Any?>) {
+        result.fold(
+            onSuccess = { value -> completeSynchronously(value) },
+            onFailure = { error -> failSynchronously(error) },
+        )
     }
 }
