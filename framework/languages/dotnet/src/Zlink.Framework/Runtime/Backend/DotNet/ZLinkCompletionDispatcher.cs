@@ -13,7 +13,7 @@ internal static class ZLinkCompletionDispatcher
     internal static void Post(WorkItem work)
     {
         ArgumentNullException.ThrowIfNull(work);
-        ThreadPool.UnsafeQueueUserWorkItem(work, preferLocal: true);
+        ThreadPool.UnsafeQueueUserWorkItem(work, preferLocal: false);
     }
 
     internal static ValueTask<T> DeliverLifecycle<T>(ValueTask<T> source) =>

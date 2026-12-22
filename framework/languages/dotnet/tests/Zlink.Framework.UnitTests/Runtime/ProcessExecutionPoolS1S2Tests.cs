@@ -20,16 +20,50 @@ public sealed class ProcessExecutionPoolS1S2Tests
         Assert.Equal(expected, ZLinkProcessExecutionPool.DefaultWorkerBudget(availableCpus));
     }
 
-    [Fact]
-    public void WorkerOptionsModel_MaxThreads_DefaultsToS1BudgetAndAllowsExplicitOverride()
+    [Theory]
+    [InlineData(1, 2, 2)]
+    [InlineData(2, 2, 2)]
+    [InlineData(4, 2, 2)]
+    [InlineData(8, 3, 4)]
+    [InlineData(16, 7, 8)]
+    public void DefaultSplitWorkerBudget_FollowsS1FormulaAndMinimum2(
+        int availableCpus,
+        int expectedProcessPool,
+        int expectedWorkerPool
+    )
     {
-        var expected = ZLinkProcessExecutionPool.DefaultWorkerBudget(Environment.ProcessorCount);
-        var options = new ZLinkWorkerOptionsModel();
-        Assert.Equal(expected, options.MaxThreads);
-        Assert.Equal(expected, ZLinkProcessExecutionPool.ApplicationWorkerCount);
+        Assert.Equal(
+            expectedProcessPool,
+            ZLinkProcessExecutionPool.DefaultProcessPoolWorkerCount(availableCpus)
+        );
+        Assert.Equal(
+            expectedWorkerPool,
+            ZLinkProcessExecutionPool.DefaultWorkerPoolMaxThreads(availableCpus)
+        );
+        if (availableCpus >= 5)
+        {
+            Assert.Equal(
+                ZLinkProcessExecutionPool.DefaultWorkerBudget(availableCpus),
+                expectedProcessPool + expectedWorkerPool
+            );
+        }
+    }
 
-        options.MaxThreads = expected + 5;
-        Assert.Equal(expected + 5, options.MaxThreads);
+    [Fact]
+    public void WorkerOptionsModel_MaxThreads_DefaultsToS1SplitBudgetAndAllowsExplicitOverride()
+    {
+        var expectedWorkerPool = ZLinkProcessExecutionPool.DefaultWorkerPoolMaxThreads(
+            Environment.ProcessorCount
+        );
+        var expectedProcessPool = ZLinkProcessExecutionPool.DefaultProcessPoolWorkerCount(
+            Environment.ProcessorCount
+        );
+        var options = new ZLinkWorkerOptionsModel();
+        Assert.Equal(expectedWorkerPool, options.MaxThreads);
+        Assert.Equal(expectedProcessPool, ZLinkProcessExecutionPool.ApplicationWorkerCount);
+
+        options.MaxThreads = expectedWorkerPool + 5;
+        Assert.Equal(expectedWorkerPool + 5, options.MaxThreads);
     }
 
 #if DEBUG

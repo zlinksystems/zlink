@@ -7,7 +7,7 @@ internal sealed class ZLinkWorkerOptionsModel : IZLinkWorkerOptions
     public int MinThreads { get; set; }
 
     public int MaxThreads { get; set; } =
-        ZLinkProcessExecutionPool.DefaultWorkerBudget(Environment.ProcessorCount);
+        ZLinkProcessExecutionPool.DefaultWorkerPoolMaxThreads(Environment.ProcessorCount);
 
     public TimeSpan IdleTimeout { get; set; } = DefaultIdleTimeout;
 

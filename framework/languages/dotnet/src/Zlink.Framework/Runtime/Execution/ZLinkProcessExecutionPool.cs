@@ -76,7 +76,26 @@ internal sealed class ZLinkProcessExecutionPool
         int coreIoThreads = DefaultCoreIoThreads
     ) => Math.Max(MinimumApplicationWorkers, availableCpus - Math.Max(0, coreIoThreads));
 
-    internal static int ApplicationWorkerCount => DefaultWorkerBudget(Environment.ProcessorCount);
+    internal static int DefaultProcessPoolWorkerCount(
+        int availableCpus,
+        int coreIoThreads = DefaultCoreIoThreads
+    ) =>
+        Math.Max(
+            MinimumApplicationWorkers,
+            DefaultWorkerBudget(availableCpus, coreIoThreads) / 2
+        );
+
+    internal static int DefaultWorkerPoolMaxThreads(
+        int availableCpus,
+        int coreIoThreads = DefaultCoreIoThreads
+    )
+    {
+        var budget = DefaultWorkerBudget(availableCpus, coreIoThreads);
+        return Math.Max(MinimumApplicationWorkers, budget - (budget / 2));
+    }
+
+    internal static int ApplicationWorkerCount =>
+        DefaultProcessPoolWorkerCount(Environment.ProcessorCount);
     internal static int WorkerCount => 1 + ApplicationWorkerCount;
 
     private ZLinkProcessExecutionPool(Func<IPoller>? factory, Task previousGeneration)
@@ -344,49 +363,17 @@ internal sealed class ZLinkProcessExecutionPool
             NotifyWorkerUnderLock(worker);
     }
 
-    private int ReadyConcurrentTurnDemandUnderLock()
-    {
-        var demand = 0;
-        for (var entry = _ready.First; entry is not null; entry = entry.Next)
-        {
-            var application = entry.Value;
-            if (application.MaximumConcurrentTurns <= 1)
-            {
-                if (application.Running == 0)
-                    demand++;
-            }
-            else
-            {
-                demand += Math.Max(
-                    0,
-                    Math.Min(
-                        application._pendingSignals,
-                        application.MaximumConcurrentTurns - application.Running
-                    )
-                );
-            }
-        }
-        return demand;
-    }
-
     private void DispatchApplicationsUnderLock(Worker? currentWorker = null)
     {
-        // Cap per-call dispatches by remaining ready concurrent turn demand and
-        // currently idle workers so gate-bound owners wake at most one worker
-        // while gate-free owners can wake workers up to MaximumConcurrentTurns.
-        var maxDispatches = Math.Min(ReadyConcurrentTurnDemandUnderLock(), _idle.Count);
-        var dispatched = 0;
-        while (!_stopping && dispatched < maxDispatches && _idle.First is { } entry)
+        while (!_stopping && _idle.First is { } entry)
         {
-            var worker = entry.Value;
-            var isCurrentWorker = ReferenceEquals(worker, currentWorker);
             var application = TakeApplicationUnderLock();
             if (application is null)
                 return;
+            var worker = entry.Value;
             _idle.Remove(entry);
             worker.Application = application;
-            dispatched++;
-            if (!isCurrentWorker)
+            if (!ReferenceEquals(worker, currentWorker))
                 NotifyWorkerUnderLock(worker);
         }
     }
