@@ -20,6 +20,7 @@ import {
   type ZLinkFlowOrigin
 } from '../../contracts';
 import { borrowEncodedPayload } from '../../contracts/Common/encoded-payload-storage';
+import { requireWellFormedText } from '../../contracts/Common/WellFormedText';
 import {
   isZLinkMessage,
   materializeZLinkMessageValue,
@@ -956,7 +957,7 @@ function validateChannelHeader(value: unknown, flowEnabled = true): ZLinkChannel
   }
   const raw = value as Record<string, unknown>;
   const kind = requireChannelMessageKind(raw.kind);
-  const contentType = requireDecodedString(raw.contentType, 'contentType');
+  const contentType = requireString(raw.contentType, 'contentType');
   const flowId = flowEnabled ? optionalFlowId(raw.flowId) : undefined;
   const flowOrigin = flowEnabled ? optionalFlowOrigin(raw.flowOrigin) : undefined;
   if ((flowId === undefined) !== (flowOrigin === undefined)) {
@@ -969,8 +970,8 @@ function validateChannelHeader(value: unknown, flowEnabled = true): ZLinkChannel
       ? null
       : requireDecodedNullableString(raw.correlationId, 'correlationId');
   if (correlationId !== null) validateCorrelationValue(correlationId);
-  const channelName = requireDecodedString(raw.channelName, 'channelName');
-  const messageName = requireDecodedString(raw.messageName, 'messageName');
+  const channelName = requireString(raw.channelName, 'channelName');
+  const messageName = requireString(raw.messageName, 'messageName');
   const deadline =
     raw.deadline === undefined ? null : requireDecodedNullableString(raw.deadline, 'deadline');
   const topic = raw.topic === undefined ? null : requireDecodedNullableString(raw.topic, 'topic');
@@ -980,7 +981,7 @@ function validateChannelHeader(value: unknown, flowEnabled = true): ZLinkChannel
     raw.errorMessage === undefined
       ? null
       : requireDecodedNullableString(raw.errorMessage, 'errorMessage');
-  const source = raw.source == null ? undefined : requireDecodedString(raw.source, 'source');
+  const source = raw.source == null ? undefined : requireString(raw.source, 'source');
   const metadataEntries = raw.metadata;
   if (!Array.isArray(metadataEntries)) {
     throw new ZLinkConfigurationException('Channel application metadata must be repeated entries.');
@@ -993,8 +994,8 @@ function validateChannelHeader(value: unknown, flowEnabled = true): ZLinkChannel
     for (const entry of metadataEntries) {
       if (!isRecord(entry))
         throw new ZLinkConfigurationException('Channel metadata entry is invalid.');
-      const key = requireDecodedString(entry.key, 'metadata.key');
-      const entryValue = requireDecodedString(entry.value, `metadata.${key}`);
+      const key = requireString(entry.key, 'metadata.key');
+      const entryValue = requireString(entry.value, `metadata.${key}`);
       if (key.length === 0) {
         throw new ZLinkConfigurationException(
           'Channel application metadata key must not be empty.'
@@ -1120,24 +1121,18 @@ function applicationMetadataRecord(
   return validateApplicationMetadata(record);
 }
 
-const INVALID_UNICODE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
-
 function validateApplicationMetadata(
   metadata: Record<string, unknown>
 ): Readonly<Record<string, string>> {
   for (const key of Object.keys(metadata)) {
     const value = requireString(metadata[key], `metadata.${key}`);
-    if (
-      key.length === 0 ||
-      key.includes('\0') ||
-      value.includes('\0') ||
-      INVALID_UNICODE.test(key) ||
-      INVALID_UNICODE.test(value)
-    ) {
+    if (key.length === 0 || key.includes('\0')) {
       throw new ZLinkConfigurationException(
-        'Channel application metadata keys must be non-empty and keys and values must be valid Unicode without NUL.'
+        'Channel application metadata keys must be non-empty and without NUL.'
       );
     }
+    requireWellFormedText(key, 'Application metadata key');
+    requireWellFormedText(value, 'Application metadata value');
   }
   return Object.freeze(metadata as Record<string, string>);
 }
@@ -1151,7 +1146,7 @@ function optionalFlowOrigin(value: unknown): ZLinkFlowOrigin | undefined {
 }
 
 function requireFlowId(value: unknown): string {
-  const flowId = requireDecodedString(value, 'flowId');
+  const flowId = requireString(value, 'flowId');
   if (!CHANNEL_FLOW_TEXT.test(flowId)) {
     throw new ZLinkConfigurationException('Channel envelope flowId must be a lowercase UUIDv7.');
   }
@@ -1189,18 +1184,6 @@ function requireString(value: unknown, fieldName: string): string {
   if (typeof value !== 'string') {
     throw new ZLinkConfigurationException(`Channel envelope ${fieldName} must be a string.`);
   }
-  if (value.includes('\0') || INVALID_UNICODE.test(value)) {
-    throw new ZLinkConfigurationException(
-      `Channel envelope ${fieldName} must be valid Unicode without NUL.`
-    );
-  }
-  return value;
-}
-
-function requireDecodedString(value: unknown, fieldName: string): string {
-  if (typeof value !== 'string') {
-    throw new ZLinkConfigurationException(`Channel envelope ${fieldName} must be a string.`);
-  }
   if (value.includes('\0')) {
     throw new ZLinkConfigurationException(`Channel envelope ${fieldName} must not contain NUL.`);
   }
@@ -1209,7 +1192,7 @@ function requireDecodedString(value: unknown, fieldName: string): string {
 
 function requireDecodedNullableString(value: unknown, fieldName: string): string | null {
   if (value === null) return null;
-  return requireDecodedString(value, fieldName);
+  return requireString(value, fieldName);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

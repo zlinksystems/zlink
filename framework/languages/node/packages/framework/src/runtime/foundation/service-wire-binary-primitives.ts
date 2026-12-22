@@ -1,4 +1,5 @@
 import type { RoutingId } from '../../contracts';
+import { isWellFormedText } from '../../contracts/Common/WellFormedText';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
 export const SERVICE_WIRE_TEXT8_MAX_BYTES = 255;
 
@@ -12,9 +13,6 @@ export function compareServiceWireText(left: string, right: string): number {
 
 export type ServiceWireInvalid = (message: string) => never;
 
-/** String.prototype.isWellFormed (ES2024) exists on every supported Node (20 and later). */
-type ServiceWireText = string & { isWellFormed(): boolean };
-
 /**
  * Validates text for the service wire and returns its UTF-8 byte length. An
  * unpaired UTF-16 surrogate is rejected instead of being replaced.
@@ -26,12 +24,7 @@ export function canonicalServiceWireTextLength(
   invalid: ServiceWireInvalid
 ): number {
   const length = Buffer.byteLength(value, 'utf8');
-  if (
-    length < 1 ||
-    length > maximumBytes ||
-    value.includes('\0') ||
-    !(value as ServiceWireText).isWellFormed()
-  ) {
+  if (length < 1 || length > maximumBytes || value.includes('\0') || !isWellFormedText(value)) {
     invalid(`${field} must be 1..${maximumBytes} canonical UTF-8 bytes without NUL.`);
   }
   return length;

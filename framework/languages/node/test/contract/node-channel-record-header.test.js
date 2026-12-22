@@ -12,6 +12,7 @@ const { decodeChannelHeader, encodeChannelHeader } = require('./helpers/protobuf
 const golden = require('../fixtures/channel-header-wire-golden.json');
 const dist = path.resolve(__dirname, '../../packages/framework/dist');
 const envelope = require(`${dist}/runtime/channels/channel-envelope`);
+const { requirePublicFanoutTopic } = require(`${dist}/contracts/Configuration/FanoutTopic`);
 
 // Built from the .proto alone, without the generated codec the runtime uses.
 const ChannelHeader = protobuf
@@ -154,8 +155,151 @@ test('a send from inside payload data() keeps both records independent', () => {
   assert.deepEqual(outer, outerAlone);
 });
 
+// The runtime decoder, which may answer from the prefixes remembered while encoding.
+function runtimeDecode(bytes) {
+  return envelope.decodeChannelHeader([{ data: () => bytes }], false, true);
+}
+
+const encodeWithText = {
+  channelName: (text) => record(Buffer.from('p'), { channelName: text }),
+  messageName: (text) => record(Buffer.from('p'), { packetName: text }),
+  'metadata key': (text) => record(Buffer.from('p'), { metadata: new Map([[text, 'v']]) }),
+  'metadata value': (text) => record(Buffer.from('p'), { metadata: new Map([['k', text]]) })
+};
+const invalidText = { name: 'TypeError', message: /valid Unicode/ };
+
+for (const [field, encode] of Object.entries(encodeWithText)) {
+  test(`an unpaired surrogate in ${field} is rejected before sending`, () => {
+    for (const surrogate of ['\ud83d', '\ude00']) {
+      for (const length of [1, 39, 40]) {
+        assert.throws(() => encode(`${'n'.repeat(length - 1)}${surrogate}`), invalidText);
+        assert.throws(() => encode(`${surrogate}${'n'.repeat(length - 1)}`), invalidText);
+      }
+    }
+    const pair = `${'n'.repeat(38)}\ud83d\ude00`;
+    const header = runtimeDecode(encode(pair));
+    assert.ok(
+      [header.channelName, header.messageName, ...Object.entries(header.metadata).flat()].includes(
+        pair
+      )
+    );
+  });
+}
+
+test('an unpaired surrogate in a fanout topic is an argument error', () => {
+  for (const surrogate of ['\ud83d', '\ude00']) {
+    for (const length of [1, 39, 40]) {
+      assert.throws(
+        () => requirePublicFanoutTopic(`${'t'.repeat(length - 1)}${surrogate}`),
+        invalidText
+      );
+    }
+  }
+  assert.doesNotThrow(() => requirePublicFanoutTopic('t\ud83d\ude00'));
+});
+
+test('RouteMesh metadata and direct Spot envelopes reject an unpaired surrogate', () => {
+  const { createServiceMetadata } = require(`${dist}/runtime/foundation/service-metadata-codec`);
+  const { encodeSpotDirectEnvelope } = require(`${dist}/runtime/channels/spot-direct-envelope`);
+  const direct = (channelName, packetName, metadata) =>
+    encodeSpotDirectEnvelope(COMMAND, channelName, packetName, {}, metadata);
+  for (const text of ['\ud83d', '\ude00', `${'n'.repeat(39)}\ud83d`]) {
+    for (const metadata of [new Map([[text, 'v']]), new Map([['k', text]])]) {
+      assert.throws(() => createServiceMetadata(metadata), invalidText);
+      assert.throws(() => direct('c', 'M', metadata), invalidText);
+    }
+    assert.throws(() => direct(text, 'M'), invalidText);
+    assert.throws(() => direct('c', text), invalidText);
+  }
+  // Other metadata and topic errors keep their own types.
+  assert.throws(() => createServiceMetadata(new Map([['k', 'v'.repeat(1100)]])), RangeError);
+  assert.throws(() => encodeWithText['metadata value']('v'.repeat(1100)), {
+    name: 'ZLinkConfigurationException'
+  });
+  assert.throws(() => encodeWithText['metadata value']('a\0'), {
+    name: 'ZLinkConfigurationException'
+  });
+  assert.throws(() => requirePublicFanoutTopic('\x01ZLF1'), {
+    name: 'ZLinkConfigurationException'
+  });
+});
+
+test('names decoded from a request never make its reply fail', () => {
+  const invalid = split(encodeWithText.channelName('abc')).head;
+  invalid.set([0xed, 0xa0, 0xbd], invalid.indexOf('abc'));
+  const head = Buffer.alloc(5);
+  head[0] = 2;
+  head.writeUInt32BE(invalid.length, 1);
+  assert.throws(() => runtimeDecode(Buffer.concat([head, invalid])), /malformed/);
+  for (const name of ['\ufffd', '가\ud83d\ude00', '']) {
+    const request = runtimeDecode(record(Buffer.from('q'), { channelName: name }));
+    const [reply] = envelope.encodeChannelReplyParts(request, 'ok', undefined, 'record');
+    const [failure] = envelope.encodeChannelErrorReplyParts(
+      request,
+      new Error('e'),
+      undefined,
+      'record'
+    );
+    assert.equal(runtimeDecode(reply).channelName, name);
+    assert.equal(runtimeDecode(failure).channelName, name);
+  }
+});
+
+test('a rejected content type is not remembered', () => {
+  const { ChannelHeaderPrefixes } = require(`${dist}/runtime/channels/channel-header-prefix`);
+  let encoded = 0;
+  const prefixes = new ChannelHeaderPrefixes(() => {
+    encoded += 1;
+    return Buffer.from('bytes');
+  });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    assert.throws(() => prefixes.forFields(REQUEST, 'c', 'M', 'a/\ud83d'), invalidText);
+  }
+  assert.equal(encoded, 0);
+  assert.equal(prefixes.matching(Buffer.from('bytes and more')), undefined);
+});
+
 for (const length of [39, 40]) {
-  test(`a ${length}-character text with an unpaired surrogate stays valid UTF-8`, () => {
+  test(`a replaced name of ${length} characters is received as it was sent`, () => {
+    const start = `cache-${length}-`.padEnd(length - 1, 'n');
+    for (const [send, field] of [
+      [encodeWithText.channelName, 'channelName'],
+      [encodeWithText.messageName, 'messageName']
+    ]) {
+      try {
+        send(`${start}\ud83d`);
+      } catch (error) {
+        assert.equal(error.name, invalidText.name);
+      }
+      assert.equal(runtimeDecode(send(`${start}\ufffd`))[field], `${start}\ufffd`);
+    }
+  });
+}
+
+for (const length of [16383, 16384]) {
+  test(`a ${length}-byte field has the length prefix of the independent encoder`, () => {
+    const text = 'e'.repeat(length);
+    const [reply] = envelope.encodeChannelErrorReplyParts(
+      replyRequest(),
+      new Error(text),
+      undefined,
+      'record'
+    );
+    const expected = ChannelHeader.encode({
+      kind: 5,
+      channelName: 'echo',
+      messageName: 'Echo',
+      contentType: 'application/json',
+      correlationId: CORRELATION,
+      errorCode: 'internal_failure',
+      errorMessage: text
+    }).finish();
+    assert.deepEqual(split(reply).head, Buffer.from(expected));
+  });
+}
+
+for (const length of [39, 40]) {
+  test(`a ${length}-character error message with an unpaired surrogate stays valid UTF-8`, () => {
     const text = `${'e'.repeat(length - 1)}\ud83d`;
     const replaced = `${'e'.repeat(length - 1)}\ufffd`;
     const [reply] = envelope.encodeChannelErrorReplyParts(
@@ -165,7 +309,6 @@ for (const length of [39, 40]) {
       'record'
     );
     assert.equal(decode(reply).errorMessage, replaced);
-    assert.equal(decode(record(Buffer.alloc(0), { channelName: text })).channelName, replaced);
   });
 }
 
