@@ -210,8 +210,11 @@ Stops a running timer and releases its handle. After destruction,
 **Returns:** `ZLINK_CLOSE_OK` on success, or a `zlink_close_result_t` value
 on failure. `zlink_errno()` preserves the internal errno for diagnostics.
 
-**Thread safety:** It must not be called while another thread is using the
-same timer.
+**Thread safety:** Must not be called while another thread is calling
+`zlink_timer_start`, `zlink_timer_stop`, `zlink_timer_recv`, or
+`zlink_timer_destroy` on the same timer. If a `zlink_timer_recv` call is in
+progress, stop the timer (for example with `zlink_timer_stop`) and wait for it
+to return before calling `zlink_timer_destroy`.
 
 **See also:** `zlink_timer_new`
 
@@ -243,8 +246,10 @@ on failure. `zlink_errno()` preserves the internal errno for diagnostics.
 **Errors:** If `interval_ns_ == 0`, the result is
 `ZLINK_CONFIG_INVALID_ARGUMENT` and the internal errno is `EINVAL`.
 
-**Thread safety:** It must not be called concurrently with another operation
-on the same timer.
+**Thread safety:** `zlink_timer_start`, `zlink_timer_stop`, and
+`zlink_timer_recv` may be called concurrently on the same timer and are
+serialized internally. Must not be called concurrently with
+`zlink_timer_destroy`.
 
 **See also:** `zlink_timer_stop`
 
@@ -263,8 +268,11 @@ Stops the timer. It generates no new fire events until it is started again.
 **Returns:** `ZLINK_CONFIG_OK` on success, or a `zlink_config_result_t` value
 on failure. `zlink_errno()` preserves the internal errno for diagnostics.
 
-**Thread safety:** It must not be called concurrently with another operation
-on the same timer.
+**Thread safety:** `zlink_timer_start`, `zlink_timer_stop`, and
+`zlink_timer_recv` may be called concurrently on the same timer and are
+serialized internally. A `zlink_timer_recv` call waiting on another thread is
+woken when the timer stops and returns `ZLINK_RECV_NO_DATA` (internal `EAGAIN`)
+if no fire remains. Must not be called concurrently with `zlink_timer_destroy`.
 
 **See also:** `zlink_timer_start`
 
@@ -290,8 +298,10 @@ failure. `zlink_errno()` preserves the internal errno for diagnostics.
 stopped and there is no fire left to read, the result is `ZLINK_RECV_NO_DATA`
 (internal `EAGAIN`).
 
-**Thread safety:** It must not be called concurrently with another operation
-on the same timer.
+**Thread safety:** `zlink_timer_start`, `zlink_timer_stop`, and
+`zlink_timer_recv` may be called concurrently on the same timer and are
+serialized internally. Must not be called concurrently with
+`zlink_timer_destroy`.
 
 **See also:** `zlink_timer_start`
 
@@ -533,6 +543,11 @@ values, and errno). Each item maps to one unit test.
   result is `ZLINK_RECV_NO_DATA` (internal `EAGAIN`).
 - After `zlink_timer_stop`, no new fire event occurs until the timer is started
   again.
+- Calling `zlink_timer_start`, `zlink_timer_stop`, and `zlink_timer_recv`
+  concurrently on the same timer is safe. In particular, calling
+  `zlink_timer_stop` while another thread is waiting in `zlink_timer_recv`
+  wakes the waiter and makes it return `ZLINK_RECV_NO_DATA` (internal `EAGAIN`)
+  when no fire remains.
 - After `zlink_timer_destroy`, `*timer_p_` is `NULL`.
 
 **Stopwatch**

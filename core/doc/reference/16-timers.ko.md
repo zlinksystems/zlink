@@ -30,8 +30,8 @@ zlink_timer_destroy(&timer);
 `ZLINK_CLOSE_OK` — 실행 중이면 먼저 timer를 멈춘다.
 
 **선택 기준.** Application이 필요로 하는 독립 schedule마다 timer handle을 하나
-만든다. 정확히 한 번 파괴하고, 다른 스레드가 같은 handle을 쓰는 동안에는 절대
-파괴하지 않는다.
+만든다. 정확히 한 번 파괴하고, 다른 스레드가 같은 handle에서 `start`·`stop`·`recv`·
+`destroy`를 호출하는 동안에는 절대 파괴하지 않는다.
 
 ---
 
@@ -52,8 +52,9 @@ zlink_timer_stop(timer);
 `ZLINK_CONFIG_OK`.
 
 **선택 기준.** 명시적 stop이 필요 없는 유계 일회성이나 고정 횟수 schedule에는 유한한
-`repeat_count_`를, 계속되는 주기 timer에는 `0`을 쓰고 끝나면 `stop`을 호출한다. 둘 다
-같은 timer의 다른 operation과 동시에 호출하면 안전하지 않다.
+`repeat_count_`를, 계속되는 주기 timer에는 `0`을 쓰고 끝나면 `stop`을 호출한다.
+같은 timer에서 `start`·`stop`·`recv`끼리는 동시에 호출할 수 있으며 내부에서 직렬화된다
+(대기 중인 `recv`는 `stop` 시 깨어난다). `destroy`와는 동시에 호출하면 안 된다.
 
 ---
 
@@ -72,8 +73,9 @@ zlink_timer_recv(timer, &fire_count);
 `ZLINK_RECV_OK`. Timer가 멈췄고 받을 fire 이벤트가 없으면
 `ZLINK_RECV_NO_DATA`(`EAGAIN`)를 반환한다.
 
-**선택 기준.** 발화를 동기적으로 poll-style 대기하려면 `recv`를 쓴다. 같은 timer의
-다른 operation과 동시에 호출하면 안전하지 않다. Timer를 socket·FD와 함께 기존 event loop에 통합하려면
+**선택 기준.** 발화를 동기적으로 poll-style 대기하려면 `recv`를 쓴다. 같은 timer에서
+`start`·`stop`·`recv`끼리는 동시에 호출할 수 있으며, `destroy`와는 동시에 호출하면 안 된다.
+Timer를 socket·FD와 함께 기존 event loop에 통합하려면
 `zlink_poller_add_timer`(Polling and pollers category)를 쓰고, poller가 준비됐다고
 알리면 `zlink_timer_recv`로 소진한다.
 
