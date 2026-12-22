@@ -146,7 +146,7 @@ handler에는 적용되지 않는다.
 | Spot이 등록하는 Logical Multicast 구독 | 실행되지 않는다 |
 | STREAM session handler | 실행되지 않는다 |
 
-경로별로 다르게 처리하려면 `context.DispatchKind`를 본다. `ChannelSend`·`ChannelRequest`는
+경로별로 다르게 처리하려면 `context.DispatchKind`를 본다. `channel_send`·`channel_request`는
 RouteMesh와 ClientServer를 함께 가리키므로, 둘을 구분해야 하면 `context.MeshName`을 함께
 본다 — RouteMesh와 Node direct는 MeshName을 제공하고 ClientServer와 Fanout은 제공하지 않는다.
 

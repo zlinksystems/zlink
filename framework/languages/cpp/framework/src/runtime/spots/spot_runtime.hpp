@@ -1075,6 +1075,9 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
         service::spot_close_begin_t authority_begin;
     };
 
+    // The Close result and, apart from it, whether OnClosing failed.
+    using local_close_done_t = std::function<void (result_t<bool>, bool closing_failed)>;
+
     /* Steps 2-4 after step 1 committed `Closing`. */
     void run_local_close_steps (
       const std::shared_ptr<spot_node_builder_state_t> &owner,
@@ -1082,7 +1085,7 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
       std::function<task_t<bool> ()> release,
       std::function<task_t<authority_snapshot_t> ()> reincarnate,
       std::function<task_t<bool> (const authority_snapshot_t &)> discard_reincarnation,
-      service::spot_close_done_t done,
+      local_close_done_t done,
       detail::task_scheduler_t resume,
       spot_close_reason_t reason,
       std::shared_ptr<spot_serial_executor_t::preparation_t> operation,
