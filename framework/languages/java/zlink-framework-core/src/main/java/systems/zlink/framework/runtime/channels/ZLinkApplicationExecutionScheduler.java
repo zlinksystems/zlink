@@ -94,6 +94,43 @@ final class ZLinkApplicationExecutionScheduler {
             return true;
         }
 
+        int offerClientServerBatch(java.util.List<ChannelRecord> records) {
+            int count = records.size();
+            if (count == 0) return 0;
+            Slot firstWake = null;
+            java.util.ArrayList<Slot> extraWakes = null;
+            synchronized (ZLinkApplicationExecutionScheduler.this) {
+                if (closingAdmissionSealed) return 0;
+                if (pending.isEmpty()) ready.addLast(this);
+                for (int i = 0; i < count; i++) {
+                    ChannelRecord record = records.get(i);
+                    pending.addLast(record);
+                    ZLinkApplicationJobQueue.Permit permit = record.currentPermit();
+                    if (permit != null) permit.queued();
+                }
+                int toWake = Math.min(count, idle.size());
+                for (int i = 0; i < toWake; i++) {
+                    Slot slot = reserveOneLocked();
+                    if (slot == null) break;
+                    if (firstWake == null) {
+                        firstWake = slot;
+                    } else {
+                        if (extraWakes == null) {
+                            extraWakes = new java.util.ArrayList<>(toWake - 1);
+                        }
+                        extraWakes.add(slot);
+                    }
+                }
+            }
+            if (firstWake != null) firstWake.submit();
+            if (extraWakes != null) {
+                for (int i = 0; i < extraWakes.size(); i++) {
+                    extraWakes.get(i).submit();
+                }
+            }
+            return count;
+        }
+
         private Record offer(
                 Supplier<CompletionStage<Void>> operation, CompletableFuture<Void> admission) {
             Record record;
@@ -299,14 +336,23 @@ final class ZLinkApplicationExecutionScheduler {
 
         @Override
         public void run() {
-            try (var context = ZLinkSuspendInvocationContext.enterSerialExecutionTurn(this);
-                    var job = enterApplicationJob()) {
-                CompletionStage<Void> completion = operation.apply(this);
-                if (completion instanceof CompletableFuture<Void> completed
-                        && completed.state() == java.util.concurrent.Future.State.SUCCESS) {
-                    finish(null);
-                } else {
-                    completion.whenComplete((value, failure) -> finish(failure));
+            try {
+                Object previousTurn = ZLinkSuspendInvocationContext.swapSerialExecutionTurn(this);
+                try {
+                    Object previousJob = ZLinkApplicationJobContext.swapDirectPermit(this);
+                    try {
+                        CompletionStage<Void> completion = operation.apply(this);
+                        if (completion instanceof CompletableFuture<Void> completed
+                                && completed.state() == java.util.concurrent.Future.State.SUCCESS) {
+                            finish(null);
+                        } else {
+                            completion.whenComplete((value, failure) -> finish(failure));
+                        }
+                    } finally {
+                        ZLinkApplicationJobContext.restore(previousJob);
+                    }
+                } finally {
+                    ZLinkSuspendInvocationContext.restoreSerialExecutionTurn(previousTurn);
                 }
             } catch (RuntimeException | Error failure) {
                 finish(failure);

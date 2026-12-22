@@ -31,6 +31,7 @@ public sealed class BindingComparisonPeerTests
             "ClientId above",
             "Sequence zero",
             "Sequence leading zero",
+            "Sequence trailing NUL",
             "Sequence not a number",
             "CorrelationId",
             "SentTicks",
@@ -55,6 +56,11 @@ public sealed class BindingComparisonPeerTests
             {
                 Sequence = "01",
                 CorrelationId = "cell/warmup/0/01",
+            },
+            "Sequence trailing NUL" => Valid with
+            {
+                Sequence = "1\0",
+                CorrelationId = "cell/warmup/0/1\0",
             },
             "Sequence not a number" => Valid with
             {

@@ -123,7 +123,12 @@ std::shared_ptr<host::public_host_runtime_t> make_host ()
                .runtime_failures = std::make_shared<fw::runtime::runtime_failure_collector_t> ()},
       .object_stable_types = {"framework.spot", "player"}});
     runtime->configure_spot_route_fence_resolver (
-      [] (auto, auto, auto) -> fw::task_t<std::optional<host::route_fence_t>> {
+      [] (auto, const std::string &spot_id,
+          auto) -> fw::task_t<std::optional<host::route_fence_t>> {
+          if (spot_id == "unroutable") {
+              return fw::task_t<std::optional<host::route_fence_t>> (
+                fw::result_t<std::optional<host::route_fence_t>>::success (std::nullopt));
+          }
           return fw::task_t<std::optional<host::route_fence_t>> (
             fw::result_t<std::optional<host::route_fence_t>>::success (
               host::route_fence_t{1, 1, 1}));
@@ -196,6 +201,16 @@ TEST (LocalEnqueueAllocations, MissingLocalTargetsDoNotAllocateDispatchRecordSto
     ASSERT_THROW ((void) rejected->result ().value (), std::invalid_argument);
     std::printf ("actor send caller storage=%zu\n", actor_caller_frame);
 
+    // An unroutable Spot rejects inside send_to_spot_from before enqueue_local_spot_send,
+    // calibrating this ABI's Spot send coroutine frame without touching dispatch record storage.
+    std::optional<fw::task_t<zlink::submit_result_t>> spot_rejected;
+    const auto spot_send_caller = fw::tests::measure_allocations (
+      [&] { spot_rejected.emplace (spot.send_to_spot (local, "unroutable", 1, parts)); });
+    const auto spot_send_caller_frame = spot_send_caller.largest;
+    ASSERT_TRUE (spot_rejected->await_ready ());
+    ASSERT_EQ (spot_rejected->result ().value (), zlink::submit_result_t::not_found);
+    std::printf ("spot send caller storage=%zu\n", spot_send_caller_frame);
+
     constexpr auto record_storage = sizeof (host::receive_record_t) + sizeof (host::ready_record_t);
     constexpr auto record_limit = record_storage - 1;
     for (unsigned scenario = 0; scenario != 3; ++scenario) {
@@ -214,13 +229,13 @@ TEST (LocalEnqueueAllocations, MissingLocalTargetsDoNotAllocateDispatchRecordSto
             }
         };
         ASSERT_EQ (submit ().result ().value (), zlink::submit_result_t::not_found);
-        const bool actor_send = scenario == 0;
+        const auto calibrated_caller_frame = scenario == 0   ? actor_caller_frame
+                                             : scenario == 1 ? spot_send_caller_frame
+                                                             : 0u;
         // The Spot request's caller frame can exceed the record size on MSVC.
         const auto limit =
-          actor_send
-            ? record_limit
-            : std::max (record_limit,
-                        caller_baseline (actor, spot, scenario == 1 ? 2 : 4, parts).largest);
+          scenario < 2 ? record_limit
+                       : std::max (record_limit, caller_baseline (actor, spot, 4, parts).largest);
         zlink::submit_result_t submitted = zlink::submit_result_t::ok;
         std::array<fw::tests::allocation_event_t, 128> events{};
         fw::tests::allocation_event_log_t log{events.data (), events.size ()};
@@ -236,12 +251,12 @@ TEST (LocalEnqueueAllocations, MissingLocalTargetsDoNotAllocateDispatchRecordSto
         ASSERT_FALSE (log.overflow);
 
         // A rejected target does not need application record storage. Exempt one
-        // measured Actor caller frame by size so it cannot hide smaller allocations.
+        // measured caller coroutine frame by exact size so it cannot hide smaller allocations.
         auto largest = measured.largest;
-        if (actor_send && actor_caller_frame > limit) {
+        if (calibrated_caller_frame > limit) {
             const auto end = events.begin () + log.count;
             const auto frame = std::find_if (events.begin (), end, [&] (const auto &event) {
-                return event.size == actor_caller_frame;
+                return event.size == calibrated_caller_frame;
             });
             ASSERT_NE (frame, end);
             largest = 0;

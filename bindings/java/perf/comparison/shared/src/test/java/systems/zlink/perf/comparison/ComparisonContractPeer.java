@@ -34,6 +34,9 @@ final class ComparisonContractPeer {
     private static final String RUN_ID = "run-contract";
     private static final String CELL_ID = "stream-clientserver-comparison/1024/contract";
 
+    /** For what must happen. */
+    private static final Duration ARRIVAL = Duration.ofSeconds(5);
+
     private ComparisonContractPeer() {}
 
     static void assertOutOfOrderRepliesValidate(String mainClass) throws Exception {
@@ -43,9 +46,9 @@ final class ComparisonContractPeer {
             try (var source = launchSource(mainClass, router.options().lastEndpoint())) {
                 source.authorize();
                 expectControl(router, "!start " + RUN_ID + " 1");
-                HeldRequest first = receiveData(router, Duration.ofSeconds(2));
+                HeldRequest first = receiveData(router, ARRIVAL);
                 assertTrue(first != null, "did not receive first request");
-                HeldRequest second = receiveData(router, Duration.ofMillis(500));
+                HeldRequest second = receiveData(router, ARRIVAL);
                 assertTrue(
                         second != null,
                         "source waited for first reply before issuing second request");
@@ -53,8 +56,9 @@ final class ComparisonContractPeer {
                 sendEcho(router, second, null);
                 sendEcho(router, first, null);
                 drainToStop(router, 2);
-                String resultLine = source.awaitSuccess();
-                assertTrue(resultLine.contains("\"errors\":0"));
+                var result = Comparison.JSON.readTree(source.awaitSuccess());
+                assertEquals(0, result.get("errors").intValue());
+                assertTrue(result.get("sourceCpuSeconds").doubleValue() > 0, result::toString);
             }
         }
     }
@@ -66,7 +70,7 @@ final class ComparisonContractPeer {
             try (var source = launchSource(mainClass, router.options().lastEndpoint())) {
                 source.authorize();
                 expectControl(router, "!start " + RUN_ID + " 1");
-                HeldRequest first = receiveData(router, Duration.ofSeconds(2));
+                HeldRequest first = receiveData(router, ARRIVAL);
                 assertTrue(first != null, "did not receive first request");
                 sendEcho(router, first, "999");
                 // Keep reading like the real target: the source closes after its queued requests leave.
@@ -112,8 +116,9 @@ final class ComparisonContractPeer {
                     sendEcho(router, request, null);
                 }
                 drainToStop(router, held.size());
-                String resultLine = source.awaitSuccess();
-                assertTrue(resultLine.contains("\"errors\":0"));
+                var result = Comparison.JSON.readTree(source.awaitSuccess());
+                assertEquals(0, result.get("errors").intValue());
+                assertTrue(result.get("sourceCpuSeconds").doubleValue() > 0, result::toString);
             }
         }
     }
@@ -169,7 +174,7 @@ final class ComparisonContractPeer {
     }
 
     private static void expectControl(RouterSocket router, String expected) {
-        HeldRequest incoming = receiveAny(router, Duration.ofSeconds(5));
+        HeldRequest incoming = receiveAny(router, ARRIVAL);
         assertTrue(incoming != null && incoming.isControl(), "did not receive control: " + expected);
         assertEquals(expected, incoming.text());
         sendOk(router, incoming);

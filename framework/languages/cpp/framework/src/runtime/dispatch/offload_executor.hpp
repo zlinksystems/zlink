@@ -20,6 +20,42 @@
 namespace zlink::framework::runtime
 {
 
+// Process-wide S1 worker budget shared across default application pools.
+// Each pool retains a floor of 2 workers (per S1 split-pool minimum) while
+// additional workers above that floor share the process application budget.
+class shared_worker_budget_t
+{
+  public:
+    explicit shared_worker_budget_t (std::size_t capacity) noexcept : _capacity (capacity) {}
+
+    bool try_acquire (std::size_t current_pool_non_role_workers,
+                      std::size_t floor_count = 2) noexcept
+    {
+        if (current_pool_non_role_workers < floor_count) {
+            _claimed.fetch_add (1, std::memory_order_acq_rel);
+            return true;
+        }
+        std::size_t current = _claimed.load (std::memory_order_acquire);
+        while (current < _capacity) {
+            if (_claimed.compare_exchange_weak (current, current + 1, std::memory_order_acq_rel,
+                                                std::memory_order_acquire))
+                return true;
+        }
+        return false;
+    }
+
+    void release () noexcept { _claimed.fetch_sub (1, std::memory_order_acq_rel); }
+
+    std::size_t capacity () const noexcept { return _capacity; }
+    std::size_t claimed () const noexcept { return _claimed.load (std::memory_order_acquire); }
+
+  private:
+    std::size_t _capacity;
+    std::atomic<std::size_t> _claimed{0};
+};
+
+std::shared_ptr<shared_worker_budget_t> default_application_worker_budget ();
+
 class offload_executor_t
 {
   public:
@@ -83,11 +119,15 @@ class offload_executor_t
     }
 
     explicit offload_executor_t (std::size_t worker_count = 1,
-                                 std::string thread_name = "zlink-offload");
+                                 std::string thread_name = "zlink-offload",
+                                 std::size_t max_batch_parallelism = 0,
+                                 std::shared_ptr<shared_worker_budget_t> shared_budget = nullptr);
     offload_executor_t (std::size_t min_worker_count,
                         std::size_t max_worker_count,
                         std::chrono::milliseconds idle_timeout,
-                        std::string thread_name = "zlink-offload");
+                        std::string thread_name = "zlink-offload",
+                        std::size_t max_batch_parallelism = 0,
+                        std::shared_ptr<shared_worker_budget_t> shared_budget = nullptr);
     virtual ~offload_executor_t ();
 
     offload_executor_t (const offload_executor_t &) = delete;
@@ -159,6 +199,13 @@ class offload_executor_t
     bool wait_for_idle_until (std::chrono::steady_clock::time_point deadline);
     bool drained () const;
     std::size_t live_worker_count () const;
+    std::size_t max_worker_count () const noexcept { return _max_worker_count; }
+    std::chrono::milliseconds idle_timeout () const noexcept { return _idle_timeout; }
+    std::size_t max_batch_parallelism () const noexcept { return _max_batch_parallelism; }
+    const std::shared_ptr<shared_worker_budget_t> &shared_budget () const noexcept
+    {
+        return _shared_budget;
+    }
     // Threads this executor still owns: running workers and returned workers
     // that the next worker start or drain joins.
     std::size_t owned_thread_count () const;
@@ -216,6 +263,12 @@ class offload_executor_t
         std::size_t first_batch_index = 0;
         worker_t *previous_idle = nullptr;
         worker_t *next_idle = nullptr;
+        bool budget_claimed = false;
+    };
+    struct retired_worker_joiner_t
+    {
+        std::vector<std::shared_ptr<worker_t>> workers;
+        ~retired_worker_joiner_t ();
     };
     static thread_local offload_executor_t *_publishing_executor;
     bool try_submit_application (work_t work);
@@ -230,6 +283,7 @@ class offload_executor_t
     void begin_batch_locked (worker_t &worker) noexcept;
     role_t::receive_state_t pause_receiving (role_t &role);
     void push_batch_locked (turns_t &work,
+                            std::vector<std::shared_ptr<worker_t>> &retired_workers,
                             std::shared_ptr<const role_t::receive_state_t> receive_state = {});
     void dispatch_pending ();
     void wake_workers ();
@@ -237,9 +291,13 @@ class offload_executor_t
     void worker_loop (worker_t &worker);
     bool application_queue_empty_locked () const noexcept;
     void complete_work_locked ();
-    void start_worker_locked (std::shared_ptr<role_t> role = {});
+    void start_worker_locked (std::vector<std::shared_ptr<worker_t>> &retired_workers,
+                              bool budget_claimed = false,
+                              std::shared_ptr<role_t> role = {});
+    void
+    maybe_start_non_role_worker_locked (std::vector<std::shared_ptr<worker_t>> &retired_workers);
     void retire_current_worker_locked ();
-    void join_retired_workers_locked ();
+    void take_retired_workers_locked (std::vector<std::shared_ptr<worker_t>> &out);
 
     mutable std::mutex _mutex;
     std::condition_variable _empty;
@@ -250,11 +308,14 @@ class offload_executor_t
     std::vector<std::stop_source *> _active_cancellations;
     std::size_t _min_worker_count = 1;
     std::size_t _max_worker_count = 1;
+    std::size_t _max_batch_parallelism = 2;
+    std::shared_ptr<shared_worker_budget_t> _shared_budget;
     std::chrono::milliseconds _idle_timeout{0};
     std::string _thread_name;
     bool _stopping = false;
     std::size_t _active = 0;
     std::size_t _role_active = 0;
+    std::size_t _running_non_role = 0;
     std::size_t _live_workers = 0;
 };
 

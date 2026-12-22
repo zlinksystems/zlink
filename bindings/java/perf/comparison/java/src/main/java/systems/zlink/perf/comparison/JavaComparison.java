@@ -46,7 +46,7 @@ public final class JavaComparison {
 
     @FunctionalInterface
     interface EventWaiter {
-        void await(long deadline);
+        void await(Duration wait, long deadline);
     }
 
     private record Settled(long issued, CompletableFuture<Long> future) {}
@@ -61,6 +61,7 @@ public final class JavaComparison {
     private final StreamRequest[] streamRequests;
     private long submitted;
     private int peak;
+    private double windowCpuSeconds;
 
     private JavaComparison(
             String mode, int size, int streams, int timeout, String runId, String cellId) {
@@ -79,14 +80,16 @@ public final class JavaComparison {
     }
 
     public static void main(String[] args) throws Exception {
-        if ((args.length != 4 && args.length != 9)
-                || args[args.length - 2].isBlank()
-                || args[args.length - 1].isBlank()) {
+        int runIdIndex = args.length == 5 ? 2 : 7;
+        if ((args.length != 5 && args.length != 9)
+                || args[runIdIndex].isBlank()
+                || args[runIdIndex + 1].isBlank()) {
             throw new IllegalArgumentException(
-                    "expected target or source workload arguments with run and cell IDs");
+                    "expected target workload arguments with run and cell IDs and a handling, "
+                            + "or source workload arguments with run and cell IDs");
         }
-        if (args.length == 4) {
-            JavaRouterPeer.run(args[0], Integer.parseInt(args[1]), args[2], args[3]);
+        if (args.length == 5) {
+            JavaRouterPeer.run(args[0], Integer.parseInt(args[1]), args[2], args[3], args[4]);
         } else {
             new JavaComparison(
                             args[0],
@@ -128,6 +131,7 @@ public final class JavaComparison {
                             measured.seconds,
                             socket.options().sendHwm(),
                             measured.appliedHwm,
+                            windowCpuSeconds,
                             measured.inflight.metrics()));
         }
     }
@@ -173,6 +177,7 @@ public final class JavaComparison {
             throws Exception {
         long start = System.nanoTime();
         long end = start + Duration.ofSeconds(duration).toNanos();
+        var cpuSeconds = Comparison.cpuSecondsUntil(end);
         long appliedHwm = context.coreHwmBudgetSnapshot().totalAppliedHwmBytes();
         boolean isRequest = mode.equals("request");
         OperationSubmitter submitter =
@@ -187,10 +192,10 @@ public final class JavaComparison {
                     }
                 };
         EventWaiter waiter =
-                deadline -> {
+                (wait, deadline) -> {
                     if (System.nanoTime() >= deadline)
                         throw new IllegalStateException("comparison drain timed out");
-                    poller.wait(events, POLL_WAIT);
+                    poller.wait(events, wait);
                 };
         Window result =
                 runWindow(
@@ -207,6 +212,7 @@ public final class JavaComparison {
                         System::nanoTime);
         submitted += result.submitted;
         peak = Math.max(peak, result.peak);
+        windowCpuSeconds = cpuSeconds.join();
         return result;
     }
 
@@ -224,7 +230,7 @@ public final class JavaComparison {
             LongSupplier clock)
             throws Exception {
         var ready = new ArrayDeque<Integer>();
-        // Newly admitted slots wait for the next outer iteration so completions drain between batches.
+        // Newly admitted slots wait for the next outer iteration, which settles operations first.
         var admitted = new ConcurrentLinkedQueue<Integer>();
         var replies = new ConcurrentLinkedQueue<Settled>();
         for (int stream = 0; stream < sequences.length; stream++) ready.add(stream);
@@ -233,6 +239,9 @@ public final class JavaComparison {
         long windowSubmitted = 0;
         int active = 0;
         int windowPeak = 0;
+        // Completions arrive only through the poller, so it runs once per submitsPerPoll messages.
+        int submitsPerPoll = sequences.length;
+        int submitsSincePoll = 0;
         for (StreamRequest request : streamRequests) {
             Comparison.setPhase(request, phase);
         }
@@ -250,7 +259,9 @@ public final class JavaComparison {
                 inflight.complete(done.issued, terminal);
                 active--;
             }
-            while (!ready.isEmpty() && clock.getAsLong() < end) {
+            while (submitsSincePoll < submitsPerPoll
+                    && !ready.isEmpty()
+                    && clock.getAsLong() < end) {
                 int slot = ready.remove();
                 long issued = clock.getAsLong();
                 StreamRequest dto = streamRequests[slot];
@@ -306,9 +317,14 @@ public final class JavaComparison {
                 inflight.begin(issued);
                 windowPeak = Math.max(windowPeak, ++active);
                 windowSubmitted++;
+                submitsSincePoll++;
             }
-            if (active > 0 && replies.isEmpty() && admitted.isEmpty()) {
-                waiter.await(end + timeout.toNanos());
+            boolean pollDue = submitsSincePoll == submitsPerPoll;
+            boolean canSubmit = !ready.isEmpty() && clock.getAsLong() < end;
+            boolean idle = active > 0 && !canSubmit && replies.isEmpty() && admitted.isEmpty();
+            if (pollDue || idle) {
+                waiter.await(idle ? POLL_WAIT : Duration.ZERO, end + timeout.toNanos());
+                submitsSincePoll = 0;
             }
         }
         return new Window(

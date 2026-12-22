@@ -5,10 +5,12 @@
 #include "../common/perf_socket_adapter.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -24,12 +26,31 @@ struct source_state_t
     std::vector<stream_request_t> requests{};
     application_ready_queue_t queue{};
     int64_t start = 0, end = 0;
-    double depth_area = 0;
+    double depth_area = 0, cpu_start = 0;
+    std::optional<double> cpu_end{};
     uint64_t submitted = 0, completed = 0;
     int streams_running = 0, in_flight = 0, peak = 0, window_peak = 0;
     std::exception_ptr error{};
 
     uint64_t failures = 0, timeouts = 0;
+
+    void open_window (int64_t span)
+    {
+        completed = 0;
+        depth_area = 0;
+        window_peak = 0;
+        start = ticks ();
+        end = start + span;
+        cpu_end.reset ();
+        cpu_start = cpu_seconds ();
+    }
+
+    // The CPU window ends with the submission window, before the drain, as the Framework's does.
+    void observe (int64_t now)
+    {
+        if (!cpu_end && now >= end)
+            cpu_end = cpu_seconds ();
+    }
 
     void record_failure (std::exception_ptr failure)
     {
@@ -130,16 +151,28 @@ submit_stream (source_state_t &source, int stream, std::string_view phase, TSubm
     --source.streams_running;
 }
 
+inline constexpr std::chrono::milliseconds poll_wait{10};
+
+// Runs the streams on this thread. Results reach them only through wait_events, so it is called
+// after every submission round (as many messages as there are streams), or to wait when no stream
+// is ready. A round has no size limit: ready streams alone would use up any limit of their number
+// and leave no turn for the results.
 template <typename TWait>
 inline void drive (source_state_t &source, TWait &&wait_events, int64_t deadline)
 {
+    auto polled = source.submitted;
     while (source.streams_running) {
-        if (ticks () >= deadline) {
+        const bool idle = !source.queue.run_ready_round ();
+        if (idle || source.submitted - polled >= source.sequence.size ()) {
+            wait_events (idle ? poll_wait : std::chrono::milliseconds (0));
+            polled = source.submitted;
+        }
+        const auto now = ticks ();
+        source.observe (now);
+        if (source.streams_running && now >= deadline) {
             std::cerr << "comparison drain timed out\n";
             std::_Exit (1);
         }
-        if (!source.queue.run_ready_round (source.sequence.size ()))
-            wait_events ();
     }
     if (source.error) {
         if (source.mode == "request")

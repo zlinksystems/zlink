@@ -6,16 +6,12 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Systems.Zlink;
 
-if (
-    args.Length is not (4 or 9)
-    || string.IsNullOrWhiteSpace(args[^2])
-    || string.IsNullOrWhiteSpace(args[^1])
-)
+if (args.Length is not (5 or 9) || args.Any(string.IsNullOrWhiteSpace))
     throw new ArgumentException(
         "expected target or source workload arguments with run and cell IDs"
     );
-if (args.Length == 4)
-    RouterPeer.Run(args[0], int.Parse(args[1]), args[2], args[3]);
+if (args.Length == 5)
+    RouterPeer.Run(args[0], int.Parse(args[1]), args[2], args[3], args[4]);
 else
     await RunSource(
         args[0],
@@ -46,6 +42,7 @@ static async Task RunSource(
     Comparison.ConfigureHwm(context);
     using var socket = context.CreateDealerSocket();
     using var poller = Zlink.CreatePoller();
+    using var process = Process.GetCurrentProcess();
     poller.Add(socket, PollEventFlags.PollCompletion, 0);
     socket.Connect(endpoint);
     Comparison.Print(Comparison.Runtime());
@@ -85,15 +82,31 @@ static async Task RunSource(
             throw new InvalidDataException("invalid comparison barrier reply");
     }
 
+    // Reads CPU time where the Framework's ProcessSampler does: when the window starts and when its
+    // duration ends, before the drain.
+    async Task<double> CpuSecondsUntil(long end)
+    {
+        var cpuStart = process.TotalProcessorTime;
+        for (long now; (now = Stopwatch.GetTimestamp()) < end; )
+            await Task.Delay(
+                TimeSpan.FromMilliseconds(
+                    Math.Ceiling(Stopwatch.GetElapsedTime(now, end).TotalMilliseconds)
+                )
+            );
+        return (process.TotalProcessorTime - cpuStart).TotalSeconds;
+    }
+
     async Task<(
         long Completed,
         double Seconds,
+        double CpuSeconds,
         ulong AppliedHwm,
         Dictionary<string, object> Metrics
     )> Window(string phase, int duration)
     {
         long start = Stopwatch.GetTimestamp();
         long end = start + duration * Stopwatch.Frequency;
+        var cpuSeconds = CpuSecondsUntil(end);
         ulong appliedHwm = context.GetCoreHwmBudgetSnapshot().TotalAppliedHwmBytes;
         long deadline = end + (long)(timeout.TotalSeconds * Stopwatch.Frequency);
         // Do not dispose drain so a late reply failure after timeout/abort cannot hit ObjectDisposedException.
@@ -137,6 +150,7 @@ static async Task RunSource(
         return (
             completed,
             Stopwatch.GetElapsedTime(start, end).TotalSeconds,
+            await cpuSeconds,
             appliedHwm,
             new Dictionary<string, object>
             {
@@ -151,7 +165,7 @@ static async Task RunSource(
         await Barrier($"!start {runId} {concurrency}");
         await Window("warmup", warmupSeconds);
         await Barrier($"!reset {submitted}");
-        var (completed, measuredSeconds, appliedHwm, metrics) = await Window(
+        var (completed, measuredSeconds, sourceCpuSeconds, appliedHwm, metrics) = await Window(
             "measured",
             durationSeconds
         );
@@ -167,6 +181,7 @@ static async Task RunSource(
                 drainTimeoutMs,
                 completed,
                 measuredSeconds,
+                sourceCpuSeconds,
                 submitted,
                 peakInFlight,
                 metrics,

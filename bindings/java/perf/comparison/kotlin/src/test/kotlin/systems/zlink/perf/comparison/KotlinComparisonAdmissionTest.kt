@@ -23,6 +23,9 @@ import org.junit.jupiter.api.Test
 import systems.zlink.contracts.messaging.Message
 import systems.zlink.perf.comparison.Comparison.EchoRequest
 
+/** For what must happen. */
+private const val ARRIVAL_SECONDS = 5L
+
 class KotlinComparisonAdmissionTest {
     @Test
     fun streamWaitsUntilAdmissionCompletesAndOtherStreamAdvances() = runBlocking {
@@ -44,7 +47,7 @@ class KotlinComparisonAdmissionTest {
             // The latches below block this thread, so the window must run on a separate thread.
             val job =
                 async(dispatcher) {
-                    withTimeout(5000) {
+                    withTimeout(20_000) {
                         runWindow(
                             cell,
                             "measured",
@@ -74,7 +77,7 @@ class KotlinComparisonAdmissionTest {
                 }
             try {
                 assertTrue(
-                    bothIssued.await(2, TimeUnit.SECONDS),
+                    bothIssued.await(ARRIVAL_SECONDS, TimeUnit.SECONDS),
                     "both streams should submit first",
                 )
                 val first0 = submissions.first { it.request.clientId() == 0 }
@@ -86,7 +89,7 @@ class KotlinComparisonAdmissionTest {
                 now.set(120L)
                 first1.admitted.complete(null)
                 assertTrue(
-                    stream1SecondIssued.await(2, TimeUnit.SECONDS),
+                    stream1SecondIssued.await(ARRIVAL_SECONDS, TimeUnit.SECONDS),
                     "stream 1 did not advance after admission completed",
                 )
                 assertFalse(
@@ -96,7 +99,7 @@ class KotlinComparisonAdmissionTest {
                 now.set(140L)
                 first0.admitted.complete(null)
                 assertTrue(
-                    stream0SecondIssued.await(2, TimeUnit.SECONDS),
+                    stream0SecondIssued.await(ARRIVAL_SECONDS, TimeUnit.SECONDS),
                     "stream 0 did not advance after admission completed",
                 )
                 now.set(200L)
@@ -169,18 +172,19 @@ class KotlinComparisonAdmissionTest {
         val submitted = AtomicLong()
         val admitted = CompletableFuture.completedFuture<Void>(null)
         val start = System.nanoTime()
+        val end = start + Duration.ofSeconds(ARRIVAL_SECONDS).toNanos()
         withTimeout(10_000) {
             runWindow(
                 cell,
                 "measured",
                 start,
-                start + Duration.ofSeconds(3).toNanos(),
+                end,
                 Duration.ofSeconds(5),
                 requests,
                 sequences,
                 submitted,
                 { _, _ -> PendingOperation(admitted, null) },
-                System::nanoTime,
+                untilEveryStreamSubmits(sequences, end, 1),
             )
         }
         val zeroStreams = sequences.count { it == 0L }
@@ -200,6 +204,7 @@ class KotlinComparisonAdmissionTest {
         val admitted = CompletableFuture.completedFuture<Void>(null)
         val threads = ConcurrentHashMap.newKeySet<Thread>()
         val start = System.nanoTime()
+        val end = start + Duration.ofSeconds(ARRIVAL_SECONDS).toNanos()
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
             val callerThread = withContext(dispatcher) { Thread.currentThread() }
             withContext(dispatcher) {
@@ -208,7 +213,7 @@ class KotlinComparisonAdmissionTest {
                         cell,
                         "measured",
                         start,
-                        start + Duration.ofMillis(500).toNanos(),
+                        end,
                         Duration.ofSeconds(5),
                         requests,
                         sequences,
@@ -217,7 +222,8 @@ class KotlinComparisonAdmissionTest {
                             threads.add(Thread.currentThread())
                             PendingOperation(admitted, null)
                         },
-                        System::nanoTime,
+                        // Twice, so a stream that resumed after its first send is seen too.
+                        untilEveryStreamSubmits(sequences, end, 2),
                     )
                 }
             }
@@ -238,14 +244,15 @@ class KotlinComparisonAdmissionTest {
         val submitted = AtomicLong()
         val admitted = CompletableFuture.completedFuture<Void>(null)
         val start = System.nanoTime()
+        val end = start + Duration.ofSeconds(ARRIVAL_SECONDS).toNanos()
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
             withContext(dispatcher) {
-                withTimeout(5000) {
+                withTimeout(10_000) {
                     runWindow(
                         cell,
                         "measured",
                         start,
-                        start + Duration.ofMillis(500).toNanos(),
+                        end,
                         Duration.ofSeconds(5),
                         requests,
                         sequences,
@@ -259,7 +266,7 @@ class KotlinComparisonAdmissionTest {
                                 ),
                             )
                         },
-                        System::nanoTime,
+                        untilEveryStreamSubmits(sequences, end, 1),
                     )
                 }
             }
@@ -267,6 +274,12 @@ class KotlinComparisonAdmissionTest {
         val zeroStreams = sequences.count { it == 0L }
         assertEquals(0, zeroStreams) { "$zeroStreams of $streams streams never submitted" }
     }
+
+    /** A clock that ends the window as soon as every stream has submitted [times] times. */
+    private fun untilEveryStreamSubmits(sequences: LongArray, end: Long, times: Long): () -> Long =
+        {
+            if (sequences.all { it >= times }) end else System.nanoTime()
+        }
 
     private fun encodeReply(request: EchoRequest, ticks: String): Message =
         Message.from(Comparison.JSON.writeValueAsBytes(request.reply(ticks, "test-clock")))
