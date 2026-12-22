@@ -316,6 +316,7 @@ jobs:
         working-directory: framework/languages/java
         run: |
           set -euo pipefail
+          ulimit -c unlimited || true
           export ZLINK_JAVA_BINDINGS_SOURCE="${GITHUB_WORKSPACE}/bindings/java"
           export ZLINK_CORE_SOURCE=local
           export ZLINK_CORE_INCLUDE_DIR="${GITHUB_WORKSPACE}/core/include"
@@ -349,5 +350,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: framework-java-test-results
-          path: framework/languages/java/*/build/test-results/**/*.xml
+          path: |
+            framework/languages/java/*/build/test-results/**/*.xml
+            framework/languages/java/*/build/test-events/**/*.log
+            framework/languages/java/*/build/jvm-crashes/**/hs_err_pid*.log
+            framework/languages/java/**/hs_err_pid*.log
+            framework/languages/java/*/core.*
           retention-days: 7
+          if-no-files-found: ignore
