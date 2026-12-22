@@ -4421,8 +4421,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   }
 
   /**
-   * Removes one marker, or returns false when its authority is unreadable. A committed
-   * participant takes its committed values in the same write.
+   * Removes one marker, or returns false when an unreadable authority can still hold it. A
+   * committed participant takes its committed values in the same write.
    */
   private async clearAggregateMarker(
     fence: ZLinkAggregateFence,
