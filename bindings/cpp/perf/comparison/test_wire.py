@@ -10,7 +10,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "perf/comparison"))
 from run_cell import TARGET_HANDLINGS
-from test_target import CELL_ID, RUN_ID, check_target
+from test_target import CELL_ID, RUN_ID, check_request_source, check_target
 
 CELL = Path(__file__).resolve().parents[3] / "perf/comparison/run_cell.py"
 
@@ -21,6 +21,7 @@ def main():
     args = parser.parse_args()
     for handling in TARGET_HANDLINGS:
         check_target(args.runner.resolve(), [handling])
+        check_request_source(args.runner.resolve(), [handling], [handling])
         check_cells(args.runner, handling)
 
 
@@ -42,6 +43,7 @@ def check_cells(runner, handling):
             assert result["peerBytesReceived"] == result["peerFramesReceived"] * 1024
             assert result["transport"] == "DEALER-ROUTER"
             assert result["targetHandling"] == handling
+            assert (result["sourceWorkers"] > 0) == (handling == "workers" and mode == "request")
             assert all(seconds > 0 for seconds in result["cpuSecondsPerOperation"].values())
             if mode == "request":
                 source = json.loads(Path(f"{output}.source.json").read_bytes())

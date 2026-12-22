@@ -143,7 +143,7 @@ ordinary traffic is saturated.
 Connecting to one peer creates two paths.
 
 The **Application connection** carries ordinary messages and requests as well as Framework
-heartbeat, topology, relocation, and service-wire `sendReady` kind `12`; this Framework control
+heartbeat, topology, relocation, and service-wire `SendReady` kind `12`; this Framework control
 remains on the data-line FIFO.
 
 The **Completion connection** carries terminal replies and error replies for already-sent

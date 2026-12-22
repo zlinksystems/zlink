@@ -917,6 +917,9 @@ baseline과 별도 결과를 만들며, 한 실행에서 언어 하나와 mode �
 - **Kotlin의 source와 target은 Kotlin 프로그램이고, 두 process가 같은 Java binding 빌드를 쓴다.**
   Kotlin에는 별도 binding이 없고, Kotlin Framework도 Java Framework core와 Java binding 위에서
   동작하기 때문이다(`zlink-framework-kotlin`의 `api(project(":zlink-framework-core"))`).
+- **준비 시간은 더 늘려도 처리량이 달라지지 않을 만큼 길게 둔다.** .NET·Java·Kotlin의 Framework는 준비 2초로는
+  JIT가 끝나지 않아 12초까지 처리량이 1.4~1.8배로 올랐고, binding은 거의 그대로였다. 준비가 짧으면 비율에
+  JIT 비용이 섞인다. 다섯 언어와 두 측정이 같은 값을 쓴다.
 - **Request는 reply를 기다리지 않고 다음 request를 낸다(§4.3).** Reply를 기다리면 동시 미완료 수가 logical
   stream 수에 묶여, 처리 능력 대신 harness가 정한 동시 수를 재게 되기 때문이다. 동시 미완료 수는 두
   측정의 admission과 완료 속도가 정하므로 서로 다를 수 있다. 측정 구간의 최댓값과 시간 가중 평균을 두
@@ -957,14 +960,20 @@ Framework 계층의 비용과 스레드를 나눈 효과가 섞이기 때문이�
 | `receive-thread` | 스레드 하나 | 받은 스레드가 이어서 한다 |
 | `workers` | 스레드 하나 | process가 쓸 수 있는 CPU 수만큼의 처리 스레드가 나눠 한다 |
 
-- **구조는 `bindings/perf/comparison/target_handling.json`이 정한다.** 두 구조를 짝지어 재서 더 빠른 쪽을 적고,
-  비교 측정은 그 값으로만 한다. 비교 측정의 결과를 보고 구조를 고르면 우연히 높게 나온 값을 고르게 되기
-  때문이다. Node.js는 두 측정 모두 JavaScript 스레드 하나에서 처리하므로 이 파일에 없다.
+- **구조는 `bindings/perf/comparison/target_handling.json`이 정한다.** 비교 측정 전에 언어와 mode마다 두 구조를
+  짝지어 재고, `workers` ÷ `receive-thread`의 가운데 값이 0.95 이상이면 `workers`, 그보다 작으면
+  `receive-thread`를 적는다. Framework와 같은 모양인 `workers`를 기본으로 두고, 그것이 뚜렷하게 느릴 때만
+  `receive-thread`를 쓴다. 비교 측정은 적은 값으로만 한다. 비교 측정의 결과를 보고 구조를 고르면 우연히 높게
+  나온 값을 고르게 되기 때문이다. Node.js는 두 측정 모두 JavaScript 스레드 하나에서 처리하므로 이 파일에 없다.
 - **`workers`에서 받았지만 처리가 끝나지 않은 메시지는 처리 스레드마다 128개까지다.** Framework의 기본
   Application job queue 한도와 같다. 한도에 닿으면 받기를 멈춰 나머지를 Core HWM에 맡긴다. 한도가 없으면
   send에서 처리 속도가 아니라 받는 속도를 재게 된다.
 - **처리 스레드 수를 Framework의 worker 수에 맞추지 않는다.** Framework가 그 수를 줄여 느려졌을 때 binding도
   함께 느려져 회귀가 보이지 않기 때문이다.
+- **C++은 `workers`일 때 source도 reply의 decode·검증을 CPU 수만큼의 스레드로 나눈다.** 스레드 하나가 메시지를
+  내고 reply까지 검증하면 그 스레드가 가득 차기 때문이다. 메시지를 내는 스레드는 그대로 하나다. 결과에
+  `sourceWorkers`를 기록한다(`receive-thread`와 send면 0). 다른 언어의 source는 두 구조에서 같다. Java와 Kotlin은
+  나눌 필요가 없다. Binding이 이미 메시지를 내는 스레드가 아닌 스레드에서 reply를 완료하기 때문이다.
 - **Warmup과 measured의 경계는 받은 메시지를 모두 처리한 뒤에 넘어간다.** 앞 구간의 메시지가 뒤 구간의 규칙으로
   검증되거나 뒤 구간의 수에 들어가지 않는다.
 
@@ -1188,9 +1197,12 @@ perf-results/<run-id>/
             `-- logs/
                 |-- client-<index>.log
                 |-- server-<role>-<instance>.log
+                |-- <process>-hang.txt
                 `-- message-flow-<role>-<instance>.log
 ```
 
+`<process>-hang.txt`는 종료 신호를 받고 5초 안에 끝나지 않은 process에만 생긴다. 강제로 끄기 전의 스레드 상태와,
+gdb를 쓸 수 있으면 native stack을 적는다. JVM server의 Java stack은 그 process의 log에 남는다.
 Sequence 파일은 PS만 생성한다. 일반 measured에서는 message-flow 파일을 만들기 위해 tracing을
 추가로 켜지 않는다. 진단 실행은 §21에 따라 표준 성능 결과와 분리한다.
 `variant`는 `<mode>-<terminal>-<topology>-s<spotCount>-n<subscriberCount>-<configHash>`다.

@@ -937,8 +937,8 @@ return values/errnos).
 - The source submits the activation envelope, including the first message, to the
   selected target without first recording itself as owner.
 
-The verification requirements for a Reserved authority's restoration after a
-process restart, durable inbox confirmation, and the Serving gate opening order are
+The verification requirements for cleaning up a Reserved authority after its process
+ends, restoration within the same execution, durable inbox confirmation, and the Serving gate opening order are
 owned by [Spot Address Messaging](06-spot-address-messaging.en.md).
 
 ### 8.3 Channel Calls Started from a Spot

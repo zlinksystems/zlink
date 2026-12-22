@@ -215,11 +215,15 @@ public sealed class EnvelopeCodecTests
     }
 
     [Theory]
-    [InlineData(nameof(OperationCanceledException), typeof(OperationCanceledException))]
-    [InlineData(nameof(TaskCanceledException), typeof(TaskCanceledException))]
-    public void DecodeEnvelopeReply_Restores_Cancellation_Error(
+    [InlineData("internal_failure", ZLinkFrameworkErrorKind.InternalFailure)]
+    [InlineData("definitely_unknown", ZLinkFrameworkErrorKind.ProtocolError)]
+    [InlineData(nameof(InvalidOperationException), ZLinkFrameworkErrorKind.ProtocolError)]
+    [InlineData(nameof(OperationCanceledException), ZLinkFrameworkErrorKind.ProtocolError)]
+    [InlineData(nameof(TaskCanceledException), ZLinkFrameworkErrorKind.ProtocolError)]
+    [InlineData("ZLinkActorHandoffRejectedException", ZLinkFrameworkErrorKind.ProtocolError)]
+    public void DecodeEnvelopeReply_Reads_Only_Wire_Error_Names(
         string errorCode,
-        Type expectedExceptionType
+        ZLinkFrameworkErrorKind expectedKind
     )
     {
         var header = new ZLinkEnvelopeHeader(
@@ -227,15 +231,15 @@ public sealed class EnvelopeCodecTests
             "yield.route",
             "YieldReq",
             ZLinkEnvelopeCodec.DefaultContentType,
-            "cancelled",
+            "failed",
             null,
             null,
             errorCode,
-            "A task was canceled."
+            "handler failed"
         );
         var parts = ZLinkEnvelopeCodec.EncodeParts(header, null, null, null);
 
-        var exception = Assert.ThrowsAny<OperationCanceledException>(() =>
+        var exception = Assert.Throws<ZLinkFrameworkException>(() =>
             ZLinkClientCallCodec.DecodeEnvelopeReplyAndDispose<object>(
                 parts,
                 "empty",
@@ -244,8 +248,8 @@ public sealed class EnvelopeCodecTests
             )
         );
 
-        Assert.IsType(expectedExceptionType, exception);
-        Assert.Equal("A task was canceled.", exception.Message);
+        Assert.Equal(expectedKind, exception.Kind);
+        Assert.Equal("handler failed", exception.Message);
     }
 
     [Fact]
