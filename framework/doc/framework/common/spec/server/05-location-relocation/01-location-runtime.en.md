@@ -988,9 +988,10 @@ retention does not shorten §6.1's release wait.
   `ObjectGeneration`, `AuthorityOwnerGeneration`, owner token, node lifecycle, and that the
   object has not been discarded. If the admission deadline never passed during the outage,
   validate without closing the gate and discard only objects whose loss of execution rights is
-  confirmed. If it did pass, validate with the gate closed.
+  confirmed; if the deadline passes during validation, close the gate then. If the deadline
+  passed during the outage, close the gate and then validate.
   If the existing token is still valid, renew that same token to refresh the admission deadline
-  and reopen the existing gate without a token-replacement CAS. Only normal expiry requires a new claim issuing a new `LeaseGeneration`
+  and, if the gate was closed, reopen it without a token-replacement CAS. Only normal expiry requires a new claim issuing a new `LeaseGeneration`
   and per-object token-replacement CAS. After a successful new claim, recompute the admission
   deadline as for the first renewal under §5, then republish the descriptor with the new
   `LeaseGeneration` under §4's Revision increment and §5's publication rules (`Renew` intent) before submitting per-object

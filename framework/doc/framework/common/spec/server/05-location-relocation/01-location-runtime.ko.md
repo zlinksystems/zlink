@@ -879,9 +879,9 @@ Downgrade나 이전 버전 host 추가 전에는 보존을 끄고 기존 `T` 보
 - Store 복구를 확인하면 연속성과 각 보존 객체의 authority·
   `ObjectGeneration`·`AuthorityOwnerGeneration`·owner token·node lifecycle 및 미폐기 상태를 확인한다.
   장애 중 admission 기한이 지난 적이 없으면 gate를 닫지 않고 확인하며, 실행권 상실이 확정된 객체만
-  폐기한다. 기한이 지난 적이 있으면 gate를 닫은 채 확인한다.
-  기존 token이 아직 유효하면 같은 token의 renew로 admission 기한을 갱신하고 token 교체 CAS 없이
-  기존 gate를 다시 연다. 정상 만료된 경우에만 새 claim으로 새 `LeaseGeneration`을 발급하고
+  폐기한다. 확인 도중 기한이 지나면 그때 gate를 닫는다. 기한이 지난 적이 있으면 gate를 닫고 확인한다.
+  기존 token이 아직 유효하면 같은 token의 renew로 admission 기한을 갱신하고 token 교체 CAS 없이,
+  닫은 gate가 있으면 다시 연다. 정상 만료된 경우에만 새 claim으로 새 `LeaseGeneration`을 발급하고
   객체별 token 교체 CAS를 수행한다. 새 claim이 성공하면 §5의 첫 갱신과 같이 admission 기한을
   다시 계산하고, 객체별 교체 CAS 제출 전에 새 `LeaseGeneration`을 기록한 descriptor를 §4의
   Revision 증가와 §5의 게시 규칙(`Renew` intent)으로 다시 게시한다. 게시가 Store에 반영됐다는 확인은 기존 비동기
