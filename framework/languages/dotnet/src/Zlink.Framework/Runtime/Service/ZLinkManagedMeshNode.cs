@@ -6147,7 +6147,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     await terminal.ConfigureAwait(false),
                     Pb.MeshOperationKind.ActorRequest
                 );
-                var payload = reply.ApplicationPayloadView!.Value;
+                var payload = reply.ApplicationPayloadView;
                 if (payload.Count != 1)
                     throw new ZlinkRequestException(ZlinkRequestException.ErrorCode.ProtocolError);
                 frame = payload.GetSpan(0).ToArray();

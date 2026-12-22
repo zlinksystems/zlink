@@ -216,7 +216,7 @@ public sealed class RouteCodecTests
             "play",
             RoutingId.From("source-node"),
             ZLinkEnvelopeCodec.DecodeHeader(parts),
-            parts,
+            new ZLinkMultipartPayloadView(parts),
             CancellationToken.None
         );
 

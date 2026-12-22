@@ -119,7 +119,7 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
         );
         var error = Assert.Throws<ZLinkFrameworkException>(() =>
             ZLinkEnvelopeReplyDecoder.Decode<Probe>(
-                [encoded],
+                new ZLinkMultipartPayloadView([encoded]),
                 "empty",
                 packet is null ? expected : "Node request failed for '{0}'.",
                 null,
@@ -184,7 +184,7 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
         );
         var error = Assert.Throws<ZLinkFrameworkException>(() =>
             ZLinkEnvelopeReplyDecoder.Decode<Probe>(
-                [encoded],
+                new ZLinkMultipartPayloadView([encoded]),
                 "empty",
                 "Node request failed for '{0}'.",
                 null,
@@ -350,7 +350,7 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
                 () =>
                     GC.KeepAlive(
                         ZLinkEnvelopeReplyDecoder.Decode<Probe>(
-                            response,
+                            new ZLinkMultipartPayloadView(response),
                             "empty",
                             $"Node request failed for '{packet}'.",
                             codecs,
@@ -360,7 +360,7 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
                 () =>
                     GC.KeepAlive(
                         ZLinkEnvelopeReplyDecoder.Decode<Probe>(
-                            response,
+                            new ZLinkMultipartPayloadView(response),
                             "empty",
                             "Node request failed for '{0}'.",
                             codecs,

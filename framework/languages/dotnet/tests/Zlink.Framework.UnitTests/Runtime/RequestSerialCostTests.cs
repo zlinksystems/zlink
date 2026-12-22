@@ -250,7 +250,7 @@ public sealed class RequestSerialCostTests(ITestOutputHelper output)
             var before = GC.GetAllocatedBytesForCurrentThread();
             var received = ZLinkManagedMeshNode.DecodeDirectApplicationReply(correlation, parts);
             var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-            Assert.NotNull(received.ApplicationPayloadView);
+            Assert.Equal(2, received.ApplicationPayloadView.Count);
             received.Dispose();
             return allocated;
         }

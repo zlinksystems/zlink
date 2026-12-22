@@ -22,7 +22,12 @@ public sealed class ProtobufNativePayloadTests
         using var body = Message.From(new byte[] { 10, 1, 1 });
         IReadOnlyList<Message> parts = new[] { header, body };
         var failure = Assert.Throws<ZLinkFrameworkException>(() =>
-            ZLinkEnvelopeReplyDecoder.Decode<BytesValue>(parts, "empty", "error", codecs)
+            ZLinkEnvelopeReplyDecoder.Decode<BytesValue>(
+                new ZLinkMultipartPayloadView(parts),
+                "empty",
+                "error",
+                codecs
+            )
         );
         Assert.Equal(ZLinkFrameworkErrorKind.ProtocolError, failure.Kind);
         using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
@@ -32,13 +37,7 @@ public sealed class ProtobufNativePayloadTests
             ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(packed, out var view)
         );
         var borrowed = Assert.Throws<ZLinkFrameworkException>(() =>
-            ZLinkEnvelopeReplyDecoder.Decode<BytesValue>(
-                parts,
-                "empty",
-                "error",
-                codecs,
-                applicationPayloadView: view
-            )
+            ZLinkEnvelopeReplyDecoder.Decode<BytesValue>(view, "empty", "error", codecs)
         );
         Assert.Equal(failure.Kind, borrowed.Kind);
         Assert.Equal(failure.Message, borrowed.Message);
@@ -74,17 +73,16 @@ public sealed class ProtobufNativePayloadTests
             for (var i = 0; i < parts.Count; i++)
                 Assert.True(parts[i].AsReadOnlySpan().SequenceEqual(view.GetSpan(i)));
             var direct = ZLinkEnvelopeReplyDecoder.Decode<BytesValue>(
-                parts,
+                new ZLinkMultipartPayloadView(parts),
                 "empty",
                 "error",
                 codecs
             );
             var borrowed = ZLinkEnvelopeReplyDecoder.Decode<BytesValue>(
-                parts,
+                view,
                 "empty",
                 "error",
-                codecs,
-                applicationPayloadView: view
+                codecs
             );
             Assert.Equal(value, direct);
             Assert.Equal(direct, borrowed);
@@ -120,16 +118,15 @@ public sealed class ProtobufNativePayloadTests
             ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(packed, out var view)
         );
         var direct = Assert.Throws<ZLinkFrameworkException>(() =>
-            ZLinkEnvelopeReplyDecoder.Decode<BytesValue>(parts, "empty", "error", codecs)
-        );
-        var borrowed = Assert.Throws<ZLinkFrameworkException>(() =>
             ZLinkEnvelopeReplyDecoder.Decode<BytesValue>(
-                parts,
+                new ZLinkMultipartPayloadView(parts),
                 "empty",
                 "error",
-                codecs,
-                applicationPayloadView: view
+                codecs
             )
+        );
+        var borrowed = Assert.Throws<ZLinkFrameworkException>(() =>
+            ZLinkEnvelopeReplyDecoder.Decode<BytesValue>(view, "empty", "error", codecs)
         );
         Assert.Equal(ZLinkFrameworkErrorKind.ProtocolError, direct.Kind);
         Assert.Equal(direct.Kind, borrowed.Kind);

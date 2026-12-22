@@ -110,12 +110,11 @@ internal static class ZLinkClientCallCodec
             }
 
             return ZLinkEnvelopeReplyDecoder.Decode<TReply>(
-                reply,
+                payload,
                 emptyMessage,
                 errorMessage,
                 codecs,
                 validateFlow,
-                payload,
                 errorMessageArgument
             );
         }
@@ -154,12 +153,11 @@ internal static class ZLinkClientCallCodec
         try
         {
             return ZLinkEnvelopeReplyDecoder.Decode<TReply>(
-                reply.Parts,
+                reply.ApplicationPayloadView,
                 emptyMessage,
                 errorMessage,
                 codecs,
                 validateFlow,
-                reply.ApplicationPayloadView,
                 errorMessageArgument
             );
         }
@@ -173,25 +171,21 @@ internal static class ZLinkClientCallCodec
 internal static class ZLinkEnvelopeReplyDecoder
 {
     public static TReply Decode<TReply>(
-        IReadOnlyList<Message> reply,
+        ZLinkMultipartPayloadView reply,
         string emptyMessage,
         string errorMessage,
         ZLinkCodecRegistryBuilder? codecs,
         bool validateFlow = true,
-        ZLinkMultipartPayloadView? applicationPayloadView = null,
         string? errorMessageArgument = null
     )
     {
-        var partCount = applicationPayloadView?.Count ?? reply.Count;
-        if (partCount == 0)
+        if (reply.Count == 0)
             throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ProtocolError, emptyMessage);
 
         ZLinkEnvelopeHeader replyHeader;
         try
         {
-            replyHeader = applicationPayloadView is { } view
-                ? ZLinkEnvelopeCodec.DecodeHeader(view, validateFlow)
-                : ZLinkEnvelopeCodec.DecodeHeader(reply, validateFlow);
+            replyHeader = ZLinkEnvelopeCodec.DecodeHeader(reply, validateFlow);
         }
         catch (ZLinkFrameworkException)
         {
@@ -216,7 +210,7 @@ internal static class ZLinkEnvelopeReplyDecoder
                 ZLinkFrameworkErrorKind.ProtocolError,
                 $"Reply envelope kind '{replyHeader.Kind}' is not a response."
             );
-        if (partCount < 2)
+        if (reply.Count < 2)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.ProtocolError,
                 "Reply envelope body is missing."
@@ -224,19 +218,12 @@ internal static class ZLinkEnvelopeReplyDecoder
 
         try
         {
-            var body = applicationPayloadView is { } view
-                ? ZLinkEnvelopeCodec.DecodeBody(
-                    view,
-                    typeof(TReply),
-                    replyHeader.ContentType,
-                    codecs
-                )
-                : ZLinkEnvelopeCodec.DecodeBody(
-                    reply,
-                    typeof(TReply),
-                    replyHeader.ContentType,
-                    codecs
-                );
+            var body = ZLinkEnvelopeCodec.DecodeBody(
+                reply,
+                typeof(TReply),
+                replyHeader.ContentType,
+                codecs
+            );
             return (TReply?)body
                 ?? throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.ProtocolError,

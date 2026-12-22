@@ -228,9 +228,7 @@ public sealed class RequestSubmissionTurnTests
                 using var result = await caller.WaitAsync(Budget);
                 Assert.Equal(
                     "reply",
-                    System.Text.Encoding.UTF8.GetString(
-                        result.ApplicationPayloadView!.Value.GetSpan(0)
-                    )
+                    System.Text.Encoding.UTF8.GetString(result.ApplicationPayloadView.GetSpan(0))
                 );
 #if DEBUG
                 Assert.Equal(2, laneEntries.Count);

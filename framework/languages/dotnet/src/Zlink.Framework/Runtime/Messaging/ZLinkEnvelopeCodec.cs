@@ -16,6 +16,8 @@ using ProtoMetadataEntry = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.Meta
 
 namespace Zlink.Framework.Runtime.Messaging;
 
+// Reads a received multipart body in place. Readers do not see whether the parts are
+// ranges of one native frame or separate messages. The receiver keeps ownership of both.
 internal readonly struct ZLinkMultipartPayloadView
 {
     internal const int InlinePartCount = 2;
@@ -24,7 +26,16 @@ internal readonly struct ZLinkMultipartPayloadView
     private readonly int _offset;
     private readonly (int Offset, int Length) _first;
     private readonly (int Offset, int Length) _second;
-    private readonly int[]? _ranges;
+
+    // null: the inline ranges of _frame. int[]: the ranges of a frame with more parts.
+    // IReadOnlyList<Message>: the parts themselves, without a frame.
+    private readonly object? _layout;
+
+    internal ZLinkMultipartPayloadView(IReadOnlyList<Message> parts)
+        : this(null!, parts.Count, default, default, null)
+    {
+        _layout = parts;
+    }
 
     internal ZLinkMultipartPayloadView(Message frame, int[] ranges)
         : this(
@@ -49,7 +60,7 @@ internal readonly struct ZLinkMultipartPayloadView
         Count = count;
         _first = first;
         _second = second;
-        _ranges = ranges;
+        _layout = ranges;
     }
 
     internal readonly int Count { get; }
@@ -58,7 +69,15 @@ internal readonly struct ZLinkMultipartPayloadView
 
     internal readonly ReadOnlySpan<byte> GetSpan(int index)
     {
-        var range = GetRange(index);
+        if ((uint)index >= (uint)Count)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        (int Offset, int Length) range;
+        if (_layout is null)
+            range = index == 0 ? _first : _second;
+        else if (_layout is int[] ranges)
+            range = (ranges[index * RangeWidth], ranges[index * RangeWidth + 1]);
+        else
+            return ((IReadOnlyList<Message>)_layout)[index].AsReadOnlySpan();
         return _frame.AsReadOnlySpan().Slice(_offset + range.Offset, range.Length);
     }
 
@@ -83,15 +102,6 @@ internal readonly struct ZLinkMultipartPayloadView
                 result[index].Dispose();
             throw;
         }
-    }
-
-    private readonly (int Offset, int Length) GetRange(int index)
-    {
-        if ((uint)index >= (uint)Count)
-            throw new ArgumentOutOfRangeException(nameof(index));
-        return _ranges is { } ranges ? (ranges[index * RangeWidth], ranges[index * RangeWidth + 1])
-            : index == 0 ? _first
-            : _second;
     }
 }
 
@@ -860,6 +870,8 @@ internal static class ZLinkEnvelopeCodec
         }
     }
 
+    // The result never borrows received storage. A Message result is a copy that the caller
+    // closes: a dispatcher after its handler and reply, a requester when it is done.
     internal static object? DecodeBody(
         ZLinkMultipartPayloadView parts,
         Type bodyType,

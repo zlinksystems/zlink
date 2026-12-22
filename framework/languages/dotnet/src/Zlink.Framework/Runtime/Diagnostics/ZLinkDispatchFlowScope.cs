@@ -28,27 +28,6 @@ internal readonly struct ZLinkDispatchFlowScope(
     public string PacketName => packetName;
 
     public bool TryDecode(
-        IReadOnlyList<Message> parts,
-        Type messageType,
-        string contentType,
-        ZLinkCodecRegistryBuilder codecs,
-        ZLinkDispatchErrorReporter dispatchErrors,
-        ZLinkDispatchErrorAction failureAction,
-        out object? message
-    ) =>
-        TryDecode(
-            parts,
-            messageType,
-            contentType,
-            codecs,
-            dispatchErrors,
-            failureAction,
-            decodeErrorSubject: null,
-            out message,
-            out _
-        );
-
-    public bool TryDecode(
         ZLinkMultipartPayloadView parts,
         Type messageType,
         string contentType,
@@ -73,7 +52,7 @@ internal readonly struct ZLinkDispatchFlowScope(
     // (e.g. "request"); passing it instead of a wrapping callback keeps the
     // success path free of the closure the callback used to allocate.
     public bool TryDecode(
-        IReadOnlyList<Message> parts,
+        ZLinkMultipartPayloadView parts,
         Type messageType,
         string contentType,
         ZLinkCodecRegistryBuilder codecs,
@@ -96,43 +75,6 @@ internal readonly struct ZLinkDispatchFlowScope(
             // Payload decode failure is framework-generated (zlink.origin
             // marker on the resulting error reply); the application handler
             // never ran.
-            decodeError = decodeErrorSubject is null
-                ? null
-                : new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.ProtocolError,
-                    $"PayloadDecodeFailed: failed to decode {decodeErrorSubject} payload "
-                        + $"for '{channelName}:{packetName}'.",
-                    innerException: ex
-                )
-                {
-                    Origin = ZLinkErrorOrigin.Framework,
-                };
-            PayloadDecodeFailed(dispatchErrors, failureAction, ex, decodeError);
-            return false;
-        }
-    }
-
-    public bool TryDecode(
-        ZLinkMultipartPayloadView parts,
-        Type messageType,
-        string contentType,
-        ZLinkCodecRegistryBuilder codecs,
-        ZLinkDispatchErrorReporter dispatchErrors,
-        ZLinkDispatchErrorAction failureAction,
-        string? decodeErrorSubject,
-        out object? message,
-        out ZLinkFrameworkException? decodeError
-    )
-    {
-        try
-        {
-            message = ZLinkEnvelopeCodec.DecodeBody(parts, messageType, contentType, codecs);
-            decodeError = null;
-            return true;
-        }
-        catch (Exception ex)
-        {
-            message = null;
             decodeError = decodeErrorSubject is null
                 ? null
                 : new ZLinkFrameworkException(

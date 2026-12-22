@@ -181,18 +181,13 @@ public sealed class RequestFailureMappingTests
     [Fact]
     public void EnvelopeCompletion_Maps_NotConnected_To_RouteNotConnected()
     {
-        Exception? observed = null;
-        var reply = Array.Empty<Message>();
-
-        ZLinkEnvelopeReplyCompletion.Complete<string>(
-            RequestResult.NotConnected,
-            reply,
-            _ => throw new InvalidOperationException("Completion should not succeed."),
-            error => observed = error,
-            "test request"
+        var error = Assert.IsType<ZLinkFrameworkException>(
+            ZLinkRequestFailureMapper.CreateCompletionException(
+                RequestResult.NotConnected,
+                "test request"
+            )
         );
 
-        var error = Assert.IsType<ZLinkFrameworkException>(observed);
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
         Assert.IsType<ZlinkRequestException>(error.InnerException);
     }
