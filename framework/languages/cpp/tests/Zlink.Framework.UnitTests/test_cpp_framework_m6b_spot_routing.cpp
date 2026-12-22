@@ -131,9 +131,9 @@ void verify_public_host_route_fence_reads_store_without_second_cache (bool relea
     using namespace zlink::framework;
     auto store = std::make_shared<runtime::in_memory_location_repository_t> ();
     store->configure_reclaim_margin (std::chrono::milliseconds::zero ());
-    const auto owner = std::get<owner_lease_claimed_t> (
-                         store->claim_owner_lease ("route-cache-owner", 5s).result ().value ())
-                         .token;
+    const auto lease = std::get<owner_lease_claimed_t> (
+      store->claim_owner_lease ("route-cache-owner", 5s).result ().value ());
+    const auto &owner = lease.token;
     mesh_node_descriptor_t location{
       .mesh_name = "m6b-mesh",
       .rid = zlink::routing_id_t::from ("route-cache-target"),
@@ -220,7 +220,7 @@ void verify_public_host_route_fence_reads_store_without_second_cache (bool relea
         assert (std::holds_alternative<owner_lease_released_t> (
           store->release_owner_lease (owner).result ().value ()));
     } else
-        std::this_thread::sleep_for (3s);
+        std::this_thread::sleep_until (lease.lease_expires_at);
     assert (send () == zlink::submit_result_t::not_found);
 
     source->close ();
