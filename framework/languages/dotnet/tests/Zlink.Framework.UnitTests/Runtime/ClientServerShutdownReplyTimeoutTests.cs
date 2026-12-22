@@ -36,8 +36,7 @@ public sealed class ClientServerShutdownReplyTimeoutTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed class PingHandler(PingProbe probe)
-        : IZLinkRequestHandler<PingRequest, PingReply>
+    private sealed class PingHandler(PingProbe probe) : IZLinkRequestHandler<PingRequest, PingReply>
     {
         public async ValueTask<PingReply> HandleAsync(
             PingRequest request,

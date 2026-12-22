@@ -283,7 +283,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 );
                 _operations.SealApplicationAdmissions(
                     sealCancellationToken,
-                    monotonicDeadline - _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp())
+                    monotonicDeadline
+                        - _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp())
                 );
             }
 
