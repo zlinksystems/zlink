@@ -17,7 +17,8 @@ import { ZLinkSpotKind } from '../../contracts/Spots';
 import { ZLinkLocationKeyCodec } from './key-codec';
 import type { IZLinkLocationLifecycleRuntime, ZLinkOwnershipLostEvent } from './lifecycle-runtime';
 import type { ZLinkAuthorityStore } from './internal-store-contracts';
-import { encodeAuthorityKey } from './authority-key-codec';
+import { decodeAuthorityKey, encodeAuthorityKey } from './authority-key-codec';
+import { OwnAuthorityWrites } from './own-authority-writes';
 import { routingIdsEqual } from '../routing-id';
 import {
   decodeServiceReadySpotAuthority,
@@ -29,13 +30,23 @@ import { serviceRelocationAuthorityApplicationPayload } from '../foundation/serv
 export class ZLinkSpotLocationClaims {
   private readonly spots = new Map<string, TrackedSpot>();
   private readonly executionKeys = new WeakMap<object, string>();
+  readonly writes?: OwnAuthorityWrites;
 
   constructor(
     private readonly runtime: IZLinkLocationLifecycleRuntime,
     private readonly authorityStore?: ZLinkAuthorityStore,
     private readonly invalidateSpotRoute?: (spotId: RoutingId) => void,
     private readonly observeSpotAuthorityVersion?: (spotId: RoutingId, storeVersion: string) => void
-  ) {}
+  ) {
+    if (authorityStore !== undefined)
+      this.writes = new OwnAuthorityWrites(authorityStore, (key, stored) =>
+        this.recordAuthorityWrite(
+          stored.allocation.descriptor.meshName,
+          decodeAuthorityKey(key).globalId as unknown as RoutingId,
+          stored
+        )
+      );
+  }
 
   async claim(
     meshName: string,
@@ -135,7 +146,8 @@ export class ZLinkSpotLocationClaims {
     const canonical = ZLinkLocationKeyCodec.encodeSpotKey({ meshName, spotId });
     const tracked = this.spots.get(canonical);
     const store = this.authorityStore;
-    if (tracked?.kind !== 'authority' || store === undefined) {
+    const writes = this.writes;
+    if (tracked?.kind !== 'authority' || store === undefined || writes === undefined) {
       return undefined;
     }
     const key = encodeAuthorityKey('instance_spot', String(spotId));
@@ -149,7 +161,7 @@ export class ZLinkSpotLocationClaims {
     if (decoded?.state !== 'ready' || decoded.activationRecovery !== undefined) {
       return undefined;
     }
-    const result = await store.compareExchangeAuthority(key, current.storeVersion, {
+    const result = await writes.write(key, current.storeVersion, {
       kind: 'put',
       generationTransition: 'preserve',
       payload: encodeServiceInstanceAuthorityPayload({
@@ -166,12 +178,11 @@ export class ZLinkSpotLocationClaims {
     if (result.kind !== 'stored') {
       return undefined;
     }
-    this.recordAuthorityWrite(meshName, spotId, { ...result, kind: 'snapshot' });
     onCommitted();
     return {
       release: () => this.release(meshName, spotId),
       reincarnate: async (initialize) => {
-        const reincarnated = await store.compareExchangeAuthority(key, result.storeVersion, {
+        const reincarnated = await writes.write(key, result.storeVersion, {
           kind: 'put',
           generationTransition: 'reincarnate',
           payload: encodeServiceInstanceAuthorityPayload({ ...decoded, state: 'coldActivating' })
@@ -194,7 +205,7 @@ export class ZLinkSpotLocationClaims {
         this.invalidateSpotRoute?.(spotId);
         try {
           await initialize({ ...reincarnated, kind: 'snapshot', stableType: tracked.stableType });
-          const ready = await store.compareExchangeAuthority(key, reincarnated.storeVersion, {
+          const ready = await writes.write(key, reincarnated.storeVersion, {
             kind: 'put',
             generationTransition: 'preserve',
             payload: encodeServiceInstanceAuthorityPayload({ ...decoded, state: 'ready' })
@@ -207,9 +218,7 @@ export class ZLinkSpotLocationClaims {
               `Instance Spot '${String(spotId)}' reincarnation authority changed before initialization completed.`
             );
           }
-          const snapshot = { ...ready, kind: 'snapshot' as const };
-          this.recordAuthorityWrite(meshName, spotId, snapshot);
-          return { ...snapshot, stableType: tracked.stableType };
+          return { ...ready, kind: 'snapshot', stableType: tracked.stableType };
         } catch (error) {
           await this.release(meshName, spotId, reincarnated.objectGeneration);
           throw error;
@@ -284,6 +293,11 @@ export class ZLinkSpotLocationClaims {
     }
   }
 
+  /** Undoes the tracking of a Spot that was never published. */
+  forgetAuthority(meshName: string, spotId: RoutingId): void {
+    this.forget(ZLinkLocationKeyCodec.encodeSpotKey({ meshName, spotId }));
+  }
+
   private forget(canonical: string): void {
     const tracked = this.spots.get(canonical);
     const owner = tracked?.executionOwner?.deref();
@@ -313,10 +327,10 @@ export class ZLinkSpotLocationClaims {
     tracked: TrackedAuthoritySpot,
     hostShutdown: boolean
   ): Promise<void> {
-    const store = this.authorityStore;
-    if (store === undefined) return;
+    const writes = this.writes;
+    if (writes === undefined) return;
     const key = encodeAuthorityKey('instance_spot', String(tracked.spotId));
-    let result = await store.compareExchangeAuthority(
+    let result = await writes.write(
       key,
       { value: tracked.storeVersion } as ZLinkAuthorityStoreVersion,
       { kind: 'delete' }
@@ -326,7 +340,7 @@ export class ZLinkSpotLocationClaims {
       result.current.kind === 'snapshot' &&
       matchesTrackedAuthority(result.current, tracked)
     ) {
-      result = await store.compareExchangeAuthority(key, result.current.storeVersion, {
+      result = await writes.write(key, result.current.storeVersion, {
         kind: 'delete'
       });
     }

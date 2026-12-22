@@ -333,7 +333,9 @@ interface ZLinkHostRelocationOptions {
   };
   readonly trackInstanceSpot?: (input: ZLinkTrackedInstanceAuthority) => void;
   readonly confirmAuthority?: ZLinkLocationLifecycle['confirmAuthority'];
-  readonly recordAuthorityWrite?: ZLinkLocationLifecycle['recordAuthorityWrite'];
+  readonly forgetSpotAuthority?: ZLinkLocationLifecycle['forgetSpotAuthority'];
+  readonly writeAuthority?: ZLinkLocationLifecycle['writeAuthority'];
+  readonly readBackAuthority?: ZLinkLocationLifecycle['readBackAuthority'];
   readonly observeActorAuthorityVersion?: (actorId: string, storeVersion: string) => void;
   readonly runtimeEventPublisher?: ZLinkRuntimeEventPublisher;
   readonly metrics?: ZLinkRuntimeMetrics;
@@ -3687,10 +3689,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   private async writeOwnedAuthority(
     ...write: Parameters<ZLinkLocationStore['compareExchangeAuthority']>
   ): ReturnType<ZLinkLocationStore['compareExchangeAuthority']> {
-    const result = await this.requireLocationStore().compareExchangeAuthority(...write);
-    if (result.kind === 'stored')
-      this.options.recordAuthorityWrite?.(write[0], { ...result, kind: 'snapshot' });
-    return result;
+    return await (this.options.writeAuthority?.(...write) ??
+      this.requireLocationStore().compareExchangeAuthority(...write));
   }
 
   private async releaseParticipantAuthority(
@@ -3742,14 +3742,15 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       },
       async (error: unknown) => {
         if (!isIndeterminateLocationStoreFailure(error, signal)) throw error;
-        const observed = await requireAuthority(store, key, signal);
+        // The release may be stored although its reply was lost.
+        const readAuthority: ZLinkLocationStore['readAuthority'] = (...read) =>
+          this.options.readBackAuthority?.(...read) ?? store.readAuthority(...read);
+        const observed = await requireAuthority({ readAuthority }, key, signal);
         if (
           observed.relocation?.relocationId === relocationId &&
           this.codec.read(observed.payload)?.reference === publication?.reference
         )
           throw error;
-        // The release was stored but its reply was lost.
-        this.options.recordAuthorityWrite?.(key, observed);
         return observed;
       }
     );
@@ -6517,15 +6518,21 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
           deactivate: () => this.requireSpotManager().abortRelocationSpot(hidden.activation!)
         });
       }
-      await this.requireSpotManager().publishRelocationSpot(
-        hidden.activation,
-        applicationSignaled || hidden.replayPackets.length !== 0
-          ? async () => {
-              if (applicationSignaled) await hidden.activation.notifyRelocatedBoundary();
-              this.admitSpotReplay(hidden);
-            }
-          : undefined
-      );
+      try {
+        await this.requireSpotManager().publishRelocationSpot(
+          hidden.activation,
+          applicationSignaled || hidden.replayPackets.length !== 0
+            ? async () => {
+                if (applicationSignaled) await hidden.activation.notifyRelocatedBoundary();
+                this.admitSpotReplay(hidden);
+              }
+            : undefined
+        );
+      } catch (error) {
+        // The committed authority leaves with this owner; no local execution uses its record.
+        this.options.forgetSpotAuthority?.(this.meshName, hidden.activation.spotId);
+        throw error;
+      }
       publishRelocatedSpotRoutes(node, String(hidden.activation.spotId), authority);
     }
     hidden.initialized = true;
