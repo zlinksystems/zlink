@@ -41,13 +41,7 @@ public sealed class ServiceWireInstanceReadyCodecTests
         );
 
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                head,
-                2,
-                out var wire,
-                out _,
-                payloadBytes: 8
-            )
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(head, out var wire, out _, payloadBytes: 8)
         );
         Assert.True(
             ZLinkServiceWireCodec.TryProjectInstanceSpotReady(
@@ -67,7 +61,6 @@ public sealed class ServiceWireInstanceReadyCodecTests
         Assert.False(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 wire.ToByteArray(),
-                2,
                 out _,
                 out _,
                 payloadBytes: 8
@@ -106,13 +99,7 @@ public sealed class ServiceWireInstanceReadyCodecTests
         );
 
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                head,
-                2,
-                out var wire,
-                out _,
-                payloadBytes: 8
-            )
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(head, out var wire, out _, payloadBytes: 8)
         );
         Assert.True(
             ZLinkServiceWireCodec.TryProjectInstanceSpotReady(

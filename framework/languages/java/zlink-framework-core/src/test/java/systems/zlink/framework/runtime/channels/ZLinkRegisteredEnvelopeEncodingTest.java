@@ -231,7 +231,9 @@ final class ZLinkRegisteredEnvelopeEncodingTest {
                         request,
                         ZLinkFrameworkMultipartView.owned(Message.from("reply")),
                         registration.channels().getFirst().envelopeNames(),
-                        handler.envelopeNames());
+                        handler.envelopeNames(),
+                        systems.zlink.framework.runtime.internal.diagnostics
+                                .ZLinkDispatchErrorSurface.ROUTE_MESH_CHANNEL);
                 if (Boolean.getBoolean("envelope.probe"))
                     assertEquals(0, Integer.getInteger("envelope.escapes", 0));
                 assertEquals(0, selections.get());
@@ -331,7 +333,9 @@ final class ZLinkRegisteredEnvelopeEncodingTest {
                                     header,
                                     ZLinkFrameworkMultipartView.owned(reply),
                                     null,
-                                    null));
+                                    null,
+                                    systems.zlink.framework.runtime.internal.diagnostics
+                                            .ZLinkDispatchErrorSurface.ROUTE_MESH_CHANNEL));
             assertTrue(reply.empty(), "failed header encoding must release the reply owner");
         }
     }

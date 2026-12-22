@@ -263,11 +263,12 @@ public sealed class RequestSerialCostTests(ITestOutputHelper output)
                 ZLinkServiceWireCodec.TryDecodeInstanceSpotReply(
                     parts,
                     out _,
+                    out var record,
                     Zlink.Framework.Runtime.Protocol.ServiceWireV1.MeshOperationKind.NodeRequest
                 )
             );
             Assert.True(
-                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(parts[1], out var view)
+                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(record, out var view)
             );
             var received = new ZLinkBackendRouteReceived(
                 parts,
@@ -286,24 +287,90 @@ public sealed class RequestSerialCostTests(ITestOutputHelper output)
         {
             using var header = Message.From(Array.Empty<byte>());
             using var payload = Message.From(body);
-            var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage([
+            using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage([
                 header,
                 payload,
             ]);
             return
             [
-                Message.From(
+                ZLinkRecordCodec.Encode(
+                    ZLinkRecordKind.Service,
                     ZLinkServiceWireCodec.EncodeInstanceSpotReply(
                         correlation,
                         RequestResult.Ok,
                         0,
                         packed.Size
-                    )
+                    ),
+                    packed.AsReadOnlySpan()
                 ),
-                packed,
             ];
         }
     }
+
+#if DEBUG
+    [Fact]
+    public async Task Node_claim_receive_and_dispose_enters_mailbox_lane_once()
+    {
+        var mailbox = new ZLinkMeshNodeOwnedMailbox(_ => { }, _ => { });
+        try
+        {
+            var record = new MeshReceiveRecord(
+                MeshRecordKind.NodeSend,
+                MeshReadyDomains.Application,
+                default,
+                string.Empty,
+                0,
+                default,
+                default,
+                default,
+                null,
+                null,
+                null,
+                0,
+                0,
+                0,
+                0,
+                null
+            );
+            Assert.True(mailbox.TryEnqueue(new ZLinkMeshQueuedRecord(record, [], 0)));
+            Assert.True(mailbox.HasRecords);
+
+            ZLinkStateLane? mailboxLane = null;
+            ZLinkStateLane.WorkObserver.Value = (_, lane) => mailboxLane = lane;
+            try
+            {
+                _ = mailbox.Count;
+            }
+            finally
+            {
+                ZLinkStateLane.WorkObserver.Value = null;
+            }
+            Assert.NotNull(mailboxLane);
+
+            var laneEntries = 0;
+            ZLinkStateLane.WorkObserver.Value = (stage, lane) =>
+            {
+                if (stage == "lane-entry" && ReferenceEquals(lane, mailboxLane))
+                    Interlocked.Increment(ref laneEntries);
+            };
+            try
+            {
+                using var claim = mailbox.CreateClaim(MeshOwnerKind.Node);
+                using var batch = new MeshReceiveBatch();
+                Assert.True(await claim.ReceiveAsync(batch));
+            }
+            finally
+            {
+                ZLinkStateLane.WorkObserver.Value = null;
+            }
+            Assert.Equal(1, laneEntries);
+        }
+        finally
+        {
+            mailbox.Dispose();
+        }
+    }
+#endif
 
     private static (int Gen0, int Gen1, int Gen2) Collections() =>
         (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2));

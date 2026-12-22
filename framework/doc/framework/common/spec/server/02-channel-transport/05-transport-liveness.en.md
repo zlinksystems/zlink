@@ -26,8 +26,8 @@ picks one Server among the same ChannelName is a
 events over a separate PUB/SUB socket is
 [Classic fanout](../00-foundation/02-glossary.en.md#classic-fanout).
 
-The framework applies the same time criteria to all three connection methods. But
-bidirectional connections and one-directional fanout check connection status differently.
+The framework applies the same time criteria to all three connection methods. But each
+checks connection status differently.
 
 On a RouteMesh, if both MeshNodes are Object Client and neither has a RouteMesh Channel Server
 membership, the peer connection isn't used (the judgment of
@@ -38,7 +38,8 @@ connection, a liveness probe and deadline aren't applied to this pair.
 
 | Connection method | How the framework checks connection status |
 |---|---|
-| RouteMesh/ClientServer | Sends a check request to the peer and waits for a response with the same ID. |
+| RouteMesh | Sends a check request to the peer and waits for a response with the same ID. |
+| ClientServer | Sends no check message. Uses the disconnects Core reports and TCP keepalive ([§3.1](#31-clientserver-uses-cores-connection-management)). |
 | Classic fanout | The publisher sends a one-directional check record, and the subscriber checks the last receive time. |
 
 The connection-check command, raw transport monitor, and timer aren't a public application
@@ -58,7 +59,7 @@ final time an operation must finish is called a [deadline](../00-foundation/02-g
 
 | Setting | Fixed value | Scope of application |
 |---|---:|---|
-| Connection check interval | 5 seconds | Every RouteMesh, ClientServer, and Classic fanout connection in the framework service runtime |
+| Connection check interval | 5 seconds | Every RouteMesh and Classic fanout connection in the framework service runtime. On ClientServer, TCP keepalive checks at the same interval |
 | Peer deadline | 15 seconds | Time one connection can be kept without a normal check |
 
 - **One structure owns mesh-peer liveness judgment across the entire runtime.** If this
@@ -88,8 +89,9 @@ The state in which transport connection, service handshake, and identity verific
 making it usable as a message target, is called [ready](../00-foundation/02-glossary.en.md#ready).
 This document owns the definition of service ready and its observable items (§10); the topology,
 ClientServer, wire and MeshNode documents don't define ready and refer to this definition.
-RouteMesh and ClientServer apply the 15-second deadline starting from the moment it becomes
-ready.
+RouteMesh applies the 15-second deadline starting from the moment it becomes ready.
+[§3.1](#31-clientserver-uses-cores-connection-management) defines connection management and disconnect for ClientServer,
+[§5](#5-ready-and-failure-determination) defines its ready condition, and the rest of this section applies to RouteMesh.
 
 On a Manual RouteMesh, a pair where both sides are Object Client with no RouteMesh Channel
 Server membership ends with a `NotRequired` terminal at handshake admission. This isn't a
@@ -104,12 +106,9 @@ The framework checks the connection every 5 seconds on both admitted peers, even
 application message, in the following order. Regardless of which peer dialed, each peer starts
 probing the other at admission and returns an ACK for a received probe.
 
-RouteMesh uses ROUTER-ROUTER Application and [Completion connections](../00-foundation/02-glossary.en.md#completion-connection), while
-ClientServer uses one DEALER-ROUTER Application connection. In both topologies,
-liveness probes and ACKs are application records; they aren't converted into
-separate completion control. In ClientServer, earlier DATA and HWM/`PAUSED` can
-also delay a later liveness record, and this document's 15-second deadline still
-applies.
+RouteMesh uses ROUTER-ROUTER Application and [Completion connections](../00-foundation/02-glossary.en.md#completion-connection).
+Liveness probes and ACKs are application records; they aren't converted into
+separate completion control.
 
 1. If there's no ID still awaiting a response, the framework builds a new non-zero ID within
    the connection.
@@ -120,14 +119,13 @@ applies.
 5. The first ACK matching the ID the current connection is waiting for removes that ID.
 
 In this section, the current admitted connection means the Application/Completion pair
-admitted on Core's current selected route for RouteMesh, or the current admitted single
-connection for ClientServer. Each such unit keeps one awaited probe ID and one peer deadline,
+admitted on Core's current selected route. Each such unit keeps one awaited probe ID and one peer deadline,
 with at most one ID still awaiting a response. Probes are still sent every 5 seconds while
 application traffic flows.
 
 **Every record received on the current admitted connection resets the deadline to 15
 seconds.** A record is a probe or ACK, a request, reply, or error reply, or a regular
-application message, and in RouteMesh a record received on either lane of the pair counts.
+application message, and a record received on either lane of the pair counts.
 The framework resets the deadline when it actually receives the record; a record left unread
 under receive-flow `PAUSED` doesn't reset it. So while application backpressure keeps one
 lane unread, other receipts that keep arriving prevent closing a healthy peer.
@@ -136,7 +134,7 @@ lane unread, other receipts that keep arriving prevent closing a healthy peer.
 |---|---|
 | The first ACK matching the awaited ID | Removes that ID and resets the deadline to 15 seconds. |
 | A duplicate receipt of the same ACK, or an ACK for a previous probe ID | Leaves the awaited ID unchanged and resets the deadline to 15 seconds. |
-| A record from another admitted pair or single connection, or from a previous connection lifetime | Not used as evidence for the current connection. |
+| A record from another admitted pair, or from a previous connection lifetime | Not used as evidence for the current connection. |
 | A request, reply, error reply, or regular application message | Resets the deadline to 15 seconds. |
 
 If no record is received on the current admitted connection for 15 seconds, that connection
@@ -151,9 +149,6 @@ is switched to not-ready and closed. The detection scope is as follows.
   silent failure of one physical lane isn't guaranteed to be detected within 15 seconds while
   records keep arriving on the other lane. A lane disconnect that Core detects follows the
   pair termination rule in [ZMP §4.1](../../../../../../../core/doc/spec/core/protocol/01-zmp.en.md#41-request-reply-lane).
-- ClientServer has no separate Completion connection. If a `PAUSED` server actually receives
-  no record, the server closes the connection 15 seconds after its last receipt even if the
-  client is operating normally.
 
 Probe and ACK are internal signals the framework uses only to check connection status. They
 don't include business payload or metadata. They aren't put on the application queue or run
@@ -173,6 +168,37 @@ sequenceDiagram
         A->>A: [local] switch to not-ready, close connection
     end
 ```
+
+### 3.1 ClientServer Uses Core's Connection Management
+
+A ClientServer client connects to several Servers with one `DEALER` per channel and never addresses a
+message to a particular Server. So it exchanges no check message with each Server, and **leaves
+connecting, disconnecting, and reconnecting entirely to Core.**
+
+| What happened | How it becomes known | Result |
+|---|---|---|
+| The Server process ended or the connection was reset | Core knows of the disconnect at once. | The Server leaves the selection candidates, and only requests waiting on that connection end with `Unavailable`. Core reconnects. |
+| The disconnect isn't delivered, as with a power loss or a network cut | TCP keepalive and the TCP retransmission limit | The operating system drops the connection in about 15 seconds, and the rest is as above. |
+| The Server paused receiving or its queue is full | Core's receive-flow state and HWM | The connection is kept, and another Server with room receives the message. |
+| The process is hung but its operating system still answers | Not checked separately. | A request already sent ends by its own timeout. Once the queue is full, Core skips the Server. In automatic discovery, the connection is closed when the owner lease expires and the descriptor disappears. |
+
+The framework sets the following [Core options](../../../../../../../core/doc/spec/core/socket/README.en.md) on both the
+Client and the Server socket of ClientServer. The values match the 5 and 15 seconds of §2, and the application can't
+change them.
+
+| Core option | Value | Meaning |
+|---|---:|---|
+| `ZLINK_OPT_TCP_KEEPALIVE` | `1` | Turns the connection check on. |
+| `ZLINK_OPT_TCP_KEEPALIVE_IDLE` | `5` | Starts checking after 5 seconds with no traffic. |
+| `ZLINK_OPT_TCP_KEEPALIVE_INTVL` | `5` | Checks again every 5 seconds. |
+| `ZLINK_OPT_TCP_KEEPALIVE_CNT` | `2` | Drops the connection after two checks with no answer. |
+| `ZLINK_OPT_TCP_MAXRT` | `15000` | Drops the connection when sent data stays unacknowledged for 15 seconds. |
+
+An option the operating system doesn't support follows that system's default behavior. Windows doesn't allow the number of
+checks to be changed (10), so it takes about a minute to notice the loss of a connection with no traffic. When data has been
+sent, it is 15 seconds on Windows too. The options don't apply to IPC or
+inproc. A connection where neither side has anything to send can stay open indefinitely, and the framework doesn't close
+a connection because nothing was received.
 
 ## 4. Classic Fanout
 
@@ -279,7 +305,8 @@ acceptance of a connect request is enough to make a connection ready.
 
 | Connection method | Condition to become ready |
 |---|---|
-| RouteMesh/ClientServer | Completes the transport connection, service handshake, identity/generation verification, and handler preparation. A RouteMesh service handshake finishes when the peer's ADMIT is received on the current Core selected route and that route and the expected identity and generation match; receiving HELLO, local registration, or sending ADMIT alone doesn't finish it. The direction and completion of a ClientServer handshake follow [the wire protocol's ClientServer direction](06-wire-protocol.en.md#clientserver-direction). A RouteMesh Object Client pair with no Server membership is excluded from ready targets. |
+| RouteMesh | Completes the transport connection, service handshake, identity/generation verification, and handler preparation. A RouteMesh service handshake finishes when the peer's ADMIT is received on the current Core selected route and that route and the expected identity and generation match; receiving HELLO, local registration, or sending ADMIT alone doesn't finish it. A RouteMesh Object Client pair with no Server membership is excluded from ready targets. |
+| ClientServer | Core has completed the connection to that endpoint. Weight doesn't change ready; it only decides whether the Server is a candidate for a new call. |
 | Classic fanout | The per-publisher SUB socket is connected, the descriptor or manual endpoint relationship is valid, and the first normal application record or beacon is received. |
 
 A connection is immediately removed from the ready target list when any of the following is
@@ -289,7 +316,7 @@ confirmed.
 - A ClientServer or Fanout connection received a transport error or disconnect event. A RouteMesh
   disconnect event is a trigger to query the snapshot again, and the decision uses the selected-route
   condition below.
-- The RouteMesh/ClientServer peer deadline was exceeded.
+- The RouteMesh peer deadline was exceeded.
 - A fanout publisher sent no record for 15 seconds.
 - Identity, [lifecycle generation](../00-foundation/02-glossary.en.md#lifecycle-generation) (which
   distinguishes different process runs using the same RID), or security verification failed.
@@ -345,10 +372,10 @@ The resubmission boundary for a request or one-way message after connection loss
 
 [Core socket `zlink_connect`](../../../../../../../core/doc/spec/core/socket/README.en.md#zlink_connect)
 owns transport reconnection to the same endpoint. The framework retains existing configuration
-or current discovery descriptor intent and repeats service handshake and identity verification
-after Core reports a selected route ready.
+or current discovery descriptor intent, and each connection method recovers as follows.
 
-- RouteMesh and ClientServer redo the service handshake and identity verification.
+- RouteMesh redoes the service handshake and identity verification once Core's selected route is ready.
+- ClientServer is ready again once Core has reconnected. The framework does nothing more.
 - A RouteMesh Object Client pair's `NotRequired` admission with no Server membership doesn't
   reconnect within the same manual configuration generation.
 - A previous connection ID, reply route, session binding, and ready state aren't reused.
@@ -431,7 +458,7 @@ contract test.
 
 **Bidirectional check**
 
-- RouteMesh/ClientServer sends a probe every 5 seconds. One
+- RouteMesh sends a probe every 5 seconds. One
   pending ID per connection — only the same ID is resent before an ACK.
 - Only the first ACK matching the current connection's current ID removes the awaited ID.
   Every record received on the current connection refreshes the deadline; a record from a
@@ -443,15 +470,20 @@ contract test.
 - A duplicate or previous-ID ACK on the current connection refreshes the deadline and leaves
   the awaited ID unchanged. A record from another peer or pair, or from a previous lifetime,
   doesn't refresh the target deadline.
-- If a ClientServer server is `PAUSED` and actually receives no record, the server closes the
-  connection 15 seconds after its last receipt.
 - Probe and ACK aren't delivered to an application handler.
 - In RouteMesh, even while one node's Application connection is `PAUSED`, both nodes keep
   the connection as long as that node receives replies on the pair's Completion connection,
   the peer receives that node's requests, and each receive interval stays under 15 seconds.
-- RouteMesh uses two physical ROUTER-ROUTER lanes and ClientServer uses one
-  physical DEALER-ROUTER lane, but probes and ACKs are observed as application
-  records in both topologies and aren't delivered to handlers.
+
+**ClientServer**
+
+- The connection stays open with no business message in either direction, and no message made by the framework
+  passes over it meanwhile.
+- When the Server's network is cut, that Server leaves the candidates in about 15 seconds, and only requests
+  waiting on that connection end with `Unavailable`. On Windows it is about a minute for a connection with no
+  traffic (§3.1).
+- When the Server comes back, it becomes a candidate again with no further action by the framework.
+- The framework doesn't close the connection of a `PAUSED` Server.
 
 **Fanout**
 
@@ -478,7 +510,7 @@ contract test.
 
 **Reconnect and termination**
 
-- Reconnect redoes service handshake and identity verification, and doesn't reuse a previous
+- A RouteMesh reconnect redoes service handshake and identity verification, and doesn't reuse a previous
   connection's completion/binding/ready state.
 - Automatic discovery excludes, at the descriptor stage, a pair where both sides are Object Client with
   no RouteMesh Channel Server membership. Manual closes a pair meeting the same conditions as

@@ -12,7 +12,8 @@ internal readonly struct ZLinkDispatchFlowScope(
     string? sourceRid = null,
     string? spotId = null,
     string? actorId = null,
-    string? streamSessionId = null
+    string? streamSessionId = null,
+    string? serverRid = null
 )
 {
     // The request owns the flow observed at its dispatch boundary. Application
@@ -261,6 +262,7 @@ internal readonly struct ZLinkDispatchFlowScope(
                 channelName,
                 topic,
                 SourceRid: sourceRid,
+                ServerRid: serverRid,
                 SpotId: spotId,
                 ActorId: actorId,
                 CorrelationId: correlationId,
@@ -283,6 +285,7 @@ internal readonly struct ZLinkDispatchFlowScope(
             topic,
             correlationId,
             sourceRid,
+            ServerRid: serverRid,
             SpotId: spotId,
             ActorId: actorId
         )

@@ -4,6 +4,7 @@ using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -158,7 +159,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 Assert.True(
                     ZLinkServiceWireCodec.TryDecodeServiceRecord(
                         validHead,
-                        2,
                         out var wire,
                         out _,
                         frames[1].Length
@@ -170,7 +170,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 Assert.False(
                     ZLinkServiceWireCodec.TryDecodeServiceRecord(
                         invalidHead,
-                        2,
                         out _,
                         out _,
                         frames[1].Length
@@ -251,13 +250,7 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             .ReadCanonical()
             .Single(vector => vector.Name == "actorSend-source-metadata");
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                header,
-                2,
-                out var wire,
-                out _,
-                payloadLength
-            )
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(header, out var wire, out _, payloadLength)
         );
         var metadata = wire.ActorSend.Metadata;
         var expected =
@@ -334,7 +327,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 header,
-                2,
                 out var wire,
                 out _,
                 payloadBytes: 2
@@ -392,7 +384,7 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     }
 
     [Fact]
-    public void Stateful_messages_reject_truncated_protobuf_heads_and_missing_payload_frames()
+    public void Stateful_messages_require_a_descriptor_and_allow_an_empty_payload()
     {
         using var fixture = ReadJson("golden/stateful-message-v2.json");
         foreach (var name in new[] { "spotRequest-plain", "actorRequest-plain" })
@@ -403,7 +395,12 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 .Single(item => item.GetProperty("name").GetString() == name);
             var frames = ReadProtobufFrames(vector);
             AssertRejectedCommand([frames[0][..^1], frames[1]]);
-            AssertRejectedCommand([frames[0]]);
+            Assert.True(TryDecodeProtobufCommand([frames[0]], out var wire));
+            if (wire.SpotRequest is { } spot)
+                spot.PayloadDescriptor = null;
+            else
+                wire.ActorRequest.PayloadDescriptor = null;
+            AssertRejectedCommand([wire.ToByteArray(), frames[1]]);
         }
     }
 
@@ -414,7 +411,7 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         var bytes = Convert.FromHexString(
             fixture.RootElement.GetProperty("canonical")[0].GetProperty("framesHex")[0].GetString()!
         );
-        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(bytes, 1, out var wire, out _));
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(bytes, out var wire, out _));
         var decoded = wire.BoundSessionClose;
         Assert.NotNull(decoded);
         Assert.Equal("player", decoded.ActorId);
@@ -423,7 +420,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             Assert.False(
                 ZLinkServiceWireCodec.TryDecodeServiceRecord(
                     Convert.FromHexString(malformed.GetProperty("framesHex")[0].GetString()!),
-                    1,
                     out _,
                     out _
                 )
@@ -438,13 +434,12 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         Assert.False(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 Convert.FromHexString(unknownFlag.GetProperty("hex").GetString()!),
-                1,
                 out _,
                 out _
             )
         );
         Assert.False(
-            ZLinkServiceWireCodec.TryDecodeServiceRecord(bytes, 2, out _, out _, payloadBytes: 0)
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(bytes, out _, out _, payloadBytes: 1)
         );
     }
 
@@ -822,7 +817,7 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         {
             var name = item.GetProperty("name").GetString()!;
             Assert.True(cases.Remove(name, out var bytes), name);
-            using var message = Message.From(bytes!);
+            using var message = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, bytes!);
             var accepted = ZLinkManagedMeshNode.TryDecodeIngressRecord([message], out var wire);
             Assert.True(accepted == (item.GetProperty("expect").GetString() == "accept"), name);
             if (accepted)
@@ -901,7 +896,7 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         foreach (var vector in golden.RootElement.GetProperty("canonical").EnumerateArray())
         {
             var bytes = Convert.FromHexString(vector.GetProperty("framesHex")[0].GetString()!);
-            using var message = Message.From(bytes);
+            using var message = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, bytes);
             Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([message], out var wire));
             Assert.Equal(command, (int)wire.CommandCase);
             var encoded = wire.CommandCase switch
@@ -938,7 +933,8 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         if (command == (int)Pb.ServiceRecord.CommandOneofCase.UserSpotClose)
         {
             // The pinned close record with the target fence shortened by one byte.
-            using var truncatedTarget = Message.From(
+            using var truncatedTarget = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
                 Convert.FromHexString(
                     "8203420801120b09020000000000000010031a037372632104000000000000002a240a0673706f742d6110051a036473742107000000000000002806320873746f72652d76"
                 )
@@ -1050,6 +1046,12 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                     Assert.False(TryDecodeProtobufCommand([frames[0], reliable[1]], out _), name);
                 });
             }
+            else if (name == "descriptorWithoutPayloadFrame")
+                cases.Add(() =>
+                {
+                    Assert.True(TryDecodeProtobufCommand(frames, out var wire), name);
+                    Assert.NotNull(wire.ActorJoin.PayloadDescriptor);
+                });
             else
                 AddReject(name, frames);
         }
@@ -1060,8 +1062,8 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         {
             var reliable = ReadProtobufFrames(canonical[0]);
             var unreliable = ReadProtobufFrames(canonical[1]);
-            AddReject("reliable-missing-payload", [reliable[0]]);
-            AddReject("unreliable-missing-payload", [unreliable[0]]);
+            AddReject("reliable-missing-descriptor", [RemovePayloadDescriptor(reliable[0])]);
+            AddReject("unreliable-missing-descriptor", [RemovePayloadDescriptor(unreliable[0])]);
             AddReject("unreliable-extra-frame", [.. unreliable, [0]]);
             AddReject("unreliable-truncated-head", [unreliable[0][..^1], unreliable[1]]);
         }
@@ -1077,6 +1079,13 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             );
     }
 
+    private static byte[] RemovePayloadDescriptor(byte[] head)
+    {
+        var wire = Pb.ServiceRecord.Parser.ParseFrom(head);
+        wire.BoundSessionSend.PayloadDescriptor = null;
+        return wire.ToByteArray();
+    }
+
     private static byte[][] ReadProtobufFrames(JsonElement vector) =>
         vector
             .GetProperty("framesHex")
@@ -1086,6 +1095,16 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
 
     private static bool TryDecodeProtobufCommand(byte[][] frames, out Pb.ServiceRecord wire)
     {
+        if (frames.Length is 1 or 2)
+        {
+            using var record = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                frames[0],
+                frames.Length == 2 ? frames[1] : default
+            );
+            return ZLinkManagedMeshNode.TryDecodeIngressRecord([record], out wire);
+        }
+
         var parts = frames.Select(frame => Message.From(frame)).ToArray();
         try
         {
@@ -1128,11 +1147,14 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                     ZLinkServiceWireCodec.ProjectActorCreateOperation(wire.ActorCreate).Operation
                 ),
             ],
-            _ => RoundTripRawApplication(wire, frames[1], maxPayloadBytes),
+            _ => RoundTripRawApplication(
+                wire,
+                frames.Length == 2 ? frames[1] : [],
+                maxPayloadBytes
+            ),
         };
-        Assert.Equal(frames.Length, encoded.Length);
-        for (var index = 0; index < frames.Length; index++)
-            Assert.Equal(frames[index], encoded[index]);
+        Assert.Equal(frames[0], encoded[0]);
+        Assert.Equal(frames.Length == 2 ? frames[1] : [], encoded.Length == 2 ? encoded[1] : []);
     }
 
     private static byte[][] RoundTripRawApplication(
@@ -1150,7 +1172,12 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
 
     private static byte[][] RoundTripActorJoin(byte[][] frames)
     {
-        var received = frames.Select(frame => Message.From(frame)).ToArray();
+        using var record = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            frames[0],
+            frames.Length == 2 ? frames[1] : default
+        );
+        IReadOnlyList<Message> received = [record];
         try
         {
             var join = ZLinkMeshRecordAdapters.TryDecodeCanonicalActorJoin(received, "mesh");

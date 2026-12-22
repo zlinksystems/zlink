@@ -1,3 +1,4 @@
+const { serviceRecord } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setImmediate: turn } = require('node:timers/promises');
@@ -71,7 +72,7 @@ for (const complete of [false, true]) {
           sourceRoute: Buffer.from('sender'),
           routeGeneration: 1n,
           requestSeq: 1n,
-          parts,
+          parts: serviceRecord(parts),
           close() {
             requestClosed++;
           }
@@ -80,7 +81,7 @@ for (const complete of [false, true]) {
           sourceRid: 'other-peer',
           sourceRoute: Buffer.from('other-peer'),
           routeGeneration: 2n,
-          parts: [encodeServiceRecord('reject', { reason: zlink.framework.service.v1.RejectReason.REJECT_REASON_IDENTITY_MISMATCH })],
+          parts: serviceRecord([encodeServiceRecord('reject', { reason: zlink.framework.service.v1.RejectReason.REJECT_REASON_IDENTITY_MISMATCH })]),
           close() {
             controlClosed++;
           }

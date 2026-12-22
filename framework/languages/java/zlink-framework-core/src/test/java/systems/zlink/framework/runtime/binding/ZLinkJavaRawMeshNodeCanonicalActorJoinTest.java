@@ -24,6 +24,7 @@ import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
@@ -51,7 +52,9 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
         var failure =
                 assertThrows(
                         IllegalArgumentException.class,
-                        () -> ZLinkServiceM6AWireCodec.validateRecord(invalid, 2, 0));
+                        () ->
+                                ZLinkServiceM6AWireCodec.validatePayload(
+                                        invalid, 0, ServiceWireValidator.NO_CONTEXT));
         int[] terminal = ZLinkJavaRawMeshNode.relayedFailurePair(failure);
         assertEquals(
                 ZLinkFrameworkErrorKind.PROTOCOL_ERROR,

@@ -238,12 +238,11 @@ inline void expect_wire_rejection (Function &&decode, std::string_view expected 
 
 inline frozen_pb::ServiceRecord
 read_ingress_head (std::span<const std::uint8_t> head,
-                   std::size_t frames,
                    bool has_reply_token,
                    std::optional<std::size_t> payload_bytes = std::nullopt)
 {
     protocol::route_mesh_ingress_t ingress;
-    protocol::read_route_mesh_ingress (head, frames, payload_bytes, has_reply_token, ingress);
+    protocol::read_route_mesh_ingress (head, payload_bytes, has_reply_token, ingress);
     return std::move (ingress.record);
 }
 

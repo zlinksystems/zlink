@@ -1,3 +1,4 @@
+const { serviceRecord } = require('./helpers/framework-record');
 const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const { goldenPath } = require('../../scripts/wire-paths');
@@ -4855,7 +4856,7 @@ test('actual raw command 36 from an authenticated peer is admitted by the curren
   });
   for (const [peer, generation, route] of [['source', 4n, 1n], ['target', 5n, 2n]]) {
     records.push({ sourceRid: peer, sourceRoute: Buffer.from(peer), routeGeneration: route,
-      parts: [require('./helpers/route-mesh-wire').encodeRouteMeshAdmission(serviceWire.M6aServiceWireCommand.admit, testServiceNodeDescriptor(peer, generation))], close() {} });
+      parts: serviceRecord([require('./helpers/route-mesh-wire').encodeRouteMeshAdmission(serviceWire.M6aServiceWireCommand.admit, testServiceNodeDescriptor(peer, generation))]), close() {} });
     assert.equal(await raw.pumpOne(0), 'infrastructure');
     assert.equal(raw.topology.peer(peer).descriptor.lifecycleGeneration, generation);
   }
@@ -4891,7 +4892,7 @@ test('actual raw command 36 from an authenticated peer is admitted by the curren
   }, binding.bindingGeneration, { accepted: true });
   const ingress = (sourceRid) => {
     records.push({ sourceRid, routeGeneration: sourceRid === 'source' ? 1n : 2n,
-      sourceRoute: Buffer.from(sourceRid), parts, close() {} });
+      sourceRoute: Buffer.from(sourceRid), parts: serviceRecord(parts), close() {} });
     return raw.pumpOne(0);
   };
 

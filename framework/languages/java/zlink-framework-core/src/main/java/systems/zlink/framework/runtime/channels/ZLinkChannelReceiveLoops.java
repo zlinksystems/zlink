@@ -1,8 +1,10 @@
 package systems.zlink.framework.runtime.channels;
 
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRecvMode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitorEvent;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscriberSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
 import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
@@ -17,11 +19,16 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 final class ZLinkChannelReceiveLoops implements AutoCloseable {
+    private static final Logger LOGGER = Logger.getLogger(ZLinkChannelReceiveLoops.class.getName());
     private static final Duration RECEIVE_POLL_TIMEOUT = Duration.ofMillis(250);
+    private static final long[] LOOP_FAILURE_BACKOFF_MILLIS = {10L, 20L, 50L, 100L};
     private static final long NO_RECORD = -1L;
     private final ZLinkApplicationJobQueue applicationJobQueue;
+    private final Object backoffMonitor = new Object();
     private volatile boolean closed;
     private final ConcurrentLinkedQueue<ReceiveLoop> receiveLoops = new ConcurrentLinkedQueue<>();
     private final ExecutorService executor =
@@ -40,31 +47,97 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                 java.util.Objects.requireNonNull(applicationJobQueue, "applicationJobQueue");
     }
 
+    @FunctionalInterface
+    interface RequestHandler {
+        /**
+         * Handles one received record with its reserved permit. Returns {@code true} when ownership
+         * of both {@code received} and {@code permit} transferred to a queued record.
+         */
+        boolean handle(Received received, ZLinkApplicationJobQueue.Permit permit);
+    }
+
     void startRequest(
             ZLinkBackendRouterSocket router,
-            Consumer<ZLinkBackendReceived> dispatch,
+            RequestHandler dispatch,
+            Consumer<Throwable> reportFailure) {
+        startRequest(router, null, dispatch, reportFailure);
+    }
+
+    void startRequest(
+            ZLinkBackendRouterSocket router,
+            Consumer<ZLinkBackendSocketMonitorEvent> onMonitorEvent,
+            RequestHandler dispatch,
             Consumer<Throwable> reportFailure) {
         start(
                 new ReceiveLoop(reportFailure) {
+                    private Received spare = new Received();
+
+                    private void drainMonitor() {
+                        if (onMonitorEvent == null) {
+                            return;
+                        }
+                        ZLinkBackendSocketMonitorEvent event;
+                        while ((event = router.recvMonitorDontWait()) != null) {
+                            try {
+                                onMonitorEvent.accept(event);
+                            } catch (RuntimeException failure) {
+                                reportFailureSafely(failure);
+                            }
+                        }
+                    }
+
                     @Override
                     boolean waitForReadable() {
-                        return router.waitForReadable(RECEIVE_POLL_TIMEOUT);
+                        boolean ready = router.waitForReadable(RECEIVE_POLL_TIMEOUT);
+                        drainMonitor();
+                        return ready;
+                    }
+
+                    @Override
+                    void batchBoundary() {
+                        drainMonitor();
+                    }
+
+                    @Override
+                    boolean usesDirectPermit() {
+                        return true;
+                    }
+
+                    @Override
+                    long receiveOne(ZLinkApplicationJobQueue.Permit permit) {
+                        assertReceiveOwner();
+                        if (!router.recv(spare, ZLinkBackendRecvMode.DONT_WAIT)) {
+                            permit.abandonReservation();
+                            return NO_RECORD;
+                        }
+                        Received current = spare;
+                        long bytes =
+                                current.isSinglePart()
+                                        ? current.singlePartOrThrow().size()
+                                        : ZLinkReceiveBatchBudget.bytesOf(current.parts());
+                        boolean transferred = false;
+                        try {
+                            transferred = dispatch.handle(current, permit);
+                            if (transferred) {
+                                spare = new Received();
+                            }
+                            return bytes;
+                        } finally {
+                            if (!transferred) {
+                                current.close();
+                                permit.abandonReservation();
+                            }
+                        }
                     }
 
                     @Override
                     long receiveOne() {
-                        assertReceiveOwner();
-                        ZLinkBackendReceived received = router.recv(ZLinkBackendRecvMode.DONT_WAIT);
-                        if (received == null) {
-                            return NO_RECORD;
-                        }
-                        long bytes =
-                                ZLinkReceiveBatchBudget.bytesOf(
-                                        received.parts(),
-                                        received.applicationMetadataSize(),
-                                        received.acceptedJournalRecordSize());
-                        dispatch.accept(received);
-                        return bytes;
+                        throw new AssertionError("direct permit loop uses receiveOne(Permit)");
+                    }
+
+                    @Override
+                    void onTurnClosed() {
+                        spare.close();
                     }
                 });
     }
@@ -107,6 +180,8 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
             Consumer<Throwable> reportFailure) {
         start(
                 new ReceiveLoop(reportFailure) {
+                    private Received spare = new Received();
+
                     @Override
                     boolean waitForReadable() {
                         return router.waitForReadable(RECEIVE_POLL_TIMEOUT);
@@ -122,10 +197,12 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                         ZLinkBackendReceived received;
                         synchronized (socketLock) {
                             assertReceiveOwner();
-                            received = router.recv(ZLinkBackendRecvMode.DONT_WAIT);
-                        }
-                        if (received == null) {
-                            return NO_RECORD;
+                            if (!router.recv(spare, ZLinkBackendRecvMode.DONT_WAIT)) {
+                                return NO_RECORD;
+                            }
+                            Received current = spare;
+                            spare = new Received();
+                            received = ZLinkBackendReceived.fromReceived(current);
                         }
                         long bytes =
                                 ZLinkReceiveBatchBudget.bytesOf(
@@ -135,12 +212,20 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                         dispatch.accept(received);
                         return bytes;
                     }
+
+                    @Override
+                    void onTurnClosed() {
+                        spare.close();
+                    }
                 });
     }
 
     @Override
     public void close() {
         closed = true;
+        synchronized (backoffMonitor) {
+            backoffMonitor.notifyAll();
+        }
         receiveLoops.forEach(
                 loop -> ZLinkApplicationJobQueue.cancelPendingAcquire(loop.pendingAcquire));
         executor.shutdownNow();
@@ -195,10 +280,12 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
             // and it touches nothing after it returned the permit wait to the queue.
             ownerThread = Thread.currentThread();
             ZLinkApplicationJobQueue.Permit first = granted;
+            int consecutiveFailures = 0;
             try {
                 while (!closed) {
                     try {
                         if (first == null && !waitForReadable()) {
+                            consecutiveFailures = 0;
                             if (Thread.currentThread().isInterrupted()) {
                                 return;
                             }
@@ -209,16 +296,55 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                         if (!receiveBatch(batchFirst)) {
                             return;
                         }
+                        consecutiveFailures = 0;
                     } catch (RuntimeException error) {
                         if (ZLinkChannelRuntime.isNoDataReceive(error)) {
+                            consecutiveFailures = 0;
                             continue;
                         }
-                        reportFailure.accept(error);
+                        if (closed) {
+                            return;
+                        }
+                        reportFailureSafely(error);
+                        consecutiveFailures =
+                                Math.min(
+                                        consecutiveFailures + 1,
+                                        LOOP_FAILURE_BACKOFF_MILLIS.length);
+                        backoffAfterFailure(consecutiveFailures);
                     }
                 }
             } finally {
                 if (first != null) {
                     first.abandonReservation();
+                }
+                if (closed) {
+                    onTurnClosed();
+                }
+            }
+        }
+
+        final void reportFailureSafely(Throwable error) {
+            try {
+                reportFailure.accept(error);
+            } catch (RuntimeException secondary) {
+                LOGGER.log(Level.WARNING, "receive loop failure reporter threw", secondary);
+            }
+        }
+
+        private void backoffAfterFailure(int consecutiveFailures) {
+            long delayMs =
+                    LOOP_FAILURE_BACKOFF_MILLIS[
+                            Math.min(
+                                    consecutiveFailures - 1,
+                                    LOOP_FAILURE_BACKOFF_MILLIS.length - 1)];
+            synchronized (backoffMonitor) {
+                if (closed) {
+                    return;
+                }
+                try {
+                    backoffMonitor.wait(delayMs);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
                 }
             }
         }
@@ -250,15 +376,20 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                         remaining--;
                         permit = applicationJobQueue.takeRotationPermit();
                     }
-                    try (var ignored = ZLinkApplicationJobContext.enter(permit)) {
-                        long bytes = receiveOne();
-                        if (bytes == NO_RECORD) {
-                            break;
+                    long bytes;
+                    if (usesDirectPermit()) {
+                        bytes = receiveOne(permit);
+                    } else {
+                        try (var ignored = ZLinkApplicationJobContext.enter(permit)) {
+                            bytes = receiveOne();
+                        } finally {
+                            permit.abandonReservation();
                         }
-                        batch.record(bytes);
-                    } finally {
-                        permit.abandonReservation();
                     }
+                    if (bytes == NO_RECORD) {
+                        break;
+                    }
+                    batch.record(bytes);
                 }
                 batchBoundary();
                 return true;
@@ -276,6 +407,16 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                         "socket receive must run on its receive-loop owner thread");
             }
         }
+
+        boolean usesDirectPermit() {
+            return false;
+        }
+
+        long receiveOne(ZLinkApplicationJobQueue.Permit permit) {
+            return receiveOne();
+        }
+
+        void onTurnClosed() {}
 
         abstract boolean waitForReadable();
 

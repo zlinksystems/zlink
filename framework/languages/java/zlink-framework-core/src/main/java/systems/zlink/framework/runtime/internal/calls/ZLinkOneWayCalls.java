@@ -189,7 +189,7 @@ public final class ZLinkOneWayCalls {
                         RequestResult terminal =
                                 !initialSubmission && submit.getResult() == SubmitResult.NOT_FOUND
                                         ? RequestResult.NOT_CONNECTED
-                                        : toRequestResult(submit.getResult());
+                                        : toRequestResult(submit);
                         cause =
                                 unreliableBoundSession && terminal == RequestResult.NOT_SUPPORTED
                                         ? noUnreliableBoundSessionRoute(submit)
@@ -207,6 +207,16 @@ public final class ZLinkOneWayCalls {
                     }
                 });
         return result;
+    }
+
+    /**
+     * Owns the shared typed submit projection across all non-ClientServer families (including
+     * STREAM). Spec 06-wire-protocol §4 scopes {@code EMSGSIZE -> REJECTED} strictly to
+     * ClientServer ({@code ZLinkClientServerClientRuntime.mapClientServerFailure}); STREAM keeps
+     * {@code INVALID_ARGUMENT + EMSGSIZE -> INVALID_OPERATION}.
+     */
+    public static RequestResult toRequestResult(ZlinkSubmitException submit) {
+        return toRequestResult(submit.getResult());
     }
 
     /** Owns the typed submit projection; a failed terminal has no admission wait token. */

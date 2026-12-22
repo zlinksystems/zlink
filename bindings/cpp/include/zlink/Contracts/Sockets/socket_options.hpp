@@ -92,6 +92,22 @@ class common_socket_options_t
     void tcp_no_delay (bool value);
     tcp_keepalive_mode_t tcp_keepalive () const;
     void tcp_keepalive (tcp_keepalive_mode_t value);
+    /// @brief TCP keepalive probe count (-1 keeps the OS default, >= 0 sets count).
+    /// Mirrors @c ZLINK_OPT_TCP_KEEPALIVE_CNT.
+    int tcp_keepalive_count () const;
+    void tcp_keepalive_count (int value);
+    /// @brief TCP keepalive idle time in seconds (-1 keeps the OS default, >= 0 sets seconds).
+    /// Mirrors @c ZLINK_OPT_TCP_KEEPALIVE_IDLE.
+    std::chrono::seconds tcp_keepalive_idle () const;
+    void tcp_keepalive_idle (std::chrono::seconds value);
+    /// @brief TCP keepalive probe interval in seconds (-1 keeps the OS default, >= 0 sets seconds).
+    /// Mirrors @c ZLINK_OPT_TCP_KEEPALIVE_INTVL.
+    std::chrono::seconds tcp_keepalive_interval () const;
+    void tcp_keepalive_interval (std::chrono::seconds value);
+    /// @brief Maximum TCP retransmission timeout in milliseconds (0 keeps the OS default).
+    /// Mirrors @c ZLINK_OPT_TCP_MAXRT.
+    std::chrono::milliseconds tcp_max_rt () const;
+    void tcp_max_rt (std::chrono::milliseconds value);
     rid_duplicate_policy_t rid_duplicate_policy () const;
     void rid_duplicate_policy (rid_duplicate_policy_t value);
     byte_size_t max_message_size () const;

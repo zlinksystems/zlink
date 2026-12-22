@@ -1,3 +1,4 @@
+const { channelRecord } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -66,7 +67,7 @@ async function withMalformedChannelReply(endpoint, replyParts, expectedError) {
     const reply = client.requestToChannel('api', ping()).timeout(1000).submit();
     const request = await receive(router);
     assert.notEqual(request.replyToken, null);
-    submitMultipart(router.reply(request.routingId, request.replyToken), replyParts);
+    submitMultipart(router.reply(request.routingId, request.replyToken), channelRecord(replyParts));
     await assert.rejects(() => withTimeout(reply, 1000), expectedError);
     request.close();
   } finally {

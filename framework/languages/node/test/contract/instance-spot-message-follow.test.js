@@ -1,3 +1,4 @@
+const { serviceRecord } = require('./helpers/framework-record');
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -191,7 +192,7 @@ function fixture(t, route) {
         sourceRid: peer.rid,
         sourceRoute: Buffer.from(peer.rid),
         routeGeneration: 1n,
-        parts,
+        parts: serviceRecord(parts),
         close() {}
       };
       admitRawMeshPeer(raw, serviceNodeDescriptor(peer.rid, {

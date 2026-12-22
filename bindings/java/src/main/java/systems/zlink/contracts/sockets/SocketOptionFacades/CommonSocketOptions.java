@@ -259,35 +259,37 @@ public class CommonSocketOptions {
         ContractAccess.socketSetOption(socket, SocketOptions.TCP_KEEPALIVE, value);
     }
 
-    int tcpKeepaliveCount() {
+    public int tcpKeepaliveCount() {
         return ContractAccess.socketGetOption(socket, SocketOptions.TCP_KEEPALIVE_CNT);
     }
 
-    void tcpKeepaliveCount(int value) {
+    public void tcpKeepaliveCount(int value) {
         ContractAccess.socketSetOption(socket, SocketOptions.TCP_KEEPALIVE_CNT, value);
     }
 
-    int tcpKeepaliveIdle() {
+    public int tcpKeepaliveIdle() {
         return ContractAccess.socketGetOption(socket, SocketOptions.TCP_KEEPALIVE_IDLE);
     }
 
-    void tcpKeepaliveIdle(int value) {
+    public void tcpKeepaliveIdle(int value) {
         ContractAccess.socketSetOption(socket, SocketOptions.TCP_KEEPALIVE_IDLE, value);
     }
 
-    int tcpKeepaliveInterval() {
+    public int tcpKeepaliveInterval() {
         return ContractAccess.socketGetOption(socket, SocketOptions.TCP_KEEPALIVE_INTVL);
     }
 
-    void tcpKeepaliveInterval(int value) {
+    public void tcpKeepaliveInterval(int value) {
         ContractAccess.socketSetOption(socket, SocketOptions.TCP_KEEPALIVE_INTVL, value);
     }
 
-    int tcpMaxRt() {
+    /** Returns the TCP retransmission timeout ({@code TCP_MAXRT}) in milliseconds. */
+    public int tcpMaxRt() {
         return ContractAccess.socketGetOption(socket, SocketOptions.TCP_MAXRT);
     }
 
-    void tcpMaxRt(int value) {
+    /** Sets the TCP retransmission timeout ({@code TCP_MAXRT}) in milliseconds. */
+    public void tcpMaxRt(int value) {
         ContractAccess.socketSetOption(socket, SocketOptions.TCP_MAXRT, value);
     }
 

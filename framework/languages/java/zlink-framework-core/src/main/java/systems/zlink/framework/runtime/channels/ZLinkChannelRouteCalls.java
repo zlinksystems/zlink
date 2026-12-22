@@ -16,6 +16,7 @@ import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetrics;
@@ -592,6 +593,8 @@ final class ChannelSendCall
     final ZLinkFrameworkMultipartView payload;
     private final String packetName;
     private final String contentType;
+    private final ZLinkChannelEnvelope.PreparedNames channelNames;
+    private final ZLinkChannelEnvelope.PreparedNames names;
     private ZLinkApplicationMetadata metadata;
     private ZLinkApplicationMetadata submittedMetadata;
 
@@ -608,6 +611,8 @@ final class ChannelSendCall
                 payload,
                 packetName,
                 ZLinkChannelContentTypeFrame.DEFAULT_CONTENT_TYPE,
+                null,
+                null,
                 null);
     }
 
@@ -619,6 +624,19 @@ final class ChannelSendCall
             String packetName,
             String contentType,
             ZLinkApplicationMetadata metadata) {
+        this(runtime, channelName, sockets, payload, packetName, contentType, null, null, metadata);
+    }
+
+    ChannelSendCall(
+            ZLinkChannelCallRuntime runtime,
+            String channelName,
+            ZLinkChannelSocketRegistry sockets,
+            ZLinkFrameworkMultipartView payload,
+            String packetName,
+            String contentType,
+            ZLinkChannelEnvelope.PreparedNames channelNames,
+            ZLinkChannelEnvelope.PreparedNames names,
+            ZLinkApplicationMetadata metadata) {
         this(
                 runtime,
                 channelName,
@@ -626,6 +644,8 @@ final class ChannelSendCall
                 payload,
                 packetName,
                 contentType,
+                channelNames,
+                names,
                 metadata,
                 new AtomicBoolean(),
                 null);
@@ -638,6 +658,8 @@ final class ChannelSendCall
             ZLinkFrameworkMultipartView payload,
             String packetName,
             String contentType,
+            ZLinkChannelEnvelope.PreparedNames channelNames,
+            ZLinkChannelEnvelope.PreparedNames names,
             ZLinkApplicationMetadata metadata,
             AtomicBoolean submitGate,
             java.util.function.Supplier<ZLinkChannelRuntime> host) {
@@ -649,6 +671,8 @@ final class ChannelSendCall
         this.payload = payload;
         this.packetName = packetName;
         this.contentType = contentType;
+        this.channelNames = channelNames;
+        this.names = names;
         this.metadata = metadata;
     }
 
@@ -660,6 +684,19 @@ final class ChannelSendCall
             String packetName,
             String contentType,
             ZLinkApplicationMetadata metadata) {
+        this(host, channelName, sockets, payload, packetName, contentType, null, null, metadata);
+    }
+
+    ChannelSendCall(
+            java.util.function.Supplier<ZLinkChannelRuntime> host,
+            String channelName,
+            ZLinkChannelSocketRegistry sockets,
+            ZLinkFrameworkMultipartView payload,
+            String packetName,
+            String contentType,
+            ZLinkChannelEnvelope.PreparedNames channelNames,
+            ZLinkChannelEnvelope.PreparedNames names,
+            ZLinkApplicationMetadata metadata) {
         this(
                 null,
                 channelName,
@@ -667,6 +704,8 @@ final class ChannelSendCall
                 payload,
                 packetName,
                 contentType,
+                channelNames,
+                names,
                 metadata,
                 new AtomicBoolean(),
                 host);
@@ -701,18 +740,23 @@ final class ChannelSendCall
         }
         submittedMetadata = metadata;
         try (var flowScope = runtime.enterApplicationFlow()) {
+            ZLinkClientServerClientRuntime client = sockets.clientServerClient(channelName);
+            if (client != null) {
+                return submitClientDirect(client);
+            }
             return ZLinkOneWayCalls.adaptOneWay(
-                    sockets.submitToChannel(
-                            channelName,
-                            null,
-                            null,
-                            (client, remaining) -> submitClient(client),
-                            this,
-                            this));
+                    sockets.submitToChannel(channelName, null, null, this, this));
         }
     }
 
-    private CompletionStage<Void> submitClient(ZLinkBackendDealerSocket client) {
+    private CompletionStage<Void> submitClientDirect(ZLinkClientServerClientRuntime client) {
+        if (sockets.isClosing()) {
+            payload.close();
+            return CompletableFuture.failedFuture(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                            "channel runtime is shutting down"));
+        }
         ZLinkMessageFlowTracer.TracePoint sent = runtime.flow().begin(ZLinkMessageFlowOutcome.SENT);
         if (sent != null) {
             sent.trace(
@@ -729,20 +773,30 @@ final class ChannelSendCall
                             null,
                             null));
         }
-        List<Message> parts =
-                ZLinkChannelCallRuntime.envelopeParts(
-                        ZLinkChannelEnvelope.KIND_COMMAND,
-                        channelName,
-                        packetName,
-                        payload,
-                        contentType,
-                        submittedMetadata == null ? Map.of() : submittedMetadata.values());
+        Message record;
         try {
-            return ZLinkOneWayCalls.closeAfterAdmission(client.send(parts), parts);
+            record =
+                    ZLinkChannelEnvelope.encodeChannelRecord(
+                            ZLinkChannelEnvelope.create(
+                                    ZLinkChannelEnvelope.KIND_COMMAND,
+                                    channelName,
+                                    packetName == null ? "" : packetName,
+                                    contentType,
+                                    null,
+                                    submittedMetadata == null
+                                            ? Map.of()
+                                            : submittedMetadata.values(),
+                                    ZLinkFlowContext.current(),
+                                    null),
+                            payload,
+                            channelNames,
+                            names,
+                            names);
         } catch (RuntimeException | Error failure) {
-            ZLinkFrameworkMultipartView.closeAll(parts);
+            payload.close();
             return CompletableFuture.failedFuture(failure);
         }
+        return client.sendRecord(record);
     }
 
     @Override
@@ -909,8 +963,141 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
         if (duplicate != null)
             return ZLinkRequestStages.observe(
                     duplicate, ZLinkCompletionBridge.newCancellationFuture());
+        ZLinkClientServerClientRuntime client = sockets.clientServerClient(channelName);
+        if (client != null) {
+            return submitClientDirect(client, replyType);
+        }
         requestAdmission = ZLinkCompletionBridge.newCancellationFuture();
         return ZLinkRequestStages.observe(submitReply(replyType), requestAdmission);
+    }
+
+    private <TReply> ZLinkRequestStage<TReply> submitClientDirect(
+            ZLinkClientServerClientRuntime client, Class<TReply> replyType) {
+        ZLinkRequestMetrics.Series metric =
+                ZLinkRequestMetrics.channel(sockets.requestMetricMeshName(channelName));
+        long started =
+                ZLinkRequestMetrics.durationEnabled()
+                        ? runtime.nanoTime()
+                        : ZLinkRequestMetrics.NO_START;
+        ZLinkRequestMetrics.start(metric);
+        ZLinkApplicationMetadata selectedMetadata = metadata;
+        Duration effectiveTimeout =
+                sockets.requestTimeoutFast(channelName, timeout, defaultTimeout);
+        long deadlineStart = runtime.nanoTime();
+        try (var flowScope = runtime.enterApplicationFlow()) {
+            if (sockets.isClosing()) {
+                payload.close();
+                ZLinkFrameworkException closing =
+                        new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                                "channel runtime is shutting down");
+                completeMetric(metric, started, closing);
+                return ZLinkRequestStages.observeImmediatelyAdmitted(
+                        CompletableFuture.failedFuture(closing));
+            }
+            if (effectiveTimeout == null
+                    || effectiveTimeout.isZero()
+                    || effectiveTimeout.isNegative()) {
+                payload.close();
+                ZLinkFrameworkException expired =
+                        new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                "channel request deadline expired",
+                                new TimeoutException("channel request deadline expired"));
+                completeMetric(metric, started, expired);
+                return ZLinkRequestStages.observeImmediatelyAdmitted(
+                        CompletableFuture.failedFuture(expired));
+            }
+            var operationId = ZLinkServiceOperationIds.next();
+            String reqPacket = packetName.orElse(null);
+            Message record;
+            try {
+                record =
+                        ZLinkChannelEnvelope.encodeChannelRecord(
+                                ZLinkChannelEnvelope.create(
+                                        ZLinkChannelEnvelope.KIND_REQUEST,
+                                        channelName,
+                                        packetName.orElse(""),
+                                        contentType,
+                                        null,
+                                        selectedMetadata == null
+                                                ? Map.of()
+                                                : selectedMetadata.values(),
+                                        ZLinkFlowContext.current(),
+                                        operationId),
+                                payload,
+                                channelNames,
+                                names,
+                                names);
+            } catch (RuntimeException | Error failure) {
+                payload.close();
+                completeMetric(metric, started, failure);
+                return ZLinkRequestStages.observeImmediatelyAdmitted(
+                        CompletableFuture.failedFuture(failure));
+            }
+            long remainingNanos =
+                    effectiveTimeout.toNanos() - Math.max(0L, runtime.nanoTime() - deadlineStart);
+            if (remainingNanos <= 0L) {
+                record.close();
+                ZLinkFrameworkException expired =
+                        new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                "channel request deadline expired during serialization",
+                                new TimeoutException("channel request deadline expired"));
+                completeMetric(metric, started, expired);
+                return ZLinkRequestStages.observeImmediatelyAdmitted(
+                        CompletableFuture.failedFuture(expired));
+            }
+            Duration remainingTimeout = Duration.ofNanos(remainingNanos);
+            ZLinkMessageFlowTracer.TracePoint sent =
+                    runtime.flow().begin(ZLinkMessageFlowOutcome.SENT);
+            if (sent != null) {
+                sent.trace(
+                        new ZLinkMessageFlowEvent(
+                                ZLinkMessageFlowOutcome.SENT,
+                                ZLinkDispatchErrorSurface.CHANNEL,
+                                ZLinkDispatchMessageKind.REQUEST,
+                                reqPacket,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null));
+            }
+            ZLinkFlowContext.State ambientFlow = ZLinkFlowContext.current();
+            java.util.function.BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook =
+                    runtime.flow().captureEnabled()
+                            ? (future, error) -> {
+                                ZLinkMessageFlowTracer.TerminalTracePoint terminal =
+                                        runtime.flow().beginRequestTerminal(error, future);
+                                if (terminal != null) {
+                                    terminal.trace(
+                                            new ZLinkMessageFlowEvent(
+                                                    ZLinkMessageFlowOutcome.REPLY_RECEIVED,
+                                                    ZLinkDispatchErrorSurface.CHANNEL,
+                                                    ZLinkDispatchMessageKind.REQUEST,
+                                                    reqPacket,
+                                                    null,
+                                                    null,
+                                                    null,
+                                                    null,
+                                                    null,
+                                                    null,
+                                                    null));
+                                }
+                            }
+                            : null;
+            return client.requestRecord(
+                    record,
+                    remainingTimeout,
+                    parts -> runtime.decodeClientServerReply(parts, replyType),
+                    metric,
+                    started,
+                    ambientFlow,
+                    terminalHook);
+        }
     }
 
     private <TReply> CompletionStage<TReply> submitReply(Class<TReply> replyType) {
@@ -929,14 +1116,6 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                             channelName,
                             timeout,
                             defaultTimeout,
-                            (client, remaining) ->
-                                    submitClient(
-                                            client,
-                                            remaining,
-                                            replyType,
-                                            metric,
-                                            started,
-                                            selectedMetadata),
                             (node, effectiveTimeout) ->
                                     submitMesh(
                                             node,
@@ -955,66 +1134,6 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                                         .rejectSubmission(failure);
                             }));
         }
-    }
-
-    private <TReply> CompletionStage<TReply> submitClient(
-            ZLinkBackendDealerSocket target,
-            Duration timeout,
-            Class<TReply> replyType,
-            ZLinkRequestMetrics.Series metric,
-            long started,
-            ZLinkApplicationMetadata selectedMetadata) {
-        var operationId = ZLinkServiceOperationIds.next();
-        String reqPacket = packetName.orElse(null);
-        List<Message> requestParts =
-                runtime.registeredEnvelopeParts(
-                        ZLinkChannelEnvelope.KIND_REQUEST,
-                        channelName,
-                        packetName,
-                        payload,
-                        contentType,
-                        selectedMetadata == null ? Map.of() : selectedMetadata.values(),
-                        operationId,
-                        channelNames,
-                        names);
-        var result =
-                requestResult(
-                        replyType,
-                        ZLinkDispatchErrorSurface.CHANNEL,
-                        metric,
-                        started,
-                        operationId,
-                        requestParts);
-        try {
-            Duration remaining = timeout;
-            if (remaining.isZero() || remaining.isNegative()) {
-                throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                        "channel request deadline expired during ready wait",
-                        new TimeoutException("channel request deadline expired"));
-            }
-            ZLinkMessageFlowTracer.TracePoint sent =
-                    runtime.flow().begin(ZLinkMessageFlowOutcome.SENT);
-            if (sent != null) {
-                sent.trace(
-                        new ZLinkMessageFlowEvent(
-                                ZLinkMessageFlowOutcome.SENT,
-                                ZLinkDispatchErrorSurface.CHANNEL,
-                                ZLinkDispatchMessageKind.REQUEST,
-                                reqPacket,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null));
-            }
-            runtime.requestClient(target, requestParts, remaining, requestAdmission, result);
-        } catch (RuntimeException | Error failure) {
-            result.rejectSubmission(failure);
-        }
-        return result;
     }
 
     private <TReply> CompletionStage<TReply> submitMesh(
@@ -1078,9 +1197,25 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
             long started,
             java.util.UUID id,
             List<Message> requestParts) {
+        return requestResult(
+                surface,
+                metric,
+                started,
+                id,
+                requestParts,
+                reply -> runtime.decodeReply(reply, replyType));
+    }
+
+    private <TReply> ZLinkServiceOperationRegistry.Operation<TReply> requestResult(
+            ZLinkDispatchErrorSurface surface,
+            ZLinkRequestMetrics.Series metric,
+            long started,
+            java.util.UUID id,
+            List<Message> requestParts,
+            java.util.function.Function<ZLinkBackendReceived, TReply> decode) {
         return ZLinkServiceOperationRegistry.<ZLinkBackendReceived, TReply>prepareOperation(
                 id,
-                reply -> runtime.decodeReply(reply, replyType),
+                decode,
                 null,
                 ZLinkChannelCallRuntime::requestFailure,
                 (result, error) -> {

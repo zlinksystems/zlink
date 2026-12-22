@@ -132,7 +132,9 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                 ZLinkServiceWireException.class,
                 () ->
                         ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(
-                                codec, createWire.build().toByteArray()));
+                                codec,
+                                systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(
+                                        createWire.build().toByteArray())));
         var closeWire =
                 ZLinkServiceM6AWireCodec.parseRecord(
                         ByteBuffer.wrap(codec.encodeUserSpotCloseHeader(close)))
@@ -142,7 +144,9 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                 ZLinkServiceWireException.class,
                 () ->
                         ZLinkControlWireTestDecoder.decodeUserSpotCloseHeader(
-                                codec, closeWire.build().toByteArray()));
+                                codec,
+                                systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(
+                                        closeWire.build().toByteArray())));
         assertThrows(
                 ZLinkServiceWireException.class,
                 () ->
@@ -242,7 +246,9 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                 ZLinkServiceWireException.class,
                 () ->
                         ZLinkControlWireTestDecoder.decodeUserSpotCloseHeader(
-                                codec, missingTarget.build().toByteArray()));
+                                codec,
+                                systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(
+                                        missingTarget.build().toByteArray())));
     }
 
     @Test
@@ -301,7 +307,11 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                 .setFailureCodeValue(FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE);
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.decodeUserSpotCreateReply(List.of(mismatched.build().toByteArray())));
+                () ->
+                        codec.decodeUserSpotCreateReply(
+                                List.of(
+                                        systems.zlink.framework.testfixtures.ZLinkWireFiles
+                                                .serviceRecord(mismatched.build().toByteArray()))));
     }
 
     private static ZLinkServiceM6BWireCodec.ReservationFence reservation() {

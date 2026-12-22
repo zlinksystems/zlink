@@ -113,10 +113,9 @@ A reply to a request the Server received isn't the Server starting a new
 business call. It's a reverse-direction transport message completing the same
 request the Client started.
 
-If a message arrives at the Server but doesn't match the identity of a
-currently pending Client request, the framework can't determine which
-request's reply this is. So it isn't run as an application handler or used as
-a different request's reply — it's recorded as a protocol error.
+Core links a request to its reply. Core discards a reply that no pending request
+is waiting for. If the Server sends a message that isn't a reply, the Client
+doesn't run an application handler and records a protocol error.
 
 A Server for the same `ChannelName` can be registered in multiple processes.
 Registering `Client` and `Server` once each for the same ClientServer
@@ -141,9 +140,14 @@ sources.
 | Manual | The application registers it via `Connect(endpoint)`. | Not needed if only manual endpoints are used. |
 | Automatic | Queries the ClientServer Server descriptor of the same [ChannelName](../00-foundation/02-glossary.en.md#channelname). | Location Store is required. |
 
-If the manual and automatic sources point to the same Server RID and
-[lifecycle generation](../00-foundation/02-glossary.en.md#lifecycle-generation), the
-framework merges them into one connection candidate.
+If the manual and automatic sources point to the same endpoint, the framework
+keeps one connection for it.
+
+**The Client has one `DEALER` socket per ChannelName and connects it to the
+`ROUTER` endpoint of every Server it finds.** Core's `DEALER` picks the Server,
+waits for one that can be sent to, and skips one that is blocked. The framework
+keeps no Server candidate list or selection order of its own, and never
+addresses a message to a particular Server.
 
 From endpoint discovery through target selection, three parties participate
 in sequence: the Client, the discovery source (a manual setting or an automatic
@@ -156,21 +160,19 @@ sequenceDiagram
     participant Server as Server role
 
     Client->>Discovery: query for endpoint (manual Connect or automatic query)
-    Discovery-->>Client: Server RID, lifecycle generation, and endpoint
-    Client->>Server: starts the transport connection (only the Client starts a connection)
-    Server-->>Client: confirms identity and generation, then becomes ready
-    Note over Client: only a ready, weight>0, non-draining Server is a candidate
-    Client->>Server: send or request to the Server picked by weight ratio
+    Discovery-->>Client: endpoint
+    Client->>Server: the channel's DEALER connects to the endpoint (only the Client starts a connection)
+    Server-->>Client: connection complete and weight announced (Core)
+    Note over Client: Core picks one connected Server with weight>0
+    Client->>Server: send or request
 ```
 
-In this flow, discovery only produces a candidate endpoint. It becomes a
-[ready target](../00-foundation/02-glossary.en.md#ready-target) (a target that finished the
-listener/transport connection, identity check, and required handler
-registration, and so can receive new messages) only once identity and
-generation are re-verified on the actual transport connection
+In this flow, discovery only supplies the endpoints to connect to. A Server
+becomes a [ready target](../00-foundation/02-glossary.en.md#ready-target) once Core has
+completed the connection
 ([§3.2](#32-finding-the-server-descriptor-alone-does-not-make-it-ready)). The
-weight rule that picks the one Server that actually receives a call among
-ready targets is defined by [§4](#4-weight-and-target-selection).
+weight rule that picks the one Server receiving a call is defined in
+[§4](#4-weight-and-target-selection).
 
 ### 3.1 Only the Client Starts a Connection to the Server
 
@@ -178,13 +180,31 @@ In both manual and automatic discovery, the Client starts the connection to
 the Server endpoint. The Server doesn't look up a Client endpoint or start an
 outbound connection toward the Client.
 
-In [automatic discovery](../00-foundation/02-glossary.en.md#automatic-discovery), one
-connection intent, distinguished by Server RID and lifecycle generation, is
-created per valid Server [descriptor](../00-foundation/02-glossary.en.md#descriptor) for the
-same ChannelName. If multiple Servers are discovered, each Server's
-[ready](../00-foundation/02-glossary.en.md#ready) connection is kept independently, and one
-is selected by [§4's weight rule](#4-weight-and-target-selection) when
-starting a business call.
+In [automatic discovery](../00-foundation/02-glossary.en.md#automatic-discovery), the channel's
+`DEALER` connects once to each endpoint named by a valid Server
+[descriptor](../00-foundation/02-glossary.en.md#descriptor) of the same ChannelName. Connections
+are told apart only by the normalized endpoint. There is one connection even when a manual
+and an automatic source, or an old and a new descriptor, name the same endpoint. Core treats a
+second connect to the same endpoint as a separate connection, which is either rejected as a
+duplicate RID and retried over and over, or counted as a second candidate for one Server.
+
+Normalization removes surrounding whitespace, lowercases the scheme and host, writes an IPv6 host
+in brackets, writes the port in decimal without leading zeros, and removes trailing `/` from the
+path. An IPv6 zone ID is kept as is, and for `ipc` only the scheme and whitespace change. Names
+aren't resolved, so `localhost` and `127.0.0.1` are different endpoints.
+
+The only exception is a Server registered in the same process. If that Server listens on a wildcard or
+loopback address, and a manual endpoint has the same port as that listener and a loopback host
+(`localhost`, `127.0.0.0/8`, `::1`), the manual endpoint is treated as that Server's endpoint. A numeric
+address is treated this way only when it has the same address family (IPv4 or IPv6) as the listener. The
+merged connection uses the address written in the manual endpoint, because the advertised address may not
+be reachable from inside this host. Without this merge, one Server would get two connections with the same RID, and one of them would be rejected and retried
+over and over.
+
+- **When a descriptor disappears, the connection to its endpoint is closed.** Requests sent
+  over that connection end as described in [§7](#7-server-restart).
+- **The connection of a descriptor marked draining is not closed,** because replies to
+  requests already sent still have to arrive.
 
 So a ClientServer Channel is an asymmetric topology with a fixed connection
 direction. Unlike RouteMesh, it doesn't decide which side starts the
@@ -259,10 +279,13 @@ ClientServer Server descriptor.
   such as weight or drain state, within the same lifecycle)
 
 The Client only uses a valid ClientServer Server descriptor for the same
-ChannelName. After finding the endpoint from this registration information, it
-must re-verify that [Server identity](../00-foundation/02-glossary.en.md#server-identity)
-and lifecycle generation match on the actual transport connection before using
-it as a ready target.
+ChannelName. It finds the endpoint from this information and connects.
+[Transport liveness §5](05-transport-liveness.en.md#5-ready-and-failure-determination) defines ready, and
+whether a new call can go to the Server also depends on its weight ([§4](#4-weight-and-target-selection)).
+
+The Client and Server exchange no verification message after connecting. Any Server of
+the same ChannelName may receive a business message, so the Client has no reason to
+check the other side's identity or generation.
 
 The ClientServer Server descriptor doesn't include the following information.
 
@@ -279,17 +302,27 @@ If only [manual endpoints](../00-foundation/02-glossary.en.md#manual-endpoint) a
 Location Store isn't needed. If automatic discovery is enabled but there's no
 Location Store, startup fails before the Server listener binds.
 
-A manual connection also verifies the following information on the actual
-transport connection.
+A manual connection uses no descriptor. Core carries the Server's weight and drain over
+the connection ([§4.2](#42-when-target-selection-information-changes-at-runtime)), so manual
+and automatic Clients learn them in the same way.
 
-- ChannelName
-- Server RID and lifecycle generation
-- Weight and [drain state](../00-foundation/02-glossary.en.md#drain)
-- Security identity
+<a id="wrong-channel"></a>
+### 3.4 When a Message for Another Channel Arrives
 
-This information only controls the ClientServer connection — it isn't
-converted into a [MeshNode descriptor](../00-foundation/02-glossary.en.md#meshnode-descriptor)
-or RouteMesh peer information.
+A misconfigured endpoint can connect a Client to a Server of a different ChannelName. Core
+connects to the address it was given and can't know whether that was intended. **The
+framework of the receiving Server decides.** Every business message carries the ChannelName in
+its [`ChannelHeader`](#53-application-record-contract), so when it differs from the Server's own
+ChannelName, the Server doesn't run a handler and does the following.
+
+- A request ends with a `ProtocolError` error reply.
+- A one-way send is dropped. The sender's call may already have completed normally.
+- **An error log is written for every message.** It contains this Server's ChannelName, the
+  ChannelName in the message, and the sender's RID and address. The address comes from Core
+  monitoring, so when it isn't known yet the log says so. Repeated messages from the same
+  sender are neither reduced nor grouped. The field names are `server_channel`, `message_channel`,
+  `sender_rid`, and `sender_address` in every language.
+- The connection isn't closed for this reason, because the Client's Core would only connect again.
 
 ## 4. Weight and Target Selection
 
@@ -303,9 +336,13 @@ concurrent requests a Server can handle or its physical performance. For
 example, if Server A's weight is `100` and Server B's is `50`, with other
 conditions equal, repeated target selection gives A twice B's assignment
 share. It doesn't mean A is necessarily chosen for every individual
-request. The selection order is defined by [Channel Messaging §3](02-channel-messaging.en.md#3-how-to-select-a-target--channelname-select-one-selection-order-weighted-round-robin).
+request.
 
-ChannelName ready/drain eligibility and weighted select-one are defined by [Channel Messaging §3](02-channel-messaging.en.md#3-how-to-select-a-target--channelname-select-one-selection-order-weighted-round-robin).
+**Core's `DEALER` makes the selection.** The Server sets its weight as `ZLINK_ROUTER_OPT_WEIGHT`
+on its `ROUTER` socket, and Core carries the value to connected Clients. The range and default
+are those of the Core option. A Server that has no room to write or has paused receiving is
+skipped for that message, and another Server with room receives it. The selection procedure is
+owned by [Core DEALER §3](../../../../../../../core/doc/spec/core/socket/06-dealer.en.md#3-outbound-peer-selection).
 
 Drain is the process of first blocking selection for new sends and requests,
 to safely shut down a Server or exclude it from service targets, then
@@ -316,12 +353,15 @@ and then closes the descriptor and listener.
 
 Weight `0` does not turn the Server role or an existing connection into a Client role.
 
+When no Server is connected, or every connected Server has weight `0`, a call waits until a Server
+with weight above 0 appears. [Channel selection result](../00-foundation/06-framework-api.en.md#channel-selection-result)
+defines what ends the wait.
+
 ### 4.1 A Server in the Same Process Is Also a Selection Candidate
 
 If `Client` and `Server` for the same `ChannelName` are registered in the same
-process, the local Server joins the same candidate set as remote Servers after
-listener bind and service admission.
-Eligibility and ordering are defined by [Channel Messaging §3](02-channel-messaging.en.md#3-how-to-select-a-target--channelname-select-one-selection-order-weighted-round-robin).
+process, the channel's `DEALER` connects to the local Server's endpoint too, and the local
+Server becomes a candidate like any remote Server.
 
 ```mermaid
 flowchart LR
@@ -341,8 +381,8 @@ flowchart LR
   identifying information linking request and reply, and the
   terminal-completion rule aren't bypassed.
 
-Target selection and submit are one operation. The framework doesn't return
-the selected Server identity to the application as an intermediate result.
+Target selection and submit are one Core operation. The Client isn't told which Server
+received the message; the receiving Server's observability data shows it.
 
 - **Even if a connection closure, timeout, or cancellation occurs after
   submit, the same request isn't automatically resent to a different Server.**
@@ -351,13 +391,16 @@ the selected Server identity to the application as an intermediate result.
 
 ### 4.2 When Target-Selection Information Changes at Runtime
 
-If a Server changes its weight or starts draining while running, the
-target-selection information the Client uses changes. The Server records this
-change in the ClientServer Server descriptor and increments the
-[descriptor revision](../00-foundation/02-glossary.en.md#descriptor-revision). The Client
-only applies a larger revision within the same lifecycle generation. So a
-late-arriving previous descriptor doesn't make a draining Server a selection
-candidate again, or revert to a pre-change weight.
+A Server that changes its weight or starts draining while running changes the weight of
+its own `ROUTER` socket; for drain the value is `0`. Core carries it to every connected
+Client, and the Client's `DEALER` applies it from the next message. The connection and reply of
+a request already sent don't change. The framework sends no separate message to announce this
+change.
+
+The Server records the same change in the ClientServer Server descriptor and increments the
+[descriptor revision](../00-foundation/02-glossary.en.md#descriptor-revision). The descriptor's
+weight shows operational state and isn't used for selection. The Client only applies a larger
+revision within the same lifecycle generation.
 
 Changing a local Server's weight at runtime specifies the target by
 ChannelName. Server RID and endpoint are values distinguishing remote targets
@@ -369,15 +412,15 @@ weight change.
 Send submits a one-way message to one ready Server and doesn't create a reply
 token.
 
-Reply correlation is an identifying value created when sending a request to
-link the request with a reply that arrives later. The Server includes the same
-value in the reply, and the Client uses it to confirm which request the reply
-is the result of.
+Core's request/reply contract links a request to its reply. The framework doesn't check again
+which request a reply belongs to. `correlation_id` in `ChannelHeader` is for finding a request and
+its reply together in logs and observability, and isn't used to decide a result.
 
-A request selects one ready Server and then builds
-[reply correlation](../00-foundation/02-glossary.en.md#reply-correlation). It completes with
-whichever of reply, error, timeout, cancellation, or shutdown is confirmed
-first.
+A request goes to the one ready Server Core picked. It completes with whichever of reply, error,
+timeout, cancellation, or shutdown is confirmed first. For a request that goes out at once, Core's
+request timeout alone measures the time. The expiry of a request that waited for a Server it could be
+sent to is defined by
+[Submit and completion §10.1](../01-execution/01-submit-and-completion.en.md#101-pending-entry-and-deadline-index).
 
 If the Client DEALER doesn't receive earlier one-way DATA from the Server
 ROUTER in Core, or keeps receive flow `PAUSED`, a reply later on the same
@@ -390,17 +433,17 @@ can terminate first, so the reply is not guaranteed to arrive eventually.
 sequenceDiagram
     participant Caller
     participant Client as Client runtime
-    participant Selector as Ready server selector
-    participant Server as Selected server
+    participant Core as Core DEALER
+    participant Server as Server picked by Core
     participant Handler as Request handler
 
     Caller->>Client: submit ChannelName and request
-    Client->>Selector: request a ready Server selection
-    Selector-->>Client: return one Server reflecting weight and drain
-    Client->>Server: send the request including its identifying information
-    Server->>Handler: pass the request and reply token
-    Handler-->>Server: return the reply payload
-    Server-->>Client: send the reply with the same identifying information
+    Client->>Core: submit the request and remaining time
+    Core->>Server: send to the Server chosen by weight and room to write
+    Server->>Handler: deliver request and reply token
+    Handler-->>Server: return reply payload
+    Server-->>Core: send the reply
+    Core-->>Client: completion of that request
     Client-->>Caller: return the request result once
 ```
 
@@ -476,8 +519,10 @@ and the table below applies when that section requires the check.
 <a id="envelope-header-evolution"></a>
 **Format-change rules.** The only change allowed within one service protocol version is adding an optional field
 under a new field number. Reusing a field number, changing a type or meaning, adding or removing a required field or
-changing whether a field is required, and adding an enum value all raise the service protocol version, and a peer
-on a different version is rejected at hello. A removed field number is blocked with `reserved` and never reused.
+changing whether a field is required, and adding an enum value all raise the service protocol version. ClientServer
+has no step that exchanges a version, so raising it also assigns a new kind value to the application record
+([wire protocol §2](06-wire-protocol.en.md#record-layout)). A receiver treats an unknown kind as a protocol error. A removed
+field number is blocked with `reserved` and never reused.
 
 This grammar doesn't change whether a field must be present or what its value means. The sections of this
 document and of [channel messaging](02-channel-messaging.en.md) define that.
@@ -487,7 +532,9 @@ document and of [channel messaging](02-channel-messaging.en.md) define that.
 Server drain is a procedure that blocks new requests and finishes already-
 received ones, processed in the following order.
 
-1. Closes local ready status and stops accepting new business messages.
+1. Closes local ready status and sets the weight of the `ROUTER` socket to `0`
+   ([§4.2](#42-when-target-selection-information-changes-at-runtime)). Both manual and automatic
+   Clients send new calls to other Servers because of this change.
 2. Publishes draining state and a larger revision to the ClientServer Server
    descriptor.
 3. Continues processing already-accepted handlers and request replies up to the
@@ -501,14 +548,11 @@ received ones, processed in the following order.
    remains, it is set to 0. A stop call without a deadline uses the default
    Shutdown deadline.
 
-A manual Client is notified of the same drain state via a connection control
-message.
-
-- **The Client can submit a request right before confirming the drain
-  state.** If the Server rejects this request, it doesn't wait indefinitely —
+- **A request can be submitted right before weight `0` reaches the Client.** If the Server rejects this request, it doesn't wait indefinitely —
   it completes with a finite rejected result. This is so that, even in the
   race between the submit point and the confirmation point, the caller
-  doesn't wait indefinitely for a result.
+  doesn't wait indefinitely for a result. The result is `Rejected` while the Server is draining, and
+  `ShuttingDown` once the host has started to stop and closed the queue that accepts new work.
 
 ## 7. Server Restart
 
@@ -516,28 +560,21 @@ When the same Server identity restarts, it issues a lifecycle generation
 different from the previous value.
 
 - **This value's order isn't judged by numeric magnitude.** Even at the same
-  endpoint, a previous generation's connection and ClientServer Server
-  descriptor aren't used as a new target. This is because the generation is a
-  fence that only compares whether values are equal.
+  endpoint, a previous generation's ClientServer Server descriptor isn't used.
+  This is because the generation is a fence that only compares whether values
+  are equal.
 
-The Client replaces it in the following order.
+The Client aligns its connections by the endpoints in the descriptors.
 
-1. Finds the new generation's ClientServer Server descriptor.
-2. Re-verifies identity and generation on the transport connection.
-3. Makes the new generation a [ready target](../00-foundation/02-glossary.en.md#ready-target).
-4. Removes the previous generation's connection.
+- **If the Server restarted on a new endpoint,** the Client connects to the new endpoint, and closes
+  the connection to the previous one when the previous descriptor disappears.
+- **If it restarted on the same endpoint,** the Client does nothing. When the previous process ends,
+  Core sees the disconnect and reconnects to the same endpoint.
 
-The Client compares the reply correlation included in a reply against the
-value of the currently pending request.
-
-- **Only if the values match is it treated as that request's result.** So even
-  a reply sent from a previous generation can become the result of the
-  original request, if that request is still pending — because it's judged
-  only by reply correlation, not by which generation it came from.
-
-If the original request's reply correlation has disappeared due to timeout,
-cancellation, or Client restart, a late-arriving reply is discarded. It isn't
-used as the result of a different request started afterward.
+When a Server disconnects, or the Client closes the connection to its endpoint, only the requests
+waiting for a reply over that connection end, as `Unavailable`. Requests sent to other Servers
+aren't affected. Core discards a late reply to a request that has ended, and it isn't used as the
+result of a different request started afterward.
 
 ## 8. Location Store Failure
 
@@ -552,7 +589,10 @@ stops computing additions and removals of new ClientServer Server descriptors.
 
 If a Server fails to renew its owner lease and the allowed time elapses, it
 stops accepting new business messages. This final time point is called the
-[`fencing deadline`](../00-foundation/02-glossary.en.md#fencing-deadline). Once the Store
+[`fencing deadline`](../00-foundation/02-glossary.en.md#fencing-deadline). At that point the Server
+sets the weight of its `ROUTER` socket to `0`, and restores the configured weight once it
+confirms a new valid lease. A request that had already left for this Server ends with `Rejected`, as
+during drain, and a one-way send is dropped and recorded once. Once the Store
 recovers, the target list is re-aligned based on the latest descriptor
 revision and lifecycle generation.
 
@@ -567,7 +607,7 @@ provided by monitoring.
 
 - The Server has no public API to start a new business call targeting the
   Client.
-- A Server message that doesn't match a Client request isn't delivered to an
+- A message from the Server that isn't a reply isn't delivered to an
   application handler.
 - `Client` and `Server` roles can each be registered once for the same
   ClientServer `ChannelName` in the same process.
@@ -579,21 +619,32 @@ provided by monitoring.
 
 - In both manual and automatic discovery, only the Client starts the
   connection to the Server.
-- If multiple Servers are discovered, each ready connection is kept
-  independently.
+- However many Servers there are, the Client uses one `DEALER` socket per ChannelName.
+- When manual and automatic sources name the same endpoint there is one connection, and that Server's
+  share doesn't grow.
+- Apart from business messages and replies, no message made by the framework passes between Client and
+  Server.
+- When one Server has paused receiving or its queue is full, sends and requests go out at once if another
+  Server has room.
+- When every Server has weight `0`, a call waits, and goes out when one of them becomes positive.
+- A Server that receives a message for another ChannelName doesn't run a handler. A request ends with
+  `ProtocolError`, and for every message the error log holds both ChannelNames, the sender's RID, and the
+  address if it is known. The connection is kept.
 - RouteMesh's RID-comparison rule isn't used to decide the connection-start
   direction on a ClientServer Channel.
 - Automatic discovery uses a ClientServer Server descriptor, and it isn't used
   interchangeably with a MeshNode descriptor.
 - Server weight allows `0`, default `100`, and cap `10000`; `-1` and `10001`
   are rejected at startup configuration and runtime change.
-- ChannelName Server selection verifies [Channel Messaging §3](02-channel-messaging.en.md#3-how-to-select-a-target--channelname-select-one-selection-order-weighted-round-robin).
+- Messages divide among Servers in proportion to weight, and the framework contains no selection code for
+  ClientServer.
 - A selected local Server handler also runs through actual transport.
 
 **Restart and Failure**
 
-- When the same identity restarts, only the new lifecycle generation becomes
-  a ready target.
+- No new call goes to a Server that has started draining, and replies to requests already sent arrive.
+  Manual and automatic behave the same.
+- When one Server disconnects, only the requests sent to it end as `Unavailable`.
 - A late reply from a previous generation doesn't complete a new request.
 - Even if a handler calls a different send path, the original request only
   completes once.

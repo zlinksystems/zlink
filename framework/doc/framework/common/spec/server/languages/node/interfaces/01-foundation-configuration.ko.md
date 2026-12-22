@@ -315,12 +315,12 @@ connection이 필요하지 않다. Channel Client membership만 등록한 경우
 classic fanout registration은 별도 물리 topology이므로 이 판정에 포함하지 않는다.
 
 Client는 manual endpoint와 location store [automatic discovery](../../../00-foundation/02-glossary.ko.md#automatic-discovery)를 함께 사용할 수 있다. 두 source가 같은
-Server RID와 [lifecycle generation](../../../00-foundation/02-glossary.ko.md#lifecycle-generation)을 가리키면 connection intent와 ready target을 하나로 합친다. Automatic과
+endpoint를 가리키면 연결은 하나다([ClientServer §3.1](../../../02-channel-transport/03-client-server-channel.ko.md#31-client만-server로-connection을-시작한다)). Automatic과
 manual 모두 Client만 server로 connect하며 Server는 client endpoint를 찾거나 outbound connect를 시작하지
 않는다.
 
-같은 process에 Client와 Server를 모두 등록하면 listener와 service admission을 마친 local Server도 remote
-Server와 같은 candidate 집합에 포함한다. [Ready](../../../00-foundation/02-glossary.ko.md#ready), positive weight, non-draining 조건을 동일하게 적용하며
+같은 process에 Client와 Server를 모두 등록하면 listener를 연 local Server도 remote
+Server와 같은 후보다. [Ready](../../../00-foundation/02-glossary.ko.md#ready)와 weight 조건을 동일하게 적용하며
 local 우선순위나 remote 제외는 없다. Local Server를 선택해도 Client DEALER에서 Server ROUTER로 실제
 transport message를 전달하고 handler 직접 호출로 codec, HWM, timeout, cancellation, correlation 또는
 terminal completion을 우회하지 않는다.

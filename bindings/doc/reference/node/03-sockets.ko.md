@@ -81,6 +81,8 @@ socket.options.submitRetryMode = SubmitRetryMode.LocalFailure;
 | `ipv6` | `boolean` | socket이 IPv6 연결을 받아들이는지 |
 | `tcpNoDelay` | `boolean` | `true`면 Nagle 알고리즘을 비활성화 |
 | `tcpKeepalive` | `number`, -1/0/1 | OS TCP keepalive 모드 |
+| `tcpKeepaliveIdle` / `tcpKeepaliveInterval` / `tcpKeepaliveCount` | `number`, -1 또는 >= 0 | TCP keepalive idle(초) / probe 간격(초) / probe 횟수 |
+| `tcpMaxrt` | `number`, ms (>= 0) | TCP 최대 재전송 시간(`TCP_USER_TIMEOUT` 등); `0`은 OS 기본값 |
 | `maxMsgSize` | `bigint` | 수신 허용하는 메시지 한 건의 최대 바이트 크기; `-1n`은 제한 없음 |
 | `lastEndpoint` | `string`, 읽기 전용 | 실제로 해석된 bind 주소 |
 | `backlog` | `number` | listening socket의 대기 연결 큐 길이 |
@@ -95,7 +97,7 @@ socket.options.submitRetryMode = SubmitRetryMode.LocalFailure;
 | --- | --- | --- |
 | `DealerSocketOptions` | `probe`(`boolean`) | connect 시 빈 probe 전송 |
 | | `requestTimeout`(`number`, ms) | request timeout |
-| | `peerWeight`(`number`, 0-100) | load-balancing 가중치 |
+| | `peerWeight`(`number`, 0-10000) | load-balancing 가중치 |
 | `RouterSocketOptions` | `mandatory`(`boolean`) | 알 수 없는 route에서 조용히 버리는 대신 오류 |
 | | `handover`(`boolean`) | `ridDuplicatePolicy`의 편의 wrapper |
 | | `probe`(`boolean`) | connect 시 빈 probe 전송 |

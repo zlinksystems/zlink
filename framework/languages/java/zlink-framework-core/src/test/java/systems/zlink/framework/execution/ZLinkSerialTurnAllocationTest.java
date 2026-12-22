@@ -22,17 +22,10 @@ import java.util.concurrent.CompletableFuture;
 
 public final class ZLinkSerialTurnAllocationTest {
     private static final int UNFILTERED_DISPATCHES = 1000;
-    // #2029 adds one receivedAt Instant per dispatch: +1000 objects / +32000 bytes.
-    // #1673 dispatch loop: 39881 objects / 1556976 bytes over 1000 dispatches.
-    // #4570 drops Message's direct-scope field (56 -> 48 bytes): request + reply = -16 bytes.
-    // Round each per-dispatch mean to the nearest integer; .5 rounds up (Math.round).
-    // Reply body view (view + part array) replaces the bare reply Message for the string serializer
-    // in this fixture: +2 objects / +56 bytes. JSON replies drop their native Message instead.
-    // #6848 binding msg data/size downcalls no longer capture errno: the errno capture segment
-    // slice
-    // (NativeMessage.messageData via SharedUtils.checkCaptureSegment) goes away, 2 per dispatch
-    // (2000 of the 2056-object drop over 1000 dispatches; the rest is one-time class setup).
-    // Totals: 42881 -> 40825 objects, 1628976 -> 1544576 bytes.
+    // CI builds the checkout binding, whose data/size downcalls omit errno capture (#6848).
+    // The captured-errno binding in the published 1.30.0 jar instead allocates two
+    // additional FFM segment views per dispatch in SharedUtils.checkCaptureSegment.
+    // Keep the exact checkout-binding budget, including the injected-allocation controls below.
     private static final long EXPECTED_OBJECTS_PER_DISPATCH = 41;
     private static final long EXPECTED_BYTES_PER_DISPATCH = 1545;
     private static final String UNFILTERED_WINDOW_EVENT = "systems.zlink.UnfilteredDispatchWindow";

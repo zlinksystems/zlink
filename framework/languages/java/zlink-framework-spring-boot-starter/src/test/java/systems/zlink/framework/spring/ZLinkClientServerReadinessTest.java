@@ -64,7 +64,9 @@ final class ZLinkClientServerReadinessTest {
                     ready ? ZLinkTopologyState.READY : ZLinkTopologyState.DEGRADED, status.state());
             assertEquals(ready, status.isReady());
             assertEquals(ready, monitoring.isReady("work"));
-            assertEquals(ready ? 1 : 0, status.readyTargetCount());
+            // 01-runtime-monitoring.ko.md §5: readyTargetCount counts all READY targets including
+            // weight 0; isReady requires a READY target with weight > 0.
+            assertEquals(1, status.readyTargetCount());
             assertEquals(1, status.targets().size());
             assertEquals(weight, status.targets().getFirst().weight());
             assertEquals(ZLinkPeerState.READY, status.targets().getFirst().state());
@@ -110,8 +112,16 @@ final class ZLinkClientServerReadinessTest {
                         })) {
             var runtime = context.getBean(ZLinkFrameworkRuntime.class);
             var monitoring = context.getBean(ZLinkClientServerRuntime.class);
-            var status = monitoring.snapshot("work");
             boolean ready = weight > 0;
+            ZLinkClientServerStatus status =
+                    awaitStatus(
+                            monitoring,
+                            "work",
+                            candidate ->
+                                    candidate.readyTargetCount() == 1
+                                            && candidate.targets().size() == 1
+                                            && candidate.targets().getFirst().weight() == weight
+                                            && candidate.isReady() == ready);
 
             assertEquals(ZLinkFrameworkRuntimeState.SERVING, runtime.status().state());
             assertEquals(ZLinkClientServerRole.CLIENT_AND_SERVER, status.localRole());
@@ -119,12 +129,12 @@ final class ZLinkClientServerReadinessTest {
                     ready ? ZLinkTopologyState.READY : ZLinkTopologyState.DEGRADED, status.state());
             assertEquals(ready, status.isReady());
             assertEquals(ready, monitoring.isReady("work"));
-            assertEquals(ready ? 1 : 0, status.readyTargetCount());
+            assertEquals(1, status.readyTargetCount());
             var observed = observeStatus(monitoring);
             assertEquals(status.localRole(), observed.localRole());
             assertEquals(status.state(), observed.state());
             assertEquals(ready, observed.isReady());
-            assertEquals(ready ? 1 : 0, observed.readyTargetCount());
+            assertEquals(1, observed.readyTargetCount());
         }
     }
 
@@ -151,7 +161,7 @@ final class ZLinkClientServerReadinessTest {
             var disabled = monitoring.snapshot("work");
             assertFalse(disabled.isReady());
             assertEquals(ZLinkTopologyState.DEGRADED, disabled.state());
-            assertEquals(0, disabled.readyTargetCount());
+            assertEquals(1, disabled.readyTargetCount());
             assertEquals(0, disabled.targets().getFirst().weight());
 
             socketOptions.weight(100);
@@ -186,6 +196,20 @@ final class ZLinkClientServerReadinessTest {
                     ZLinkFrameworkErrorKind.NOT_CONFIGURED,
                     submitFailure(request.submit(Probe.class)).kind());
         }
+    }
+
+    private static ZLinkClientServerStatus awaitStatus(
+            ZLinkClientServerRuntime monitoring,
+            String channelName,
+            java.util.function.Predicate<ZLinkClientServerStatus> predicate)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        ZLinkClientServerStatus latest = monitoring.snapshot(channelName);
+        while (!predicate.test(latest) && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+            latest = monitoring.snapshot(channelName);
+        }
+        return latest;
     }
 
     private static ZLinkConfigurationException submitFailure(CompletionStage<?> submitted) {

@@ -26,9 +26,14 @@ import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartV
 import systems.zlink.framework.spots.SpotRef;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.HashSet;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class ZLinkJsonMessageSerializer
         implements ZLinkMessageSerializer, ZLinkOwnedMessageSerializer {
@@ -37,6 +42,12 @@ public final class ZLinkJsonMessageSerializer
     private static final String FIELD_MESH_NAME = "meshName";
     private static final String FIELD_NODE_RID = "nodeRid";
     private static final String FIELD_SPOT_ID = "spotId";
+    private static final int INITIAL_JSON_BUFFER_BYTES = 1024;
+    private static final int MAX_RETAINED_JSON_BUFFER_BYTES = 64 * 1024;
+    private static final int MAX_POOLED_JSON_BUFFERS = 64;
+    private static final ConcurrentLinkedQueue<PooledJsonBuffer> JSON_BUFFER_POOL =
+            new ConcurrentLinkedQueue<>();
+    private static final AtomicInteger POOLED_JSON_BUFFERS = new AtomicInteger();
     private final ObjectMapper mapper;
 
     public ZLinkJsonMessageSerializer() {
@@ -66,12 +77,48 @@ public final class ZLinkJsonMessageSerializer
         if (rawBytes != null) {
             return ZLinkFrameworkMultipartView.snapshot(rawBytes);
         }
-        return ZLinkFrameworkMultipartView.encoded(serialize(value));
+        if (value instanceof Message) {
+            return ZLinkFrameworkMultipartView.encoded(serialize(value));
+        }
+        return ZLinkFrameworkMultipartView.owned(encodePooledJson(value));
     }
 
     @Override
     public Message serializeOwned(Object value) {
-        return ZLinkMessagePayloads.message(serialize(value));
+        if (value instanceof Message message) {
+            return Message.from(message);
+        }
+        byte[] rawBytes = rawBytes(value);
+        if (rawBytes != null) {
+            return Message.from(rawBytes);
+        }
+        try (PooledJsonBuffer buffer = encodePooledJson(value)) {
+            Message message = Message.allocate(buffer.size());
+            try {
+                buffer.writeTo(message.mutableDataBuffer());
+                return message;
+            } catch (RuntimeException | Error failure) {
+                message.close();
+                throw failure;
+            }
+        }
+    }
+
+    private PooledJsonBuffer encodePooledJson(Object value) {
+        PooledJsonBuffer buffer = PooledJsonBuffer.acquire(INITIAL_JSON_BUFFER_BYTES);
+        try {
+            mapper.writeValue(buffer.output, value);
+            return buffer;
+        } catch (IOException ex) {
+            buffer.close();
+            var diagnostic = value == null ? null : ZLinkJsonDiagnostic.from(value.getClass(), ex);
+            if (diagnostic != null) throw diagnostic;
+            throw new IllegalArgumentException(
+                    "failed to serialize message as JSON: " + valueTypeName(value), ex);
+        } catch (RuntimeException | Error failure) {
+            buffer.close();
+            throw failure;
+        }
     }
 
     private byte[] encodeJson(Object value) {
@@ -104,26 +151,122 @@ public final class ZLinkJsonMessageSerializer
         if (type == Message.class) {
             return type.cast(Message.from(bytes));
         }
-        byte[] owned;
-        if (bytes.hasArray()
-                && bytes.arrayOffset() == 0
-                && bytes.position() == 0
-                && bytes.remaining() == bytes.array().length) {
-            owned = bytes.array();
-        } else {
-            owned = new byte[bytes.remaining()];
-            bytes.get(owned);
-        }
         if (type == byte[].class) {
+            byte[] owned;
+            if (bytes.hasArray()
+                    && bytes.arrayOffset() == 0
+                    && bytes.position() == 0
+                    && bytes.remaining() == bytes.array().length) {
+                owned = bytes.array();
+            } else {
+                owned = new byte[bytes.remaining()];
+                bytes.get(owned);
+            }
             return type.cast(owned);
         }
         try {
-            return mapper.readValue(owned, type);
+            if (bytes.hasArray()) {
+                return mapper.readValue(
+                        bytes.array(),
+                        bytes.arrayOffset() + bytes.position(),
+                        bytes.remaining(),
+                        type);
+            }
+            int length = bytes.remaining();
+            try (PooledJsonBuffer buffer = PooledJsonBuffer.acquire(length)) {
+                if (length > 0) {
+                    bytes.get(bytes.position(), buffer.buf, 0, length);
+                }
+                return mapper.readValue(buffer.buf, 0, length, type);
+            }
         } catch (IOException ex) {
             var diagnostic = ZLinkJsonDiagnostic.from(type, ex);
             if (diagnostic != null) throw diagnostic;
             throw new IllegalArgumentException(
                     "failed to deserialize JSON message as " + type.getName(), ex);
+        }
+    }
+
+    private static final class PooledJsonBuffer implements ZLinkFrameworkMultipartView.EncodedPart {
+        private byte[] buf;
+        private int count;
+        private final boolean poolable;
+        private boolean released;
+        // Jackson AUTO_CLOSE_TARGET calls close() after writeValue; ownership ends in close()
+        // below.
+        private final OutputStream output =
+                new OutputStream() {
+                    @Override
+                    public void write(int b) {
+                        ensureCapacity(count + 1);
+                        buf[count++] = (byte) b;
+                    }
+
+                    @Override
+                    public void write(byte[] b, int off, int len) {
+                        Objects.checkFromIndexSize(off, len, b.length);
+                        if (len == 0) return;
+                        ensureCapacity(count + len);
+                        System.arraycopy(b, off, buf, count, len);
+                        count += len;
+                    }
+                };
+
+        private PooledJsonBuffer(int capacity, boolean poolable) {
+            this.buf = new byte[capacity];
+            this.poolable = poolable;
+        }
+
+        static PooledJsonBuffer acquire(int minCapacity) {
+            if (minCapacity > MAX_RETAINED_JSON_BUFFER_BYTES) {
+                return new PooledJsonBuffer(minCapacity, false);
+            }
+            PooledJsonBuffer pooled = JSON_BUFFER_POOL.poll();
+            if (pooled != null) {
+                POOLED_JSON_BUFFERS.decrementAndGet();
+                pooled.released = false;
+                pooled.count = 0;
+                pooled.ensureCapacity(minCapacity);
+                return pooled;
+            }
+            return new PooledJsonBuffer(Math.max(INITIAL_JSON_BUFFER_BYTES, minCapacity), true);
+        }
+
+        private void ensureCapacity(int required) {
+            if (required <= buf.length) return;
+            int doubled = buf.length << 1;
+            int next = doubled > 0 && doubled >= required ? doubled : required;
+            buf = Arrays.copyOf(buf, next);
+        }
+
+        @Override
+        public int size() {
+            return count;
+        }
+
+        @Override
+        public ByteBuffer buffer() {
+            return ByteBuffer.wrap(buf, 0, count);
+        }
+
+        @Override
+        public void writeTo(ByteBuffer target) {
+            if (count > 0) target.put(buf, 0, count);
+        }
+
+        @Override
+        public void close() {
+            if (released) return;
+            released = true;
+            count = 0;
+            // Soft bound: concurrent offers may briefly exceed MAX_POOLED_JSON_BUFFERS without
+            // leaking.
+            if (poolable
+                    && buf.length <= MAX_RETAINED_JSON_BUFFER_BYTES
+                    && POOLED_JSON_BUFFERS.get() < MAX_POOLED_JSON_BUFFERS) {
+                POOLED_JSON_BUFFERS.incrementAndGet();
+                JSON_BUFFER_POOL.offer(this);
+            }
         }
     }
 

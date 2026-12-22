@@ -123,8 +123,7 @@ int malformed_actor_left_does_not_abort_its_infrastructure_batch ()
     namespace host = runtime::host;
     namespace mesh = runtime::mesh;
     namespace protocol = runtime::protocol;
-    const auto owner_rid = zlink::routing_id_t::from ("actor-left-batch");
-    const auto rid = owner_rid.to_bytes ();
+    const auto rid = zlink::routing_id_t::from ("actor-left-batch").to_bytes ();
     auto options = runtime_failure_options (mesh::raw_mesh_node_options_t{
       mesh::service_node_descriptor_t{"actor-left-mesh",
                                       rid,
@@ -155,11 +154,11 @@ int malformed_actor_left_does_not_abort_its_infrastructure_batch ()
     if (transport.send_actor_left (rid, truncated).result ().value ()
         || transport.mailbox ().pending_messages (domain) != 0)
         return 1;
-    // Inject one malformed original into the same owner queue as send_actor_left
-    // (raw_mesh_node_owner_t::owner_key uses hex routing_id) so one claim batch
-    // carries both records and exercises single-batch dispatch isolation.
+    // Inject one malformed original into the same infrastructure owner queue
+    // so both records are claimed in a single batch to exercise batch isolation.
     if (!transport.mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
-          owner_rid.to_hex (), domain, {zlink::message_t::from (truncated)}, rid, std::nullopt, 1))
+          mesh::raw_mesh_node_owner_t::owner_key (rid), domain,
+          {zlink::message_t::from (truncated)}, rid, std::nullopt, 1))
         || !transport.send_actor_left (rid, std::move (frame)).result ().value ())
         return 1;
     if (transport.mailbox ().pending_messages (domain) != 2)

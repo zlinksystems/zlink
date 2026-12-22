@@ -96,10 +96,11 @@ sequenceDiagram
 연속 보낸 뒤 가벼운 peer에 한 번 보내는 순서가 아니다. message가 충분히 쌓이면 선택 빈도가
 설정한 비율과 일치한다.
 
-Ordinary `zlink_send()`에서는 peer가 받아들인 message에만 선택 절차를 적용한다. 고른
-후보가 쓰기 여유가 없으면 그 시도에 한해 후보에서 빠지고, 절차는 대신 받아들인 peer에 적용된다.
-이 fallback은 설정한 가중치를 바꾸지 않으며, 그 peer는 쓰기 여유를 다시 알리면 후보로 돌아온다.
-크기 제한을 넘어 거부된 message는 어느 후보든 같은 이유로 거부하므로 다른 후보로 다시 시도하지
+Ordinary `zlink_send()`와 `DONTWAIT` `zlink_request()`에서는 peer가 받아들인 record에만 선택 절차를 적용한다. 고른
+후보가 쓰기 여유가 없거나 상대가 수신을 멈췄으면(`PAUSED`) 그 시도에 한해 후보에서 빠지고, 절차는 대신 받아들인
+peer에 적용된다. Request에서는 대기 중인 request 수의 한도에 닿은 peer도 같게 다룬다.
+이 fallback은 설정한 가중치를 바꾸지 않으며, 그 peer는 막힌 이유가 풀리면 후보로 돌아온다.
+크기 제한을 넘어 거부된 record는 어느 후보든 같은 이유로 거부하므로 다른 후보로 다시 시도하지
 않는다.
 
 `NONE`이 admission을 기다릴 때는 configured endpoint 하나를 고정한다. Ordinary
@@ -295,7 +296,7 @@ endpoint의 handshake와 eligible ROUTER를 기다린 뒤 위에 링크한 flag�
 positive-weight known ROUTER를 선택한 경우에만 그 configured endpoint에서 기다리며 고른
 endpoint를 operation 종료까지 바꾸지 않는다.
 
-`DONTWAIT`은 admission을 한 번만 시도하고 endpoint를 고정하지 않는다. Wait token의 target은 request 후보 집합 전체다. 새 ROUTER 후보의 연결, 후보의 write credit 회복, weight가 `0`에서 양수로 바뀌는 일은 후보 집합을 다시 평가하는 wake edge다. Flag별 submit 결과와 재제출은 [Socket 공통 request](README.ko.md#request와-reply)를 따른다.
+`DONTWAIT`은 admission을 한 번만 시도하고 endpoint를 고정하지 않는다. 막힌 후보는 [§3](#3-outbound-peer-선택)대로 건너뛰며, 받아들일 후보가 하나도 없을 때만 wait token을 돌려준다. Wait token의 target은 request 후보 집합 전체다. 새 ROUTER 후보의 연결, 후보의 write credit 회복, 대기 중인 request가 끝나 생긴 자리, weight가 `0`에서 양수로 바뀌는 일은 후보 집합을 다시 평가하는 wake edge다. Flag별 submit 결과와 재제출은 [Socket 공통 request](README.ko.md#request와-reply)를 따른다.
 
 Reply timeout의 시작과 wait token 대기는 [Socket 공통 request](README.ko.md#request와-reply)를 따른다.
 Admission 뒤 submit 시점 transport pair가 종료될 때의 request completion도 같은 절을 따른다.
@@ -366,6 +367,7 @@ snapshot)만으로 다음을 확인한다. 각 항목은 test 하나로 이어�
 - 같은 peer와 같은 가중치로 설정하고 후보 식별자가 서로 다른 두 process는 같은 선택 순서를 낸다.
 - 재연결한 peer는 누적값 `0`에서 다시 시작하고 정렬 위치는 이전과 같다.
 - 쓰기 여유가 없어 message를 받지 못한 peer는 그 message에 한해서만 후보에서 빠지고, 여유를 다시 알리면 유지된 누적값에서 이어간다.
+- 한 ROUTER가 `PAUSED`이거나 쓰기 여유가 없거나 request 수 한도에 닿았어도, 받아들일 수 있는 다른 ROUTER가 있으면 `DONTWAIT` request는 wait token 없이 바로 admission된다.
 - DONTWAIT SEND와 REQUEST는 endpoint를 고정하지 않는다. 후보 집합과 wake edge는 위 선택 규칙을 따르고, flag별 submit 결과는 [Socket 공통 whole-message send](README.ko.md#whole-message-send와-pending-admission) 및 [request](README.ko.md#request와-reply)를 따른다.
 
 **Whole-message ownership과 Request completion**

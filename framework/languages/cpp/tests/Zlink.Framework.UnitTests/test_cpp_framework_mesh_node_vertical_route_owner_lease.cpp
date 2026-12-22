@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "runtime/protocol/service_record_codec.hpp"
 #include "../support/mesh_node_vertical_cases.hpp"
 #include "../support/location_runtime_test_access.hpp"
 #include "../support/mesh_node_vertical_location_resolvers.hpp"
@@ -255,8 +256,9 @@ void verify_route_internal_packets_precede_application_dispatch ()
       runtime::protocol::application_payload_t::from_parts ({make_route_multicast_frame (
         "Rel358MulticastPayload", "rel-358-topic", "multicast-through-host")}),
       multicast_metadata);
-    std::vector<zlink::message_t> multicast_parts{std::move (multicast_frames[0]),
-                                                  std::move (multicast_frames[1])};
+    std::vector<zlink::message_t> multicast_parts;
+    multicast_parts.push_back (std::move (multicast_frames));
+    runtime::protocol::retain_service_reply_fields (multicast_parts);
     auto multicast_record = runtime::mesh::service_mailbox_record_t::from_parts (
       multicast_owner, runtime::mesh::service_mailbox_domain_t::application,
       std::move (multicast_parts), multicast_source, std::nullopt, 0, {}, {},

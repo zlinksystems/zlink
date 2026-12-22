@@ -38,7 +38,8 @@ class channel_packet_dispatcher_t
       runtime::offload_executor_t *executor = nullptr,
       std::function<void (const result_t<runtime::messaging::message_parts_t> &,
                           const runtime::messaging::message_parts_t &)> complete = {},
-      std::chrono::system_clock::time_point received_at = std::chrono::system_clock::now ()) const;
+      std::chrono::system_clock::time_point received_at = std::chrono::system_clock::now (),
+      std::optional<runtime::messaging::envelope_header_t> predecoded_header = std::nullopt) const;
 
   private:
     channel_runtime_t _runtime;

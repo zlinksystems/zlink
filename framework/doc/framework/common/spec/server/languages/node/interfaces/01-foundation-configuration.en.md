@@ -337,17 +337,17 @@ included in this judgment.
 
 A Client can use manual endpoint and location store
 [automatic discovery](../../../00-foundation/02-glossary.en.md#automatic-discovery)
-together. If the two sources point to the same Server RID and
-[lifecycle generation](../../../00-foundation/02-glossary.en.md#lifecycle-generation),
-the connection intent and ready target are merged into one. In both
+together. If the two sources point to the same
+endpoint there is one connection
+([ClientServer §3.1](../../../02-channel-transport/03-client-server-channel.en.md#31-only-the-client-starts-a-connection-to-the-server)). In both
 automatic and manual, only Client connects to server — Server doesn't
 look for a client endpoint or start an outbound connect.
 
 If both Client and Server are registered on the same process, a local
-Server that finished listener and service admission is also included
-in the same candidate set as a remote Server. The same
-[Ready](../../../00-foundation/02-glossary.en.md#ready), positive weight, and
-non-draining conditions apply — there's no local priority or remote
+Server that opened its listener is also a candidate on equal footing
+with a remote Server. The same
+[Ready](../../../00-foundation/02-glossary.en.md#ready) and weight
+conditions apply — there's no local priority or remote
 exclusion. Even when a local Server is selected, the actual transport
 message is delivered from the Client DEALER to the Server ROUTER,
 without bypassing codec, HWM, timeout, cancellation, correlation, or

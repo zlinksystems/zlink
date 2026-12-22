@@ -795,12 +795,15 @@ request and reply. In the public contract this is a single value called
 | Lifetime | Valid until the request terminally completes with a reply, error, timeout, cancellation, or shutdown. |
 | Application constraint | Doesn't interpret the value or assemble a new one. Not placed into application metadata as a key. |
 
+On ClientServer, Core links a request to its reply, so this value is only used to find the two together in logs and
+observation ([ClientServer §5](../02-channel-transport/03-client-server-channel.en.md#5-send-request-and-reply)).
+
 `flow_id`, target RID, endpoint, user ID, and payload aren't components of
 `correlation_id`. `flow_id` is a separate value for observing a business flow that
 chains several messages, and isn't used as the basis for linking a request and reply.
 
-When a reply arrives, the client compares `correlation_id` against the value of the
-currently pending request. It's only treated as that request's result if the values
+On RouteMesh and STREAM, when a reply arrives, the side that sent the request compares
+`correlation_id` against the value of the currently pending request. It's only treated as that request's result if the values
 match; if no pending request matches, it's judged a late-arriving reply and
 discarded.
 
@@ -1672,7 +1675,7 @@ kind.
 | Lifetime | Kept for the Server's lifecycle. `0` only excludes it from new selection — it doesn't remove the role, connection, or already-submitted work. |
 
 Node placement, RouteMesh Channel Server, and ClientServer Server use the same range
-and default. ChannelName weighted selection follows [Channel Messaging §3](../02-channel-transport/02-channel-messaging.en.md#3-how-to-select-a-target--channelname-select-one-selection-order-weighted-round-robin). Logical Multicast includes an eligible remote member exactly once,
+and default. RouteMesh ChannelName weighted selection follows [Channel Messaging §3](../02-channel-transport/02-channel-messaging.en.md#3-how-to-select-a-target--channelname-select-one-selection-order-weighted-round-robin), and ClientServer follows [ClientServer §4](../02-channel-transport/03-client-server-channel.en.md#4-weight-and-target-selection). Logical Multicast includes an eligible remote member exactly once,
 regardless of the magnitude of its positive weight.
 
 <a id="full-mesh"></a>
@@ -1971,27 +1974,30 @@ target.
 ### Manual Endpoint
 
 A way of directly registering a remote endpoint through application configuration.
-The endpoint alone isn't trusted — the actual connection's identity and
-configuration condition are re-verified.
+RouteMesh doesn't trust the endpoint alone — the actual connection's identity and
+configuration condition are re-verified. ClientServer connects to the registered endpoint, and the
+receiving Server filters out a message for another ChannelName.
 
 | Item | Content |
 |---|---|
 | Shape | Application-provided endpoint configuration |
 | .NET notation | Specified as a `string` on each topology builder's `Listen(string)`, manual peer, or subscriber endpoint method. |
 | Public composition | Made of the remote endpoint and the expected-identity condition the topology requires. A pair where both sides are Object Client with no RouteMesh Channel Server membership is excluded from handshake admission before becoming ready. |
-| Lifetime | Fixed during host startup configuration. Reconnecting a pair that needs a connection re-runs transport admission. A pair excluded under the same endpoint and configuration generation isn't reconnected until the configuration changes. |
+| Lifetime | Fixed during host startup configuration. On RouteMesh, reconnecting a pair that needs a connection re-runs transport admission. A pair excluded under the same endpoint and configuration generation isn't reconnected until the configuration changes. |
 
 <a id="ready-target"></a>
 ### Ready Target
 
-A target where the listener, transport connection, identity check, and required
-handler registration are all finished, so it can receive new messages.
+A target that can receive new messages. On RouteMesh it is a node whose listener, transport
+connection, identity check, and required handler registration are all finished. On ClientServer it is
+a Server whose connection Core has completed. With weight `0` it is still ready but isn't a
+candidate for a new call.
 
 | Item | Content |
 |---|---|
 | Shape | Selectable runtime target state |
 | .NET notation | `ZLinkMeshPeerSnapshot.Ready`, `ZLinkClientServerServerSnapshot.Ready`, and per-feature state enums |
-| Public composition | Transport is ready, identity/lifecycle checks passed, and required handler/role conditions are met. Select-one candidate conditions follow [Channel Messaging §3](../02-channel-transport/02-channel-messaging.en.md#3-how-to-select-a-target--channelname-select-one-selection-order-weighted-round-robin). |
+| Public composition | [Transport liveness §5](../02-channel-transport/05-transport-liveness.en.md#5-ready-and-failure-determination) defines the conditions. RouteMesh select-one candidate conditions follow [Channel Messaging §3](../02-channel-transport/02-channel-messaging.en.md#3-how-to-select-a-target--channelname-select-one-selection-order-weighted-round-robin). |
 | Lifetime | Immediately excluded from new target selection once any condition closes. |
 
 <a id="max-message-size"></a>
@@ -2048,12 +2054,13 @@ it isn't a Node direct target.
 A way of choosing one Server, among several ready Servers participating in a
 ChannelName, to receive the current call. Reflects weight, ready, and drain state
 together, and submits the message to the selected target within the same operation.
+The framework picks on RouteMesh, and Core's `DEALER` picks on ClientServer.
 
 | Item | Content |
 |---|---|
 | Shape | Atomic target selection and submit operation |
 | .NET notation | Internal behavior of the Channel send/request call builder; doesn't return the selected Server identity as an intermediate result. |
-| Public composition | Made of the process-local ChannelName route, the eligible ready target snapshot, and weight/drain filters. |
+| Public composition | Starts from the process-local ChannelName route. RouteMesh uses the eligible ready target snapshot with weight/drain filters, and ClientServer uses Core's selection on the channel's `DEALER`. |
 | Lifetime | Ends once a single target is selected and the message is submitted within one submit operation. |
 
 <a id="handler-namespace"></a>
@@ -2136,22 +2143,22 @@ meaning both registrations exist together — it isn't a separate builder role.
 |---|---|
 | Shape | Client-initiated service topology |
 | .NET notation | `IZLinkClientServerChannelRoleBuilder`, `IZLinkClientServerRuntime`, `ZLinkClientServerChannelSnapshot` |
-| Public composition | Made of ChannelName, Client/Server registration, Server descriptor/connection set, handler namespace, and select-one state. |
+| Public composition | Made of ChannelName, Client/Server registration, Server descriptor/connection set, and handler namespace. |
 | Lifetime | Kept for the host registration lifecycle; Client and Server roles are each registered at most once. |
 
 <a id="server-identity"></a>
 ### Server Identity
 
-A value identifying a specific Server run in a ClientServer connection. Checked
-together with lifecycle generation so a stale connection from before a restart isn't
-used as a new target.
+A value identifying a specific Server run. Together with lifecycle generation it tells
+descriptors apart, so a stale descriptor from before a restart isn't used, and monitoring uses
+it to tell Servers apart. It isn't used to decide which Server a Client's message goes to.
 
 | Item | Content |
 |---|---|
 | Shape | Composite identity of Server RID and lifecycle |
 | .NET notation | `ZLinkClientServerServerDescriptorKey(ChannelName, ServerRid)` and `ulong LifecycleGeneration` |
 | Public composition | Used together: ChannelName, `RoutingId` Server RID, and lifecycle generation. Endpoint isn't part of identity. |
-| Creation/management | Fixed by the Server runtime at the start of the listener lifecycle, and provided identically to the descriptor and transport admission. |
+| Creation/management | Fixed by the Server runtime at the start of the listener lifecycle and published in the descriptor. |
 | Lifetime | Valid for that Server's lifecycle. A restart uses a new lifecycle generation, even at the same endpoint. |
 
 <a id="reply-token"></a>

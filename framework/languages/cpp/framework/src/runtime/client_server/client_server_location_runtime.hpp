@@ -21,13 +21,12 @@
 
 #include <atomic>
 #include <condition_variable>
-#include <deque>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace zlink::framework::runtime::client_server
@@ -42,7 +41,6 @@ framework_runtime_state_t client_server_framework_state (mesh::service_node_stat
  * while the queue has room. */
 task_t<bool>
 pump_server_transport (std::shared_ptr<raw_client_server_server_t> server,
-                       mesh::service_liveness_registry_t::clock_t::time_point now,
                        std::shared_ptr<application_job_queue_t> application_jobs,
                        std::shared_ptr<application_job_queue_t::permit_t> application_permit,
                        receive_batch_budget_t budget = {},
@@ -98,11 +96,9 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     friend struct client_server_location_runtime_test_access_t;
 
     struct server_entry_t;
-    struct client_connection_t;
     struct client_channel_t;
+    struct manual_endpoint_queue_t;
     struct pump_task_state_t;
-    struct ready_waiter_t;
-    struct snapshot_connection_t;
     struct snapshot_source_t;
     struct worker_lane_snapshot_t;
     struct worker_request_t;
@@ -110,17 +106,21 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     void start_server (const channel_snapshot_t &channel,
                        const std::optional<location_owner_token_t> &publication_owner);
     void start_client (const channel_snapshot_t &channel);
-    void run ();
+    struct transport_role_t;
+    void start_transport ();
+    bool receive (transport_role_t &role);
     void reconcile ();
     task_t<void> reconcile_task (raw_client_server_client_t::transport_turn_t transport_turn = {});
     task_t<void>
     reconcile_channel_task (client_channel_t &channel,
                             const raw_client_server_client_t::transport_turn_t &transport_turn);
+    std::set<std::string> compute_desired_endpoints_locked (const client_channel_t &channel) const;
+    bool apply_pending_manual_updates_locked ();
     bool
     request_publication (location_write_intent_t intent = location_write_intent_t::renew) noexcept;
     task_t<bool> request_publication_task (location_write_intent_t intent);
     task_t<void> request_transport_turn (std::function<void ()> work);
-    void run_transport_turns ();
+    void run_transport_turns (offload_executor_t::role_t &role);
     task_t<bool> publish_servers_task (location_write_intent_t intent);
     task_t<void> pump ();
     task_t<worker_lane_snapshot_t> run_worker_turn ();
@@ -135,32 +135,19 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     void stop_servers (std::chrono::steady_clock::time_point deadline);
     void stop_clients ();
 
-    task_t<void> send (const std::string &channel_name,
-                       std::string packet_name,
-                       std::string content_type,
-                       zlink::message_t message,
-                       std::map<std::string, std::string> metadata);
-    request_task_t<zlink::message_t> request (const std::string &channel_name,
-                                              std::string packet_name,
-                                              std::string content_type,
-                                              zlink::message_t message,
-                                              std::chrono::milliseconds timeout,
-                                              std::map<std::string, std::string> metadata);
-    task_t<std::shared_ptr<raw_client_server_client_t>>
-    select_ready (std::string channel_name,
-                  std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
-    result_t<client_channel_t *> select_channel_locked (const std::string &channel_name);
-    result_t<std::shared_ptr<raw_client_server_client_t>>
-    select_ready_locked (const std::string &channel_name,
-                         std::optional<std::chrono::steady_clock::time_point> deadline);
-    task_t<void> complete_ready_waiters ();
+    task_t<void> send (client_channel_t &channel,
+                       std::string_view packet_name,
+                       std::string_view content_type,
+                       detail::wire_body_t message,
+                       const std::map<std::string, std::string> &metadata);
+    void request (const std::shared_ptr<client_channel_t> &channel,
+                  std::string_view packet_name,
+                  std::string_view content_type,
+                  detail::wire_body_t message,
+                  std::chrono::steady_clock::time_point deadline,
+                  const std::map<std::string, std::string> &metadata,
+                  detail::request_receiver_t<encoded_payload_t> receiver);
 
-    static std::uint32_t
-    effective_max_message_bytes (const channel_capability_snapshot_t &capability);
-    static std::vector<std::uint8_t> client_routing_id (const channel_snapshot_t &channel);
-    static protocol::client_server_server_admission_t
-    to_admission (const client_server_server_descriptor_t &descriptor,
-                  std::uint32_t effective_max_message_bytes);
     static client_server_server_descriptor_t
     to_descriptor (const protocol::client_server_server_admission_t &admission,
                    const location_owner_token_t &owner);
@@ -195,19 +182,21 @@ class client_server_location_runtime_t final : public client_server_runtime_t
 
     mutable runtime::state_lane_t _lane;
     std::map<std::string, std::unique_ptr<server_entry_t>> _servers;
-    std::map<std::string, std::unique_ptr<client_channel_t>> _clients;
+    std::map<std::string, std::shared_ptr<client_channel_t>> _clients;
     mutable std::map<std::string, std::uint64_t> _snapshot_sequences;
     mutable std::map<std::string, client_server_channel_snapshot_t> _last_snapshots;
     mutable std::map<std::string, std::vector<std::weak_ptr<observer_t>>> _observers;
     std::size_t _server_pump_cursor = 0;
     std::size_t _client_pump_cursor = 0;
     std::vector<server_entry_t *> _server_pump_snapshot;
-    std::vector<client_connection_t *> _client_pump_snapshot;
-    std::vector<std::unique_ptr<ready_waiter_t>> _ready_waiters;
+    std::vector<client_channel_t *> _client_pump_snapshot;
     std::unique_ptr<zlink::poller_t> _transport_poller;
     std::shared_ptr<eventing::runtime_wake_timer_t> _wake_timer =
       std::make_shared<eventing::runtime_wake_timer_t> ();
-    std::shared_ptr<std::stop_source> _stop = std::make_shared<std::stop_source> ();
+    std::shared_ptr<manual_endpoint_queue_t> _manual_updates;
+    std::atomic_bool _stopping{false};
+    std::stop_source _stop;
+    std::stop_token stop_token ();
     // Guards short updates only and is never held across a wait: queued worker
     // requests, _active_application_drains, server_entry_t::pump_task and publication of
     // pump_task_state_t::task. The worker owns poller changes and publication.
@@ -215,7 +204,15 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     std::condition_variable _server_progress_changed;
     std::vector<std::shared_ptr<worker_request_t>> _worker_requests;
     std::size_t _active_application_drains = 0;
-    std::thread _thread;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    std::shared_ptr<raw_client_server_server_t>
+    server_owner_for_tests (const std::string &channel_name) const;
+    std::shared_ptr<raw_client_server_client_t>
+    client_owner_for_tests (const std::string &channel_name) const;
+    std::function<void ()> _after_claim_hook_for_tests;
+#endif
+    std::shared_ptr<offload_executor_t> _transport_workers;
+    std::future<void> _transport_stopped;
 };
 
 } // namespace zlink::framework::runtime::client_server

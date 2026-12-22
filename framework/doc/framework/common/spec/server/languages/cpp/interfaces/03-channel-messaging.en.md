@@ -552,17 +552,16 @@ for the same RID, the common rule in
 A ClientServer client can use manual endpoint and
 [location store](../../../00-foundation/02-glossary.en.md#location-store)
 automatic discovery together. If the two sources point to the same
-Server RID and
-[lifecycle generation](../../../00-foundation/02-glossary.en.md#lifecycle-generation),
-the connection intent and ready target are merged into one. In both
+endpoint there is one connection
+([ClientServer §3.1](../../../02-channel-transport/03-client-server-channel.en.md#31-only-the-client-starts-a-connection-to-the-server)). In both
 automatic and manual, only the client connects to server — the server
 doesn't look for a client endpoint or start an outbound connect.
 
 If both Client and Server are registered on the same process, a local
-Server that finished listener and service admission is also included
-in the same candidate set as a remote Server. The same
-[Ready](../../../00-foundation/02-glossary.en.md#ready), positive weight, and
-non-draining conditions apply — there's no local priority or remote
+Server that opened its listener is also a candidate on equal footing
+with a remote Server. The same
+[Ready](../../../00-foundation/02-glossary.en.md#ready) and weight
+conditions apply — there's no local priority or remote
 exclusion rule. Even when a local Server is selected, the actual
 transport message is delivered from the client DEALER to the server
 ROUTER. A direct handler call doesn't bypass codec, HWM, timeout,

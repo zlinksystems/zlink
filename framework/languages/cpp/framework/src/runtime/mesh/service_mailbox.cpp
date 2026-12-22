@@ -22,7 +22,7 @@ namespace
 {
 bool has_original (const service_mailbox_record_t &record) noexcept
 {
-    return !record.parts ().empty () || record.application;
+    return record.has_received_parts () || record.application;
 }
 
 zlink::message_t *bound_session_body_part (service_mailbox_record_t &record)
@@ -109,9 +109,8 @@ const protocol::service_wire_header_t &service_mailbox_record_t::service_header 
         auto parsed = std::make_shared<protocol::service_control_record_t> ();
         if (!protocol::parse_service_record_head (bytes, parsed->record))
             throw protocol::service_wire_error_t ("mailbox record has an invalid ServiceRecord");
-        protocol::validate_service_record (parsed->record, parts ().size (),
-                                           parts ().size () > 1 ? std::optional{parts ()[1].size ()}
-                                                                : std::nullopt);
+        protocol::validate_service_record (
+          parsed->record, parts ().size () > 1 ? std::optional{parts ()[1].size ()} : std::nullopt);
         if (parsed->record.has_instance_spot () || parsed->record.has_instance_spot_follow ())
             instance_spot = std::make_unique<protocol::instance_spot_service_record_t> (
               protocol::read_instance_spot_service_record (parsed->record));
@@ -301,13 +300,27 @@ const service_mailbox_t::domain_t &service_mailbox_t::domain (service_mailbox_do
 bool service_mailbox_t::try_enqueue (service_mailbox_record_t &&record,
                                      const std::function<void ()> &admitted)
 {
-    if (record.owner.empty () || !has_original (record)) {
+    const std::string owner = record.owner;
+    return try_enqueue_for_owner (owner, std::move (record), admitted);
+}
+
+bool service_mailbox_t::try_enqueue_for_owner (const std::string &owner,
+                                               service_mailbox_record_t &&record,
+                                               const std::function<void ()> &admitted)
+{
+    if (owner.empty () || !has_original (record)) {
         throw std::invalid_argument (
           "service mailbox record requires an owner and retained payload");
     }
     // A queued original carries no claim credit; take mints it.
     record.transferred = {};
     const auto retained = retained_bytes (record);
+    // Allocate one list node directly before locking, avoiding a temporary
+    // std::list (and its sentinel allocation on STLs whose std::list allocates
+    // a heap sentinel) with zero extra locks. Admission and publication still
+    // share the mailbox lock, and a rejected caller keeps its original while
+    // node frees itself off-lock on unwind.
+    auto node = std::make_unique<service_mailbox_record_node_t> ();
     std::unique_lock lock (_state->mutex);
     auto &target = domain (record.domain);
     if (_state->closed) {
@@ -319,7 +332,6 @@ bool service_mailbox_t::try_enqueue (service_mailbox_record_t &&record,
         else
             record.received_at = _utc_clock ();
     }
-    const auto owner = record.owner;
     auto &queue = target.owners
                     .try_emplace (owner, record.domain == service_mailbox_domain_t::application
                                            ? application_owner_kind (owner)
@@ -329,16 +341,17 @@ bool service_mailbox_t::try_enqueue (service_mailbox_record_t &&record,
         _state->application_prepare (record);
     if (admitted)
         admitted ();
-    const auto inserted = queue.records.insert (queue.records.end (), std::move (record));
+    node->value = std::move (record);
+    const auto inserted = queue.records.push_back (std::move (node));
     if (queue.unclaimed == queue.records.end ())
         queue.unclaimed = inserted;
     ++target.messages;
     target.bytes += retained;
     refresh_ready_locked (*_state, target, owner);
-    const bool notify = &target == &_state->application && !_state->application_receive_turn;
+    auto ready = &target == &_state->application ? take_application_ready_locked (*_state)
+                                                 : application_ready_batch_t{};
     lock.unlock ();
-    if (notify)
-        notify_application_ready ();
+    dispatch_application_ready (_state, ready);
     return true;
 }
 
@@ -380,10 +393,29 @@ service_mailbox_t::try_claim_owner (service_mailbox_domain_t domain_value,
     if (owner.empty () || message_budget == 0 || byte_budget == 0) {
         throw std::invalid_argument ("service mailbox owner claim arguments are invalid");
     }
+    // Build the claim outside the lock so shared_ptr, owner copy, and initial slot storage do
+    // not run while other threads contend on the mailbox mutex.
+    std::shared_ptr<service_mailbox_claim_t> fresh;
+    try {
+        fresh = std::make_shared<service_mailbox_claim_t> ();
+        fresh->owner = owner;
+        fresh->records.reserve (1);
+    }
+    catch (...) {
+        std::unique_lock lock (_state->mutex);
+        auto &source = domain (domain_value);
+        refresh_ready_locked (*_state, source, owner);
+        auto ready = domain_value == service_mailbox_domain_t::application
+                       ? take_application_ready_locked (*_state)
+                       : application_ready_batch_t{};
+        lock.unlock ();
+        dispatch_application_ready (_state, ready);
+        throw;
+    }
     std::unique_lock lock (_state->mutex);
     auto &source = domain (domain_value);
     return claim_owner_locked (source, domain_value, owner, message_budget, byte_budget, claimed,
-                               false, lock);
+                               false, lock, std::move (fresh));
 }
 
 std::shared_ptr<service_mailbox_claim_t>
@@ -394,7 +426,8 @@ service_mailbox_t::claim_owner_locked (domain_t &source,
                                        std::size_t byte_budget,
                                        const claimed_t &claimed,
                                        bool queued,
-                                       std::unique_lock<std::mutex> &lock)
+                                       std::unique_lock<std::mutex> &lock,
+                                       std::shared_ptr<service_mailbox_claim_t> fresh)
 {
     const auto found = source.owners.find (owner);
     if (found == source.owners.end () || !eligible (found->second)) {
@@ -404,12 +437,14 @@ service_mailbox_t::claim_owner_locked (domain_t &source,
         auto &queue = found->second;
         if (queue.independent () && !claimed)
             throw std::invalid_argument ("independent mailbox claim requires original transfer");
-        auto claim = std::make_shared<service_mailbox_claim_t> ();
-        claim->owner = owner;
+        auto claim = fresh ? std::move (fresh) : std::make_shared<service_mailbox_claim_t> ();
+        if (claim->owner.empty ())
+            claim->owner = owner;
         claim->domain = domain_value;
         const auto limit =
           queue.independent () ? 1 : std::min (message_budget, queue.records.size ());
-        claim->records.reserve (limit);
+        if (claim->records.capacity () < limit)
+            claim->records.reserve (limit);
         // Claims append to the claimed prefix; list iterators survive enqueue and other claims.
         auto unclaimed = queue.unclaimed;
         for (; unclaimed != queue.records.end (); ++unclaimed) {
@@ -459,14 +494,22 @@ service_mailbox_t::claim_owner_locked (domain_t &source,
             claimed (claim);
         if (queue.independent () && has_original (*claim->records.front ()))
             throw std::logic_error ("independent claim callback did not transfer its original");
+        if (queue.independent ()) {
+            // The original has already left the FIFO; unlink its empty slot node directly
+            // into the claim so slot pointers stay valid while settlement and node deletion
+            // run off-lock with zero extra locks or per-claim STL sentinel allocations.
+            claim->_retired = queue.records.unlink (claim->records.front ()._position);
+            claim->_mailbox.reset ();
+        }
         refresh_ready_locked (*_state, source, owner);
         pending.release ();
-        const bool notify = domain_value == service_mailbox_domain_t::application
-                            && !_state->application_receive_turn;
+        auto ready = domain_value == service_mailbox_domain_t::application
+                       ? take_application_ready_locked (*_state)
+                       : application_ready_batch_t{};
         lock.unlock ();
-        if (notify) {
+        if (ready) {
             try {
-                notify_application_ready ();
+                dispatch_application_ready (_state, ready);
             }
             catch (...) {
                 release (*claim);
@@ -480,11 +523,11 @@ service_mailbox_t::claim_owner_locked (domain_t &source,
         // the same transition before an independent drain relinquishes its take.
         if (lock.owns_lock ()) {
             refresh_ready_locked (*_state, source, owner);
-            const bool notify = domain_value == service_mailbox_domain_t::application
-                                && !_state->application_receive_turn;
+            auto ready = domain_value == service_mailbox_domain_t::application
+                           ? take_application_ready_locked (*_state)
+                           : application_ready_batch_t{};
             lock.unlock ();
-            if (notify)
-                notify_application_ready ();
+            dispatch_application_ready (_state, ready);
         }
         throw;
     }
@@ -572,13 +615,31 @@ std::size_t service_mailbox_t::retained_bytes (const service_mailbox_record_t &r
         }
         return true;
     };
-    if (!add (record.parts ()) || (record.application && !add (record.application->parts)))
+    if (const auto single = record.single_received_size ()) {
+        if (*single > std::numeric_limits<std::size_t>::max () - result)
+            return std::numeric_limits<std::size_t>::max ();
+        result += *single;
+    } else if (!add (record.parts ())) {
+        return std::numeric_limits<std::size_t>::max ();
+    }
+    if (record.application && !add (record.application->parts))
         return std::numeric_limits<std::size_t>::max ();
     return result;
 }
 
 bool service_mailbox_t::release (service_mailbox_claim_t &claim)
 {
+    if (claim._remaining.load (std::memory_order_acquire) == 0)
+        return false;
+    if (claim._mailbox.expired ()) {
+        std::size_t settled = 0;
+        for (std::size_t index = 0; index < claim.claimed_messages; ++index)
+            if (settle_once (claim, index))
+                ++settled;
+        if (settled != 0)
+            (void) settles_last (claim, settled);
+        return settled != 0;
+    }
     std::vector<service_mailbox_record_t> discarded;
     std::unique_lock lock (_state->mutex);
     std::size_t settled = 0;
@@ -592,14 +653,13 @@ bool service_mailbox_t::release (service_mailbox_claim_t &claim)
     }
     if (settled == 0)
         return false;
-    bool notify = false;
-    if (settles_last (claim, settled))
-        notify = finish_locked (*_state, claim);
+    application_ready_batch_t ready;
+    if (settles_last (claim, settled) && finish_locked (*_state, claim))
+        ready = take_application_ready_locked (*_state);
     lock.unlock ();
     // Supply delivery may reenter the mailbox, so return admission outside its lock.
     discarded.clear ();
-    if (notify)
-        notify_application_ready ();
+    dispatch_application_ready (_state, ready);
     return true;
 }
 
@@ -626,10 +686,11 @@ bool service_mailbox_t::settle (const service_mailbox_settlement_t &settlement)
     if (!state)
         return true;
     std::unique_lock lock (state->mutex);
-    const bool notify = finish_locked (*state, claim);
+    application_ready_batch_t ready;
+    if (finish_locked (*state, claim))
+        ready = take_application_ready_locked (*state);
     lock.unlock ();
-    if (notify)
-        notify_application_ready_owned (state);
+    dispatch_application_ready (state, ready);
     return true;
 }
 
@@ -683,10 +744,9 @@ void service_mailbox_t::end_application_drain (const std::string &owner)
 {
     std::unique_lock lock (_state->mutex);
     refresh_ready_locked (*_state, _state->application, owner, ready_step_t::end);
-    const bool notify = !_state->application_receive_turn;
+    auto ready = take_application_ready_locked (*_state);
     lock.unlock ();
-    if (notify)
-        notify_application_ready ();
+    dispatch_application_ready (_state, ready);
 }
 
 void service_mailbox_t::begin_application_receive_turn ()
@@ -728,22 +788,17 @@ void service_mailbox_t::notify_application_ready (application_ready_batch_t &rea
     }
 }
 
-void service_mailbox_t::notify_application_ready ()
+void service_mailbox_t::dispatch_application_ready (const std::shared_ptr<state_t> &state,
+                                                    application_ready_batch_t &ready)
 {
-    notify_application_ready_owned (_state);
-}
-
-void service_mailbox_t::notify_application_ready_owned (const std::shared_ptr<state_t> &state)
-{
-    std::unique_lock lock (state->mutex);
-    auto ready = take_application_ready_locked (*state);
-    lock.unlock ();
+    if (!ready)
+        return;
     try {
         notify_application_ready (ready);
     }
     catch (...) {
         // Only accepted callbacks leave the existing reservation list.
-        lock.lock ();
+        std::lock_guard lock (state->mutex);
         state->application.ready.splice (state->application.ready.begin (), ready->first);
         throw;
     }
@@ -753,6 +808,12 @@ void service_mailbox_t::close ()
 {
     std::lock_guard lock (_state->mutex);
     _state->closed = true;
+}
+
+bool service_mailbox_t::is_closed () const noexcept
+{
+    std::lock_guard lock (_state->mutex);
+    return _state->closed;
 }
 
 bool service_mailbox_t::any_pending_infrastructure (

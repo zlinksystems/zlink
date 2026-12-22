@@ -67,7 +67,8 @@ Framework가 같은 ChannelName의 현재 server 중 하나를 고르는 동작�
 [select-one](../00-foundation/02-glossary.ko.md#select-one)이라고 한다. 여러 MeshNode가 참여해 node와
 Channel message를 주고받는 범위인 [RouteMesh](../00-foundation/02-glossary.ko.md#routemesh) Channel은 새
 operation을 받을 수 있는 [Ready](../00-foundation/02-glossary.ko.md#ready) 상태이고 weight가 0보다 큰
-server를 후보로 사용하고, ClientServer Channel은 `Ready`인 server를 후보로 사용한다.
+server를 후보로 사용한다. ClientServer Channel에서는 Core의 `DEALER`가 연결되고 weight가 0보다 큰 server 가운데
+고르며, 막힌 server는 그 message에 한해 건너뛴다.
 
 첫 target의 non-blocking submit이 capacity 부족으로 수락되지 않으면 transport queue가
 operation을 수락할 때까지 다른 eligible server를 선택할 수 있다. 수락된 뒤에는 reply가
@@ -87,7 +88,7 @@ local owner의 처리를 중단시키거나 host 전체를 `Error`로 바꾸지 
 
 같은 endpoint의 transport reconnect는 [Core socket `zlink_connect`](../../../../../../../core/doc/spec/core/socket/README.ko.md#zlink_connect)가
 소유한다. Framework는 현재 configuration·discovery descriptor intent를 유지하고 Core가 선택
-route 준비를 알리면 service handshake와 identity 확인을 다시 수행한다. 이전
+route 준비를 알리면 RouteMesh에서는 service handshake와 identity 확인을 다시 수행한다. 이전
 connection ID, reply route, Session binding과 ready 상태는 재사용하지 않는다. Connection
 loss 전에 transport가 operation을 수락했는지 알 수 없으면 그 operation은 다른 peer에
 제출하지 않는다. 자세한 시간과 상태 전이는

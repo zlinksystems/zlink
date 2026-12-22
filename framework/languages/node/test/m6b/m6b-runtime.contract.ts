@@ -15,7 +15,8 @@ import {
   serviceRecordCommand
 } from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
 import {
-  decodeServiceWireRecord,
+  decodeServiceWireEnvelope,
+  decodeServiceWireFields,
   encodeServiceRecord,
   parseServiceWireMessage,
   ServiceWireParseError,
@@ -236,7 +237,7 @@ function invokeStatefulIngress<R extends TestIngressRecord, T>(
 }
 
 function decodeStatefulHeader(header: Buffer): ReturnType<typeof projectStatefulHeader> {
-  return projectStatefulHeader(decodeServiceWireRecord(statefulFixtureParts([header], true)).value);
+  return projectStatefulHeader(decodeServiceWireFields(statefulFixtureParts([header], true)).value);
 }
 
 function decodeStatefulReply(
@@ -9024,7 +9025,8 @@ for (const remote of [false, true]) {
     );
     assert.equal(invocations, 0, 'malformed close must not reach the Session aggregate');
     assert.equal(replies.length, 1);
-    const malformed = decodeStatefulReply(replies[0]!, request.correlation, 'streamUnbind');
+    const { head: malformedHead } = decodeServiceWireEnvelope([replies[0]!]);
+    const malformed = decodeStatefulReply(malformedHead, request.correlation, 'streamUnbind');
     assert.equal(malformed.terminalResult, RequestResult.ProtocolError);
     assert.equal(malformed.failureCode, ServiceWireFrameworkErrorCode.requestProtocolError);
     assert.equal(physicalCloses, 1);
@@ -9152,11 +9154,10 @@ for (const remote of [false, true]) {
 
 test('bound Session close rejects a payload on its terminal reply', () => {
   assert.throws(() =>
-    decodeStatefulReply(
-      encodeStatefulReply(17n, RequestResult.Ok, 0),
+    decodeWireReply(
+      [encodeStatefulReply(17n, RequestResult.Ok, 0), Buffer.from('forbidden')],
       17n,
-      'boundSessionClose',
-      true
+      'boundSessionClose'
     )
   );
 });

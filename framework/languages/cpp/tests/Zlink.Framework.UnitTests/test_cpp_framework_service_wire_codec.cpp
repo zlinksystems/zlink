@@ -180,7 +180,7 @@ int main (int argc, char **argv)
     const auto encoded_bound_send =
       protocol::encode_bound_session_service_send (bound_send, bound_application, 1);
     protocol::route_mesh_ingress_t bound_ingress;
-    protocol::read_route_mesh_ingress (protocol::message_bytes (encoded_bound_send), 2, 1, false,
+    protocol::read_route_mesh_ingress (protocol::message_bytes (encoded_bound_send), 1, false,
                                        bound_ingress);
     assert (bound_ingress.record.has_bound_session_send ());
     assert (protocol::read_bound_session_send (bound_ingress.record.bound_session_send ())
@@ -191,7 +191,7 @@ int main (int argc, char **argv)
         unreliable.mutable_bound_session_send ()->set_channel (channel);
         const auto bytes = unreliable.SerializeAsString ();
         const auto decoded = read_ingress_head (
-          {reinterpret_cast<const std::uint8_t *> (bytes.data ()), bytes.size ()}, 2, false, 1);
+          {reinterpret_cast<const std::uint8_t *> (bytes.data ()), bytes.size ()}, false, 1);
         const auto send = protocol::read_bound_session_send (decoded.bound_session_send ());
         assert (send.actor == bound_actor);
         assert (send.expected_binding_generation == 7);
@@ -209,12 +209,12 @@ int main (int argc, char **argv)
     const auto replaced_head =
       canonical_head ("bound-session-replaced-v2.json", "boundSessionReplaced");
     assert (protocol::read_bound_session_replaced (
-              read_ingress_head (replaced_head, 1, false).bound_session_replaced ())
+              read_ingress_head (replaced_head, false).bound_session_replaced ())
             == replaced_golden);
     assert (protocol::encode_bound_session_replaced (replaced_golden) == replaced_head);
     const auto close_head = canonical_head ("bound-session-close-v2.json", "boundSessionClose");
-    assert (read_ingress_head (close_head, 1, true).has_bound_session_close ());
-    expect_wire_rejection ([&] { return read_ingress_head (close_head, 2, true, 0); },
+    assert (read_ingress_head (close_head, true).has_bound_session_close ());
+    expect_wire_rejection ([&] { return read_ingress_head (close_head, true, 1); },
                            "payload-descriptor-frame");
 
     for (const auto state : {protocol::bound_session_binding_state_t::active,
@@ -235,8 +235,7 @@ int main (int argc, char **argv)
         bool rejected = false;
         try {
             protocol::route_mesh_ingress_t decoded;
-            protocol::read_route_mesh_ingress (protocol::message_bytes (bytes), 2, 1, false,
-                                               decoded);
+            protocol::read_route_mesh_ingress (protocol::message_bytes (bytes), 1, false, decoded);
         }
         catch (const protocol::service_wire_error_t &) {
             rejected = true;
@@ -268,12 +267,12 @@ int main (int argc, char **argv)
     const auto node_send =
       protocol::encode_route_mesh_send (std::nullopt, application, 3).to_bytes ();
     protocol::route_mesh_ingress_t decoded_node_send;
-    protocol::read_route_mesh_ingress (node_send, 2, 3, false, decoded_node_send);
+    protocol::read_route_mesh_ingress (node_send, 3, false, decoded_node_send);
     assert (decoded_node_send.record.has_node_send ());
     assert (!decoded_node_send.reply && !decoded_node_send.record.node_send ().has_metadata ());
     auto channel_send = protocol::encode_route_mesh_send ("alpha", application, 3);
     protocol::route_mesh_ingress_t decoded_channel_send;
-    protocol::read_route_mesh_ingress (protocol::message_bytes (channel_send), 2, 3, false,
+    protocol::read_route_mesh_ingress (protocol::message_bytes (channel_send), 3, false,
                                        decoded_channel_send);
     assert (decoded_channel_send.record.has_channel_send ());
     assert (decoded_channel_send.record.channel_send ().channel_name () == "alpha");
@@ -391,17 +390,17 @@ int main (int argc, char **argv)
     }
     constexpr auto reject_reason = frozen_pb::REJECT_REASON_DESCRIPTOR_REVISION_STALE;
     const auto rejected_admission = protocol::encode_service_reject (reject_reason);
-    const auto rejected_record = read_ingress_head (rejected_admission, 1, false);
+    const auto rejected_record = read_ingress_head (rejected_admission, false);
     assert (rejected_record.has_reject () && rejected_record.reject ().reason () == reject_reason);
     auto wrong_major =
       read_ingress_head (protocol::encode_route_mesh_admission (protocol::service_command_t::kHello,
                                                                 admission_descriptor),
-                         1, false);
+                         false);
     wrong_major.mutable_hello ()->set_wire_major (1);
     expect_wire_rejection (
       [&] {
           const auto head = zlink::message_t::from (wrong_major.SerializeAsString ());
-          return read_ingress_head (protocol::message_bytes (head), 1, false);
+          return read_ingress_head (protocol::message_bytes (head), false);
       },
       "wire-major");
     const protocol::client_server_client_admission_t client_admission{"alpha", "security-a",
@@ -430,14 +429,14 @@ int main (int argc, char **argv)
     const auto node_request =
       protocol::encode_route_mesh_send (std::nullopt, application, 3, correlation);
     protocol::route_mesh_ingress_t decoded_node_request;
-    protocol::read_route_mesh_ingress (protocol::message_bytes (node_request), 2, 3, true,
+    protocol::read_route_mesh_ingress (protocol::message_bytes (node_request), 3, true,
                                        decoded_node_request);
     assert (decoded_node_request.record.has_node_request ());
     assert (decoded_node_request.record.node_request ().correlation () == correlation);
     const auto channel_request =
       protocol::encode_route_mesh_send ("alpha", application, 3, correlation);
     protocol::route_mesh_ingress_t decoded_channel_request;
-    protocol::read_route_mesh_ingress (protocol::message_bytes (channel_request), 2, 3, true,
+    protocol::read_route_mesh_ingress (protocol::message_bytes (channel_request), 3, true,
                                        decoded_channel_request);
     assert (decoded_channel_request.record.has_channel_request ());
     assert (decoded_channel_request.record.channel_request ().correlation () == correlation);
@@ -462,18 +461,17 @@ int main (int argc, char **argv)
                                              &application, 3);
         std::pair<std::string, std::string> descriptor;
         const auto decoded =
-          protocol::decode_route_mesh_reply (request, correlation, reply_head, 2, 3, &descriptor);
+          protocol::decode_route_mesh_reply (request, correlation, reply_head, 3, &descriptor);
         assert (decoded.correlation == correlation);
         assert (decoded.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK
                 && decoded.failure_code == protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
         assert (descriptor.first == application.packet_name ());
         assert (descriptor.second == application.content_type ());
-        expect_wire_rejection (
-          [&] {
-              return protocol::decode_route_mesh_reply (request, correlation, reply_head, 1,
-                                                        std::nullopt);
-          },
-          "payload-descriptor-frame");
+        const auto empty_payload =
+          protocol::decode_route_mesh_reply (request, correlation, reply_head, 0, &descriptor);
+        assert (empty_payload.correlation == correlation);
+        assert (descriptor.first == application.packet_name ());
+        assert (descriptor.second == application.content_type ());
     }
 
     const auto golden_empty_tail_reply = from_hex ("a201080807100122024200");
@@ -488,7 +486,7 @@ int main (int argc, char **argv)
                                protocol::service_command_t::kChannelRequest}) {
         std::pair<std::string, std::string> descriptor;
         const auto decoded = protocol::decode_route_mesh_reply (
-          request, 1, golden_reply_without_payload, 1, std::nullopt, &descriptor);
+          request, 1, golden_reply_without_payload, std::nullopt, &descriptor);
         assert (decoded.correlation == 1);
         assert (decoded.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK
                 && decoded.failure_code == protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
@@ -592,8 +590,7 @@ int main (int argc, char **argv)
     const auto spot_frame = protocol::encode_route_mesh_spot (
       {{9, correlation}, 0, correlation, "source", spot_fence}, application, 3);
     protocol::route_mesh_ingress_t spot_ingress;
-    protocol::read_route_mesh_ingress (protocol::message_bytes (spot_frame), 2, 3, true,
-                                       spot_ingress);
+    protocol::read_route_mesh_ingress (protocol::message_bytes (spot_frame), 3, true, spot_ingress);
     assert (spot_ingress.record.has_spot_request ());
     const auto spot_request = protocol::read_route_mesh_spot (spot_ingress.record);
     assert (spot_request.correlation == correlation);
@@ -606,7 +603,7 @@ int main (int argc, char **argv)
     const auto actor_frame = protocol::encode_route_mesh_actor (
       {{9, correlation}, 0, std::nullopt, source_actor, actor_fence}, application, 3);
     protocol::route_mesh_ingress_t actor_ingress;
-    protocol::read_route_mesh_ingress (protocol::message_bytes (actor_frame), 2, 3, false,
+    protocol::read_route_mesh_ingress (protocol::message_bytes (actor_frame), 3, false,
                                        actor_ingress);
     assert (actor_ingress.record.has_actor_send ());
     const auto actor_send = protocol::read_route_mesh_actor (actor_ingress.record);
@@ -621,7 +618,7 @@ int main (int argc, char **argv)
       {{9, correlation}, 0, std::nullopt, source_actor, actor_fence, bound_session_source},
       application, 3);
     protocol::route_mesh_ingress_t bound_actor_ingress;
-    protocol::read_route_mesh_ingress (protocol::message_bytes (bound_actor_frame), 2, 3, false,
+    protocol::read_route_mesh_ingress (protocol::message_bytes (bound_actor_frame), 3, false,
                                        bound_actor_ingress);
     assert (bound_actor_ingress.record.has_actor_send ());
     const auto bound_actor_send = protocol::read_route_mesh_actor (bound_actor_ingress.record);
@@ -636,7 +633,7 @@ int main (int argc, char **argv)
     bool incomplete_bound_session_rejected = false;
     try {
         protocol::route_mesh_ingress_t decoded;
-        protocol::read_route_mesh_ingress (protocol::message_bytes (incomplete_frame), 2, 3, false,
+        protocol::read_route_mesh_ingress (protocol::message_bytes (incomplete_frame), 3, false,
                                            decoded);
     }
     catch (const protocol::service_wire_error_t &) {
@@ -679,11 +676,10 @@ int main (int argc, char **argv)
       "room",
       {"reservation-1", "store-1", 9, 11, {'t', 'a', 'r', 'g', 'e', 't'}, 13, "owner-1", 15, 1},
       1700000000000ULL};
-    assert (
-      protocol::read_user_spot_create (
-        read_ingress_head (protocol::encode_user_spot_create_header (user_spot_create), 1, true)
-          .user_spot_create ())
-      == user_spot_create);
+    assert (protocol::read_user_spot_create (
+              read_ingress_head (protocol::encode_user_spot_create_header (user_spot_create), true)
+                .user_spot_create ())
+            == user_spot_create);
     const protocol::instance_spot_activation_header_t instance_activation{
       {{'t', 'a', 'r', 'g', 'e', 't'},
        7,
@@ -706,7 +702,7 @@ int main (int argc, char **argv)
     };
     const auto encoded_instance_activation = encode_instance (instance_activation);
     protocol::route_mesh_ingress_t instance_ingress;
-    protocol::read_route_mesh_ingress (encoded_instance_activation, 2, 3, true, instance_ingress);
+    protocol::read_route_mesh_ingress (encoded_instance_activation, 3, true, instance_ingress);
     assert (instance_ingress.record.has_instance_spot ());
     assert (protocol::read_instance_spot_service_record (instance_ingress.record).activation
             == instance_activation);
@@ -715,7 +711,7 @@ int main (int argc, char **argv)
     bool rejected_instance_activation = false;
     try {
         protocol::route_mesh_ingress_t decoded;
-        protocol::read_route_mesh_ingress (trailing_instance_activation, 2, 3, true, decoded);
+        protocol::read_route_mesh_ingress (trailing_instance_activation, 3, true, decoded);
     }
     catch (const protocol::service_wire_error_t &) {
         rejected_instance_activation = true;
@@ -735,7 +731,7 @@ int main (int argc, char **argv)
         ready_instance.target.instance_intent = intent;
         const auto encoded_ready = encode_instance (ready_instance);
         protocol::route_mesh_ingress_t ready_ingress;
-        protocol::read_route_mesh_ingress (encoded_ready, 2, 3, true, ready_ingress);
+        protocol::read_route_mesh_ingress (encoded_ready, 3, true, ready_ingress);
         assert (ready_ingress.record.instance_spot ().route ().has_case_1 ());
         assert (protocol::read_instance_spot_service_record (ready_ingress.record).activation
                 == ready_instance);
@@ -747,7 +743,7 @@ int main (int argc, char **argv)
         bool rejected_intent = false;
         try {
             protocol::route_mesh_ingress_t decoded;
-            protocol::read_route_mesh_ingress (protocol::message_bytes (invalid_intent), 2, 3, true,
+            protocol::read_route_mesh_ingress (protocol::message_bytes (invalid_intent), 3, true,
                                                decoded);
         }
         catch (const protocol::service_wire_error_t &) {
@@ -761,7 +757,7 @@ int main (int argc, char **argv)
         expect_wire_rejection (
           [&] {
               const auto head = zlink::message_t::from (ready_ingress.record.SerializeAsString ());
-              return read_ingress_head (protocol::message_bytes (head), 2, true, 3);
+              return read_ingress_head (protocol::message_bytes (head), true, 3);
           },
           "instanceIntent");
     }
@@ -788,7 +784,7 @@ int main (int argc, char **argv)
     expect_wire_rejection (
       [&] {
           auto head = zlink::message_t::from (empty_metadata.SerializeAsString ());
-          return read_ingress_head (protocol::message_bytes (head), 2, true, 3);
+          return read_ingress_head (protocol::message_bytes (head), true, 3);
       },
       "metadata-entry-total");
     auto corrupt_instance_recovery = golden_instance_recovery;
@@ -809,7 +805,7 @@ int main (int argc, char **argv)
       {{'s', 'p', 'o', 't'}, 9, {'t', 'a', 'r', 'g', 'e', 't'}, 13, 11, "store-2"},
       1700000001000ULL};
     assert (protocol::read_user_spot_close (
-              read_ingress_head (protocol::encode_user_spot_close_header (user_spot_close), 1, true)
+              read_ingress_head (protocol::encode_user_spot_close_header (user_spot_close), true)
                 .user_spot_close ())
             == user_spot_close);
     const auto create = [correlation] (protocol::user_spot_create_reply_t value) {
@@ -865,7 +861,7 @@ int main (int argc, char **argv)
     trailing_user_spot_create.push_back (0);
     bool rejected_user_spot_create = false;
     try {
-        (void) read_ingress_head (trailing_user_spot_create, 1, true);
+        (void) read_ingress_head (trailing_user_spot_create, true);
     }
     catch (const protocol::service_wire_error_t &) {
         rejected_user_spot_create = true;
@@ -929,7 +925,7 @@ int main (int argc, char **argv)
     assert (relay_frames.size () == 1);
     const auto &encoded_reply_relay = relay_frames.front ();
     const auto decode_relay = [] (std::span<const std::uint8_t> head) {
-        return protocol::read_reply_relay (read_ingress_head (head, 1, false).reply_relay ());
+        return protocol::read_reply_relay (read_ingress_head (head, false).reply_relay ());
     };
     assert (encoded_reply_relay == canonical_head ("reply-relay-v2.json", "maintenanceReplyRelay"));
     assert (decode_relay (encoded_reply_relay) == reply_relay);
@@ -1047,7 +1043,7 @@ int main (int argc, char **argv)
 
     const auto encoded_session_seal = protocol::encode_session_relocation_seal (session_seal);
     assert (protocol::read_session_relocation_seal (
-              read_ingress_head (encoded_session_seal, 1, false).session_relocation_seal ())
+              read_ingress_head (encoded_session_seal, false).session_relocation_seal ())
             == session_seal);
     const protocol::session_relocation_sealed_t session_sealed{
       session_seal.relocation,
@@ -1102,7 +1098,7 @@ int main (int argc, char **argv)
     const auto seal_head =
       canonical_head ("session-relocation-barrier-v2.json", "sessionRelocationSeal");
     assert (protocol::read_session_relocation_seal (
-              read_ingress_head (seal_head, 1, false).session_relocation_seal ())
+              read_ingress_head (seal_head, false).session_relocation_seal ())
             == golden_seal);
     assert (protocol::encode_session_relocation_seal (golden_seal) == seal_head);
     for (const auto &[name, result] :
@@ -1178,7 +1174,7 @@ int main (int argc, char **argv)
         std::optional<zlink::message_t> body;
         if (frames.size () == 2)
             body = zlink::message_t::from (frames[1]);
-        protocol::validate_service_record (record, frames.size (),
+        protocol::validate_service_record (record,
                                            body ? std::optional{body->size ()} : std::nullopt);
         return protocol::relocation_service_record (record, frames.front (),
                                                     body ? &*body : nullptr);
@@ -1752,8 +1748,7 @@ int main (int argc, char **argv)
                        frozen_wire->operation_kind ());
         const auto noncanonical = zlink::message_t::from (duplicate_field.SerializeAsString ());
         const auto head = protocol::message_bytes (noncanonical);
-        const auto parsed =
-          read_ingress_head (head, encoded.size (), false, encoded.at (1).size ());
+        const auto parsed = read_ingress_head (head, false, encoded.at (1).size ());
         const auto payload = zlink::message_t::from (encoded.at (1));
         const auto received = std::get<protocol::relocation_data_t> (
           protocol::relocation_service_record (parsed, head, &payload));
@@ -1832,8 +1827,8 @@ int main (int argc, char **argv)
     const auto liveness = load_service_golden ("service-decoder-fixtures-v2.json");
     const auto probe = canonical_head ("service-decoder-fixtures-v2.json", "livenessProbe");
     const auto ack = canonical_head ("service-decoder-fixtures-v2.json", "livenessAck");
-    const auto decoded_probe = protocol::service_liveness (read_ingress_head (probe, 1, false));
-    const auto decoded_ack = protocol::service_liveness (read_ingress_head (ack, 1, false));
+    const auto decoded_probe = protocol::service_liveness (read_ingress_head (probe, false));
+    const auto decoded_ack = protocol::service_liveness (read_ingress_head (ack, false));
     assert (decoded_probe.kind == protocol::service_command_t::kLivenessProbe);
     assert (decoded_probe.probe_id == probe_id);
     assert (decoded_ack.kind == protocol::service_command_t::kLivenessAck);
@@ -1847,7 +1842,7 @@ int main (int argc, char **argv)
         const auto reason = row.at ("layer") == "parse"
                               ? std::string ("expected RouteMesh ServiceRecord")
                               : row.at ("rule").get<std::string> ();
-        expect_wire_rejection ([&] { return read_ingress_head (head, 1, false); }, reason);
+        expect_wire_rejection ([&] { return read_ingress_head (head, false); }, reason);
         ++liveness_rejects;
     }
     assert (liveness_rejects == 3);
@@ -1859,7 +1854,7 @@ int main (int argc, char **argv)
         if (row.at ("name") != "wrongMagic" && row.at ("name") != "forbiddenFlag")
             continue;
         const auto head = row.at ("bytes").get<std::vector<std::uint8_t>> ();
-        expect_wire_rejection ([&] { return read_ingress_head (head, 1, false); });
+        expect_wire_rejection ([&] { return read_ingress_head (head, false); });
         ++obsolete_header_rejects;
     }
     assert (obsolete_header_rejects == 2);
@@ -1879,7 +1874,7 @@ int main (int argc, char **argv)
         bool rejected = false;
         try {
             protocol::route_mesh_ingress_t decoded;
-            protocol::read_route_mesh_ingress (malformed_header, 2, 3, false, decoded);
+            protocol::read_route_mesh_ingress (malformed_header, 3, false, decoded);
         }
         catch (const protocol::service_wire_error_t &) {
             rejected = true;
@@ -1893,7 +1888,7 @@ int main (int argc, char **argv)
         bool rejected = false;
         try {
             protocol::route_mesh_ingress_t decoded;
-            protocol::read_route_mesh_ingress (trailing, 2, 3, true, decoded);
+            protocol::read_route_mesh_ingress (trailing, 3, true, decoded);
         }
         catch (const protocol::service_wire_error_t &) {
             rejected = true;
@@ -1968,8 +1963,8 @@ int main (int argc, char **argv)
     for (const bool reply : {false, true}) {
         const auto fixture =
           load_service_golden (reply ? "actor-join-reply-v2.json" : "actor-join-request-v2.json");
-        assert (fixture.at ("canonical").size () == (reply ? 4 : 3));
-        assert (fixture.at ("reject").size () == (reply ? 6 : 3));
+        assert (fixture.at ("canonical").size () == 4);
+        assert (fixture.at ("reject").size () == (reply ? 6 : 2));
         const auto decode_frames = [] (const auto &test) {
             std::vector<zlink::message_t> frames;
             for (const auto &hex : test.at ("framesHex"))
@@ -1982,7 +1977,7 @@ int main (int argc, char **argv)
             if (frames.empty ())
                 throw protocol::service_wire_error_t ("Actor Join fixture is missing its head");
             protocol::read_route_mesh_ingress (
-              protocol::message_bytes (frames.front ()), frames.size (),
+              protocol::message_bytes (frames.front ()),
               frames.size () == 2 ? std::optional{frames[1].size ()} : std::nullopt, true, ingress);
             return protocol::read_actor_join_service_record (
               ingress.record.actor_join (), frames.size () == 2 ? &frames[1] : nullptr);
@@ -1992,6 +1987,16 @@ int main (int argc, char **argv)
             zlink::message_t original;
             auto frames = decode_frames (row);
             const auto head = frames.front ().to_bytes ();
+            if (!reply && row.at ("name") == "descriptorWithZeroTrailingBytes") {
+                auto wire = protocol::service_wire_parts (frames);
+                const auto record =
+                  protocol::decode_record (wire, protocol::record_kind_t::service);
+                assert (record.payload.empty ());
+                protocol::retain_record_fields (wire, record, true);
+                const auto join = read_request (wire);
+                assert (join.payload && join.payload->payload_view ().empty ());
+                continue;
+            }
             // Keep the external backing alive through both native message handles.
             if (!reply && frames.size () == 2) {
                 backing = frames[1].to_bytes ();

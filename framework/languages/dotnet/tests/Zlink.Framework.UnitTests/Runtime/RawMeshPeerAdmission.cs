@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Zlink.Framework.Runtime.Messaging;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
@@ -24,7 +25,7 @@ internal static class RawMeshPeerAdmission
                 var received = await ReceiveAsync(source);
                 if (
                     !ZLinkServiceWireCodec.TryDecodeRouteAdmission(
-                        received.FirstPart().AsSpan(),
+                        ServiceHead(received.Parts),
                         out var command,
                         out _,
                         out _
@@ -78,7 +79,7 @@ internal static class RawMeshPeerAdmission
         using var hello = await ReceiveAsync(source);
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeRouteAdmission(
-                hello.FirstPart().AsSpan(),
+                ServiceHead(hello.Parts),
                 out var command,
                 out _,
                 out _
@@ -102,7 +103,8 @@ internal static class RawMeshPeerAdmission
         ulong descriptorRevision
     )
     {
-        using var admit = Message.From(
+        using var admit = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
             ZLinkServiceWireCodec.EncodeRouteAdmission(
                 WireCommand.Admit,
                 meshName,
@@ -114,6 +116,12 @@ internal static class RawMeshPeerAdmission
             )
         );
         await source.Send().Message(admit).Async(CancellationToken.None).Admitted;
+    }
+
+    internal static ReadOnlySpan<byte> ServiceHead(IReadOnlyList<Message> parts)
+    {
+        Assert.True(ZLinkRecordCodec.TryRead(parts, ZLinkRecordKind.Service, out var record));
+        return record.Head;
     }
 
     private static async Task<Received> ReceiveAsync(IDealerSocket source)

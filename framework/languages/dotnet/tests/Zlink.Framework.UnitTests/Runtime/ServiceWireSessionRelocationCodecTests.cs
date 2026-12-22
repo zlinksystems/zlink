@@ -3,6 +3,7 @@ using System.Text.Json;
 using Google.Protobuf;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
@@ -37,7 +38,6 @@ public sealed class ServiceWireSessionRelocationCodecTests
         Assert.False(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 malformed.ToByteArray(),
-                1,
                 out var decoded,
                 out _
             )
@@ -468,7 +468,7 @@ public sealed class ServiceWireSessionRelocationCodecTests
         Assert.False(decode([.. encoded, 0], out _, out var trailing));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, trailing);
 
-        using var head = Message.From(encoded);
+        using var head = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, encoded);
         using var extra = Message.From(new byte[] { 1 });
         Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([head], out _));
         Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([head, extra], out _));
@@ -536,7 +536,7 @@ public sealed class ServiceWireSessionRelocationCodecTests
     {
         var bytes = ReadGolden(name);
         var generated = Pb.ServiceRecord.Parser.ParseFrom(bytes);
-        Assert.Null(ServiceWireValidator.Validate(generated, new() { FrameCount = 1 }));
+        Assert.Null(ServiceWireValidator.Validate(generated, new()));
         var expected =
             result == "sealed" ? Pb.SessionSealResult.Sealed : Pb.SessionSealResult.BindingAbsent;
         Assert.Equal(expected, generated.SessionRelocationSealed.SealResult);
@@ -567,10 +567,7 @@ public sealed class ServiceWireSessionRelocationCodecTests
             );
         else
             Assert.NotNull(
-                ServiceWireValidator.Validate(
-                    Pb.ServiceRecord.Parser.ParseFrom(bytes),
-                    new() { FrameCount = 1 }
-                )
+                ServiceWireValidator.Validate(Pb.ServiceRecord.Parser.ParseFrom(bytes), new())
             );
         Assert.False(
             ServiceWireIngressTestDecoders.TryDecodeSessionRelocationSealed(bytes, out _, out _)

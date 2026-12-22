@@ -159,36 +159,43 @@ export class RequestRuntime {
     onReply: (value: T) => R,
     onFailed: (error: unknown) => R
   ): Promise<R> {
-    return new Promise<R>((resolve, reject) => {
-      const observer: OperationObserver<T, unknown> = {
-        operationCompleted: (_id, value) => {
-          try {
-            resolve(onReply(value));
-          } catch (error) {
-            reject(error);
-          }
-        },
-        operationFailed: (_id, reason) => {
-          try {
-            resolve(onFailed(requestTerminalError('Request', reason)));
-          } catch (error) {
-            reject(error);
-          }
-        }
-      };
-      const id = this.registry.registerObserved(timeoutMs, observer);
-      const entry = this.registry.handle(id) as OperationHandle<T>;
-      try {
-        submit(entry, {
-          operationCompleted: (_id, value) => {
-            if (!entry.complete(value)) observer.operationCompleted(id, value, undefined);
-          },
-          operationFailed: (_id, error) => entry.fail(error)
-        });
-      } catch (error) {
-        entry.fail(error);
-      }
+    let resolvePromise!: (value: R | PromiseLike<R>) => void;
+    let rejectPromise!: (reason?: unknown) => void;
+    const promise = new Promise<R>((resolve, reject) => {
+      resolvePromise = resolve;
+      rejectPromise = reject;
     });
+    const observer: OperationObserver<T, unknown> = {
+      operationCompleted: (_id, value) => {
+        try {
+          resolvePromise(onReply(value));
+        } catch (error) {
+          rejectPromise(error);
+        }
+      },
+      operationFailed: (_id, reason) => {
+        try {
+          resolvePromise(onFailed(requestTerminalError('Request', reason)));
+        } catch (error) {
+          rejectPromise(error);
+        }
+      }
+    };
+    const id = this.registry.registerObserved(timeoutMs, observer);
+    const entry = this.registry.handle(id) as OperationHandle<T>;
+    try {
+      submit(entry, {
+        operationCompleted: (_id, value) => {
+          if (!entry.complete(value)) observer.operationCompleted(id, value, undefined);
+        },
+        operationFailed: (_id, error) => entry.fail(error)
+      });
+    } catch (error) {
+      this.registry.discard(id);
+      this.schedule();
+      throw error;
+    }
+    return promise;
   }
 
   operations<T, Context = unknown>(): OperationRegistry<T, Context> {

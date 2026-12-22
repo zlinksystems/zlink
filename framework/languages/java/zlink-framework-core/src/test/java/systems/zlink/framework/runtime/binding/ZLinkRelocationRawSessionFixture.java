@@ -73,12 +73,16 @@ public final class ZLinkRelocationRawSessionFixture implements AutoCloseable {
         try (var inbound = peerPort.receiveNow(peer)) {
             assertNotNull(inbound);
             var frames = inbound.frames();
-            assertEquals(2, frames.size());
-            var payload = ByteBuffer.wrap(frames.getLast());
+            assertEquals(1, frames.size());
+            var payload = inbound.payloadBuffer();
             var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(frames.getFirst()));
-            ZLinkServiceM6AWireCodec.validateRecord(record, frames.size(), payload.remaining());
+            ZLinkServiceM6AWireCodec.validatePayload(
+                    record,
+                    payload.remaining(),
+                    systems.zlink.framework.runtime.internal.service.ServiceWireValidator
+                            .NO_CONTEXT);
             assertEquals(
-                    ZLinkServiceM6AWireCodec.parseRecord(
+                    ZLinkServiceM6AWireCodec.parseHead(
                                     ByteBuffer.wrap(
                                             ZLinkBoundSessionPushGolden.canonical("reliable")))
                             .getCommandCase(),
