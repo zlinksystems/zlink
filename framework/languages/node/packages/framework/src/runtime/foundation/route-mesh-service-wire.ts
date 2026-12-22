@@ -7,6 +7,7 @@ import {
 import { serviceWireCase, ServiceWireCommand } from './service-wire-constants';
 import { ServiceWireProtocolError } from './service-wire-m6a-codec';
 import {
+  decodeServiceWireFields,
   decodeServiceWireRecord,
   encodeServiceRecord,
   type ServiceWireValue
@@ -108,7 +109,24 @@ export function decodeRouteMeshIngress(
   parts: readonly Uint8Array[],
   request: boolean
 ): RouteMeshIngressRecord {
-  const { value: wire, payload } = decodeServiceWireRecord(parts);
+  return projectRouteMeshIngress(decodeServiceWireFields(parts), request);
+}
+
+export function decodeRouteMeshRecord(
+  parts: readonly Uint8Array[],
+  request: boolean
+): { record: RouteMeshIngressRecord; fields: readonly Buffer[] } {
+  const decoded = decodeServiceWireRecord(parts);
+  return {
+    record: projectRouteMeshIngress(decoded, request),
+    fields: decoded.payload === undefined ? [decoded.head] : [decoded.head, decoded.payload]
+  };
+}
+
+function projectRouteMeshIngress(
+  { value: wire, payload }: ReturnType<typeof decodeServiceWireFields>,
+  request: boolean
+): RouteMeshIngressRecord {
   const name = wire.command as CommandName;
   const definition = commandDefinitions.get(name)!;
   const transfer =

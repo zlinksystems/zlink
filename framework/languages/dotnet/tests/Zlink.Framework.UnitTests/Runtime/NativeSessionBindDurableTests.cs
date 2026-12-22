@@ -844,8 +844,7 @@ public sealed partial class StatefulServiceRuntimeTests
     {
         var request = CanonicalBindRequest(node.RoutingId, 7);
         var encoded = ZLinkServiceWireCodec.EncodeBoundSessionBind(request);
-        using var head = Message.From(encoded);
-        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(encoded, 1, out var wire, out _));
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(encoded, out var wire, out _));
         Assert.True(
             ZLinkManagedMeshNode.MatchesIngressTransfer(
                 wire.CommandCase,
@@ -858,14 +857,14 @@ public sealed partial class StatefulServiceRuntimeTests
             source,
             23UL,
             sourceGeneration,
-            new[] { head },
             () =>
             {
                 beforeBind?.Invoke();
                 return reply;
             },
             null!,
-            wire
+            wire,
+            default
         );
         Assert.True(handled);
     }
@@ -907,7 +906,7 @@ public sealed partial class StatefulServiceRuntimeTests
         {
             Assert.True(
                 ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(
-                    Assert.Single(_parts).AsReadOnlySpan(),
+                    RawMeshPeerAdmission.ServiceHead(_parts),
                     Pb.MeshOperationKind.StreamBind,
                     out var reply
                 )

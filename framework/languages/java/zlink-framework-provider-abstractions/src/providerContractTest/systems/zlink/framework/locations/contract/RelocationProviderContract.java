@@ -58,8 +58,7 @@ public abstract class RelocationProviderContract {
     void maximumBlob() throws Exception {
         // relocation.maximum-blob, Relocation SPI §9:290–309
         // With load ≤16 and a direct connection, 64 MiB put/read took up to 556 ms (4 combinations
-        // × 30 trials). The 5 s default allows about 9× that time. The timeouts reflect host
-        // overload (NAS logs/start/mbm1/ws1-20261210T081243Z-*).
+        // × 30 trials). The 5 s default allows about 9× that time.
         try (var fixture = openRelocation()) {
             var store = fixture.store();
             byte[] payload = new byte[MAX_ENCODED_BLOB_BYTES];

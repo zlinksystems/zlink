@@ -1,3 +1,4 @@
+const { serviceRecord } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setImmediate: turn } = require('node:timers/promises');
@@ -68,7 +69,7 @@ function fixture() {
       routes.add(rid);
     },
     fail(error) { failure = error; },
-    enqueue(rid, parts) { received.push({ sourceRid: rid, sourceRoute: Buffer.from(rid), routeGeneration: 1n, parts, close() {} }); },
+    enqueue(rid, parts) { received.push({ sourceRid: rid, sourceRoute: Buffer.from(rid), routeGeneration: 1n, parts: serviceRecord(parts), close() {} }); },
     async admit(rid) {
       this.selectPeer(rid);
       this.enqueue(rid, [encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor(rid))]);

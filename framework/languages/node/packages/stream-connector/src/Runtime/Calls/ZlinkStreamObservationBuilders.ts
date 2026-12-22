@@ -13,7 +13,8 @@ export interface ZlinkStreamMessageWaiter {
     name: string,
     timeoutMs: number,
     predicate: (message: ZlinkStreamMessage<TPayload>) => boolean,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    messageType?: Function
   ): Promise<ZlinkStreamMessage<TPayload> | undefined>;
 }
 
@@ -23,7 +24,8 @@ export class ZlinkStreamExpectNoneBuilder<TPayload> implements ZlinkStreamExpect
 
   constructor(
     private readonly connector: ZlinkStreamMessageWaiter,
-    private readonly name: string
+    private readonly name: string,
+    private readonly messageType?: Function
   ) {}
 
   within(windowMs: number): this {
@@ -48,7 +50,8 @@ export class ZlinkStreamExpectNoneBuilder<TPayload> implements ZlinkStreamExpect
       this.name,
       this.windowMs,
       () => true,
-      signal
+      signal,
+      this.messageType
     );
     if (message === undefined) {
       return;
@@ -81,7 +84,8 @@ export class ZlinkStreamSequenceBuilder<TPayload> implements ZlinkStreamSequence
 
   constructor(
     private readonly connector: ZlinkStreamMessageWaiter,
-    private readonly name: string
+    private readonly name: string,
+    private readonly messageType?: Function
   ) {}
 
   expect(predicate: (message: ZlinkStreamMessage<TPayload>) => boolean): this {
@@ -124,7 +128,8 @@ export class ZlinkStreamSequenceBuilder<TPayload> implements ZlinkStreamSequence
           }
           return true;
         },
-        signal
+        signal,
+        this.messageType
       );
       if (message === undefined) {
         // Spec stream-connector 32 §10.1.1: the sequence did not complete

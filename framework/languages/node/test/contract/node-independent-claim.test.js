@@ -1,3 +1,4 @@
+const { materializeRecordPayload } = require('../../packages/framework/dist/runtime/foundation/record-envelope');
 'use strict';
 const { encodeMultipartPayload: encodeServiceMultipartPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 const assert = require('node:assert/strict');
@@ -203,7 +204,7 @@ for (const namespace of ['node', 'channel'])
         for (const reply of replies) {
           const id = Number(reply.correlation) - 1;
           assert.deepEqual(
-            reply.payload.payload,
+            materializeRecordPayload(reply.payload.payload),
             encodeServiceMultipartPayload(
               [Buffer.from(`reply:${id}`)]
             )

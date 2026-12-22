@@ -374,6 +374,33 @@ successful and failed hand-offs, and an execution-resource high-water at or belo
 before and after hand-offs are white-box invariants checked by trace. The language pages define which
 resource kind (task, virtual thread, carrier, OS thread) the high-water counts and its limit.
 
+### 4.5 Default execution-resource count, wake-up, and lifetime rules
+
+Across runtimes that use multi-threaded execution resources, hot-path execution resources (the
+completion dispatcher and application worker pools) follow three shared rules.
+
+- **S1 — Default active worker cap**: The **total** default active worker count across a process's
+  completion dispatcher and all application worker pools is at most
+  `max(2, available_cpus - core_io_threads)`. `available_cpus` is the process CPU budget
+  (cpuset/affinity), and the formula counts Framework threads only, excluding Core I/O threads.
+  Explicit user worker-count configuration takes precedence. Minimum parallelism of 2 is retained
+  to satisfy the rule against single-worker serialisation across independent gates (§4.3) and
+  receive-role hand-off (§4.4). When a runtime must keep the completion dispatcher and application
+  worker pool separate to prevent deadlocks under progress-area separation
+  ([Handler Turn "13"](02-handler-turn-and-execution-gate.en.md#13-separating-application-progress-from-infrastructure-progress))
+  and independent completion progress
+  ([Submit And Completion "11"](01-submit-and-completion.en.md#11-the-execution-turn-of-the-completion-callback-implementation)),
+  it allocates at least 2 dedicated workers to each split pool; while meeting this per-pool
+  minimum of 2, the combined default active worker sum may exceed the cap above.
+- **S2 — Bounded batch and completion wake-up**: When publishing a batch or delivering completions,
+  do not cascade-wake additional idle workers while already-awake workers are sufficient. The number
+  of additional workers woken by one publication must not exceed the number of pending independent
+  execution units (gates/owners) or the remaining available CPU budget.
+- **S3 — Idle retirement timeout and lock-free join**: Hot-path OS-thread worker pools must not use
+  a sub-second default idle retirement timeout (`idle_timeout < 1s`) that causes steady-state
+  thread creation/exit churn (recommended default ≥ 30s or a fixed pool). Joining retired worker
+  threads (`thread.join()`) must never execute while holding the pool's internal mutex.
+
 ## 5. Target selection and reply path per API
 
 The three APIs share E1–E5, I0–I4 with M, and W1–W5. They differ only in what E2 reads and on which

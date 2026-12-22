@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using Xunit;
 
 namespace Systems.Zlink.Tests;
@@ -180,19 +181,64 @@ public sealed class test_socket_options
         Assert.Equal(0, dealer.Options.PeerWeight);
         dealer.Options.PeerWeight = 100;
         Assert.Equal(100, dealer.Options.PeerWeight);
+        dealer.Options.PeerWeight = 10_000;
+        Assert.Equal(10_000, dealer.Options.PeerWeight);
         router.Options.PeerWeight = 0;
         Assert.Equal(0, router.Options.PeerWeight);
         router.Options.PeerWeight = 100;
         Assert.Equal(100, router.Options.PeerWeight);
+        router.Options.PeerWeight = 10_000;
+        Assert.Equal(10_000, router.Options.PeerWeight);
 
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             dealer.Options.PeerWeight = -1);
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            dealer.Options.PeerWeight = 101);
+            dealer.Options.PeerWeight = 10_001);
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             router.Options.PeerWeight = -1);
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            router.Options.PeerWeight = 101);
+            router.Options.PeerWeight = 10_001);
+    }
+
+    [Fact]
+    public void tcp_keepalive_and_maxrt_options_are_public_and_roundtrip()
+    {
+        if (!CoreTestSupport.IsNativeAvailable())
+            return;
+
+        const BindingFlags publicInstance = BindingFlags.Public | BindingFlags.Instance;
+        PropertyInfo? idle = typeof(CommonSocketOptions).GetProperty(
+            "TcpKeepAliveIdleSeconds", publicInstance);
+        PropertyInfo? interval = typeof(CommonSocketOptions).GetProperty(
+            "TcpKeepAliveIntervalSeconds", publicInstance);
+        PropertyInfo? count = typeof(CommonSocketOptions).GetProperty(
+            "TcpKeepAliveCount", publicInstance);
+        PropertyInfo? maxRt = typeof(CommonSocketOptions).GetProperty(
+            "TcpMaxRetransmitTimeout", publicInstance);
+
+        Assert.NotNull(idle);
+        Assert.NotNull(interval);
+        Assert.NotNull(count);
+        Assert.NotNull(maxRt);
+
+        using var ctx = Zlink.CreateContext();
+        using var dealer = ctx.CreateDealerSocket();
+        using var router = ctx.CreateRouterSocket();
+
+        foreach (CommonSocketOptions options in new CommonSocketOptions[] { dealer.Options, router.Options })
+        {
+            options.TcpKeepAlive = 1;
+            options.TcpKeepAliveIdleSeconds = 5;
+            options.TcpKeepAliveIntervalSeconds = 5;
+            options.TcpKeepAliveCount = 2;
+            options.TcpMaxRetransmitTimeout = 15_000;
+
+            Assert.Equal(1, options.TcpKeepAlive);
+            Assert.Equal(5, options.TcpKeepAliveIdleSeconds);
+            Assert.Equal(5, options.TcpKeepAliveIntervalSeconds);
+            Assert.Equal(2, options.TcpKeepAliveCount);
+            Assert.Equal(15_000, options.TcpMaxRetransmitTimeout);
+        }
     }
 
     [Fact]

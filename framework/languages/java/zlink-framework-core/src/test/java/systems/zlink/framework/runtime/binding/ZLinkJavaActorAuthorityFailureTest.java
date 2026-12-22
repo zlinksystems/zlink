@@ -135,6 +135,43 @@ final class ZLinkJavaActorAuthorityFailureTest {
         verifyOneWay(new CancellationException("one-way authority cancelled"));
     }
 
+    @Test
+    void logicalCloseRepliesShuttingDownAndClosesInboundWhileRouterIsOpen() throws Exception {
+        try (var fixture = new Fixture()) {
+            var inbound = fixture.dispatch(1);
+            fixture.node.markLogicalCloseForTest();
+            fixture.authority.complete(Optional.empty());
+            int[] pair = ZLinkRequestFailureMapping.outgoing(ZLinkFrameworkErrorKind.SHUTTING_DOWN);
+            assertEquals(
+                    List.of(new ZLinkServiceM6AWireCodec.Reply(1, pair[0], pair[1])),
+                    fixture.replies);
+            assertTrue(ReceivedTesting.isClosed(inbound.received()));
+        }
+    }
+
+    @Test
+    void logicalCloseCleansUpInboundWhenRouterIsAlreadyClosed() throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.replyFailure = new IllegalStateException("router is closed");
+            var inbound = fixture.dispatch(1);
+            fixture.node.markLogicalCloseForTest();
+            fixture.authority.complete(Optional.empty());
+            assertTrue(fixture.replies.isEmpty());
+            assertTrue(ReceivedTesting.isClosed(inbound.received()));
+        }
+    }
+
+    @Test
+    void logicalCloseDropsOneWayWithoutReplyAndClosesInbound() throws Exception {
+        try (var fixture = new Fixture()) {
+            var inbound = fixture.dispatch(1, false);
+            fixture.node.markLogicalCloseForTest();
+            fixture.authority.complete(Optional.empty());
+            assertTrue(fixture.replies.isEmpty());
+            assertTrue(ReceivedTesting.isClosed(inbound.received()));
+        }
+    }
+
     private static void verifyOneWay(Throwable failure) throws Exception {
         try (var fixture = new Fixture()) {
             var inbound = fixture.dispatch(1, false);
@@ -188,6 +225,7 @@ final class ZLinkJavaActorAuthorityFailureTest {
         CompletableFuture<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>> authority =
                 new CompletableFuture<>();
         RuntimeException synchronousFailure;
+        RuntimeException replyFailure;
         final ZLinkJavaRawMeshNode node;
         final RouterSocket router;
         final ReplyToken token;
@@ -223,6 +261,9 @@ final class ZLinkJavaActorAuthorityFailureTest {
                                     });
             ReplyOperation reply =
                     message -> {
+                        if (replyFailure != null) {
+                            throw replyFailure;
+                        }
                         var record = ZLinkServiceM6AWireCodec.parseRecord(message.dataBuffer());
                         ZLinkServiceM6AWireCodec.validatePayload(
                                 record, 0, operationKind.getNumber());

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -21,7 +22,8 @@ class pipe_t;
 namespace socket_completion
 {
 struct writable_wait_list_t;
-// Refused candidates and their pipe-owned reservation-return edge. No payload.
+// Refused candidates (distinct pipes per submit attempt) and their pipe-owned
+// reservation-return edge. No payload.
 typedef std::vector<std::pair<std::shared_ptr<pipe_t>, uint64_t> >
   request_writable_wait_t;
 // A reservation is counted from REQUEST FINAL acceptance or WRITABLE wait-token
@@ -48,6 +50,7 @@ struct reservation_t
     // The FIFO this token waits in; NULL when not waiting.
     writable_wait_list_t *writable_wait_list;
     bool heap_owned;
+    // Immutable while linked in writable_wait_list; link/unlink owns per-pipe counts.
     request_writable_wait_t request_wait;
     // Accounted bytes of the refused record behind a WRITABLE wait token. It
     // sizes the token's share of the target's credit; the payload stays with
@@ -113,6 +116,35 @@ struct queue_state_t
         bool recheck_at_no_data;
     };
     std::vector<correlation_claim_t> correlation_claims;
+    // Per-pipe count of waiters currently linked in correlation_waits whose
+    // request_wait includes pipe (opaque key only; waiters hold the pipe
+    // lifetime). Entries exist only while total_count > 0.
+    struct correlation_wait_pipe_count_t
+    {
+        correlation_wait_pipe_count_t () : total_count (0), unrouted_count (0)
+        {
+        }
+
+        size_t total_count;
+        size_t unrouted_count;
+    };
+#ifdef ZLINK_BUILD_TESTS
+    struct correlation_wait_pipe_equal_t
+    {
+        bool operator() (const pipe_t *lhs_, const pipe_t *rhs_) const;
+    };
+    typedef std::unordered_map<const pipe_t *,
+                               correlation_wait_pipe_count_t,
+                               std::hash<const pipe_t *>,
+                               correlation_wait_pipe_equal_t>
+      correlation_wait_pipe_count_map_t;
+#else
+    typedef std::unordered_map<const pipe_t *, correlation_wait_pipe_count_t>
+      correlation_wait_pipe_count_map_t;
+#endif
+    correlation_wait_pipe_count_map_t correlation_wait_pipe_counts;
+    // Waiters currently linked in correlation_waits with peer_rid.size == 0.
+    size_t unrouted_correlation_waits;
     std::atomic<bool> writable_recheck_pending;
 };
 
@@ -199,6 +231,18 @@ bool has_writable_wait (queue_state_t *state_);
 bool has_credit_writable_wait (queue_state_t *state_);
 // A token waits for request correlation room or another eligible ROUTER pipe.
 bool has_correlation_writable_wait (queue_state_t *state_);
+// True when an unrouted (DEALER) correlation waiter is not refused by route_.
+bool has_correlation_writable_wait_for_other_pipe (queue_state_t *state_,
+                                                   const pipe_t *route_);
+// True when any correlation waiter refers to route_.
+bool has_correlation_writable_wait_for_route (queue_state_t *state_,
+                                              const pipe_t *route_);
+#ifdef ZLINK_BUILD_TESTS
+void test_reset_correlation_waiter_scan_counts ();
+uint64_t test_other_pipe_waiter_visit_count ();
+uint64_t test_correlation_waiter_visit_count ();
+uint64_t test_correlation_wait_pipe_op_count ();
+#endif
 size_t outstanding (queue_state_t *state_);
 void close (queue_state_t *state_, int lifecycle_errno_);
 }

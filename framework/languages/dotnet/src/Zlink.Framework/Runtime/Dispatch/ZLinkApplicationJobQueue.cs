@@ -506,12 +506,55 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
             (Queue: this, Lease: lease)
         );
 
+    // Moves one receive batch's reserved permits to queued in a single lane turn.
+    // Called before any item in the batch is enqueued or signaled so workers
+    // cannot observe those records while their leases are still reserved;
+    // TryMarkQueued CAS still guards against double-counting on any interleaving.
+    internal void MarkQueuedBatch(List<ZLinkApplicationJobQueueLease> leases)
+    {
+        var count = leases.Count;
+        if (count == 0)
+            return;
+        if (count == 1)
+        {
+            MarkQueued(leases[0]);
+            return;
+        }
+        if (
+            !_lane.IsOnLane
+            && _lane.TryRunSynchronously(
+                static state => state.Queue.MarkQueuedBatchOnLane(state.Leases),
+                (Queue: this, Leases: leases),
+                out _
+            )
+        )
+            return;
+        var snapshot = leases.ToArray();
+        _lane.TryPost(
+            static state => state.Queue.MarkQueuedBatchOnLane(state.Leases),
+            (Queue: this, Leases: (IReadOnlyList<ZLinkApplicationJobQueueLease>)snapshot)
+        );
+    }
+
     private void MarkQueuedOnLane(ZLinkApplicationJobQueueLease lease)
     {
         if (!lease.TryMarkQueued())
             return;
         _reservedSupplyPermits = checked(_reservedSupplyPermits - 1);
         _queuedApplicationJobs = checked(_queuedApplicationJobs + 1);
+    }
+
+    private bool MarkQueuedBatchOnLane(IReadOnlyList<ZLinkApplicationJobQueueLease> leases)
+    {
+        ulong marked = 0;
+        for (var index = 0; index < leases.Count; index++)
+            if (leases[index].TryMarkQueued())
+                marked++;
+        if (marked == 0)
+            return false;
+        _reservedSupplyPermits = checked(_reservedSupplyPermits - marked);
+        _queuedApplicationJobs = checked(_queuedApplicationJobs + marked);
+        return true;
     }
 
     internal void Release(ZLinkApplicationJobQueueLease lease) => _ = ReleaseAsync(lease);

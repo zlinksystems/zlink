@@ -14,7 +14,7 @@ const {
   ReceiveKind
 } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
 const {
-  decodeServiceWireRecord
+  decodeServiceWireFields
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const {
   decodeStatefulHeader
@@ -487,7 +487,7 @@ test(
       // the captured message, fence, operation or reply route.
       const submit = native.runtime.sendApplication.bind(native.runtime);
       t.mock.method(native.runtime, 'sendApplication', async (...args) => {
-        const { value } = decodeServiceWireRecord(args[1]);
+        const { value } = decodeServiceWireFields(args[1]);
         if (value.command === 'actorSend') {
           const record = decodeStatefulHeader(value);
           if (record.target.actor.actorId === actorId) {

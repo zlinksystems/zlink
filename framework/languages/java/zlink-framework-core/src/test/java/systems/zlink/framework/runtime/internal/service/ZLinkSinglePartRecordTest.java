@@ -63,8 +63,13 @@ final class ZLinkSinglePartRecordTest {
             try (var part =
                     Message.from(
                             wire(2, ZLinkChannelEnvelope.encodeHeaderBytes(HEADER), payload))) {
-                assertEquals(
-                        HEADER, ZLinkChannelEnvelope.decodeRecord(List.of(part), false).header());
+                var decoded = ZLinkChannelEnvelope.decodeRecord(List.of(part), false);
+                assertEquals(HEADER, decoded.header());
+                ByteBuffer body = decoded.payload();
+                byte[] actual = new byte[body.remaining()];
+                body.slice().get(actual);
+                assertEquals(payload.length, actual.length);
+                assertArrayEquals(payload, actual);
             }
         }
     }

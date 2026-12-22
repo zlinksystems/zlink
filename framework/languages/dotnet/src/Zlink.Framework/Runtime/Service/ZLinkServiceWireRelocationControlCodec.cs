@@ -133,10 +133,7 @@ internal static partial class ZLinkServiceWireCodec
             DeadlineUnixMs = record.DeadlineUnixMs,
         };
         var wire = new Pb.ServiceRecord { RelocationPrepare = prepare };
-        if (
-            ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is
-            { } error
-        )
+        if (ServiceWireValidator.Validate(wire, new ValidatorContext()) is { } error)
             throw new ArgumentOutOfRangeException(nameof(record), $"{error.Rule}: {error.Field}");
         return wire;
     }
@@ -240,10 +237,7 @@ internal static partial class ZLinkServiceWireCodec
 
     private static byte[] EncodeRelocationTerminal(Pb.ServiceRecord wire)
     {
-        if (
-            ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is
-            { } error
-        )
+        if (ServiceWireValidator.Validate(wire, new ValidatorContext()) is { } error)
             throw new ArgumentOutOfRangeException(nameof(wire), $"{error.Rule}: {error.Field}");
         return wire.ToByteArray();
     }
@@ -271,11 +265,7 @@ internal static partial class ZLinkServiceWireCodec
             },
         };
         var payload = record.FrozenRecord.Payload;
-        var context = new ValidatorContext
-        {
-            FrameCount = payload.HasValue ? 2 : 1,
-            PayloadBytes = payload?.Length,
-        };
+        var context = new ValidatorContext { PayloadBytes = payload?.Length ?? 0 };
         if (ServiceWireValidator.Validate(wire, context) is { } error)
             throw new ArgumentOutOfRangeException(nameof(record), $"{error.Rule}: {error.Field}");
         var head = wire.ToByteArray();
@@ -301,10 +291,7 @@ internal static partial class ZLinkServiceWireCodec
                 BoundaryChecksumCrc32C = record.BoundaryChecksumCrc32c,
             },
         };
-        if (
-            ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is
-            { } error
-        )
+        if (ServiceWireValidator.Validate(wire, new ValidatorContext()) is { } error)
             throw new ArgumentOutOfRangeException(nameof(record), $"{error.Rule}: {error.Field}");
         return wire.ToByteArray();
     }
@@ -328,10 +315,7 @@ internal static partial class ZLinkServiceWireCodec
                 ChunkData = UnsafeByteOperations.UnsafeWrap(record.ChunkData),
             },
         };
-        if (
-            ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is
-            { } error
-        )
+        if (ServiceWireValidator.Validate(wire, new ValidatorContext()) is { } error)
             throw new ArgumentOutOfRangeException(nameof(record), $"{error.Rule}: {error.Field}");
         return wire.ToByteArray();
     }
@@ -425,6 +409,15 @@ internal static partial class ZLinkServiceWireCodec
             RelocationRoles.FromWire(failed.SenderRole),
             failed.FailureCode
         );
+
+    internal static Pb.PayloadDescriptor? FrozenPayloadDescriptor(Pb.FrozenRecordBody body) =>
+        body.Case5?.PayloadDescriptor
+        ?? body.Case6?.PayloadDescriptor
+        ?? body.Case7?.PayloadDescriptor
+        ?? body.Case9?.PayloadDescriptor
+        ?? body.Case10?.PayloadDescriptor
+        ?? body.Case11?.PayloadDescriptor
+        ?? body.Case14?.PayloadDescriptor;
 
     internal static RelocationDataRecord ProjectRelocationData(
         Pb.RelocationData data,

@@ -199,6 +199,57 @@ void common_socket_options_t::tcp_keepalive (tcp_keepalive_mode_t value)
                                           static_cast<int> (value));
 }
 
+int common_socket_options_t::tcp_keepalive_count () const
+{
+    return detail::get_typed_option_value<int> (detail::native_option_handle (_socket),
+                                                 detail::socket_option_id::tcp_keepalive_cnt);
+}
+
+void common_socket_options_t::tcp_keepalive_count (int value)
+{
+    detail::set_typed_option_value<int> (detail::native_option_handle (_socket),
+                                          detail::socket_option_id::tcp_keepalive_cnt, value);
+}
+
+std::chrono::seconds common_socket_options_t::tcp_keepalive_idle () const
+{
+    return std::chrono::seconds (detail::get_typed_option_value<int> (
+      detail::native_option_handle (_socket), detail::socket_option_id::tcp_keepalive_idle));
+}
+
+void common_socket_options_t::tcp_keepalive_idle (std::chrono::seconds value)
+{
+    detail::set_typed_option_value<int> (detail::native_option_handle (_socket),
+                                          detail::socket_option_id::tcp_keepalive_idle,
+                                          detail::native_option_seconds (value));
+}
+
+std::chrono::seconds common_socket_options_t::tcp_keepalive_interval () const
+{
+    return std::chrono::seconds (detail::get_typed_option_value<int> (
+      detail::native_option_handle (_socket), detail::socket_option_id::tcp_keepalive_intvl));
+}
+
+void common_socket_options_t::tcp_keepalive_interval (std::chrono::seconds value)
+{
+    detail::set_typed_option_value<int> (detail::native_option_handle (_socket),
+                                          detail::socket_option_id::tcp_keepalive_intvl,
+                                          detail::native_option_seconds (value));
+}
+
+std::chrono::milliseconds common_socket_options_t::tcp_max_rt () const
+{
+    return std::chrono::milliseconds (detail::get_typed_option_value<int> (
+      detail::native_option_handle (_socket), detail::socket_option_id::tcp_maxrt));
+}
+
+void common_socket_options_t::tcp_max_rt (std::chrono::milliseconds value)
+{
+    detail::set_typed_option_value<int> (detail::native_option_handle (_socket),
+                                          detail::socket_option_id::tcp_maxrt,
+                                          detail::native_option_ms (value));
+}
+
 rid_duplicate_policy_t common_socket_options_t::rid_duplicate_policy () const
 {
     return static_cast<rid_duplicate_policy_t> (detail::get_typed_option_value<int> (

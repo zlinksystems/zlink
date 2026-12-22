@@ -1,3 +1,4 @@
+const { serviceRecord } = require('./helpers/framework-record');
 'use strict';
 const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { encodeMultipartPayload: encodeServiceMultipartPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
@@ -111,10 +112,11 @@ test('Node and Channel ingress keep a non-multipart descriptor and its single or
     const payloadDescriptor = { packetName: 'RawMessage', contentType: 'application/octet-stream' };
     const payload = Buffer.from('raw');
     for (const [command, channelName] of [['nodeSend', undefined], ['channelSend', 'api']]) {
+      const parts = serviceRecord([encodeServiceRecord(command, { channelName, payloadDescriptor }), payload]);
       f.records.push({
         sourceRid: 'peer',
         routeGeneration: 1n,
-        parts: [encodeServiceRecord(command, { channelName, payloadDescriptor }), payload],
+        parts,
         close() {}
       });
       assert.equal(await f.runtime.pumpOne(0), 'application');
@@ -125,7 +127,10 @@ test('Node and Channel ingress keep a non-multipart descriptor and its single or
       assert.equal(record.packetName, payloadDescriptor.packetName);
       assert.equal(record.contentType, payloadDescriptor.contentType);
       assert.equal(record.parts.length, 1);
-      assert.strictEqual(record.parts[0].data(), payload);
+      const bytes = record.parts[0].data();
+      assert.deepEqual(bytes, payload);
+      assert.strictEqual(bytes.buffer, parts[0].buffer);
+      assert.strictEqual(bytes.byteOffset, parts[0].byteOffset + parts[0].length - payload.length);
       record.parts[0].close();
       record.releaseRetainedIngress();
     }

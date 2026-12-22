@@ -278,9 +278,13 @@ test('Instance activation does not start payload put when its deadline expires d
   const deadline = BigInt(now + 1000);
   context.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
   let ingress;
-  let reserveStarted;
-  const reserveReached = new Promise((resolve) => { reserveStarted = resolve; });
+  const reports = [];
+  let reserveCalls = 0;
+  let reserveSignal;
   let puts = 0;
+  let released = 0;
+  let closeIngress;
+  const ingressClosed = new Promise((resolve) => { closeIngress = resolve; });
   const providerAuthority = new ZLinkInstanceActivationAuthority({
     meshName: 'gap-loc', store: {},
     owner: () => ({ ownerId: 'owner', leaseGeneration: 1n }),
@@ -292,7 +296,8 @@ test('Instance activation does not start payload put when its deadline expires d
   const permit = {
     origin: 'remote',
     markApplicationQueued() {}, detachForHandlerTurn() {},
-    releaseBeforeHandler() {}, releaseAfterInternalProcessing() {}
+    releaseBeforeHandler() {},
+    releaseAfterInternalProcessing() { released++; }
   };
   const runtime = new ServiceStatefulRuntime({
     topology: { peer: () => ({ descriptor: { lifecycleGeneration: 7n } }) },
@@ -303,13 +308,18 @@ test('Instance activation does not start payload put when its deadline expires d
     setServiceIngress(handler) { ingress = handler; }
   }, 'target', 3n);
   try {
+    runtime.setDispatchErrorReporter({
+      captureEnabled: () => true,
+      report: (value) => reports.push(value)
+    }, 'mesh');
     runtime.registerAsyncInstanceActivationAuthority({
       async read() {
         context.mock.timers.tick(Number(deadline) - Date.now() + 1);
         return { kind: 'missing' };
       },
       reserve(activation, signal) {
-        reserveStarted(signal);
+        reserveCalls++;
+        reserveSignal = signal;
         return providerAuthority.reserve(activation, signal);
       }
     });
@@ -319,15 +329,25 @@ test('Instance activation does not start payload put when its deadline expires d
         targetSpotId: 'expired-gap-loc', stableType: 'Tenant', targetMeshName: 'mesh', descriptorVersion: 'v1'
     }, 7n, 'source', undefined, 'send', { high: 1n, low: 2n }, deadline,
     undefined, undefined, payload), payload.payload];
+    const owner = ApplicationIngressRecordOwner.create(
+      { acquire: async () => permit },
+      permit,
+      { close: closeIngress }
+    );
     await ingress({
       ...decodeRouteMeshIngress(parts, false),
       sourceRoutingId: 'source', sourceNodeGeneration: 7n,
-      applicationJobOwner: ApplicationIngressRecordOwner.create({ acquire: async () => permit }, permit, { close() {} }),
+      applicationJobOwner: owner,
       parts
     });
-    const signal = await reserveReached;
+    owner.close();
+    await ingressClosed;
     assert.equal(puts, 0);
-    assert.equal(signal.aborted, true);
+    assert.equal(reserveCalls, 0);
+    assert.equal(reserveSignal, undefined);
+    assert.equal(released, 1);
+    assert.equal(reports.length, 1);
+    assert.equal(reports[0].error.kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
   } finally {
     runtime.close();
   }

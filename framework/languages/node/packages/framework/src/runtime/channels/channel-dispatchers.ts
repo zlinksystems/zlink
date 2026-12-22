@@ -1,3 +1,5 @@
+import { logs, SeverityNumber } from '@opentelemetry/api-logs';
+import { TELEMETRY_INSTRUMENTATION_NAME } from '../diagnostics/message-flow-record';
 import { SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE } from '../foundation/service-wire-constants';
 import type { ZLinkHandlerMessageType } from '../../contracts/Common/HandlerMessageType';
 import type { ZLinkMeshDispatchAdmission } from '../admission';
@@ -9,18 +11,31 @@ import type {
   ZLinkRouteMessageContext,
   ZLinkUnhandledDispatchOptions
 } from '../../contracts';
-import { zlinkMessageMetadata } from '../../contracts';
+import {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException,
+  zlinkMessageMetadata
+} from '../../contracts';
 import {
   ZLinkDispatchErrorSurface,
-  ZLinkDispatchMessageKind
+  ZLinkDispatchMessageKind,
+  ZLinkRuntimeDispatchErrorAction,
+  ZLinkRuntimeDispatchErrorReason
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 import type { Message } from '../../contracts/Common/Message';
-import { SubmitResult } from '../backend/runtime-values';
+import {
+  SubmitResult,
+  isZLinkBackendResultError,
+  type ZLinkBackendMessageLike as MessageLike
+} from '../backend/runtime-values';
+import { isMessageSizeExceededSubmitFailure } from '../messaging/submission-result';
 import { ReceiveKind, type ReceiveRecord } from '../foundation/service-runtime-contracts';
 import { ZLinkConfigurationException, type ZLinkRouteChannelOptions } from '../configuration';
 import type { ZLinkBackendSpotRouteBridge } from '../backend/contracts';
 import type { ZLinkRuntimeMetrics } from '../diagnostics';
 import {
+  ZLINK_FRAMEWORK_ORIGIN_METADATA_KEY,
+  ZLINK_FRAMEWORK_ORIGIN_METADATA_VALUE,
   decodeChannelEnvelope,
   encodeChannelErrorReplyParts,
   encodeChannelReplyParts,
@@ -30,6 +45,10 @@ import {
   ZLinkChannelMessageKind,
   type ZLinkChannelEnvelopeHeader
 } from './channel-envelope';
+
+const FRAMEWORK_ERROR_REPLY_METADATA: Readonly<Record<string, string>> = Object.freeze({
+  [ZLINK_FRAMEWORK_ORIGIN_METADATA_KEY]: ZLINK_FRAMEWORK_ORIGIN_METADATA_VALUE
+});
 import { ZLinkDispatchErrorReporter } from './dispatch-error-reporter';
 import {
   inspectMalformedChannelHeader,
@@ -71,6 +90,10 @@ export interface ZLinkChannelRequestDispatcherOptions {
   >;
   readonly filters?: readonly ZLinkHandlerFilter[];
   readonly unhandled?: ZLinkUnhandledDispatchOptions;
+  readonly isAcceptingWork?: () => boolean;
+  readonly rejectionErrorKind?: () => ZLinkFrameworkErrorKind;
+  readonly peerAddress?: (routingId: unknown) => string | undefined;
+  readonly beforeReply?: () => void;
 }
 
 type PreparedHandler<T> = T & { readonly decodePayload: ZLinkChannelPayloadDecoder };
@@ -88,8 +111,6 @@ function prepareHandlers<T extends { readonly messageType?: ZLinkHandlerMessageT
   }
   return prepared;
 }
-
-const completedChannelReply = Promise.resolve();
 
 export interface ZLinkChannelRequestHandler {
   handle(payload: unknown, context: ZLinkMessageContext): Promise<unknown> | unknown;
@@ -140,9 +161,10 @@ export class ZLinkChannelRequestDispatcher {
     return this.options.dispatchErrors.flow.flowCreationEnabled();
   }
 
-  async dispatch(
+  dispatch(
     received: {
       parts: readonly Message[];
+      payload?: Buffer;
       routingId: unknown;
       spotId?: unknown;
       replyToken: unknown | null;
@@ -153,52 +175,180 @@ export class ZLinkChannelRequestDispatcher {
     },
     signal?: AbortSignal,
     decodedHeader?: ZLinkChannelEnvelopeHeader,
-    receivedAt: Date = this.options.receivedAtClock?.() ?? new Date()
-  ): Promise<boolean | void> {
+    receivedAt: Date = this.options.receivedAtClock?.() ?? new Date(),
+    arrivalRejectionKind?: ZLinkFrameworkErrorKind | null
+  ): boolean | void | Promise<boolean | void> {
     if (received.spotId !== null && received.spotId !== undefined) {
       if (received.send === undefined) {
         throw new ZLinkConfigurationException(
           'Routed SPOT packet is missing a local SPOT delivery context.'
         );
       }
-      await appendParts(received.send(), received.parts).submit().admitted;
-      return true;
-    }
-    if (received.parts.length === 0 || received.parts[0].data().length === 0) {
-      return;
+      return appendParts(received.send(), received.parts)
+        .submit()
+        .admitted.then(() => true);
     }
     let envelope: ReturnType<typeof decodeChannelEnvelope>;
     try {
-      envelope = decodeChannelEnvelope(received.parts, decodedHeader, this.flowEnabled());
+      envelope = decodeChannelEnvelope(
+        received.parts,
+        decodedHeader,
+        this.flowEnabled(),
+        true,
+        received.payload
+      );
     } catch (error) {
       const replyToken = received.replyToken;
-      const info = inspectMalformedChannelHeader(received.parts, this.flowEnabled());
-      await this.pipeline.dispatchMalformed({
+      const info = inspectMalformedChannelHeader(
+        received.parts,
+        this.flowEnabled(),
+        true,
+        received.payload
+      );
+      return this.pipeline.dispatchMalformed({
         info,
         error,
         transportRequest: replyToken != null,
         writeProtocolError:
           replyToken === null
             ? undefined
-            : (protocolError) =>
-                this.submitReply(
-                  appendParts(
-                    router.reply(received.routingId, replyToken),
-                    encodeChannelErrorReplyParts(
-                      malformedProtocolErrorRequestHeader(this.options.channelName, info),
-                      protocolError
-                    )
-                  ),
-                  signal
-                )
+            : async (protocolError) => {
+                const parts = encodeChannelErrorReplyParts(
+                  malformedProtocolErrorRequestHeader(this.options.channelName, info),
+                  protocolError,
+                  undefined,
+                  'record'
+                );
+                this.submitReplyParts(router, received.routingId, replyToken, parts, signal);
+              }
       });
-      return;
     }
     const packetName = envelope.packetName;
     if (packetName === undefined) {
       throw new ZLinkConfigurationException('Channel packet is missing packetName.');
     }
     const correlationId = envelope.header.correlationId ?? undefined;
+    if (envelope.header.channelName !== this.options.channelName) {
+      const senderRid =
+        received.routingId === undefined || received.routingId === null
+          ? 'unknown'
+          : String(received.routingId);
+      const senderAddress = this.options.peerAddress?.(received.routingId) ?? 'unknown';
+      logs.getLogger(TELEMETRY_INSTRUMENTATION_NAME).emit({
+        eventName: 'zlink.runtime.client_server.wrong_channel',
+        timestamp: new Date(),
+        severityNumber: SeverityNumber.ERROR,
+        severityText: 'ERROR',
+        body: `ClientServer server '${this.options.channelName}' received a message for channel '${envelope.header.channelName}'.`,
+        attributes: {
+          server_channel: this.options.channelName,
+          message_channel: envelope.header.channelName,
+          sender_rid: senderRid,
+          sender_address: senderAddress
+        }
+      });
+      this.rejectProtocolOnRoute(
+        envelope.header,
+        packetName,
+        correlationId,
+        received.routingId,
+        received.replyToken,
+        router,
+        signal,
+        `Channel server '${this.options.channelName}' received a message for channel '${envelope.header.channelName}'.`,
+        false
+      );
+      return;
+    }
+    const rejectionKind =
+      arrivalRejectionKind !== undefined
+        ? (arrivalRejectionKind ?? undefined)
+        : this.options.isAcceptingWork !== undefined && !this.options.isAcceptingWork()
+          ? (this.options.rejectionErrorKind?.() ?? ZLinkFrameworkErrorKind.Rejected)
+          : undefined;
+    if (rejectionKind !== undefined) {
+      const kind = rejectionKind;
+      if (envelope.header.kind === ZLinkChannelMessageKind.Request) {
+        const rejection = new ZLinkFrameworkException(
+          kind,
+          `Channel '${this.options.channelName}' server is not accepting new requests.`
+        );
+        if (received.replyToken !== null && correlationId !== undefined) {
+          const errorParts = encodeChannelErrorReplyParts(
+            envelope.header,
+            rejection,
+            FRAMEWORK_ERROR_REPLY_METADATA,
+            'record'
+          );
+          try {
+            this.submitReplyParts(
+              router,
+              received.routingId,
+              received.replyToken,
+              errorParts,
+              signal
+            );
+            this.options.dispatchErrors.report({
+              surface: ZLinkDispatchErrorSurface.Channel,
+              messageKind: ZLinkDispatchMessageKind.Request,
+              reason: ZLinkRuntimeDispatchErrorReason.Shutdown,
+              action: ZLinkRuntimeDispatchErrorAction.ReplyError,
+              channelName: this.options.channelName,
+              channelRouteKind: 'client_server',
+              packetName,
+              correlationId,
+              flowId: envelope.header.flowId,
+              flowOrigin: envelope.header.flowOrigin,
+              error: rejection
+            });
+          } catch (replyError) {
+            this.options.dispatchErrors.report({
+              surface: ZLinkDispatchErrorSurface.Channel,
+              messageKind: ZLinkDispatchMessageKind.Request,
+              reason: ZLinkRuntimeDispatchErrorReason.ReplyPathMissing,
+              action: ZLinkRuntimeDispatchErrorAction.Drop,
+              channelName: this.options.channelName,
+              channelRouteKind: 'client_server',
+              packetName,
+              correlationId,
+              flowId: envelope.header.flowId,
+              flowOrigin: envelope.header.flowOrigin,
+              error: replyError
+            });
+          }
+        } else {
+          this.options.dispatchErrors.report({
+            surface: ZLinkDispatchErrorSurface.Channel,
+            messageKind: ZLinkDispatchMessageKind.Request,
+            reason: ZLinkRuntimeDispatchErrorReason.ReplyPathMissing,
+            action: ZLinkRuntimeDispatchErrorAction.Drop,
+            channelName: this.options.channelName,
+            channelRouteKind: 'client_server',
+            packetName,
+            correlationId,
+            flowId: envelope.header.flowId,
+            flowOrigin: envelope.header.flowOrigin,
+            error: rejection
+          });
+        }
+        return;
+      }
+      if (envelope.header.kind === ZLinkChannelMessageKind.Command) {
+        this.options.dispatchErrors.report({
+          surface: ZLinkDispatchErrorSurface.Channel,
+          messageKind: ZLinkDispatchMessageKind.Send,
+          reason: ZLinkRuntimeDispatchErrorReason.Shutdown,
+          action: ZLinkRuntimeDispatchErrorAction.Drop,
+          channelName: this.options.channelName,
+          channelRouteKind: 'client_server',
+          packetName,
+          correlationId,
+          flowId: envelope.header.flowId,
+          flowOrigin: envelope.header.flowOrigin
+        });
+        return;
+      }
+    }
     if (envelope.header.kind === ZLinkChannelMessageKind.Command) {
       const fields: ZLinkChannelDispatchFields = {
         messageKind: ZLinkDispatchMessageKind.Send,
@@ -217,7 +367,7 @@ export class ZLinkChannelRequestDispatcher {
         correlationId,
         receivedAt
       };
-      await this.pipeline.dispatchOneWay({
+      return this.pipeline.dispatchOneWay({
         fields,
         envelope,
         handler: handler?.handler,
@@ -225,9 +375,18 @@ export class ZLinkChannelRequestDispatcher {
         context,
         signal
       });
-      return;
     }
     if (envelope.header.kind !== ZLinkChannelMessageKind.Request) {
+      this.rejectProtocolOnRoute(
+        envelope.header,
+        packetName,
+        correlationId,
+        received.routingId,
+        received.replyToken,
+        router,
+        signal,
+        `Channel server '${this.options.channelName}' received unexpected message kind '${envelope.header.kind}'.`
+      );
       return;
     }
     const requestFields: ZLinkChannelDispatchFields = {
@@ -242,8 +401,6 @@ export class ZLinkChannelRequestDispatcher {
       return;
     }
 
-    const replyToken = received.replyToken;
-    const handler = this.handlers.get(packetName);
     const context: ZLinkMessageContext = {
       meshName: this.options.meshName,
       channelName: this.options.channelName,
@@ -253,31 +410,21 @@ export class ZLinkChannelRequestDispatcher {
       correlationId,
       receivedAt
     };
-    await this.pipeline.dispatchRequest({
-      fields: requestFields,
-      envelope,
-      handler: handler?.handler,
-      decodePayload: handler?.decodePayload,
-      context,
-      signal,
-      missingHandlerMessage: `No channel request handler is registered for '${this.options.channelName}:${packetName}'.`,
-      writeReply: (reply) =>
-        this.submitReply(
-          appendParts(
-            router.reply(received.routingId, replyToken),
-            encodeChannelReplyParts(envelope.header, reply, this.options.codecs)
-          ),
-          signal
-        ),
-      writeError: (error) =>
-        this.submitReply(
-          appendParts(
-            router.reply(received.routingId, replyToken),
-            encodeChannelErrorReplyParts(envelope.header, error)
-          ),
-          signal
-        )
-    });
+    return this.pipeline.dispatchRequest(
+      new ZLinkChannelRequestDispatch(
+        requestFields,
+        envelope,
+        this.options.codecs,
+        this.handlers.get(packetName),
+        context,
+        signal,
+        this,
+        router,
+        received.routingId,
+        received.replyToken,
+        this.options.channelName
+      )
+    );
   }
 
   dispatchMesh(
@@ -286,7 +433,7 @@ export class ZLinkChannelRequestDispatcher {
     admit?: ZLinkMeshDispatchAdmission
   ): void | Promise<void> {
     if (record.parts.length === 0 || record.parts[0].data().length === 0) {
-      return completedChannelReply;
+      return;
     }
     let envelope: ReturnType<typeof decodeChannelEnvelope>;
     try {
@@ -336,7 +483,7 @@ export class ZLinkChannelRequestDispatcher {
       );
     }
     if (envelope.header.kind !== ZLinkChannelMessageKind.Request) {
-      return completedChannelReply;
+      return;
     }
     const fields: ZLinkChannelDispatchFields = {
       messageKind: ZLinkDispatchMessageKind.Request,
@@ -361,15 +508,113 @@ export class ZLinkChannelRequestDispatcher {
     );
   }
 
-  private submitReply(
-    operation: ZLinkMultipartReplyOperation,
+  private rejectProtocolOnRoute(
+    header: ZLinkChannelEnvelopeHeader,
+    packetName: string,
+    correlationId: string | undefined,
+    routingId: unknown,
+    replyToken: unknown | null,
+    router: {
+      reply(routingId: unknown, replyToken: unknown): ZLinkMultipartReplyOperation;
+    },
+    signal: AbortSignal | undefined,
+    message: string,
+    reportDispatchError = true
+  ): void {
+    const protocolError = new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.ProtocolError,
+      message
+    );
+    const messageKind =
+      replyToken !== null
+        ? ZLinkDispatchMessageKind.Request
+        : header.kind === ZLinkChannelMessageKind.Command
+          ? ZLinkDispatchMessageKind.Send
+          : header.kind === ZLinkChannelMessageKind.Publish
+            ? ZLinkDispatchMessageKind.Publish
+            : header.kind === ZLinkChannelMessageKind.Response
+              ? ZLinkDispatchMessageKind.Response
+              : ZLinkDispatchMessageKind.Error;
+    if (replyToken !== null && correlationId !== undefined) {
+      const errorParts = encodeChannelErrorReplyParts(
+        header,
+        protocolError,
+        FRAMEWORK_ERROR_REPLY_METADATA,
+        'record'
+      );
+      try {
+        this.submitReplyParts(router, routingId, replyToken, errorParts, signal);
+        if (reportDispatchError) {
+          this.options.dispatchErrors.report({
+            surface: ZLinkDispatchErrorSurface.Channel,
+            messageKind,
+            reason: ZLinkRuntimeDispatchErrorReason.InvalidFrame,
+            action: ZLinkRuntimeDispatchErrorAction.ReplyError,
+            channelName: this.options.channelName,
+            channelRouteKind: 'client_server',
+            packetName,
+            correlationId,
+            flowId: header.flowId,
+            flowOrigin: header.flowOrigin,
+            error: protocolError
+          });
+        }
+      } catch (replyError) {
+        if (reportDispatchError) {
+          this.options.dispatchErrors.report({
+            surface: ZLinkDispatchErrorSurface.Channel,
+            messageKind,
+            reason: ZLinkRuntimeDispatchErrorReason.ReplyPathMissing,
+            action: ZLinkRuntimeDispatchErrorAction.Drop,
+            channelName: this.options.channelName,
+            channelRouteKind: 'client_server',
+            packetName,
+            correlationId,
+            flowId: header.flowId,
+            flowOrigin: header.flowOrigin,
+            error: replyError
+          });
+        }
+      }
+      return;
+    }
+    if (reportDispatchError) {
+      this.options.dispatchErrors.report({
+        surface: ZLinkDispatchErrorSurface.Channel,
+        messageKind,
+        reason: ZLinkRuntimeDispatchErrorReason.InvalidFrame,
+        action: ZLinkRuntimeDispatchErrorAction.Drop,
+        channelName: this.options.channelName,
+        channelRouteKind: 'client_server',
+        packetName,
+        correlationId,
+        flowId: header.flowId,
+        flowOrigin: header.flowOrigin,
+        error: protocolError
+      });
+    }
+  }
+
+  submitReplyParts(
+    router: { reply(routingId: unknown, replyToken: unknown): ZLinkMultipartReplyOperation },
+    routingId: unknown,
+    replyToken: unknown,
+    parts: readonly MessageLike[],
     signal?: AbortSignal
-  ): Promise<void> {
+  ): void {
+    const op =
+      parts.length === 1
+        ? router.reply(routingId, replyToken).message(parts[0]!)
+        : appendParts(router.reply(routingId, replyToken), parts);
+    this.submitReply(op, signal);
+  }
+
+  private submitReply(operation: ZLinkMultipartReplyOperation, signal?: AbortSignal): void {
     void signal;
+    this.options.beforeReply?.();
     if (operation.submit() === false) {
       throw new ZLinkConfigurationException('Channel reply was not accepted by Core.');
     }
-    return completedChannelReply;
   }
 
   private createMeshContext(
@@ -394,6 +639,92 @@ export class ZLinkChannelRequestDispatcher {
       meshName: this.options.meshName!,
       sourceNodeRid: String(sourceNodeRid ?? '')
     } as ZLinkRouteMessageContext;
+  }
+}
+
+/**
+ * One ClientServer request handed to the dispatch pipeline. Reply writers are
+ * prototype methods instead of per-message closures, and missing-handler text
+ * is allocated only when no handler is registered.
+ */
+class ZLinkChannelRequestDispatch implements ZLinkRequestDispatch<ZLinkMessageContext> {
+  constructor(
+    readonly fields: ZLinkChannelDispatchFields,
+    readonly envelope: ReturnType<typeof decodeChannelEnvelope>,
+    readonly codecs: ZLinkChannelEnvelopeCodecRegistry | undefined,
+    private readonly registration:
+      PreparedHandler<Pick<ZLinkRequestDispatch<ZLinkMessageContext>, 'handler'>> | undefined,
+    readonly context: ZLinkMessageContext,
+    readonly signal: AbortSignal | undefined,
+    private readonly dispatcher: ZLinkChannelRequestDispatcher,
+    private readonly router: {
+      reply(routingId: unknown, replyToken: unknown): ZLinkMultipartReplyOperation;
+    },
+    private readonly routingId: unknown,
+    private readonly replyToken: unknown,
+    private readonly channelName: string
+  ) {}
+
+  get handler(): ZLinkRequestDispatch<ZLinkMessageContext>['handler'] {
+    return this.registration?.handler;
+  }
+
+  get decodePayload(): ZLinkChannelPayloadDecoder | undefined {
+    return this.registration?.decodePayload;
+  }
+
+  get missingHandlerMessage(): string {
+    return `No channel request handler is registered for '${this.channelName}:${this.fields.packetName}'.`;
+  }
+
+  writeReply(reply: unknown): void {
+    const parts = encodeChannelReplyParts(this.envelope.header, reply, this.codecs, 'record');
+    try {
+      this.dispatcher.submitReplyParts(
+        this.router,
+        this.routingId,
+        this.replyToken,
+        parts,
+        this.signal
+      );
+    } catch (error) {
+      if (
+        isZLinkBackendResultError(error) &&
+        error.operation === 'submit' &&
+        isMessageSizeExceededSubmitFailure(error.result, error.nativeErrno)
+      ) {
+        const errorParts = encodeChannelErrorReplyParts(
+          this.envelope.header,
+          new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.Rejected,
+            `Channel '${this.channelName}' reply exceeded the client maximum message size.`,
+            error
+          ),
+          FRAMEWORK_ERROR_REPLY_METADATA,
+          'record'
+        );
+        this.dispatcher.submitReplyParts(
+          this.router,
+          this.routingId,
+          this.replyToken,
+          errorParts,
+          this.signal
+        );
+        return;
+      }
+      throw error;
+    }
+  }
+
+  writeError(error: unknown): void {
+    const parts = encodeChannelErrorReplyParts(this.envelope.header, error, undefined, 'record');
+    this.dispatcher.submitReplyParts(
+      this.router,
+      this.routingId,
+      this.replyToken,
+      parts,
+      this.signal
+    );
   }
 }
 
@@ -684,6 +1015,7 @@ export class ZLinkRoutePacketDispatcher {
   async dispatch(
     received: {
       parts: readonly Message[];
+      payload?: Buffer;
       routingId: unknown;
       spotId?: unknown;
       replyToken: unknown | null;
@@ -723,7 +1055,7 @@ export class ZLinkRoutePacketDispatcher {
         writeProtocolError:
           replyToken === null
             ? undefined
-            : (protocolError) =>
+            : async (protocolError) => {
                 this.submitReply(
                   appendParts(
                     router.reply(received.routingId, replyToken),
@@ -732,7 +1064,8 @@ export class ZLinkRoutePacketDispatcher {
                       protocolError
                     )
                   )
-                )
+                );
+              }
       });
       return;
     }
@@ -822,7 +1155,7 @@ export class ZLinkRoutePacketDispatcher {
     admit?: ZLinkMeshDispatchAdmission
   ): void | Promise<void> {
     if (record.parts.length === 0 || record.parts[0].data().length === 0) {
-      return completedChannelReply;
+      return;
     }
     let envelope: ReturnType<typeof decodeChannelEnvelope>;
     try {
@@ -864,7 +1197,7 @@ export class ZLinkRoutePacketDispatcher {
       );
     }
     if (envelope.header.kind !== ZLinkChannelMessageKind.Request) {
-      return completedChannelReply;
+      return;
     }
     const fields: ZLinkChannelDispatchFields = {
       messageKind: ZLinkDispatchMessageKind.Request,
@@ -960,11 +1293,10 @@ export class ZLinkRoutePacketDispatcher {
     );
   }
 
-  private submitReply(operation: ZLinkMultipartReplyOperation): Promise<void> {
+  private submitReply(operation: ZLinkMultipartReplyOperation): void {
     if (operation.submit() === false) {
       throw new ZLinkConfigurationException('Route reply was not accepted by Core.');
     }
-    return completedChannelReply;
   }
 
   private createRouteContext(

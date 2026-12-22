@@ -186,10 +186,13 @@ inline reply_send_status_t try_send_reply_now (void *server, pending_reply_t *re
     if (reply->wait_token != 0)
         return reply_send_backpressured;
 
-    // Whole-record submit consumes every input even on failure. Send from a
-    // fresh shared-storage copy so the
-    // pending record remains an immutable retry snapshot.
-    std::vector<zlink_msg_t> attempt (reply->parts.size ());
+    // Whole-record submit consumes every input even on failure
+    // (core/doc/spec/core/socket/README.ko.md:1093-1094), so each attempt sends
+    // a shared-storage copy and the pending record stays an immutable retry
+    // snapshot. The copy array is reused across attempts: one heap
+    // allocation per attempt was the only extra cost on top of the send.
+    static thread_local std::vector<zlink_msg_t> attempt;
+    attempt.resize (reply->parts.size ());
     size_t initialized_count = 0;
     for (size_t i = 0; i < reply->parts.size (); ++i) {
         if (zlink_msg_init (&attempt[i]) != 0) {
@@ -363,7 +366,8 @@ inline bool drain_recv_and_relay (void *server,
         return false;
     }
 
-    while (true) {
+    for (size_t received = 0;
+         received < perf_multi_measurement::max_burst_per_sender; ++received) {
         if (perf_stop_requested ().load (std::memory_order_acquire))
             return true;
         zlink_routing_id_t source_rid;
@@ -413,6 +417,7 @@ inline bool drain_recv_and_relay (void *server,
         if (*reservation_full)
             return true;
     }
+    return true;
 }
 
 inline bool run_server_loop (void *server)

@@ -363,7 +363,7 @@ final class ZLinkChannelMessageDispatcher {
         try {
             if (ZLinkFrameworkErrorReply.isPacketName(packet.packetName())) {
                 errors.report(
-                        ZLinkDispatchErrorSurface.CLASSIC_FANOUT,
+                        ZLinkDispatchErrorSurface.CHANNEL,
                         isRequest
                                 ? ZLinkDispatchMessageKind.REQUEST
                                 : ZLinkDispatchMessageKind.SEND,

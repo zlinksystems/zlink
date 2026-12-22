@@ -225,6 +225,10 @@ void verify_manual_client_server_drain (bool server_has_store)
     auto reply = channels.request_to_channel (server_channel, request_t{41}).async<reply_t> ();
     assert (entered.wait_for (5s) == std::future_status::ready);
 
+    // Spec 03-client-server-channel.ko.md §4.2, §6 and 06-observability/01-runtime-monitoring.ko.md:
+    // Manual client has no Store descriptor; server drain publishes ZLINK_ROUTER_OPT_WEIGHT = 0
+    // through Core. Client observes target weight == 0 and !is_ready; new requests wait (do not
+    // hit the draining server) while the in-flight request completes cleanly.
     auto shutdown = server.shutdown ();
     const auto drain_deadline = std::chrono::steady_clock::now () + 5s;
     bool observed_draining = false;
@@ -232,16 +236,16 @@ void verify_manual_client_server_drain (bool server_has_store)
         const auto snapshot = client_runtime.snapshot (server_channel);
         observed_draining = snapshot.targets.size () == 1
                             && snapshot.targets.front ().node_rid == server_rid
-                            && snapshot.targets.front ().state == peer_state_t::draining
-                            && snapshot.ready_target_count == 0 && !snapshot.is_ready;
+                            && snapshot.targets.front ().weight == 0 && !snapshot.is_ready;
         if (!observed_draining)
             std::this_thread::sleep_for (1ms);
     } while (!observed_draining && std::chrono::steady_clock::now () < drain_deadline);
     assert (observed_draining);
-    auto late_send = channels.send (server_channel, request_t{99}).async ();
-    const auto late_result = late_send.result_for (5s);
+    auto late_request =
+      channels.request_to_channel (server_channel, request_t{99}).timeout (200ms).async<reply_t> ();
+    const auto late_result = late_request.result_for (2s);
     assert (late_result && !*late_result
-            && late_result->error_kind () == framework_error_kind_t::unavailable);
+            && late_result->error_kind () == framework_error_kind_t::deadline_exceeded);
     assert (!shutdown.await_ready ());
 
     drain_request_handler_t::release.complete (result_t<reply_t>::success (reply_t{42}));

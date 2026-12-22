@@ -40,6 +40,9 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
     private final boolean observesRoutes;
     private final boolean observesConnections;
     private final PollEvents events;
+    // Serializes wakeTimer access between signal/prepareManagementWait and close.
+    // Lock order is always this -> wakeLock; never acquire this while holding wakeLock.
+    private final Object wakeLock = new Object();
     private SocketMonitor attachedMonitor;
     private boolean monitorRegistered;
     private volatile boolean registered;
@@ -238,7 +241,10 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
     // The port's existing state lane and close claim serialize producers with disposal.
     // Do not acquire this monitor: the receive owner holds it during native wait.
     void signal() {
-        if (!closed && wakeTimer != null) {
+        synchronized (wakeLock) {
+            if (closed || wakeTimer == null) {
+                return;
+            }
             wakeTimer.start(WAKE_INTERVAL, WAKE_FIRE_COUNT);
             scheduledManagementDeadline = null;
         }
@@ -247,13 +253,20 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
     // The port invokes preparation and consumption on its existing state lane, alongside signal.
     void prepareManagementWait(long deadline, long now) {
         ensureRegistered();
-        if (scheduledManagementDeadline == null || scheduledManagementDeadline == deadline) return;
-        if (deadline == ZLinkServiceLivenessRegistry.NO_DEADLINE) wakeTimer.stop();
-        else
-            wakeTimer.start(
-                    Duration.ofNanos(Math.max(WAKE_INTERVAL.toNanos(), deadline - now)),
-                    WAKE_FIRE_COUNT);
-        scheduledManagementDeadline = deadline;
+        synchronized (wakeLock) {
+            if (closed || wakeTimer == null) {
+                return;
+            }
+            if (scheduledManagementDeadline == null || scheduledManagementDeadline == deadline) {
+                return;
+            }
+            if (deadline == ZLinkServiceLivenessRegistry.NO_DEADLINE) wakeTimer.stop();
+            else
+                wakeTimer.start(
+                        Duration.ofNanos(Math.max(WAKE_INTERVAL.toNanos(), deadline - now)),
+                        WAKE_FIRE_COUNT);
+            scheduledManagementDeadline = deadline;
+        }
     }
 
     void consumeOwnerWake() {
@@ -276,9 +289,23 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
         signal();
         synchronized (this) {
             if (closed) return;
-            poller.close();
-            if (wakeTimer != null) wakeTimer.close();
-            closed = true;
+            synchronized (wakeLock) {
+                closed = true;
+            }
+            boolean completed = false;
+            try {
+                poller.close();
+                synchronized (wakeLock) {
+                    if (wakeTimer != null) wakeTimer.close();
+                }
+                completed = true;
+            } finally {
+                if (!completed) {
+                    synchronized (wakeLock) {
+                        closed = false;
+                    }
+                }
+            }
         }
     }
 }

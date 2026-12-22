@@ -102,6 +102,9 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
     private readonly ZLinkDeadlineIndex<Entry> _index;
     private ITimer? _timer;
     private long _visitStarted;
+    private long _registrationCount;
+
+    internal long RegistrationCount => Interlocked.Read(ref _registrationCount);
 
     internal ZLinkRequestDeadlineIndex(
         ZLinkStateLane lane,
@@ -155,6 +158,7 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
         }
 
         // A timer callback joins this lane, so it sees authority only after registration commits.
+        Interlocked.Increment(ref _registrationCount);
         entry.PublishTerminalAuthority();
         return true;
     }

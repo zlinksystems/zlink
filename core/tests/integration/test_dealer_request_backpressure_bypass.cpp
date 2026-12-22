@@ -1618,6 +1618,13 @@ size_t saturate_sole_router_hwm (void *dealer_,
     int local_ctx = 515;
     int *const ctx_ptr = wait_ctx_storage_ ? wait_ctx_storage_ : &local_ctx;
     zlink_completion_id_t fill_wait_id = 0;
+    // mon_dealer_ reports the sum of snd_bytes_in_flight across all attached
+    // application pipes (socket_base_monitor.cpp:64-80). Measure the new pipe's
+    // in-flight bytes above any already-saturated weight-0 peer.
+    zlink_monitor_status_t st_d_init;
+    memset (&st_d_init, 0, sizeof (st_d_init));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_monitor_status (mon_dealer_, &st_d_init));
+    const uint64_t baseline_snd_bytes = st_d_init.snd_bytes_in_flight;
     bool saturated = false;
     while (filled != kMaxFill) {
         zlink_msg_t part;
@@ -1633,7 +1640,10 @@ size_t saturate_sole_router_hwm (void *dealer_,
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, rc);
         TEST_ASSERT_NOT_EQUAL (0, fill_wait_id);
 
-        for (int wait_step = 0; wait_step != 30; ++wait_step) {
+        int stable_ticks = 0;
+        uint64_t prev_snd_bytes = 0;
+        uint64_t prev_rcv_bytes = 0;
+        for (int wait_step = 0; wait_step != 50; ++wait_step) {
             zlink_poller_event_t ev;
             memset (&ev, 0, sizeof (ev));
             zlink_config_result_t err = ZLINK_CONFIG_OK;
@@ -1653,11 +1663,24 @@ size_t saturate_sole_router_hwm (void *dealer_,
             memset (&st_r, 0, sizeof (st_r));
             TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_monitor_status (mon_dealer_, &st_d));
             TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_monitor_status (g_monitor_b, &st_r));
-            if (st_r.rcv_bytes_in_flight >= 3072u && st_d.snd_bytes_in_flight >= 39000u) {
-                saturated = true;
-                break;
+            if (st_r.rcv_bytes_in_flight >= 3072u
+                && st_d.snd_bytes_in_flight >= baseline_snd_bytes + 39000u) {
+                if (stable_ticks != 0 && st_d.snd_bytes_in_flight == prev_snd_bytes
+                    && st_r.rcv_bytes_in_flight == prev_rcv_bytes) {
+                    ++stable_ticks;
+                } else {
+                    stable_ticks = 1;
+                    prev_snd_bytes = st_d.snd_bytes_in_flight;
+                    prev_rcv_bytes = st_r.rcv_bytes_in_flight;
+                }
+                if (stable_ticks >= 3) {
+                    saturated = true;
+                    break;
+                }
+            } else {
+                stable_ticks = 0;
             }
-            TEST_ASSERT_NOT_EQUAL_MESSAGE (29, wait_step,
+            TEST_ASSERT_NOT_EQUAL_MESSAGE (49, wait_step,
                                            "timed out saturating router RCVHWM + dealer SNDHWM");
         }
         if (saturated)
@@ -1671,6 +1694,34 @@ size_t saturate_sole_router_hwm (void *dealer_,
     if (wait_id_out_)
         *wait_id_out_ = fill_wait_id;
     return filled;
+}
+
+// Helper: deterministically saturate the sole active inproc ROUTER peer's
+// direct pipe HWM (SNDHWM + RCVHWM) with zero OS TCP kernel buffer ambiguity.
+size_t saturate_sole_inproc_router_hwm (void *dealer_,
+                                        int *wait_ctx_storage_,
+                                        zlink_completion_id_t *wait_id_out_)
+{
+    const std::string filler (256, 'q');
+    int local_ctx = 515;
+    int *const ctx_ptr = wait_ctx_storage_ ? wait_ctx_storage_ : &local_ctx;
+    for (size_t filled = 0; filled != 1024; ++filled) {
+        zlink_msg_t part;
+        init_part (&part, filler);
+        zlink_completion_id_t wait_id = 0;
+        const zlink_submit_result_t rc =
+          zlink_send (dealer_, &part, 1, ZLINK_SEND_FLAGS_DONTWAIT, ctx_ptr, &wait_id);
+        assert_part_consumed (&part);
+        if (rc == ZLINK_SUBMIT_OK)
+            continue;
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, rc);
+        TEST_ASSERT_NOT_EQUAL (0, wait_id);
+        if (wait_id_out_)
+            *wait_id_out_ = wait_id;
+        return filled;
+    }
+    TEST_FAIL_MESSAGE ("failed to saturate inproc router HWM");
+    return 0;
 }
 
 void drain_router_data_frames (void *router_, size_t count_, size_t expected_size_)
@@ -1793,11 +1844,15 @@ void wait_peer_ready_with_weight (
 
 void wait_peer_weight_event (void *mon_, void *dealer_, void *peer_, const char *rid_, int weight_)
 {
+    // Do not call process_commands_public(peer_) here: ZLINK_OPT_EVENTS on a
+    // ROUTER invokes router_t::xhas_in(), which prefetches 1 frame from its
+    // inbound pipe and returns credit to an intentionally HWM-full sender.
+    // set_router_weight() already publishes the weight control synchronously.
+    (void) peer_;
     const clock_type::time_point deadline =
       clock_type::now () + std::chrono::milliseconds (kWaitMs);
     while (clock_type::now () < deadline) {
         process_commands_public (dealer_);
-        process_commands_public (peer_);
         zlink_pollitem_t item = {mon_, 0, ZLINK_POLLIN, 0};
         zlink_config_result_t err = ZLINK_CONFIG_OK;
         const int rc = zlink_poll (&item, 1, 20, &err);
@@ -1834,10 +1889,8 @@ void test_dealer_request_no_spurious_writable_from_dealer_peer ()
     set_int_opt (dealer, ZLINK_OPT_RCVTIMEO, kWaitMs);
     set_int_opt (router_b, ZLINK_OPT_RCVTIMEO, kWaitMs);
     set_int_opt (peer_dealer, ZLINK_OPT_RCVTIMEO, kWaitMs);
-    set_u64_opt (dealer, ZLINK_OPT_SNDHWM, 40960u);
-    set_int_opt (dealer, ZLINK_OPT_SNDBUF, 4096);
+    set_u64_opt (dealer, ZLINK_OPT_SNDHWM, 4096u);
     set_u64_opt (router_b, ZLINK_OPT_RCVHWM, 4096u);
-    set_int_opt (router_b, ZLINK_OPT_RCVBUF, 4096);
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_set_routing_id (dealer, "D", 1));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_set_routing_id (router_b, "B", 1));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_set_routing_id (peer_dealer, "P", 1));
@@ -1848,18 +1901,19 @@ void test_dealer_request_no_spurious_writable_from_dealer_peer ()
     g_monitor = zlink_socket_monitor_open (dealer, &mon_opts);
     TEST_ASSERT_NOT_NULL (g_monitor);
 
-    char ep_b[256], ep_p[256];
-    bind_loopback_ipv4 (router_b, ep_b, sizeof (ep_b));
+    const char *const ep_b = "inproc://dealer-req-no-spurious-router-b";
+    const char *const ep_p = "inproc://dealer-req-no-spurious-peer-dealer";
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (router_b, ep_b));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, ep_b));
     wait_peer_ready (g_monitor, dealer, router_b, "B");
 
     int fill_ctx = 601;
     zlink_completion_id_t fill_wait_id = 0;
     const size_t filled_b =
-      saturate_sole_router_hwm (dealer, router_b, g_monitor, &fill_ctx, &fill_wait_id);
+      saturate_sole_inproc_router_hwm (dealer, &fill_ctx, &fill_wait_id);
 
     // Attach a writable non-ROUTER DEALER peer while router_b stays HWM-full.
-    bind_loopback_ipv4 (peer_dealer, ep_p, sizeof (ep_p));
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (peer_dealer, ep_p));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, ep_p));
     wait_peer_ready (g_monitor, dealer, peer_dealer, "P");
 
@@ -2096,12 +2150,9 @@ void test_dealer_request_wake_matrix_all_hwm ()
     set_int_opt (router_b, ZLINK_OPT_RCVTIMEO, kWaitMs);
     set_int_opt (router_c, ZLINK_OPT_RCVTIMEO, kWaitMs);
     set_int_opt (router_d, ZLINK_OPT_RCVTIMEO, kWaitMs);
-    set_u64_opt (dealer, ZLINK_OPT_SNDHWM, 40960u);
-    set_int_opt (dealer, ZLINK_OPT_SNDBUF, 4096);
+    set_u64_opt (dealer, ZLINK_OPT_SNDHWM, 4096u);
     set_u64_opt (router_a, ZLINK_OPT_RCVHWM, 4096u);
-    set_int_opt (router_a, ZLINK_OPT_RCVBUF, 4096);
     set_u64_opt (router_b, ZLINK_OPT_RCVHWM, 4096u);
-    set_int_opt (router_b, ZLINK_OPT_RCVBUF, 4096);
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_set_routing_id (dealer, "D", 1));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_set_routing_id (router_a, "A", 1));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_set_routing_id (router_b, "B", 1));
@@ -2119,11 +2170,14 @@ void test_dealer_request_wake_matrix_all_hwm ()
     g_monitor = zlink_socket_monitor_open (dealer, &mon_opts);
     TEST_ASSERT_NOT_NULL (g_monitor);
 
-    char ep_a[256], ep_b[256], ep_c[256], ep_d[256];
-    bind_loopback_ipv4 (router_a, ep_a, sizeof (ep_a));
-    bind_loopback_ipv4 (router_b, ep_b, sizeof (ep_b));
-    bind_loopback_ipv4 (router_c, ep_c, sizeof (ep_c));
-    bind_loopback_ipv4 (router_d, ep_d, sizeof (ep_d));
+    const char *const ep_a = "inproc://dealer-req-wake-all-hwm-a";
+    const char *const ep_b = "inproc://dealer-req-wake-all-hwm-b";
+    const char *const ep_c = "inproc://dealer-req-wake-all-hwm-c";
+    const char *const ep_d = "inproc://dealer-req-wake-all-hwm-d";
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (router_a, ep_a));
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (router_b, ep_b));
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (router_c, ep_c));
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (router_d, ep_d));
 
     // Connect C (weight=0) first so its initial weight=0 control frame is
     // already applied before saturating B and A.
@@ -2132,16 +2186,16 @@ void test_dealer_request_wake_matrix_all_hwm ()
 
     // Connect and saturate B first, then connect and saturate A.
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, ep_b));
-    wait_peer_ready (g_monitor, dealer, router_b, "B");
+    wait_peer_ready_with_weight (g_monitor, dealer, router_b, "B", kWeightB);
     int fill_b_ctx = 620;
     zlink_completion_id_t fill_b_id = 0;
     const size_t filled_b =
-      saturate_sole_router_hwm (dealer, router_b, g_monitor, &fill_b_ctx, &fill_b_id);
+      saturate_sole_inproc_router_hwm (dealer, &fill_b_ctx, &fill_b_id);
 
     set_router_weight (router_b, 0);
     wait_peer_weight_event (g_monitor, dealer, router_b, "B", 0);
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, ep_a));
-    wait_peer_ready (g_monitor, dealer, router_a, "A");
+    wait_peer_ready_with_weight (g_monitor, dealer, router_a, "A", 0);
     set_router_weight (router_a, kWeightA);
     wait_peer_weight_event (g_monitor, dealer, router_a, "A", kWeightA);
     {
@@ -2153,7 +2207,7 @@ void test_dealer_request_wake_matrix_all_hwm ()
     int fill_a_ctx = 621;
     zlink_completion_id_t fill_a_id = 0;
     const size_t filled_a =
-      saturate_sole_router_hwm (dealer, router_a, g_monitor, &fill_a_ctx, &fill_a_id);
+      saturate_sole_inproc_router_hwm (dealer, &fill_a_ctx, &fill_a_id);
 
     // Restore B weight=300 (B is still HWM-full).
     set_router_weight (router_b, kWeightB);
@@ -2545,56 +2599,48 @@ void test_dealer_request_dontwait_multipart_hwm_mid_record_rollback ()
     const size_t filled_b =
       saturate_sole_router_hwm (f.dealer, f.router_b, g_monitor, &fill_ctx, &fill_wait_id);
 
-    // Drain filler frames from B incrementally until dealer observes B
-    // regaining HWM credit (fill_wait_id wakes right after LWM crossing).
-    // B now has enough free room for part 0 (256B = 320B accounted) while
-    // still holding >5 KiB in flight so part 1 (36 KiB) hits HWM mid-record.
-    size_t drained_b = 0;
+    // Raise dealer SNDHWM by 4 KiB while router B stays unread and TCP remains
+    // saturated. Pipe B regains write credit immediately without draining the
+    // kernel buffer, so its in-flight byte count stays near 40 KiB regardless
+    // of OS socket buffer size or write batch cap: part 0 (256 B, 320 B
+    // accounted) fits in the added 4 KiB headroom, and part 1 (36 KiB, 36928 B
+    // accounted) exceeds the raised HWM mid-record.
+    const size_t kPart0Bytes = 256;
+    const size_t kPart1Bytes = 36 * 1024;
+    const uint64_t kStepUpSndHwm = 40960u + 4096u;
+    set_u64_opt (f.dealer, ZLINK_OPT_SNDHWM, kStepUpSndHwm);
     {
-        void *poller = zlink_poller_new ();
-        TEST_ASSERT_NOT_NULL (poller);
-        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
-                               zlink_poller_add (poller, f.dealer, NULL, ZLINK_POLLCOMPLETION));
-        bool woke = false;
-        while (!woke && drained_b < filled_b) {
-            const size_t step = (filled_b - drained_b >= 4) ? 4 : (filled_b - drained_b);
-            drain_router_data_frames (f.router_b, step, 256);
-            drained_b += step;
-            process_commands_public (f.dealer);
-            zlink_poller_event_t ev;
-            memset (&ev, 0, sizeof (ev));
-            zlink_config_result_t err = ZLINK_CONFIG_OK;
-            if (zlink_poller_wait (poller, &ev, 1, 20, &err) == 1) {
-                zlink_completion_t comp = recv_completion_blocking (f.dealer);
-                TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, comp.kind);
-                TEST_ASSERT_EQUAL_UINT64 (fill_wait_id, comp.completion_id);
-                TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, comp.send_result);
-                zlink_completion_close (&comp);
-                woke = true;
-            }
-            TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, err);
-        }
-        TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_poller_destroy (&poller));
-        TEST_ASSERT_TRUE_MESSAGE (woke,
-                                  "pipe B did not regain write credit while draining fillers");
+        zlink_completion_t comp = recv_completion_blocking (f.dealer);
+        TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, comp.kind);
+        TEST_ASSERT_EQUAL_UINT64 (fill_wait_id, comp.completion_id);
+        TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, comp.send_result);
+        zlink_completion_close (&comp);
     }
+
     zlink_monitor_status_t st_before;
     memset (&st_before, 0, sizeof (st_before));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_monitor_status (g_monitor, &st_before));
-    printf ("multipart_rollback_setup: filled_b=%zu drained_b=%zu in_flight_before=%llu\n",
-            filled_b, drained_b, static_cast<unsigned long long> (st_before.snd_bytes_in_flight));
+    printf ("multipart_rollback_setup: filled_b=%zu in_flight_before=%llu step_up_hwm=%llu\n",
+            filled_b, static_cast<unsigned long long> (st_before.snd_bytes_in_flight),
+            static_cast<unsigned long long> (kStepUpSndHwm));
     fflush (stdout);
+    const uint64_t part0_accounted = kPart0Bytes + sizeof (zlink_msg_t);
+    const uint64_t part1_accounted = kPart1Bytes + sizeof (zlink_msg_t);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT64_MESSAGE (
+      39000u, st_before.snd_bytes_in_flight,
+      "pipe B should remain saturated near 40 KiB in flight");
+    TEST_ASSERT_LESS_OR_EQUAL_UINT64_MESSAGE (
+      kStepUpSndHwm, st_before.snd_bytes_in_flight + part0_accounted,
+      "pipe B should have headroom for part 0 after SNDHWM step-up");
     TEST_ASSERT_GREATER_THAN_UINT64_MESSAGE (
-      5000u, st_before.snd_bytes_in_flight,
-      "pipe B should still hold >5KB in flight so 36KiB part 1 hits HWM mid-record");
+      kStepUpSndHwm, st_before.snd_bytes_in_flight + part0_accounted + part1_accounted,
+      "pipe B should exceed raised SNDHWM on part 1 mid-record");
 
     // Restore A weight=100; B (weight 300) is selected FIRST, accepts part 0,
     // hits HWM on part 1, rolls back part 0 + correlation on B, and bypasses to A.
     set_router_weight (f.router_a, kWeightA);
     f.wait_monitor_event (ZLINK_EVENT_PEER_WEIGHT_CHANGED, "A", true, kWeightA);
 
-    const size_t kPart0Bytes = 256;
-    const size_t kPart1Bytes = 36 * 1024;
     zlink_msg_t parts[2];
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init_size (&parts[0], kPart0Bytes));
     memset (zlink_msg_data (&parts[0]), 'm', kPart0Bytes);
@@ -2640,8 +2686,8 @@ void test_dealer_request_dontwait_multipart_hwm_mid_record_rollback ()
         zlink_completion_close (&comp);
     }
 
-    // Drain the exact remaining filler frames from B: zero leaked partial frames.
-    drain_router_data_frames (f.router_b, filled_b - drained_b, 256);
+    // Drain all filler frames from B: zero leaked partial frames.
+    drain_router_data_frames (f.router_b, filled_b, 256);
     received_req_t unexpected_b;
     TEST_ASSERT_FALSE_MESSAGE (try_recv_router_request (f.router_b, &unexpected_b),
                                "rolled-back pipe B leaked a frame to router B");
@@ -2651,7 +2697,7 @@ void test_dealer_request_dontwait_multipart_hwm_mid_record_rollback ()
     // 1. Set A weight=0 so ONLY pipe B is eligible, confirm pipe B is
     //    write-active via a 1-byte DATA probe drained by router B (so session
     //    I/O has published all reads through that probe).
-    // 2. Submit a 64 KiB request (65600B accounted > 40960B SNDHWM, and
+    // 2. Submit a 64 KiB request (65600B accounted > 45056B SNDHWM, and
     //    request_correlation_work_charge > 32 MiB work budget).
     //    Pipe B admits it ONLY if BOTH:
     //    - in_flight == 0 && _out_incomplete_bytes == 0 (empty-pipe HWM
@@ -2701,8 +2747,7 @@ void test_dealer_request_dontwait_multipart_hwm_mid_record_rollback ()
     zlink_monitor_status_t st_post_probe;
     memset (&st_post_probe, 0, sizeof (st_post_probe));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_monitor_status (g_monitor, &st_post_probe));
-    printf ("multipart_rollback: filled_b=%zu drained_b=%zu oversize_count=%llu\n", filled_b,
-            drained_b,
+    printf ("multipart_rollback: filled_b=%zu oversize_count=%llu\n", filled_b,
             static_cast<unsigned long long> (st_post_probe.oversize_message_admission_count));
     fflush (stdout);
     TEST_ASSERT_EQUAL_UINT64_MESSAGE (

@@ -98,11 +98,8 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         ZLinkAutomaticFanoutSubscriberRuntime
     > AutomaticFanoutSubscriberRuntimes { get; } = [];
 
-    public Dictionary<
-        ZLinkChannelName,
-        ZLinkChannelRuntimeBundle
-    > ClientServerClientBundles { get; } = [];
-
+    // Written only by the state factory before the runtime publishes Running;
+    // read-only afterwards, so message paths read it without a lane turn.
     public Dictionary<
         ZLinkChannelName,
         ZLinkClientServerClientRuntime
@@ -251,7 +248,6 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
                 new RuntimeResources(
                     SpotNodes.Values.ToArray(),
                     StreamNodes.Values.ToArray(),
-                    ClientServerClientBundles.Values.ToArray(),
                     ClientServerClientRuntimes.Values.ToArray(),
                     ClientServerServerBundles.Values.ToArray(),
                     PublisherBundles.Values.ToArray(),
@@ -291,9 +287,6 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         foreach (var stream in resources.StreamNodes)
             await CaptureAsync(() => DisposeSafelyAsync(() => stream.DisposeAsync(forceStopToken)))
                 .ConfigureAwait(false);
-
-        foreach (var bundle in resources.ClientServerClientBundles)
-            await CaptureAsync(() => DisposeSafelyAsync(bundle.DisposeAsync)).ConfigureAwait(false);
 
         foreach (var runtime in resources.ClientServerClientRuntimes)
             await CaptureAsync(() => DisposeSafelyAsync(runtime.DisposeAsync))
@@ -380,7 +373,6 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
     private sealed record RuntimeResources(
         ZLinkSpotNodeRuntime[] SpotNodes,
         ZLinkStreamNodeRuntime[] StreamNodes,
-        ZLinkChannelRuntimeBundle[] ClientServerClientBundles,
         ZLinkClientServerClientRuntime[] ClientServerClientRuntimes,
         ZLinkChannelRuntimeBundle[] ClientServerServerBundles,
         ZLinkChannelRuntimeBundle[] PublisherBundles,

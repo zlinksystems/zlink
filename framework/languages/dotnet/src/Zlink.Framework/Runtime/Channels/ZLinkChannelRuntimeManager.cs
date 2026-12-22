@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
@@ -8,10 +9,50 @@ internal sealed class ZLinkChannelRuntimeManager(
     ZLinkFrameworkRegistration registration,
     ZLinkChannelReceiveLoop receiveLoop,
     ZLinkFanoutRuntimeService fanoutRuntime,
-    Func<ZLinkMessageFlowTracer>? outboundFlow = null
+    Func<ZLinkMessageFlowTracer>? outboundFlow = null,
+    ILoggerFactory? loggerFactory = null,
+    ZLinkDispatchErrorReporter? dispatchErrors = null
 )
 {
     private readonly ZLinkChannelBundleFactory _bundleFactory = new(registration);
+
+    internal void LowerClientServerReplySendTimeout(
+        ZLinkFrameworkComponentState? state,
+        TimeSpan remaining
+    )
+    {
+        if (state is null)
+            return;
+        foreach (var bundle in state.ClientServerServerBundles.Values)
+            LowerClientServerReplySendTimeout((IRouterSocket)bundle.Socket, remaining);
+    }
+
+    internal static void LowerClientServerReplySendTimeout(IRouterSocket router, TimeSpan remaining)
+    {
+        ArgumentNullException.ThrowIfNull(router);
+        var options = router.Options;
+        var target = remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+        var current = options.SendTimeout;
+        if (current is null || current < TimeSpan.Zero || current > target)
+            options.SendTimeout = target;
+    }
+
+    internal static void DisableClientServerReplyWait(IRouterSocket router)
+    {
+        try
+        {
+            LowerClientServerReplySendTimeout(router, TimeSpan.Zero);
+        }
+        catch (ObjectDisposedException) { }
+    }
+
+    internal void DisableClientServerReplyWait(ZLinkFrameworkComponentState? state)
+    {
+        if (state is null)
+            return;
+        foreach (var bundle in state.ClientServerServerBundles.Values)
+            DisableClientServerReplyWait((IRouterSocket)bundle.Socket);
+    }
 
     public ZLinkChannelRuntimeBundle GetPublisherBundle(
         ZLinkFrameworkComponentState state,
@@ -39,55 +80,19 @@ internal sealed class ZLinkChannelRuntimeManager(
             .GetResult();
     }
 
-    public ZLinkChannelRuntimeBundle GetClientServerClientBundle(
-        ZLinkFrameworkComponentState state,
-        string channelName
-    )
-    {
-        return state
-            .RunStateAsync(() =>
-            {
-                if (state.ClientServerClientBundles.TryGetValue(channelName, out var bundle))
-                    return bundle;
-                if (
-                    !registration.Channels.TryGetValue(channelName, out var channel)
-                    || !channel.HasClientServerClient
-                )
-                    throw new ZLinkConfigurationException(
-                        $"ClientServer client channel '{channelName}' is not registered."
-                    );
-                throw new ZLinkConfigurationException(
-                    $"ClientServer client channel '{channelName}' is not initialized."
-                );
-            })
-            .GetAwaiter()
-            .GetResult();
-    }
-
     public ZLinkClientServerClientRuntime GetClientServerClientRuntime(
         ZLinkFrameworkComponentState state,
         string channelName
     )
     {
-        return state
-            .RunStateAsync(
-                static lookup =>
-                {
-                    if (
-                        lookup.State.ClientServerClientRuntimes.TryGetValue(
-                            lookup.ChannelName,
-                            out var runtime
-                        )
-                    )
-                        return runtime;
-                    throw new ZLinkConfigurationException(
-                        $"ClientServer client channel '{lookup.ChannelName}' is not initialized."
-                    );
-                },
-                (State: state, ChannelName: channelName)
-            )
-            .GetAwaiter()
-            .GetResult();
+        // ClientServerClientRuntimes is populated once during startup before Running
+        // is published and is read-only afterwards, so message paths read it directly
+        // without entering state._lane (spec 01 §10.1 / 03-client-server-channel §7).
+        if (state.ClientServerClientRuntimes.TryGetValue(channelName, out var runtime))
+            return runtime;
+        throw new ZLinkConfigurationException(
+            $"ClientServer client channel '{channelName}' is not initialized."
+        );
     }
 
     public async ValueTask InitializeInboundChannelsAsync(ZLinkFrameworkComponentState state)
@@ -207,23 +212,24 @@ internal sealed class ZLinkChannelRuntimeManager(
                 var channel = entry.Value;
                 var runtime = new ZLinkClientServerClientRuntime(
                     entry.Key,
-                    backendAdapterFactory.CreateMonitoringAdapter(),
                     state.Context,
                     channel.Client!.SocketConfig,
                     state.StopTokenSource.Token,
                     state.ErrorSink,
                     state.TaskRunner,
                     outboundFlow?.Invoke(),
-                    registration.TimeProvider
+                    registration.TimeProvider,
+                    loggerFactory?.CreateLogger<ZLinkClientServerClientRuntime>(),
+                    dispatchErrors
                 );
-                // The lane turn registers the runtime and reads the local server.
+                // Always register same-process server info so loopback manual endpoint merge
+                // works with or without Location Store; connectByDefault is true only without Store.
                 var localServer = AwaitStateLane(
                     state.RunStateAsync(() =>
                     {
                         state.ClientServerClientRuntimes.Add(entry.Key, runtime);
                         return
-                            !registration.Locations.Enabled
-                            && channel.HasClientServerServer
+                            channel.HasClientServerServer
                             && state.ClientServerServerBundles.TryGetValue(
                                 entry.Key,
                                 out var server
@@ -235,11 +241,16 @@ internal sealed class ZLinkChannelRuntimeManager(
                             : null;
                     })
                 );
+                if (localServer is not null)
+                    await runtime
+                        .SetLocalServerAsync(
+                            localServer,
+                            connectByDefault: !registration.Locations.Enabled
+                        )
+                        .ConfigureAwait(false);
                 runtime.OwnManualConnectionAttachment(
                     channel.Client.ManualConnections.Attach(runtime.AddManual, runtime.RemoveManual)
                 );
-                if (localServer is not null)
-                    await runtime.AddLocalAsync(localServer).ConfigureAwait(false);
             }
 
             if (entry.Value.Publisher is null)

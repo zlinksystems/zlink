@@ -12,6 +12,7 @@ const {
   ZLinkAuthoritySpotRouteResolver
 } = require('../../packages/framework/dist/runtime/locations/resolvers');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
+const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 
 for (const count of [0, 32, 2048]) {
   test(`idle_authority_reads_do_not_scale_after_startup_recovery/${count}`, async (t) => {
@@ -178,7 +179,9 @@ for (const count of [0, 32, 2048]) {
         this.context = context;
       }
     }
-    const builder = nestjs.zlinkFramework().addLocationStore(provider);
+    const builder = nestjs.zlinkFramework()
+      .addLocationStore(provider)
+      .addRelocationStore(new MemoryRelocationStore());
     builder.configureLocations().ownerLeaseFencingMarginMs(1).pollingIntervalMs(10);
     builder
       .addRouteMesh('play')

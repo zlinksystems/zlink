@@ -113,8 +113,7 @@ public sealed class ServiceWireV1ProtoTests
         var context = contextDocument.RootElement;
         var validatorContext = new ValidatorContext
         {
-            FrameCount = frames.Length,
-            PayloadBytes = frames.Length > 1 ? frames[1].Length / 2 : null,
+            PayloadBytes = frames.Length > 1 ? frames[1].Length / 2 : 0,
             MaxPayloadBytes = context.TryGetProperty("maxPayloadBytes", out var maximum)
                 ? maximum.GetInt64()
                 : null,
@@ -700,23 +699,23 @@ public sealed class ServiceWireV1ProtoTests
         // NodeSend metadata is an in-head message, and the descriptor names the raw frame.
         var expected = Convert.FromHexString("8201140a080a060a016112016212080a01501203782f79");
         var payload = new byte[] { 0x5a };
-        using var head = Message.From(expected);
-        using var body = Message.From(payload);
-        Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([head, body], out var record));
-        var outgoing = ZLinkServiceWireCodec.EncodeApplicationFrames(
-            record,
-            body.AsReadOnlyMemory()
-        );
+        using var frame = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, expected, payload);
+        Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([frame], out var record));
+        var outgoing = ZLinkServiceWireCodec.EncodeApplicationFrames(record, payload);
         Assert.Equal(expected, outgoing[0].ToArray());
         Assert.Equal(payload, outgoing[1].ToArray());
-        using var truncatedDescriptor = Message.From(expected.AsSpan(0, expected.Length - 1));
-        Assert.False(
-            ZLinkManagedMeshNode.TryDecodeIngressRecord([truncatedDescriptor, body], out _)
+        using var truncatedDescriptor = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            expected.AsSpan(0, expected.Length - 1),
+            payload
         );
-        using var emptyMetadata = Message.From(
-            Convert.FromHexString("82010c0a0012080a01501203782f79")
+        Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([truncatedDescriptor], out _));
+        using var emptyMetadata = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            Convert.FromHexString("82010c0a0012080a01501203782f79"),
+            payload
         );
-        Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([emptyMetadata, body], out _));
+        Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([emptyMetadata], out _));
     }
 
     [Fact]
@@ -740,7 +739,7 @@ public sealed class ServiceWireV1ProtoTests
         );
         Assert.Contains("(payload-frame-size)", overflow.Message);
         Assert.False(
-            ZLinkServiceWireCodec.TryDecodeServiceRecord(head, 2, out _, out _, beyondAbsoluteLimit)
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(head, out _, out _, beyondAbsoluteLimit)
         );
 
         wire.NodeSend.Metadata = new MetadataFrame
@@ -773,25 +772,14 @@ public sealed class ServiceWireV1ProtoTests
         var wire = ServiceRecord.Parser.ParseFrom(header);
         var validation = ServiceWireValidator.Validate(
             wire,
-            new ValidatorContext
-            {
-                FrameCount = 2,
-                PayloadBytes = length,
-                MaxPayloadBytes = maximum,
-            }
+            new ValidatorContext { PayloadBytes = length, MaxPayloadBytes = maximum }
         );
 
         if (accepted)
         {
             Assert.Null(validation);
-            using var receivedHead = Message.From(header);
-            using var receivedBody = Message.From(body);
-            Assert.True(
-                ZLinkManagedMeshNode.TryDecodeIngressRecord(
-                    [receivedHead, receivedBody],
-                    out var decoded
-                )
-            );
+            using var frame = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, header, body);
+            Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([frame], out var decoded));
             var outgoing = ZLinkServiceWireCodec.EncodeApplicationFrames(decoded, body, maximum);
             Assert.Equal(2, outgoing.Length);
             Assert.Equal(header, outgoing[0].ToArray());
@@ -811,7 +799,7 @@ public sealed class ServiceWireV1ProtoTests
     [InlineData(65_536)]
     [InlineData(1_048_576)]
     [InlineData(16_777_216)]
-    public void V2_application_payload_preserves_independent_large_raw_frames(int length)
+    public void V2_application_payload_preserves_large_raw_payloads(int length)
     {
         using var fixture = ReadGolden("protobuf-operation-boundaries-v2");
         var vector = fixture
@@ -822,22 +810,14 @@ public sealed class ServiceWireV1ProtoTests
         var expected = new byte[length];
         expected.AsSpan().Fill(0xa5);
         var wire = ServiceRecord.Parser.ParseFrom(head);
-        using var receivedHead = Message.From(head);
-        using var receivedPayload = Message.From(expected);
-        Assert.True(
-            ZLinkManagedMeshNode.TryDecodeIngressRecord(
-                [receivedHead, receivedPayload],
-                out var incoming
-            )
-        );
+        using var frame = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, head, expected);
+        Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([frame], out var incoming));
         Assert.Equal(wire, incoming);
-        var outgoing = ZLinkServiceWireCodec.EncodeApplicationFrames(
-            incoming,
-            receivedPayload.AsReadOnlyMemory()
-        );
-        Assert.Equal(2, outgoing.Length);
-        Assert.Equal(head, outgoing[0].ToArray());
-        Assert.True(outgoing[1].Span.SequenceEqual(expected));
+        var outgoing = ZLinkServiceWireCodec.EncodeApplicationFrames(incoming, expected);
+        using var encoded = ZLinkRecordCodec.EncodeService(outgoing);
+        Assert.True(ZLinkRecordCodec.TryRead([encoded], ZLinkRecordKind.Service, out var view));
+        Assert.True(view.Head.SequenceEqual(head));
+        Assert.True(view.Payload.SequenceEqual(expected));
     }
 
     [Fact]

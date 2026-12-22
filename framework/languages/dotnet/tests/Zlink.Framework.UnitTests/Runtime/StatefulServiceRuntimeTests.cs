@@ -86,7 +86,7 @@ public sealed partial class StatefulServiceRuntimeTests
             Pb.FrameworkErrorCode.Unspecified,
             completion
         );
-        using var frame = Message.From(replyFrame);
+        using var frame = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, replyFrame);
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeCreationReply(
                 [frame],
@@ -245,7 +245,6 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 encoded,
-                2,
                 out var wire,
                 out var error,
                 payloadBytes: 8
@@ -270,7 +269,6 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.False(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 invalidRouteKind,
-                2,
                 out _,
                 out var routeKindError,
                 payloadBytes: 8
@@ -281,7 +279,6 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.False(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 [.. encoded, 0],
-                2,
                 out _,
                 out var trailingError,
                 payloadBytes: 8
@@ -356,7 +353,7 @@ public sealed partial class StatefulServiceRuntimeTests
             Pb.FrameworkErrorCode.Unspecified,
             new UserSpotCreateCompletion(UserSpotCreateResult.Created, spotId, 19)
         );
-        using var createReplyFrame = Message.From(createReply);
+        using var createReplyFrame = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, createReply);
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeCreationReply(
                 [createReplyFrame],
@@ -381,7 +378,7 @@ public sealed partial class StatefulServiceRuntimeTests
             Pb.FrameworkErrorCode.Unspecified,
             new UserSpotCloseCompletion(true)
         );
-        using var closeReplyFrame = Message.From(closeReply);
+        using var closeReplyFrame = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, closeReply);
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeCreationReply(
                 [closeReplyFrame],
@@ -438,7 +435,6 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 spot,
-                2,
                 out var spotWire,
                 out var spotError,
                 2
@@ -484,7 +480,6 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 actorBytes,
-                2,
                 out var actorWire,
                 out var actorError,
                 2
@@ -505,7 +500,6 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 forwardedHead,
-                2,
                 out var forwardedWire,
                 out _,
                 2
@@ -526,7 +520,6 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.False(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 actorWire.ToByteArray(),
-                2,
                 out _,
                 out var zeroLeaseError,
                 2
@@ -4326,13 +4319,14 @@ public sealed partial class StatefulServiceRuntimeTests
             )
             // Protobuf field 21 with an empty SpotSend body.
             : Convert.FromHexString("AA0100");
-        using var record = Message.From(unadmittedRecord);
+        using var record = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, unadmittedRecord);
         await peer.Send(node.RoutingId).Message(record).Async(CancellationToken.None).Admitted;
 
         // Admission is an ordered barrier after the unadmitted record. The
         // application header above is deliberately incomplete: admission must
         // fence it before application validation can report a protocol error.
-        using var admit = Message.From(
+        using var admit = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
             ZLinkServiceWireCodec.EncodeRouteAdmission(
                 WireCommand.Admit,
                 "mesh",
@@ -4348,7 +4342,8 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(0UL, monitor.Status().ProtocolErrors);
         Assert.Equal(0UL, node.Status().PendingApplicationMessages);
 
-        using var invalidAdmittedRecord = Message.From(
+        using var invalidAdmittedRecord = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
             infrastructure
                 ? ZLinkServiceWireCodec.EncodeRouteAdmission(
                     WireCommand.Update,
@@ -4559,8 +4554,7 @@ public sealed partial class StatefulServiceRuntimeTests
         using var received = await ReceiveRouterRequestAsync(target);
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                Assert.Single(received.Parts).AsReadOnlySpan(),
-                1,
+                RawMeshPeerAdmission.ServiceHead(received.Parts),
                 out var wire,
                 out _
             )
@@ -4583,13 +4577,22 @@ public sealed partial class StatefulServiceRuntimeTests
                     new ReadOnlyMemory<byte>[] { new byte[] { 9 } }
                 )
             );
-            received.Reply().Messages([terminal, payload]).Submit();
+            using var record = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                terminal.AsReadOnlySpan(),
+                payload.AsReadOnlySpan()
+            );
+            received.Reply().Message(record).Submit();
             var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => completion);
             Assert.Equal(ZLinkFrameworkErrorKind.ProtocolError, error.Kind);
         }
         else
         {
-            received.Reply().Message(terminal).Submit();
+            using var record = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                terminal.AsReadOnlySpan()
+            );
+            received.Reply().Message(record).Submit();
             await completion;
         }
     }
@@ -5067,10 +5070,14 @@ public sealed partial class StatefulServiceRuntimeTests
                     application.Length
                 )
             );
-            using var body = Message.From(application);
+            using var record = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                head.AsReadOnlySpan(),
+                application
+            );
             var submitted = socket
                 .Request(target.RoutingId)
-                .Messages([head, body])
+                .Message(record)
                 .Timeout(TimeSpan.FromMilliseconds(500))
                 .Async();
             await submitted.Admitted;
@@ -5099,11 +5106,14 @@ public sealed partial class StatefulServiceRuntimeTests
                     application.Length
                 )
             );
-            using var body = Message.From(application);
+            using var record = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                head.AsReadOnlySpan(),
+                application
+            );
             var reply = await socket
                 .Request(target.RoutingId)
-                .Message(head)
-                .Message(body)
+                .Message(record)
                 .Timeout(TimeSpan.FromSeconds(5))
                 .Async()
                 .Reply;
@@ -5133,12 +5143,12 @@ public sealed partial class StatefulServiceRuntimeTests
                 application.Length
             )
         );
-        using var activationBody = Message.From(application);
-        var submission = socket
-            .Send(target.RoutingId)
-            .Message(activationHeader)
-            .Message(activationBody)
-            .Async();
+        using var activationRecord = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            activationHeader.AsReadOnlySpan(),
+            application
+        );
+        var submission = socket.Send(target.RoutingId).Message(activationRecord).Async();
         Assert.Equal(SubmitResult.Ok, submission.Result);
         await submission.EnsureAcceptedAsync();
         await WaitUntilAsync(() => recorder.Count == 1);
@@ -5792,7 +5802,8 @@ public sealed partial class StatefulServiceRuntimeTests
         var replyToken = Assert.IsType<ReplyToken>(request.ReplyToken);
         var protocolErrors = monitor.Status().ProtocolErrors;
         using (
-            var rawReply = Message.From(
+            var rawReply = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
                 rawTerminal
                     ?? ZLinkServiceWireCodec.EncodeInstanceSpotReply(
                         operationId.Low,
@@ -5810,14 +5821,12 @@ public sealed partial class StatefulServiceRuntimeTests
             record => record.Kind == MeshRecordKind.Completion && record.OperationId == operationId
         );
 
-        using var reply = Message.From(nativeTerminal);
-        if (nativeApplicationPayload is not null)
-        {
-            using var payload = Message.From(nativeApplicationPayload);
-            target.Reply(sourceRid, replyToken).Messages([reply, payload]).Submit();
-        }
-        else
-            target.Reply(sourceRid, replyToken).Message(reply).Submit();
+        using var reply = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            nativeTerminal,
+            nativeApplicationPayload
+        );
+        target.Reply(sourceRid, replyToken).Message(reply).Submit();
         var completion = DrainCompletion(source, operationId);
         ZLinkMessageParts.DisposeAll(completion.Parts);
         return completion.Record;
@@ -5842,7 +5851,7 @@ public sealed partial class StatefulServiceRuntimeTests
         {
             Assert.True(
                 ZLinkServiceWireCodec.TryDecodeRouteAdmission(
-                    sourceHello.FirstPart().AsReadOnlyMemory().Span,
+                    RawMeshPeerAdmission.ServiceHead(sourceHello.Parts),
                     out var command,
                     out _,
                     out _
@@ -5850,7 +5859,8 @@ public sealed partial class StatefulServiceRuntimeTests
             );
             Assert.Equal(WireCommand.Hello, command);
         }
-        using var targetHello = Message.From(
+        using var targetHello = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
             ZLinkServiceWireCodec.EncodeRouteAdmission(
                 WireCommand.Admit,
                 "mesh",

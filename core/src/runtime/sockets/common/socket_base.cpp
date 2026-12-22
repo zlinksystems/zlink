@@ -126,6 +126,15 @@ zlink::socket_base_t::socket_base_t (ctx_t *parent_, uint32_t tid_, int sid_) :
     _local_peer_weight (100),
     _ready_count1_completion_pipes (NULL),
     _public_part_receive_delivery_hold_active (false),
+    _private_inbound_possible (false),
+#ifdef ZLINK_BUILD_TESTS
+    _test_public_part_delivery_hold_begin_count (0),
+    _test_reclassify_application_head_count (0),
+    _test_admit_send_parts_scoped_count (0),
+    _test_send_attempt_part_copy_count (0),
+    _test_complete_record_fast_count (0),
+    _test_received_source_pipe_pin_count (0),
+#endif
     _public_part_receive_delivery_hold_pipe (NULL),
     _public_part_receive_delivery_hold_key (0, 0),
     _local_receive_flow_state (flow_state::receive_flow_running),
@@ -293,7 +302,6 @@ void zlink::socket_base_t::apply_physical_auto_hwm_plan (
             if (!pipe
                 || pipe->get_transport_lane () == transport_lane_completion)
                 continue;
-            pipe->apply_physical_queue_hwm_plan ();
             const uint64_t send = pipe->planned_out_hwm ();
             const uint64_t receive = pipe->planned_in_hwm ();
             planned_send = std::max (planned_send, send);
@@ -354,9 +362,6 @@ void zlink::socket_base_t::apply_extended_auto_hwm_plan (
 {
     if (!pipe_)
         return;
-    //  Only the attaching pipe can have a new target: the extension leaves
-    //  every other direction's published target untouched.
-    pipe_->apply_physical_queue_hwm_plan ();
 
     scoped_lock_t auto_hwm_lock (_auto_hwm_sync);
     _auto_hwm_context_plan = context_;

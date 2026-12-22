@@ -621,3 +621,50 @@ bool zlink::router_t::xsend_writable_target_for_pipe (
                                 target_rid_out_);
     return true;
 }
+
+bool zlink::router_t::xtry_send_complete_record (
+  const zlink_routing_id_t *target_rid_,
+  pipe_t *selected_pipe_,
+  msg_t *parts_,
+  size_t part_count_)
+{
+    if (!target_rid_ || selected_pipe_ || !parts_ || part_count_ < 2
+        || _more_out || _current_out)
+        return false;
+
+    out_pipe_t *const out_pipe = lookup_out_pipe (
+      blob_t (const_cast<unsigned char *> (target_rid_->data),
+              target_rid_->size, zlink::reference_tag_t ()));
+    if (!out_pipe || !out_pipe->pipe || !out_pipe->active
+        || out_pipe->weight == 0)
+        return false;
+
+    pipe_t *const pipe = out_pipe->pipe;
+    // Match 07-router §10.1: only commit on the selected route binding.
+    // Standby/demoted pipes keep synthetic internal keys with token == 0.
+    if (!is_selected_pipe (pipe))
+        return false;
+    if (pipe->get_transport_pair_id () != 0
+        && (pipe->get_transport_pair_generation () == 0
+            || !transport_pair_application_ready (pipe)))
+        return false;
+
+    // Stamp transport_connection_id on every part just as xsend_routed and
+    // send_with_observer do, so session_base_t::pull_msg drops stale frames
+    // after a transport reconnect (session_base_pipe_io.cpp:19-28).
+    const uint64_t connection_id = pipe->get_transport_connection_id ();
+    for (size_t i = 0; i != part_count_; ++i)
+        parts_[i].set_transport_connection_id (connection_id);
+
+    if (!pipe->try_write_complete_record_and_flush (parts_, part_count_)) {
+        for (size_t i = 0; i != part_count_; ++i)
+            parts_[i].set_transport_connection_id (0);
+        return false;
+    }
+
+    for (size_t i = 0; i != part_count_; ++i) {
+        const int rc = parts_[i].init ();
+        errno_assert (rc == 0);
+    }
+    return true;
+}

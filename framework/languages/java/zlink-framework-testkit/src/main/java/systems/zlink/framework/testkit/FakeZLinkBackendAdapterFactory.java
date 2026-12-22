@@ -951,6 +951,7 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         private String inprocEndpoint;
         private long maxMessageSize;
         private int peerWeight = 100;
+        private Duration sendTimeout = Duration.ofSeconds(1);
 
         FakeRouterSocket(List<String> calls, String name) {
             super(calls, name);
@@ -1098,6 +1099,17 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         public void setPeerWeight(int weight) {
             peerWeight = weight;
             record("setPeerWeight." + weight);
+        }
+
+        @Override
+        public Duration sendTimeout() {
+            return sendTimeout;
+        }
+
+        @Override
+        public void setSendTimeout(Duration timeout) {
+            sendTimeout = timeout;
+            record("setSendTimeout." + timeout.toMillis());
         }
 
         @Override

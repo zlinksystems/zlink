@@ -1,3 +1,4 @@
+const { channelRecord, channelFields } = require('./helpers/framework-record');
 const { createPublisherRuntime } = require('./fixtures/publisher-runtime');
 'use strict';
 
@@ -699,11 +700,11 @@ test('channel request completion owner records one terminal for failure, cancell
     {
       expected: 'failed',
       sockets: {
-        async awaitClientDealerForOutbound() {
-          return undefined;
-        },
-        hasKnownClientServerTargets() {
-          return false;
+        clientDealerForOutbound() {
+          throw new framework.ZLinkFrameworkException(
+            framework.ZLinkFrameworkErrorKind.Unavailable,
+            'no ready target'
+          );
         }
       }
     },
@@ -711,39 +712,30 @@ test('channel request completion owner records one terminal for failure, cancell
       expected: 'cancelled',
       signal: AbortSignal.abort(new Error('cancelled')),
       sockets: {
-        async awaitClientDealerForOutbound() {
-          throw new Error('must not await');
-        },
-        hasKnownClientServerTargets() {
-          return false;
+        clientDealerForOutbound() {
+          throw new Error('must not request');
         }
       }
     },
     {
       expected: 'failed',
       sockets: {
-        async awaitClientDealerForOutbound() {
+        clientDealerForOutbound() {
           throw new framework.ZLinkFrameworkException(
             framework.ZLinkFrameworkErrorKind.DeadlineExceeded,
             'request deadline'
           );
-        },
-        hasKnownClientServerTargets() {
-          return true;
         }
       }
     },
     {
       expected: 'shutdown',
       sockets: {
-        async awaitClientDealerForOutbound() {
+        clientDealerForOutbound() {
           throw new framework.ZLinkFrameworkException(
             framework.ZLinkFrameworkErrorKind.ShuttingDown,
             'runtime shutdown'
           );
-        },
-        hasKnownClientServerTargets() {
-          return false;
         }
       }
     }
@@ -775,27 +767,28 @@ test('channel request completion owner records one terminal for failure, cancell
 test('channel request completion owner records success and in-flight cancellation once', async () => {
   const successEvents = [];
   const successDealer = {
-    request: physicalFlowRequest(async function(parts) {
+    submitRequest(payload) {
+      const parts = Array.isArray(payload) ? payload : [payload];
       const messages = parts.map((part) =>
         typeof part.data === 'function' ? part : bindingMessage(part)
       );
-      const header = channelEnvelope.decodeChannelHeader(messages);
+      const header = channelEnvelope.decodeChannelHeader(messages, true, true);
       channelEnvelope.closeMessages(parts);
-      return channelEnvelope
-        .encodeChannelReplyParts(header, { ok: true })
-        .map((part) => (typeof part.data === 'function' ? part : bindingMessage(part)));
-    })
+      return {
+        result: 0,
+        admitted: Promise.resolve(),
+        reply: Promise.resolve(
+          channelEnvelope
+            .encodeChannelReplyParts(header, { ok: true }, undefined, 'record')
+            .map((part) => (typeof part.data === 'function' ? part : bindingMessage(part)))
+        )
+      };
+    }
   };
   const success = new ZLinkChannelOutboundOperations(
     {
-      async awaitClientDealerForOutbound() {
+      clientDealerForOutbound() {
         return successDealer;
-      },
-      hasKnownClientServerTargets() {
-        return true;
-      },
-      selectedClientServerRid() {
-        return 'server-1';
       }
     },
     undefined,
@@ -823,21 +816,20 @@ test('channel request completion owner records success and in-flight cancellatio
   const cancelledEvents = [];
   const controller = new AbortController();
   const pendingDealer = {
-    request: physicalFlowRequest(function(parts) {
+    submitRequest(payload) {
+      const parts = Array.isArray(payload) ? payload : [payload];
       channelEnvelope.closeMessages(parts);
-      return new Promise(() => {});
-    })
+      return {
+        result: 0,
+        admitted: Promise.resolve(),
+        reply: new Promise(() => {})
+      };
+    }
   };
   const pending = new ZLinkChannelOutboundOperations(
     {
-      async awaitClientDealerForOutbound() {
+      clientDealerForOutbound() {
         return pendingDealer;
-      },
-      hasKnownClientServerTargets() {
-        return true;
-      },
-      selectedClientServerRid() {
-        return 'server-2';
       }
     },
     undefined,
@@ -1642,16 +1634,14 @@ function makeDispatchErrorReporter(mode = 'errors') {
 }
 
 function malformedEnvelopeParts(headerFields) {
-  return [
-    bindingMessage(encodeChannelHeader({
-      channelName: 'api',
-      messageName: 'EchoRequest',
-      contentType: 'application/json',
-      metadata: {},
-      ...headerFields
-    })),
-    bindingMessage('{}')
-  ];
+  const head = encodeChannelHeader({
+    channelName: 'api',
+    messageName: 'EchoRequest',
+    contentType: 'application/json',
+    metadata: {},
+    ...headerFields
+  });
+  return channelRecord([head, '{}']).map(bindingMessage);
 }
 
 test('MFLOW-MAL malformed request envelope replies protocol error and records invalid_frame/reply_error', async () => {
@@ -1692,7 +1682,7 @@ test('MFLOW-MAL malformed request envelope replies protocol error and records in
   );
 
   assert.equal(replies.length >= 1, true);
-  const replyHeader = decodeProtobufChannelHeader(Buffer.from(replies[0]));
+  const replyHeader = decodeProtobufChannelHeader(channelFields(replies)[0]);
   assert.equal(replyHeader.kind, 5);
   assert.equal(replyHeader.errorCode, 'protocol_error'); // ProtocolError
   assert.equal(replyHeader.correlationId, 'corr-malformed');
@@ -1784,4 +1774,3 @@ function physicalFlowRequest(work) {
   return entry.promise;
  };
 }
-

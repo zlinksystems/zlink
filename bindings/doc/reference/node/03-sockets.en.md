@@ -74,6 +74,8 @@ socket.options.submitRetryMode = SubmitRetryMode.LocalFailure;
 | `ipv6` | `boolean` | whether the socket accepts IPv6 connections |
 | `tcpNoDelay` | `boolean` | disables Nagle's algorithm when `true` |
 | `tcpKeepalive` | `number`, -1/0/1 | OS TCP keepalive mode |
+| `tcpKeepaliveIdle` / `tcpKeepaliveInterval` / `tcpKeepaliveCount` | `number`, -1 or >= 0 | TCP keepalive idle (s) / probe interval (s) / probe count |
+| `tcpMaxrt` | `number`, ms (>= 0) | TCP maximum retransmit timeout; `0` uses the OS default |
 | `maxMsgSize` | `bigint` | maximum size in bytes of a single accepted message; `-1n` means no limit |
 | `lastEndpoint` | `string`, read-only | the concrete resolved bind address |
 | `backlog` | `number` | pending-connection queue length for a listening socket |
@@ -88,7 +90,7 @@ socket.options.submitRetryMode = SubmitRetryMode.LocalFailure;
 | --- | --- | --- |
 | `DealerSocketOptions` | `probe` (`boolean`) | sends an empty probe on connect |
 | | `requestTimeout` (`number`, ms) | request timeout |
-| | `peerWeight` (`number`, 0-100) | load-balancing weight |
+| | `peerWeight` (`number`, 0-10000) | load-balancing weight |
 | `RouterSocketOptions` | `mandatory` (`boolean`) | error instead of silent drop on an unknown route |
 | | `handover` (`boolean`) | convenience wrapper over `ridDuplicatePolicy` |
 | | `probe` (`boolean`) | sends an empty probe on connect |

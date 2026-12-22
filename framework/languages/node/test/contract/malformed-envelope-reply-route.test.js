@@ -1,3 +1,4 @@
+const { channelRecord, channelFields } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs');
@@ -26,7 +27,9 @@ for (const [id, request, header, action] of rows) {
         let fixtureHeader;
         try { fixtureHeader = JSON.parse(header); } catch { fixtureHeader = {}; }
         const headerBytes = encodeFixtureHeader(id, fixtureHeader);
-        const parts = [headerBytes, Buffer.from('request')].map((value) => ({ data: () => Buffer.from(value), close() {} }));
+        const fields = [headerBytes, Buffer.from('request')];
+        const clientServer = surface === 'channel' && !mesh;
+        const parts = (clientServer ? channelRecord(fields) : fields).map((value) => ({ data: () => Buffer.from(value), close() {} }));
         const transportRequest = request === 'true';
         if (mesh) {
           await dispatcher.dispatchMesh({
@@ -47,7 +50,8 @@ for (const [id, request, header, action] of rows) {
         const expectReply = action === 'reply_error' && id !== 'correlation-control';
         assert.equal(replies.length, expectReply ? 1 : 0);
         if (replies.length) {
-          const result = decodeChannelHeader(Buffer.from(replies[0][0]));
+          const replyFields = clientServer ? channelFields(replies[0]) : replies[0];
+          const result = decodeChannelHeader(Buffer.from(replyFields[0]));
           assert.equal(result.kind, 5);
           assert.equal(result.errorCode, id === 'content-type' ? 'not_found' : 'protocol_error');
           assert.equal(result.correlationId, fixtureHeader.correlationId);

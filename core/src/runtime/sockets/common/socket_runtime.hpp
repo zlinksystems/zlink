@@ -205,10 +205,16 @@ struct socket_endpoint_runtime_t
     socket_inprocs_t inprocs;
     attached_pipes_t attached_pipes;
     zlink_routing_id_t last_recv_source_rid;
+    uint8_t last_recv_source_rid_dirty_size;
     bool last_recv_source_rid_valid;
     std::string last_endpoint;
 
-    socket_endpoint_runtime_t () : last_recv_source_rid (), last_recv_source_rid_valid (false) {}
+    socket_endpoint_runtime_t () :
+        last_recv_source_rid (),
+        last_recv_source_rid_dirty_size (0),
+        last_recv_source_rid_valid (false)
+    {
+    }
 
     void attach_pipe (pipe_t *pipe_);
     void detach_pipe (pipe_t *pipe_);
@@ -247,13 +253,25 @@ class socket_command_runtime_t
     socket_command_runtime_t () : last_command_tsc (0), recv_ticks (0) {}
 
     bool should_skip_throttled_command_poll (uint64_t tsc_);
-    bool should_poll_commands_after_recv (int inbound_poll_rate_);
+    // C2 receive-turn counter: updated only by the receive-turn owner, so no
+    // locked RMW is needed. Kept atomic with relaxed operations because
+    // should_block_on_recv() / reset_recv_ticks() also access it around wait
+    // transitions.
+    bool tick_recv_in_turn (int inbound_poll_rate_)
+    {
+        const int ticks = recv_ticks.load (std::memory_order_relaxed) + 1;
+        if (ticks >= inbound_poll_rate_) {
+            recv_ticks.store (0, std::memory_order_relaxed);
+            return true;
+        }
+        recv_ticks.store (ticks, std::memory_order_relaxed);
+        return false;
+    }
     void reset_recv_ticks ();
     bool should_block_on_recv () const;
 
   private:
     uint64_t last_command_tsc;
-    // A C3 scheduling hint sampled before entering a receive turn.
     std::atomic<int> recv_ticks;
 };
 

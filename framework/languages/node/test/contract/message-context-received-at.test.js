@@ -96,15 +96,20 @@ test('remote channel receipt keeps the injected time while waiting in the dispat
     undefined,
     undefined,
     {
-      submitPreAdmitted(operation) {
+      enqueue(item) {
         queuedOperation = async () => {
           try {
-            dispatchDone.resolve(await operation());
+            const value = await item.run();
+            item.finish(value === true);
+            dispatchDone.resolve(value);
           } catch (error) {
+            item.finish(false);
             dispatchDone.reject(error);
             throw error;
           }
         };
+      },
+      waitForIdle() {
         return dispatchDone.promise;
       }
     },

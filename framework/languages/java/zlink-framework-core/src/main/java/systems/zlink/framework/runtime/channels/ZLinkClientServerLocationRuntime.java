@@ -447,24 +447,26 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
         if (cancel) scheduled.cancel(false);
     }
 
-    private CompletionStage<Void> admitTick(
+    CompletionStage<Void> admitTick(
             List<ZLinkChannelRuntime.AutoConnectSurface> surfaces,
             long epoch,
             boolean retryAfterFailure) {
-        CompletableFuture<Void> settlement =
+        TickAdmission admission =
                 inStateLane(
                         () -> {
                             if (!running || lifecycleEpoch != epoch) {
                                 return null;
                             }
                             if (admittedTick != null) {
-                                return admittedTick;
+                                return new TickAdmission(admittedTick, false);
                             }
                             CompletableFuture<Void> next = new CompletableFuture<>();
                             admittedTick = next;
-                            return next;
+                            return new TickAdmission(next, true);
                         });
-        if (settlement == null) return CompletableFuture.completedFuture(null);
+        if (admission == null) return CompletableFuture.completedFuture(null);
+        if (!admission.admitted()) return admission.settlement();
+        CompletableFuture<Void> settlement = admission.settlement();
         try {
             infrastructureExecutor.execute(
                     () -> runAdmittedTick(surfaces, epoch, retryAfterFailure, settlement));
@@ -594,6 +596,8 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
     }
 
     private record PublishedUpdate(String channelName, PublishedServer server) {}
+
+    private record TickAdmission(CompletableFuture<Void> settlement, boolean admitted) {}
 
     private record StartState(boolean started, boolean stopping, long epoch) {
         private static StartState alreadyRunning() {

@@ -104,6 +104,19 @@ if(ZLINK_FRAMEWORK_CPP_EXPECT_LIBUV)
     message(FATAL_ERROR "framework package config lacks libuv dependency")
   endif()
 endif()
+if(ZLINK_FRAMEWORK_CPP_EXPECT_UDP_ISSUER)
+  string(FIND "${framework_config_text}"
+    "find_dependency(zlink_udp_issuer CONFIG)" dependency_pos)
+  if(dependency_pos EQUAL -1)
+    message(FATAL_ERROR "framework package config lacks zlink_udp_issuer dependency")
+  endif()
+elseif(DEFINED ZLINK_FRAMEWORK_CPP_EXPECT_UDP_ISSUER)
+  string(FIND "${framework_config_text}"
+    "find_dependency(zlink_udp_issuer CONFIG)" dependency_pos)
+  if(NOT dependency_pos EQUAL -1)
+    message(FATAL_ERROR "framework package config must not require zlink_udp_issuer")
+  endif()
+endif()
 foreach(forbidden_text IN ITEMS
     "zlink_stream_connector_cppTargets.cmake"
     "find_dependency(msgpack-cxx CONFIG)")
