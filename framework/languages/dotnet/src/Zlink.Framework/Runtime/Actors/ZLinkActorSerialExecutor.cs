@@ -90,13 +90,18 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
         bool countAsPendingRequest = false
     ) => EnterAsync(cancellationToken, countAsPendingRequest, ZLinkSerialWorkLane.Application);
 
-    public ValueTask<Turn> EnterLifecycleAsync(CancellationToken cancellationToken) =>
-        EnterAsync(cancellationToken, false, ZLinkSerialWorkLane.Lifecycle);
+    // A turn that starts an application callback is refused by a pause when it is new, and held
+    // when this mailbox already accepted it. Cleanup and transition turns are never held.
+    public ValueTask<Turn> EnterLifecycleAsync(
+        CancellationToken cancellationToken,
+        bool runsCallback = false
+    ) => EnterAsync(cancellationToken, false, ZLinkSerialWorkLane.Lifecycle, runsCallback);
 
     private ValueTask<Turn> EnterAsync(
         CancellationToken cancellationToken,
         bool countAsPendingRequest,
-        ZLinkSerialWorkLane lane
+        ZLinkSerialWorkLane lane,
+        bool runsLifecycleCallback = false
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -105,10 +110,23 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
                 static entry =>
                 {
                     entry.Owner.EnsureAdmissionOpen();
+                    if (
+                        entry.RunsLifecycleCallback
+                        && ZLinkObjectExecution.RefusesNewOperation(
+                            entry.Owner.ExecutionAllowed?.Invoke()
+                                ?? ZLinkObjectExecutionStatus.Allowed,
+                            entry.Operation
+                        )
+                    )
+                        throw new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.ShuttingDown,
+                            "Actor lifecycle admission is paused."
+                        );
                     return entry.Owner.PostWaiterOnLane(
                         entry.Lane,
                         entry.CancellationToken,
                         entry.CountAsPendingRequest,
+                        runsLifecycleCallback: entry.RunsLifecycleCallback,
                         operation: entry.Operation
                     );
                 },
@@ -117,6 +135,7 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
                     Lane: lane,
                     CancellationToken: cancellationToken,
                     CountAsPendingRequest: countAsPendingRequest,
+                    RunsLifecycleCallback: runsLifecycleCallback,
                     // Another caller may run this entry, so read the caller's operation here.
                     Operation: ZLinkFrameworkRuntime.CurrentOperation
                         ?? ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease.None
@@ -126,41 +145,63 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
         return AwaitTurnAsync(waiter);
     }
 
-    internal ValueTask AdmitDispatchAsync(
-        Func<CancellationToken, ValueTask> operation,
+    internal async ValueTask AdmitDispatchAsync(
+        Func<CancellationToken, ValueTask> callback,
         Action<Exception?> release,
         CancellationToken cancellationToken
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return _lane.RunAsync(() =>
-        {
-            EnsureAdmissionOpen();
-            PostOnLane(
-                ZLinkSerialWorkLane.Application,
-                operation,
-                item =>
+        await _lane
+            .RunAsync(
+                static entry =>
                 {
-                    _acceptedTurns++;
-                    item.AddTerminalRelease(failure =>
+                    entry.Owner.AdmitDispatchOnLane(entry.Callback, entry.Release, entry.Operation);
+                    return true;
+                },
+                (
+                    Owner: this,
+                    Callback: callback,
+                    Release: release,
+                    Operation: ZLinkFrameworkRuntime.CurrentOperation
+                        ?? ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease.None
+                )
+            )
+            .ConfigureAwait(false);
+    }
+
+    private void AdmitDispatchOnLane(
+        Func<CancellationToken, ValueTask> callback,
+        Action<Exception?> release,
+        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease operation
+    )
+    {
+        EnsureAdmissionOpen();
+        PostOnLane(
+            ZLinkSerialWorkLane.Application,
+            callback,
+            item =>
+            {
+                _acceptedTurns++;
+                item.AddTerminalRelease(failure =>
+                {
+                    try
                     {
-                        try
-                        {
-                            release(failure);
-                        }
-                        finally
-                        {
-                            AwaitStateLane(
-                                _lane.RunAsync(() =>
-                                {
-                                    _acceptedTurns--;
-                                })
-                            );
-                        }
-                    });
-                }
-            );
-        });
+                        release(failure);
+                    }
+                    finally
+                    {
+                        AwaitStateLane(
+                            _lane.RunAsync(() =>
+                            {
+                                _acceptedTurns--;
+                            })
+                        );
+                    }
+                });
+            },
+            operation
+        );
     }
 
     private void EnsureAdmissionOpen()
@@ -276,6 +317,7 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
         CancellationToken cancellationToken,
         bool countAsPendingRequest,
         bool terminal = false,
+        bool runsLifecycleCallback = false,
         ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation = null
     )
     {
@@ -287,6 +329,8 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
         {
             if (terminal)
                 published.ExecutionAllowed = null;
+            else if (runsLifecycleCallback)
+                published.ExecutionAllowed = ExecutionAllowed;
             waiter.MarkAccepted();
             _acceptedTurns++;
             published.AddTerminalRelease(() =>

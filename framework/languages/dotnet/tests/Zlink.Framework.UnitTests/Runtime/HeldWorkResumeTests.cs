@@ -1,6 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
@@ -56,6 +58,8 @@ public sealed class HeldWorkResumeTests
         object first = actorLast ? spot : actor;
         object last = actorLast ? actor : spot;
         await host.ConfirmAsync(first);
+        // The first wake settles while the gate is still paused, so only the last one can run it.
+        await FlushAsync(spot);
         Assert.Equal(ZLinkObjectExecutionStatus.Paused, actor.ExecutionStatus);
         Assert.Equal(0, host.Calls);
         Assert.False(work.IsCompleted);
@@ -210,6 +214,514 @@ public sealed class HeldWorkResumeTests
 
         await Task.WhenAll(running, work).WaitAsync(Limit);
         Assert.Equal(1, host.Calls);
+    }
+
+    // The request passes the real client, Entry dispatch pump and Actor router. Another caller
+    // owns the mailbox's state lane, so the request enters the mailbox only after the gate paused.
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor, false)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor, true)]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide, false)]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide, true)]
+    public async Task EntryDispatchedRequestHeldByAPauseIsAnsweredOnce(
+        ZLinkUserSpotExecutionMode mode,
+        bool actorLast
+    )
+    {
+        await using var host = await RecoveryHost.StartAsync(mode);
+        var lane = await host.OccupyMailboxLaneAsync();
+        var dispatched = host.Probe.ObserveDispatch();
+        var request = host.Ask("count");
+        await dispatched.WaitAsync(Limit);
+        await host.PauseAsync();
+        await lane.ReleaseAsync();
+        Assert.True(
+            SpinWait.SpinUntil(() => host.Actor._dispatchMailbox.PendingRequestCount == 1, Limit)
+        );
+        Assert.Equal(0, host.Probe.Asked);
+
+        await host.ConfirmAsync(actorLast ? host.Spot : host.Actor);
+        await host.ConfirmAsync(actorLast ? host.Actor : host.Spot);
+
+        Assert.Equal("count", await request.WaitAsync(Limit));
+        Assert.Equal(1, host.Probe.Asked);
+    }
+
+    // One-way sends enter through the router's AdmitDispatchAsync. Another caller owns the
+    // mailbox's state lane and runs the queued entry without an operation of its own.
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    public async Task RoutedSendKeepsItsAcceptedOperationAcrossABusyStateLane(
+        ZLinkUserSpotExecutionMode mode
+    )
+    {
+        await using var host = await RecoveryHost.StartAsync(mode);
+        using var operation = host.AcceptOperation();
+        await host.PauseAsync();
+        var lane = await host.OccupyMailboxLaneAsync();
+        var released = NewSignal();
+        var releases = 0;
+        using var payload = Message.From("send"u8.ToArray());
+        Task submitted;
+        using (ZLinkFrameworkRuntime.EnterAcceptedOperation(operation))
+            submitted = host.SendAsync(
+                payload,
+                () =>
+                {
+                    Interlocked.Increment(ref releases);
+                    released.TrySetResult();
+                }
+            );
+        Assert.False(submitted.IsCompleted);
+        await lane.ReleaseAsync();
+
+        await submitted.WaitAsync(Limit);
+        Assert.Equal(0, releases);
+        await host.ConfirmAllAsync();
+        await released.Task.WaitAsync(Limit);
+        await lane.Record.WaitAsync(Limit);
+        Assert.Equal(1, releases);
+    }
+
+    // A restored source or a committed target hands over records without a current operation.
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    public async Task DurableRecordTransferredDuringAPauseRunsOnceAfterIt(
+        ZLinkUserSpotExecutionMode mode
+    )
+    {
+        await using var host = await RecoveryHost.StartAsync(mode);
+        await host.PauseAsync();
+        var terminal = Assert.Single(
+            host.Actor.AdmitDurablePrefix([
+                new ZLinkActorDurableRecord(_ =>
+                {
+                    host.Called();
+                    return ValueTask.CompletedTask;
+                }),
+            ])
+        );
+        await host.FlushMailboxAsync();
+        Assert.False(terminal.IsCompleted);
+        Assert.Equal(0, host.Calls);
+
+        await host.ConfirmAllAsync();
+        await terminal.WaitAsync(Limit);
+        Assert.Equal(1, host.Calls);
+    }
+
+    public enum Placement
+    {
+        Unjoined,
+        PerActor,
+        SpotWide,
+    }
+
+    private static Task<RecoveryHost> StartAsync(Placement placement) =>
+        RecoveryHost.StartAsync(
+            placement == Placement.SpotWide
+                ? ZLinkUserSpotExecutionMode.SpotWide
+                : ZLinkUserSpotExecutionMode.PerActor,
+            joined: placement != Placement.Unjoined
+        );
+
+    private static Task<bool> Callback(
+        RecoveryHost host,
+        CancellationToken cancellationToken = default
+    ) =>
+        host
+            .Actor.ExecuteLifecycleCallbackAsync(
+                _ =>
+                {
+                    host.Called();
+                    return ValueTask.FromResult(true);
+                },
+                cancellationToken
+            )
+            .AsTask();
+
+    [Theory]
+    [InlineData(Placement.Unjoined)]
+    [InlineData(Placement.PerActor)]
+    [InlineData(Placement.SpotWide)]
+    public async Task PauseRefusesANewLifecycleCallback(Placement placement)
+    {
+        await using var host = await StartAsync(placement);
+        await host.PauseAsync();
+
+        var callback = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            Callback(host).WaitAsync(Limit)
+        );
+        var lifecycle = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            host
+                .Actor.ExecuteLifecycleAsync(
+                    _ =>
+                    {
+                        host.Called();
+                        return ValueTask.CompletedTask;
+                    },
+                    CancellationToken.None
+                )
+                .AsTask()
+                .WaitAsync(Limit)
+        );
+
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, callback.Kind);
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, lifecycle.Kind);
+        Assert.Equal(0, host.Calls);
+    }
+
+    public enum LifecycleHeldAt
+    {
+        // The mailbox accepted it before the pause; an earlier callback still runs.
+        Queued,
+
+        // It belongs to an operation the host accepted before the pause.
+        AcceptedOperation,
+
+        // The pause begins between the mailbox turn and the Spot's Actor lane.
+        BetweenQueues,
+    }
+
+    [Theory]
+    [InlineData(Placement.Unjoined, LifecycleHeldAt.Queued)]
+    [InlineData(Placement.PerActor, LifecycleHeldAt.Queued)]
+    [InlineData(Placement.SpotWide, LifecycleHeldAt.Queued)]
+    [InlineData(Placement.Unjoined, LifecycleHeldAt.AcceptedOperation)]
+    [InlineData(Placement.PerActor, LifecycleHeldAt.AcceptedOperation)]
+    [InlineData(Placement.SpotWide, LifecycleHeldAt.AcceptedOperation)]
+    [InlineData(Placement.PerActor, LifecycleHeldAt.BetweenQueues)]
+    [InlineData(Placement.SpotWide, LifecycleHeldAt.BetweenQueues)]
+    public async Task AcceptedLifecycleCallbackIsHeldByAPauseAndRunsOnce(
+        Placement placement,
+        LifecycleHeldAt held
+    )
+    {
+        await using var host = await StartAsync(placement);
+        var callback = await HoldLifecycleCallbackAsync(host, held);
+        Assert.False(callback.IsCompleted);
+        Assert.Equal(0, host.Calls);
+
+        await host.ConfirmAllAsync();
+        await callback.WaitAsync(Limit);
+        await host.FlushMailboxAsync();
+        Assert.Equal(1, host.Calls);
+    }
+
+    [Theory]
+    [InlineData(Placement.Unjoined, LifecycleHeldAt.AcceptedOperation)]
+    [InlineData(Placement.PerActor, LifecycleHeldAt.AcceptedOperation)]
+    [InlineData(Placement.SpotWide, LifecycleHeldAt.AcceptedOperation)]
+    [InlineData(Placement.PerActor, LifecycleHeldAt.BetweenQueues)]
+    [InlineData(Placement.SpotWide, LifecycleHeldAt.BetweenQueues)]
+    public async Task CleanupPassesAHeldLifecycleCallbackAndEndsIt(
+        Placement placement,
+        LifecycleHeldAt held
+    )
+    {
+        await using var host = await StartAsync(placement);
+        var callback = await HoldLifecycleCallbackAsync(host, held);
+
+        await host
+            .Runtime._actorSessionManager.DiscardLocationExecutionAsync(host.Actor)
+            .AsTask()
+            .WaitAsync(Limit);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => callback.WaitAsync(Limit));
+        Assert.True(callback.IsCompleted);
+        Assert.Equal(0, host.Calls);
+    }
+
+    [Theory]
+    [InlineData(Placement.Unjoined, LifecycleHeldAt.AcceptedOperation)]
+    [InlineData(Placement.SpotWide, LifecycleHeldAt.AcceptedOperation)]
+    [InlineData(Placement.PerActor, LifecycleHeldAt.BetweenQueues)]
+    [InlineData(Placement.SpotWide, LifecycleHeldAt.BetweenQueues)]
+    public async Task HostStopEndsAHeldLifecycleCallback(Placement placement, LifecycleHeldAt held)
+    {
+        await using var host = await StartAsync(placement);
+        var callback = await HoldLifecycleCallbackAsync(host, held);
+
+        await host.Runtime.ForceStopAsync(CancellationToken.None).AsTask().WaitAsync(Limit * 2);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => callback.WaitAsync(Limit));
+        Assert.True(callback.IsCompleted);
+        Assert.Equal(0, host.Calls);
+    }
+
+    // The pause begins while the queue selects the callback, or after it did. The callback stays
+    // in the lifecycle lane, lets cleanup pass and keeps its place before application work.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task LifecycleCallbackPausedAroundItsSelectionKeepsItsLane(
+        bool shared,
+        bool selected
+    )
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        var status = ZLinkObjectExecutionStatus.Allowed;
+        await using var queue = NewQueue(errors, shared, () => status);
+        var order = new List<string>();
+        var failures = new List<Exception>();
+        errors.UnhandledCallbackException += failures.Add;
+        var paused = NewSignal();
+        // A standalone queue also reads the status once to reserve its drain. The next read finds
+        // the callback runnable, and the one after it takes the callback out.
+        var reads = shared ? 1 : 2;
+        if (selected)
+            queue.ConsumerSelected = () =>
+            {
+                queue.ConsumerSelected = null;
+                status = ZLinkObjectExecutionStatus.Paused;
+                paused.TrySetResult();
+            };
+        ZLinkObjectExecutionStatus Read()
+        {
+            if (!selected && reads-- == 0)
+            {
+                status = ZLinkObjectExecutionStatus.Paused;
+                paused.TrySetResult();
+            }
+            return status;
+        }
+        Assert.Equal(
+            ZLinkSerialPostAdmission.Accepted,
+            queue.TryPostNextWithAdmission(
+                _ =>
+                {
+                    order.Add("callback");
+                    return ValueTask.CompletedTask;
+                },
+                out var callback,
+                item => item.ExecutionAllowed = Read
+            )
+        );
+        try
+        {
+            // Work posted earlier could be selected in the callback's place.
+            await paused.Task.WaitAsync(Limit);
+            ZLinkSerialWorkItem application;
+            using (ZLinkFrameworkRuntime.EnterAcceptedOperation(NewOperation()))
+            {
+                await queue
+                    .RunLifecycleAsync(
+                        _ =>
+                        {
+                            order.Add("cleanup");
+                            return ValueTask.CompletedTask;
+                        },
+                        CancellationToken.None
+                    )
+                    .AsTask()
+                    .WaitAsync(Limit);
+                Assert.Equal(
+                    ZLinkSerialPostAdmission.Accepted,
+                    queue.TryPostApplicationWithAdmission(
+                        _ =>
+                        {
+                            order.Add("application");
+                            return ValueTask.CompletedTask;
+                        },
+                        out application
+                    )
+                );
+            }
+            Assert.False(callback.Completion.IsCompleted);
+
+            status = ZLinkObjectExecutionStatus.Allowed;
+            queue.NotifyReadiness();
+            await Task.WhenAll(callback.Completion, application.Completion).WaitAsync(Limit);
+            Assert.Equal(new[] { "cleanup", "callback", "application" }, order);
+            Assert.Empty(failures);
+        }
+        finally
+        {
+            // Held work would otherwise keep the queue from draining at disposal.
+            status = ZLinkObjectExecutionStatus.Allowed;
+            queue.NotifyReadiness();
+        }
+    }
+
+    [Theory]
+    [InlineData(Placement.Unjoined, LifecycleHeldAt.Queued)]
+    [InlineData(Placement.PerActor, LifecycleHeldAt.AcceptedOperation)]
+    [InlineData(Placement.SpotWide, LifecycleHeldAt.AcceptedOperation)]
+    [InlineData(Placement.PerActor, LifecycleHeldAt.BetweenQueues)]
+    [InlineData(Placement.SpotWide, LifecycleHeldAt.BetweenQueues)]
+    public async Task LifecycleCallbackCancelledWhileHeldDoesNotRunAfterThePause(
+        Placement placement,
+        LifecycleHeldAt held
+    )
+    {
+        await using var host = await StartAsync(placement);
+        using var cancel = new CancellationTokenSource();
+        var callback = await HoldLifecycleCallbackAsync(host, held, cancel.Token);
+        cancel.Cancel();
+
+        await host.ConfirmAllAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => callback.WaitAsync(Limit));
+        await host.FlushMailboxAsync();
+        Assert.Equal(0, host.Calls);
+    }
+
+    private static async Task<Task> HoldLifecycleCallbackAsync(
+        RecoveryHost host,
+        LifecycleHeldAt held,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Task callback;
+        switch (held)
+        {
+            case LifecycleHeldAt.Queued:
+                var started = NewSignal();
+                var release = NewSignal();
+                var running = host
+                    .Actor.ExecuteLifecycleCallbackAsync(
+                        async _ =>
+                        {
+                            started.TrySetResult();
+                            await release.Task;
+                            return true;
+                        },
+                        CancellationToken.None
+                    )
+                    .AsTask();
+                await started.Task.WaitAsync(Limit);
+                callback = Callback(host, cancellationToken);
+                await host.PauseAsync();
+                release.TrySetResult();
+                await running.WaitAsync(Limit);
+                break;
+            case LifecycleHeldAt.AcceptedOperation:
+                await host.PauseAsync();
+                using (ZLinkFrameworkRuntime.EnterAcceptedOperation(NewOperation()))
+                    callback = Callback(host, cancellationToken);
+                break;
+            default:
+                var laneHeld = host.PauseWhenMailboxTurnStarts();
+                callback = Callback(host, cancellationToken);
+                await Task.WhenAny(callback, laneHeld).WaitAsync(Limit);
+                return callback;
+        }
+        // The lane is FIFO, so a callback the pause did not hold would run before this turn.
+        await host.FlushMailboxAsync();
+        return callback;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EndedSpotIsNotReportedAsPaused(bool lost)
+    {
+        await using var host = await StartAsync(Placement.Unjoined);
+        await host.PauseAsync();
+        Assert.Equal(ZLinkObjectExecutionStatus.Paused, host.Actor.ExecutionStatus);
+        if (lost)
+            host.Spot.FenceLocationExecution();
+        await host.Spot.DisposeAsync().AsTask().WaitAsync(Limit);
+        var ended = lost
+            ? ZLinkObjectExecutionStatus.OwnershipLost
+            : ZLinkObjectExecutionStatus.Stopped;
+
+        Assert.Equal(ended, host.Spot.ExecutionStatus);
+        host.Actor.JoinSpot(host.Spot);
+        Assert.Equal(ended, host.Actor.ExecutionStatus);
+    }
+
+    // In SpotWide a Leave commits while the member's mailbox turn is yielded, so its request can
+    // still wait in the previous Spot's Actor lane.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkLeftInThePreviousSpotEndsWhenItsActorReopens(bool send)
+    {
+        await using var host = await RecoveryHost.StartAsync(ZLinkUserSpotExecutionMode.SpotWide);
+        var release = NewSignal();
+        var occupant = await host.OccupyActorLaneAsync(release.Task);
+        using var operation = host.AcceptOperation();
+        using var payload = Message.From("send"u8.ToArray());
+        var delivered = NewSignal();
+        Task work;
+        if (send)
+        {
+            using (ZLinkFrameworkRuntime.EnterAcceptedOperation(operation))
+                await host.SendAsync(payload, () => delivered.TrySetResult());
+            work = delivered.Task;
+        }
+        else
+            work = host.Ask("count");
+        host.AwaitQueuedBehind(occupant);
+        await host.PauseAsync();
+        release.TrySetResult();
+        await occupant.Record.HeldByPause.WaitAsync(Limit);
+        host.Actor.LeaveSpotIfCurrent(host.Spot);
+
+        await host.ConfirmAsync(host.Spot);
+        // The Spot's own wake settles while the Actor is still paused, so it cannot stand in for
+        // the Actor's.
+        await FlushAsync(host.Spot);
+        Assert.False(work.IsCompleted);
+        await host.ConfirmAsync(host.Actor);
+
+        await occupant.Completion.WaitAsync(Limit);
+        await work.WaitAsync(Limit);
+        Assert.Equal(send ? 0 : 1, host.Probe.Asked);
+    }
+
+    [Fact]
+    public async Task StopDoesNotWaitForAnOpeningRelocationBoundary()
+    {
+        await using var host = await StartAsync(Placement.Unjoined);
+        var serial = host.Spot._serial;
+        await serial.BeginTargetPreparationAsync();
+        var seal = await serial.TrySealRelocationAsync();
+        Assert.NotNull(seal);
+        var recording = NewSignal();
+        var recorded = NewSignal();
+        var opening = serial
+            .TryOpenRelocationAfterMessageFollowAsync(
+                seal,
+                static () => { },
+                () =>
+                {
+                    recording.TrySetResult();
+                    return new ValueTask(recorded.Task);
+                }
+            )
+            .AsTask();
+        try
+        {
+            await recording.Task.WaitAsync(Limit);
+            await Task.Run(host.Spot.CancelActiveOperations).WaitAsync(Limit);
+            Assert.False(opening.IsCompleted);
+        }
+        finally
+        {
+            recorded.TrySetResult();
+            await opening.WaitAsync(Limit);
+        }
+    }
+
+    [Fact]
+    public async Task FailingStopCallbackDoesNotLeaveHeldWork()
+    {
+        await using var host = await RecoveryHost.StartAsync(ZLinkUserSpotExecutionMode.SpotWide);
+        var work = await host.HoldMemberWorkAsync(HeldAt.BetweenQueues);
+        using var registration = host.Spot.StopToken.Register(static () =>
+            throw new InvalidOperationException("stop callback")
+        );
+
+        Assert.ThrowsAny<Exception>(host.Spot.CancelActiveOperations);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => work.WaitAsync(Limit));
+        Assert.Equal(0, host.Calls);
     }
 
     [Theory]
@@ -477,6 +989,7 @@ public sealed class HeldWorkResumeTests
             internal TaskCompletionSource Resumed { get; } = NewSignal();
         }
 
+        internal HeldProbe Probe { get; } = new();
         internal ZLinkFrameworkRuntime Runtime { get; }
         internal ZLinkActorRuntimeState Actor { get; private set; } = null!;
         internal ZLinkSpotActivation Spot { get; private set; } = null!;
@@ -488,7 +1001,7 @@ public sealed class HeldWorkResumeTests
         {
             _store = new(new ZLinkInMemoryLocationStore(_time));
             ZLinkLocationOptions options = null!;
-            var services = new ServiceCollection();
+            var services = new ServiceCollection().AddSingleton(Probe);
             services.AddZLinkFramework(builder =>
             {
                 builder.DisableImplicitHandlerAutoRegistration();
@@ -529,13 +1042,14 @@ public sealed class HeldWorkResumeTests
 
         internal static async Task<RecoveryHost> StartAsync(
             ZLinkUserSpotExecutionMode mode,
-            bool instance = false
+            bool instance = false,
+            bool joined = true
         )
         {
             var host = new RecoveryHost(mode);
             try
             {
-                await host.InitializeAsync(instance);
+                await host.InitializeAsync(instance, joined);
                 return host;
             }
             catch
@@ -545,7 +1059,7 @@ public sealed class HeldWorkResumeTests
             }
         }
 
-        private async Task InitializeAsync(bool instance)
+        private async Task InitializeAsync(bool instance, bool joined)
         {
             await _services
                 .GetServices<IHostedService>()
@@ -590,7 +1104,8 @@ public sealed class HeldWorkResumeTests
                     .Async();
                 Assert.True(Runtime.TryGetActorState("member", out var actor));
                 Actor = actor;
-                Actor.JoinSpot(Spot);
+                if (joined)
+                    Actor.JoinSpot(Spot);
                 _confirmations[Actor] = new();
             }
 
@@ -631,6 +1146,12 @@ public sealed class HeldWorkResumeTests
             Assert.Equal(ZLinkObjectExecutionStatus.Paused, Spot.ExecutionStatus);
         }
 
+        internal async Task ConfirmAllAsync()
+        {
+            foreach (var execution in _confirmations.Keys)
+                await ConfirmAsync(execution);
+        }
+
         internal Task ConfirmAsync(object execution)
         {
             var confirmation = _confirmations[execution];
@@ -648,6 +1169,7 @@ public sealed class HeldWorkResumeTests
             var operation = Runtime.EnterOperation();
             var release = NewSignal();
             var suspended = NewSignal();
+            var record = new MemberRecord(Actor);
             Task Deliver(Func<CancellationToken, ValueTask> handler) =>
                 Actor
                     .ExecuteDispatchAsync(
@@ -655,7 +1177,7 @@ public sealed class HeldWorkResumeTests
                             Spot._serial.ExecuteActorAsync(
                                 Actor.ActorId,
                                 (_, _, token) => handler(token),
-                                new MemberRecord(Actor),
+                                record,
                                 ct
                             ),
                         CancellationToken.None
@@ -685,44 +1207,21 @@ public sealed class HeldWorkResumeTests
                     break;
                 case HeldAt.BetweenQueues:
                     PauseWhenMailboxTurnStarts();
-                    var before = Spot._serial.PendingApplicationCount;
                     work = Deliver(Handle);
-                    SpinWait.SpinUntil(
-                        () => work.IsCompleted || Spot._serial.PendingApplicationCount != before,
-                        Limit
-                    );
+                    await Task.WhenAny(work, record.HeldByPause).WaitAsync(Limit);
                     break;
                 case HeldAt.ActorLane:
-                    // SpotWide shares one gate with the mailbox, so its occupant has to yield;
-                    // the yielded turn still keeps the lane. A PerActor lane stays busy as is.
-                    var occupant = Spot
-                        ._serial.ExecuteActorAsync(
-                            Actor.ActorId,
-                            async (_, _, ct) =>
-                            {
-                                if (Spot.ExecutionMode == ZLinkUserSpotExecutionMode.SpotWide)
-                                {
-                                    await Suspend(ct);
-                                    return;
-                                }
-                                suspended.TrySetResult();
-                                await release.Task;
-                            },
-                            new MemberRecord(Actor),
-                            CancellationToken.None
-                        )
-                        .AsTask();
-                    await suspended.Task.WaitAsync(Limit);
-                    var queued = Spot._serial.PendingApplicationCount;
+                    var occupant = await OccupyActorLaneAsync(release.Task);
                     work = Deliver(Handle);
-                    SpinWait.SpinUntil(() => Spot._serial.PendingApplicationCount != queued, Limit);
-                    Assert.Equal(queued + 1, Spot._serial.PendingApplicationCount);
+                    AwaitQueuedBehind(occupant);
                     await PauseAsync();
                     release.TrySetResult();
-                    if (Spot.ExecutionMode == ZLinkUserSpotExecutionMode.PerActor)
-                        await occupant.WaitAsync(Limit);
-                    await FlushActorLaneAsync();
-                    work = Task.WhenAll(occupant, work);
+                    // A SpotWide occupant yielded, so its own resume is what the pause holds first.
+                    if (Spot.ExecutionMode == ZLinkUserSpotExecutionMode.SpotWide)
+                        await occupant.Record.HeldByPause.WaitAsync(Limit);
+                    else
+                        await record.HeldByPause.WaitAsync(Limit);
+                    work = Task.WhenAll(occupant.Completion, work);
                     break;
                 default:
                     work = Deliver(async ct =>
@@ -733,7 +1232,7 @@ public sealed class HeldWorkResumeTests
                     await suspended.Task.WaitAsync(Limit);
                     await PauseAsync();
                     release.TrySetResult();
-                    await FlushActorLaneAsync();
+                    await record.HeldByPause.WaitAsync(Limit);
                     break;
             }
             _ = work.ContinueWith(
@@ -750,8 +1249,10 @@ public sealed class HeldWorkResumeTests
         }
 
         // The mailbox reads Allowed for its selected turn, and the gate pauses right after that read.
-        private void PauseWhenMailboxTurnStarts()
+        // The returned task completes when a queue later reads Paused through the same status.
+        internal Task PauseWhenMailboxTurnStarts()
         {
+            var held = NewSignal();
             var mailbox = Actor._dispatchMailbox;
             var status = mailbox.ExecutionAllowed!;
             var selectedThread = 0;
@@ -768,16 +1269,129 @@ public sealed class HeldWorkResumeTests
                     Volatile.Write(ref selectedThread, 0);
                     Assert.True(Task.Run(PauseAsync).Wait(Limit));
                 }
+                else if (current == ZLinkObjectExecutionStatus.Paused)
+                    held.TrySetResult();
                 return current;
             };
+            return held.Task;
         }
 
-        // Returns after the Actor lane settled what it holds, as FlushAsync does for the Spot queue.
-        private Task FlushActorLaneAsync() =>
-            Spot
-                ._serial.ExecuteActorLifecycleAsync(
+        internal sealed record LaneOccupant(Task Completion, MemberRecord Record, int Pending);
+
+        /// <summary>Keeps the Spot's Actor lane busy with one started member turn.</summary>
+        internal async Task<LaneOccupant> OccupyActorLaneAsync(Task release)
+        {
+            var started = NewSignal();
+            var record = new MemberRecord(Actor);
+            var completion = Spot
+                ._serial.ExecuteActorAsync(
                     Actor.ActorId,
-                    _ => ValueTask.FromResult(true),
+                    async (_, _, ct) =>
+                    {
+                        // SpotWide shares one gate with the mailbox, so its occupant has to yield;
+                        // the yielded turn still keeps the lane. A PerActor lane stays busy as is.
+                        var io =
+                            Spot.ExecutionMode == ZLinkUserSpotExecutionMode.SpotWide
+                                ? ZLinkSerialTurn.Current!.YieldFrameworkCallAsync(
+                                    _ => new ValueTask(release),
+                                    ct
+                                )
+                                : new ValueTask(release);
+                        started.TrySetResult();
+                        await io;
+                    },
+                    record,
+                    CancellationToken.None
+                )
+                .AsTask();
+            await started.Task.WaitAsync(Limit);
+            return new(completion, record, Spot._serial.PendingApplicationCount);
+        }
+
+        // The count is read under the lane's admission lock, which also covers the enqueue.
+        internal void AwaitQueuedBehind(LaneOccupant occupant) =>
+            Assert.True(
+                SpinWait.SpinUntil(
+                    () => Spot._serial.PendingApplicationCount == occupant.Pending + 1,
+                    Limit
+                )
+            );
+
+        internal sealed class MailboxLaneOccupant(Task<IReadOnlyList<Task>> admission, Action open)
+        {
+            // The durable record whose admission occupied the lane.
+            internal Task Record { get; private set; } = null!;
+
+            internal async Task ReleaseAsync()
+            {
+                open();
+                Record = Assert.Single(await admission.WaitAsync(Limit));
+            }
+        }
+
+        /// <summary>
+        /// Runs another caller's turn on the mailbox's state lane until released. An entry made
+        /// meanwhile is queued and run by that caller.
+        /// </summary>
+        internal async Task<MailboxLaneOccupant> OccupyMailboxLaneAsync()
+        {
+            var entered = NewSignal();
+            var open = new ManualResetEventSlim();
+            var admission = Task.Run(() =>
+                Actor.AdmitDurablePrefix([
+                    new ZLinkActorDurableRecord(
+                        _ => ValueTask.CompletedTask,
+                        OnAdmitted: () =>
+                        {
+                            entered.TrySetResult();
+                            open.Wait(Limit * 2);
+                        }
+                    ),
+                ])
+            );
+            await entered.Task.WaitAsync(Limit);
+            return new(admission, open.Set);
+        }
+
+        // The host accepts one operation without making it the caller's current one.
+        internal ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease AcceptOperation()
+        {
+            using var caller = ZLinkFrameworkRuntime.EnterAcceptedOperation(null);
+            return Runtime.EnterOperation();
+        }
+
+        /// <summary>Routes a one-way send as the Session relay does.</summary>
+        internal Task SendAsync(Message payload, Action releaseIngress) =>
+            Runtime
+                .SubmitActorByIdAsync(
+                    Actor.ActorId,
+                    new ZlinkStreamHeader(
+                        ZlinkStreamMessageKind.Send,
+                        ZlinkStreamCodec.Json,
+                        ZlinkStreamHeaderFlags.None,
+                        null,
+                        "unhandled",
+                        ZlinkStreamMetadata.Empty
+                    ),
+                    payload,
+                    CancellationToken.None,
+                    releaseIngress
+                )
+                .AsTask();
+
+        internal Task<string> Ask(string request) =>
+            _services
+                .GetRequiredService<IZLinkActorClient>()
+                .RequestToActor(Actor.ActorId, request)
+                // Recovery advances the test clock past the lease lifetime.
+                .Timeout(TimeSpan.FromHours(1))
+                .Async<string>()
+                .AsTask();
+
+        internal Task FlushMailboxAsync() =>
+            Actor
+                ._dispatchMailbox._queue.RunLifecycleAsync(
+                    _ => ValueTask.CompletedTask,
                     CancellationToken.None
                 )
                 .AsTask()
@@ -785,10 +1399,7 @@ public sealed class HeldWorkResumeTests
 
         internal async Task FlushMemberQueuesAsync()
         {
-            await Actor._dispatchMailbox._queue.RunLifecycleAsync(
-                _ => ValueTask.CompletedTask,
-                CancellationToken.None
-            );
+            await FlushMailboxAsync();
             await FlushAsync(Spot);
             Assert.Equal(0, Spot._serial.PendingApplicationCount);
         }
@@ -812,20 +1423,68 @@ public sealed class HeldWorkResumeTests
 
     private sealed class MemberRecord(ZLinkActorRuntimeState actor) : IZLinkObjectExecutionRecord
     {
-        public ZLinkObjectExecutionStatus ExecutionStatus => actor.ExecutionStatus;
+        private readonly TaskCompletionSource _held = NewSignal();
+
+        // Completes when a queue read this record's pause.
+        internal Task HeldByPause => _held.Task;
+
+        public ZLinkObjectExecutionStatus ExecutionStatus
+        {
+            get
+            {
+                var status = actor.ExecutionStatus;
+                if (status == ZLinkObjectExecutionStatus.Paused)
+                    _held.TrySetResult();
+                return status;
+            }
+        }
     }
 
-    private sealed class HeldActor(IZLinkActorContext context) : IZLinkActor
+    private sealed class HeldProbe
     {
-        public IZLinkActorContext Context { get; } = context;
+        private int _asked;
+        internal int Asked => Volatile.Read(ref _asked);
+
+        private TaskCompletionSource? _dispatched;
+
+        // Entry dispatch reads the Actor's Context after the host accepted the inbound frame and
+        // before that frame enters the mailbox.
+        internal Task ObserveDispatch()
+        {
+            var dispatched = NewSignal();
+            Volatile.Write(ref _dispatched, dispatched);
+            return dispatched.Task;
+        }
+
+        internal void ContextRead() => Volatile.Read(ref _dispatched)?.TrySetResult();
+
+        internal string Handle(string request)
+        {
+            Interlocked.Increment(ref _asked);
+            return request;
+        }
     }
 
-    private sealed class HeldActorFactory : IZLinkActorFactory<HeldActor>
+    private sealed class HeldActor(IZLinkActorContext context, HeldProbe probe) : IZLinkActor
+    {
+        internal HeldProbe Probe { get; } = probe;
+
+        public IZLinkActorContext Context
+        {
+            get
+            {
+                Probe.ContextRead();
+                return context;
+            }
+        }
+    }
+
+    private sealed class HeldActorFactory(HeldProbe probe) : IZLinkActorFactory<HeldActor>
     {
         public ValueTask<HeldActor> CreateAsync(
             IZLinkActorContext context,
             CancellationToken ct = default
-        ) => ValueTask.FromResult(new HeldActor(context));
+        ) => ValueTask.FromResult(new HeldActor(context, probe));
     }
 
     private sealed class HeldEntry(IZLinkEntrySpotContext context) : IZLinkEntrySpot<HeldActor>
@@ -839,9 +1498,36 @@ public sealed class HeldWorkResumeTests
             ValueTask.CompletedTask;
     }
 
-    private sealed class HeldSpot(IZLinkSpotContext context) : IZLinkSpot
+    private sealed class HeldSpot(IZLinkSpotContext context) : IZLinkSpot<HeldActor>
     {
         public IZLinkSpotContext Context { get; } = context;
+
+        public void Configure() =>
+            Context.Handlers.AddActorPacket<HeldActorHandler, HeldActor>(nameof(String));
+
+        public ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
+            string actorId,
+            ZLinkMessage request,
+            CancellationToken ct
+        ) => ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
+
+        public ValueTask OnJoinedActorAsync(HeldActor actor, CancellationToken ct) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnLeaveActorAsync(HeldActor actor, CancellationToken ct) =>
+            ValueTask.CompletedTask;
+    }
+
+    private sealed class HeldActorHandler
+        : IZLinkSpotActorRequestHandler<HeldSpot, HeldActor, string, string>
+    {
+        public ValueTask<string> HandleAsync(
+            HeldSpot spot,
+            HeldActor actor,
+            IZLinkMessageContext context,
+            string request,
+            CancellationToken ct
+        ) => ValueTask.FromResult(actor.Probe.Handle(request));
     }
 
     private sealed class HeldInstanceSpot(IZLinkInstanceSpotContext context) : IZLinkInstanceSpot

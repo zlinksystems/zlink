@@ -197,7 +197,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         };
         lock (_admissionGate)
         {
-            if (!CanAcceptApplicationUnderLock(candidate))
+            // A durable record transfers work a host already accepted, so a pause holds it here.
+            if (IsApplicationAdmissionClosed)
             {
                 item = null!;
                 return ZLinkSerialPostAdmission.Closed;
@@ -1242,16 +1243,11 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             _sharedOwner!._applicationQueue.Publish(new ZLinkSerialWorkItem(this));
     }
 
-    // A pause refuses only a new operation. One the host already accepted can cross several
-    // local queues before its handler starts; each queue holds it until the gate reopens
-    // (Location runtime spec §5).
+    private bool IsApplicationAdmissionClosed =>
+        Volatile.Read(ref _completed) != 0 || _applicationAdmissionClosed;
+
     private bool CanAcceptApplicationUnderLock(ZLinkSerialWorkItem candidate) =>
-        Volatile.Read(ref _completed) == 0
-        && !_applicationAdmissionClosed
-        && (
-            candidate.ExecutionStatus != ZLinkObjectExecutionStatus.Paused
-            || candidate.HasAcceptedOperation
-        );
+        !IsApplicationAdmissionClosed && !candidate.IsRefusedByPause;
 
     private void TryCommitAcceptedWorkUnderLock(
         ZLinkSerialWorkItem candidate,
@@ -1596,7 +1592,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                     )
                     .ConfigureAwait(false);
                 if (result == ZLinkSerialWorkItemResult.Paused)
-                    mailbox.RestorePausedApplication(item);
+                    mailbox.RestorePaused(item);
                 if (ReferenceEquals(mailbox._sharedOwner, this))
                 {
                     if (mailbox._readyItem is null)
@@ -1744,7 +1740,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                     )
                     .ConfigureAwait(false);
                 if (result == ZLinkSerialWorkItemResult.Paused)
-                    RestorePausedApplication(item);
+                    RestorePaused(item);
                 lock (_admissionGate)
                 {
                     if (ReferenceEquals(_active, item) && _activeClaimGeneration == claimGeneration)
@@ -1805,13 +1801,19 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         return true;
     }
 
-    private void RestorePausedApplication(ZLinkSerialWorkItem item)
+    private void RestorePaused(ZLinkSerialWorkItem item)
     {
         lock (_admissionGate)
         {
             // Selection already placed this item ahead of the unready prefix.
-            // Preserve that decision when invocation pauses.
-            _applicationQueue.InsertAfter(item, null);
+            // Preserve that decision when invocation pauses. A yielded lifecycle turn
+            // resumes from the application lane; a lifecycle callback that did not start
+            // returns to its own lane.
+            var unstartedLifecycle =
+                item.Lane == ZLinkSerialWorkLane.Lifecycle && item.Resume is null;
+            (unstartedLifecycle ? _lifecycleQueue : _applicationQueue).InsertAfter(item, null);
+            if (unstartedLifecycle && ReferenceEquals(_activeLifecycle, item))
+                _activeLifecycle = null;
             if (ReferenceEquals(_active, item))
             {
                 _active = null;
@@ -1884,7 +1886,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         if (
             _activeLifecycle is null
             && HasRunnableLifecycle()
-            && _lifecycleQueue.TryDequeue(out item!)
+            && TryDequeueLifecycleUnderLock(out item!)
         )
         {
             RegisterSelectedLaneUnderLock(item);
@@ -1950,11 +1952,17 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             {
                 _activeLifecycle.ReadyContinuation = null;
                 item = continuation;
+                RegisterSelectedLaneUnderLock(item);
+                return true;
             }
-            else
-                _lifecycleQueue.TryDequeue(out item!);
-            RegisterSelectedLaneUnderLock(item);
-            return true;
+            // The gate can pause after the readiness check above.
+            if (TryDequeueLifecycleUnderLock(out item!))
+            {
+                RegisterSelectedLaneUnderLock(item);
+                return true;
+            }
+            if (application is null)
+                return false;
         }
 
         item = application!;
@@ -1966,12 +1974,37 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
 
     private bool HasRunnableLifecycle()
     {
+        if (_lifecycleQueue.Count == 0)
+            return false;
         if (_relocation?.PreparationOwner is not { } owner)
-            return _activeLifecycle is null && _lifecycleQueue.Count != 0;
+            return _activeLifecycle is null && FindRunnableLifecycle(out _) is not null;
         foreach (var item in _lifecycleQueue)
             if (ReferenceEquals(item.LifecycleOwner, owner))
                 return true;
         return false;
+    }
+
+    // Only a lifecycle item that runs an application callback carries an execution status.
+    // Cleanup and transition barriers carry none, so they pass a held callback.
+    private ZLinkSerialWorkItem? FindRunnableLifecycle(out ZLinkSerialWorkItem? previous)
+    {
+        previous = null;
+        foreach (var item in _lifecycleQueue)
+        {
+            if (item.ExecutionStatus != ZLinkObjectExecutionStatus.Paused)
+                return item;
+            previous = item;
+        }
+        return null;
+    }
+
+    private bool TryDequeueLifecycleUnderLock(out ZLinkSerialWorkItem item)
+    {
+        item = FindRunnableLifecycle(out var previous)!;
+        if (item is null)
+            return false;
+        _lifecycleQueue.Remove(item, previous);
+        return true;
     }
 
     internal bool HasRunnableApplicationUnderLock() =>

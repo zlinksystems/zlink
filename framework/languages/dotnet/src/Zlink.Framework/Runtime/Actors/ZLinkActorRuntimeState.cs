@@ -338,34 +338,42 @@ internal sealed class ZLinkActorRuntimeState(
     {
         get
         {
-            var status = (ZLinkObjectExecutionStatus)Volatile.Read(ref _contextInvalidated);
-            if (status == ZLinkObjectExecutionStatus.OwnershipLost)
-                return status;
-            var locationStatus =
-                _locationRuntime?.GetExecutionStatus(this) ?? ZLinkObjectExecutionStatus.Allowed;
-            if (locationStatus == ZLinkObjectExecutionStatus.OwnershipLost)
-                return locationStatus;
-            if (
-                locationStatus == ZLinkObjectExecutionStatus.Allowed
-                && Activation is { IsDisposed: true } activation
-            )
-                return activation.ExecutionStatus;
-            // A stopped Actor never reopens, so a pause does not hold its work.
-            return status == ZLinkObjectExecutionStatus.Stopped || _dispatchMailbox.IsDisposed
-                ? ZLinkObjectExecutionStatus.Stopped
-                : locationStatus;
+            var own = (ZLinkObjectExecutionStatus)Volatile.Read(ref _contextInvalidated);
+            if (own == ZLinkObjectExecutionStatus.OwnershipLost)
+                return own;
+            if (_dispatchMailbox.IsDisposed)
+                own = ZLinkObjectExecutionStatus.Stopped;
+            var status = ZLinkObjectExecution.Combine(
+                own,
+                _locationRuntime?.GetExecutionStatus(this) ?? ZLinkObjectExecutionStatus.Allowed
+            );
+            // An ended parent Spot ends its member; an open one is part of the location status.
+            return Activation is { IsDisposed: true } activation
+                ? ZLinkObjectExecution.Combine(activation.ExecutionStatus, status)
+                : status;
         }
     }
 
     public bool ContextInvalidated =>
         Volatile.Read(ref _contextInvalidated) != 0 || Activation?.IsDisposed == true;
 
-    // Held work waits in this mailbox or, once its mailbox turn started, in the joined
-    // Spot's Actor lane. Both decide by ExecutionStatus, so its change wakes both.
+    // The Spot whose Actor lane holds the running mailbox turn's work. In SpotWide a Leave can
+    // commit while that turn is yielded, so Activation may already name another placement.
+    private ZLinkSpotActivation? _dispatchSpot;
+
+    internal void SetDispatchSpot(ZLinkSpotActivation? activation) =>
+        Volatile.Write(ref _dispatchSpot, activation);
+
+    // Held work waits in this mailbox or, once its mailbox turn started, in a Spot's Actor
+    // lane. All decide by ExecutionStatus, so its change wakes them together.
     internal void NotifyExecutionStatusChanged()
     {
+        var joined = Activation;
+        var dispatching = Volatile.Read(ref _dispatchSpot);
         _dispatchMailbox.NotifyReadiness();
-        Activation?._serial.SchedulePendingActor(RuntimeActorId);
+        joined?._serial.SchedulePendingActor(RuntimeActorId);
+        if (!ReferenceEquals(dispatching, joined))
+            dispatching?._serial.SchedulePendingActor(RuntimeActorId);
     }
 
     internal void FenceRuntimeGeneration(
@@ -2021,7 +2029,7 @@ internal sealed class ZLinkActorRuntimeState(
     )
     {
         using var turn = await _dispatchMailbox
-            .EnterLifecycleAsync(cancellationToken)
+            .EnterLifecycleAsync(cancellationToken, runsCallback: true)
             .ConfigureAwait(false);
         EnsureDispatchAvailable();
         await operation(cancellationToken).ConfigureAwait(false);
@@ -2033,12 +2041,17 @@ internal sealed class ZLinkActorRuntimeState(
     )
     {
         using var turn = await _dispatchMailbox
-            .EnterLifecycleAsync(cancellationToken)
+            .EnterLifecycleAsync(cancellationToken, runsCallback: true)
             .ConfigureAwait(false);
         EnsureDispatchAvailable();
         return Activation is { } activation
             ? await activation
-                ._serial.ExecuteActorLifecycleAsync(ActorId, InvokeCallbackAsync, cancellationToken)
+                ._serial.ExecuteActorLifecycleAsync(
+                    ActorId,
+                    InvokeCallbackAsync,
+                    cancellationToken,
+                    _dispatchMailbox.ExecutionAllowed
+                )
                 .ConfigureAwait(false)
             : await InvokeCallbackAsync(cancellationToken).ConfigureAwait(false);
 

@@ -51,9 +51,15 @@ internal abstract partial class ZLinkSpotActivation
         );
         if (cancellation is null)
             return;
-        cancellation.GetAwaiter().GetResult();
-        // Work held by a pause ends with its execution, before Close joins it.
-        _serial.SchedulePendingApplications();
+        try
+        {
+            cancellation.GetAwaiter().GetResult();
+        }
+        finally
+        {
+            // Work held by a pause ends with its execution, before Close joins it.
+            _serial.ScheduleCancelledWork();
+        }
     }
 
     internal void RequestStop()

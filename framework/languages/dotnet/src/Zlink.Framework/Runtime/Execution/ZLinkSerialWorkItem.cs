@@ -16,6 +16,33 @@ internal enum ZLinkObjectExecutionStatus
     Paused,
 }
 
+internal static class ZLinkObjectExecution
+{
+    /// <summary>
+    /// Joins an object's own terminal state with another gate it depends on. A stopped or lost
+    /// execution never reopens, so a pause does not hold its work.
+    /// </summary>
+    internal static ZLinkObjectExecutionStatus Combine(
+        ZLinkObjectExecutionStatus own,
+        ZLinkObjectExecutionStatus other
+    ) =>
+        own == ZLinkObjectExecutionStatus.OwnershipLost
+        || other == ZLinkObjectExecutionStatus.OwnershipLost
+            ? ZLinkObjectExecutionStatus.OwnershipLost
+        : own == ZLinkObjectExecutionStatus.Stopped ? own
+        : other;
+
+    /// <summary>
+    /// A pause refuses only a new operation. One the host already accepted can cross several
+    /// local queues before its callback starts; each queue holds it until the gate reopens
+    /// (Location runtime spec §5).
+    /// </summary>
+    internal static bool RefusesNewOperation(
+        ZLinkObjectExecutionStatus status,
+        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation
+    ) => status == ZLinkObjectExecutionStatus.Paused && operation is not { IsActive: true };
+}
+
 internal interface IZLinkSerialTerminalRelease
 {
     void Release();
@@ -104,8 +131,8 @@ internal sealed class ZLinkSerialWorkItem
 
     internal bool ReservationHeld { get; }
 
-    // The host already accepted the operation this work belongs to.
-    internal bool HasAcceptedOperation => _operation is { IsActive: true };
+    internal bool IsRefusedByPause =>
+        ZLinkObjectExecution.RefusesNewOperation(ExecutionStatus, _operation);
     internal bool IsTerminalReleased => Volatile.Read(ref _terminalReleased) != 0;
     internal Func<bool>? Ready { get; }
     internal Func<ZLinkObjectExecutionStatus>? ExecutionAllowed { get; set; }

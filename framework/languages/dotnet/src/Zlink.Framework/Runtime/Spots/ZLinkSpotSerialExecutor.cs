@@ -502,7 +502,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     internal async ValueTask<T> ExecuteActorLifecycleAsync<T>(
         string actorId,
         Func<CancellationToken, ValueTask<T>> operation,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Func<ZLinkObjectExecutionStatus>? executionAllowed = null
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -514,16 +515,27 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             )
         );
         T result = default!;
+        var cancelled = false;
         var admission = PostLifecycle(
             _ =>
                 ExecuteActorOperationAsync(
                     actorId,
-                    async (_, _, ct) => result = await operation(ct).ConfigureAwait(false),
+                    async (_, _, ct) =>
+                    {
+                        // Cancelled while it was held: the reopened gate must not start it.
+                        cancelled = ct.IsCancellationRequested;
+                        if (!cancelled)
+                            result = await operation(ct).ConfigureAwait(false);
+                    },
                     0,
                     cancellationToken
                 ),
             out var item,
-            lane: lane
+            lane: lane,
+            // The mailbox turn accepted this callback; a pause that began since holds it here.
+            initialize: executionAllowed is null
+                ? null
+                : posted => posted.ExecutionAllowed = executionAllowed
         );
         if (admission != ZLinkAcceptedWorkAdmission.Accepted)
             throw new ZLinkFrameworkException(
@@ -531,6 +543,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                 "Actor lifecycle admission is sealed."
             );
         await item.Completion.ConfigureAwait(false);
+        if (cancelled)
+            cancellationToken.ThrowIfCancellationRequested();
         return result;
     }
 
@@ -541,12 +555,13 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         Func<CancellationToken, ValueTask> callback,
         out ZLinkSerialWorkItem item,
         Action? onSkipped = null,
-        ZLinkSerialExecutionQueue? lane = null
+        ZLinkSerialExecutionQueue? lane = null,
+        Action<ZLinkSerialWorkItem>? initialize = null
     )
     {
         var transferred = ZLinkApplicationJobQueueInvocation.HasTransferableOwnerReservation();
         var result = RunBarrierState(() =>
-            PostLifecycleOnStateLane(callback, transferred, onSkipped, lane ?? _queue)
+            PostLifecycleOnStateLane(callback, transferred, onSkipped, lane ?? _queue, initialize)
         );
         item = result.Item2!;
         return result.Item1;
@@ -807,35 +822,45 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         }
     }
 
-    internal void SchedulePendingApplications() =>
-        RunBarrierState(() =>
+    internal void SchedulePendingApplications() => RunBarrierState(ScheduleAllLanesOnStateLane);
+
+    // Cancelled work needs no admission decision, and the stop that cancelled it must not wait
+    // for one: an opening relocation boundary completes only after its Store record.
+    internal void ScheduleCancelledWork() => PostWake(ScheduleAllLanesOnStateLane);
+
+    internal void SchedulePendingActor(ZLinkActorId actorId) =>
+        PostWake(() =>
         {
-            _queue.SchedulePendingWork();
-            foreach (var lane in _actorLanes.Values)
+            if (_actorLanes.TryGetValue(actorId, out var lane))
                 lane.SchedulePendingWork();
-            foreach (var lane in _timerLanes.Values)
-                lane.SchedulePendingWork();
-            ScheduleCompletedChildLanesOnStateLane();
+            else
+                ScheduleCompletedChildLanesOnStateLane();
         });
 
-    // A wake reads no admission decision: it does not wait for one, and an executor that already
-    // closed its state lane has drained every lane.
-    internal void SchedulePendingActor(ZLinkActorId actorId) =>
+    // An executor that already closed its state lane has drained every lane.
+    private void PostWake(Action wake) =>
         _stateLane.TryPost(
             static wake =>
                 ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(
                     static wake =>
                     {
-                        if (wake.Owner._actorLanes.TryGetValue(wake.ActorId, out var lane))
-                            lane.SchedulePendingWork();
-                        else
-                            wake.Owner.ScheduleCompletedChildLanesOnStateLane();
+                        wake();
                         return true;
                     },
                     wake
                 ),
-            (Owner: this, ActorId: actorId)
+            wake
         );
+
+    private void ScheduleAllLanesOnStateLane()
+    {
+        _queue.SchedulePendingWork();
+        foreach (var lane in _actorLanes.Values)
+            lane.SchedulePendingWork();
+        foreach (var lane in _timerLanes.Values)
+            lane.SchedulePendingWork();
+        ScheduleCompletedChildLanesOnStateLane();
+    }
 
     private void ScheduleCompletedChildLanesOnStateLane()
     {
