@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "framework/perf/runner"))
 from results import BOUNDS, aggregate, attach_binding_comparison, read_binding_result, write_json
 import runner
+from scenarios import STREAM_COMPARISON_WARMUP_SECONDS as WARMUP_SECONDS
 
 TOOLS = ROOT / "bindings/perf/comparison"
 RUN_ID = "matched-run"
@@ -54,7 +55,7 @@ class BindingComparisonTests(unittest.TestCase):
             "--language", language, "--launcher", str(self.binary), "--peer-binary", str(peer or self.binary),
             "--binary", str(self.binary), "--build-provenance", str(self.sidecar),
             "--mode", mode, "--payload-size", "1024", "--concurrency", "2",
-            "--warmup-seconds", "2", "--duration-seconds", "5", "--output", str(self.output),
+            "--warmup-seconds", str(WARMUP_SECONDS), "--duration-seconds", "5", "--output", str(self.output),
             *(["--run-id", RUN_ID] if missing != "runId" else []),
             *(["--cell-id", CELL_ID] if missing != "cellId" else []),
             *(["--target-handling", handling] if handling else []),
@@ -73,14 +74,14 @@ class BindingComparisonTests(unittest.TestCase):
     def test_framework_rejects_mismatched_identity_before_build(self):
         result = self.result()
         config = {"runId": RUN_ID, "cellId": CELL_ID, "workload": {
-            "payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": 2, "durationSeconds": 5,
+            "payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": WARMUP_SECONDS, "durationSeconds": 5,
         }}
         output = self.folder / "framework"
         argv = [
             "single", "--language", "cpp", "--perf-dir", str(self.folder),
             "--scenario", "stream-clientserver-comparison", "--mode", "send",
             "--logical-streams", "2", "--payload-size", "1024",
-            "--warmup-seconds", "2", "--duration-seconds", "5",
+            "--warmup-seconds", str(WARMUP_SECONDS), "--duration-seconds", "5",
             "--run-id", RUN_ID, "--binding-result", str(self.output),
             "--output", str(output),
         ]
@@ -103,7 +104,7 @@ class BindingComparisonTests(unittest.TestCase):
         hashes = {"server": [observation["provenance"]["source"]["loadedCoreSha256"]]}
         config = {"language": "cpp", "runId": RUN_ID, "cellId": CELL_ID, "configHash": "h",
                   "scenario": "stream-clientserver-comparison", "mode": "send",
-                  "workload": {"payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": 2,
+                  "workload": {"payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": WARMUP_SECONDS,
                                "durationSeconds": 5}, "topology": "clientserver"}
         metrics = {"messages.sent": "1", "messages.completed": "1", "messages.failed": "0",
                    "messages.timeout": "0", "messages.cancelled": "0", "messages.inflightAtEnd": "0",
@@ -157,7 +158,7 @@ class BindingComparisonTests(unittest.TestCase):
         common = ["single", "--language", "cpp", "--perf-dir", str(self.folder),
                   "--scenario", "stream-clientserver-comparison", "--mode", "send",
                   "--logical-streams", "2", "--payload-size", "1024",
-                  "--warmup-seconds", "2", "--duration-seconds", "5"]
+                  "--warmup-seconds", str(WARMUP_SECONDS), "--duration-seconds", "5"]
         self.assertTrue(runner.options(common + ["--defer-binding-comparison"]).defer_binding_comparison)
         for argv in (common, common + ["--defer-binding-comparison", "--binding-result", str(self.output)],
                      ["single", "--language", "cpp", "--perf-dir", str(self.folder),
@@ -167,7 +168,7 @@ class BindingComparisonTests(unittest.TestCase):
 
     def test_prebuilt_runs_existing_outputs_and_records_it(self):
         config = {"runId": RUN_ID, "cellId": CELL_ID, "workload": {
-            "payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": 2, "durationSeconds": 5,
+            "payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": WARMUP_SECONDS, "durationSeconds": 5,
         }}
         self.output.write_text(json.dumps(self.result()))
         for prebuilt in (False, True):
@@ -176,7 +177,7 @@ class BindingComparisonTests(unittest.TestCase):
                 "single", "--language", "cpp", "--perf-dir", str(self.folder),
                 "--scenario", "stream-clientserver-comparison", "--mode", "send",
                 "--logical-streams", "2", "--payload-size", "1024",
-                "--warmup-seconds", "2", "--duration-seconds", "5",
+                "--warmup-seconds", str(WARMUP_SECONDS), "--duration-seconds", "5",
                 "--run-id", RUN_ID, "--binding-result", str(self.output),
                 "--package-source", "local", "--output", str(output),
             ] + ["--prebuilt"] * prebuilt
@@ -202,7 +203,7 @@ class BindingComparisonTests(unittest.TestCase):
         argv = [
             "single", "--language", "cpp", "--perf-dir", str(self.folder),
             "--scenario", "stream-clientserver-comparison", "--mode", "send",
-            "--warmup-seconds", "2", "--duration-seconds", "5",
+            "--warmup-seconds", str(WARMUP_SECONDS), "--duration-seconds", "5",
             "--run-id", RUN_ID, "--binding-result", str(self.output), "--prebuilt",
         ]
         errors = io.StringIO()
@@ -261,7 +262,7 @@ class BindingComparisonTests(unittest.TestCase):
             "single", "--language", "cpp", "--perf-dir", str(self.folder),
             "--scenario", "stream-clientserver-comparison", "--mode", "send",
             "--logical-streams", "2", "--payload-size", "1024",
-            "--warmup-seconds", "2", "--duration-seconds", "5",
+            "--warmup-seconds", str(WARMUP_SECONDS), "--duration-seconds", "5",
             "--run-id", RUN_ID, "--print-cell-identity", "--output", str(output),
         ]
         env = dict.fromkeys(("cpuModel", "effectiveProcessorCount", "cpuQuota", "cpuset",
@@ -291,7 +292,7 @@ class BindingComparisonTests(unittest.TestCase):
         target = self.folder / "target.json"
         observation = {
             "mode": mode, "payloadSize": 1024, "concurrency": 2,
-            "warmupSeconds": 2, "durationSeconds": 5, "measuredSeconds": 4.8,
+            "warmupSeconds": WARMUP_SECONDS, "durationSeconds": 5, "measuredSeconds": 4.8,
             "completed": 24, "submitted": 25, "errors": 0,
             "sendHwmBytes": HWM_FIELDS["sourceSendHwmBytes"],
             "appliedHwmBytes": HWM_FIELDS["sourceAppliedHwmBytes"],
@@ -317,7 +318,7 @@ class BindingComparisonTests(unittest.TestCase):
     def read(self, result):
         self.output.write_text(json.dumps(result))
         return read_binding_result(self.output, "cpp", result["mode"], {
-            "payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": 2, "durationSeconds": 5,
+            "payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": WARMUP_SECONDS, "durationSeconds": 5,
         })
 
     def test_measured_seconds_and_role_artifact_hashes(self):
@@ -461,7 +462,7 @@ class BindingComparisonTests(unittest.TestCase):
             "mode": mode,
             "payloadSize": 1024,
             "concurrency": concurrency,
-            "warmupSeconds": 2,
+            "warmupSeconds": WARMUP_SECONDS,
             "durationSeconds": 5,
             "completionBoundary": "typed-echo" if mode == "request" else "send-admission",
             "unit": "operations/s",

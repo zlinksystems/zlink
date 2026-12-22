@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import sys
 import tempfile
@@ -33,7 +34,8 @@ from runner import (
     role_executables,
     run_exit_code,
 )
-from scenarios import BY_NAME, ROLE_KINDS, SCENARIOS, expand, owner_files, values
+from scenarios import (BY_NAME, ROLE_KINDS, SCENARIOS, STREAM_COMPARISON_WARMUP_SECONDS, expand, owner_files,
+                       values)
 from store import RunStore
 
 
@@ -146,6 +148,12 @@ class OwnedProcessCleanupTests(unittest.TestCase):
                     self.assertEqual(entry["killed"], name == "ignore-term")
                     self.assertEqual(entry["terminationRequested"], name == "ignore-term")
                     self.assertEqual(entry["exitCode"], -signal.SIGSEGV if name == "crash" else -signal.SIGKILL)
+                    hang = cell / "logs" / (name + "-hang.txt")
+                    self.assertEqual(hang.exists(), name == "ignore-term")
+                    if hang.exists():
+                        self.assertRegex(hang.read_text(), r"state=S userTicks=\d+ systemTicks=\d+ wait=")
+                        if shutil.which("gdb"):
+                            self.assertIn("#0 ", hang.read_text())
                 elif name in ("term-exit", "term-exit-143"):
                     expected_exit = -signal.SIGTERM if name == "term-exit" else 128 + signal.SIGTERM
                     self.assertEqual(entry["exitCode"], expected_exit)
@@ -383,7 +391,8 @@ class HarnessTests(unittest.TestCase):
             for mode in ("request", "send"):
                 args = options(["single", "--scenario", "stream-clientserver-comparison", "--mode", mode,
                                 "--language", language, "--perf-dir", "/tmp/perf", "--payload-size", "1024",
-                                "--logical-streams", "8", "--warmup-seconds", "2", "--duration-seconds", "5",
+                                "--logical-streams", "8", "--warmup-seconds", str(STREAM_COMPARISON_WARMUP_SECONDS),
+                                "--duration-seconds", "5",
                                 "--binding-result", "/tmp/binding.json"])
                 cell = expand(args, False)[0]
                 self.assertEqual((cell.mode, cell.topology, cell.payload), (mode, "clientserver", 1024))
@@ -396,7 +405,7 @@ class HarnessTests(unittest.TestCase):
                 self.assertEqual(planned[1].config["transportEndpoints"], {})
                 self.assertEqual(planned[1].peer_target, planned[0].name)
         valid = ["single", "--scenario", "stream-clientserver-comparison", "--perf-dir", "/tmp/perf",
-                 "--language", "node", "--mode", "request", "--warmup-seconds", "2",
+                 "--language", "node", "--mode", "request", "--warmup-seconds", str(STREAM_COMPARISON_WARMUP_SECONDS),
                  "--duration-seconds", "5", "--binding-result", "/tmp/binding.json"]
         for extra in (["--mode", "publish"], ["--language", "ruby"],
                       ["--payload-size", "256"], ["--warmup-seconds", "1"],

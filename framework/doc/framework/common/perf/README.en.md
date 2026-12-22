@@ -1167,10 +1167,13 @@ perf-results/<run-id>/
             `-- logs/
                 |-- client-<index>.log
                 |-- server-<role>-<instance>.log
+                |-- <process>-hang.txt
                 `-- message-flow-<role>-<instance>.log
 ```
 
-Sequence files are PS-only. Do not enable extra tracing in ordinary measurement merely to create
+`<process>-hang.txt` exists only for a process that did not end within 5 seconds after the termination signal. It holds
+the thread states and native stacks from before the process was killed. Java stacks of a JVM are in that process's log.
+The cell is `invalid`. Sequence files are PS-only. Do not enable extra tracing in ordinary measurement merely to create
 message-flow files. Section 21 separates diagnostic runs from standard performance results.
 `variant` is `<mode>-<terminal>-<topology>-s<spotCount>-n<subscriberCount>-<configHash>`.
 Use `na` for inapplicable counts/topology in paths. `configHash` is the full lowercase SHA-256 hex
