@@ -307,7 +307,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
   std::uint64_t operation_id_high,
   std::uint64_t operation_id_low,
   std::function<void (std::function<void (result_t<void>)>)> *source_leave,
-  std::optional<std::chrono::steady_clock::time_point> deadline)
+  std::optional<std::chrono::steady_clock::time_point> deadline,
+  std::function<bool ()> claim_operation)
 {
     if (::zlink::framework::detail::actor_ref_access_t::empty (actor_ref)) {
         co_return result_t<actor_join_reply_t>::failure (framework_error_kind_t::not_found,
@@ -451,7 +452,7 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
           !actor_transfer_marker_enabled () || (operation_id_high == 0 && operation_id_low == 0)
             ? std::string{}
             : std::to_string (operation_id_high) + ":" + std::to_string (operation_id_low),
-          authority_committed, deadline);
+          authority_committed, deadline, std::move (claim_operation));
         if (source_leave)
             *source_leave = std::move (leave);
         else if (leave)
@@ -626,7 +627,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_entry_spot_erased 
   const std::optional<zlink::message_t> &actor_snapshot,
   actor_context_t actor_context,
   std::function<void (std::function<void (result_t<void>)>)> *source_leave,
-  std::optional<std::chrono::steady_clock::time_point> deadline)
+  std::optional<std::chrono::steady_clock::time_point> deadline,
+  std::function<bool ()> claim_operation)
 {
     /* graceful-drain-handoff §4-2/§5.2: a draining node rejects new actor
     * admission and joins; already-admitted transfer commits stay accepted. */
@@ -682,9 +684,9 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_entry_spot_erased 
         co_return result_t<actor_join_reply_t>::failure (framework_error_kind_t::not_found,
                                                          "entry spot is not created");
     }
-    co_return co_await join_actor_to_spot_erased (actor_ref, *entry.entry_id, request,
-                                                  actor_snapshot, std::move (actor_context), 0, 0,
-                                                  source_leave, deadline);
+    co_return co_await join_actor_to_spot_erased (
+      actor_ref, *entry.entry_id, request, actor_snapshot, std::move (actor_context), 0, 0,
+      source_leave, deadline, std::move (claim_operation));
 }
 
 void spot_node_runtime_t::record_core_actor_transfer_activation (std::string actor_id,
@@ -830,7 +832,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::run_actor_join_control (
   service_provider_t &services,
   serializer_registry_t &serializers,
   std::function<void (std::function<void (result_t<void>)>)> *source_leave,
-  std::optional<std::chrono::steady_clock::time_point> deadline)
+  std::optional<std::chrono::steady_clock::time_point> deadline,
+  std::function<bool ()> claim_operation)
 {
     spot_node_runtime_t owner (_state);
     if (remote_transfer) {
@@ -914,10 +917,11 @@ task_t<actor_join_reply_t> spot_node_runtime_t::run_actor_join_control (
               "Actor gateway Context has no serializer registry");
         co_return co_await owner.join_actor_to_entry_spot_erased (
           actor, node_rid_t::from_string (local_node_rid), request, std::nullopt,
-          std::move (actor_context), source_leave, deadline);
+          std::move (actor_context), source_leave, deadline, std::move (claim_operation));
     }
-    co_return co_await owner.join_actor_to_spot_erased (
-      actor, spot_id_t (join_spot_id), request, std::nullopt, {}, 0, 0, source_leave, deadline);
+    co_return co_await owner.join_actor_to_spot_erased (actor, spot_id_t (join_spot_id), request,
+                                                        std::nullopt, {}, 0, 0, source_leave,
+                                                        deadline, std::move (claim_operation));
 }
 
 } // namespace detail

@@ -620,7 +620,13 @@ namespace
 task_t<void> finish_completion_async (completion_item_ptr_t completion,
                                       std::function<task_t<void> ()> before_dispatch)
 {
+    // Shutdown drains the delivery, not the preparation: a claimed Join prepares for as long
+    // as its Store write and application callback run, and a forced stop must not wait there.
+    const auto drain = std::exchange (completion->drain_state, {});
+    drain->release ();
     const auto prepared = co_await runtime::await_result (before_dispatch ());
+    drain->admit ();
+    completion->drain_state = drain;
     notify (std::move (completion),
             prepared ? operation_terminal_t::completed : operation_terminal_t::transport_failed,
             result_t<zlink::message_t>::success ({}));
@@ -633,7 +639,10 @@ bool operation_registry_state_t::complete_async (const call_id_t &id,
     completion_item_ptr_t completion;
     if (!take (id, completion))
         return false;
-    // The existing completion reservation retains the drain until preparation ends.
+    // The taken operation outlives the calling turn, so neither that turn nor its
+    // cancellable waits own the preparation.
+    const detail::serial_turn_scope_t turn (nullptr);
+    const auto ambient = detail::enter_ambient_context ({}, false);
     (void) finish_completion_async (std::move (completion), std::move (before_dispatch));
     return true;
 }

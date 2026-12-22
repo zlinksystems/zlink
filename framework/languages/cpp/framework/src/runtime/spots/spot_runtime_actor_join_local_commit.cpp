@@ -128,9 +128,17 @@ spot_node_runtime_t::commit_accepted_actor_join (
   const zlink::message_t &create_request,
   std::string operation_id,
   bool &authority_committed,
-  std::optional<std::chrono::steady_clock::time_point> deadline)
+  std::optional<std::chrono::steady_clock::time_point> deadline,
+  std::function<bool ()> claim_operation)
 {
     authority_committed = false;
+    // A deadline or stop that ended the operation first wins; after the claim, this commit
+    // alone decides the Join result.
+    const auto claim_commit = [&claim_operation] {
+        if (const auto claim = std::exchange (claim_operation, {}); claim && !claim ())
+            throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                         "Actor Join ended before its membership commit");
+    };
     struct commit_plan_t
     {
         std::optional<spot_context_t> previous_context;
@@ -275,6 +283,7 @@ spot_node_runtime_t::commit_accepted_actor_join (
                        std::string (committed.actor_id ().value ()), snapshot->object_generation,
                        snapshot->authority_owner_generation, snapshot->allocation.target.mesh_name,
                        std::string (snapshot->allocation.target.node_rid.value ())});
+                claim_commit ();
                 const auto stored = co_await repository.compare_exchange_authority (
                   authority_key, snapshot->store_version,
                   authority_put_t{runtime::encode_actor_authority_payload (*member), deadline});
@@ -293,6 +302,7 @@ spot_node_runtime_t::commit_accepted_actor_join (
             break;
         }
     }
+    claim_commit ();
     authority_committed = true;
     const auto location_updated =
       update_actor_location_after_move (_state, committed, target_state, false);
