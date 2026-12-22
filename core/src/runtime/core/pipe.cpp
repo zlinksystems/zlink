@@ -295,6 +295,7 @@ zlink::pipe_t::pipe_t (object_t *parent_,
     _peers_bytes_read (0),
     _peer (NULL),
     _sink (NULL),
+    _published_sink (NULL),
     _state (active),
     _delay (true),
     _router_route_source_published (false),
@@ -571,8 +572,16 @@ void zlink::pipe_t::set_event_sink (i_pipe_events *sink_)
     // A paired transport assigns the socket-side sink before handshake so a
     // failed, not-yet-attached lane can still complete pipe termination. The
     // later validated bind may assign the same sink again.
-    zlink_assert (!_sink || _sink == sink_);
+    if (_sink == sink_)
+        return;
+    zlink_assert (!_sink);
     _sink = sink_;
+    _published_sink.store (sink_, std::memory_order_release);
+}
+
+zlink::i_pipe_events *zlink::pipe_t::published_event_sink () const
+{
+    return _published_sink.load (std::memory_order_acquire);
 }
 
 void zlink::pipe_t::set_server_socket_routing_id (uint32_t server_socket_routing_id_)

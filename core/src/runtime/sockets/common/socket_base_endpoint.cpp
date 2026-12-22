@@ -998,7 +998,7 @@ void zlink::socket_base_t::begin_inproc_pipe_termination (
       options.type == ZLINK_CORE_SOCKET_DEALER
       || options.type == ZLINK_CORE_SOCKET_ROUTER;
     if (paired_transport && peer
-        && !peer->is_session_pipe () && peer->_sink) {
+        && !peer->is_session_pipe () && peer->published_event_sink ()) {
         //  The peer's delay flag belongs to this socket's turn and must be
         //  published before the termination handshake starts; once
         //  terminate() below is visible the peer's own owner reads it.
@@ -1023,10 +1023,9 @@ void zlink::socket_base_t::finish_inproc_endpoint_termination (
 {
     for (size_t i = 0; i != peer_progress_pipes_->size (); ++i) {
         pipe_t *const peer = (*peer_progress_pipes_)[i];
-        socket_base_t *const peer_socket = peer->_sink
-                                             ? static_cast<socket_base_t *> (
-                                                 peer->_sink)
-                                             : NULL;
+        i_pipe_events *const sink = peer->published_event_sink ();
+        socket_base_t *const peer_socket =
+          sink ? static_cast<socket_base_t *> (sink) : NULL;
         if (peer_socket
             && peer_socket->ensure_async_command_processing () == 0)
             peer_socket->request_unowned_async_command_processing_stop ();
@@ -1084,7 +1083,8 @@ int zlink::socket_base_t::term_endpoint_internal (
               if (!pipe
                   || pipe->get_endpoint_pair ().identifier () != identifier_)
                   continue;
-              const blob_t &routing_id = pipe->get_routing_id ();
+              blob_t routing_id;
+              pipe->snapshot_routing_id (&routing_id);
               if (routing_id.size () == 0)
                   continue;
               zlink_routing_id_t rid;

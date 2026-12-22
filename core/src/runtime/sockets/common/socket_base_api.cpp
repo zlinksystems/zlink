@@ -623,7 +623,8 @@ void zlink::socket_base_t::attach_pipe (pipe_t *pipe_,
         endpoint_uri_pair_t endpoint_pair =
           ready_application->get_endpoint_pair ();
         endpoint_pair.connection_id = ready_connection_id;
-        const blob_t &routing_id = ready_application->get_routing_id ();
+        blob_t routing_id;
+        ready_application->snapshot_routing_id (&routing_id);
         if (routing_id.size () > 0)
             event_connection_ready_changed (
               endpoint_pair, routing_id.data (), routing_id.size (),

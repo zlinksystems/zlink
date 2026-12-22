@@ -649,6 +649,53 @@ void test_zmp_malformed_ready_weight_fails_eproto ()
     run_malformed_weight_case (over_max_weight, sizeof (over_max_weight));
 }
 
+void test_router_rid_replacement_concurrent_cold_reads ()
+{
+    void *router = create_sync_socket (ZLINK_SOCKET_ROUTER);
+    const char *endpoint = "inproc://router-rid-replacement-race";
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (router, endpoint));
+
+    zlink_socket_monitor_open_options_t mon_opts = {};
+    mon_opts.events = ZLINK_EVENT_CONNECTION_READY
+                      | ZLINK_EVENT_PEER_WEIGHT_CHANGED
+                      | ZLINK_EVENT_DISCONNECTED;
+    void *monitor = zlink_socket_monitor_open (router, &mon_opts);
+    TEST_ASSERT_NOT_NULL (monitor);
+
+    zlink_routing_id_t target_rid = {};
+    memcpy (target_rid.data, "DUP-PEER", 8);
+    target_rid.size = 8;
+
+    std::atomic<bool> stop (false);
+    std::thread churn ([endpoint, &target_rid, &stop] () {
+        for (int i = 0; i < 40 && !stop.load (std::memory_order_acquire); ++i) {
+            void *d1 = create_sync_socket (ZLINK_SOCKET_DEALER);
+            void *d2 = create_sync_socket (ZLINK_SOCKET_DEALER);
+            (void) zlink_set_routing_id (d1, target_rid.data, target_rid.size);
+            (void) zlink_set_routing_id (d2, target_rid.data, target_rid.size);
+            (void) zlink_connect (d1, endpoint);
+            (void) zlink_connect (d2, endpoint);
+            msleep (2);
+            close_sync_socket (d1);
+            close_sync_socket (d2);
+        }
+        stop.store (true, std::memory_order_release);
+    });
+
+    while (!stop.load (std::memory_order_acquire)) {
+        (void) zlink_disconnect_rid (router, &target_rid);
+        zlink_monitor_event_t ev = {};
+        while (zlink_socket_monitor_recv (
+                 monitor, &ev, ZLINK_RECV_FLAGS_DONTWAIT)
+               == ZLINK_RECV_OK) {
+        }
+    }
+
+    churn.join ();
+    close_sync_socket (monitor);
+    close_sync_socket (router);
+}
+
 int main ()
 {
     setup_test_environment ();
@@ -658,5 +705,6 @@ int main ()
     RUN_TEST (test_zmp_router_weight_zero_end_to_end);
     RUN_TEST (test_zmp_legacy_ready_without_weight_defaults_to_100_and_updates);
     RUN_TEST (test_zmp_malformed_ready_weight_fails_eproto);
+    RUN_TEST (test_router_rid_replacement_concurrent_cold_reads);
     return UNITY_END ();
 }

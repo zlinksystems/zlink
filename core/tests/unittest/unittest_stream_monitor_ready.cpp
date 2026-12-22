@@ -123,10 +123,15 @@ void test_stream_inproc_single_ready ()
 
     const char *endpoint = "inproc://stream-monitor-ready";
     TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (stream, endpoint));
+    zlink_routing_id_t stream_rid = {};
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_get_routing_id (stream, &stream_rid));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (peer, endpoint));
     const zlink_socket_monitor_event_t peer_ready = next_event (peer_monitor);
     TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_CONNECTION_READY, peer_ready.event);
     TEST_ASSERT_EQUAL_UINT64 (1, peer_ready.value);
+    TEST_ASSERT_EQUAL_UINT (stream_rid.size, peer_ready.routing_id.size);
+    TEST_ASSERT_EQUAL_MEMORY (stream_rid.data, peer_ready.routing_id.data,
+                              stream_rid.size);
 
     TEST_ASSERT_EQUAL_INT (1, zlink_send (peer, &payload, sizeof (payload), 0));
     const zlink_socket_monitor_event_t ready = assert_single_ready (stream, monitor);

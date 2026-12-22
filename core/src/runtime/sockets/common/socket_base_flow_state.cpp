@@ -443,7 +443,8 @@ void zlink::socket_base_t::flow_state_applied (
         }
     }
 
-    const blob_t &routing_id = pipe_->get_routing_id ();
+    blob_t routing_id;
+    pipe_->snapshot_routing_id (&routing_id);
     const unsigned char *routing_id_data =
       routing_id.size () > 0 ? routing_id.data () : NULL;
     //  The public event carries one value, so the epoch takes it and the
@@ -539,7 +540,8 @@ void zlink::socket_base_t::note_flow_state_stale (
     endpoint_uri_pair_t endpoint_pair = application_pipe_->get_endpoint_pair ();
     endpoint_pair.connection_id =
       application_pipe_->get_transport_connection_id ();
-    const blob_t &routing_id = application_pipe_->get_routing_id ();
+    blob_t routing_id;
+    application_pipe_->snapshot_routing_id (&routing_id);
     const unsigned char *routing_id_data =
       routing_id.size () > 0 ? routing_id.data () : NULL;
     uint64_t values[4] = {received_epoch_, received_generation_, received_epoch_,

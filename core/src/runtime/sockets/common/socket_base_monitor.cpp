@@ -726,8 +726,13 @@ void zlink::socket_base_t::emit_peer_weight_changed (
     if (!pipe_)
         return;
 
-    const blob_t &routing_id =
-      public_routing_id_ ? *public_routing_id_ : pipe_->get_routing_id ();
+    blob_t snapshot_rid;
+    const blob_t *routing_id_ptr = public_routing_id_;
+    if (!routing_id_ptr) {
+        pipe_->snapshot_routing_id (&snapshot_rid);
+        routing_id_ptr = &snapshot_rid;
+    }
+    const blob_t &routing_id = *routing_id_ptr;
     const unsigned char *routing_id_data = routing_id.size () > 0 ? routing_id.data () : NULL;
     endpoint_uri_pair_t endpoint_pair = pipe_->get_endpoint_pair ();
     endpoint_pair.connection_id = pipe_->get_transport_connection_id ();
