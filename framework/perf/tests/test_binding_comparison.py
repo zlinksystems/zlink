@@ -225,8 +225,9 @@ class BindingComparisonTests(unittest.TestCase):
         return [call.args[0] for call in popen.call_args_list]
 
     def test_binding_processes_receive_framework_identity(self):
-        for command in self.launched(self.args()):
-            self.assertEqual(command[-2:], [RUN_ID, CELL_ID])
+        target, source = self.launched(self.args())
+        self.assertEqual(target[3:5], [RUN_ID, CELL_ID])
+        self.assertEqual(source[-2:], [RUN_ID, CELL_ID])
 
     def test_target_receives_the_requested_or_configured_handling(self):
         for mode in ("send", "request"):
@@ -335,7 +336,7 @@ class BindingComparisonTests(unittest.TestCase):
                 self.assertEqual({key: result[key] for key in fields}, fields)
                 self.assertAlmostEqual(result["cpuSecondsPerOperation"]["source"], 6.0 / 24)
                 self.assertAlmostEqual(result["cpuSecondsPerOperation"]["target"], 1.1 * 5.01 / 24)
-        unlisted = self.result()
+        unlisted = self.result(language="node")
         for key in (*self.HANDLED["workers"], "cpuSecondsPerOperation"):
             self.assertNotIn(key, unlisted)
 

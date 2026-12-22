@@ -1,4 +1,8 @@
 {
+  "cpp": {
+    "send": "workers",
+    "request": "workers"
+  },
   "dotnet": {
     "send": "workers",
     "request": "workers"
