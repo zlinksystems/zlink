@@ -31,7 +31,7 @@ for (const [label, value, itemSchema] of cases) {
   });
 }
 
-test('Node framework stringifier uses the brands schema path; stream-wire validates parsed JSON', (t) => {
+test('neither stringifier parses its own output to check the schema', (t) => {
   const nativeParse = JSON.parse;
   const parse = t.mock.method(JSON, 'parse', (...args) => nativeParse(...args));
   const value = [new Number(3)];
@@ -39,5 +39,5 @@ test('Node framework stringifier uses the brands schema path; stream-wire valida
   stringifyNode(value, schema);
   assert.equal(parse.mock.callCount(), 0);
   stringifyWire(value, schema);
-  assert.equal(parse.mock.callCount(), 1);
+  assert.equal(parse.mock.callCount(), 0);
 });

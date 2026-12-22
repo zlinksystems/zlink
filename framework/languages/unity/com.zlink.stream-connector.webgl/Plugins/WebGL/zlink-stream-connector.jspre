@@ -854,6 +854,42 @@ var ZlinkStreamConnectorBundle = (() => {
   var UNSIGNED_64_MAX = (1n << 64n) - 1n;
   var booleanValueOf = Boolean.prototype.valueOf;
   var apply = Reflect.apply;
+  var numberValueOf = Number.prototype.valueOf;
+  var stringValueOf = String.prototype.valueOf;
+  var objectToString = Object.prototype.toString;
+  var browserPrimitiveBrands = {
+    // Without a toStringTag the tag comes from the internal slot, in every realm. An object that has
+    // one could hide its slot, so it goes on to the valueOf checks, which throw for other objects.
+    isBoxedPrimitive: (value) => {
+      if (Symbol.toStringTag in value) return true;
+      const tag = apply(objectToString, value, []);
+      return tag === "[object Number]" || tag === "[object String]" || tag === "[object Boolean]";
+    },
+    isNumberObject: (value) => {
+      try {
+        apply(numberValueOf, value, []);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    isStringObject: (value) => {
+      try {
+        apply(stringValueOf, value, []);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    isBooleanObject: (value) => {
+      try {
+        apply(booleanValueOf, value, []);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  };
   var stringifyFrameworkJsonV1 = createFrameworkJsonV1Stringifier(encodeBase64);
   function createFrameworkJsonV1Stringifier(encodeBytes, primitiveBrands) {
     function frameworkJsonV1Replacer(key, item) {
@@ -864,18 +900,19 @@ var ZlinkStreamConnectorBundle = (() => {
         throw new TypeError("framework-json-v1 payload is not a JSON value.");
       }
       if (schema !== void 0) {
-        return primitiveBrands === void 0 ? stringifyAndValidate(value, schema, encodeBytes, replacer, frameworkJsonV1Replacer) : stringifyWithSchema(value, schema, encodeBytes, replacer, primitiveBrands);
+        return stringifyWithSchema(
+          value,
+          schema,
+          encodeBytes,
+          replacer,
+          primitiveBrands != null ? primitiveBrands : browserPrimitiveBrands
+        );
       }
       return stringifyProjectedJson(value, encodeBytes, replacer, frameworkJsonV1Replacer);
     };
   }
   function stringifyProjectedJson(value, encodeBytes, replacer, defaultReplacer) {
     return replacer === void 0 ? JSON.stringify(value, defaultReplacer) : stringifyWithReplacer(value, replacer, encodeBytes);
-  }
-  function stringifyAndValidate(value, schema, encodeBytes, replacer, defaultReplacer) {
-    const encoded = stringifyProjectedJson(value, encodeBytes, replacer, defaultReplacer);
-    visitJsonWireValue(JSON.parse(encoded), schema, "$");
-    return encoded;
   }
   function stringifyWithReplacer(value, replacer, encodeBytes) {
     return JSON.stringify(value, function(key, item) {
@@ -884,107 +921,122 @@ var ZlinkStreamConnectorBundle = (() => {
     });
   }
   function stringifyWithSchema(value, schema, encodeBytes, replacer, primitiveBrands) {
-    let frame;
+    const root = { "": value };
+    const ancestors = [];
+    const keys = [];
     let error;
-    function finishFrame(current) {
-      var _a, _b;
-      if (((_a = current.schema) == null ? void 0 : _a.type) === "object") {
-        for (const name of current.schema.required) {
-          if (!current.seen.has(name)) {
-            current.error = requiredPropertyError(current.path, name);
-            break;
-          }
-        }
+    function path(key) {
+      let result = "$";
+      for (let index = 0; index < ancestors.length; index++) {
+        const name = index < keys.length ? keys[index] : key;
+        if (name !== void 0) result += Array.isArray(ancestors[index]) ? `[${name}]` : `.${name}`;
       }
-      const parent = current.parent;
-      if (parent === void 0) error = current.error;
-      else (_b = parent.error) != null ? _b : parent.error = current.error;
-      return parent;
+      return result;
     }
-    const encoded = JSON.stringify(value, function(key, item) {
-      var _a;
-      const transformed = replacer === void 0 ? item : replacer.call(this, key, item);
-      const source = replacer === void 0 ? this[key] : transformed;
+    function visit(holder, key, expected) {
+      const isRoot = holder === root;
+      const source = holder[key];
+      let item = source;
+      if (source !== null && (typeof source === "object" || typeof source === "function" || typeof source === "bigint") && // Bytes are encoded from the source, so an array from their toJSON matters only to a replacer.
+      (replacer !== void 0 || !(source instanceof Uint8Array))) {
+        const toJSON = source.toJSON;
+        if (typeof toJSON === "function") item = toJSON.call(source, key);
+      }
+      const transformed = replacer === void 0 ? item : replacer.call(holder, key, item);
       const projected = unboxJsonPrimitive(
-        frameworkJsonV1Value(source, transformed, encodeBytes),
+        frameworkJsonV1Value(replacer === void 0 ? source : transformed, transformed, encodeBytes),
         primitiveBrands
       );
-      while (frame !== void 0 && frame.holder !== this) frame = finishFrame(frame);
       const raw = (isRawJson == null ? void 0 : isRawJson(projected)) === true;
       const omitted = projected === void 0 || typeof projected === "function" || typeof projected === "symbol";
-      const holderSchema = frame == null ? void 0 : frame.schema;
-      let expected;
-      let path = "$";
-      let failure;
-      let container;
-      if (frame === void 0) {
-        expected = schema;
-      } else if (frame.error === void 0 || (holderSchema == null ? void 0 : holderSchema.type) === "object") {
-        switch (holderSchema == null ? void 0 : holderSchema.type) {
-          case "array":
-            path = `${frame.path}[${key}]`;
-            expected = holderSchema.items;
-            break;
-          case "record":
-            if (!omitted) {
-              path = `${frame.path}.${key}`;
-              expected = holderSchema.values;
-            }
-            break;
-          case "object":
-            if (!omitted) {
-              frame.seen.add(key);
-              if (frame.error === void 0) {
-                path = `${frame.path}.${key}`;
-                const property = Object.prototype.hasOwnProperty.call(
-                  holderSchema.properties,
-                  key
-                ) ? holderSchema.properties[key] : void 0;
-                expected = property;
-                if (property === void 0 && holderSchema.additionalProperties === false) {
-                  failure = additionalPropertyError(path);
-                }
-              }
-            }
-            break;
-        }
-      }
-      if (expected !== void 0) {
-        const wireValue = raw ? readRawJsonScalar(projected.rawJSON) : jsonWireValue(projected, omitted);
-        try {
-          while (expected.type === "nullable" && wireValue !== null) expected = expected.value;
-          if (expected.type !== "nullable") validateJsonWireValue(wireValue, expected, path);
-          if (expected.type === "array" || expected.type === "record" || expected.type === "object") {
-            container = expected;
+      const wireValue = raw ? readRawJsonScalar(projected.rawJSON) : jsonWireValue(projected, omitted);
+      let current = omitted && !isRoot && !Array.isArray(holder) ? void 0 : expected;
+      if (current !== void 0) {
+        while (current.type === "nullable" && wireValue !== null) current = current.value;
+        if (current.type !== "nullable") {
+          const failure = checkJsonWireValue(wireValue, current);
+          if (failure !== void 0 && error === void 0) {
+            const description = failure === ENUM_WIRE_FAILURE ? `one of ${current.names.join(", ")}` : failure;
+            error = new TypeError(
+              `framework-json-v1 value '${isRoot ? "$" : path(key)}' must be ${description}.`
+            );
           }
-        } catch (cause) {
-          failure = cause;
         }
       }
-      if (typeof projected === "object" && projected !== null && !raw) {
-        frame = {
-          holder: projected,
-          parent: frame,
-          schema: container,
-          path,
-          seen: (container == null ? void 0 : container.type) === "object" ? /* @__PURE__ */ new Set() : void 0,
-          error: failure
-        };
-      } else if (frame === void 0) {
-        error = failure;
-      } else {
-        (_a = frame.error) != null ? _a : frame.error = failure;
+      if (raw || projected === null || typeof projected !== "object") return projected;
+      if (ancestors.includes(projected)) {
+        JSON.stringify(
+          value,
+          (_key, item2) => typeof item2 === "bigint" ? item2.toString(10) : item2
+        );
+        throw new TypeError("Converting circular structure to JSON");
       }
-      return projected;
-    });
+      ancestors.push(projected);
+      if (!isRoot) keys.push(key);
+      const priorError = error;
+      error = void 0;
+      let copy;
+      if (Array.isArray(projected)) {
+        const array = new Array(projected.length);
+        const itemSchema = (current == null ? void 0 : current.type) === "array" ? current.items : void 0;
+        for (let index = 0; index < projected.length; index++) {
+          const name = String(index);
+          array[index] = visit(projected, name, itemSchema);
+        }
+        copy = array;
+      } else {
+        const object = {};
+        const objectSchema = (current == null ? void 0 : current.type) === "object" ? current : void 0;
+        const recordSchema = (current == null ? void 0 : current.type) === "record" ? current.values : void 0;
+        for (const name in projected) {
+          if (!Object.prototype.hasOwnProperty.call(projected, name)) continue;
+          const propertySchema = objectSchema === void 0 || !Object.prototype.hasOwnProperty.call(objectSchema.properties, name) ? void 0 : objectSchema.properties[name];
+          const next = visit(
+            projected,
+            name,
+            propertySchema != null ? propertySchema : recordSchema
+          );
+          if (next !== void 0 && typeof next !== "function" && typeof next !== "symbol") {
+            if (name === "__proto__") {
+              Object.defineProperty(object, name, {
+                value: next,
+                enumerable: true,
+                configurable: true,
+                writable: true
+              });
+            } else {
+              object[name] = next;
+            }
+            if ((objectSchema == null ? void 0 : objectSchema.additionalProperties) === false && propertySchema === void 0 && error === void 0) {
+              error = additionalPropertyError(path(name));
+            }
+          }
+        }
+        if (objectSchema !== void 0) {
+          for (const name of objectSchema.required) {
+            if (!Object.prototype.hasOwnProperty.call(object, name)) {
+              error = requiredPropertyError(path(), name);
+              break;
+            }
+          }
+        }
+        copy = object;
+      }
+      ancestors.pop();
+      if (!isRoot) keys.pop();
+      error = priorError != null ? priorError : error;
+      return copy;
+    }
+    const prepared = visit(root, "", schema);
+    const encoded = JSON.stringify(prepared);
     if (encoded === void 0) throw new SyntaxError('"undefined" is not valid JSON');
-    while (frame !== void 0) frame = finishFrame(frame);
     if (error !== void 0) throw error;
     return encoded;
   }
   var isRawJson = JSON.isRawJSON;
   function unboxJsonPrimitive(value, primitiveBrands) {
     if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+    if (!primitiveBrands.isBoxedPrimitive(value)) return value;
     if (primitiveBrands.isNumberObject(value)) return +value;
     if (primitiveBrands.isStringObject(value)) return String(value);
     if (primitiveBrands.isBooleanObject(value)) return apply(booleanValueOf, value, []);
@@ -1036,78 +1088,90 @@ var ZlinkStreamConnectorBundle = (() => {
     const parsed = JSON.parse(text, reviver);
     return schema === void 0 ? parsed : visitJsonWireValue(parsed, schema, "$", decodeBytes);
   }
-  var NUMBER_TOKEN_PATTERN = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/uy;
   var BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
   var INT32_MIN = -2147483648;
   var INT32_MAX = 2147483647;
   var UINT32_MAX2 = 4294967295;
-  function validateJsonWireValue(value, schema, path) {
+  var DECIMAL_INTEGER_PATTERN = /^(?:0|[1-9][0-9]*|-[1-9][0-9]*)$/u;
+  var ENUM_WIRE_FAILURE = Symbol("enum-wire-failure");
+  function checkJsonWireValue(value, schema) {
     switch (schema.type) {
       case "boolean":
-        if (typeof value !== "boolean") schemaFailure(path, "a boolean");
-        return value;
+        return typeof value === "boolean" ? void 0 : "a boolean";
       case "string":
-        if (typeof value !== "string") schemaFailure(path, "a string");
-        return value;
+        return typeof value === "string" ? void 0 : "a string";
       case "number":
-        if (typeof value !== "number" || !Number.isFinite(value))
-          schemaFailure(path, "a finite number");
-        return value;
+        return typeof value === "number" && Number.isFinite(value) ? void 0 : "a finite number";
       case "int32":
-        if (!Number.isInteger(value) || value < INT32_MIN || value > INT32_MAX) {
-          schemaFailure(path, "an int32 JSON number");
-        }
-        return value;
+        return Number.isInteger(value) && value >= INT32_MIN && value <= INT32_MAX ? void 0 : "an int32 JSON number";
       case "uint32":
-        if (!Number.isInteger(value) || value < 0 || value > UINT32_MAX2) {
-          schemaFailure(path, "a uint32 JSON number");
-        }
-        return value;
+        return Number.isInteger(value) && value >= 0 && value <= UINT32_MAX2 ? void 0 : "a uint32 JSON number";
       case "int64":
-        return validateDecimalInteger(value, path, true);
+        return checkDecimalInteger(value, true);
       case "uint64":
-        return validateDecimalInteger(value, path, false);
-      case "bytes": {
+        return checkDecimalInteger(value, false);
+      case "bytes":
         if (typeof value !== "string" || !BASE64_PATTERN.test(value)) {
-          schemaFailure(path, "padded RFC 4648 base64");
+          return "padded RFC 4648 base64";
         }
-        if (!hasCanonicalBase64Padding(value))
-          schemaFailure(path, "canonical padded RFC 4648 base64");
-        return value;
-      }
+        return hasCanonicalBase64Padding(value) ? void 0 : "canonical padded RFC 4648 base64";
       case "enum":
-        if (typeof value !== "string" || !schema.names.includes(value)) {
-          schemaFailure(path, `one of ${schema.names.join(", ")}`);
-        }
-        return value;
+        return typeof value === "string" && schema.names.includes(value) ? void 0 : ENUM_WIRE_FAILURE;
       case "array":
-        if (!Array.isArray(value)) schemaFailure(path, "an array");
-        return value;
+        return Array.isArray(value) ? void 0 : "an array";
       case "record":
       case "object":
-        if (!isJsonObject(value)) schemaFailure(path, "an object");
-        return value;
+        return isJsonObject(value) ? void 0 : "an object";
+    }
+  }
+  function checkDecimalInteger(value, signed) {
+    if (typeof value !== "string" || !DECIMAL_INTEGER_PATTERN.test(value)) {
+      return signed ? "a canonical int64 decimal string" : "a canonical uint64 decimal string";
+    }
+    if (value.length <= 18 && (signed || !value.startsWith("-"))) return void 0;
+    const parsed = BigInt(value);
+    const minimum = signed ? SIGNED_64_MIN : 0n;
+    const maximum = signed ? (1n << 63n) - 1n : UNSIGNED_64_MAX;
+    if (parsed < minimum || parsed > maximum) {
+      return signed ? "an int64 value" : "a uint64 value";
+    }
+    return void 0;
+  }
+  function validateJsonWireValue(value, schema, path) {
+    const failure = checkJsonWireValue(value, schema);
+    if (failure !== void 0) {
+      schemaFailure(
+        path,
+        failure === ENUM_WIRE_FAILURE ? `one of ${schema.names.join(", ")}` : failure
+      );
     }
   }
   function visitJsonWireValue(value, schema, path, decodeBytes) {
     if (schema.type === "nullable") {
       return value === null ? null : visitJsonWireValue(value, schema.value, path, decodeBytes);
     }
-    const validated = validateJsonWireValue(value, schema, path);
+    validateJsonWireValue(value, schema, path);
     switch (schema.type) {
       case "bytes":
-        return decodeBytes === void 0 ? value : decodeBytes(validated);
+        return decodeBytes === void 0 ? value : decodeBytes(value);
       case "int64":
       case "uint64":
-        return decodeBytes === void 0 ? value : validated;
+        return decodeBytes === void 0 ? value : BigInt(value);
       case "array":
         return value.map(
           (item, index) => visitJsonWireValue(item, schema.items, `${path}[${index}]`, decodeBytes)
         );
       case "record": {
+        const input = value;
         const result = {};
-        for (const [name, item] of Object.entries(value)) {
-          result[name] = visitJsonWireValue(item, schema.values, `${path}.${name}`, decodeBytes);
+        for (const name in input) {
+          if (!Object.prototype.hasOwnProperty.call(input, name)) continue;
+          result[name] = visitJsonWireValue(
+            input[name],
+            schema.values,
+            `${path}.${name}`,
+            decodeBytes
+          );
         }
         return result;
       }
@@ -1122,10 +1186,8 @@ var ZlinkStreamConnectorBundle = (() => {
           }
         }
         const result = {};
-        const entries = Object.entries(input);
-        for (let index = 0; index < entries.length; index++) {
-          const entry = entries[index];
-          const name = entry[0];
+        for (const name in input) {
+          if (!Object.prototype.hasOwnProperty.call(input, name)) continue;
           const hasPropertySchema = Object.prototype.hasOwnProperty.call(properties, name);
           const propertySchema = hasPropertySchema ? properties[name] : void 0;
           if (!hasPropertySchema || propertySchema === void 0) {
@@ -1135,7 +1197,7 @@ var ZlinkStreamConnectorBundle = (() => {
             continue;
           }
           result[name] = visitJsonWireValue(
-            entry[1],
+            input[name],
             propertySchema,
             `${path}.${name}`,
             decodeBytes
@@ -1144,7 +1206,7 @@ var ZlinkStreamConnectorBundle = (() => {
         return result;
       }
       default:
-        return validated;
+        return value;
     }
   }
   function requiredPropertyError(path, name) {
@@ -1152,20 +1214,6 @@ var ZlinkStreamConnectorBundle = (() => {
   }
   function additionalPropertyError(path) {
     return new TypeError(`framework-json-v1 property '${path}' is not allowed.`);
-  }
-  function validateDecimalInteger(value, path, signed) {
-    if (typeof value !== "string" || !/^(?:0|[1-9][0-9]*|-[1-9][0-9]*)$/u.test(value)) {
-      schemaFailure(
-        path,
-        signed ? "a canonical int64 decimal string" : "a canonical uint64 decimal string"
-      );
-    }
-    const parsed = BigInt(value);
-    const minimum = signed ? SIGNED_64_MIN : 0n;
-    const maximum = signed ? (1n << 63n) - 1n : UNSIGNED_64_MAX;
-    if (parsed < minimum || parsed > maximum)
-      schemaFailure(path, signed ? "an int64 value" : "a uint64 value");
-    return parsed;
   }
   function isJsonObject(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -1317,13 +1365,65 @@ var ZlinkStreamConnectorBundle = (() => {
       this.index += value.length;
     }
     scanNumber() {
-      NUMBER_TOKEN_PATTERN.lastIndex = this.index;
-      const match = NUMBER_TOKEN_PATTERN.exec(this.text);
-      if (match === null) this.fail("JSON value");
-      if (!Number.isFinite(Number(match[0]))) {
-        throw new TypeError("framework-json-v1 only accepts finite JSON numbers.");
+      const text = this.text;
+      const len = text.length;
+      const start = this.index;
+      let index = start;
+      if (text.charCodeAt(index) === 45) index++;
+      if (index >= len) this.fail("JSON value");
+      let code = text.charCodeAt(index);
+      if (code === 48) {
+        index++;
+      } else if (code >= 49 && code <= 57) {
+        index++;
+        while (index < len) {
+          code = text.charCodeAt(index);
+          if (code < 48 || code > 57) break;
+          index++;
+        }
+      } else {
+        this.fail("JSON value");
       }
-      this.index += match[0].length;
+      const intEnd = index;
+      if (index < len && text.charCodeAt(index) === 46) {
+        const dotIndex = index;
+        index++;
+        while (index < len) {
+          code = text.charCodeAt(index);
+          if (code < 48 || code > 57) break;
+          index++;
+        }
+        if (index === dotIndex + 1) index = dotIndex;
+      }
+      let hasExponent = false;
+      if (index < len) {
+        code = text.charCodeAt(index);
+        if (code === 101 || code === 69) {
+          const expMarkerIndex = index;
+          index++;
+          if (index < len) {
+            code = text.charCodeAt(index);
+            if (code === 43 || code === 45) index++;
+          }
+          const expDigitsStart = index;
+          while (index < len) {
+            code = text.charCodeAt(index);
+            if (code < 48 || code > 57) break;
+            index++;
+          }
+          if (index === expDigitsStart) {
+            index = expMarkerIndex;
+          } else {
+            hasExponent = true;
+          }
+        }
+      }
+      if (hasExponent || intEnd - start >= 308) {
+        if (!Number.isFinite(Number(text.slice(start, index)))) {
+          throw new TypeError("framework-json-v1 only accepts finite JSON numbers.");
+        }
+      }
+      this.index = index;
     }
     skipWhitespace() {
       for (; ; ) {
