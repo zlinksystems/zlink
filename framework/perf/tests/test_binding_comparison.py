@@ -227,7 +227,15 @@ class BindingComparisonTests(unittest.TestCase):
     def test_binding_processes_receive_framework_identity(self):
         target, source = self.launched(self.args())
         self.assertEqual(target[3:5], [RUN_ID, CELL_ID])
-        self.assertEqual(source[-2:], [RUN_ID, CELL_ID])
+        self.assertEqual(source[-3:-1], [RUN_ID, CELL_ID])
+
+    def test_only_listed_sources_receive_the_handling(self):
+        for language in driver.LANGUAGES:
+            for handling in driver.TARGET_HANDLINGS if language in driver.SOURCE_HANDLING_LANGUAGES else (None,):
+                with self.subTest(language=language, handling=handling):
+                    _, source = self.launched(self.args("request", language=language, handling=handling))
+                    last = [RUN_ID, CELL_ID] if handling is None else [RUN_ID, CELL_ID, handling]
+                    self.assertEqual(source[-len(last):], last)
 
     def test_target_receives_the_requested_or_configured_handling(self):
         for mode in ("send", "request"):
@@ -299,6 +307,8 @@ class BindingComparisonTests(unittest.TestCase):
         observation["sourceCpuSeconds"] = 6.0
         if args.target_handling is not None:
             metrics |= self.HANDLED[args.target_handling]
+        if language in driver.SOURCE_HANDLING_LANGUAGES:
+            observation["sourceWorkers"] = 4 if (args.target_handling, mode) == ("workers", "request") else 0
         source.write_text(json.dumps(observation | changes.get("source", {})))
         target.write_text(json.dumps(metrics | changes.get("target", {})))
         runtime = self.runtime()
@@ -358,6 +368,16 @@ class BindingComparisonTests(unittest.TestCase):
         with patch.dict(self.HANDLED, {"receive-thread": {"targetHandling": "receive-thread", "targetWorkers": 0}}), \
                 self.assertRaisesRegex(KeyError, "targetQueueLimit"):
             self.result(language="dotnet", handling="receive-thread")
+
+    def test_source_workers_are_recorded_only_for_listed_sources(self):
+        for handling, mode, workers in (("workers", "request", 4), ("workers", "send", 0),
+                                        ("receive-thread", "request", 0), ("receive-thread", "send", 0)):
+            with self.subTest(handling=handling, mode=mode):
+                self.assertEqual(self.result(mode, handling=handling)["sourceWorkers"], workers)
+                for wrong in (None, -1, True, 1.0, 0 if workers else 1):
+                    with self.assertRaisesRegex(ValueError, "sourceWorkers"):
+                        self.result(mode, handling=handling, source={"sourceWorkers": wrong})
+        self.assertNotIn("sourceWorkers", self.result("request", language="dotnet"))
 
     def test_missing_hwm_fields_rejected(self):
         for key in HWM_FIELDS:
@@ -759,7 +779,7 @@ class BindingComparisonTests(unittest.TestCase):
             "import sys\n"
             + launcher_check
             + "target = len(sys.argv) < 8\n"
-            + f"assert (sys.argv[3:5] if target else sys.argv[-2:]) == {[RUN_ID, CELL_ID]!r}\n"
+            + f"assert (sys.argv[3:5] if target else sys.argv[8:10]) == {[RUN_ID, CELL_ID]!r}\n"
             + f"print({json.dumps(target_ready)!r} if target else {json.dumps(ready)!r}, flush=True)\n"
             "if not target:\n"
             "    assert sys.stdin.readline() == 'START\\n'\n"

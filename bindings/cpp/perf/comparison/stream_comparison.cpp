@@ -41,7 +41,7 @@ detached_async_task_t acknowledge (source_state_t &source,
             throw std::runtime_error ("invalid comparison barrier reply");
     }
     catch (...) {
-        source.error = std::current_exception ();
+        source.fail (std::current_exception ());
     }
     --source.streams_running;
 }
@@ -54,8 +54,12 @@ void run_source (const std::string &mode,
                  int drain_timeout_ms,
                  const std::string &endpoint,
                  const std::string &run,
-                 const std::string &cell)
+                 const std::string &cell,
+                 const std::string &handling)
 {
+    // A send has no reply to hand over.
+    const auto workers = worker_count (handling);
+    const auto reply_workers = mode == "request" ? workers : 0;
     zlink::context_t context;
     configure_hwm (context);
     zlink::dealer_socket_t socket (context);
@@ -72,7 +76,8 @@ void run_source (const std::string &mode,
                           run,
                           cell,
                           payload_pattern (size),
-                          std::vector<uint64_t> (static_cast<size_t> (streams))};
+                          std::vector<uint64_t> (static_cast<size_t> (streams)),
+                          reply_workers};
     source.requests.reserve (streams);
     for (int stream = 0; stream < streams; ++stream)
         source.requests.emplace_back (identity_t{source.run, source.cell, "warmup", stream, 0},
@@ -111,17 +116,18 @@ void run_source (const std::string &mode,
     result.number ("durationSeconds", duration);
     result.number ("drainTimeoutMs", drain_timeout_ms);
     result.number ("submitted", source.submitted);
-    result.number ("completed", source.completed);
+    result.number ("completed", source.total.completed);
     result.number ("peakInFlight", source.peak);
     result.number ("sendHwmBytes", socket.options ().send_hwm ().bytes ());
     result.number ("appliedHwmBytes", applied_hwm);
     result.number ("errors", 0);
+    result.number ("sourceWorkers", reply_workers);
     result.real ("measuredSeconds", measured);
     result.real ("sourceCpuSeconds", source.cpu_end.value () - source.cpu_start);
     result.text ("completionBoundary", mode == "request" ? "typed-echo" : "send-admission");
     json_t metrics;
     metrics.text ("load.inflight.max", std::to_string (source.window_peak));
-    metrics.real ("load.inflight.mean", source.depth_area / (source.end - source.start));
+    metrics.real ("load.inflight.mean", source.total.depth_area / (source.end - source.start));
     yyjson_mut_obj_add_val (result.doc.get (), result.root, "metrics",
                             yyjson_mut_val_mut_copy (result.doc.get (), metrics.root));
     print (result);
@@ -134,15 +140,15 @@ int main (int argc, char **argv)
     using namespace perf::comparison;
     try {
         const bool target = argc == 6;
-        if ((!target && argc != 10) || !*argv[target ? 3 : 8] || !*argv[target ? 4 : 9])
+        if ((!target && argc != 11) || !*argv[target ? 3 : 8] || !*argv[target ? 4 : 9])
             throw std::runtime_error ("expected target or source workload arguments with run and "
-                                      "cell IDs, and the handling for a target");
+                                      "cell IDs, and the handling");
         if (target)
             run_peer (argv[1], decimal<int> (argv[2]), argv[3], argv[4], argv[5]);
         else
             run_source (argv[1], decimal<int> (argv[2]), decimal<int> (argv[3]),
                         decimal<int> (argv[4]), decimal<int> (argv[5]), decimal<int> (argv[6]),
-                        argv[7], argv[8], argv[9]);
+                        argv[7], argv[8], argv[9], argv[10]);
         return 0;
     }
     catch (const std::exception &error) {
