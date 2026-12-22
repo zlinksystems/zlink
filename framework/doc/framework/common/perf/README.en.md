@@ -917,6 +917,32 @@ It creates no separate executable, CLI scenario, result or second completion cou
 Its question, roles, per-language public calls, completion, Store and null conditions all refer to
 that same §10.7 cell.
 
+The ratio (`bindingComparison.ratio`) is reported only when the two measurements compare the throughput of the
+Framework layer alone under the same conditions. Otherwise `ratio` and `meets95Percent` are null and
+`ratioNullReason` states why.
+
+| Condition | When it is not met |
+|---|---|
+| Both queues were full: `load.inflight.mean` is at least 0.95 times the logical stream count for send and 1.0 times for request. `queueSaturation` records the values used | `QUEUE_NOT_SATURATED` |
+| Source and target of the Framework and binding measurements loaded the same Core file (SHA-256) | The cell becomes invalid: `FRAMEWORK_NOT_VALID` |
+| For .NET, source and target use the same GC mode in both measurements | The cell becomes invalid: `FRAMEWORK_NOT_VALID` |
+| The Framework cell is valid and baseline eligible | `FRAMEWORK_NOT_VALID`, `NOT_BASELINE_ELIGIBLE` |
+| Framework throughput and `load.inflight.mean` were recorded | `FRAMEWORK_RATE_MISSING`, `FRAMEWORK_INFLIGHT_MEAN_MISSING` |
+
+When a queue is not full, the submission rate rather than the processing capacity determines throughput. The send
+threshold is below 1.0 because a stream is briefly empty between the end of one admission and its next call.
+
+The environment variable `ZLINK_PERF_ROLE_CPUSETS` assigns CPUs to each measured process. The same role gets the
+same CPUs in both measurements, so a side cannot look faster by using more CPUs. The format is
+`source=8,9;target=10,11;other=13,14`.
+
+- The roles are `source`, `target`, and `other`. `other` covers the control client and helper processes, which do
+  not produce throughput.
+- A value is a list or range of CPU numbers. The runner starts the process with `taskset -c` and fails when the
+  actual affinity differs.
+- Without the variable, processes are not pinned. With it, a missing role that is used, an unknown role, or a
+  repeated role is an error. The runner never falls back to another role's CPUs.
+
 ## 12. Message Contract
 
 - **Framework messages use the default typed JSON serializer.** Section 15 fixes payload JSON

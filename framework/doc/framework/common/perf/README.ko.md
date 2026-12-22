@@ -954,6 +954,28 @@ target의 binding SHA-256이 다르면 측정을 시작하지 않는다. Binding
 수가 source 제출 수와 다르면 그 binding 결과는 실패다. 셀의 `result.json`에는 양측 처리량, 단위,
 입력 SHA-256, 95% 비율을 `bindingComparison`으로 기록한다.
 
+비율(`bindingComparison.ratio`)은 두 측정이 같은 조건에서 Framework 계층의 처리량만 비교할 때만 낸다.
+조건을 채우지 못하면 `ratio`와 `meets95Percent`는 null이고 `ratioNullReason`에 이유를 적는다.
+
+| 조건 | 채우지 못하면 |
+|---|---|
+| 두 측정의 큐가 모두 찼다. `load.inflight.mean`이 send는 logical stream 수의 0.95배, request는 1.0배 이상이다. 판정 값은 `queueSaturation`에 남긴다 | `QUEUE_NOT_SATURATED` |
+| Framework와 binding의 source·target이 같은 Core 파일을 불러왔다(SHA-256) | 셀이 invalid가 되고 `FRAMEWORK_NOT_VALID` |
+| .NET은 source·target의 GC mode가 두 측정에서 같다 | 셀이 invalid가 되고 `FRAMEWORK_NOT_VALID` |
+| Framework 셀이 valid이고 baseline 자격이 있다 | `FRAMEWORK_NOT_VALID`, `NOT_BASELINE_ELIGIBLE` |
+| Framework의 처리량과 `load.inflight.mean`이 기록됐다 | `FRAMEWORK_RATE_MISSING`, `FRAMEWORK_INFLIGHT_MEAN_MISSING` |
+
+큐가 차지 않으면 처리량이 처리 능력이 아니라 제출 속도로 정해지기 때문이다. Send의 기준이 1.0보다 낮은
+것은 admission이 끝나고 다음 call을 내기까지 그 stream이 잠깐 비기 때문이다.
+
+환경 변수 `ZLINK_PERF_ROLE_CPUSETS`는 측정하는 process마다 쓸 CPU를 정한다. 두 측정의 같은 역할에 같은
+CPU를 주어, CPU를 더 쓴 쪽이 빨라 보이지 않게 한다. 형식은 `source=8,9;target=10,11;other=13,14`다.
+
+- 역할은 `source`, `target`, `other` 셋이다. `other`는 처리량을 내지 않는 control client와 도우미 process다.
+- 값은 CPU 번호의 목록이나 범위다. Runner는 process를 `taskset -c`로 띄우고, 실제 affinity가 다르면 실패한다.
+- 변수가 없으면 CPU를 고정하지 않는다. 변수가 있는데 쓰이는 역할이 빠졌거나, 모르는 역할이나 같은 역할이
+  두 번 나오면 오류다. 다른 역할의 CPU로 대신하지 않는다.
+
 ## 12. 메시지 계약
 
 - **Framework message는 기본 typed JSON serializer로 전달한다.** 언어별 byte-array 기본

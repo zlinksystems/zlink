@@ -202,8 +202,7 @@ class KotlinChannelEchoOnlyScenarioTest {
     @Test
     fun comparisonSendEveryStreamSubmitsWhenCompletedImmediately() {
         val streams = 1_000
-        // 64 IO threads share a few cores: a fresh JVM gave a stream its first turn after 0.9 s.
-        val config = comparisonConfig(3.0, mode = "send", streams = streams)
+        val config = comparisonConfig(0.5, mode = "send", streams = streams)
         val measurement = Measurement(config, true)
         val client = FakeRouteClient()
         val scenario = createScenario(config, measurement, client)
@@ -224,6 +223,39 @@ class KotlinChannelEchoOnlyScenarioTest {
             if (counts.get(stream) == 0L) zeroStreams++
         }
         assertEquals(0, zeroStreams) { "$zeroStreams of $streams streams never submitted" }
+    }
+
+    @Test
+    fun comparisonSendIssuesEveryStreamOnOneThread() {
+        val streams = 200
+        val config = comparisonConfig(0.3, mode = "send", streams = streams)
+        val measurement = Measurement(config, true)
+        val client = FakeRouteClient()
+        val scenario = createScenario(config, measurement, client)
+        scenario.prepare().toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        val submitThreads = ConcurrentHashMap.newKeySet<String>()
+        val counts = AtomicLongArray(streams)
+        val admission = Executors.newSingleThreadExecutor()
+        client.onSend = { request ->
+            submitThreads.add(Thread.currentThread().name)
+            counts.incrementAndGet(request.clientId)
+            // Admitted later on another thread, so every stream suspends and resumes.
+            CompletableFuture<Void>().also { admitted ->
+                admission.execute { admitted.complete(null) }
+            }
+        }
+
+        try {
+            assertTrue(measurement.start(trigger(measurement, "warmup", "0"), scenario::run).accepted())
+            measurement.phaseTask().get(5, TimeUnit.SECONDS)
+        } finally {
+            admission.shutdownNow()
+        }
+
+        assertEquals(1, submitThreads.size, "sends submitted on several threads: $submitThreads")
+        assertTrue((0 until streams).all { counts.get(it) > 1 }, "a stream did not resume")
+        assertFalse(measurement.hasErrors()) { "unexpected errors: ${measurement.errorEvidence()}" }
     }
 
     @Test
