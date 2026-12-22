@@ -3247,7 +3247,7 @@ void test_sl_monitor_detach_count_two_retires_pair ()
     test_context_socket_close_zero_linger (first);
 }
 
-void test_sl_monitor_reply_token_reconnect_uses_current_application ()
+void test_sl_monitor_reply_reconnect_keeps_application_connection ()
 {
     void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
     configure_socket (router);
@@ -3277,18 +3277,24 @@ void test_sl_monitor_reply_token_reconnect_uses_current_application ()
     fd_t current_connection = connect_raw_peer (
       endpoint, test_zmp_wire::socket_dealer, "sl-token-peer", 1, 0);
     TEST_ASSERT_TRUE (wait_for_ready_edge (&probe, disconnect_start, NULL));
-    send_reply (router, request, "reply-on-current-application");
+    zlink_msg_t reply;
+    init_part (&reply, "reply-after-reconnect");
+    const zlink_submit_result_t late =
+      zlink_reply (router, &request.source_rid, request.reply_token, &reply, 1);
+    TEST_ASSERT_TRUE (late == ZLINK_SUBMIT_NOT_FOUND
+                      || late == ZLINK_SUBMIT_NOT_CONNECTED);
+    assert_consumed (&reply);
 
-    wire_frame_t reply;
+    // The next frame of the new connection is the marker, not the reply.
+    const zlink_routing_id_t current_peer = make_routing_id ("sl-token-peer");
+    send_data (router, &current_peer, "after-reply", 1);
+    wire_frame_t marker;
     do {
-        TEST_ASSERT_TRUE (read_wire_frame (current_connection, &reply));
-    } while ((reply.flags & test_zmp_wire::zmp_flag_control) != 0);
-    TEST_ASSERT_EQUAL_HEX8 (test_zmp_wire::zmp_kind_reply, reply.kind);
-    TEST_ASSERT_EQUAL_UINT64 (request_sequence, reply.sequence);
-    TEST_ASSERT_EQUAL_UINT64 (strlen ("reply-on-current-application"),
-                              reply.body.size ());
-    TEST_ASSERT_EQUAL_MEMORY ("reply-on-current-application", &reply.body[0],
-                              reply.body.size ());
+        TEST_ASSERT_TRUE (read_wire_frame (current_connection, &marker));
+    } while ((marker.flags & test_zmp_wire::zmp_flag_control) != 0);
+    TEST_ASSERT_EQUAL_HEX8 (test_zmp_wire::zmp_kind_data, marker.kind);
+    TEST_ASSERT_EQUAL_UINT64 (strlen ("after-reply"), marker.body.size ());
+    TEST_ASSERT_EQUAL_MEMORY ("after-reply", &marker.body[0], marker.body.size ());
 
     close (current_connection);
     close_test_monitor_probe (&monitor, &probe);
@@ -3529,7 +3535,7 @@ int main ()
     RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_monitor_polling_separates_data_and_completion);
     RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_monitor_detach_count_one_has_single_lifecycle);
     RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_monitor_detach_count_two_retires_pair);
-    RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_monitor_reply_token_reconnect_uses_current_application);
+    RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_monitor_reply_reconnect_keeps_application_connection);
     RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_monitor_status_abi_and_flow_detail_stable);
     RUN_SINGLE_LANE_CONTRACT_TEST (test_sl_monitor_status_ready_is_independent_of_event_mask);
 

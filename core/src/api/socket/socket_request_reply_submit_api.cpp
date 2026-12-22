@@ -480,8 +480,7 @@ int send_public_router_reply_with_wait (
   zlink::socket_public_send_scope_t &send_scope_,
   const std::shared_ptr<reqrep::socket_request_reply_state_t> &request_state_,
   const reqrep::router_reply_target_t &target_,
-  const zlink_routing_id_t *peer_rid_, zlink_reply_token_t reply_token_,
-  zlink_msg_t *staged_parts_,
+  zlink_reply_token_t reply_token_, zlink_msg_t *staged_parts_,
   size_t staged_part_count_, zlink_msg_t *final_part_, int timeout_ms_,
   const std::chrono::steady_clock::time_point &started_at_)
 {
@@ -513,27 +512,27 @@ int send_public_router_reply_with_wait (
         zlink::pipe_message_admission_t last_admission =
           zlink::pipe_message_admission_invalid;
         zlink::pipe_t *const reply_transport =
-          reqrep::retain_reply_transport_pipe (socket_, target_, peer_rid_);
-        if (reply_transport) {
-            const int rc = reqrep::send_completion_staged_frames_on_pipe (
-              reply_transport, staged_parts_, staged_part_count_, final_part_,
-              true, &last_admission);
-            if (rc == 0) {
-                socket_->clear_public_send_recovery_state ();
-                return 0;
-            }
-            if (last_admission != zlink::pipe_message_admission_hwm_full
-                && last_admission
-                     != zlink::pipe_message_admission_transport_wait
-                && last_admission
-                     != zlink::pipe_message_admission_inactive)
-                return -1;
-            // The physical attempt rolled back any staged prefix. Wait for
-            // progress on the same logical pair/RID before retrying the record.
-        } else if (errno != ENOTCONN && errno != EHOSTUNREACH
-                   && errno != EAGAIN) {
+          reqrep::retain_reply_transport_pipe (target_);
+        if (!reply_transport)
+            return -1;
+        const int rc = reqrep::send_completion_staged_frames_on_pipe (
+          reply_transport, staged_parts_, staged_part_count_, final_part_,
+          &last_admission);
+        if (rc == 0) {
+            socket_->clear_public_send_recovery_state ();
+            return 0;
+        }
+        // The pair ended between the lookup and the write.
+        if (last_admission == zlink::pipe_message_admission_inactive) {
+            errno = ENOTCONN;
             return -1;
         }
+        if (last_admission != zlink::pipe_message_admission_hwm_full
+            && last_admission
+                 != zlink::pipe_message_admission_transport_wait)
+            return -1;
+        // The physical attempt rolled back any staged prefix. Wait for
+        // progress on the same pair before retrying the record.
 
         const std::chrono::steady_clock::time_point now =
           std::chrono::steady_clock::now ();
@@ -558,6 +557,34 @@ int send_public_router_reply_with_wait (
     }
 }
 
+zlink::send_recovery_ready_t check_reply_recovery (const void *target_)
+{
+    zlink::pipe_t *const reply_transport = reqrep::retain_reply_transport_pipe (
+      *static_cast<const reqrep::router_reply_target_t *> (target_));
+    // The pair ended after the refusal, and only a retry reports that.
+    if (!reply_transport)
+        return zlink::send_recovery_pair_ended;
+    const bool writable = reply_transport->check_write_room () != 0;
+    reply_transport->release_lifetime_ref ();
+    return writable ? zlink::send_recovery_writable
+                    : zlink::send_recovery_not_ready;
+}
+
+// Every failed reply passes here, so that POLLOUT follows its result: a
+// blocked reply waits for its pair, and an ended one stops asking for a retry.
+zlink_submit_result_t
+fail_public_router_reply (zlink::socket_base_t *socket_, int error_,
+                          const reqrep::router_reply_target_t &target_)
+{
+    if (error_ == EAGAIN)
+        socket_->arm_send_recovery_after_backpressure (&check_reply_recovery,
+                                                       &target_);
+    else if (error_ == ENOTCONN || error_ == ENOENT)
+        socket_->withdraw_send_recovery_pair_ended ();
+    errno = error_;
+    return zlink::submit_result_internal::from_errno (error_);
+}
+
 zlink_submit_result_t public_router_reply_submit (
   const socket_handle_t &handle_,
   const zlink_routing_id_t *peer_rid_, zlink_reply_token_t reply_token_,
@@ -573,14 +600,12 @@ zlink_submit_result_t public_router_reply_submit (
         return zlink::submit_result_internal::from_errno (errno);
     std::shared_ptr<reqrep::socket_request_reply_state_t> request_state =
       reqrep::find_request_reply_state (handle_);
-    if (!request_state) {
-        errno = ENOENT;
-        return ZLINK_SUBMIT_NOT_FOUND;
-    }
     reqrep::router_reply_target_t target;
+    if (!request_state)
+        return fail_public_router_reply (handle_.socket, ENOENT, target);
     if (checkout_router_reply_target (
           request_state, peer_rid_, reply_token_, &target) != 0)
-        return zlink::submit_result_internal::from_errno (errno);
+        return fail_public_router_reply (handle_.socket, errno, target);
     router_reply_checkout_t reply_context (
       request_state, reply_token_, target);
     if (message_has_group (&parts_[0])) {
@@ -592,15 +617,16 @@ zlink_submit_result_t public_router_reply_submit (
           target.wire_request_seq) != 0)
         return zlink::submit_result_internal::from_errno (errno);
     if (send_public_router_reply_with_wait (
-          handle_.socket, *complete_scope, request_state, target, peer_rid_, reply_token_, parts_,
+          handle_.socket, *complete_scope, request_state, target, reply_token_, parts_,
           part_count_ - 1, &parts_[part_count_ - 1], reply_timeout_ms, reply_started_at)
         != 0) {
         const int send_errno = errno;
-        // Reply backpressure raises POLLOUT when the source RID regains credit.
-        if (send_errno == EAGAIN)
-            handle_.socket->arm_send_recovery_after_backpressure (peer_rid_);
-        errno = send_errno;
-        return zlink::submit_result_internal::from_errno (send_errno);
+        if (send_errno == ENOTCONN) {
+            // The pair of this REQUEST never comes back, so its token is spent.
+            complete_scope.reset ();
+            reply_context.commit ();
+        }
+        return fail_public_router_reply (handle_.socket, send_errno, target);
     }
     complete_scope.reset ();
     reply_context.commit ();
