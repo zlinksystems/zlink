@@ -294,11 +294,7 @@ public sealed class ClientServerShutdownReplyTimeoutTests
         var timeoutAfterSeal = router.Options.SendTimeout;
         probe.Release.TrySetResult();
         await executor
-            .ExecuteAsync(
-                ZLinkFrameworkLifecycleIntent.Shutdown,
-                deadline,
-                CancellationToken.None
-            )
+            .ExecuteAsync(ZLinkFrameworkLifecycleIntent.Shutdown, deadline, CancellationToken.None)
             .AsTask()
             .WaitAsync(TimeSpan.FromMilliseconds(2200));
         sw.Stop();

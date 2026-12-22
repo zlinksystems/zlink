@@ -381,7 +381,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 );
                 _operations.SealApplicationAdmissions(
                     deadlineToken,
-                    monotonicDeadline - _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp())
+                    monotonicDeadline
+                        - _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp())
                 );
                 relocationDetached?.Invoke();
                 return Result(null);
