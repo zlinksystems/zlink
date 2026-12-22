@@ -5,6 +5,8 @@ namespace Zlink.Framework.Runtime.Messaging;
 
 internal static class ZLinkFrameworkJsonPayloadCodec
 {
+    private static readonly JsonWriterOptions ScratchWriterOptions = CreateScratchWriterOptions();
+
     internal static IZLinkMessageSerializer ReceiveSerializer { get; } =
         new JsonMessageSerializer();
 
@@ -71,16 +73,7 @@ internal static class ZLinkFrameworkJsonPayloadCodec
         var buffer = PooledJsonBufferWriter.TakeScratch();
         try
         {
-            using var writer = new Utf8JsonWriter(
-                buffer,
-                new JsonWriterOptions
-                {
-                    Encoder = options.Encoder,
-                    Indented = options.WriteIndented,
-                    MaxDepth = options.MaxDepth == 0 ? 64 : options.MaxDepth,
-                    SkipValidation = true,
-                }
-            );
+            var writer = buffer.AcquireWriter(ScratchWriterOptions);
             JsonSerializer.Serialize(writer, value, type, options);
             writer.Flush();
             return buffer;
@@ -95,6 +88,18 @@ internal static class ZLinkFrameworkJsonPayloadCodec
             buffer.Dispose();
             throw;
         }
+    }
+
+    private static JsonWriterOptions CreateScratchWriterOptions()
+    {
+        var options = ZLinkJsonSerializerOptions.FrameworkPayload;
+        return new JsonWriterOptions
+        {
+            Encoder = options.Encoder,
+            Indented = options.WriteIndented,
+            MaxDepth = options.MaxDepth == 0 ? 64 : options.MaxDepth,
+            SkipValidation = true,
+        };
     }
 
     private static bool IsProfileFailure(JsonException error) =>
@@ -135,11 +140,22 @@ internal static class ZLinkFrameworkJsonPayloadCodec
         [ThreadStatic]
         private static PooledJsonBufferWriter? _scratch;
 
+        private Utf8JsonWriter? _jsonWriter;
+
         private byte[] _buffer = ArrayPool<byte>.Shared.Rent(DefaultScratchCapacity);
         private int _written;
         private bool _active;
 
         internal ReadOnlySpan<byte> WrittenSpan => _buffer.AsSpan(0, _written);
+
+        internal Utf8JsonWriter AcquireWriter(JsonWriterOptions options)
+        {
+            if (_jsonWriter is null)
+                _jsonWriter = new Utf8JsonWriter(this, options);
+            else
+                _jsonWriter.Reset(this);
+            return _jsonWriter;
+        }
 
         internal static PooledJsonBufferWriter TakeScratch()
         {
@@ -179,10 +195,13 @@ internal static class ZLinkFrameworkJsonPayloadCodec
             _active = false;
             if (_buffer.Length <= MaxRetainedScratchCapacity && _scratch is null)
             {
+                _jsonWriter?.Reset();
                 _written = 0;
                 _scratch = this;
                 return;
             }
+            _jsonWriter?.Dispose();
+            _jsonWriter = null;
             ReturnBuffer();
             _buffer = [];
             _written = 0;

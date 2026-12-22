@@ -1,0 +1,108 @@
+using Xunit;
+using Zlink.Framework.Runtime.Messaging;
+
+namespace Zlink.Framework.UnitTests.Runtime;
+
+public sealed class JsonPayloadWriterReuseTests
+{
+    [Fact]
+    public void PooledSerializationMatchesStandardJsonForDifferentPayloads()
+    {
+        var payloads = new object[]
+        {
+            new SmallPayload(17, "first"),
+            new StringPayload(new string('x', 1024)),
+            new OtherPayload(true, 3.5),
+        };
+
+        foreach (var payload in payloads)
+        {
+            using var pooled = ZLinkFrameworkJsonPayloadCodec.SerializePooled(
+                payload,
+                payload.GetType()
+            );
+            Assert.Equal(
+                ZLinkFrameworkJsonPayloadCodec.Serialize(payload, payload.GetType()),
+                pooled.WrittenSpan.ToArray()
+            );
+        }
+    }
+
+    [Fact]
+    public void SerializationAfterFailureProducesValidJson()
+    {
+        var cycle = new CyclePayload();
+        cycle.Next = cycle;
+
+        Assert.ThrowsAny<Exception>(() =>
+            ZLinkFrameworkJsonPayloadCodec.SerializePooled(cycle, typeof(CyclePayload))
+        );
+
+        var payload = new SmallPayload(23, "after failure");
+        using var pooled = ZLinkFrameworkJsonPayloadCodec.SerializePooled(
+            payload,
+            typeof(SmallPayload)
+        );
+        Assert.Equal(
+            ZLinkFrameworkJsonPayloadCodec.Serialize(payload, typeof(SmallPayload)),
+            pooled.WrittenSpan.ToArray()
+        );
+    }
+
+    [Fact]
+    public void SmallSerializationWorksAfterOversizedBufferIsDiscarded()
+    {
+        using (
+            ZLinkFrameworkJsonPayloadCodec.SerializePooled(
+                new StringPayload(new string('z', 70 * 1024)),
+                typeof(StringPayload)
+            )
+        ) { }
+
+        var payload = new SmallPayload(29, "small again");
+        using var pooled = ZLinkFrameworkJsonPayloadCodec.SerializePooled(
+            payload,
+            typeof(SmallPayload)
+        );
+        Assert.Equal(
+            ZLinkFrameworkJsonPayloadCodec.Serialize(payload, typeof(SmallPayload)),
+            pooled.WrittenSpan.ToArray()
+        );
+    }
+
+    [Fact]
+    public void WarmPooledSerializationKeepsWriterAndLimitsAllocations()
+    {
+        var payload = new StringPayload(new string('a', 1024));
+        for (var index = 0; index < 32; index++)
+        {
+            using var warmup = ZLinkFrameworkJsonPayloadCodec.SerializePooled(
+                payload,
+                typeof(StringPayload)
+            );
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var index = 0; index < 1000; index++)
+        {
+            using var result = ZLinkFrameworkJsonPayloadCodec.SerializePooled(
+                payload,
+                typeof(StringPayload)
+            );
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.True(allocated < 256 * 1024, $"Allocated {allocated} bytes after warmup.");
+    }
+
+    private sealed record SmallPayload(int Id, string Name);
+
+    private sealed record StringPayload(string Value);
+
+    private sealed record OtherPayload(bool Enabled, double Ratio);
+
+    private sealed class CyclePayload
+    {
+        public CyclePayload? Next { get; set; }
+    }
+}
