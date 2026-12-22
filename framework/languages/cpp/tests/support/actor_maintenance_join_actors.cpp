@@ -297,6 +297,17 @@ void room_t::move (actor_t &actor, fw::message_context_t &, const move_t &reques
 fw::task_t<void> room_t::push (actor_t &actor, fw::message_context_t &, const probe_t &message)
 {
     if (!observations->joined_payloads.empty ()) {
+        // Suspend the first replayed handler instead of blocking its thread: a blocked thread
+        // keeps the Spot gate, and the previous message's ready notification may still need it.
+        bool hold = false;
+        if (observations->hold_replay_prefix && _context.spot_id () == local_spot) {
+            std::lock_guard lock (observations->mutex);
+            hold = !std::exchange (observations->replay_prefix_entered, true);
+        }
+        if (hold) {
+            observations->changed.notify_all ();
+            co_await observations->release_replay_prefix.task ();
+        }
         {
             std::lock_guard lock (observations->mutex);
             observations->handled_payloads.push_back (message.value);

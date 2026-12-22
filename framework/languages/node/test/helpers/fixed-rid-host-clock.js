@@ -49,4 +49,4 @@ function waitForNextHostOwnerRecovery(host) {
   return completed;
 }
 
-module.exports = { fixedRidHostClock, finishFixedRidHostStartup };
+module.exports = { fixedRidHostClock, finishFixedRidHostStartup, waitForNextHostOwnerRecovery };

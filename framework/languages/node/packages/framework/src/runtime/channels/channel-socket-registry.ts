@@ -435,10 +435,9 @@ export class ZLinkChannelSocketRegistry {
       monitor.onEvent((event) => {
         if (event.routingId === undefined) return;
         const routingId = String(event.routingId);
-        if (
-          event.nativeEvent === ZLinkSocketNativeEventType.ConnectionReady ||
-          event.nativeEvent === ZLinkSocketNativeEventType.Accepted
-        ) {
+        if (event.nativeEvent === ZLinkSocketNativeEventType.ConnectionReady) {
+          // Without the edge this is only a ready count, sent again when any connection ends.
+          if (!event.readyEdge) return;
           let addresses = this.clientServerPeerAddresses.get(channelName);
           if (addresses === undefined) {
             addresses = new Map();
