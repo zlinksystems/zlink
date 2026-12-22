@@ -37,13 +37,15 @@ internal sealed record ZLinkStoreOutageEpisode(
     private sealed record ExecutionState(
         ImmutableHashSet<object> Pending,
         ZLinkLocationOwnerToken? RecoveryOwner,
-        ImmutableHashSet<object> Recovered
+        ImmutableHashSet<object> Recovered,
+        bool AdmissionExpired
     );
 
     private ExecutionState _executions = new(
         ImmutableHashSet<object>.Empty,
         null,
-        ImmutableHashSet<object>.Empty
+        ImmutableHashSet<object>.Empty,
+        AdmissionExpired: false
     );
 
     internal IReadOnlySet<object> Executions
@@ -52,7 +54,12 @@ internal sealed record ZLinkStoreOutageEpisode(
         init => _executions = _executions with { Pending = value.ToImmutableHashSet() };
     }
 
-    internal bool IsRecovering => Volatile.Read(ref _executions).RecoveryOwner is not null;
+    /// <summary>
+    /// Recovery confirmation closes execution only after the admission deadline passed during this
+    /// outage. Before that deadline no other host can own these objects, so work continues.
+    /// </summary>
+    internal bool IsClosedForRecovery =>
+        Volatile.Read(ref _executions) is { RecoveryOwner: not null, AdmissionExpired: true };
 
     internal TimeSpan RemainingTime(TimeProvider time) =>
         Lifetime - time.GetElapsedTime(LeaseOperationStartedAt);
@@ -61,6 +68,15 @@ internal sealed record ZLinkStoreOutageEpisode(
     {
         var state = Volatile.Read(ref _executions);
         return state.RecoveryOwner == owner && state.Recovered.Contains(execution);
+    }
+
+    // A successful renewal extends the admission deadline before recovery starts, so the outage
+    // itself keeps the fact that the deadline passed.
+    internal void RecordAdmissionExpired()
+    {
+        var state = _executions;
+        if (!state.AdmissionExpired)
+            Volatile.Write(ref _executions, state with { AdmissionExpired = true });
     }
 
     internal void BeginRecovery(ZLinkLocationOwnerToken owner)
@@ -282,7 +298,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         var member =
             execution is ZLinkActorRuntimeState { Activation: { } parent }
             && episode.Executions.Contains(parent);
-        if (retained && (execution is null || preserved || member) && episode.IsRecovering)
+        if (retained && (execution is null || preserved || member) && episode.IsClosedForRecovery)
             return ZLinkObjectExecutionStatus.Paused;
         if (
             !health.AdmissionOpen
@@ -990,7 +1006,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                                     ScheduleOwnerDeadlinesOnLane();
                                     if (episodeAtRenewal is null)
                                         DiscardExecutionsOnLane(
-                                            CaptureExecutions?.Invoke() ?? new HashSet<object>()
+                                            CaptureExecutions?.Invoke() ?? new HashSet<object>(),
+                                            ZLinkExecutionDiscardReason.LeaseExpired
                                         );
                                 })
                                 .ConfigureAwait(false);
@@ -1125,6 +1142,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         var (owner, publish) = await _lane
             .RunAsync(() =>
             {
+                // Record a deadline that passed before its timer ran; this renewal replaces it.
+                ScheduleOwnerDeadlinesOnLane();
                 var owner = RequireOwnerTokenOnLane();
                 var previous = _lastSuccessfulLease;
                 var awaitingPublication =
@@ -1250,6 +1269,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     )
     {
         var admissionOpen = admissionRemaining > TimeSpan.Zero;
+        if (!admissionOpen)
+            episode?.RecordAdmissionExpired();
         TimeSpan? next = admissionOpen ? admissionRemaining : null;
         IReadOnlySet<object>? expiredExecutions = null;
         if (episode is { Discarded: false })
@@ -1271,7 +1292,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             }
         );
         if (expiredExecutions is not null)
-            DiscardExecutionsOnLane(expiredExecutions);
+            DiscardExecutionsOnLane(expiredExecutions, ZLinkExecutionDiscardReason.RetentionLimit);
 
         if (next is null)
         {

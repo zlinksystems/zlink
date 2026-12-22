@@ -81,7 +81,7 @@ internal sealed partial class ZLinkLocationRuntime
                 },
                 admissionRemaining: null
             );
-            DiscardExecutionsOnLane(current.Executions);
+            DiscardExecutionsOnLane(current.Executions, ZLinkExecutionDiscardReason.OwnerChanged);
         });
 
     private bool IsBeforeRecoveryDeadline(
@@ -195,7 +195,12 @@ internal sealed partial class ZLinkLocationRuntime
             if (!recovered)
             {
                 await _lane
-                    .RunAsync(() => DiscardExecutionsOnLane(new HashSet<object> { execution }))
+                    .RunAsync(() =>
+                        DiscardExecutionsOnLane(
+                            new HashSet<object> { execution },
+                            ZLinkExecutionDiscardReason.OwnerChanged
+                        )
+                    )
                     .ConfigureAwait(false);
                 await _lane
                     .RunAsync(() => episode.CompleteExecution(execution))
@@ -207,7 +212,12 @@ internal sealed partial class ZLinkLocationRuntime
                 if (!await descriptorConfirmation.ConfigureAwait(false))
                 {
                     await _lane
-                        .RunAsync(() => DiscardExecutionsOnLane(new HashSet<object> { execution }))
+                        .RunAsync(() =>
+                            DiscardExecutionsOnLane(
+                                new HashSet<object> { execution },
+                                ZLinkExecutionDiscardReason.OwnerChanged
+                            )
+                        )
                         .ConfigureAwait(false);
                     await _lane
                         .RunAsync(() => episode.CompleteExecution(execution))

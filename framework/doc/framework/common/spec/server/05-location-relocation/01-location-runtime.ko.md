@@ -848,7 +848,9 @@ Downgrade나 이전 버전 host 추가 전에는 보존을 끄고 기존 `T` 보
   cache로 계속 처리한다. Mesh peer의 수·연결 여부는 실행권 조건이 아니다. 보존 객체끼리의
   같은 node 내 메시징도 포함한다. 새 route 조회, 객체 생성, factory·restore 확정, 새 relocation과
   수용 공간 변경은 제외한다. 기존 queue·timer·binding·지연 completion을 그대로 유지한다.
-- `T` 시각에는 mesh 상태나 turn 유무와 관계없이 폐기를 즉시 기록(latch)한다. 다음 turn 시작까지
+- `T`에 의한 폐기는 Store 통신 실패를 관측한 host에만 적용한다. 통신 실패가 없으면 admission 기한이
+  지나도 §5의 잠시 닫힘이고, 같은 token의 갱신이 성공하면 다시 연다.
+  `T` 시각에는 mesh 상태나 turn 유무와 관계없이 폐기를 즉시 기록(latch)한다. 다음 turn 시작까지
   판정을 미루지 않는다. 기존 execution gate는 이 기록으로 이전 객체의 새 실행을 막는다.
   아직 시작하지 않은 queue 작업과 timer는 callback을 실행하지 않고 실행권 상실(`NotFound`)로 끝난다.
   정리 진행 순서는 이 결과를 바꾸지 않는다.
@@ -874,8 +876,10 @@ Downgrade나 이전 버전 host 추가 전에는 보존을 끄고 기존 `T` 보
   다른 host의 member Actor는 이 묶음에 포함하지 않는다. 그 Actor의 authority와 실행권은 해당
   owner가 소유하므로 [Spot·Actor membership §1·§3](../03-spot-actor/05-spot-actor-membership.ko.md#1-identity와-authority)의
   기존 membership 계약과 §6.1의 해제 조건을 따른다.
-- Store 복구를 확인하면 객체의 기존 gate를 닫고, 연속성과 각 보존 객체의 authority·
+- Store 복구를 확인하면 연속성과 각 보존 객체의 authority·
   `ObjectGeneration`·`AuthorityOwnerGeneration`·owner token·node lifecycle 및 미폐기 상태를 확인한다.
+  장애 중 admission 기한이 지난 적이 없으면 gate를 닫지 않고 확인하며, 실행권 상실이 확정된 객체만
+  폐기한다. 기한이 지난 적이 있으면 gate를 닫은 채 확인한다.
   기존 token이 아직 유효하면 같은 token의 renew로 admission 기한을 갱신하고 token 교체 CAS 없이
   기존 gate를 다시 연다. 정상 만료된 경우에만 새 claim으로 새 `LeaseGeneration`을 발급하고
   객체별 token 교체 CAS를 수행한다. 새 claim이 성공하면 §5의 첫 갱신과 같이 admission 기한을
@@ -2083,6 +2087,8 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   거절되고, 만료 전의 객체는 다시 열리지 않고 정리된다.
 - 재claim 시점에 실행 중이던 callback이 끝난 뒤 옛 token으로 제출한 Store 변경은 거절되고, 재claim은 그
   callback의 종료를 기다리지 않고 진행한다.
+- Admission 기한이 지나지 않은 장애에서는 복구를 확인하는 동안에도 새 operation을 받고, 확인 도중
+  기한이 지나면 그때 닫는다.
 - 만료 전 복구는 검증·renew 뒤 같은 token으로 gate를 다시 열고, 정상 만료 뒤에만 교체 CAS를 한다.
   교체 CAS의 요청 시작 + renew timeout은 원래 `T` 이하여야 한다. 새 claim은 admission 기한을
   다시 계산하고, gate 재개는 교체 CAS 성공과 새 descriptor의 Store 반영을 원래 `T` 전에 모두

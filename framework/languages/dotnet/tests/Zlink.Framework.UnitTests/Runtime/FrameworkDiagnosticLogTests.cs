@@ -148,7 +148,8 @@ internal sealed class BlockingDiagnosticLogger<T>(
         Exception? Error,
         string? Thread,
         ActivityTraceId TraceId,
-        ActivitySpanId ParentSpanId
+        ActivitySpanId ParentSpanId,
+        IReadOnlyList<KeyValuePair<string, object?>>? Fields
     );
 
     internal async Task<LogRecord> AssertDeliveredWhileCompletingAsync(Task operation)
@@ -182,14 +183,15 @@ internal sealed class BlockingDiagnosticLogger<T>(
         TState state,
         Exception? exception,
         Func<TState, Exception?, string> formatter
-    ) => Record(logLevel, eventId, null, formatter(state, exception), exception);
+    ) => Record(logLevel, eventId, null, formatter(state, exception), exception, state);
 
     private void Record(
         LogLevel level,
         EventId eventId,
         string? category,
         string message,
-        Exception? error
+        Exception? error,
+        object? state
     )
     {
         var blocks = message.StartsWith(prefix, StringComparison.Ordinal);
@@ -203,7 +205,8 @@ internal sealed class BlockingDiagnosticLogger<T>(
             error,
             Thread.CurrentThread.Name,
             Activity.Current?.TraceId ?? default,
-            Activity.Current?.ParentSpanId ?? default
+            Activity.Current?.ParentSpanId ?? default,
+            state as IReadOnlyList<KeyValuePair<string, object?>>
         );
         Entries.Enqueue(record);
         if (blocks)
@@ -227,6 +230,14 @@ internal sealed class BlockingDiagnosticLogger<T>(
             TState state,
             Exception? exception,
             Func<TState, Exception?, string> formatter
-        ) => owner.Record(logLevel, eventId, category, formatter(state, exception), exception);
+        ) =>
+            owner.Record(
+                logLevel,
+                eventId,
+                category,
+                formatter(state, exception),
+                exception,
+                state
+            );
     }
 }

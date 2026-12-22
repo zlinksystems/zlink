@@ -4,6 +4,14 @@ using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.Runtime.Locations;
 
+internal enum ZLinkExecutionDiscardReason
+{
+    LeaseExpired,
+    RetentionLimit,
+    OwnerChanged,
+    AuthorityIsolated,
+}
+
 internal sealed partial class ZLinkLocationRuntime
 {
     internal Func<IReadOnlySet<object>, ValueTask>? DiscardExecutionsAsync { get; set; }
@@ -15,6 +23,11 @@ internal sealed partial class ZLinkLocationRuntime
     >? ForgetDiscardedAuthorityAsync { get; set; }
 
     internal Action<Exception>? DiscardExecutionFailed { get; set; }
+
+    /// <summary>
+    /// Reports the reason and the Actor and Spot counts of one discard. Runs on the state lane.
+    /// </summary>
+    internal Action<ZLinkExecutionDiscardReason, int, int>? ReportDiscardedExecutions { get; set; }
 
     private readonly Dictionary<object, DiscardedExecution> _discardedExecutions = [];
     private volatile ZLinkProviderLocationRepository.IsolationScan? _isolatedAuthorities;
@@ -75,7 +88,10 @@ internal sealed partial class ZLinkLocationRuntime
                     foreach (var execution in failed)
                         _discardedExecutions.Remove(execution);
                     if (CaptureExecutions is { } capture)
-                        DiscardExecutionsOnLane(capture().Where(IsIsolated).ToHashSet());
+                        DiscardExecutionsOnLane(
+                            capture().Where(IsIsolated).ToHashSet(),
+                            ZLinkExecutionDiscardReason.AuthorityIsolated
+                        );
                 }
                 return _discardedExecutions
                     .Values.Where(item => item.Key is { } key && keys.Contains(key))
@@ -106,7 +122,7 @@ internal sealed partial class ZLinkLocationRuntime
         var completions = await _lane
             .RunAsync(() =>
             {
-                DiscardExecutionsOnLane(executions);
+                DiscardExecutionsOnLane(executions, ZLinkExecutionDiscardReason.OwnerChanged);
                 return executions
                     .Where(_discardedExecutions.ContainsKey)
                     .Select(item => _discardedExecutions[item].LocalCompletion)
@@ -155,7 +171,10 @@ internal sealed partial class ZLinkLocationRuntime
         await Task.WhenAll(snapshots).ConfigureAwait(false);
     }
 
-    private void DiscardExecutionsOnLane(IReadOnlySet<object> executions)
+    private void DiscardExecutionsOnLane(
+        IReadOnlySet<object> executions,
+        ZLinkExecutionDiscardReason reason
+    )
     {
         var discarded = new HashSet<object>(executions);
         foreach (
@@ -174,6 +193,8 @@ internal sealed partial class ZLinkLocationRuntime
         // Publish the terminal fence immediately; local resources remain until the captured
         // authority and the existing disposal continuation have both completed.
         ExecutionsDiscarded?.Invoke(discarded);
+        var actors = snapshots.Count(item => item.Execution is ZLinkActorRuntimeState);
+        ReportDiscardedExecutions?.Invoke(reason, actors, snapshots.Length - actors);
         var localCompletion = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
             Task.Run(DiscardLocalAsync)
         );

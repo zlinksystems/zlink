@@ -951,7 +951,10 @@ retention does not shorten §6.1's release wait.
   are not execution-right conditions. This includes messaging between retained objects on the
   same node. Exclude new route lookups, object creation, factory/restore commits, new relocation,
   and capacity changes. Keep existing queues, timers, bindings, and delayed completions.
-- At `T`, immediately record (latch) discard regardless of mesh state or whether any turn starts.
+- Discard at `T` applies only to a host that observed a Store communication failure. Without
+  one, passing the admission deadline is only the temporary closure of §5, and a successful
+  renewal of the same token reopens it.
+  At `T`, immediately record (latch) discard regardless of mesh state or whether any turn starts.
   Do not defer the decision until the next turn. The existing execution gate reads that record
   to block new execution of previous objects. Clean queues, timers, bindings, and delayed
   completions, discard retained memory, and rejoin empty. Peer recovery or a successful new
@@ -981,11 +984,13 @@ retention does not shorten §6.1's release wait.
   own their authority and execution rights, so they follow the existing membership contract in
   [Spot/Actor membership §1 and §3](../03-spot-actor/05-spot-actor-membership.en.md#1-identity-and-authority)
   and §6.1's release conditions.
-- On confirmed Store recovery, close each object's existing gate and validate continuity,
-  authority, `ObjectGeneration`, `AuthorityOwnerGeneration`, owner token, node lifecycle, and
-  that the object has not been discarded. If the existing token is still valid, renew that
-  same token to refresh the admission deadline and reopen the existing gate without a
-  token-replacement CAS. Only normal expiry requires a new claim issuing a new `LeaseGeneration`
+- On confirmed Store recovery, validate continuity and each retained object's authority,
+  `ObjectGeneration`, `AuthorityOwnerGeneration`, owner token, node lifecycle, and that the
+  object has not been discarded. If the admission deadline never passed during the outage,
+  validate without closing the gate and discard only objects whose loss of execution rights is
+  confirmed. If it did pass, validate with the gate closed.
+  If the existing token is still valid, renew that same token to refresh the admission deadline
+  and reopen the existing gate without a token-replacement CAS. Only normal expiry requires a new claim issuing a new `LeaseGeneration`
   and per-object token-replacement CAS. After a successful new claim, recompute the admission
   deadline as for the first renewal under §5, then republish the descriptor with the new
   `LeaseGeneration` under §4's Revision increment and §5's publication rules (`Renew` intent) before submitting per-object
@@ -2358,6 +2363,8 @@ store record golden fixture. Each item maps to one test.
   cleaned up without reopening.
 - A Store change that a callback running at reclaim time submits with the old token after it finishes is
   rejected, and the reclaim proceeds without waiting for that callback to finish.
+- In an outage during which the admission deadline has not passed, new operations are accepted
+  while recovery is validated; if the deadline passes during validation, the gate closes then.
 - Recovery before expiry reopens the gate with the same token after validation and renewal;
   replacement CAS is only for normal expiry. Its request start plus renew timeout must not
   exceed the original `T`. A new claim recomputes the admission deadline. Gate reopening requires

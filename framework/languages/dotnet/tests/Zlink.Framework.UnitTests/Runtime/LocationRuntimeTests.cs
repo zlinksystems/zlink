@@ -3275,13 +3275,21 @@ public sealed partial class LocationRuntimeTests
             OutageExecutionReply
         >
     {
-        public ValueTask<OutageExecutionReply> HandleAsync(
+        internal const string RelayPrefix = "relay:";
+
+        public async ValueTask<OutageExecutionReply> HandleAsync(
             OutageExecutionEntry spot,
             OutageExecutionActor actor,
             IZLinkMessageContext context,
             string request,
             CancellationToken ct
-        ) => ValueTask.FromResult(new OutageExecutionReply(++actor.Messages));
+        ) =>
+            request.StartsWith(RelayPrefix, StringComparison.Ordinal)
+                ? await spot
+                    .Context.Outbound.RequestToSpot(request[RelayPrefix.Length..], "relayed")
+                    .Timeout(TimeSpan.FromSeconds(5))
+                    .Async<OutageExecutionReply>(ct)
+                : new OutageExecutionReply(++actor.Messages);
     }
 
     private sealed class OutageExecutionEntry(IZLinkEntrySpotContext context)

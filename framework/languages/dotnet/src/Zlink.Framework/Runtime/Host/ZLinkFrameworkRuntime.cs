@@ -169,6 +169,17 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             _locationRuntime.DiscardExecutionsAsync = DiscardLocationExecutionsAsync;
             _locationRuntime.DiscardExecutionFailed = error =>
                 ErrorSink.ReportRuntimeTaskException("location-discard", error);
+            var locationLogger = loggerFactory?.CreateLogger("Zlink.Framework.Location");
+            _locationRuntime.ReportDiscardedExecutions = (reason, actors, spots) =>
+                TelemetrySubmission.LogDiagnostic(
+                    locationLogger,
+                    LogLevel.Warning,
+                    null,
+                    "Local objects were discarded. reason={Reason} actors={ActorCount} spots={SpotCount}",
+                    reason,
+                    actors,
+                    spots
+                );
             _locationRuntime.ExecutionResumed += ResumeLocationExecution;
         }
         _actors = components.Actors;

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
@@ -1325,6 +1326,10 @@ public sealed partial class LocationRuntimeTests
         : IZLinkSpot<OutageExecutionActor>
     {
         public IZLinkSpotContext Context { get; } = context;
+        public int Messages;
+
+        public void Configure() =>
+            Context.Handlers.AddPacket<DiscardedAuthoritySpotRequestHandler>();
 
         public ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
             string actorId,
@@ -1337,6 +1342,17 @@ public sealed partial class LocationRuntimeTests
 
         public ValueTask OnLeaveActorAsync(OutageExecutionActor actor, CancellationToken ct) =>
             ValueTask.CompletedTask;
+    }
+
+    private sealed class DiscardedAuthoritySpotRequestHandler
+        : IZLinkSpotRequestHandler<DiscardedAuthoritySpot, string, OutageExecutionReply>
+    {
+        public ValueTask<OutageExecutionReply> HandleAsync(
+            DiscardedAuthoritySpot spot,
+            IZLinkMessageContext context,
+            string request,
+            CancellationToken ct
+        ) => ValueTask.FromResult(new OutageExecutionReply(++spot.Messages));
     }
 
     private sealed class DiscardedAuthorityHost(ServiceProvider provider) : IAsyncDisposable
@@ -1352,10 +1368,13 @@ public sealed partial class LocationRuntimeTests
             IZLinkLocationRepository store,
             ControllableTimeProvider time,
             bool spots = true,
-            bool trace = false
+            bool trace = false,
+            ILoggerProvider? logs = null
         )
         {
             var services = new ServiceCollection().AddSingleton(new OutageExecutionProbe());
+            if (logs is not null)
+                services.AddLogging(logging => logging.AddProvider(logs));
             ZLinkLocationOptions options = null!;
             services.AddZLinkFramework(builder =>
             {
