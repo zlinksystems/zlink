@@ -46,8 +46,6 @@ detached_async_task_t acknowledge (source_state_t &source,
     --source.streams_running;
 }
 
-constexpr auto poll_wait = std::chrono::milliseconds (10);
-
 void run_source (const std::string &mode,
                  int size,
                  int streams,
@@ -79,9 +77,9 @@ void run_source (const std::string &mode,
     for (int stream = 0; stream < streams; ++stream)
         source.requests.emplace_back (identity_t{source.run, source.cell, "warmup", stream, 0},
                                       source.payload);
-    const auto wait_events = [&poller] {
+    const auto wait_events = [&poller] (std::chrono::milliseconds wait) {
         zlink::poll_event_t event;
-        poller.wait (&event, 1, poll_wait);
+        poller.wait (&event, 1, wait);
     };
     const auto drain = static_cast<int64_t> (drain_timeout_ms) * 1000000;
     const auto barrier = [&] (const std::string &command) {

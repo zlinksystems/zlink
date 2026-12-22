@@ -5,6 +5,7 @@
 #include "../common/perf_socket_adapter.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
@@ -150,12 +151,22 @@ submit_stream (source_state_t &source, int stream, std::string_view phase, TSubm
     --source.streams_running;
 }
 
+inline constexpr std::chrono::milliseconds poll_wait{10};
+
+// Runs the streams on this thread. Results reach them only through wait_events, so it is called
+// after every submission round (as many messages as there are streams), or to wait when no stream
+// is ready. A round has no size limit: ready streams alone would use up any limit of their number
+// and leave no turn for the results.
 template <typename TWait>
 inline void drive (source_state_t &source, TWait &&wait_events, int64_t deadline)
 {
+    auto polled = source.submitted;
     while (source.streams_running) {
-        if (!source.queue.run_ready_round (source.sequence.size ()))
-            wait_events ();
+        const bool idle = !source.queue.run_ready_round ();
+        if (idle || source.submitted - polled >= source.sequence.size ()) {
+            wait_events (idle ? poll_wait : std::chrono::milliseconds (0));
+            polled = source.submitted;
+        }
         const auto now = ticks ();
         source.observe (now);
         if (source.streams_running && now >= deadline) {
