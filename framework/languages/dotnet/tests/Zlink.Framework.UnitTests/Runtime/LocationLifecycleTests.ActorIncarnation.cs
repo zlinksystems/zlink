@@ -166,9 +166,7 @@ public sealed partial class LocationLifecycleTests
         var current = await PublishNextIncarnationAsync(fixture, node);
         await AdoptAsync(node, current, new LossProbe());
 
-        await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-            await node.ActorOwnership.ReleaseActorAfterMoveAsync(Actor(ActorId), ended)
-        );
+        await node.ActorOwnership.ReleaseActorAfterMoveAsync(Actor(ActorId), ended);
 
         Assert.Equal(current.StoreVersion, (await ReadActorAsync(fixture)).StoreVersion);
         await AssertTracksAsync(node, current);
@@ -245,9 +243,8 @@ public sealed partial class LocationLifecycleTests
         var arrival = await RelocateAsync(fixture, node);
         await ArriveAsync(node, arrival, new LossProbe());
 
-        _ = await Record.ExceptionAsync(async () =>
-            await node.ActorOwnership.ReleaseActorAfterMoveAsync(Actor(ActorId), before)
-        );
+        // The move is over, so its cleanup has nothing left to do and does not fail.
+        await node.ActorOwnership.ReleaseActorAfterMoveAsync(Actor(ActorId), before);
 
         var current = await ReadActorAsync(fixture);
         Assert.Equal(arrival.Committed.StoreVersion, current.StoreVersion);
@@ -286,7 +283,39 @@ public sealed partial class LocationLifecycleTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task A_returned_actor_is_closed_through_its_own_registration(bool withSnapshot)
+    public async Task A_caller_with_an_old_reference_reports_only_a_real_ownership_loss(bool moved)
+    {
+        await using var fixture = await LifecycleFixture.CreateAsync();
+        var node = await fixture.NodeAsync("node-a");
+        var other = await fixture.NodeAsync("node-b");
+        var current = await PublishNextIncarnationAsync(fixture, node);
+        var loss = new LossProbe();
+        await AdoptAsync(node, current, loss);
+        if (moved)
+            await RelocateAsync(fixture, other);
+
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await node.ActorOwnership.NotifyActorJoinedSpotAsync(
+                ActorId,
+                "spot-1",
+                1,
+                expectedActorRef: ActorRefOf(current) with
+                {
+                    ObjectGeneration = current.ObjectGeneration - 1,
+                }
+            )
+        );
+
+        Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, failure.Kind);
+        Assert.Equal(moved ? 1 : 0, loss.Count);
+        Assert.Equal(!moved, await node.ActorOwnership.OwnsActorAsync(Actor(ActorId)));
+    }
+
+    [Theory]
+    [InlineData("aggregate")]
+    [InlineData("commit")]
+    [InlineData("readsStore")]
+    public async Task A_returned_actor_is_closed_through_its_own_registration(string registration)
     {
         await using var fixture = await LifecycleFixture.CreateAsync();
         var controlled = new ControlledActorStore(fixture.Store);
@@ -298,10 +327,12 @@ public sealed partial class LocationLifecycleTests
         var arrival = await RelocateAsync(fixture, node);
         var returnedLoss = new LossProbe();
         // A Spot aggregate registers its members with the snapshot of its own commit.
-        if (withSnapshot)
+        if (registration == "aggregate")
             await AdoptAsync(node, arrival.Committed, returnedLoss);
-        else
+        else if (registration == "commit")
             await ArriveAsync(node, arrival, returnedLoss);
+        else
+            await AdoptAsync(node, arrival.Committed, returnedLoss, readsStore: true);
 
         await AssertTracksAsync(node, arrival.Committed);
         await LoseActorAsync(node, controlled);

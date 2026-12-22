@@ -229,9 +229,6 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         CancellationToken cancellationToken = default
     )
     {
-        if (await IsAdoptedAsync(actorId, actorType, actorRef).ConfigureAwait(false))
-            return;
-
         var read = await runtime
             .Store.ReadAuthorityAsync(
                 ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId.Value),
@@ -338,7 +335,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         ZLinkActorId actorId,
         string actorType,
         ActorRef actorRef,
-        ulong? authorityOwnerGeneration = null
+        ulong authorityOwnerGeneration
     ) =>
         _lane.RunAsync(() =>
         {
@@ -368,7 +365,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
     private TrackedActor? TrackedIncarnationOnLane(
         ZLinkActorId actorId,
         ulong objectGeneration,
-        ulong? authorityOwnerGeneration
+        ulong authorityOwnerGeneration
     )
     {
         if (
@@ -883,7 +880,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         return false;
     }
 
-    /// <summary>Registers the authority that the caller has just committed.</summary>
+    /// <summary>Registers the authority that the caller commits.</summary>
     internal ValueTask TrackCommittedActorAuthorityAsync(
         ZLinkActorId actorId,
         ZLinkAuthoritySnapshot snapshot,
@@ -1290,7 +1287,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
             case ZLinkAuthorityCompareExchangeResult.Conflict
             {
                 Current: ZLinkAuthorityReadResult.Found current
-            } when IsTransferredAuthority(expectedSourceSnapshot, current.Snapshot):
+            } when HasMovedOn(expectedSourceSnapshot, current.Snapshot):
                 return;
 
             case ZLinkAuthorityCompareExchangeResult.GenerationExhausted:
@@ -1673,8 +1670,13 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                     break;
                 if (attempt.Failure is { } failureKind)
                 {
-                    // A caller with an old ActorRef says nothing about the tracked Actor.
-                    if (attempt.Snapshot.ObjectGeneration != original.Snapshot.ObjectGeneration)
+                    // A caller with an old ActorRef says nothing about the tracked Actor. The
+                    // Store does, when it names another incarnation or another owner.
+                    if (
+                        attempt.Snapshot.ObjectGeneration != original.Snapshot.ObjectGeneration
+                        || attempt.Snapshot.AuthorityOwnerGeneration
+                            != original.Snapshot.AuthorityOwnerGeneration
+                    )
                         await LoseOwnershipAsync(actorId, tracked).ConfigureAwait(false);
                     throw new ZLinkFrameworkException(
                         failureKind,
@@ -1905,24 +1907,11 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         }
     }
 
-    private static bool IsTransferredAuthority(
-        ZLinkAuthoritySnapshot expectedSourceSnapshot,
-        ZLinkAuthoritySnapshot currentSnapshot
-    )
-    {
-        return currentSnapshot.ObjectGeneration == expectedSourceSnapshot.ObjectGeneration
-            && currentSnapshot.AuthorityOwnerGeneration
-                > expectedSourceSnapshot.AuthorityOwnerGeneration
-            && ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
-                expectedSourceSnapshot.Payload.Span,
-                out var sourceAuthority
-            )
-            && ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
-                currentSnapshot.Payload.Span,
-                out var currentAuthority
-            )
-            && currentAuthority.NodeRid != sourceAuthority.NodeRid;
-    }
+    // Any later owner or incarnation ends the moved source, also when it is on this node again.
+    private static bool HasMovedOn(ZLinkAuthoritySnapshot source, ZLinkAuthoritySnapshot current) =>
+        current.ObjectGeneration > source.ObjectGeneration
+        || current.ObjectGeneration == source.ObjectGeneration
+            && current.AuthorityOwnerGeneration > source.AuthorityOwnerGeneration;
 
     internal static ReadOnlyMemory<byte> EncodeAuthorityPayload(
         ReadOnlyMemory<byte> current,

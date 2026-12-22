@@ -404,22 +404,25 @@ internal sealed record ZLinkObjectReservation(
 
         async ValueTask<ZLinkCreationSettlement> ReadAsync(CancellationToken token)
         {
-            var terminal = (
-                await repository.ReadCreationTerminalAsync(operation, token).ConfigureAwait(false)
-                as ZLinkCreationTerminalReadResult.Found
-            )?.Record;
+            var terminal = await ReadTerminalAsync(token).ConfigureAwait(false);
             var authority = (
                 await repository.ReadAuthorityAsync(Key, token).ConfigureAwait(false)
                 as ZLinkAuthorityReadResult.Found
             )?.Snapshot;
-            return new ZLinkCreationSettlement(
-                terminal,
-                authority is not null && IsCommitted(authority) ? authority : null,
-                terminal is null
-                    && authority?.ReservedCreation is { } pending
-                    && pending.ReservationId == ReservationVersion
-            );
+            var committed = authority is not null && IsCommitted(authority) ? authority : null;
+            var pending = authority?.ReservedCreation?.ReservationId == ReservationVersion;
+            // Ready may have been committed and have ended again since the first read. A result
+            // that is missing after the authority was read says that it was not.
+            if (terminal is null && committed is null && !pending)
+                terminal = await ReadTerminalAsync(token).ConfigureAwait(false);
+            return new ZLinkCreationSettlement(terminal, committed, terminal is null && pending);
         }
+
+        async ValueTask<ZLinkCreationTerminalRecord?> ReadTerminalAsync(CancellationToken token) =>
+            (
+                await repository.ReadCreationTerminalAsync(operation, token).ConfigureAwait(false)
+                as ZLinkCreationTerminalReadResult.Found
+            )?.Record;
     }
 
     // A User Spot keeps no terminal for Ready, so its authority is the record of the commit.

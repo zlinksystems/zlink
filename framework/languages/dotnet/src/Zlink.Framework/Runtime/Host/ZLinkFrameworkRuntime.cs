@@ -1534,12 +1534,22 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         var outcome = new TaskCompletionSource<ZLinkCreationSettlement>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        return TryRunDetached("creation-settlement", SettleAsync) ? outcome.Task : StopAsync();
+        if (!TryRunDetached("creation-settlement", SettleAsync))
+            _ = SettleStoppedAsync();
+        return outcome.Task;
 
-        async Task<ZLinkCreationSettlement> StopAsync()
+        // The task runner is gone, and with it the one that would report a failure.
+        async Task SettleStoppedAsync()
         {
-            await conclude(null).ConfigureAwait(false);
-            throw new OperationCanceledException("The host stopped before the creation settled.");
+            try
+            {
+                await SettleAsync(new CancellationToken(canceled: true)).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception failure)
+            {
+                ErrorSink.ReportRuntimeTaskException("creation-settlement", failure);
+            }
         }
 
         async ValueTask SettleAsync(CancellationToken stopping)

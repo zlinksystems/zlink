@@ -962,11 +962,11 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         ZLinkAuthoritySnapshot ready
     )
     {
-        // Spot messaging §9: an expired owner refuses the message as ShuttingDown.
+        // Spot messaging §9: an expired or stopped owner refuses the message as ShuttingDown.
         if (!await catalog.PublishReservedAsync(prepared, stableType, ready).ConfigureAwait(false))
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.ShuttingDown,
-                $"The owner lease of Instance Spot '{prepared.Activation.SpotId}' ended before it opened."
+                $"The owner of Instance Spot '{prepared.Activation.SpotId}' ended before it opened."
             );
     }
 
