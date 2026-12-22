@@ -138,13 +138,7 @@ final class ZLinkClientServerBatchEnqueueTest {
                 var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
                 batch.add(
                         new ZLinkApplicationExecutionScheduler.ChannelRecord(
-                                null,
-                                permit,
-                                drains,
-                                "channels",
-                                executor,
-                                r -> DONE,
-                                null));
+                                null, permit, drains, "channels", executor, r -> DONE, null));
             }
 
             owner.sealClosingAdmission();
@@ -189,13 +183,7 @@ final class ZLinkClientServerBatchEnqueueTest {
                 var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
                 batch.add(
                         new ZLinkApplicationExecutionScheduler.ChannelRecord(
-                                null,
-                                permit,
-                                drains,
-                                "channels",
-                                executor,
-                                r -> DONE,
-                                null));
+                                null, permit, drains, "channels", executor, r -> DONE, null));
             }
 
             owner.sealClosingAdmission();

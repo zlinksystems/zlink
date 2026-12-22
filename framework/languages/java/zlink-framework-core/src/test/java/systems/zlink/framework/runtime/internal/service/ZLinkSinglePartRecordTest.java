@@ -226,9 +226,7 @@ final class ZLinkSinglePartRecordTest {
                 try (var reader = new jdk.jfr.consumer.RecordingFile(jfrFile)) {
                     while (reader.hasMoreEvents()) {
                         var event = reader.readEvent();
-                        if (event.getEventType()
-                                        .getName()
-                                        .equals("jdk.ObjectAllocationOutsideTLAB")
+                        if (event.getEventType().getName().equals("jdk.ObjectAllocationOutsideTLAB")
                                 && event.getClass("objectClass")
                                         .getName()
                                         .startsWith("java.nio.DirectByteBuffer")) {

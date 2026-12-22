@@ -170,7 +170,8 @@ final class ZLinkChannelEnvelopeEncodeAllocationTest {
                                 null,
                                 names,
                                 null)) {
-                    assertEquals(ZLinkRecordCodec.CHANNEL, ZLinkRecordCodec.peekKind(m.dataBuffer()));
+                    assertEquals(
+                            ZLinkRecordCodec.CHANNEL, ZLinkRecordCodec.peekKind(m.dataBuffer()));
                 }
             }
 
@@ -191,8 +192,7 @@ final class ZLinkChannelEnvelopeEncodeAllocationTest {
                                 }
                             });
 
-            String headerEncodingType =
-                    ZLinkChannelEnvelope.class.getName() + "$HeaderEncoding";
+            String headerEncodingType = ZLinkChannelEnvelope.class.getName() + "$HeaderEncoding";
             long messageAllocs =
                     JfrAllocations.count(events, e -> e.type().equals(Message.class.getName()));
             long headerEncodingAllocs =
@@ -227,7 +227,9 @@ final class ZLinkChannelEnvelopeEncodeAllocationTest {
                             + ", got "
                             + messageAllocs);
             assertEquals(
-                    0, headerEncodingAllocs, "encodeChannelRecord must not allocate HeaderEncoding");
+                    0,
+                    headerEncodingAllocs,
+                    "encodeChannelRecord must not allocate HeaderEncoding");
             assertEquals(
                     0,
                     lambdaAllocs,

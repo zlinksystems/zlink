@@ -129,7 +129,9 @@ public final class ZLinkClientServerImmediateRequestAllocationTest {
                 long stateAllocs =
                         JfrAllocations.count(
                                 events,
-                                e -> stateClass.equals(e.type()) && e.frames().contains(observeFrame));
+                                e ->
+                                        stateClass.equals(e.type())
+                                                && e.frames().contains(observeFrame));
                 long atomicBooleanAllocs =
                         JfrAllocations.count(
                                 events,

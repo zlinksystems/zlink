@@ -28,6 +28,7 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
     private val dispatcher: CoroutineDispatcher
     private val isDefaultScope: Boolean
     private val methodHandles = ConcurrentHashMap<Method, MethodHandle>()
+    private val unreflectable: MethodHandle = MethodHandles.constant(Any::class.java, Any())
 
     @JvmOverloads
     constructor(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
@@ -93,8 +94,7 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
         logicalArguments: Array<Any>,
     ): Any? = suspendCoroutine { continuation ->
         try {
-            val result =
-                invokeMethod(handler, method, logicalArguments, continuation)
+            val result = invokeMethod(handler, method, logicalArguments, continuation)
             if (result !== COROUTINE_SUSPENDED) {
                 continuation.resume(if (result === Unit) null else result)
             }
@@ -150,51 +150,49 @@ internal class ZLinkCoroutineSuspendHandlerInvoker : ZLinkSuspendInvocationAdapt
                 try {
                     MethodHandles.lookup().unreflect(target)
                 } catch (_: IllegalAccessException) {
-                    UNREFLECTABLE
+                    unreflectable
                 }
             }
-            .takeUnless { it === UNREFLECTABLE }
+            .takeUnless { it === unreflectable }
+}
 
-    private class UnconfinedContinuation(
-        override val context: CoroutineContext,
-        private val job: CompletableJob,
-    ) : CompletableFuture<Any?>(), Continuation<Any?> {
-        override fun cancel(mayInterruptIfRunning: Boolean): Boolean {
-            val cancelled = super.cancel(mayInterruptIfRunning)
-            if (cancelled) {
-                job.cancel()
-            }
-            return cancelled
+// Private top-level class compiles to a package-private JVM class without a *Kt facade,
+// keeping the Kotlin public API snapshot unchanged.
+private class UnconfinedContinuation(
+    override val context: CoroutineContext,
+    private val job: CompletableJob,
+) : CompletableFuture<Any?>(), Continuation<Any?> {
+    override fun cancel(mayInterruptIfRunning: Boolean): Boolean {
+        val cancelled = super.cancel(mayInterruptIfRunning)
+        if (cancelled) {
+            job.cancel()
         }
-
-        @Suppress("UNCHECKED_CAST")
-        fun completeSynchronously(value: Any?): Boolean {
-            if (job.isCancelled) {
-                completeExceptionally(CancellationException("Coroutine job was cancelled"))
-                return false
-            }
-            val completed = complete(if (value === Unit) null else value)
-            if (completed) {
-                job.complete()
-            }
-            return completed
-        }
-
-        fun failSynchronously(error: Throwable): Boolean {
-            val completed = completeExceptionally(error)
-            job.completeExceptionally(error)
-            return completed
-        }
-
-        override fun resumeWith(result: Result<Any?>) {
-            result.fold(
-                onSuccess = { value -> completeSynchronously(value) },
-                onFailure = { error -> failSynchronously(error) },
-            )
-        }
+        return cancelled
     }
 
-    private companion object {
-        val UNREFLECTABLE: MethodHandle = MethodHandles.constant(Any::class.java, Any())
+    @Suppress("UNCHECKED_CAST")
+    fun completeSynchronously(value: Any?): Boolean {
+        if (job.isCancelled) {
+            completeExceptionally(CancellationException("Coroutine job was cancelled"))
+            return false
+        }
+        val completed = complete(if (value === Unit) null else value)
+        if (completed) {
+            job.complete()
+        }
+        return completed
+    }
+
+    fun failSynchronously(error: Throwable): Boolean {
+        val completed = completeExceptionally(error)
+        job.completeExceptionally(error)
+        return completed
+    }
+
+    override fun resumeWith(result: Result<Any?>) {
+        result.fold(
+            onSuccess = { value -> completeSynchronously(value) },
+            onFailure = { error -> failSynchronously(error) },
+        )
     }
 }

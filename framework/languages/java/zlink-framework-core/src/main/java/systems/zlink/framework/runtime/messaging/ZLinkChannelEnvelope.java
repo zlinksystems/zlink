@@ -298,8 +298,12 @@ public final class ZLinkChannelEnvelope {
     }
 
     private static ByteString resolvePrefix(
-            Header header, PreparedNames channelNames, PreparedNames names, PreparedNames contentNames) {
-        PreparedNames owner = names != null ? names : channelNames != null ? channelNames : contentNames;
+            Header header,
+            PreparedNames channelNames,
+            PreparedNames names,
+            PreparedNames contentNames) {
+        PreparedNames owner =
+                names != null ? names : channelNames != null ? channelNames : contentNames;
         return owner == null ? ByteString.EMPTY : owner.prefix(header);
     }
 

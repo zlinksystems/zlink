@@ -695,10 +695,8 @@ final class ZLinkChannelMessageDispatcherTest {
     }
 
     @Test
-    void binaryRoutingIdClientServerDispatchDoesNotThrowMalformedInputException()
-            throws Exception {
-        RoutingId binaryRid =
-                RoutingId.from(new byte[] {(byte) 0xFF, (byte) 0xFE, 0x01, 0x02});
+    void binaryRoutingIdClientServerDispatchDoesNotThrowMalformedInputException() throws Exception {
+        RoutingId binaryRid = RoutingId.from(new byte[] {(byte) 0xFF, (byte) 0xFE, 0x01, 0x02});
         ZLinkDispatchOptionsRegistration options = new ZLinkDispatchOptionsRegistration();
         ZLinkDispatchErrorReporter errors =
                 new ZLinkDispatchErrorReporter(
@@ -726,8 +724,7 @@ final class ZLinkChannelMessageDispatcherTest {
                         errors.flow());
         AllocationSendHandler.calls = 0;
 
-        java.nio.file.Path jfrFile =
-                java.nio.file.Files.createTempFile("zlink-rid-exc-", ".jfr");
+        java.nio.file.Path jfrFile = java.nio.file.Files.createTempFile("zlink-rid-exc-", ".jfr");
         long malformedExceptions = 0L;
         try {
             try (var recording = new jdk.jfr.Recording()) {
@@ -782,7 +779,9 @@ final class ZLinkChannelMessageDispatcherTest {
                     if (event.getEventType().getName().equals("jdk.JavaExceptionThrow")
                             && event.getClass("thrownClass")
                                     .getName()
-                                    .equals(java.nio.charset.MalformedInputException.class.getName())) {
+                                    .equals(
+                                            java.nio.charset.MalformedInputException.class
+                                                    .getName())) {
                         malformedExceptions++;
                     }
                 }
