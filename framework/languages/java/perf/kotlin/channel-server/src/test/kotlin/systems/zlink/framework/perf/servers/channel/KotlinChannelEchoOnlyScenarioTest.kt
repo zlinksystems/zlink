@@ -234,11 +234,11 @@ class KotlinChannelEchoOnlyScenarioTest {
         val scenario = createScenario(config, measurement, client)
         scenario.prepare().toCompletableFuture().get(5, TimeUnit.SECONDS)
 
-        val submitThreads = ConcurrentHashMap.newKeySet<String>()
+        val submitThreads = ConcurrentHashMap.newKeySet<Long>()
         val counts = AtomicLongArray(streams)
         val admission = Executors.newSingleThreadExecutor()
         client.onSend = { request ->
-            submitThreads.add(Thread.currentThread().name)
+            submitThreads.add(Thread.currentThread().threadId())
             counts.incrementAndGet(request.clientId)
             // Admitted later on another thread, so every stream suspends and resumes.
             CompletableFuture<Void>().also { admitted ->
