@@ -66,10 +66,8 @@ internal sealed class ZLinkMessagePackBufferWriter : IBufferWriter<byte>, IDispo
         ReplaceBuffer(expanded);
     }
 
-    // The shared pool hands the array to other code, so the payload bytes are cleared first.
     private void ReplaceBuffer(byte[] buffer)
     {
-        _buffer.AsSpan(0, _written).Clear();
         if (_buffer.Length > 0)
             ArrayPool<byte>.Shared.Return(_buffer);
         _buffer = buffer;

@@ -2,7 +2,6 @@ using System.Buffers;
 using MessagePack;
 using MessagePack.Formatters;
 using Xunit.Abstractions;
-using Zlink.Framework.Codecs;
 using Zlink.Framework.Codecs.MessagePack;
 using Zlink.Framework.Runtime.Codecs;
 
@@ -99,12 +98,18 @@ public sealed class MessagePackCodecReentrancyTests(ITestOutputHelper output)
     [InlineData(Surface.Server)]
     public void Results_Do_Not_Share_Storage_With_Later_Calls(Surface surface)
     {
-        var first = Serialize(surface, new PlainPayload { Text = "first" });
+        var first = Encode(new() { Text = "first" });
         var expected = first.ToArray();
 
-        Serialize(surface, new PlainPayload { Text = "other" });
+        Encode(new() { Text = "other" });
 
-        Assert.Equal(expected, first);
+        Assert.Equal(expected, first.ToArray());
+
+        // Not copied here: a copy would hide a result that aliases the reused buffer.
+        ReadOnlyMemory<byte> Encode(PlainPayload value) =>
+            surface == Surface.Stream
+                ? ZLinkMessagePackCodec.Default.Encode(value).Payload
+                : ServerSerializer.Serialize(value, typeof(PlainPayload)).Bytes;
     }
 
     [Theory]
