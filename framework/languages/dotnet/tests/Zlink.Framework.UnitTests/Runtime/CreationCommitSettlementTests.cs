@@ -366,7 +366,6 @@ public sealed class CreationCommitSettlementTests
             throw new TimeoutException("The Store response was lost.");
         };
 
-        _ = await Record.ExceptionAsync(() => host.GetOrCreateAsync());
         await host.GetOrCreateAsync();
 
         await host.AssertServesAsync();

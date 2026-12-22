@@ -3759,29 +3759,29 @@ internal sealed partial class ZLinkFrameworkRuntime
     /// <summary>
     /// Opens the Actor whose Ready authority is committed. An Actor that was discarded meanwhile
     /// stays closed. A lease that ended in a Store outage discards only what it had kept (§5.1),
-    /// so an Actor of that lease is discarded here, as a Spot is.
+    /// so an Actor of that lease is discarded here instead of being opened, as a Spot is.
     /// </summary>
     internal async ValueTask PublishReservedActorAsync(
         ZLinkActorRuntimeState state,
         ZLinkAuthoritySnapshot committed
     )
     {
-        if (LocationLifecycle is not { } locations)
+        if (LocationLifecycle is { } locations)
         {
-            state.PublishReservedCreation();
-            return;
-        }
-        await locations
-            .ActorOwnership.UpdateTrackedSnapshotAsync(state.RuntimeActorId, committed)
-            .ConfigureAwait(false);
-        // Open first: a lease that ends after the check sees this Actor.
-        state.PublishReservedCreation();
-        if (
             await locations
-                .HasOwnerLeaseEndedAsync(new(committed.OwnerId, committed.OwnerLeaseGeneration))
-                .ConfigureAwait(false)
-        )
-            await DiscardLocationExecutionAsync(state).ConfigureAwait(false);
+                .ActorOwnership.UpdateTrackedSnapshotAsync(state.RuntimeActorId, committed)
+                .ConfigureAwait(false);
+            if (
+                await locations
+                    .HasOwnerLeaseEndedAsync(new(committed.OwnerId, committed.OwnerLeaseGeneration))
+                    .ConfigureAwait(false)
+            )
+            {
+                await DiscardLocationExecutionAsync(state).ConfigureAwait(false);
+                return;
+            }
+        }
+        state.PublishReservedCreation();
     }
 
     /// <summary>Discards the prepared Actor whose Ready was not committed.</summary>
