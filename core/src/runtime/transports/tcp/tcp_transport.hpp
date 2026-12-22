@@ -32,17 +32,17 @@ class tcp_transport_t : public i_asio_transport
 
     void async_read_some (unsigned char *buffer,
                           std::size_t buffer_size,
-                          completion_handler_t handler) ZLINK_OVERRIDE;
+                          completion_callback_t handler) ZLINK_OVERRIDE;
 
     std::size_t read_some (std::uint8_t *buffer, std::size_t len) ZLINK_OVERRIDE;
 
     void async_write_some (const unsigned char *buffer,
                            std::size_t buffer_size,
-                           completion_handler_t handler) ZLINK_OVERRIDE;
+                           completion_callback_t handler) ZLINK_OVERRIDE;
 
     void async_writev (const boost::asio::const_buffer *buffers,
                        std::size_t buffer_count,
-                       completion_handler_t handler) ZLINK_OVERRIDE;
+                       completion_callback_t handler) ZLINK_OVERRIDE;
 
     std::size_t write_some (const std::uint8_t *data, std::size_t len) ZLINK_OVERRIDE;
 
@@ -53,7 +53,7 @@ class tcp_transport_t : public i_asio_transport
     const char *name () const ZLINK_OVERRIDE { return "tcp"; }
 
   private:
-    std::shared_ptr<boost::asio::ip::tcp::socket> _socket;
+    std::unique_ptr<boost::asio::ip::tcp::socket> _socket;
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (tcp_transport_t)
 };

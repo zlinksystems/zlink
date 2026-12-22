@@ -58,7 +58,7 @@ bool wss_transport_t::open (boost::asio::io_context &io_context, fd_t fd)
     //  Create one owner for the TLS/WebSocket stream and its authoritative
     //  handshake and read-boundary state.
     try {
-        _connection = std::make_shared<connection_generation_t> (
+        _connection = std::make_unique<connection_generation_t> (
           std::move (ssl_stream));
     }
     catch (const std::bad_alloc &) {
@@ -80,29 +80,27 @@ bool wss_transport_t::is_open () const
 
 void wss_transport_t::close ()
 {
-    std::shared_ptr<connection_generation_t> connection =
-      std::move (_connection);
-
-    if (connection) {
+    if (_connection) {
         boost::system::error_code ec;
-        connection->stream.next_layer ().next_layer ().cancel (ec);
+        _connection->stream.next_layer ().next_layer ().cancel (ec);
 
         //  Avoid blocking WebSocket/SSL shutdown; just close the TCP layer.
-        connection->stream.next_layer ().next_layer ().shutdown (
+        //  Pending operations still use _connection (see i_asio_transport).
+        _connection->stream.next_layer ().next_layer ().shutdown (
           boost::asio::ip::tcp::socket::shutdown_both, ec);
-        connection->stream.next_layer ().next_layer ().close (ec);
-        connection->read_message_state.reset ();
+        _connection->stream.next_layer ().next_layer ().close (ec);
+        _connection->read_message_state.reset ();
     }
 }
 
 void wss_transport_t::async_read_some (unsigned char *buffer,
                                        std::size_t buffer_size,
-                                       completion_handler_t handler)
+                                       completion_callback_t handler)
 {
-    const std::shared_ptr<connection_generation_t> connection = _connection;
+    connection_generation_t *const connection = _connection.get ();
     ws_transport_common_internal::async_read_some (
       connection, connection && connection->ws_handshake_complete, buffer, buffer_size,
-      std::move (handler), "WSS");
+      handler, "WSS");
 }
 
 std::size_t wss_transport_t::read_some (std::uint8_t *buffer, std::size_t len)
@@ -117,22 +115,22 @@ std::size_t wss_transport_t::read_some (std::uint8_t *buffer, std::size_t len)
 
 void wss_transport_t::async_write_some (const unsigned char *buffer,
                                         std::size_t buffer_size,
-                                        completion_handler_t handler)
+                                        completion_callback_t handler)
 {
-    const std::shared_ptr<connection_generation_t> connection = _connection;
+    connection_generation_t *const connection = _connection.get ();
     ws_transport_common_internal::async_write_some (
       connection, connection && connection->ws_handshake_complete, buffer, buffer_size,
-      std::move (handler), "WSS");
+      handler, "WSS");
 }
 
 void wss_transport_t::async_writev (const boost::asio::const_buffer *buffers,
                                     std::size_t buffer_count,
-                                    completion_handler_t handler)
+                                    completion_callback_t handler)
 {
-    const std::shared_ptr<connection_generation_t> connection = _connection;
+    connection_generation_t *const connection = _connection.get ();
     ws_transport_common_internal::async_writev (
       connection, connection && connection->ws_handshake_complete, buffers,
-      buffer_count, std::move (handler), "WSS");
+      buffer_count, handler, "WSS");
 }
 
 std::size_t wss_transport_t::write_some (const std::uint8_t *data, std::size_t len)
@@ -144,17 +142,16 @@ std::size_t wss_transport_t::write_some (const std::uint8_t *data, std::size_t l
       &boost::asio::error::get_ssl_category (), data, len, "WSS");
 }
 
-void wss_transport_t::async_handshake (int handshake_type, completion_handler_t handler)
+void wss_transport_t::async_handshake (int handshake_type, completion_callback_t handler)
 {
-    std::shared_ptr<connection_generation_t> connection = _connection;
-    if (!connection) {
+    if (!_connection) {
         if (handler) {
             handler (boost::asio::error::not_connected, 0);
         }
         return;
     }
 
-    connection->handshake_type = handshake_type;
+    _connection->handshake_type = handshake_type;
 
     ASIO_DBG_WSS ("starting SSL handshake, type=%s", handshake_type == 0 ? "client" : "server");
 
@@ -164,7 +161,7 @@ void wss_transport_t::async_handshake (int handshake_type, completion_handler_t 
 
     if (handshake_type == client && !_tls_hostname.empty ()) {
         if (!SSL_set_tlsext_host_name (
-              connection->stream.next_layer ().native_handle (),
+              _connection->stream.next_layer ().native_handle (),
               _tls_hostname.c_str ())) {
             if (handler) {
                 handler (boost::asio::error::invalid_argument, 0);
@@ -173,79 +170,71 @@ void wss_transport_t::async_handshake (int handshake_type, completion_handler_t 
         }
     }
 
-    const std::string host = _host;
-    const std::string path = _path;
-    connection_generation_t *const generation = connection.get ();
-    generation->stream.next_layer ().async_handshake (
-      ssl_hs_type,
-      [connection = std::move (connection), host, path,
-       handler = std::move (handler)] (
-        const boost::system::error_code &ec) mutable {
-          if (ec) {
-              ASIO_DBG ("WSS", "SSL handshake failed: %s",
-                        ec.message ().c_str ());
-              if (handler) {
-                  handler (ec, 0);
-              }
-              return;
-          }
+    struct ssl_handshake_handler_t
+    {
+        wss_transport_t *self;
+        completion_callback_t cb;
 
-          connection->ssl_handshake_complete = true;
-          ASIO_DBG ("WSS", "SSL handshake complete, continuing with WebSocket");
+        using allocator_type = handler_alloc_std_allocator<void>;
+        allocator_type get_allocator () const noexcept { return allocator_type (cb.alloc); }
 
-          //  Now do WebSocket handshake
-          wss_transport_t::continue_ws_handshake (
-            std::move (connection), host, path, std::move (handler));
-      });
+        void operator() (const boost::system::error_code &ec) const
+        {
+            if (ec) {
+                ASIO_DBG ("WSS", "SSL handshake failed: %s", ec.message ().c_str ());
+                cb (ec, 0);
+                return;
+            }
+
+            self->_connection->ssl_handshake_complete = true;
+            ASIO_DBG ("WSS", "SSL handshake complete, continuing with WebSocket");
+
+            //  Now do WebSocket handshake
+            self->continue_ws_handshake (cb);
+        }
+    };
+
+    _connection->stream.next_layer ().async_handshake (
+      ssl_hs_type, ssl_handshake_handler_t{this, handler});
 }
 
-void wss_transport_t::continue_ws_handshake (
-  std::shared_ptr<connection_generation_t> connection,
-  const std::string &host,
-  const std::string &path,
-  completion_handler_t handler)
+void wss_transport_t::continue_ws_handshake (completion_callback_t handler)
 {
+    connection_generation_t *const connection = _connection.get ();
     if (!connection) {
         if (handler)
             handler (boost::asio::error::not_connected, 0);
         return;
     }
 
-    if (connection->handshake_type == client) {
-        //  Client-side WebSocket handshake
-        connection_generation_t *const generation = connection.get ();
-        generation->stream.async_handshake (
-          host, path,
-          [connection = std::move (connection), handler = std::move (handler)] (
-            const boost::system::error_code &ec) {
-              if (!ec) {
-                  connection->ws_handshake_complete = true;
-                  ASIO_DBG ("WSS", "WebSocket client handshake complete");
-              } else {
-                  ASIO_DBG ("WSS", "WebSocket client handshake failed: %s",
-                            ec.message ().c_str ());
-              }
-              if (handler) {
-                  handler (ec, 0);
-              }
-          });
-    } else {
-        //  Server-side WebSocket handshake
-        connection_generation_t *const generation = connection.get ();
-        generation->stream.async_accept (
-          [connection = std::move (connection), handler = std::move (handler)] (
-            const boost::system::error_code &ec) {
+    struct ws_handshake_handler_t
+    {
+        connection_generation_t *connection;
+        completion_callback_t cb;
+        const char *side;
+
+        using allocator_type = handler_alloc_std_allocator<void>;
+        allocator_type get_allocator () const noexcept { return allocator_type (cb.alloc); }
+
+        void operator() (const boost::system::error_code &ec) const
+        {
             if (!ec) {
                 connection->ws_handshake_complete = true;
-                ASIO_DBG ("WSS", "WebSocket server handshake complete");
+                ASIO_DBG ("WSS", "WebSocket %s handshake complete", side);
             } else {
-                ASIO_DBG ("WSS", "WebSocket server handshake failed: %s",
+                ASIO_DBG ("WSS", "WebSocket %s handshake failed: %s", side,
                           ec.message ().c_str ());
             }
-            if (handler) {
-                handler (ec, 0);
-            }
-        });
+            cb (ec, 0);
+        }
+    };
+
+    if (connection->handshake_type == client) {
+        connection->stream.async_handshake (
+          _host, _path, ws_handshake_handler_t{connection, handler, "client"});
+    } else {
+        connection->stream.async_accept (
+          ws_handshake_handler_t{connection, handler, "server"});
     }
 }
 

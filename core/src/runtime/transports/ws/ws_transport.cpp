@@ -47,10 +47,10 @@ bool ws_transport_t::open (boost::asio::io_context &io_context, fd_t fd)
     }
 
     //  Create one owner for the stream and its authoritative read-boundary
-    //  snapshot. Async callbacks retain this exact connection generation.
+    //  snapshot.
     try {
         _connection =
-          std::make_shared<connection_generation_t> (std::move (socket));
+          std::make_unique<connection_generation_t> (std::move (socket));
     }
     catch (const std::bad_alloc &) {
         ASIO_GLOBAL_ERROR ("ws_transport stream allocation failed");
@@ -70,32 +70,30 @@ bool ws_transport_t::is_open () const
 
 void ws_transport_t::close ()
 {
-    std::shared_ptr<connection_generation_t> connection =
-      std::move (_connection);
-
-    if (connection) {
+    if (_connection) {
         boost::system::error_code ec;
 
         //  Close the underlying socket first - this cancels all pending async ops
         //  The socket close will cause pending async_read/async_write to complete
-        //  with operation_aborted error
-        if (connection->stream.next_layer ().is_open ()) {
-            connection->stream.next_layer ().shutdown (
+        //  with operation_aborted error. They still use _connection until then
+        //  (see i_asio_transport).
+        if (_connection->stream.next_layer ().is_open ()) {
+            _connection->stream.next_layer ().shutdown (
               boost::asio::ip::tcp::socket::shutdown_both, ec);
-            connection->stream.next_layer ().close (ec);
+            _connection->stream.next_layer ().close (ec);
         }
-        connection->read_message_state.reset ();
+        _connection->read_message_state.reset ();
     }
 }
 
 void ws_transport_t::async_read_some (unsigned char *buffer,
                                       std::size_t buffer_size,
-                                      completion_handler_t handler)
+                                      completion_callback_t handler)
 {
-    const std::shared_ptr<connection_generation_t> connection = _connection;
+    connection_generation_t *const connection = _connection.get ();
     ws_transport_common_internal::async_read_some (
       connection, connection && connection->handshake_complete, buffer, buffer_size,
-      std::move (handler), "WS");
+      handler, "WS");
 }
 
 std::size_t ws_transport_t::read_some (std::uint8_t *buffer, std::size_t len)
@@ -107,22 +105,22 @@ std::size_t ws_transport_t::read_some (std::uint8_t *buffer, std::size_t len)
 
 void ws_transport_t::async_write_some (const unsigned char *buffer,
                                        std::size_t buffer_size,
-                                       completion_handler_t handler)
+                                       completion_callback_t handler)
 {
-    const std::shared_ptr<connection_generation_t> connection = _connection;
+    connection_generation_t *const connection = _connection.get ();
     ws_transport_common_internal::async_write_some (
       connection, connection && connection->handshake_complete, buffer, buffer_size,
-      std::move (handler), "WS");
+      handler, "WS");
 }
 
 void ws_transport_t::async_writev (const boost::asio::const_buffer *buffers,
                                    std::size_t buffer_count,
-                                   completion_handler_t handler)
+                                   completion_callback_t handler)
 {
-    const std::shared_ptr<connection_generation_t> connection = _connection;
+    connection_generation_t *const connection = _connection.get ();
     ws_transport_common_internal::async_writev (
       connection, connection && connection->handshake_complete, buffers,
-      buffer_count, std::move (handler), "WS");
+      buffer_count, handler, "WS");
 }
 
 std::size_t ws_transport_t::write_some (const std::uint8_t *data, std::size_t len)
@@ -133,9 +131,9 @@ std::size_t ws_transport_t::write_some (const std::uint8_t *data, std::size_t le
       connection && connection->stream.next_layer ().is_open (), NULL, data, len, "WS");
 }
 
-void ws_transport_t::async_handshake (int handshake_type, completion_handler_t handler)
+void ws_transport_t::async_handshake (int handshake_type, completion_callback_t handler)
 {
-    std::shared_ptr<connection_generation_t> connection = _connection;
+    connection_generation_t *const connection = _connection.get ();
     if (!connection) {
         if (handler) {
             handler (boost::asio::error::not_connected, 0);
@@ -145,41 +143,33 @@ void ws_transport_t::async_handshake (int handshake_type, completion_handler_t h
 
     ASIO_DBG_WS ("starting handshake, type=%s", handshake_type == 0 ? "client" : "server");
 
-    if (handshake_type == client) {
-        //  Client-side WebSocket handshake
-        connection_generation_t *const generation = connection.get ();
-        generation->stream.async_handshake (
-          _host, _path,
-          [connection = std::move (connection), handler = std::move (handler)] (
-            const boost::system::error_code &ec) {
-              if (!ec) {
-                  connection->handshake_complete = true;
-                  ASIO_DBG ("WS", "client handshake complete");
-              } else {
-                  ASIO_DBG ("WS", "client handshake failed: %s",
-                            ec.message ().c_str ());
-              }
-              if (handler) {
-                  handler (ec, 0);
-              }
-          });
-    } else {
-        //  Server-side WebSocket handshake
-        connection_generation_t *const generation = connection.get ();
-        generation->stream.async_accept (
-          [connection = std::move (connection), handler = std::move (handler)] (
-            const boost::system::error_code &ec) {
+    struct handshake_handler_t
+    {
+        connection_generation_t *connection;
+        completion_callback_t cb;
+        const char *side;
+
+        using allocator_type = handler_alloc_std_allocator<void>;
+        allocator_type get_allocator () const noexcept { return allocator_type (cb.alloc); }
+
+        void operator() (const boost::system::error_code &ec) const
+        {
             if (!ec) {
                 connection->handshake_complete = true;
-                ASIO_DBG ("WS", "server handshake complete");
+                ASIO_DBG ("WS", "%s handshake complete", side);
             } else {
-                ASIO_DBG ("WS", "server handshake failed: %s",
-                          ec.message ().c_str ());
+                ASIO_DBG ("WS", "%s handshake failed: %s", side, ec.message ().c_str ());
             }
-            if (handler) {
-                handler (ec, 0);
-            }
-        });
+            cb (ec, 0);
+        }
+    };
+
+    if (handshake_type == client) {
+        connection->stream.async_handshake (
+          _host, _path, handshake_handler_t{connection, handler, "client"});
+    } else {
+        connection->stream.async_accept (
+          handshake_handler_t{connection, handler, "server"});
     }
 }
 

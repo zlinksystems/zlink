@@ -246,10 +246,10 @@ class asio_engine_t : public i_engine
     //  Returns true if gather write was scheduled or output was stopped.
     bool prepare_gather_output ();
 
-    //  Submit the prepared buffer sequence. A bounded batch transfers its
-    //  pointer body's message ownership to the completion handler.
-    void start_async_gather_write (
-      const std::shared_ptr<msg_t> &body_owner_ = std::shared_ptr<msg_t> ());
+    //  Submit the prepared buffer sequence. A bounded batch keeps its pointer
+    //  body's message ownership in _pipeline.gather_body_owner until write
+    //  completion.
+    void start_async_gather_write ();
 
     //  Finalize message state after gather write completion.
     void finish_gather_output ();
@@ -257,7 +257,25 @@ class asio_engine_t : public i_engine
     //  Unplug the engine from the session.
     void unplug ();
 
-    void destroy_after_callbacks ();
+    //  Every transport and timer operation is started through
+    //  begin_async_operation() and completed through finish_async_operation().
+    //  Once terminating, begin returns false and the caller must not start the
+    //  operation; finish returns false and the caller must not touch protocol
+    //  state. The last completion after terminate schedules the deletion, so
+    //  the engine, its buffers and its transport outlive every callback.
+    bool begin_async_operation ();
+    bool finish_async_operation ();
+    void maybe_schedule_destroy ();
+
+    static void on_handshake_callback (void *ctx,
+                                       const boost::system::error_code &ec,
+                                       std::size_t bytes);
+    static void on_read_callback (void *ctx,
+                                  const boost::system::error_code &ec,
+                                  std::size_t bytes);
+    static void on_write_callback (void *ctx,
+                                   const boost::system::error_code &ec,
+                                   std::size_t bytes);
 
     void prime_stream_decoder_read_target ();
     void maybe_grow_stream_decoder_read_target (size_t bytes_transferred_);
@@ -272,10 +290,11 @@ class asio_engine_t : public i_engine
     //  buffer; frames are parsed incrementally so a small buffer only costs
     //  extra reads.
     static const size_t handshake_read_buffer_size = 512;
-    //  STREAM-only custom allocator slots for high-frequency callbacks.
-    handler_allocator _stream_read_handler_allocator;
-    handler_allocator _stream_write_handler_allocator;
-    handler_allocator _stream_handshake_handler_allocator;
+    //  Custom allocator slots wired directly into Boost.Asio via
+    //  asio_op_handler_t / completion_callback_t for all transports.
+    handler_allocator _read_handler_allocator;
+    handler_allocator _write_handler_allocator;
+    handler_allocator _handshake_handler_allocator;
 
     struct transport_adapter_t
     {
@@ -296,19 +315,22 @@ class asio_engine_t : public i_engine
 
     struct connection_facade_t
     {
-        struct callback_guard_t
-        {
-        };
-
         connection_facade_t () :
-            plugged (false), handshaking (true), terminating (false), session (NULL), socket (NULL)
+            plugged (false),
+            handshaking (true),
+            terminating (false),
+            destroy_posted (false),
+            in_flight_ops (0),
+            session (NULL),
+            socket (NULL)
         {
         }
 
         bool plugged;
         bool handshaking;
         bool terminating;
-        std::shared_ptr<callback_guard_t> callback_guard;
+        bool destroy_posted;
+        uint32_t in_flight_ops;
         zlink::session_base_t *session;
         zlink::socket_base_t *socket;
     };
@@ -339,6 +361,9 @@ class asio_engine_t : public i_engine
         if (_encoder)
             _encoder->resize_buffer (size_);
     }
+
+    uint32_t test_in_flight_ops () const { return _connection_facade.in_flight_ops; }
+    bool test_destroy_posted () const { return _connection_facade.destroy_posted; }
 #endif
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (asio_engine_t)

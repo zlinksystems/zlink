@@ -134,7 +134,7 @@ struct tcp_native_writev_result_t
 };
 
 tcp_native_writev_result_t tcp_run_native_writev (
-  const std::shared_ptr<boost::asio::ip::tcp::socket> &socket_,
+  boost::asio::ip::tcp::socket *socket_,
   tcp_native_writev_cursor_t &cursor_)
 {
     if (!socket_ || !socket_->is_open ())
@@ -235,18 +235,18 @@ tcp_native_writev_result_t tcp_run_native_writev (
 }
 
 void tcp_invoke_writev_completion (
-  i_asio_transport::completion_handler_t &handler_,
+  i_asio_transport::completion_callback_t &handler_,
   const boost::system::error_code &error_,
   size_t bytes_sent_)
 {
-    i_asio_transport::completion_handler_t completion;
-    completion.swap (handler_);
+    const i_asio_transport::completion_callback_t completion = handler_;
+    handler_ = i_asio_transport::completion_callback_t ();
     if (completion)
         completion (error_, bytes_sent_);
 }
 
 void tcp_finish_native_writev (
-  i_asio_transport::completion_handler_t &handler_,
+  i_asio_transport::completion_callback_t &handler_,
   const tcp_native_writev_cursor_t &cursor_,
   const tcp_native_writev_result_t &result_)
 {
@@ -269,16 +269,16 @@ void tcp_finish_native_writev (
 struct tcp_pending_writev_t
 {
     tcp_pending_writev_t (
-      const std::shared_ptr<boost::asio::ip::tcp::socket> &socket_,
+      boost::asio::ip::tcp::socket *socket_,
       const tcp_native_writev_cursor_t &cursor_,
-      i_asio_transport::completion_handler_t &&handler_) :
-        socket (socket_), cursor (cursor_), handler (std::move (handler_))
+      i_asio_transport::completion_callback_t handler_) :
+        socket (socket_), cursor (cursor_), handler (handler_)
     {
     }
 
-    std::shared_ptr<boost::asio::ip::tcp::socket> socket;
+    boost::asio::ip::tcp::socket *socket;
     tcp_native_writev_cursor_t cursor;
-    i_asio_transport::completion_handler_t handler;
+    i_asio_transport::completion_callback_t handler;
 };
 
 void tcp_resume_native_writev (
@@ -328,7 +328,7 @@ tcp_transport_t::~tcp_transport_t ()
 bool tcp_transport_t::open (boost::asio::io_context &io_context, fd_t fd)
 {
     try {
-        _socket = std::make_shared<boost::asio::ip::tcp::socket> (io_context);
+        _socket = std::make_unique<boost::asio::ip::tcp::socket> (io_context);
     }
     catch (const std::bad_alloc &) {
         return false;
@@ -372,52 +372,35 @@ bool tcp_transport_t::is_open () const
 
 void tcp_transport_t::close ()
 {
-    std::shared_ptr<boost::asio::ip::tcp::socket> socket = _socket;
-    _socket.reset ();
-    if (!socket)
+    if (!_socket || !_socket->is_open ())
         return;
 
     boost::system::error_code ec;
-    socket->cancel (ec);
+    _socket->cancel (ec);
     ec.clear ();
-    socket->shutdown (boost::asio::ip::tcp::socket::shutdown_both, ec);
+    _socket->shutdown (boost::asio::ip::tcp::socket::shutdown_both, ec);
     ec.clear ();
-    socket->close (ec);
+    _socket->close (ec);
 }
 
 void tcp_transport_t::async_read_some (unsigned char *buffer,
                                        std::size_t buffer_size,
-                                       completion_handler_t handler)
+                                       completion_callback_t handler)
 {
     if (tcp_stats_on) {
         tcp_stats_maybe_register ();
         ++tcp_async_read_calls;
     }
 
-    if (_socket) {
-        const std::shared_ptr<boost::asio::ip::tcp::socket> socket = _socket;
+    if (_socket && _socket->is_open ()) {
         if (tcp_stats_on) {
-            socket->async_read_some (
+            _socket->async_read_some (
               boost::asio::buffer (buffer, buffer_size),
-              [handler = std::move (handler),
-               socket] (const boost::system::error_code &ec, std::size_t bytes) {
-                  LIBZLINK_UNUSED (socket);
-                  if (ec)
-                      ++tcp_async_read_errors;
-                  else
-                      tcp_async_read_bytes += bytes;
-                  if (handler)
-                      handler (ec, bytes);
-              });
+              asio_stats_op_handler_t{handler, &tcp_async_read_bytes,
+                                     &tcp_async_read_errors});
         } else {
-            socket->async_read_some (
-              boost::asio::buffer (buffer, buffer_size),
-              [handler = std::move (handler),
-               socket] (const boost::system::error_code &ec, std::size_t bytes) {
-                  LIBZLINK_UNUSED (socket);
-                  if (handler)
-                      handler (ec, bytes);
-              });
+            _socket->async_read_some (boost::asio::buffer (buffer, buffer_size),
+                                      asio_op_handler_t{handler});
         }
     } else if (handler) {
         handler (boost::asio::error::bad_descriptor, 0);
@@ -518,48 +501,32 @@ std::size_t tcp_transport_t::read_some (std::uint8_t *buffer, std::size_t len)
 
 void tcp_transport_t::async_write_some (const unsigned char *buffer,
                                         std::size_t buffer_size,
-                                        completion_handler_t handler)
+                                        completion_callback_t handler)
 {
     if (tcp_stats_on) {
         tcp_stats_maybe_register ();
         ++tcp_async_write_calls;
     }
 
-    if (_socket) {
-        const std::shared_ptr<boost::asio::ip::tcp::socket> socket = _socket;
+    if (_socket && _socket->is_open ()) {
         if (tcp_stats_on) {
-            auto stats_handler = [handler = std::move (handler),
-                                  socket] (const boost::system::error_code &ec,
-                                           std::size_t bytes) {
-                LIBZLINK_UNUSED (socket);
-                if (ec)
-                    ++tcp_async_write_errors;
-                else
-                    tcp_async_write_bytes += bytes;
-                if (handler)
-                    handler (ec, bytes);
-            };
+            const asio_stats_op_handler_t stats_handler{
+              handler, &tcp_async_write_bytes, &tcp_async_write_errors};
             if (tcp_use_async_write_some_on) {
-                socket->async_write_some (boost::asio::buffer (buffer, buffer_size),
-                                          std::move (stats_handler));
+                _socket->async_write_some (boost::asio::buffer (buffer, buffer_size),
+                                           stats_handler);
             } else {
-                boost::asio::async_write (*socket, boost::asio::buffer (buffer, buffer_size),
-                                          std::move (stats_handler));
+                boost::asio::async_write (*_socket, boost::asio::buffer (buffer, buffer_size),
+                                          stats_handler);
             }
         } else {
-            auto wrapped_handler = [handler = std::move (handler),
-                                    socket] (const boost::system::error_code &ec,
-                                             std::size_t bytes) {
-                LIBZLINK_UNUSED (socket);
-                if (handler)
-                    handler (ec, bytes);
-            };
+            const asio_op_handler_t op_handler{handler};
             if (tcp_use_async_write_some_on) {
-                socket->async_write_some (boost::asio::buffer (buffer, buffer_size),
-                                          std::move (wrapped_handler));
+                _socket->async_write_some (boost::asio::buffer (buffer, buffer_size),
+                                           op_handler);
             } else {
-                boost::asio::async_write (*socket, boost::asio::buffer (buffer, buffer_size),
-                                          std::move (wrapped_handler));
+                boost::asio::async_write (*_socket, boost::asio::buffer (buffer, buffer_size),
+                                          op_handler);
             }
         }
     } else if (handler) {
@@ -569,19 +536,19 @@ void tcp_transport_t::async_write_some (const unsigned char *buffer,
 
 void tcp_transport_t::async_writev (const boost::asio::const_buffer *buffers,
                                     std::size_t buffer_count,
-                                    completion_handler_t handler)
+                                    completion_callback_t handler)
 {
     if (tcp_stats_on) {
         tcp_stats_maybe_register ();
         ++tcp_async_write_calls;
     }
 
-    if (!_socket) {
+    if (!_socket || !_socket->is_open ()) {
         if (handler)
             handler (boost::asio::error::bad_descriptor, 0);
         return;
     }
-    const std::shared_ptr<boost::asio::ip::tcp::socket> socket = _socket;
+    boost::asio::ip::tcp::socket *const socket = _socket.get ();
 
     if (buffer_count == 0) {
         if (handler)
@@ -591,7 +558,7 @@ void tcp_transport_t::async_writev (const boost::asio::const_buffer *buffers,
     if (buffer_count == 1) {
         async_write_some (
           static_cast<const unsigned char *> (buffers[0].data ()), buffers[0].size (),
-          std::move (handler));
+          handler);
         return;
     }
 
@@ -603,29 +570,13 @@ void tcp_transport_t::async_writev (const boost::asio::const_buffer *buffers,
         const std::vector<boost::asio::const_buffer> buffer_sequence (
           buffers, buffers + buffer_count);
         if (tcp_stats_on) {
-            auto stats_handler = [handler = std::move (handler),
-                                  socket] (const boost::system::error_code &ec,
-                                           std::size_t bytes) {
-                LIBZLINK_UNUSED (socket);
-                if (ec)
-                    ++tcp_async_write_errors;
-                else
-                    tcp_async_write_bytes += bytes;
-                if (handler)
-                    handler (ec, bytes);
-            };
-            boost::asio::async_write (*socket, buffer_sequence,
-                                      std::move (stats_handler));
+            boost::asio::async_write (
+              *socket, buffer_sequence,
+              asio_stats_op_handler_t{handler, &tcp_async_write_bytes,
+                                     &tcp_async_write_errors});
         } else {
-            auto wrapped_handler = [handler = std::move (handler),
-                                    socket] (const boost::system::error_code &ec,
-                                             std::size_t bytes) {
-                LIBZLINK_UNUSED (socket);
-                if (handler)
-                    handler (ec, bytes);
-            };
             boost::asio::async_write (*socket, buffer_sequence,
-                                      std::move (wrapped_handler));
+                                      asio_op_handler_t{handler});
         }
         return;
     }
@@ -645,7 +596,7 @@ void tcp_transport_t::async_writev (const boost::asio::const_buffer *buffers,
 
     std::shared_ptr<tcp_pending_writev_t> state;
     try {
-        state = std::make_shared<tcp_pending_writev_t> (socket, cursor, std::move (handler));
+        state = std::make_shared<tcp_pending_writev_t> (socket, cursor, handler);
     }
     catch (const std::bad_alloc &) {
         if (tcp_stats_on)

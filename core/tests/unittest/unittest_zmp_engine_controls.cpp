@@ -32,6 +32,11 @@ class handshake_timer_access_t : public zlink::asio_engine_t
         const auto check = &handshake_timer_access_t::is_handshaking;
         return (engine_->*check) ();
     }
+    static void arm (zlink::asio_engine_t *engine_)
+    {
+        const auto arm_timer = &handshake_timer_access_t::set_handshake_timer;
+        (engine_->*arm_timer) ();
+    }
 };
 
 uint64_t request_sequence (contract_zmp_engine_t &engine_)
@@ -228,11 +233,11 @@ void test_terminated_pipe_input_does_not_send_error_frame ()
         application_pipe (application, true)->get_peer ()->terminate (false);
         // Deliver the already received payload before the queued pipe-term
         // command reaches the engine. The pipe itself is already inactive.
-        const zlink::i_asio_transport::completion_handler_t read_handler =
+        const zlink::i_asio_transport::completion_callback_t read_handler =
           application.state->read_handler;
         TEST_ASSERT_TRUE (bool (read_handler));
         memcpy (application.state->read_buffer, payload, sizeof (payload));
-        application.state->read_handler = zlink::i_asio_transport::completion_handler_t ();
+        application.state->read_handler = zlink::i_asio_transport::completion_callback_t ();
         read_handler (boost::system::error_code (), sizeof (payload));
         application.pump ();
         TEST_ASSERT_FALSE (application.state->opened);
@@ -340,7 +345,7 @@ void test_pending_error_closes_when_output_is_aborted ()
         application.feed (malformed);
         TEST_ASSERT_EQUAL_UINT (0, application.state->sync_write_attempts);
 
-        const zlink::i_asio_transport::completion_handler_t completion =
+        const zlink::i_asio_transport::completion_callback_t completion =
           application.state->writes.front ().first;
         application.state->writes.pop_front ();
         boost::asio::post (application.io->get_io_context (),
@@ -461,8 +466,10 @@ void test_stale_application_connection_cannot_complete_reconnected_request ()
         TEST_ASSERT_TRUE (first_id != 0);
         TEST_ASSERT_TRUE (request_sequence (old_application) != 0);
         // Keep the already installed read callback to deliver the stale result
-        // after the real engine and transport have been retired.
-        zlink::i_asio_transport::completion_handler_t stale_read =
+        // after terminate(). With _connection_facade.in_flight_ops single lifetime ownership,
+        // the old engine remains alive until this pending read completes.
+        old_application.state->defer_read_abort = true;
+        zlink::i_asio_transport::completion_callback_t stale_read =
           old_application.state->read_handler;
         TEST_ASSERT_TRUE (bool (stale_read));
         old_pipe->terminate (false);
@@ -486,7 +493,7 @@ void test_stale_application_connection_cannot_complete_reconnected_request ()
                          ZLINK_SEND_FLAGS_NONE, 5000, NULL, &second_id));
         TEST_ASSERT_TRUE (second_id != 0);
         const uint64_t sequence = request_sequence (application);
-        // The weak engine lifetime guard must reject even a successful old
+        // The terminating check in on_read_complete must reject even a successful old
         // read completion. Its old input buffer has already been released.
         stale_read (boost::system::error_code (), 16);
         old_application.pump ();
@@ -620,6 +627,55 @@ void test_error_reply_payload_export_allocation_failure_is_payloadless ()
     test_context_socket_close_zero_linger (server);
 }
 
+void test_terminate_waits_for_in_flight_read_write_before_destroy ()
+{
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    {
+        contract_zmp_engine_t application (dealer, true);
+        application.handshake (test_zmp_wire::socket_router, "in-flight-term-peer");
+        assert_ready_reply (application);
+        application.state->hold_writes = true;
+        application.state->defer_read_abort = true;
+        application.session->test_output_enabled = true;
+        zlink::msg_t message;
+        TEST_ASSERT_SUCCESS_ERRNO (message.init_size (65536));
+        application.session->queue_test_output (message);
+        TEST_ASSERT_SUCCESS_ERRNO (message.close ());
+        application.engine->restart_output ();
+        application.pump ();
+
+        TEST_ASSERT_TRUE (application.state->read_handler);
+        TEST_ASSERT_FALSE (application.state->writes.empty ());
+        TEST_ASSERT_EQUAL_UINT32 (2, application.engine->test_in_flight_ops ());
+
+        const zlink::i_asio_transport::completion_callback_t pending_read =
+          application.state->read_handler;
+        application_pipe (application, true)->terminate (false);
+        application.pump ();
+        //  Session termination waits for the pending write before calling
+        //  engine->terminate(). Drain the write while keeping the read deferred.
+        TEST_ASSERT_TRUE (application.state->opened);
+        TEST_ASSERT_EQUAL_UINT32 (2, application.engine->test_in_flight_ops ());
+
+        application.state->drain_writes ();
+        TEST_ASSERT_TRUE (application.wait_applied ([&] { return !application.state->opened; }));
+        TEST_ASSERT_FALSE (application.state->opened);
+        TEST_ASSERT_EQUAL_UINT32 (1, application.engine->test_in_flight_ops ());
+        TEST_ASSERT_FALSE (application.engine->test_destroy_posted ());
+
+        pending_read (boost::asio::error::operation_aborted, 0);
+        TEST_ASSERT_EQUAL_UINT32 (0, application.engine->test_in_flight_ops ());
+        TEST_ASSERT_TRUE (application.engine->test_destroy_posted ());
+
+        //  The deletion is already queued. An operation started now would
+        //  complete on a deleted engine, so it must not start at all.
+        handshake_timer_access_t::arm (application.engine);
+        TEST_ASSERT_EQUAL_UINT32 (0, application.engine->test_in_flight_ops ());
+        application.pump ();
+    }
+    test_context_socket_close_zero_linger (dealer);
+}
+
 int main ()
 {
     setup_test_environment ();
@@ -638,5 +694,6 @@ int main ()
     RUN_TEST (test_handshake_timeout_closes_pending_error_without_error_frame);
     RUN_TEST (test_malformed_input_without_pending_write_sends_error_frame);
     RUN_TEST (test_pending_error_closes_when_output_is_aborted);
+    RUN_TEST (test_terminate_waits_for_in_flight_read_write_before_destroy);
     return UNITY_END ();
 }

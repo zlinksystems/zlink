@@ -8,10 +8,11 @@
 
 #include <boost/asio.hpp>
 #include <boost/system/error_code.hpp>
+#include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
+#include "engine/asio/handler_allocator.hpp"
 #include "zlink.h"
 
 namespace zlink
@@ -45,16 +46,43 @@ class asio_transport_read_opcode_state_t
 //
 //  Design rationale:
 //  - Uses boost::asio::mutable_buffer/const_buffer for efficient buffer handling
-//  - Completion callbacks use std::function for type erasure
+//  - Completion callbacks use a non-allocating trivially copyable struct
+//    carrying a raw function pointer, context pointer, and optional handler_allocator
+//  - Every started operation calls its callback exactly once. close() makes
+//    pending operations complete with an error instead of dropping them.
+//  - The caller keeps the transport, the buffers and the callback context
+//    alive until every started operation has called back, so an
+//    implementation holds no ownership of its own across an operation
 //  - Transport owns the underlying socket/stream object
 //  - Engine manages buffer lifecycle, transport handles I/O
 
 class i_asio_transport
 {
   public:
-    //  Callback type for async operation completion
-    typedef std::function<void (const boost::system::error_code &, std::size_t)>
-      completion_handler_t;
+    //  Non-allocating trivially copyable callback type for async operation completion.
+    struct completion_callback_t
+    {
+        void (*fn) (void *ctx, const boost::system::error_code &ec, std::size_t bytes);
+        void *ctx;
+        handler_allocator *alloc;
+
+        completion_callback_t () noexcept : fn (nullptr), ctx (nullptr), alloc (nullptr) {}
+        completion_callback_t (
+          void (*fn_) (void *ctx, const boost::system::error_code &ec, std::size_t bytes),
+          void *ctx_,
+          handler_allocator *alloc_ = nullptr) noexcept :
+            fn (fn_), ctx (ctx_), alloc (alloc_)
+        {
+        }
+
+        explicit operator bool () const noexcept { return fn != nullptr; }
+
+        void operator() (const boost::system::error_code &ec, std::size_t bytes) const
+        {
+            if (fn)
+                fn (ctx, ec, bytes);
+        }
+    };
 
     virtual ~i_asio_transport () = default;
 
@@ -77,7 +105,7 @@ class i_asio_transport
     //  Calls handler on completion with error code and bytes transferred.
     virtual void async_read_some (unsigned char *buffer,
                                   std::size_t buffer_size,
-                                  completion_handler_t handler) = 0;
+                                  completion_callback_t handler) = 0;
 
     //  Synchronous read operation for speculative reads.
     //
@@ -111,7 +139,7 @@ class i_asio_transport
     //  Calls handler on completion with error code and bytes written.
     virtual void async_write_some (const unsigned char *buffer,
                                    std::size_t buffer_size,
-                                   completion_handler_t handler) = 0;
+                                   completion_callback_t handler) = 0;
 
     //  Synchronous write operation for speculative writes.
     //
@@ -149,7 +177,7 @@ class i_asio_transport
     //  completion handler runs.
     //  Default: not supported; handler receives operation_not_supported.
     virtual void
-    async_writev (const boost::asio::const_buffer *, std::size_t, completion_handler_t handler)
+    async_writev (const boost::asio::const_buffer *, std::size_t, completion_callback_t handler)
     {
         if (handler) {
             handler (boost::asio::error::operation_not_supported, 0);
@@ -167,7 +195,7 @@ class i_asio_transport
     //  Start async handshake for transports that require it (SSL, WebSocket).
     //  For TCP, this is a no-op that immediately calls handler with success.
     //  handshake_type: 0 = client, 1 = server
-    virtual void async_handshake (int, completion_handler_t handler)
+    virtual void async_handshake (int, completion_callback_t handler)
     {
         //  Default: no handshake needed, succeed immediately
         if (handler) {
@@ -181,6 +209,44 @@ class i_asio_transport
 
     //  Get transport name for debugging
     virtual const char *name () const = 0;
+};
+
+//  Lightweight Boost.Asio completion handler adapter that forwards directly
+//  to i_asio_transport::completion_callback_t and exposes its handler_allocator
+//  via Boost.Asio's associated_allocator interface.
+struct asio_op_handler_t
+{
+    i_asio_transport::completion_callback_t cb;
+
+    using allocator_type = handler_alloc_std_allocator<void>;
+
+    allocator_type get_allocator () const noexcept { return allocator_type (cb.alloc); }
+
+    void operator() (const boost::system::error_code &ec, std::size_t bytes) const
+    {
+        cb (ec, bytes);
+    }
+};
+
+//  Stats-instrumented Boost.Asio completion handler adapter shared by TCP/IPC.
+struct asio_stats_op_handler_t
+{
+    i_asio_transport::completion_callback_t cb;
+    std::atomic<uint64_t> *bytes_counter;
+    std::atomic<uint64_t> *errors_counter;
+
+    using allocator_type = handler_alloc_std_allocator<void>;
+
+    allocator_type get_allocator () const noexcept { return allocator_type (cb.alloc); }
+
+    void operator() (const boost::system::error_code &ec, std::size_t bytes) const
+    {
+        if (ec)
+            ++(*errors_counter);
+        else
+            *bytes_counter += bytes;
+        cb (ec, bytes);
+    }
 };
 
 } // namespace zlink

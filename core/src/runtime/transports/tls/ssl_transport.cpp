@@ -59,7 +59,7 @@ bool ssl_transport_t::open (boost::asio::io_context &io_context, fd_t fd)
 
     //  Create SSL stream wrapping the socket
     try {
-        _ssl_stream = std::make_shared<ssl_stream_t> (std::move (socket), _ssl_ctx);
+        _ssl_stream = std::make_unique<ssl_stream_t> (std::move (socket), _ssl_ctx);
     }
     catch (const std::bad_alloc &) {
         ASIO_GLOBAL_ERROR ("ssl_transport stream allocation failed");
@@ -77,17 +77,14 @@ bool ssl_transport_t::is_open () const
 
 void ssl_transport_t::close ()
 {
-    std::shared_ptr<ssl_stream_t> stream = _ssl_stream;
-    _ssl_stream.reset ();
-
-    if (stream) {
+    if (_ssl_stream && _ssl_stream->lowest_layer ().is_open ()) {
         boost::system::error_code ec;
 
-        stream->lowest_layer ().cancel (ec);
+        _ssl_stream->lowest_layer ().cancel (ec);
 
         //  Avoid blocking SSL shutdown on close; just close the TCP layer.
-        stream->lowest_layer ().shutdown (boost::asio::ip::tcp::socket::shutdown_both, ec);
-        stream->lowest_layer ().close (ec);
+        _ssl_stream->lowest_layer ().shutdown (boost::asio::ip::tcp::socket::shutdown_both, ec);
+        _ssl_stream->lowest_layer ().close (ec);
     }
 
     _handshake_complete = false;
@@ -95,25 +92,17 @@ void ssl_transport_t::close ()
 
 void ssl_transport_t::async_read_some (unsigned char *buffer,
                                        std::size_t buffer_size,
-                                       completion_handler_t handler)
+                                       completion_callback_t handler)
 {
-    std::shared_ptr<ssl_stream_t> stream = _ssl_stream;
-    if (!stream || !_handshake_complete) {
+    if (!_ssl_stream || !_handshake_complete) {
         if (handler) {
             handler (boost::asio::error::not_connected, 0);
         }
         return;
     }
 
-    stream->async_read_some (
-      boost::asio::buffer (buffer, buffer_size),
-      [stream,
-       handler = std::move (handler)] (const boost::system::error_code &ec,
-                                       std::size_t bytes_transferred) {
-          if (handler) {
-              handler (ec, bytes_transferred);
-          }
-      });
+    _ssl_stream->async_read_some (boost::asio::buffer (buffer, buffer_size),
+                                  asio_op_handler_t{handler});
 }
 
 std::size_t ssl_transport_t::read_some (std::uint8_t *buffer, std::size_t len)
@@ -123,19 +112,18 @@ std::size_t ssl_transport_t::read_some (std::uint8_t *buffer, std::size_t len)
         return 0;
     }
 
-    std::shared_ptr<ssl_stream_t> stream = _ssl_stream;
-    if (!stream || !_handshake_complete) {
+    if (!_ssl_stream || !_handshake_complete) {
         errno = ENOTCONN;
         return 0;
     }
 
-    if (!stream->lowest_layer ().is_open ()) {
+    if (!_ssl_stream->lowest_layer ().is_open ()) {
         errno = EBADF;
         return 0;
     }
 
     boost::system::error_code ec;
-    const std::size_t bytes_read = stream->read_some (boost::asio::buffer (buffer, len), ec);
+    const std::size_t bytes_read = _ssl_stream->read_some (boost::asio::buffer (buffer, len), ec);
 
     if (ec) {
         if (ec == boost::asio::error::would_block || ec == boost::asio::error::try_again) {
@@ -167,25 +155,17 @@ std::size_t ssl_transport_t::read_some (std::uint8_t *buffer, std::size_t len)
 
 void ssl_transport_t::async_write_some (const unsigned char *buffer,
                                         std::size_t buffer_size,
-                                        completion_handler_t handler)
+                                        completion_callback_t handler)
 {
-    std::shared_ptr<ssl_stream_t> stream = _ssl_stream;
-    if (!stream || !_handshake_complete) {
+    if (!_ssl_stream || !_handshake_complete) {
         if (handler) {
             handler (boost::asio::error::not_connected, 0);
         }
         return;
     }
 
-    boost::asio::async_write (
-      *stream, boost::asio::buffer (buffer, buffer_size),
-      [stream,
-       handler = std::move (handler)] (const boost::system::error_code &ec,
-                                       std::size_t bytes_transferred) {
-          if (handler) {
-              handler (ec, bytes_transferred);
-          }
-      });
+    boost::asio::async_write (*_ssl_stream, boost::asio::buffer (buffer, buffer_size),
+                              asio_op_handler_t{handler});
 }
 
 std::size_t ssl_transport_t::write_some (const std::uint8_t *data, std::size_t len)
@@ -195,13 +175,12 @@ std::size_t ssl_transport_t::write_some (const std::uint8_t *data, std::size_t l
     }
 
     //  Check transport state
-    std::shared_ptr<ssl_stream_t> stream = _ssl_stream;
-    if (!stream || !_handshake_complete) {
+    if (!_ssl_stream || !_handshake_complete) {
         errno = ENOTCONN;
         return 0;
     }
 
-    if (!stream->lowest_layer ().is_open ()) {
+    if (!_ssl_stream->lowest_layer ().is_open ()) {
         errno = EBADF;
         return 0;
     }
@@ -211,7 +190,7 @@ std::size_t ssl_transport_t::write_some (const std::uint8_t *data, std::size_t l
 
     //  Perform synchronous write_some on SSL stream
     //  Note: SSL write_some may write fewer bytes than requested
-    bytes_written = stream->write_some (boost::asio::buffer (data, len), ec);
+    bytes_written = _ssl_stream->write_some (boost::asio::buffer (data, len), ec);
 
     if (ec) {
         //  Handle would_block case
@@ -246,10 +225,9 @@ std::size_t ssl_transport_t::write_some (const std::uint8_t *data, std::size_t l
     return bytes_written;
 }
 
-void ssl_transport_t::async_handshake (int handshake_type, completion_handler_t handler)
+void ssl_transport_t::async_handshake (int handshake_type, completion_callback_t handler)
 {
-    std::shared_ptr<ssl_stream_t> stream = _ssl_stream;
-    if (!stream) {
+    if (!_ssl_stream) {
         if (handler) {
             handler (boost::asio::error::not_connected, 0);
         }
@@ -260,7 +238,7 @@ void ssl_transport_t::async_handshake (int handshake_type, completion_handler_t 
                                          : boost::asio::ssl::stream_base::server;
 
     if (handshake_type == client && !_hostname.empty ()) {
-        if (!SSL_set_tlsext_host_name (stream->native_handle (), _hostname.c_str ())) {
+        if (!SSL_set_tlsext_host_name (_ssl_stream->native_handle (), _hostname.c_str ())) {
             if (handler) {
                 handler (boost::asio::error::invalid_argument, 0);
             }
@@ -268,16 +246,25 @@ void ssl_transport_t::async_handshake (int handshake_type, completion_handler_t 
         }
     }
 
-    stream->async_handshake (
-      hs_type,
-      [this, stream, handler = std::move (handler)] (const boost::system::error_code &ec) {
-          if (!ec) {
-              _handshake_complete = true;
-          }
-          if (handler) {
-              handler (ec, 0);
-          }
-      });
+    struct handshake_handler_t
+    {
+        bool *handshake_complete;
+        completion_callback_t cb;
+
+        using allocator_type = handler_alloc_std_allocator<void>;
+        allocator_type get_allocator () const noexcept { return allocator_type (cb.alloc); }
+
+        void operator() (const boost::system::error_code &ec) const
+        {
+            if (!ec) {
+                *handshake_complete = true;
+            }
+            cb (ec, 0);
+        }
+    };
+
+    _ssl_stream->async_handshake (hs_type,
+                                  handshake_handler_t{&_handshake_complete, handler});
 }
 
 } // namespace zlink

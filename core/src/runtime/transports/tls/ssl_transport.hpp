@@ -50,13 +50,13 @@ class ssl_transport_t : public i_asio_transport
 
     void async_read_some (unsigned char *buffer,
                           std::size_t buffer_size,
-                          completion_handler_t handler) ZLINK_OVERRIDE;
+                          completion_callback_t handler) ZLINK_OVERRIDE;
 
     std::size_t read_some (std::uint8_t *buffer, std::size_t len) ZLINK_OVERRIDE;
 
     void async_write_some (const unsigned char *buffer,
                            std::size_t buffer_size,
-                           completion_handler_t handler) ZLINK_OVERRIDE;
+                           completion_callback_t handler) ZLINK_OVERRIDE;
 
     std::size_t write_some (const std::uint8_t *data, std::size_t len) ZLINK_OVERRIDE;
 
@@ -66,7 +66,7 @@ class ssl_transport_t : public i_asio_transport
     {
         return ZLINK_CONNECTION_STAGE_TLS;
     }
-    void async_handshake (int handshake_type, completion_handler_t handler) ZLINK_OVERRIDE;
+    void async_handshake (int handshake_type, completion_callback_t handler) ZLINK_OVERRIDE;
     bool supports_speculative_write () const ZLINK_OVERRIDE { return false; }
     bool is_encrypted () const ZLINK_OVERRIDE { return true; }
     const char *name () const ZLINK_OVERRIDE { return "ssl"; }
@@ -77,7 +77,7 @@ class ssl_transport_t : public i_asio_transport
     typedef boost::asio::ssl::stream<boost::asio::ip::tcp::socket> ssl_stream_t;
 
     boost::asio::ssl::context &_ssl_ctx;
-    std::shared_ptr<ssl_stream_t> _ssl_stream;
+    std::unique_ptr<ssl_stream_t> _ssl_stream;
     bool _handshake_complete;
     std::string _hostname;
 

@@ -6,12 +6,9 @@
 //  Zero-allocation handlers.
 //
 //  This header provides a custom allocator for ASIO async handlers that
-//  avoids heap allocations for small lambda captures. Each poll_entry_t
-//  has its own handler_allocator instances, allowing the allocator to
-//  recycle memory for the common case of async_wait handlers.
-//
-//  Expected improvement: 10-15% for high-frequency event patterns
-//  like ROUTER multipart messages where callbacks fire rapidly.
+//  avoids heap allocations for common read/write/handshake completion ops.
+//  Each asio_engine_t owns three handler_allocator slots (read, write,
+//  handshake) wired directly into Boost.Asio via associated_allocator.
 //
 //  Based on the ASIO "Custom Memory Allocation" example:
 //  https://www.boost.org/doc/libs/release/doc/html/boost_asio/example/cpp11/allocation/server.cpp
@@ -24,11 +21,12 @@ namespace zlink
 {
 
 //  Recycling allocator for async handlers.
-//  Provides a 1024-byte inline buffer to avoid heap allocations for
-//  typical lambda captures (pointer + a few state flags).
+//  Provides a 256-byte inline buffer to avoid heap allocations for
+//  common read/write completion ops (TCP async_read_some/async_write_some
+//  = 192 B, boost::asio::async_write = 232 B with asio_op_handler_t).
 //
 //  Thread-safety: Each handler_allocator should be used by a single
-//  poll_entry_t's async operations. No synchronization is needed
+//  engine's async operation slot. No synchronization is needed
 //  since ASIO poll/run is single-threaded within an io_context.
 class handler_allocator
 {
@@ -59,12 +57,12 @@ class handler_allocator
     }
 
   private:
-    //  Inline storage for small allocations. 1KB keeps handler-wrapper
-    //  allocations off the heap for the common read/write completion path.
-    typename std::aligned_storage<1024>::type _storage;
+    //  Inline storage for small allocations. 256 B covers Boost.Asio's
+    //  TCP async_read_some/async_write_some (192 B) and async_write (232 B)
+    //  op nodes (sizeof(handler_allocator) = 272 B, 816 B/conn for 3 slots).
+    typename std::aligned_storage<256>::type _storage;
     bool _in_use;
 };
-
 
 template <typename T> class handler_alloc_std_allocator;
 
@@ -79,6 +77,11 @@ template <> class handler_alloc_std_allocator<void>
     {
         typedef handler_alloc_std_allocator<U> other;
     };
+
+    explicit handler_alloc_std_allocator (handler_allocator *alloc = nullptr) noexcept :
+        _allocator (alloc)
+    {
+    }
 
     explicit handler_alloc_std_allocator (handler_allocator &alloc) noexcept : _allocator (&alloc)
     {
@@ -120,6 +123,11 @@ template <typename T> class handler_alloc_std_allocator
         typedef handler_alloc_std_allocator<U> other;
     };
 
+    explicit handler_alloc_std_allocator (handler_allocator *alloc = nullptr) noexcept :
+        _allocator (alloc)
+    {
+    }
+
     explicit handler_alloc_std_allocator (handler_allocator &alloc) noexcept : _allocator (&alloc)
     {
     }
@@ -132,10 +140,19 @@ template <typename T> class handler_alloc_std_allocator
 
     pointer allocate (size_type n)
     {
-        return static_cast<pointer> (_allocator->allocate (n * sizeof (T)));
+        const std::size_t bytes = n * sizeof (T);
+        if (_allocator)
+            return static_cast<pointer> (_allocator->allocate (bytes));
+        return static_cast<pointer> (::operator new (bytes));
     }
 
-    void deallocate (pointer p, size_type) { _allocator->deallocate (p); }
+    void deallocate (pointer p, size_type)
+    {
+        if (_allocator)
+            _allocator->deallocate (p);
+        else
+            ::operator delete (p);
+    }
 
     bool operator== (const handler_alloc_std_allocator<T> &other) const noexcept
     {
@@ -152,72 +169,6 @@ template <typename T> class handler_alloc_std_allocator
 
     handler_allocator *_allocator;
 };
-
-
-//  Custom handler wrapper that uses handler hooks for custom allocation.
-//  This wrapper stores a reference to the handler_allocator and allows
-//  ASIO to use it via the asio_handler_allocate/deallocate hooks (ADL).
-template <typename Handler> class custom_alloc_handler
-{
-  public:
-    custom_alloc_handler (handler_allocator &alloc, Handler h) :
-        _allocator (alloc), _handler (std::move (h))
-    {
-    }
-
-    //  Allow move construction for efficiency
-    custom_alloc_handler (custom_alloc_handler &&other) :
-        _allocator (other._allocator), _handler (std::move (other._handler))
-    {
-    }
-
-    //  Copy constructor needed for some ASIO internals
-    custom_alloc_handler (const custom_alloc_handler &other) :
-        _allocator (other._allocator), _handler (other._handler)
-    {
-    }
-
-    template <typename... Args> void operator() (Args &&...args)
-    {
-        _handler (std::forward<Args> (args)...);
-    }
-
-    //  Friend functions for ASIO handler hooks (found via ADL)
-    //  Note: In newer Boost.Asio versions (1.74+), these hooks may be ignored
-    //  in favor of the associated_allocator mechanism, but they still work
-    //  as a fallback and provide compatibility with older versions.
-    friend void *asio_handler_allocate (std::size_t size, custom_alloc_handler *this_handler)
-    {
-        return this_handler->_allocator.allocate (size);
-    }
-
-    friend void asio_handler_deallocate (void *pointer,
-                                         std::size_t /*size*/,
-                                         custom_alloc_handler *this_handler)
-    {
-        this_handler->_allocator.deallocate (pointer);
-    }
-
-    //  Associated allocator support (for newer Boost.Asio versions).
-    using allocator_type = handler_alloc_std_allocator<void>;
-    allocator_type get_allocator () const noexcept { return allocator_type (_allocator); }
-
-  private:
-    handler_allocator &_allocator;
-    Handler _handler;
-};
-
-
-//  Helper function to create a custom_alloc_handler.
-//  Usage:
-//    entry_->descriptor.async_wait(
-//        wait_read,
-//        make_custom_alloc_handler(entry_->in_allocator, [this, entry_](...) { ... }));
-template <typename Handler>
-inline custom_alloc_handler<Handler> make_custom_alloc_handler (handler_allocator &alloc, Handler h)
-{
-    return custom_alloc_handler<Handler> (alloc, std::move (h));
-}
 
 } // namespace zlink
 
