@@ -24,6 +24,25 @@ option(ZLINK_STREAM_CONNECTOR_BUILD_AXMOL "Build Axmol Stream Connector source a
 option(ZLINK_STREAM_CONNECTOR_WITH_LZ4 "Enable Stream Connector LZ4 compression" ON)
 option(ZLINK_STREAM_CONNECTOR_WITH_TLS "Enable Stream Connector TLS transport" ON)
 option(ZLINK_STREAM_CONNECTOR_WITH_WEBSOCKET "Enable Stream Connector WebSocket transport" ON)
+# The Core package ships the QUIC client, so a Framework build against that package enables QUIC.
+# The connector has no macOS QUIC transport.
+# A found path follows the current Core prefix; a path the user set stays.
+foreach(_quic_input IN ITEMS LIBRARY RUNTIME)
+  set(_quic_variable ZLINK_STREAM_CONNECTOR_QUIC_${_quic_input})
+  if(NOT ${_quic_variable} OR "${${_quic_variable}}" STREQUAL "${_${_quic_variable}_FOUND}")
+    unset(${_quic_variable} CACHE)
+    if(ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX AND NOT APPLE)
+      if(_quic_input STREQUAL "LIBRARY")
+        find_library(${_quic_variable} zlink_quic_client
+          PATHS "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/lib" NO_DEFAULT_PATH)
+      elseif(WIN32)
+        find_file(${_quic_variable} zlink_quic_client.dll
+          PATHS "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/bin" NO_DEFAULT_PATH)
+      endif()
+    endif()
+    set(_${_quic_variable}_FOUND "${${_quic_variable}}" CACHE INTERNAL "Found QUIC client path")
+  endif()
+endforeach()
 set(ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY "" CACHE FILEPATH
   "Core QUIC client linker artifact (shared library or static archive)")
 set(ZLINK_STREAM_CONNECTOR_QUIC_RUNTIME "" CACHE FILEPATH
@@ -77,9 +96,18 @@ target_link_libraries(zlink_stream_connector
   PUBLIC nlohmann_json::nlohmann_json
   PRIVATE Threads::Threads yyjson::yyjson)
 if(ZLINK_STREAM_CONNECTOR_WITH_QUIC)
-  set(_quic_client_dir "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/core/quic-client")
   if(NOT EXISTS "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}")
     message(FATAL_ERROR "Set ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY to the Core QUIC client linker artifact")
+  endif()
+  # The Framework source archive has no core/, so prefer the files packaged with the library.
+  get_filename_component(_quic_prefix "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}" DIRECTORY)
+  get_filename_component(_quic_prefix "${_quic_prefix}" DIRECTORY)
+  if(EXISTS "${_quic_prefix}/include/zlink_quic_client.h")
+    set(_quic_client_dir "${_quic_prefix}/include")
+    set(_quic_client_notice "${_quic_prefix}/share/licenses/zlink_quic_client/NOTICE")
+  else()
+    set(_quic_client_dir "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/core/quic-client")
+    set(_quic_client_notice "${_quic_client_dir}/NOTICE")
   endif()
   target_sources(zlink_stream_connector PRIVATE core/src/runtime/transport/quic_connection.cpp)
   target_include_directories(zlink_stream_connector PRIVATE "${_quic_client_dir}")
@@ -122,6 +150,8 @@ if(ZLINK_STREAM_CONNECTOR_WITH_QUIC)
     "$<INSTALL_INTERFACE:$<INSTALL_PREFIX>/${CMAKE_INSTALL_LIBDIR}/${_quic_library_name}>")
   install(FILES "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}"
     DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT StreamConnector)
+  install(FILES "${_quic_client_notice}"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/zlink_quic_client" COMPONENT StreamConnector)
 endif()
 target_compile_definitions(zlink_stream_connector
   PRIVATE ZLINK_JSON_PROFILE_ENGINE_NS=connector_engine

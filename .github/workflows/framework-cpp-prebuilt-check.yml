@@ -163,6 +163,25 @@ jobs:
           bash framework/languages/cpp/scripts/package-prebuilt.sh \
             --platform "${ZLINK_PLATFORM}" dist/framework-cpp-prebuilt
 
+      # framework-release.yml always runs this check. The published Core used here may be older than
+      # the first one that must ship the QUIC client.
+      - name: Check udp:// with the packaged QUIC client
+        if: ${{ !inputs.update_lock }}
+        shell: bash
+        env:
+          CMAKE_CXX_COMPILER: ${{ matrix.cxx_compiler }}
+          CORE_PREFIX: ${{ steps.inputs.outputs.core_prefix }}
+        run: |
+          set -euo pipefail
+          core_version="$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)"
+          quic_client="$(node scripts/local-package/core/quic-client-files.cjs \
+            "${CORE_PREFIX}" "${core_version}" "${{ matrix.platform }}")"
+          if [[ "${quic_client}" == present ]]; then
+            bash scripts/ci/quic-package/check-cpp-archive.sh dist/framework-cpp-prebuilt/*-"${{ matrix.platform }}".tar.gz
+          else
+            echo "::notice::Core ${core_version} predates the QUIC client; udp:// was not checked"
+          fi
+
       - uses: actions/upload-artifact@v6
         if: ${{ !inputs.update_lock }}
         with:

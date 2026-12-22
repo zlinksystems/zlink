@@ -176,6 +176,15 @@ echo "Copied public headers -> $INCLUDE_DIR/"
 
 cd "$REPO_ROOT"
 
+# Step 4c: the QUIC client that connectors load for udp:// endpoints.
+echo ""
+echo "Step 4c: Building and installing the QUIC client..."
+CLIENT_BUILD_DIR="core/build/linux-${ARCH}-quic-client"
+cmake -S core/quic-client -B "$CLIENT_BUILD_DIR" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" $CMAKE_ARCH_FLAGS \
+    -DZLINK_CLIENT_OPENSSL_ROOT="$QUIC_OPENSSL_PREFIX"
+cmake --build "$CLIENT_BUILD_DIR" --parallel "$BUILD_JOBS"
+cmake --install "$CLIENT_BUILD_DIR" --prefix "$REPO_ROOT/$OUTPUT_DIR"
+
 # Step 5: Run tests (if enabled)
 if [ "$RUN_TESTS" = "ON" ]; then
     echo ""
@@ -184,6 +193,7 @@ if [ "$RUN_TESTS" = "ON" ]; then
     bash "$REPO_ROOT/core/tests/run_test_lanes.sh" \
         --build-dir "$TEST_DIR" \
         --include-e2e
+    ctest --test-dir "$CLIENT_BUILD_DIR" --no-tests=error --output-on-failure
 fi
 
 # Step 6: Verify build
@@ -193,6 +203,10 @@ FINAL_SO="$OUTPUT_DIR/libzlink.so"
 
 if [ -f "$FINAL_SO" ]; then
     bash "$SCRIPT_DIR/../common/verify-linux-quic.sh" "$FINAL_SO" "$OUTPUT_DIR/lib/libzlink.a"
+    FINAL_CLIENT_SO="$OUTPUT_DIR/lib/libzlink_quic_client.so"
+    bash "$SCRIPT_DIR/../common/verify-linux-quic.sh" --client "$FINAL_CLIENT_SO"
+    bash core/quic-client/check-symbols.sh nm "$CLIENT_BUILD_DIR/libzlink_quic_client.a" \
+        "$FINAL_CLIENT_SO" "$QUIC_OPENSSL_PREFIX/lib/libssl.a"
     echo "File size: $(stat -c%s "$FINAL_SO") bytes"
 
     # Verify architecture using readelf (if available)

@@ -6,6 +6,7 @@ The fixture runtime implements only the version query used by verify-package.sh.
 """
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -65,6 +66,10 @@ def main():
         binary.mkdir()
         shutil.copy(runtime, binary / 'libzlink.so')
         (binary / 'include').mkdir()
+        client_files = json.loads((ROOT / 'scripts/local-package/core/quic-client-files.json').read_text())
+        for name in client_files['files']['linux-x64']:
+            (binary / name).parent.mkdir(parents=True, exist_ok=True)
+            (binary / name).write_text('fixture\n')
         with tarfile.open(assets / 'libzlink-linux-x64.tar.gz', 'w:gz') as archive:
             archive.add(binary, arcname=binary.name)
         with tarfile.open(assets / f'zlink-{version}-source.tar.gz', 'w:gz') as archive:

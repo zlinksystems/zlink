@@ -1032,6 +1032,9 @@ if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK
     DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT Framework)
   zlink_framework_cpp_stage_debug_counterparts(
     "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}" "${_core_libraries}")
+  # Notices of the third-party code inside the Core libraries copied above.
+  install(DIRECTORY "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/share/licenses/"
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses COMPONENT Framework OPTIONAL)
 
   # libzlink_framework links the issuer, so the archive must carry it. Core does
   # not ship it today; if it ever does, this file lands at the same path as

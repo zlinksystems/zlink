@@ -185,11 +185,12 @@ class ZlinkConan(ConanFile):
         # The CMake package that ships in the archive is not installed:
         # CMakeDeps writes the config Conan consumers use, and package_info()
         # below owns its contents.
-        for runtime in ("zlink.dll", "zlinkquic.dll"):
+        for runtime in ("zlink.dll", "zlinkquic.dll", "zlink_quic_client.dll"):
             copy(self, runtime, src=os.path.join(prefix, "bin"),
                  dst=os.path.join(self.package_folder, "bin"))
         found = []
-        for pattern in ("libzlink.so*", "libzlink*.dylib", "zlink.lib"):
+        for pattern in ("libzlink.so*", "libzlink*.dylib", "zlink.lib",
+                        "libzlink_quic_client.so", "zlink_quic_client.lib"):
             found += copy(self, pattern, src=os.path.join(prefix, "lib"),
                           dst=os.path.join(self.package_folder, "lib"))
         if not found:
@@ -199,6 +200,8 @@ class ZlinkConan(ConanFile):
             )
         copy(self, "LICENSE.txt", src=os.path.join(prefix, "share", "zlink"),
              dst=os.path.join(self.package_folder, "licenses"))
+        copy(self, "*", src=os.path.join(prefix, "share", "licenses"),
+             dst=os.path.join(self.package_folder, "share", "licenses"))
 
     def package(self):
         if self._prebuilt_platform():
@@ -213,7 +216,8 @@ class ZlinkConan(ConanFile):
         self.cpp_info.set_property("cmake_file_name", "zlink")
         self.cpp_info.set_property("cmake_target_name", cmake_target)
         self.cpp_info.set_property("pkg_config_name", "libzlink")
-        self.cpp_info.libs = collect_libs(self)
+        # Connectors load the QUIC client themselves; Core consumers do not link it.
+        self.cpp_info.libs = [lib for lib in collect_libs(self) if lib != "zlink_quic_client"]
         if not self.options.shared:
             self.cpp_info.defines.append("ZLINK_STATIC")
         if self.options.with_tls:

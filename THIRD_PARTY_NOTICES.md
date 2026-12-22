@@ -42,6 +42,17 @@ bindings build and distribute.
   - License text: `core/external/sha1/license.txt`
   - License type: BSD-3-Clause style
 
+## QUIC client library (shipped)
+
+`zlink_quic_client` links ngtcp2 (listed above) and the component below
+statically. The packages that carry the library include
+`core/quic-client/NOTICE` with both license texts.
+
+- OpenSSL 3.5 (version and SHA-256 pinned in `core/quic-client/build-openssl-linux.sh`)
+  - Location: downloaded at build time, not vendored
+  - License text: `core/quic-client/NOTICE`
+  - License type: Apache-2.0
+
 ## Standalone connect-token issuer (shipped)
 
 - netcode 1.02 token codec, © 2017–2026 Más Bandwidth LLC

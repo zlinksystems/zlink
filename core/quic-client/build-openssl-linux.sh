@@ -59,9 +59,12 @@ target=()
 openssldir=$QUIC_OPENSSL_LINUX_DIR
 modulesdir=$QUIC_OPENSSL_LINUX_MODULES_DIR
 enginesdir=$QUIC_OPENSSL_LINUX_ENGINES_DIR
-if [[ $# -ne 0 ]]; then
+if [[ $# == 1 && $1 =~ ^darwin64-(arm64|x86_64)$ ]]; then
+  # MACOSX_DEPLOYMENT_TARGET, when set, applies as in the Core build.
+  target=("$1-cc")
+elif [[ $# -ne 0 ]]; then
   if [[ $# -ne 2 || ! $1 =~ ^android-(arm64|x86_64)$ || ! $2 =~ ^[0-9]+$ ]]; then
-    echo "usage: $0 [--print-inputs | --download <archive> | <android-arm64|android-x86_64> <api>]" >&2
+    echo "usage: $0 [--print-inputs | --download <archive> | darwin64-<arm64|x86_64> | <android-arm64|android-x86_64> <api>]" >&2
     exit 2
   fi
   export PATH="${ANDROID_NDK_ROOT:?}/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"

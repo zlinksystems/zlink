@@ -104,7 +104,7 @@ jobs:
 
           # The package carries zlinkquic.dll and the other dependencies alongside zlink.dll.
           $coreBin = Join-Path $corePrefix "bin"
-          foreach ($dll in 'zlink.dll', 'zlinkquic.dll') {
+          foreach ($dll in 'zlink.dll', 'zlinkquic.dll', 'zlink_quic_client.dll') {
             if (-not (Test-Path -LiteralPath (Join-Path $coreBin $dll) -PathType Leaf)) {
               throw "Core release is missing bin/$dll under $corePrefix"
             }
@@ -280,11 +280,23 @@ jobs:
             -p:ZLinkCoreProvenancePath="${{ steps.dotnet-core.outputs.prefix }}/share/zlink/core-package-provenance.json"
           package="dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg"
           bash scripts/ci/verify-dotnet-binding-native.sh "${package}" \
+            "${{ steps.dotnet-core.outputs.prefix }}/include/zlink_quic_client.h" \
             runtimes/win-x64/native/zlink.dll \
             runtimes/win-x64/native/zlinkquic.dll \
+            runtimes/win-x64/native/zlink_quic_client.dll \
+            runtimes/linux-x64/native/libzlink_quic_client.so \
+            licenses/zlink_quic_client/NOTICE \
             runtimes/win-x64/native/libcrypto-3-x64.dll \
             runtimes/linux-x64/native/libzlink_udp_issuer.so \
             runtimes/win-x64/native/zlink_udp_issuer.dll
+
+      - name: Exchange a message over udp:// with the package alone
+        run: |
+          dotnet pack framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Systems.Zlink.Stream.Connector.csproj \
+            -c Release -p:PackageOutputPath="${RUNNER_TEMP}/connector"
+          bash scripts/ci/quic-package/run.sh dotnet \
+            "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
+            "${RUNNER_TEMP}"/connector/Zlink.Stream.Connector.*.nupkg
 
       - uses: actions/upload-artifact@v6
         with:
@@ -430,6 +442,12 @@ jobs:
               exit 1
             fi
           done
+
+      - name: Exchange a message over udp:// with the published Zlink package
+        run: |
+          bash scripts/ci/quic-package/run.sh dotnet \
+            "${GITHUB_WORKSPACE}"/.artifacts/wsl/nuget/Zlink.[0-9]*.nupkg \
+            dist/framework-dotnet/Zlink.Stream.Connector.[0-9]*.nupkg
 
       - name: Pack and verify the network-sync server package
         env:

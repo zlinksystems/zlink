@@ -2,7 +2,19 @@
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
 
-shared_library=${1:?Supply libzlink.so}
+# Usage: verify-linux-quic.sh <libzlink.so> [<libzlink.a>]
+#        verify-linux-quic.sh --client <libzlink_quic_client.so> [<zlink_quic_client.h>]
+#        The header defaults to include/ of the package that holds the library.
+component=Core
+required=(MsQuicOpenVersion SSL_CTX_new OpenSSL_version)
+if [[ ${1:-} == --client ]]; then
+    component=client
+    required=(ngtcp2_conn_client_new_versioned SSL_CTX_new)
+    shift
+    header=${2:-$(dirname "${1:?Supply the shared library}")/../include/zlink_quic_client.h}
+    set -- "$1"
+fi
+shared_library=${1:?Supply the shared library}
 dependencies=$(LC_ALL=C readelf -d "$shared_library")
 while IFS= read -r dependency; do
     case "$dependency" in
@@ -34,11 +46,29 @@ fi
 
 for library in "$@"; do
     symbols=$(LC_ALL=C nm --defined-only "$library")
-    for symbol in MsQuicOpenVersion SSL_CTX_new OpenSSL_version; do
+    for symbol in "${required[@]}"; do
         if ! grep -Eq "[[:space:]][tT][[:space:]]${symbol}$" <<< "$symbols"; then
             echo "$library does not define $symbol" >&2
             exit 1
         fi
     done
 done
-echo "Verified Linux QUIC release: embedded MsQuic and OpenSSL in Core"
+if [[ $component == client ]]; then
+    # The dynamic definitions are exactly the functions of the packaged header.
+    declarations=$(tr '\n' ' ' < "$header" | sed 's@/\*[^*]*\*\+\([^/*][^*]*\*\+\)*/@@g')
+    abi=$(grep -Eo 'zlink_quic_[A-Za-z0-9_]+ *\(' <<< "$declarations" | tr -d ' (' | LC_ALL=C sort -u)
+    exports=$(LC_ALL=C nm -D --defined-only --format=posix "$shared_library")
+    exports=$(awk '{ print $1 }' <<< "$exports" | LC_ALL=C sort -u)
+    if ! diff -u --label "$header" --label "$shared_library" <(echo "$abi") <(echo "$exports") >&2; then
+        echo "The exports of $shared_library differ from its header" >&2
+        exit 1
+    fi
+    # OpenSSL and ngtcp2 are never looked up in another library.
+    undefined=$(LC_ALL=C nm -D --undefined-only --format=posix "$shared_library")
+    imports=$(grep -E '^(SSL_|TLS_|EVP_|CRYPTO_|OPENSSL_|ERR_|BIO_|X509_|ngtcp2_)' <<< "$undefined" || true)
+    if [[ -n "$imports" ]]; then
+        printf 'Unexpected dynamic imports in %s:\n%s\n' "$shared_library" "$imports" >&2
+        exit 1
+    fi
+fi
+echo "Verified Linux QUIC $component: $shared_library"

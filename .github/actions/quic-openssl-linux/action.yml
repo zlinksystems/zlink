@@ -1,5 +1,9 @@
-name: Prepare pinned static OpenSSL on Linux
+name: Prepare pinned static OpenSSL on Linux or macOS
 description: Build or restore OpenSSL for the native QUIC targets
+inputs:
+  target:
+    description: OpenSSL target on macOS (darwin64-arm64 or darwin64-x86_64); empty on Linux
+    default: ''
 runs:
   using: composite
   steps:
@@ -9,8 +13,10 @@ runs:
     - name: Resolve the static OpenSSL prefix for msquic
       shell: bash
       id: prefix
+      env:
+        TARGET: ${{ inputs.target }}
       run: |
-        echo "image=${ImageOS:-$(. /etc/os-release; echo "$ID-$VERSION_ID")}" >> "$GITHUB_OUTPUT"
+        echo "image=${ImageOS:-$(. /etc/os-release; echo "$ID-$VERSION_ID")}${TARGET:+-$TARGET}" >> "$GITHUB_OUTPUT"
         echo "QUIC_OPENSSL_PREFIX=${RUNNER_TOOL_CACHE}/zlink-quic-openssl-${QUIC_OPENSSL_VERSION}-${QUIC_OPENSSL_SHA256:0:12}" >> "${GITHUB_ENV}"
     - name: Cache static OpenSSL for msquic
       id: quic-openssl
@@ -21,4 +27,4 @@ runs:
     - name: Build static OpenSSL for msquic
       if: steps.quic-openssl.outputs.cache-hit != 'true'
       shell: bash
-      run: bash core/quic-client/build-openssl-linux.sh
+      run: bash core/quic-client/build-openssl-linux.sh ${{ inputs.target }}

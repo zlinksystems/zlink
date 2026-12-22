@@ -16,6 +16,10 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 - STREAM `udp://` now uses QUIC with the MsQuic server and the ZLink QUIC client. The yojimbo transport and its client library have been removed. UDP clients from Framework 0.36.0 are incompatible with this release (#85).
 
+### Added
+
+- The QUIC client library `zlink_quic_client`, which connectors load for `udp://`. The Windows x64, Linux x64, Linux arm64, and macOS arm64 archives carry the library and `include/zlink_quic_client.h`, and iOS arm64 and Android arm64 have their own `zlink-quic-client-*.tar.gz`. It links ngtcp2 and OpenSSL statically and exports only its C ABI; the licenses are in `share/licenses/zlink_quic_client/NOTICE` (#85).
+
 ### Removed
 
 - The `WITH_UDP` build option. Enable the QUIC listener with `ZLINK_WITH_QUIC_SERVER=ON` (default `OFF`); a build without it reports `udp://` bind and `ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY` (`0x3506`) as not supported. The Linux x64, Linux arm64, and Windows x64 Core release archives include the QUIC server.

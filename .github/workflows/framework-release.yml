@@ -999,6 +999,12 @@ jobs:
           bash framework/languages/cpp/scripts/package-prebuilt.sh \
             --platform "${ZLINK_PLATFORM}" dist/framework-cpp-prebuilt
 
+      - name: Check udp:// with the packaged QUIC client
+        shell: bash
+        env:
+          CMAKE_CXX_COMPILER: ${{ matrix.cxx_compiler }}
+        run: bash scripts/ci/quic-package/check-cpp-archive.sh dist/framework-cpp-prebuilt/*-"${{ matrix.platform }}".tar.gz
+
       - uses: actions/upload-artifact@v6
         with:
           name: framework-cpp-${{ needs.resolve.outputs.cpp_version }}-${{ matrix.platform }}

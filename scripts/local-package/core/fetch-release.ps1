@@ -166,6 +166,8 @@ try {
     throw "Core source archive does not contain core/include"
   }
 
+  Assert-ZlinkQuicClientFiles -Prefix $binaryPrefix -Version $Version
+
   $stage = Join-Path $work "prefix"
   $stageInclude = Join-Path $stage "include"
   $stageShare = Join-Path $stage "share\zlink"
@@ -175,6 +177,10 @@ try {
   Copy-Item -Path (Join-Path (Join-Path $binaryPrefix "include") "*") -Destination $stageInclude -Recurse -Force
   Copy-Item -LiteralPath $checksums -Destination (Join-Path $stageShare $releaseChecksumsName)
   Copy-Item -LiteralPath $releaseProvenance -Destination (Join-Path $stageShare "release-provenance.txt")
+  $licenses = Join-Path $binaryPrefix "share\licenses"
+  if (Test-Path -LiteralPath $licenses -PathType Container) {
+    Copy-Item -LiteralPath $licenses -Destination (Join-Path $stage "share") -Recurse -Force
+  }
 
   $stageBin = Join-Path $stage "bin"
   $stageLib = Join-Path $stage "lib"
