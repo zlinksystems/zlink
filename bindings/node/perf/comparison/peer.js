@@ -33,7 +33,7 @@ function run(mode, size, runId, cellId) {
     let total = 0;
     let measured = 0;
     while (socket.recv(message)) {
-      const receivedAt = ticks();
+      const receivedAt = mode === "request" ? ticks() : 0;
       const body = message.singlePartOrThrow().data().toString("utf8");
       if (body.startsWith("!")) {
         const [command, first, second] = body.split(" ");

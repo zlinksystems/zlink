@@ -298,7 +298,8 @@ internal suspend fun runWindow(
                     } else {
                         val terminal =
                             try {
-                                pending.admitted.thenApply { clock() }.await()
+                                pending.admitted.await()
+                                clock()
                             } catch (error: Throwable) {
                                 depth.complete(issued, clock())
                                 recordFailure(error)

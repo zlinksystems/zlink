@@ -21,7 +21,7 @@ internal fun runRouterPeer(mode: String, size: Int, runId: String, cell: String)
                 val window = Comparison.PeerWindow(size, runId)
                 val payload = Comparison.payload(size)
                 while (socket.recv(envelope, RecvFlags.NONE)) {
-                    val received = System.nanoTime().toString()
+                    val received = if (mode == "request") System.nanoTime().toString() else ""
                     val body = envelope.singlePartOrThrow().data()
                     val token = envelope.replyToken().orElse(null)
                     if (body.firstOrNull() == '!'.code.toByte()) {
