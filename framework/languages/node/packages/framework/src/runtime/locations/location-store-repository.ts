@@ -619,23 +619,47 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     return this.observeStore('read', () => this.readAuthorityRequest(key, signal));
   }
 
+  /**
+   * Resolves one authority row. A peer can clear the marker and delete the aggregate values
+   * after the row was read, so a missing or damaged aggregate value means data loss only while
+   * the row is unchanged. A changed row is resolved again.
+   */
+  private async resolveAuthority<T>(
+    key: ZLinkStoreKey,
+    row: ZLinkStoreReadResult,
+    resolve: (value: ZLinkStoreValue) => Promise<T>,
+    signal?: AbortSignal
+  ): Promise<T | Extract<ZLinkStoreReadResult, { readonly kind: 'missing' }>> {
+    for (;;) {
+      if (row.kind === 'missing') return row;
+      try {
+        return await resolve(row.value);
+      } catch (error) {
+        if (!(error instanceof UnresolvedAggregateValue)) throw error;
+        const latest = await this.provider.read(key, signal);
+        if (latest.kind === 'found' && latest.value.version.value === row.value.version.value)
+          throw unreadableAuthorityRecord(key, error.cause);
+        row = latest;
+      }
+    }
+  }
+
   private async readAuthorityRequest(
     key: ZLinkAuthorityKey,
     signal?: AbortSignal
   ): Promise<ZLinkAuthorityReadResult> {
     const rowKey = authorityKey(key.value);
-    const result = await this.provider.read(rowKey, signal);
+    const result = await this.resolveAuthority(
+      rowKey,
+      await this.provider.read(rowKey, signal),
+      (value) => this.readAuthoritySnapshot(rowKey, value, signal),
+      signal
+    );
     if (result.kind === 'missing') {
       await this.requireVisibleAuthority(rowKey, signal);
       return { kind: 'missing', storeNow: result.storeNow };
     }
-    return await this.projectAuthority(
-      rowKey,
-      await this.decodeAuthorityRecord(rowKey, result.value, signal),
-      result.value.version,
-      result.value.storeNow,
-      signal
-    );
+    return result;
   }
 
   override async listAuthorities(
@@ -672,17 +696,14 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     for (const item of scan.value.items) {
       const key = tryDecodeScannedAuthorityKey(item.key);
       if (key === undefined || !key.value.startsWith(prefix)) continue;
-      const record = await this.decodeScannedAuthorityRecord(item.key, item.value, signal);
-      if (record === undefined) continue;
       try {
-        const snapshot = await this.projectAuthority(
+        const snapshot = await this.resolveAuthority(
           item.key,
-          record,
-          item.value.version,
-          item.value.storeNow,
+          { kind: 'found', value: item.value },
+          (value) => this.readAuthoritySnapshot(item.key, value, signal),
           signal
         );
-        items.push({ key, snapshot });
+        if (snapshot.kind === 'snapshot') items.push({ key, snapshot });
       } catch (error) {
         if (!isAuthorityDataLost(error)) throw error;
       }
@@ -718,23 +739,20 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     const rowKey = authorityKey(requireText(key.value, 'authority key'));
     for (;;) {
       signal?.throwIfAborted();
-      const current = await this.provider.read(rowKey, signal);
+      const current = await this.resolveAuthority(
+        rowKey,
+        await this.provider.read(rowKey, signal),
+        async (value) => {
+          const { record, aggregate } = await this.readAuthorityAggregate(rowKey, value, signal);
+          const snapshot = await this.projectAuthority(rowKey, value, record, aggregate, signal);
+          return { kind: 'found' as const, value, record, snapshot };
+        },
+        signal
+      );
       if (current.kind === 'missing') {
         return { kind: 'conflict', current: { kind: 'missing', storeNow: current.storeNow } };
       }
-      const { record, aggregate } = await this.readAuthorityAggregate(
-        rowKey,
-        await this.decodeAuthorityRecord(rowKey, current.value, signal),
-        signal
-      );
-      const snapshot = await this.projectAuthority(
-        rowKey,
-        record,
-        current.value.version,
-        current.value.storeNow,
-        signal,
-        aggregate
-      );
+      const { record, snapshot } = current;
       if (
         record.snapshot.allocation.state !== 'active' ||
         snapshot.storeVersion.value !== expectedStoreVersion.value
@@ -1919,15 +1937,20 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     for (;;) {
       throwIfOperationExpired(signal, deadlineUnixMs);
       const rowKey = authorityKey(key.value);
-      const current = await this.provider.read(rowKey, signal);
+      const current = await this.resolveAuthority(
+        rowKey,
+        await this.provider.read(rowKey, signal),
+        async (value) => ({
+          kind: 'found' as const,
+          value,
+          ...(await this.readAuthorityAggregate(rowKey, value, signal))
+        }),
+        signal
+      );
       if (current.kind === 'missing') {
         return 'conflict';
       }
-      const { record, aggregate } = await this.readAuthorityAggregate(
-        rowKey,
-        await this.decodeAuthorityRecord(rowKey, current.value, signal),
-        signal
-      );
+      const { record, aggregate } = current;
       if (
         publicAuthorityVersion(rowKey, record, aggregate?.state, current.value.version).value !==
         expectedStoreVersion
@@ -4023,9 +4046,10 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
 
   private async readAuthorityAggregate(
     rowKey: ZLinkStoreKey,
-    record: AuthorityRecord,
+    value: ZLinkStoreValue,
     signal?: AbortSignal
   ): Promise<{ record: AuthorityRecord; aggregate: AggregateRecord | undefined }> {
+    const record = await this.decodeAuthorityRecord(rowKey, value, signal);
     const marker = record.aggregate;
     if (marker === undefined) return { record, aggregate: undefined };
     const fence = aggregateFence(aggregateId(marker.aggregateId), marker.aggregateGeneration);
@@ -4037,7 +4061,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       }
       aggregate = decodeAggregateRecord(aggregateRead.value.bytes, fence);
     } catch (error) {
-      throw unreadableAuthorityRecord(rowKey, error);
+      throw new UnresolvedAggregateValue(error);
     }
     return {
       record:
@@ -4048,43 +4072,35 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     };
   }
 
+  private async readAuthoritySnapshot(
+    rowKey: ZLinkStoreKey,
+    value: ZLinkStoreValue,
+    signal?: AbortSignal
+  ): Promise<ZLinkAuthoritySnapshot> {
+    const { record, aggregate } = await this.readAuthorityAggregate(rowKey, value, signal);
+    return this.projectAuthority(rowKey, value, record, aggregate, signal);
+  }
+
   private async projectAuthority(
     rowKey: ZLinkStoreKey,
+    { version, storeNow }: ZLinkStoreValue,
     record: AuthorityRecord,
-    version: ZLinkStoreVersion,
-    storeNow: Date,
-    signal?: AbortSignal,
-    knownAggregate?: AggregateRecord
+    aggregate: AggregateRecord | undefined,
+    signal?: AbortSignal
   ): Promise<ZLinkAuthoritySnapshot> {
-    if (record.aggregate !== undefined && knownAggregate === undefined) {
-      ({ record, aggregate: knownAggregate } = await this.readAuthorityAggregate(
-        rowKey,
-        record,
-        signal
-      ));
-    }
     const marker = record.aggregate;
-    const aggregate = knownAggregate;
     const publicVersion = publicAuthorityVersion(rowKey, record, aggregate?.state, version);
-    if (marker === undefined || aggregate === undefined) {
-      return authoritySnapshot(record.snapshot, publicVersion, storeNow);
-    }
-    if (aggregate.state !== 'committed') {
+    if (marker === undefined || aggregate?.state !== 'committed') {
       return authoritySnapshot(record.snapshot, publicVersion, storeNow);
     }
     const fence = aggregateFence(aggregateId(marker.aggregateId), marker.aggregateGeneration);
-    let projected: StoredAuthoritySnapshot;
-    try {
-      projected = await this.readCommittedParticipant(fence, record, marker, aggregate, signal);
-    } catch (error) {
-      if (!(error instanceof ZLinkAggregateInventoryError) && !isAuthorityDataLost(error))
-        throw error;
-      throw unreadableAuthorityRecord(rowKey, error);
-    }
-    return authoritySnapshot(projected, publicVersion, storeNow);
+    return authoritySnapshot(
+      await this.readCommittedParticipant(fence, record, marker, aggregate, signal),
+      publicVersion,
+      storeNow
+    );
   }
 
-  /** The values of a committed participant, for an authority read and for the marker removal. */
   private async readCommittedParticipant(
     fence: ZLinkAggregateFence,
     record: AuthorityRecord,
@@ -4092,22 +4108,27 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     aggregate: AggregateRecord,
     signal?: AbortSignal
   ): Promise<StoredAuthoritySnapshot> {
-    const sealedPayload = await this.aggregateInventory.readAuthorityPayload(
-      fence,
-      marker.index,
-      marker.authorityPayloadSha256,
-      signal
-    );
-    const payload = projectRelocationAuthorityPayload(sealedPayload, {
-      owner: aggregate.targetOwner,
-      descriptor: aggregate.targetDescriptor,
-      nodeGeneration: aggregate.targetDescriptorLifecycleGeneration,
-      objectGeneration: record.snapshot.objectGeneration,
-      ownerTransition: marker.ownerTransition
-    });
-    const snapshot = committedParticipantSnapshot(record, marker, aggregate, payload);
-    const relocation = commitAuthorityRelocation(snapshot.relocation, marker.aggregateId);
-    return relocation === undefined ? snapshot : { ...snapshot, relocation };
+    let payload: Uint8Array;
+    try {
+      const sealedPayload = await this.aggregateInventory.readAuthorityPayload(
+        fence,
+        marker.index,
+        marker.authorityPayloadSha256,
+        signal
+      );
+      payload = projectRelocationAuthorityPayload(sealedPayload, {
+        owner: aggregate.targetOwner,
+        descriptor: aggregate.targetDescriptor,
+        nodeGeneration: aggregate.targetDescriptorLifecycleGeneration,
+        objectGeneration: record.snapshot.objectGeneration,
+        ownerTransition: marker.ownerTransition
+      });
+    } catch (error) {
+      if (!(error instanceof ZLinkAggregateInventoryError) && !isAuthorityDataLost(error))
+        throw error;
+      throw new UnresolvedAggregateValue(error);
+    }
+    return committedParticipantSnapshot(record, marker, aggregate, payload);
   }
 
   private async settleLegacyParticipants(
@@ -4410,41 +4431,39 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     committedRecord?: Uint8Array
   ): Promise<boolean> {
     for (;;) {
-      const current = await this.provider.read(key, signal);
-      if (current.kind === 'missing') return true;
-      const record = await this.decodeScannedAuthorityRecord(key, current.value, signal);
-      if (!canHoldAggregateMarker(record, current.value, fence)) return true;
-      if (record?.aggregate === undefined) return false;
-      let snapshot = record.snapshot;
-      if (committedRecord !== undefined) {
-        try {
-          snapshot = await this.readCommittedParticipant(
-            fence,
-            record,
-            record.aggregate,
-            decodeAggregateRecord(committedRecord, fence),
-            signal
-          );
-        } catch (error) {
-          if (!(error instanceof ZLinkAggregateInventoryError) && !isAuthorityDataLost(error))
-            throw error;
-          // A peer can clear this marker and delete the inventory after our read.
-          const latest = await this.provider.read(key, signal);
-          if (latest.kind === 'found' && latest.value.version.value === current.value.version.value)
-            throw error;
-          continue;
-        }
-      }
+      const current = await this.resolveAuthority(
+        key,
+        await this.provider.read(key, signal),
+        async (value) => {
+          const record = await this.decodeScannedAuthorityRecord(key, value, signal);
+          if (!canHoldAggregateMarker(record, value, fence)) return { kind: 'cleared' as const };
+          if (record?.aggregate === undefined) return { kind: 'unreadable' as const };
+          const snapshot =
+            committedRecord === undefined
+              ? record.snapshot
+              : await this.readCommittedParticipant(
+                  fence,
+                  record,
+                  record.aggregate,
+                  decodeAggregateRecord(committedRecord, fence),
+                  signal
+                );
+          return { kind: 'marked' as const, version: value.version, record, snapshot };
+        },
+        signal
+      );
+      if (current.kind === 'unreadable') return false;
+      if (current.kind !== 'marked') return true;
       const result = await this.provider.write(
         {
-          conditions: [{ kind: 'version', key, expected: current.value.version }],
+          conditions: [{ kind: 'version', key, expected: current.version }],
           mutations: [
             {
               kind: 'put',
               key,
               bytes: encodeAuthorityRecord({
-                ...record,
-                snapshot,
+                ...current.record,
+                snapshot: current.snapshot,
                 aggregate: undefined,
                 visibleStoreVersion: undefined
               } satisfies AuthorityRecord)
@@ -4498,11 +4517,12 @@ type OwnedDescriptor =
 type LeaseOwnedLocation = ZLinkSpotLocation | ZLinkActorLocation;
 type StoredLocation = LeaseOwnedLocation | ZLinkRouteLocation;
 
+/** The values of a committed participant. Every read and every marker removal uses them. */
 function committedParticipantSnapshot(
   record: AuthorityRecord,
   marker: Pick<
     AggregateParticipantFenceRecord,
-    'ownerTransition' | 'targetAuthorityOwnerGeneration'
+    'aggregateId' | 'ownerTransition' | 'targetAuthorityOwnerGeneration'
   >,
   aggregate: Pick<
     AggregateRecord,
@@ -4510,7 +4530,12 @@ function committedParticipantSnapshot(
   >,
   payload: Uint8Array
 ): StoredAuthoritySnapshot {
-  const snapshot = { ...record.snapshot, payload: Buffer.from(payload) };
+  const { relocation } = record.snapshot;
+  const snapshot = {
+    ...record.snapshot,
+    payload: Buffer.from(payload),
+    relocation: commitAuthorityRelocation(relocation, marker.aggregateId) ?? relocation
+  };
   if (marker.ownerTransition !== 'newOwner') return snapshot;
   return {
     ...snapshot,
@@ -4714,6 +4739,13 @@ function addCapacityVector(
 }
 
 class MissingAggregateParticipantValue extends Error {}
+
+/** An authority marker refers to an aggregate value that is missing or damaged. */
+class UnresolvedAggregateValue extends Error {
+  constructor(override readonly cause: unknown) {
+    super('Aggregate value is unresolved.');
+  }
+}
 
 async function requireProviderBytes(
   provider: ZLinkLocationStore,

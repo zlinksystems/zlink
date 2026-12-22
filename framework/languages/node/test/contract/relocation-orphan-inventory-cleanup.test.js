@@ -40,7 +40,8 @@ const {
 const {
   aggregateDescriptor,
   aggregateRequest,
-  createReadyUserSpot
+  createReadyUserSpot,
+  userSpotCapacity
 } = require('./helpers/location-aggregate-fixture');
 
 const {
@@ -905,15 +906,27 @@ for (const first of ['source', 'target']) {
 }
 
 /** Two User Spots in one aggregate, up to the point where it can be prepared. */
-async function plannedAggregate() {
+async function plannedAggregate(ownerTransitions = ['newOwner', 'newOwner']) {
   const provider = new ZLinkInMemoryProviderLocationStore();
   const store = new ZLinkLocationStoreRepository(provider);
   const source = await registerNode(store, 'source');
   const target = await registerNode(store, 'target');
   const ids = ['room-00', 'room-01'];
   const spots = [];
-  for (const id of ids) spots.push(await createReadyUserSpot(store, id, source));
-  const request = aggregateRequest({ value: randomUUID() }, 1n, spots, target);
+  // A preserved participant already belongs to the target.
+  for (const [index, id] of ids.entries()) {
+    const owner = ownerTransitions[index] === 'preserve' ? target : source;
+    spots.push(await createReadyUserSpot(store, id, owner));
+  }
+  const planned = aggregateRequest({ value: randomUUID() }, 1n, spots, target);
+  const request = {
+    ...planned,
+    participants: planned.participants.map((participant, index) => ({
+      ...participant,
+      ownerTransition: ownerTransitions[index]
+    })),
+    capacity: userSpotCapacity(ownerTransitions.filter((value) => value === 'newOwner').length)
+  };
   const sealedInventoryDigest = await store.storeAggregateInventory(request);
   return { provider, store, source, target, ids, request: { ...request, sealedInventoryDigest } };
 }
@@ -998,49 +1011,68 @@ for (const state of ['aborted', 'committed']) {
   }
 }
 
-test('committed cleanup stores the values that a read returned before it', async () => {
-  const { provider, store, source, target, ids, request } = await plannedAggregate();
-  const fence = (node) => ({
-    nodeRid: Buffer.from(node.nodeRid).toString('hex'),
-    nodeGeneration: node.nodeLifecycleGeneration,
-    ownerId: node.owner.ownerId,
-    ownerLeaseGeneration: node.owner.leaseGeneration
-  });
-  const prepared = await store.prepareAggregate({
-    ...request,
-    representativeAuthorityKey: spotKey(ids[0]),
-    participants: request.participants.map((participant) => ({
-      ...participant,
-      relocation: {
-        relocationId: request.aggregateId.value,
-        phase: 'prepared',
-        source: fence(source),
-        target: { ...fence(target), attemptGeneration: 1n },
-        coordinator: {
-          ...fence(source),
-          expectedStoreVersion: participant.expectedStoreVersion.value
-        },
-        sourceInventorySha256: request.sealedInventoryDigest,
-        applicationVersion: 1n
-      }
-    }))
-  });
-  assert.equal(prepared.kind, 'prepared');
-  // A runtime of another language can commit only the aggregate record.
-  const [aggregate] = await rows(provider, aggregatePrefix);
-  const record = { ...json(aggregate.value.bytes), state: 'committed' };
-  await put(provider, aggregate.key, JSON.stringify(record));
-  const before = {};
-  for (const id of ids) {
-    before[id] = await authorityValues(store, id);
-    assert.equal(before[id].relocation.phase, 'committed');
-    assert.equal(before[id].ownerId, target.owner.ownerId);
-  }
+for (const removal of ['inventory cleanup', 'commit retry', 'legacy conversion']) {
+  test(`committed ${removal} stores the values that a read returned before it`, async () => {
+    const { provider, store, source, target, ids, request } = await plannedAggregate([
+      'newOwner',
+      'preserve'
+    ]);
+    const fence = (node) => ({
+      nodeRid: Buffer.from(node.nodeRid).toString('hex'),
+      nodeGeneration: node.nodeLifecycleGeneration,
+      ownerId: node.owner.ownerId,
+      ownerLeaseGeneration: node.owner.leaseGeneration
+    });
+    const prepared = await store.prepareAggregate({
+      ...request,
+      representativeAuthorityKey: spotKey(ids[0]),
+      participants: request.participants.map((participant) => ({
+        ...participant,
+        relocation: {
+          relocationId: request.aggregateId.value,
+          phase: 'prepared',
+          source: fence(source),
+          target: { ...fence(target), attemptGeneration: 1n },
+          coordinator: {
+            ...fence(source),
+            expectedStoreVersion: participant.expectedStoreVersion.value
+          },
+          sourceInventorySha256: request.sealedInventoryDigest,
+          applicationVersion: 1n
+        }
+      }))
+    });
+    assert.equal(prepared.kind, 'prepared');
+    // A runtime of another language can commit only the aggregate record.
+    const [aggregate] = await rows(provider, aggregatePrefix);
+    const record = { ...json(aggregate.value.bytes), state: 'committed' };
+    await put(provider, aggregate.key, JSON.stringify(record));
+    const before = {};
+    for (const id of ids) {
+      before[id] = await authorityValues(store, id);
+      assert.equal(before[id].relocation.phase, 'committed');
+      assert.equal(before[id].ownerId, target.owner.ownerId);
+    }
 
-  await store.deleteAggregateInventoryIfUnclaimed(prepared.fence);
-  assert.deepEqual(await rows(provider, aggregatePrefix), []);
-  for (const id of ids) assert.deepEqual(await authorityValues(store, id), before[id], id);
-});
+    if (removal === 'inventory cleanup') {
+      await store.deleteAggregateInventoryIfUnclaimed(prepared.fence);
+      assert.deepEqual(await rows(provider, aggregatePrefix), []);
+    } else if (removal === 'commit retry') {
+      assert.equal((await store.commitAggregate(prepared.fence)).kind, 'alreadyCommitted');
+    } else {
+      // The conversion settles the aggregate of a target that no longer runs.
+      await store.releaseOwnerLease(target.owner);
+      await store.ensureStoreFormat();
+    }
+    assert.deepEqual(await markedAuthorities(provider), { recorded: [], dangling: [] });
+    for (const id of ids) {
+      const after = await authorityValues(store, id);
+      // The conversion stores the sealed payload bytes without the values of the target.
+      if (removal === 'legacy conversion') after.payload = before[id].payload;
+      assert.deepEqual(after, before[id], id);
+    }
+  });
+}
 
 for (const state of ['aborted', 'committed']) {
   for (const inventory of ['complete', 'partial']) {
@@ -1149,4 +1181,151 @@ test('a prepare that a peer aborted and cleaned up writes no further marker', as
   assert.deepEqual(await preparing, { kind: 'conflict' });
   assert.deepEqual(await markedAuthorities(provider), { recorded: [], dangling: [] });
   for (const id of ids) assert.equal((await store.readAuthority(spotKey(id))).ownerId, 'source');
+});
+
+/** Collects the reports of unreadable authorities. */
+function dataLossReports(t) {
+  const reports = [];
+  const telemetry = messageFlowDelivery();
+  const submit = telemetry.submit.bind(telemetry);
+  t.mock.method(telemetry, 'submit', (lease, record) => {
+    if (record.marker === 'authority_data_lost') reports.push(record.detail.objectId);
+    return submit(lease, record);
+  });
+  return reports;
+}
+
+const authorityReads = {
+  read: (store, key) => store.readAuthority(key),
+  list: async (store, key) => {
+    const { items } = await store.listAuthorities('', undefined, 64);
+    return items.find((item) => item.key.value === key.value)?.snapshot;
+  },
+  'compare exchange': (store, key, { storeVersion, payload }) =>
+    store.compareExchangeAuthority(key, storeVersion, {
+      kind: 'put',
+      generationTransition: 'preserve',
+      payload
+    }),
+  release: (store, key, { storeVersion }) => store.releaseEndedReservation(key, storeVersion.value)
+};
+
+for (const state of ['aborted', 'committed']) {
+  for (const [operation, run] of Object.entries(authorityReads)) {
+    // The release of an ended reservation does not read a participant payload.
+    const value = state === 'committed' && operation !== 'release' ? 'payload' : 'record';
+    for (const change of ['the marker is cleared', 'the authority is deleted', 'nothing changes']) {
+      test(`authority ${operation} without the ${value} of its ${state} aggregate when ${change}`, async (t) => {
+        const { provider, store, fence, ids } = await settledAggregate(t, state);
+        const [id] = ids;
+        const before = await store.readAuthority(spotKey(id));
+        const reader = new ZLinkLocationStoreRepository(provider);
+        const [entered, release] = [deferred(), deferred()];
+        const read = provider.read.bind(provider);
+        let held = false;
+        const holding = t.mock.method(provider, 'read', async (rowKey, signal) => {
+          const wanted =
+            value === 'record'
+              ? rowKey.value.startsWith(aggregatePrefix)
+              : rowKey.value.endsWith(':participant:0:authorityPayload');
+          if (wanted && !held) {
+            held = true;
+            entered.resolve(rowKey);
+            await release.promise;
+          }
+          return read(rowKey, signal);
+        });
+        const reports = dataLossReports(t);
+        const outcome = run(reader, spotKey(id), before).then(
+          (result) => ({ result }),
+          (error) => ({ error })
+        );
+        const missing = await entered.promise;
+        if (change === 'nothing changes') {
+          await provider.write({ conditions: [], mutations: [{ kind: 'delete', key: missing }] });
+        } else {
+          await store.deleteAggregateInventoryIfUnclaimed(fence);
+          if (change === 'the authority is deleted') {
+            const { key } = await authorityRow(provider, id);
+            await provider.write({ conditions: [], mutations: [{ kind: 'delete', key }] });
+          }
+        }
+        release.resolve();
+        const { result, error } = await outcome;
+        holding.mock.restore();
+
+        if (change === 'nothing changes') {
+          assert.equal(reports.filter((objectId) => objectId === id).length, 1);
+          if (operation === 'list') assert.equal(result, undefined);
+          else assert.equal(error?.kind, framework.ZLinkFrameworkErrorKind.DataLost);
+          return;
+        }
+        assert.equal(error, undefined);
+        assert.deepEqual(reports, []);
+        if (operation === 'release') {
+          assert.equal(result, false);
+          return;
+        }
+        const { storeNow: _now, ...current } = await store.readAuthority(spotKey(id));
+        if (operation === 'compare exchange') assert.equal(result.kind, 'conflict');
+        const observed = operation === 'compare exchange' ? result.current : result;
+        if (change === 'the authority is deleted') {
+          assert.equal(current.kind, 'missing');
+          assert.equal(observed?.kind, operation === 'list' ? undefined : 'missing');
+          return;
+        }
+        const { storeNow: _observedNow, ...values } = observed;
+        assert.deepEqual(values, current);
+        assert.equal(values.ownerId, state === 'aborted' ? 'source' : 'target');
+      });
+    }
+  }
+}
+
+test('a Store failure while an aggregate value is read is not data loss', async (t) => {
+  const { provider, store, ids } = await settledAggregate(t, 'committed');
+  const read = provider.read.bind(provider);
+  t.mock.method(provider, 'read', async (rowKey, signal) => {
+    if (rowKey.value.endsWith(':participant:0:authorityPayload')) throw new Error('Store down');
+    return read(rowKey, signal);
+  });
+  const reports = dataLossReports(t);
+  await assert.rejects(store.readAuthority(spotKey(ids[0])), {
+    kind: framework.ZLinkFrameworkErrorKind.Unavailable
+  });
+  assert.deepEqual(reports, []);
+});
+
+test('authority operations read each Store value once when nothing changes', async (t) => {
+  const counts = {};
+  for (const state of ['no marker', 'aborted', 'committed']) {
+    for (const [operation, run] of Object.entries(authorityReads)) {
+      const { provider, store, fence, ids } = await settledAggregate(
+        t,
+        state === 'no marker' ? 'aborted' : state
+      );
+      if (state === 'no marker') await store.deleteAggregateInventoryIfUnclaimed(fence);
+      const before = await store.readAuthority(spotKey(ids[0]));
+      const reader = new ZLinkLocationStoreRepository(provider);
+      const calls = ['read', 'scan', 'write'].map((name) => t.mock.method(provider, name));
+      await run(reader, spotKey(ids[0]), before);
+      counts[`${operation}, ${state}`] = calls.map(({ mock }) => mock.callCount()).join('/');
+      for (const { mock } of calls) mock.restore();
+    }
+  }
+  // Each value counts reads, scans and writes.
+  assert.deepEqual(counts, {
+    'compare exchange, no marker': '3/0/1',
+    'compare exchange, aborted': '4/0/1',
+    'compare exchange, committed': '4/0/0',
+    'list, no marker': '2/1/0',
+    'list, aborted': '4/1/0',
+    'list, committed': '6/1/0',
+    'read, no marker': '2/0/0',
+    'read, aborted': '3/0/0',
+    'read, committed': '4/0/0',
+    'release, no marker': '2/0/0',
+    'release, aborted': '3/0/0',
+    'release, committed': '3/0/0'
+  });
 });
