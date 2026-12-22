@@ -459,10 +459,14 @@ void zlink::asio_poller_t::loop ()
 
     ASIO_DBG ("loop: stopping");
 
-    //  stop() leaves queued handlers pending. Restart after run/poll has
-    //  returned so deferred engine deletion and cancellation handlers drain.
+    //  Every owner has cancelled its operations by now, but a cancelled
+    //  operation may complete later (Windows IOCP), and the last completion of
+    //  an engine posts the engine's deletion. io_context counts that work, so
+    //  release the work guard and run until none is left. A handler that did
+    //  not run here would be dropped with the io_context and leak its engine.
+    _work_guard.reset ();
     _io_context.restart ();
-    _io_context.poll ();
+    _io_context.run ();
     ASIO_DBG ("loop: finished");
 }
 

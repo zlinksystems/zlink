@@ -31,11 +31,6 @@ inline bool trace_enabled ()
     return env::flag_enabled ("ZLINK_ASIO_TRACE");
 }
 
-inline bool enable_handler_alloc ()
-{
-    return true;
-}
-
 inline bool enable_read_drain ()
 {
     return true;

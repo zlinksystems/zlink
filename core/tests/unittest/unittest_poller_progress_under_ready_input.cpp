@@ -184,26 +184,30 @@ struct reader_t
     {
     }
 
+    static void on_read (void *ctx_, const error_t &ec_, size_t bytes_)
+    {
+        reader_t *const self = static_cast<reader_t *> (ctx_);
+        self->pending = false;
+        self->error = ec_;
+        if (!ec_) {
+            self->binary_and_ordered =
+              self->binary_and_ordered && bytes_ == 1
+              && self->value == static_cast<unsigned char> (self->count)
+              && common::read_message_binary (self->connection.get ());
+            ++self->count;
+        }
+        if (self->on_completion)
+            self->on_completion ();
+        if (!ec_ && self->count < self->target)
+            self->read ();
+    }
+
     void read ()
     {
         pending = true;
         common::async_read_some (
-          connection, true, &value, 1,
-          [this] (const error_t &ec_, size_t bytes_) {
-              pending = false;
-              error = ec_;
-              if (!ec_) {
-                  binary_and_ordered =
-                    binary_and_ordered && bytes_ == 1
-                    && value == static_cast<unsigned char> (count)
-                    && common::read_message_binary (connection);
-                  ++count;
-              }
-              if (on_completion)
-                  on_completion ();
-              if (!ec_ && count < target)
-                  read ();
-          },
+          connection.get (), true, &value, 1,
+          zlink::i_asio_transport::completion_callback_t (&reader_t::on_read, this),
           "WS test");
     }
 

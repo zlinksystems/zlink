@@ -113,7 +113,7 @@ inline void prepare_write (connection_t *connection_, size_t payload_size_)
 }
 
 template <typename connection_t>
-inline bool read_message_binary (const std::shared_ptr<connection_t> &connection_)
+inline bool read_message_binary (const connection_t *connection_)
 {
     return !connection_ || connection_->read_message_state.is_binary ();
 }
@@ -128,7 +128,7 @@ constexpr std::size_t read_completion_quantum = 32;
 
 struct read_result_t
 {
-    i_asio_transport::completion_handler_t handler;
+    i_asio_transport::completion_callback_t handler;
     boost::system::error_code error;
     std::size_t bytes;
 };
@@ -265,29 +265,32 @@ template <typename Connection>
 struct read_handler_t
 {
     using immediate_executor_type = read_immediate_executor_t;
+    using allocator_type = handler_alloc_std_allocator<void>;
 
-    std::shared_ptr<Connection> connection;
-    i_asio_transport::completion_handler_t handler;
+    Connection *connection;
+    i_asio_transport::completion_callback_t handler;
     const char *debug_category;
+
+    allocator_type get_allocator () const noexcept { return allocator_type (handler.alloc); }
 
     immediate_executor_type get_immediate_executor () const noexcept
     {
-        return {connection->stream.get_executor (), connection.get ()};
+        return {connection->stream.get_executor (), connection};
     }
 
     void operator() (const boost::system::error_code &ec_, std::size_t bytes_)
     {
-        read_result_t result = {std::move (handler), ec_, bytes_};
+        read_result_t result = {handler, ec_, bytes_};
         auto *const current = read_completion_turn_t::current ();
         if (current && current->capturing) {
-            current->next.emplace (std::move (result));
+            current->next.emplace (result);
             return;
         }
 
         // Only the delivered callback may submit the next read. Capture a
         // ready result in this turn, then deliver it after submission returns.
         // A pending Beast operation owns its handler and no turn reference.
-        read_completion_turn_t turn (connection.get ());
+        read_completion_turn_t turn (connection);
         for (;;) {
             connection->read_message_state.finish (
               !result.error ? connection->stream.got_binary () : true);
@@ -297,18 +300,18 @@ struct read_handler_t
                 result.handler (result.error, result.bytes);
             if (!turn.next)
                 return;
-            result = std::move (*turn.next);
+            result = *turn.next;
             turn.next.reset ();
         }
     }
 };
 
 template <typename connection_t>
-void async_read_some (std::shared_ptr<connection_t> connection_,
+void async_read_some (connection_t *connection_,
                       bool ready_,
                       unsigned char *buffer_,
                       std::size_t buffer_size_,
-                      i_asio_transport::completion_handler_t handler_,
+                      i_asio_transport::completion_callback_t handler_,
                       const char *debug_category_)
 {
     if (!connection_ || !ready_) {
@@ -321,8 +324,8 @@ void async_read_some (std::shared_ptr<connection_t> connection_,
     if (buffer_size_ == 0) {
         if (handler_) {
             boost::asio::post (connection_->stream.get_executor (),
-                               [handler = std::move (handler_)] () {
-                                   handler (boost::system::error_code (), 0);
+                               [handler_] () {
+                                   handler_ (boost::system::error_code (), 0);
                                });
         }
         return;
@@ -330,8 +333,7 @@ void async_read_some (std::shared_ptr<connection_t> connection_,
 
     connection_->stream.async_read_some (
       boost::asio::buffer (buffer_, buffer_size_),
-      read_handler_t<connection_t>{std::move (connection_), std::move (handler_),
-                                   debug_category_});
+      read_handler_t<connection_t>{connection_, handler_, debug_category_});
 }
 
 template <typename connection_t>
@@ -382,12 +384,28 @@ std::size_t read_some (connection_t *connection_,
     return bytes_read;
 }
 
+struct write_handler_t
+{
+    i_asio_transport::completion_callback_t handler;
+    const char *debug_category;
+    const char *operation;
+
+    using allocator_type = handler_alloc_std_allocator<void>;
+    allocator_type get_allocator () const noexcept { return allocator_type (handler.alloc); }
+
+    void operator() (const boost::system::error_code &ec, std::size_t bytes_transferred) const
+    {
+        debug_write_completion (debug_category, operation, ec, bytes_transferred);
+        handler (ec, bytes_transferred);
+    }
+};
+
 template <typename connection_t>
-void async_write_some (std::shared_ptr<connection_t> connection_,
+void async_write_some (connection_t *connection_,
                        bool ready_,
                        const unsigned char *buffer_,
                        std::size_t buffer_size_,
-                       i_asio_transport::completion_handler_t handler_,
+                       i_asio_transport::completion_callback_t handler_,
                        const char *debug_category_)
 {
     if (!connection_ || !ready_) {
@@ -396,24 +414,18 @@ void async_write_some (std::shared_ptr<connection_t> connection_,
         return;
     }
 
-    prepare_write (connection_.get (), buffer_size_);
+    prepare_write (connection_, buffer_size_);
     connection_->stream.async_write (
       boost::asio::buffer (buffer_, buffer_size_),
-      [connection = std::move (connection_), handler = std::move (handler_),
-       debug_category_] (const boost::system::error_code &ec,
-                         std::size_t bytes_transferred) {
-          debug_write_completion (debug_category_, "write", ec, bytes_transferred);
-          if (handler)
-              handler (ec, bytes_transferred);
-      });
+      write_handler_t{handler_, debug_category_, "write"});
 }
 
 template <typename connection_t>
-void async_writev (std::shared_ptr<connection_t> connection_,
+void async_writev (connection_t *connection_,
                    bool ready_,
                    const boost::asio::const_buffer *buffers_,
                    std::size_t buffer_count_,
-                   i_asio_transport::completion_handler_t handler_,
+                   i_asio_transport::completion_callback_t handler_,
                    const char *debug_category_)
 {
     if (!connection_ || !ready_) {
@@ -427,16 +439,9 @@ void async_writev (std::shared_ptr<connection_t> connection_,
     std::size_t payload_size = 0;
     for (std::size_t i = 0; i != buffer_count_; ++i)
         payload_size += buffers_[i].size ();
-    prepare_write (connection_.get (), payload_size);
+    prepare_write (connection_, payload_size);
     connection_->stream.async_write (
-      buffers,
-      [connection = std::move (connection_), handler = std::move (handler_),
-       debug_category_] (const boost::system::error_code &ec,
-                         std::size_t bytes_transferred) {
-          debug_write_completion (debug_category_, "writev", ec, bytes_transferred);
-          if (handler)
-              handler (ec, bytes_transferred);
-      });
+      buffers, write_handler_t{handler_, debug_category_, "writev"});
 }
 
 template <typename connection_t>
