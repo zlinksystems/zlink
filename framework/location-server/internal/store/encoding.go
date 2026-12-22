@@ -1,0 +1,70 @@
+package store
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+)
+
+// The key and value bytes of etcd spec §3. The provider of every language shares this format.
+const (
+	maxTimeMs       = 9_223_372_036_854
+	maxPayloadBytes = 1 << 20
+
+	clockBytes     = 8
+	metadataBytes  = 14
+	metadataFormat = 1
+	flagExpiry     = 1
+)
+
+var errMetadata = errors.New("record metadata is not in the known format")
+
+type keys struct {
+	namespace string // prefix of every key of the namespace
+	metadata  string // prefix of the metadata keys
+	payload   string // prefix of the payload keys
+	clock     string
+}
+
+func keysOf(namespace string) keys {
+	prefix := namespace + "\x00"
+	return keys{
+		namespace: prefix,
+		metadata:  prefix + "m\x00",
+		payload:   prefix + "p\x00",
+		clock:     prefix + "c",
+	}
+}
+
+func encodeClock(ms int64) (string, error) {
+	if ms < 0 || ms > maxTimeMs {
+		return "", fmt.Errorf("time %d ms is outside the range of the Store format", ms)
+	}
+	return string(binary.BigEndian.AppendUint64(nil, uint64(ms))), nil
+}
+
+func decodeClock(value []byte) (int64, error) {
+	if len(value) != clockBytes || binary.BigEndian.Uint64(value) > maxTimeMs {
+		return 0, fmt.Errorf("%w: its value is damaged", errClockLost)
+	}
+	return int64(binary.BigEndian.Uint64(value)), nil
+}
+
+type metadata struct {
+	expires       bool
+	expiresAtMs   int64
+	payloadLength uint32
+}
+
+func decodeMetadata(value []byte) (metadata, error) {
+	if len(value) != metadataBytes || value[0] != metadataFormat || value[1]&^flagExpiry != 0 {
+		return metadata{}, errMetadata
+	}
+	expires := value[1] == flagExpiry
+	expiresAtMs := binary.BigEndian.Uint64(value[2:10])
+	payloadLength := binary.BigEndian.Uint32(value[10:])
+	if expiresAtMs > maxTimeMs || (!expires && expiresAtMs != 0) || payloadLength > maxPayloadBytes {
+		return metadata{}, errMetadata
+	}
+	return metadata{expires: expires, expiresAtMs: int64(expiresAtMs), payloadLength: payloadLength}, nil
+}
