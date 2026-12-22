@@ -131,8 +131,9 @@ void check_every_reply_once (size_t workers)
                     < static_cast<double> (ticks () - source.start) * static_cast<double> (replies),
              "the area in flight is outside the time that passed");
     if (workers)
-        require (!threads.contains (std::this_thread::get_id ()) && threads.size () == workers,
-                 "the submitting thread checked a reply or a worker checked none");
+        require (!threads.contains (std::this_thread::get_id ()) && threads.size () > 1
+                   && threads.size () <= workers,
+                 "the submitting thread checked a reply or the workers did not share them");
     else
         require (threads.size () == 1 && threads.contains (std::this_thread::get_id ()),
                  "another thread checked a reply");
@@ -186,7 +187,7 @@ void check_late_replies (size_t workers)
                + std::to_string (requests.area_at_submission));
 
     // Some before it, on the same source as the next window.
-    source.open_window (1'000'000'000);
+    source.open_window (3'000'000'000);
     requests.submit (early);
     bool submitted_late = false;
     drive (

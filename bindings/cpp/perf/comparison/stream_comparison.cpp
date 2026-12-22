@@ -60,6 +60,13 @@ void run_source (const std::string &mode,
     // A send has no reply to hand over.
     const auto workers = worker_count (handling);
     const auto reply_workers = mode == "request" ? workers : 0;
+    // Before the socket, which can still complete requests while it closes after an error.
+    source_state_t source{mode,
+                          run,
+                          cell,
+                          payload_pattern (size),
+                          std::vector<uint64_t> (static_cast<size_t> (streams)),
+                          reply_workers};
     zlink::context_t context;
     configure_hwm (context);
     zlink::dealer_socket_t socket (context);
@@ -72,12 +79,6 @@ void run_source (const std::string &mode,
         throw std::runtime_error ("comparison start was not authorized");
     const auto timeout = std::chrono::milliseconds (drain_timeout_ms);
     socket_submit_t submitter{socket, timeout};
-    source_state_t source{mode,
-                          run,
-                          cell,
-                          payload_pattern (size),
-                          std::vector<uint64_t> (static_cast<size_t> (streams)),
-                          reply_workers};
     source.requests.reserve (streams);
     for (int stream = 0; stream < streams; ++stream)
         source.requests.emplace_back (identity_t{source.run, source.cell, "warmup", stream, 0},
