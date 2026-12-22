@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Threading.Tasks.Sources;
+using Zlink.Framework.Runtime.Dispatch;
 
 namespace Zlink.Framework.Runtime.Execution;
 
@@ -695,6 +696,9 @@ internal sealed class ZLinkProcessExecutionPool
                 source.Waiting && source.Continuation is not null && source.Destination!.Length != 0
                     ? registration.Events
                     : registration.Events & PollEventFlags.PollCompletion;
+            // Spec 08 I1: without a permit only ordinary data stays in Core.
+            if (source.AwaitsPermit && registration.Target is IZlinkSocket)
+                mask &= ~PollEventFlags.PollIn;
             if (!registration.Registered)
             {
                 if (registration.Target is IZlinkSocket socket)
@@ -750,7 +754,7 @@ internal sealed class ZLinkProcessExecutionPool
     {
         internal readonly ReceiveSource Source = source;
         internal readonly object Target = target;
-        internal PollEventFlags Events = events;
+        internal readonly PollEventFlags Events = events;
         internal readonly nuint LocalSlot = localSlot;
         internal readonly nuint Slot = slot;
         internal PollEventFlags Applied;
@@ -766,8 +770,18 @@ internal sealed class ZLinkProcessExecutionPool
     internal sealed class ReceiveSource(ZLinkProcessExecutionPool pool, nuint id)
         : IAsyncDisposable,
             IValueTaskSource<int>,
-            IValueTaskSource
+            IValueTaskSource,
+            IZLinkPermitReceiver
     {
+        private enum PermitWait
+        {
+            None,
+            Waiting,
+
+            // The queue ended the wait; the next receive turn takes the grant.
+            Settled,
+        }
+
         internal readonly nuint Id = id;
         internal readonly List<Registration> Registrations = [];
         internal readonly List<ReceiveEvent> Events = [];
@@ -789,6 +803,10 @@ internal sealed class ZLinkProcessExecutionPool
         private TaskCompletionSource? _registrationWaiter;
         private CancellationToken _cancellationToken;
         private CancellationTokenRegistration _wakeOnStop;
+        private PermitWait _permitWait;
+        private ZLinkApplicationJobQueueReservation _granted;
+
+        internal bool AwaitsPermit => _permitWait == PermitWait.Waiting;
 
         internal void SetCancellationToken(CancellationToken token)
         {
@@ -899,31 +917,6 @@ internal sealed class ZLinkProcessExecutionPool
             }
         }
 
-        internal void Modify(IZlinkSocket socket, PollEventFlags events)
-        {
-            lock (pool._gate)
-            {
-                Registration? registration = null;
-                foreach (var item in Registrations)
-                    if (ReferenceEquals(item.Target, socket))
-                    {
-                        registration = item;
-                        break;
-                    }
-                if (registration is null)
-                    throw new InvalidOperationException("The receive socket is not registered.");
-                if (ReferenceEquals(_receiving, pool) && registration.Registered)
-                {
-                    pool._poller.Modify(socket, events);
-                    registration.Applied = events;
-                }
-                registration.Events = events;
-                pool._dirty.Add(this);
-                if (!ReferenceEquals(_receiving, pool))
-                    pool.WakeUnderLock();
-            }
-        }
-
         internal ValueTask<int> WaitAsync(ReceiveEvent[] events, TimeSpan timeout)
         {
             lock (pool._gate)
@@ -990,11 +983,87 @@ internal sealed class ZLinkProcessExecutionPool
             }
         }
 
-        internal ValueTask WaitForWakeAsync(CancellationToken cancellationToken)
+        /// <summary>
+        /// Takes this receive turn's permit budget. False means the turn claims no
+        /// record: nothing is readable, or this source waits for a permit. The wait
+        /// is part of <see cref="WaitAsync"/>, whose continuation runs on the receive
+        /// role, so the caller only waits again. The caller disposes the budget.
+        /// </summary>
+        internal bool TryTakeBudget(
+            bool readable,
+            ZLinkApplicationJobQueue queue,
+            int maximum,
+            CancellationToken cancellationToken,
+            out ZLinkApplicationJobQueueReservation budget
+        )
         {
-            SetCancellationToken(cancellationToken);
-            _ = WaitAsync([], Timeout.InfiniteTimeSpan);
-            return new ValueTask(this, 0);
+            lock (pool._gate)
+            {
+                budget = default;
+                if (AwaitsPermit || (_permitWait == PermitWait.None && !readable))
+                    return false;
+                budget = TakeGrantUnderLock();
+            }
+            if (budget.Count != 0)
+            {
+                // The grant carries the permits that were free when it was made.
+                // Older waiters keep their turn: with one waiting this adds none.
+                try
+                {
+                    budget.ReserveAvailable(maximum);
+                    return true;
+                }
+                catch
+                {
+                    budget.Dispose();
+                    throw;
+                }
+            }
+            // A wait that ended without a grant asks again: the queue itself reports
+            // its close or the cancellation.
+            budget = queue.AcquireOrResume(
+                this,
+                maximum,
+                cancellationToken,
+                ZLinkApplicationJobOrigin.Remote
+            );
+            if (budget.Count != 0)
+                return true;
+            lock (pool._gate)
+            {
+                // The grant may already have arrived from another thread.
+                if (_permitWait == PermitWait.None)
+                {
+                    _permitWait = PermitWait.Waiting;
+                    pool._dirty.Add(this);
+                    if (!ReferenceEquals(_receiving, pool))
+                        pool.WakeUnderLock();
+                }
+            }
+            return false;
+        }
+
+        public bool TryDeliver(ZLinkApplicationJobQueueReservation reservation)
+        {
+            lock (pool._gate)
+            {
+                if (Closing)
+                    return false;
+                _granted = reservation;
+                _permitWait = PermitWait.Settled;
+                ResumeWaitUnderLock();
+                return true;
+            }
+        }
+
+        public void EndWait(Exception reason) => TryDeliver(default);
+
+        private ZLinkApplicationJobQueueReservation TakeGrantUnderLock()
+        {
+            var granted = _granted;
+            _granted = default;
+            _permitWait = PermitWait.None;
+            return granted;
         }
 
         internal ValueTask ResumeAsync()
@@ -1011,13 +1080,17 @@ internal sealed class ZLinkProcessExecutionPool
         {
             lock (pool._gate)
             {
-                if (Closing)
-                    return;
-                Woken = true;
-                if (Waiting && Continuation is not null)
-                    pool._resuming.Add(this);
-                pool.WakeUnderLock();
+                if (!Closing)
+                    ResumeWaitUnderLock();
             }
+        }
+
+        private void ResumeWaitUnderLock()
+        {
+            Woken = true;
+            if (Waiting && Continuation is not null)
+                pool._resuming.Add(this);
+            pool.WakeUnderLock();
         }
 
         public ValueTask DisposeAsync()
@@ -1038,13 +1111,16 @@ internal sealed class ZLinkProcessExecutionPool
 
         private async Task DisposeCoreAsync()
         {
+            ZLinkApplicationJobQueueReservation untaken;
             lock (pool._gate)
             {
                 Closing = true;
+                untaken = TakeGrantUnderLock();
                 ResolveRegistrationWaiterUnderLock();
                 pool._dirty.Add(this);
                 pool.WakeUnderLock();
             }
+            untaken.Dispose();
             try
             {
                 await Removed.Task.ConfigureAwait(false);

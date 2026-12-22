@@ -352,8 +352,25 @@ public sealed partial class StreamSessionForcedCleanupTests
             await session.RequestForceStopForDrainAsync(CancellationToken.None);
         }
 
-        TestStreamSocket CreateSocket() =>
-            new() { BeforeRecvPacket = () => jobs.GetStatus().ReservedSupplyPermits == 1 };
+        // A receive turn reserves its whole budget before the first pull, and every
+        // claimed packet takes exactly one permit from it.
+        TestStreamSocket CreateSocket()
+        {
+            var budget = 0UL;
+            return new()
+            {
+                BeforeRecvPacket = () =>
+                {
+                    var previous = budget;
+                    budget = jobs.GetStatus().ReservedSupplyPermits;
+                    return budget != 0
+                        && (
+                            budget == ZLinkReceiveBatchBudget.MaximumRecords
+                            || budget == previous - 1
+                        );
+                },
+            };
+        }
 
         ZLinkStreamNodeRuntime StartNode()
         {

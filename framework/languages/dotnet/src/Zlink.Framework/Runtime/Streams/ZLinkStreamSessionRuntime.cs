@@ -452,11 +452,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         }
     }
 
-    internal async ValueTask AdvanceLivenessAsync(
-        long timestamp,
-        bool confirmExpiry,
-        LivenessTimer? dueTimer = null
-    )
+    internal async ValueTask AdvanceLivenessAsync(long timestamp, LivenessTimer? dueTimer = null)
     {
         var decision = await _lane
             .RunAsync(() =>
@@ -471,8 +467,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
                 var (next, delay) = _liveness.Evaluate(
                     _connectionReady.Task.Result.ConnectedAt,
-                    timestamp,
-                    confirmExpiry
+                    timestamp
                 );
                 if (_markLivenessDue is not null && delay != Timeout.InfiniteTimeSpan)
                 {

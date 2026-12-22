@@ -154,6 +154,23 @@ internal enum ZLinkApplicationJobOrigin
 }
 
 /// <summary>
+/// The party one permit waiter hands its grant to. The queue decides who is
+/// granted and when; the receiver decides where its work continues. The queue
+/// calls it once for each wait, after the lane turn that ended the wait.
+/// </summary>
+internal interface IZLinkPermitReceiver
+{
+    /// <summary>
+    /// Takes ownership of <paramref name="reservation"/>, or returns false so the
+    /// queue returns it and grants the next waiter.
+    /// </summary>
+    bool TryDeliver(ZLinkApplicationJobQueueReservation reservation);
+
+    /// <summary>The wait ended without a grant: cancellation or queue close.</summary>
+    void EndWait(Exception reason);
+}
+
+/// <summary>
 /// Owns the host-wide FIFO permit lifecycle. A permit accounts only a reserved
 /// supply record or a queued application job; running user code is outside it.
 /// </summary>
@@ -235,6 +252,22 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         return AcquireAsyncCore(maximum, cancellationToken, null, origin);
     }
 
+    // Reserves the free permits up to maximum now. With none free the receiver
+    // joins the same FIFO as its one waiter and the empty reservation returns.
+    internal ZLinkApplicationJobQueueReservation AcquireOrResume(
+        IZLinkPermitReceiver receiver,
+        int maximum,
+        CancellationToken cancellationToken,
+        ZLinkApplicationJobOrigin origin
+    )
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximum);
+        cancellationToken.ThrowIfCancellationRequested();
+        return Acquire(
+            new AcquireState(this, maximum, cancellationToken, null, origin, receiver)
+        ).Reservation;
+    }
+
     internal async Task AcquireAndPostAsync(
         CancellationToken cancellationToken,
         ZLinkStateLane destination,
@@ -287,7 +320,18 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         if (cancellationToken.IsCancellationRequested)
             return ValueTask.FromCanceled<ZLinkApplicationJobQueueReservation>(cancellationToken);
 
-        var state = new AcquireState(this, maximum, cancellationToken, onGranted, origin);
+        var acquired = Acquire(
+            new AcquireState(this, maximum, cancellationToken, onGranted, origin, null)
+        );
+        return acquired.Waiter is { } waiter
+            ? new ValueTask<ZLinkApplicationJobQueueReservation>(
+                ((TaskPermitReceiver)waiter.Receiver).Task
+            )
+            : ValueTask.FromResult(acquired.Reservation);
+    }
+
+    private AcquireResult Acquire(AcquireState state)
+    {
         AcquireResult acquired;
         if (!_lane.TryRunSynchronously(AcquireOnLane, state, out acquired))
             acquired = AwaitStateLane(_lane.RunAsync(AcquireOnLane, state));
@@ -296,28 +340,27 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
             LogLocalBacklog(localWaiters);
         if (acquired.PressureChanged)
             _receiveFlowController.ApplyPending();
-        if (acquired.Reservation.Count != 0)
-            return ValueTask.FromResult(acquired.Reservation);
 
-        var waiter = acquired.Waiter!;
-
-        if (cancellationToken.CanBeCanceled)
+        if (acquired.Waiter is { } waiter && state.CancellationToken.CanBeCanceled)
         {
-            var registration = cancellationToken.UnsafeRegister(
+            var registration = state.CancellationToken.UnsafeRegister(
                 static state =>
                 {
                     var registrationState = (CancellationRegistrationState)state!;
                     registrationState.Owner.CancelWaiter(registrationState.Waiter);
                 },
-                new CancellationRegistrationState(this, waiter!)
+                new CancellationRegistrationState(this, waiter)
             );
             AwaitStateLane(
                 _lane.RunAsync(
                     static state =>
                     {
-                        state.Waiter.CancellationRegistration = state.Registration;
-                        if (state.Waiter.State != WaiterState.Waiting)
-                            state.Registration.Dispose();
+                        // Unregister does not wait for a running callback, which
+                        // itself waits for this lane.
+                        if (state.Waiter.State == WaiterState.Waiting)
+                            state.Waiter.CancellationRegistration = state.Registration;
+                        else
+                            state.Registration.Unregister();
                         return true;
                     },
                     (Waiter: waiter, Registration: registration)
@@ -325,7 +368,7 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
             );
         }
 
-        return new ValueTask<ZLinkApplicationJobQueueReservation>(waiter.Completion.Task);
+        return acquired;
     }
 
     private static AcquireResult AcquireOnLane(AcquireState state)
@@ -344,7 +387,8 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
             queue._measurementEpoch,
             state.OnGranted,
             state.Origin,
-            state.Maximum
+            state.Maximum,
+            state.Receiver ?? new TaskPermitReceiver()
         );
         waiter.Node = queue._waiters.AddLast(waiter);
         queue._capacityWaiters = checked(queue._capacityWaiters + 1);
@@ -695,10 +739,12 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
     {
         if (released.PressureChanged)
             _receiveFlowController.ApplyPending();
-        if (released.AdmittedWaiter is not null)
+        if (released.AdmittedWaiter is { } waiter)
         {
-            released.AdmittedWaiter.CancellationRegistration.Dispose();
-            released.AdmittedWaiter.Completion.TrySetResult(released.Reservation);
+            waiter.CancellationRegistration.Unregister();
+            var reservation = released.Reservation;
+            if (!waiter.Receiver.TryDeliver(reservation))
+                reservation.Dispose();
         }
     }
 
@@ -721,7 +767,7 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
             })
         );
         if (cancelled)
-            waiter.Completion.TrySetCanceled(waiter.CancellationToken);
+            waiter.Receiver.EndWait(new OperationCanceledException(waiter.CancellationToken));
     }
 
     private ulong? UpdateLocalWaitersOnLane(ZLinkApplicationJobOrigin origin, int delta)
@@ -929,10 +975,8 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         );
         foreach (var waiter in waiters)
         {
-            waiter.CancellationRegistration.Dispose();
-            waiter.Completion.TrySetException(
-                new ObjectDisposedException(nameof(ZLinkApplicationJobQueue))
-            );
+            waiter.CancellationRegistration.Unregister();
+            waiter.Receiver.EndWait(new ObjectDisposedException(nameof(ZLinkApplicationJobQueue)));
         }
     }
 
@@ -942,20 +986,38 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         ulong measurementEpoch,
         Action<ZLinkApplicationJobQueueLease>? onGranted,
         ZLinkApplicationJobOrigin origin,
-        int maximum
+        int maximum,
+        IZLinkPermitReceiver receiver
     )
     {
         internal int Maximum { get; } = maximum;
+        internal IZLinkPermitReceiver Receiver { get; } = receiver;
         internal ZLinkApplicationJobOrigin Origin { get; } = origin;
         internal CancellationToken CancellationToken { get; } = cancellationToken;
         internal long StartedTimestamp { get; } = startedTimestamp;
         internal ulong MeasurementEpoch { get; } = measurementEpoch;
         internal Action<ZLinkApplicationJobQueueLease>? OnGranted { get; } = onGranted;
-        internal TaskCompletionSource<ZLinkApplicationJobQueueReservation> Completion { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal LinkedListNode<Waiter>? Node { get; set; }
         internal CancellationTokenRegistration CancellationRegistration { get; set; }
         internal WaiterState State { get; set; }
+    }
+
+    private sealed class TaskPermitReceiver()
+        : TaskCompletionSource<ZLinkApplicationJobQueueReservation>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        ),
+            IZLinkPermitReceiver
+    {
+        public bool TryDeliver(ZLinkApplicationJobQueueReservation reservation) =>
+            TrySetResult(reservation);
+
+        public void EndWait(Exception reason)
+        {
+            if (reason is OperationCanceledException cancelled)
+                TrySetCanceled(cancelled.CancellationToken);
+            else
+                TrySetException(reason);
+        }
     }
 
     private sealed record CancellationRegistrationState(
@@ -975,7 +1037,8 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         int Maximum,
         CancellationToken CancellationToken,
         Action<ZLinkApplicationJobQueueLease>? OnGranted,
-        ZLinkApplicationJobOrigin Origin
+        ZLinkApplicationJobOrigin Origin,
+        IZLinkPermitReceiver? Receiver
     );
 
     private readonly record struct AcquireResult(

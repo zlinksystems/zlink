@@ -36,6 +36,10 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         TaskCompletionSource infrastructureApplied = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        const int capacity = 8;
+        using var queue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, capacity, 1, capacity)
+        );
         ObservedRouter? router = null;
         await using var fixture = new Fixture(
             (owner, native) =>
@@ -56,7 +60,8 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
                         if (events == infrastructure)
                             infrastructureApplied.TrySetResult();
                     },
-                }
+                },
+            queue
         );
         var observedRouter = Assert.IsType<ObservedRouter>(router);
         await using var first = fixture.Connect();
@@ -65,15 +70,30 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         Assert.Equal("current", await fixture.NextDeliveryAsync());
         await observedRouter.CurrentDataDrained.WaitAsync(ObservationTimeout);
 
-        // Keep Core's input unclaimed while the same receive owner applies the
-        // route snapshot, then restore its normal readable interest.
-        fixture.Node._poller!.Modify(observedRouter, infrastructure);
+        // The source waits for a permit, which keeps Core's input unclaimed while the
+        // same receive owner applies the route snapshot; the grant then claims it.
+        var full = await queue.AcquireBatchAsync(
+            capacity,
+            CancellationToken.None,
+            ZLinkApplicationJobOrigin.Remote
+        );
+        Assert.Equal(capacity, full.Count);
+        Assert.False(
+            fixture.Node._poller!.TryTakeBudget(
+                readable: true,
+                queue,
+                capacity,
+                CancellationToken.None,
+                out _
+            )
+        );
         await infrastructureApplied.Task.WaitAsync(ObservationTimeout);
         var receipt = observedRouter.ObserveNextChannelRecord();
         SendChannel(first, "ended");
         first.Close();
         await WaitUntilAsync(() => fixture.Route.SelectedGeneration == 0);
-        fixture.Node._poller.Modify(observedRouter, infrastructure | PollEventFlags.PollIn);
+        Assert.False(receipt.IsCompleted);
+        full.Dispose();
 
         var observed = await receipt.WaitAsync(ObservationTimeout);
         output.WriteLine(
@@ -272,7 +292,8 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
 
         internal Fixture(
             Func<Fixture, IRouterSocket, IRouterSocket>? decorate = null,
-            Func<IPoller>? receivePollerFactory = null
+            Func<IPoller>? receivePollerFactory = null,
+            ZLinkApplicationJobQueue? applicationJobQueue = null
         )
         {
             IContext context = decorate is null
@@ -281,6 +302,7 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
             Node = new ZLinkManagedMeshNode(
                 context,
                 MeshName,
+                applicationJobQueue: applicationJobQueue,
                 receivePollerFactory: receivePollerFactory
             );
             Node.SetRoutingId(RoutingId.From($"node-{Guid.NewGuid():N}"));
@@ -433,6 +455,9 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
             Volatile.Write(ref _nextReceipt, receipt);
             return receipt.Task;
         }
+
+        // Only the claim waits here; the sender's pressure state is not under test.
+        public override void SetReceiveFlowState(ReceiveFlowState state) { }
 
         public override bool Recv(Received result, RecvFlags flags = RecvFlags.None)
         {

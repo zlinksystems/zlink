@@ -137,11 +137,7 @@ public sealed class MeshPermitHandoffTests
             DrainAndDisposeApplicationRecords(node, capacity);
             Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
 
-            // This fixture canceled the permit waiter that would re-enable data receive.
-            source.Modify(
-                socket,
-                PollEventFlags.PollIn | PollEventFlags.PollCompletion | PollEventFlags.PollErr
-            );
+            // The cancelled permit wait leaves the source's data interest enabled.
             await FillIngressAsync();
             var secondWave = queue.GetStatus();
             Assert.Equal((ulong)capacity, secondWave.QueuedApplicationJobs);
@@ -196,13 +192,17 @@ public sealed class MeshPermitHandoffTests
         await using var source = CreateReceiveSource(socket);
         node._poller = source;
 
-        // Arrange the producer's published reservation. The actual lease is
-        // the handoff fact, including capacity for a successor waiter.
-        var reservation = await queue.AcquireAsync(stop.Token, ZLinkApplicationJobOrigin.Remote);
-        node._reservedRawApplicationAdmission = reservation;
-        ZLinkApplicationJobQueueLease? held = null;
+        // Arrange the queue's delivered grant: the source waits for the one
+        // permit and its release hands that permit to the source.
+        var held = await queue.AcquireAsync(stop.Token, ZLinkApplicationJobOrigin.Remote);
         try
         {
+            await DrainAsync(node, source, stop.Token);
+            Assert.Equal(1UL, queue.GetStatus().CapacityWaiters);
+            held.Dispose();
+            Assert.Equal(1UL, queue.GetStatus().ReservedSupplyPermits);
+            Assert.Equal(0UL, queue.GetStatus().CapacityWaiters);
+
             await DrainAsync(node, source, stop.Token);
             Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
             held = await queue.AcquireAsync(stop.Token, ZLinkApplicationJobOrigin.Remote);
@@ -213,7 +213,7 @@ public sealed class MeshPermitHandoffTests
         finally
         {
             stop.Cancel();
-            held?.Dispose();
+            held.Dispose();
             node._socket = null;
             node._poller = null;
         }
@@ -252,13 +252,17 @@ public sealed class MeshPermitHandoffTests
     public async Task RawIngress_FailureDuringClaimReturnsTheHeldAndReservedPermits()
     {
         await using var fixture = await RawIngressFixture.CreateAsync(4, "claim-failure");
-        // The producer's handed-over permit and the rotation's reservation are
-        // both outstanding when Recv fails on a socket closed by shutdown.
-        var handedOver = await fixture.Queue.AcquireAsync(
+        // The queue's grant to the source is outstanding when Recv fails on a
+        // socket closed by shutdown.
+        var full = await fixture.Queue.AcquireBatchAsync(
+            4,
             CancellationToken.None,
             ZLinkApplicationJobOrigin.Remote
         );
-        fixture.Node._reservedRawApplicationAdmission = handedOver;
+        await fixture.DrainAsync(CancellationToken.None);
+        full.Claim()!.Dispose();
+        Assert.Equal(4UL, fixture.Queue.GetStatus().ReservedSupplyPermits);
+        Assert.Equal(0UL, fixture.Queue.GetStatus().CapacityWaiters);
         var waiting = fixture
             .Queue.AcquireAsync(CancellationToken.None, ZLinkApplicationJobOrigin.Remote)
             .AsTask();
@@ -267,13 +271,12 @@ public sealed class MeshPermitHandoffTests
         // DisposeAsync has completed: the poller still holds the open socket.
         await Assert.ThrowsAnyAsync<Exception>(() => fixture.DrainAsync(CancellationToken.None));
 
-        // The independently acquired lease still owns one permit. Both the
-        // handed-over lease and the unused counted reservation have returned.
+        // The returned grant admitted the independent waiter.
         using var admitted = await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+        full.Dispose();
         var status = fixture.Queue.GetStatus();
         Assert.Equal(1UL, status.PermitsInUse);
         Assert.Equal(0UL, status.CapacityWaiters);
-        Assert.Null(fixture.Node._reservedRawApplicationAdmission);
         admitted.Dispose();
 
         // Without a waiter the same failure returns a counted reservation.
@@ -307,8 +310,8 @@ public sealed class MeshPermitHandoffTests
         using var stop = new CancellationTokenSource();
 
         // The record's permit admits the first child and the next permit the
-        // second. A rotation that ends at its time budget hands the next free
-        // permit to the source at once, so at most two rotations post both.
+        // second. A rotation that ends at its time budget leaves the rest to the
+        // next rotation, so at most two rotations post both.
         for (var rotation = 0; rotation < capacity; rotation++)
         {
             await fixture.DrainAsync(stop.Token);
@@ -316,24 +319,29 @@ public sealed class MeshPermitHandoffTests
                 break;
         }
         // The third child waits for a later permit as this source's one waiter.
+        await fixture.DrainAsync(stop.Token);
         var first = fixture.Queue.GetStatus();
         Assert.Equal(2UL, first.QueuedApplicationJobs);
         Assert.Equal(0UL, first.ReservedSupplyPermits);
         Assert.Equal(1UL, first.CapacityWaiters);
         Assert.NotNull(fixture.Node._pendingRawMulticast);
-        Assert.Null(fixture.Node._reservedRawApplicationAdmission);
 
         stop.Cancel();
         Assert.Equal(0UL, fixture.Queue.GetStatus().CapacityWaiters);
         Assert.Equal(2, DrainAndDisposeAllApplicationRecords(fixture.Node));
         Assert.Equal(0UL, fixture.Queue.GetStatus().PermitsInUse);
 
-        // The handed-over permit admits the last child. The rotation tops its
+        // The granted permit admits the last child. The rotation tops its
         // budget up to two; the unclaimed permit returns when the socket is empty.
-        fixture.Node._reservedRawApplicationAdmission = await fixture.Queue.AcquireAsync(
+        var full = await fixture.Queue.AcquireBatchAsync(
+            capacity,
             CancellationToken.None,
             ZLinkApplicationJobOrigin.Remote
         );
+        await fixture.DrainAsync(CancellationToken.None);
+        Assert.Equal(1UL, fixture.Queue.GetStatus().CapacityWaiters);
+        full.Claim()!.Dispose();
+        full.Dispose();
         await fixture.DrainAsync(CancellationToken.None);
         var last = fixture.Queue.GetStatus();
         Assert.Equal(1UL, last.QueuedApplicationJobs);
@@ -639,7 +647,7 @@ public sealed class MeshPermitHandoffTests
     }
 
     private static void Drain(ZLinkManagedMeshNode node, CancellationToken stop) =>
-        node.DrainRawSocket(stop);
+        node.DrainRawSocket(readable: true, stop);
 
     private static void AddAdmittedPeer(
         ZLinkManagedMeshNode node,

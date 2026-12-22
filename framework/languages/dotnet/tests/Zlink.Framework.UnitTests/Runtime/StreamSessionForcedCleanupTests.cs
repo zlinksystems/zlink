@@ -1445,7 +1445,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         time.Advance(TimeSpan.FromSeconds(5) - TimeSpan.FromSeconds(1));
         session.EnqueueConnected("tcp://duplicate-local", "duplicate-remote");
         time.Advance(TimeSpan.FromSeconds(1));
-        await session.AdvanceLivenessAsync(time.GetTimestamp(), confirmExpiry: true);
+        await session.AdvanceLivenessAsync(time.GetTimestamp());
         await socket.DisconnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
         AssertHeartbeatTimeoutFrame(socket.SentFrames.Last());
     }
@@ -1508,8 +1508,8 @@ public sealed partial class StreamSessionForcedCleanupTests
         {
             time.Advance(elapsed);
             var timestamp = time.GetTimestamp();
-            await early.AdvanceLivenessAsync(timestamp, confirmExpiry: true);
-            await late.AdvanceLivenessAsync(timestamp, confirmExpiry: true);
+            await early.AdvanceLivenessAsync(timestamp);
+            await late.AdvanceLivenessAsync(timestamp);
         }
 
         ValueTask<ZLinkStreamSessionRuntime> CreateSessionAsync(
@@ -4919,6 +4919,9 @@ public sealed partial class StreamSessionForcedCleanupTests
         private readonly ZLinkProcessExecutionPool.ReceiveSource _source =
             ZLinkProcessExecutionPool.CreateReceiveSource();
 
+        // The native registration reports no ordinary data during a permit wait.
+        private bool IsReadable => !_source.AwaitsPermit && isReadable();
+
         public async ValueTask<ZLinkBackendSocketReadiness> WaitAsync(
             TimeSpan timeout,
             CancellationToken cancellationToken
@@ -4926,11 +4929,9 @@ public sealed partial class StreamSessionForcedCleanupTests
         {
             _source.SetCancellationToken(cancellationToken);
             onWaitStarted?.Invoke();
-            await _source
-                .WaitAsync([], isReadable() ? TimeSpan.Zero : timeout)
-                .ConfigureAwait(false);
+            await _source.WaitAsync([], IsReadable ? TimeSpan.Zero : timeout).ConfigureAwait(false);
             onReceiveTurn?.Invoke();
-            return isReadable()
+            return IsReadable
                 ? ZLinkBackendSocketReadiness.Readable
                 : ZLinkBackendSocketReadiness.None;
         }
@@ -4939,8 +4940,13 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         public void Wake() => _source.Wake();
 
-        public ValueTask WaitForWakeAsync(CancellationToken cancellationToken) =>
-            _source.WaitForWakeAsync(cancellationToken);
+        public bool TryTakeBudget(
+            bool readable,
+            ZLinkApplicationJobQueue queue,
+            int maximum,
+            CancellationToken cancellationToken,
+            out ZLinkApplicationJobQueueReservation budget
+        ) => _source.TryTakeBudget(readable, queue, maximum, cancellationToken, out budget);
 
         public ValueTask DisposeAsync() => _source.DisposeAsync();
     }
