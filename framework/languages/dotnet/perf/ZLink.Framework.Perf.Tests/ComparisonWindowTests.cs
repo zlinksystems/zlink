@@ -46,8 +46,12 @@ public sealed class ComparisonWindowTests
     {
         var requests = CreateRequests(1);
         var sequences = new ulong[1];
-        var firstIssued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondIssued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstIssued = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var secondIssued = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var replies = new ConcurrentQueue<TaskCompletionSource<byte[]>>();
         var issued = new ConcurrentQueue<global::EchoRequest>();
         var count = 0;
@@ -91,8 +95,7 @@ public sealed class ComparisonWindowTests
         );
 
         await firstIssued.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        var advanced =
-            await Task.WhenAny(secondIssued.Task, Task.Delay(200)) == secondIssued.Task;
+        var advanced = await Task.WhenAny(secondIssued.Task, Task.Delay(200)) == secondIssued.Task;
         Assert.True(advanced, "Binding request waited for reply after admission.");
         Assert.Equal(new[] { "1", "2" }, issued.Select(r => r.Sequence).OrderBy(s => s).ToArray());
         // Abort via reply failure so the paused admission exits promptly with the first error.
@@ -108,9 +111,15 @@ public sealed class ComparisonWindowTests
     {
         var requests = CreateRequests(1);
         var sequences = new ulong[1];
-        var admission = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var firstIssued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondIssued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var admission = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var firstIssued = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var secondIssued = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var count = 0;
         var now = Stopwatch.GetTimestamp();
         var end = now + Stopwatch.Frequency * 5;
@@ -169,10 +178,18 @@ public sealed class ComparisonWindowTests
         var req3Ready = new TaskCompletionSource<global::EchoRequest>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var reply1 = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var reply2 = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var reply3 = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var blockThird = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply1 = new TaskCompletionSource<byte[]>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var reply2 = new TaskCompletionSource<byte[]>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var reply3 = new TaskCompletionSource<byte[]>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var blockThird = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var count = 0;
         var now = Stopwatch.GetTimestamp();
         var end = now + Stopwatch.Frequency * 5;
@@ -227,8 +244,12 @@ public sealed class ComparisonWindowTests
     {
         var requests = CreateRequests(1);
         var sequences = new ulong[1];
-        var withheldIssued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var withheldIssued = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var release = new TaskCompletionSource<byte[]>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var count = 0;
         var now = Stopwatch.GetTimestamp();
         var end = now + Stopwatch.Frequency / 5; // 200ms window
@@ -326,7 +347,9 @@ public sealed class ComparisonWindowTests
     {
         var requests = CreateRequests(1);
         var sequences = new ulong[1];
-        var reply = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<byte[]>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var issued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var now = Stopwatch.GetTimestamp();
         var end = now + Stopwatch.Frequency * 5;
@@ -365,8 +388,12 @@ public sealed class ComparisonWindowTests
         var firstAdmission = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var firstIssued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondIssued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstIssued = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var secondIssued = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var count = 0;
         var now = Stopwatch.GetTimestamp();
         var end = now + Stopwatch.Frequency / 4; // 250ms window

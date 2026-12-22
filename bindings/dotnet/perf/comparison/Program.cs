@@ -200,6 +200,7 @@ internal record EchoIdentity(
     public string CellId { get; init; } = CellId;
     public string ResetSeq { get; set; } = ResetSeq;
     public string Phase { get; set; } = Phase;
+
     [JsonRequired]
     public int ClientId { get; init; } = ClientId;
     public string Sequence { get; set; } = Sequence;
@@ -343,15 +344,7 @@ internal static class Comparison
         string cellId,
         int clientId,
         string payload
-    ) =>
-        new(
-            Identity(runId, cellId, "warmup", clientId, 0),
-            "0",
-            ClockDomain,
-            null,
-            null,
-            payload
-        );
+    ) => new(Identity(runId, cellId, "warmup", clientId, 0), "0", ClockDomain, null, null, payload);
 
     internal static void SetPhase(EchoRequest request, string phase)
     {
