@@ -13,6 +13,8 @@ export interface FrameworkJsonParseOptions {
 }
 
 interface JsonPrimitiveBrands {
+  /** False only when none of the checks below can be true; they may be costly for other objects. */
+  isBoxedPrimitive(value: object): boolean;
   isNumberObject(value: object): boolean;
   isStringObject(value: object): boolean;
   isBooleanObject(value: object): boolean;
@@ -22,7 +24,15 @@ const booleanValueOf = Boolean.prototype.valueOf;
 const apply = Reflect.apply;
 const numberValueOf = Number.prototype.valueOf;
 const stringValueOf = String.prototype.valueOf;
+const objectToString = Object.prototype.toString;
 const browserPrimitiveBrands: JsonPrimitiveBrands = {
+  // Without a toStringTag the tag comes from the internal slot, in every realm. An object that has
+  // one could hide its slot, so it goes on to the valueOf checks, which throw for other objects.
+  isBoxedPrimitive: (value) => {
+    if (Symbol.toStringTag in value) return true;
+    const tag = apply(objectToString, value, []) as string;
+    return tag === '[object Number]' || tag === '[object String]' || tag === '[object Boolean]';
+  },
   isNumberObject: (value) => {
     try {
       apply(numberValueOf, value, []);
@@ -275,6 +285,7 @@ const isRawJson = (
 
 function unboxJsonPrimitive(value: unknown, primitiveBrands: JsonPrimitiveBrands): unknown {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+  if (!primitiveBrands.isBoxedPrimitive(value)) return value;
   if (primitiveBrands.isNumberObject(value)) return +(value as unknown as number);
   if (primitiveBrands.isStringObject(value)) return String(value);
   if (primitiveBrands.isBooleanObject(value)) return apply(booleanValueOf, value, []);
@@ -398,6 +409,8 @@ function checkDecimalInteger(value: unknown, signed: boolean): string | undefine
   if (typeof value !== 'string' || !DECIMAL_INTEGER_PATTERN.test(value)) {
     return signed ? 'a canonical int64 decimal string' : 'a canonical uint64 decimal string';
   }
+  // Up to 18 characters every value is in range, so only its sign matters.
+  if (value.length <= 18 && (signed || !value.startsWith('-'))) return undefined;
   const parsed = BigInt(value);
   const minimum = signed ? SIGNED_64_MIN : 0n;
   const maximum = signed ? (1n << 63n) - 1n : UNSIGNED_64_MAX;

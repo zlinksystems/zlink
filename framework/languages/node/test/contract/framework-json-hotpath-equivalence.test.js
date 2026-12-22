@@ -916,6 +916,71 @@ test('schema errors name bracketed and empty property names like any other prope
   assert.equal(nodeJson.stringifyFrameworkJsonV1({ a: { '': undefined } }, nested), '{"a":{}}');
 });
 
+test('the browser stringifier unboxes primitives of every realm and leaves plain objects alone', () => {
+  const vm = require('node:vm');
+  const number = { type: 'number' };
+  const string = { type: 'string' };
+  const boolean = { type: 'boolean' };
+  const tagged = Object.assign(new Number(4), { [Symbol.toStringTag]: 'Other' });
+  const vectors = [
+    [new Number(1), number, '1'],
+    [vm.runInNewContext('new Number(2)'), number, '2'],
+    [vm.runInNewContext("new String('s')"), string, '"s"'],
+    [vm.runInNewContext('new Boolean(false)'), boolean, 'false'],
+    [tagged, number, '4']
+  ];
+  for (const [value, schema, expected] of vectors) {
+    assert.equal(wireJson.stringifyFrameworkJsonV1(value, schema), expected);
+  }
+  const record = { type: 'record', values: { type: 'int32' } };
+  const lookalike = { [Symbol.toStringTag]: 'Number', a: 1 };
+  assert.equal(wireJson.stringifyFrameworkJsonV1(lookalike, record), '{"a":1}');
+
+  // Plain objects are the common case: none of the throwing valueOf checks may run for them.
+  const valueOf = Number.prototype.valueOf;
+  let calls = 0;
+  const source = require('node:fs').readFileSync(
+    require.resolve('../../packages/stream-wire/dist/internal/framework-json-v1'),
+    'utf8'
+  );
+  const loaded = { exports: {} };
+  try {
+    Number.prototype.valueOf = function () {
+      calls++;
+      return valueOf.call(this);
+    };
+    new Function('exports', 'require', 'module', source)(loaded.exports, require, loaded);
+  } finally {
+    Number.prototype.valueOf = valueOf;
+  }
+  const items = { type: 'array', items: record };
+  assert.equal(loaded.exports.stringifyFrameworkJsonV1([{ a: 1 }, { a: 2 }], items), '[{"a":1},{"a":2}]');
+  assert.equal(calls, 0);
+  loaded.exports.stringifyFrameworkJsonV1(new Number(3), number);
+  assert.equal(calls, 1);
+});
+
+test('64-bit decimals keep their range and sign rules at every length', () => {
+  const check = (type, text) => {
+    try {
+      return wireJson.stringifyFrameworkJsonV1(text, { type }) === JSON.stringify(text);
+    } catch (error) {
+      assert.ok(error instanceof TypeError);
+      return false;
+    }
+  };
+  for (const text of ['0', '7', '999999999999999999', '9223372036854775807']) {
+    assert.equal(check('int64', text), true, text);
+    assert.equal(check('uint64', text), true, text);
+  }
+  assert.equal(check('uint64', '18446744073709551615'), true);
+  assert.equal(check('uint64', '18446744073709551616'), false);
+  assert.equal(check('uint64', '-1'), false);
+  assert.equal(check('int64', '-9223372036854775808'), true);
+  assert.equal(check('int64', '-9223372036854775809'), false);
+  assert.equal(check('int64', '9223372036854775808'), false);
+});
+
 test('bytes are encoded without calling Buffer.toJSON unless a replacer observes it', () => {
   const bytes = Buffer.from([1, 2, 3]);
   let calls = 0;
