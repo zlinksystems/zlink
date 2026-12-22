@@ -26,6 +26,7 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Future;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -200,24 +201,21 @@ final class ZLinkChannelHandlerInvoker {
                             request,
                             beforeHandler,
                             null);
-            if (isCompletedExactFuture(stage)) {
-                CompletableFuture<Object> completed = (CompletableFuture<Object>) stage;
-                if (completed.isCompletedExceptionally()) {
-                    return (CompletionStage<ZLinkFrameworkMultipartView>)
-                            (CompletionStage<?>) completed;
-                }
-                try {
-                    return CompletableFuture.completedFuture(
-                            ZLinkMessagePayloads.retained(
-                                    serializer, completed.resultNow(), registration.replyType()));
-                } catch (RuntimeException | Error failure) {
-                    return CompletableFuture.failedFuture(failure);
-                }
+            if (!isSucceededExactFuture(stage)) {
+                return stage.thenApply(
+                        reply ->
+                                ZLinkMessagePayloads.retained(
+                                        serializer, reply, registration.replyType()));
             }
-            return stage.thenApply(
-                    reply ->
-                            ZLinkMessagePayloads.retained(
-                                    serializer, reply, registration.replyType()));
+            try {
+                return CompletableFuture.completedFuture(
+                        ZLinkMessagePayloads.retained(
+                                serializer,
+                                stage.toCompletableFuture().resultNow(),
+                                registration.replyType()));
+            } catch (Throwable failure) {
+                return CompletableFuture.failedFuture(failure);
+            }
         } catch (RuntimeException ex) {
             return CompletableFuture.failedFuture(ex);
         }
@@ -476,7 +474,7 @@ final class ZLinkChannelHandlerInvoker {
                 stage =
                         invokeHandlerCore(
                                 handler, invocation, message, context, beforeHandler, mapper);
-                if (!isCompletedExactFuture(stage)) {
+                if (!isSucceededExactFuture(stage)) {
                     return stage.whenComplete(
                             (ignored, failure) ->
                                     ZLinkHandlerInstanceOwner.closeSingle(activation, handler));
@@ -489,14 +487,6 @@ final class ZLinkChannelHandlerInvoker {
                 ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
                 return stage;
             } catch (Throwable closeFailure) {
-                CompletableFuture<T> cf = (CompletableFuture<T>) stage;
-                if (cf.isCompletedExceptionally()) {
-                    Throwable primary = cf.exceptionNow();
-                    if (primary != closeFailure) {
-                        primary.addSuppressed(closeFailure);
-                    }
-                    return cf;
-                }
                 return CompletableFuture.failedFuture(closeFailure);
             }
         }
@@ -556,10 +546,14 @@ final class ZLinkChannelHandlerInvoker {
         }
     }
 
-    private static boolean isCompletedExactFuture(CompletionStage<?> stage) {
-        return stage != null
-                && stage.getClass() == CompletableFuture.class
-                && ((CompletableFuture<?>) stage).isDone();
+    /**
+     * Whether the value can be consumed in place instead of through a dependent stage. Failed and
+     * cancelled futures are excluded: only {@link CompletableFuture} knows how it wraps their
+     * exception for a dependent stage.
+     */
+    static boolean isSucceededExactFuture(CompletionStage<?> stage) {
+        return stage.getClass() == CompletableFuture.class
+                && ((CompletableFuture<?>) stage).state() == Future.State.SUCCESS;
     }
 
     private static <T> CompletionStage<T> invokeHandlerCore(

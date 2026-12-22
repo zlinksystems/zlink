@@ -4,6 +4,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -104,7 +105,7 @@ class KotlinInvocationContextElementTest {
     }
 
     @Test
-    fun `empty context capture returns dispatcher without allocating thread context element`() {
+    fun `empty context capture shares one element that installs the empty state`() {
         val jfrFile = java.nio.file.Files.createTempFile("zlink-coro-ctx-", ".jfr")
         var elementAllocations = 0L
         var capturedUnconfined: kotlin.coroutines.CoroutineContext? = null
@@ -153,10 +154,17 @@ class KotlinInvocationContextElementTest {
             elementAllocations,
             "empty context capture must not allocate InvocationContextElement or InvocationState",
         )
-        assertSame(Dispatchers.Unconfined, capturedUnconfined)
+        val unconfined = checkNotNull(capturedUnconfined)
+        val default = ZLinkCoroutineInvocationContext.capture(Dispatchers.Default)
+        assertSame(Dispatchers.Unconfined, unconfined[ContinuationInterceptor])
+        assertSame(Dispatchers.Default, default[ContinuationInterceptor])
         assertSame(
-            Dispatchers.Default,
-            ZLinkCoroutineInvocationContext.capture(Dispatchers.Default),
+            unconfined.minusKey(ContinuationInterceptor),
+            default.minusKey(ContinuationInterceptor),
+        )
+        assertTrue(
+            unconfined.minusKey(ContinuationInterceptor)
+                is kotlinx.coroutines.ThreadContextElement<*>
         )
     }
 

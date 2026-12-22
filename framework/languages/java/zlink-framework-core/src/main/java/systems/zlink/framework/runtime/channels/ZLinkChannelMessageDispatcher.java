@@ -22,7 +22,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
@@ -104,37 +103,10 @@ final class ZLinkChannelMessageDispatcher {
     int flushClientServerBatch(
             String channelName,
             java.util.List<ZLinkApplicationExecutionScheduler.ChannelRecord> batch) {
-        if (batch.isEmpty()) {
-            return 0;
-        }
-        ZLinkApplicationExecutionScheduler.Owner owner = registry.clientServerQueue(channelName);
-        if (owner == null) {
-            Throwable rejectedFailure = null;
-            try {
-                for (int i = 0; i < batch.size(); i++) {
-                    try {
-                        rejectStagedClientServer(channelName, batch.get(i));
-                    } catch (RuntimeException | Error failure) {
-                        if (rejectedFailure == null) {
-                            rejectedFailure = failure;
-                        } else {
-                            rejectedFailure.addSuppressed(failure);
-                        }
-                    }
-                }
-            } finally {
-                batch.clear();
-            }
-            if (rejectedFailure instanceof RuntimeException runtime) {
-                throw runtime;
-            }
-            if (rejectedFailure instanceof Error error) {
-                throw error;
-            }
-            return 0;
-        }
         return registry.flushClientServerBatch(
-                owner, batch, record -> rejectStagedClientServer(channelName, record));
+                registry.clientServerQueue(channelName),
+                batch,
+                record -> rejectStagedClientServer(channelName, record));
     }
 
     private void rejectStagedClientServer(
@@ -528,18 +500,9 @@ final class ZLinkChannelMessageDispatcher {
                 } catch (RuntimeException error) {
                     stage = CompletableFuture.failedFuture(error);
                 }
-                if (isCompletedExactFuture(stage)) {
-                    CompletableFuture<Void> cf = (CompletableFuture<Void>) stage;
-                    Throwable error =
-                            switch (cf.state()) {
-                                case SUCCESS -> null;
-                                case FAILED -> cf.exceptionNow();
-                                case CANCELLED -> new CancellationException();
-                                default ->
-                                        throw new AssertionError("unexpected state: " + cf.state());
-                            };
+                if (ZLinkChannelHandlerInvoker.isSucceededExactFuture(stage)) {
                     try {
-                        finishClientServerSend(packetName, channelName, error);
+                        finishClientServerSend(packetName, channelName, null);
                         return COMPLETED;
                     } catch (Throwable failure) {
                         return CompletableFuture.failedFuture(failure);
@@ -603,24 +566,7 @@ final class ZLinkChannelMessageDispatcher {
             } catch (RuntimeException error) {
                 stage = CompletableFuture.failedFuture(error);
             }
-            if (isCompletedExactFuture(stage)) {
-                CompletableFuture<
-                                systems.zlink.framework.runtime.internal.service
-                                        .ZLinkFrameworkMultipartView>
-                        cf =
-                                (CompletableFuture<
-                                                systems.zlink.framework.runtime.internal.service
-                                                        .ZLinkFrameworkMultipartView>)
-                                        stage;
-                systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView reply =
-                        null;
-                Throwable error = null;
-                switch (cf.state()) {
-                    case SUCCESS -> reply = cf.resultNow();
-                    case FAILED -> error = cf.exceptionNow();
-                    case CANCELLED -> error = new CancellationException();
-                    default -> throw new AssertionError("unexpected state: " + cf.state());
-                }
+            if (ZLinkChannelHandlerInvoker.isSucceededExactFuture(stage)) {
                 try {
                     finishClientServerRequest(
                             record,
@@ -630,8 +576,8 @@ final class ZLinkChannelMessageDispatcher {
                             senderRidObj,
                             packetName,
                             channelName,
-                            reply,
-                            error);
+                            stage.toCompletableFuture().resultNow(),
+                            null);
                     return COMPLETED;
                 } catch (Throwable failure) {
                     return CompletableFuture.failedFuture(failure);
@@ -781,12 +727,6 @@ final class ZLinkChannelMessageDispatcher {
             current = current.getCause();
         }
         return false;
-    }
-
-    private static boolean isCompletedExactFuture(CompletionStage<?> stage) {
-        return stage != null
-                && stage.getClass() == CompletableFuture.class
-                && ((CompletableFuture<?>) stage).isDone();
     }
 
     private void finishClientServerSend(String packetName, String channelName, Throwable error) {

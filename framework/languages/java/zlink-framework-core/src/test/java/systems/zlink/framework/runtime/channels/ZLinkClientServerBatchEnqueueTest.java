@@ -2,13 +2,22 @@ package systems.zlink.framework.runtime.channels;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
+import systems.zlink.contracts.messaging.ReceivedTesting;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
+import systems.zlink.internal.ContractAccess;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -214,6 +223,69 @@ final class ZLinkClientServerBatchEnqueueTest {
             assertEquals(0L, queue.snapshot().permitsInUse());
             barrier.get(2, TimeUnit.SECONDS);
             assertTrue(barrier.isDone());
+        }
+    }
+
+    @ParameterizedTest(name = "channel registered: {0}")
+    @ValueSource(booleans = {true, false})
+    void rejectedBatchReleasesEveryRecordWhenAllFailWithTheSameException(boolean registered)
+            throws Exception {
+        var executor = new RecordingExecutor();
+        var registry = new ZLinkChannelDispatchRegistry(executor, executor, 1);
+        if (registered) {
+            registry.registerClientServer("orders", java.util.Map.of(), java.util.Map.of());
+            registry.clientServerQueue("orders").sealClosingAdmission();
+        }
+        var shared = new IllegalStateException("reply-boom");
+        var dispatcher =
+                new ZLinkChannelMessageDispatcher(
+                        registry,
+                        null,
+                        null,
+                        null,
+                        channel -> {
+                            throw shared;
+                        },
+                        null);
+        var drains = new ZLinkMeshDrainCoordinator(List.of("channels"));
+
+        try (var queue =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(3),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, 1))) {
+            var received = new ArrayList<Received>();
+            var batch = new ArrayList<ZLinkApplicationExecutionScheduler.ChannelRecord>();
+            for (int i = 0; i < 3; i++) {
+                assertTrue(drains.tryAcquire("channels"));
+                var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+                var current = new Received();
+                ContractAccess.receivedPopulateRoutedSinglePart(
+                        current,
+                        RoutingId.from("client").toBytes(),
+                        Message.from("x"),
+                        0L,
+                        false,
+                        null,
+                        null);
+                received.add(current);
+                batch.add(
+                        new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                                current, permit, drains, "channels", executor, r -> DONE, null));
+            }
+            var barrier = drains.sealAndAwaitZero("channels").toCompletableFuture();
+
+            var thrown =
+                    assertThrows(
+                            RuntimeException.class,
+                            () -> dispatcher.flushClientServerBatch("orders", batch));
+
+            assertEquals(0L, queue.snapshot().permitsInUse(), "permits");
+            assertTrue(barrier.isDone(), "drain claims");
+            for (var current : received) assertTrue(ReceivedTesting.isClosed(current));
+            assertTrue(batch.isEmpty());
+            assertSame(shared, thrown);
+            assertEquals(0, shared.getSuppressed().length);
         }
     }
 }
