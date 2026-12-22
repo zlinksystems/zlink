@@ -93,6 +93,7 @@ import {
   projectCapacity as projectCapacityCounters,
   readCapacity
 } from './capacity-counters';
+import { sameCapacity } from './placement-capacity';
 import { StoreBatchBoundError, validateStoreWriteRequest } from './provider-store-input';
 import { conditionFor, readStoreCounter } from './provider-write-request';
 import {
@@ -1281,7 +1282,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           return { kind: 'conflict' };
         }
       }
-      if (!sameCapacityVector(sourceCapacity, request.capacity)) {
+      if (!sameCapacity(sourceCapacity, request.capacity)) {
         await this.abortAggregateStaging(fence, signal);
         return { kind: 'conflict' };
       }
@@ -4063,7 +4064,13 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       return authoritySnapshot(record.snapshot, publicVersion, storeNow);
     }
     if (aggregate.state !== 'committed') {
-      return authoritySnapshot(record.snapshot, publicVersion, storeNow);
+      return {
+        ...authoritySnapshot(record.snapshot, publicVersion, storeNow),
+        aggregateMarker: {
+          aggregateId: marker.aggregateId,
+          aggregateGeneration: marker.aggregateGeneration
+        }
+      };
     }
     const fence = aggregateFence(aggregateId(marker.aggregateId), marker.aggregateGeneration);
     let payload: Uint8Array;
@@ -5482,16 +5489,6 @@ function cloneCapacity(value: ZLinkCapacityVector): ZLinkCapacityVector {
     spots: value.spots,
     spotType: value.spotType === undefined ? undefined : { ...value.spotType }
   };
-}
-
-function sameCapacityVector(left: ZLinkCapacityVector, right: ZLinkCapacityVector): boolean {
-  return (
-    left.actors === right.actors &&
-    left.spots === right.spots &&
-    left.spotType?.objectKind === right.spotType?.objectKind &&
-    left.spotType?.stableType === right.spotType?.stableType &&
-    left.spotType?.count === right.spotType?.count
-  );
 }
 
 function sameCreationTarget(
