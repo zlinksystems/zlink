@@ -917,7 +917,7 @@ It creates no separate executable, CLI scenario, result or second completion cou
 Its question, roles, per-language public calls, completion, Store and null conditions all refer to
 that same §10.7 cell.
 
-The warmup of `stream-clientserver-comparison` is long enough that a longer one no longer changes the throughput. With 2 seconds, the .NET, Java, and Kotlin
+Keep the warmup of `stream-clientserver-comparison` long enough that a longer one would no longer change the throughput. With 2 seconds, the .NET, Java, and Kotlin
 Frameworks were still being compiled: their throughput rose 1.4 to 1.8 times by 12 seconds, while the binding hardly
 changed. A short warmup would mix that cost into the ratio. All five languages and both measurements use the same value.
 
@@ -948,7 +948,8 @@ layer with the effect of using more threads.
 - **With `workers`, the C++ source also decodes and validates replies on as many threads as it has CPUs.** One thread that
   submitted messages and validated replies would fill up. Submitting stays on one thread. The result records
   `sourceWorkers` (0 for `receive-thread` and for send). The sources of the other languages are the same in both
-  structures.
+  structures. The Java and Kotlin sources need no split: their binding already completes replies on a thread other than
+  the one that submits.
 - **The target moves from warmup to measured only after it has handled every message it received.** No message of one
   phase is validated by the rules of the next or counted in it.
 
