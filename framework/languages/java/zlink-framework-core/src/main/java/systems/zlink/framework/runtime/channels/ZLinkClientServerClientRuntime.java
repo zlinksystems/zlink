@@ -475,10 +475,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         ImmediateRequestState<TReply> caller =
                 new ImmediateRequestState<>(
                         decoder, metric, startedNanos, nanoTime, ambientFlow, terminalHook);
-        if (!(bindingReply instanceof CompletableFuture<?> future
-                && caller.forwardOwnedWaiter(future))) {
-            ZLinkCompletionBridge.forwardCancellation(caller, bindingReply);
-        }
+        caller.forwardBindingReply(bindingReply);
         bindingReply.whenComplete(caller);
         return ZLinkRequestStages.observeImmediatelyAdmitted(
                 ZLinkSerialExecutionQueue.manageCurrent(caller));
@@ -510,6 +507,13 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             this.nanoTime = nanoTime;
             this.ambientFlow = ambientFlow;
             this.terminalHook = terminalHook;
+        }
+
+        private void forwardBindingReply(CompletionStage<?> bindingReply) {
+            if (!(bindingReply instanceof CompletableFuture<?> future
+                    && forwardOwnedWaiter(future))) {
+                ZLinkCompletionBridge.forwardCancellation(this, bindingReply);
+            }
         }
 
         @Override
