@@ -500,7 +500,7 @@ public sealed class StandaloneActorRelocationRuntimeTests
                     async _ =>
                     {
                         using var invocation = ZLinkApplicationJobQueueInvocation.Enter(permit!);
-                        await ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
+                        ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
                         maxActive = Math.Max(maxActive, Interlocked.Increment(ref active));
                         order.Enqueue(index + 1);
                         started[index].SetResult();

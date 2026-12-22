@@ -50,9 +50,7 @@ public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOut
                     ZLinkApplicationJobOrigin.Remote
                 );
                 Assert.True(acquire.IsCompletedSuccessfully);
-                var release = acquire.GetAwaiter().GetResult().ReleaseForHandlerStartAsync();
-                Assert.True(release.IsCompletedSuccessfully);
-                release.GetAwaiter().GetResult();
+                acquire.GetAwaiter().GetResult().Dispose();
             }
         }
     }
@@ -69,23 +67,17 @@ public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOut
         );
 
         var lane = GetQueueLane(queue);
-        var turn = await lane.RunAsync(() =>
+        var releasedInsideTurn = await lane.RunAsync(() =>
         {
             Assert.True(lane.IsOnLane);
-            var release = lease.ReleaseForHandlerStartAsync();
-            return (Release: release, Completed: release.IsCompleted, Released: lease.IsReleased);
+            using var scope = ZLinkApplicationJobQueueInvocation.Enter(lease);
+            ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
+            return lease.IsReleased;
         });
 
-        var failure = await Record.ExceptionAsync(async () => await turn.Release);
-        var permitsInUse = queue.GetStatus().PermitsInUse;
-        output.WriteLine(
-            $"Inside turn: completed={turn.Completed}, released={turn.Released}. "
-                + $"After turn: permits in use={permitsInUse}, completion error={failure}"
-        );
-        Assert.Null(failure);
-        Assert.False(turn.Completed);
-        Assert.False(turn.Released);
-        Assert.Equal(0UL, permitsInUse);
+        Assert.False(releasedInsideTurn);
+        Assert.True(lease.IsReleased);
+        Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_lane")]
@@ -143,13 +135,9 @@ public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOut
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void UncontendedPermitAcquisitionAddsNoAllocationBeyondLaneAndLease(
-        bool batch,
-        bool cancellable
-    )
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UncontendedPermitAcquisitionAddsNoAllocationBeyondLaneAndLease(bool cancellable)
     {
         const int iterations = 1000;
         using var cancellation = new CancellationTokenSource();
@@ -181,10 +169,7 @@ public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOut
         var baseline = PerCallAllocation.MinWindow(
             index =>
             {
-                if (batch)
-                    Assert.True(lane.TryRunSynchronously(static _ => true, 0, out _));
-                else
-                    Assert.True(lane.RunAsync(static () => true).GetAwaiter().GetResult());
+                Assert.True(lane.TryRunSynchronously(static _ => true, 0, out _));
                 leases[index] = new ZLinkApplicationJobQueueLease(
                     queue,
                     ZLinkApplicationJobOrigin.Remote
@@ -195,26 +180,18 @@ public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOut
             afterWindow: ReleaseWindow
         );
         output.WriteLine(
-            $"batch={batch}, cancellable={cancellable}, acquire={actual}B, baseline={baseline}B, excess={actual - baseline}B/window"
+            $"cancellable={cancellable}, acquire={actual}B, baseline={baseline}B, excess={actual - baseline}B/window"
         );
         Assert.True(
             actual == baseline,
             $"acquire={actual}B, lane + lease baseline={baseline}B, excess={actual - baseline}B/window"
         );
 
-        ZLinkApplicationJobQueueLease Acquire()
-        {
-            if (!batch)
-                return queue
-                    .TryAcquireAsync(ZLinkApplicationJobOrigin.Remote)
-                    .GetAwaiter()
-                    .GetResult()!;
-            var reservation = queue
-                .AcquireBatchAsync(1, cancellationToken, ZLinkApplicationJobOrigin.Remote)
+        ZLinkApplicationJobQueueLease Acquire() =>
+            queue
+                .AcquireAsync(cancellationToken, ZLinkApplicationJobOrigin.Remote)
                 .GetAwaiter()
                 .GetResult();
-            return reservation.Claim()!;
-        }
     }
 
     [Fact]
@@ -379,16 +356,12 @@ public sealed class ApplicationJobQueueTests
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
-    public async Task ReceiveRotation_ReservesAvailableCountAndLeasesAtClaim(int capacity)
+    public void ReceiveRotation_ReservesAvailableCountAndLeasesAtClaim(int capacity)
     {
         using var queue = new ZLinkApplicationJobQueue(
             new(ZLinkApplicationJobQueueProfile.Balanced, (ulong)capacity, 1, (ulong)capacity)
         );
-        var reservation = await queue.AcquireBatchAsync(
-            ZLinkReceiveBatchBudget.MaximumRecords,
-            CancellationToken.None,
-            ZLinkApplicationJobOrigin.Remote
-        );
+        var reservation = queue.Reserve(ZLinkReceiveBatchBudget.MaximumRecords);
         Assert.Equal(capacity, reservation.Count);
         Assert.Equal((ulong)capacity, queue.GetStatus().ReservedSupplyPermits);
         using var claimed = reservation.Claim()!;
@@ -399,7 +372,7 @@ public sealed class ApplicationJobQueueTests
         reservation.Dispose();
         Assert.Equal(0UL, queue.GetStatus().ReservedSupplyPermits);
         Assert.Equal(1UL, queue.GetStatus().PermitsInUse);
-        await claimed.ReleaseForHandlerStartAsync();
+        claimed.Dispose();
         Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
     }
 
@@ -409,23 +382,15 @@ public sealed class ApplicationJobQueueTests
         using var queue = new ZLinkApplicationJobQueue(
             new(ZLinkApplicationJobQueueProfile.Balanced, 3, 1, 3)
         );
-        var held = await queue.AcquireBatchAsync(
-            3,
-            CancellationToken.None,
-            ZLinkApplicationJobOrigin.Remote
-        );
-        var first = queue.AcquireBatchAsync(
-            2,
-            CancellationToken.None,
-            ZLinkApplicationJobOrigin.Remote
-        );
+        var held = queue.Reserve(3);
+        var first = PermitWaiter.Join(queue, 2);
         var second = queue.AcquireAsync(CancellationToken.None, ZLinkApplicationJobOrigin.Local);
         Assert.False(first.IsCompleted);
         Assert.False(second.IsCompleted);
         Assert.Equal(2UL, queue.GetStatus().CapacityWaiters);
         Assert.Equal(0, queue.TryReserveBatch(3));
         held.Dispose();
-        var granted = await first;
+        var granted = await first.WaitAsync(TestTimeouts.Hang);
         using var single = await second;
         Assert.Equal(2, granted.Count);
         Assert.Equal(3UL, queue.GetStatus().PermitsInUse);
@@ -450,20 +415,8 @@ public sealed class ApplicationJobQueueTests
             ZLinkApplicationJobOrigin.Remote
         );
         using var stop = new CancellationTokenSource();
-        var first = queue
-            .AcquireBatchAsync(
-                ZLinkReceiveBatchBudget.MaximumRecords,
-                stop.Token,
-                ZLinkApplicationJobOrigin.Remote
-            )
-            .AsTask();
-        var second = queue
-            .AcquireBatchAsync(
-                ZLinkReceiveBatchBudget.MaximumRecords,
-                stop.Token,
-                ZLinkApplicationJobOrigin.Remote
-            )
-            .AsTask();
+        var first = PermitWaiter.Join(queue, ZLinkReceiveBatchBudget.MaximumRecords, stop.Token);
+        var second = PermitWaiter.Join(queue, ZLinkReceiveBatchBudget.MaximumRecords, stop.Token);
         Assert.Equal(2UL, queue.GetStatus().CapacityWaiters);
         Assert.False(first.IsCompleted);
         Assert.False(second.IsCompleted);
@@ -693,12 +646,12 @@ public sealed class ApplicationJobQueueTests
         Assert.Equal(1UL, queue.GetStatus().PermitsInUse);
         Assert.Equal(2UL, queue.GetStatus().CapacityWaiters);
 
-        await first.ReleaseForHandlerStartAsync();
+        first.Dispose();
         using var second = await secondTask.WaitAsync(TimeSpan.FromSeconds(1));
         Assert.False(thirdTask.IsCompleted);
         Assert.Equal(1UL, queue.GetStatus().PermitsInUse);
 
-        await second.ReleaseForHandlerStartAsync();
+        second.Dispose();
         using var third = await thirdTask.WaitAsync(TimeSpan.FromSeconds(1));
         Assert.Equal(1UL, queue.GetStatus().PermitsInUse);
     }
@@ -722,10 +675,10 @@ public sealed class ApplicationJobQueueTests
         Assert.Equal(1UL, queue.GetStatus().QueuedApplicationJobs);
         Assert.Equal(2, applied.Count);
 
-        await leases[0].ReleaseForHandlerStartAsync();
+        leases[0].Dispose();
         Assert.Equal(ZLinkApplicationJobQueuePressureState.Paused, queue.GetStatus().PressureState);
         Assert.Equal(2, applied.Count);
-        await leases[1].ReleaseForHandlerStartAsync();
+        leases[1].Dispose();
         Assert.Equal(
             ZLinkApplicationJobQueuePressureState.Running,
             queue.GetStatus().PressureState
@@ -756,12 +709,12 @@ public sealed class ApplicationJobQueueTests
 
         Assert.False(waiting.IsCompleted);
         Assert.Equal([ReceiveFlowState.Running, ReceiveFlowState.Paused], applied);
-        await holder.ReleaseForHandlerStartAsync();
+        holder.Dispose();
         using var admitted = await waiting.WaitAsync(TimeSpan.FromSeconds(1));
         Assert.Equal(ZLinkApplicationJobQueuePressureState.Paused, queue.GetStatus().PressureState);
         Assert.Equal(2, applied.Count);
 
-        await admitted.ReleaseForHandlerStartAsync();
+        admitted.Dispose();
         Assert.Equal(ReceiveFlowState.Running, applied[^1]);
         Assert.Equal(3, applied.Count);
     }
@@ -787,7 +740,7 @@ public sealed class ApplicationJobQueueTests
 
         Assert.Equal([ReceiveFlowState.Paused], applied);
         await first.DisposeAsync();
-        await lease.ReleaseForHandlerStartAsync();
+        lease.Dispose();
         Assert.Equal([ReceiveFlowState.Paused, ReceiveFlowState.Running], applied);
         await duplicate.DisposeAsync();
         using var unregisteredLease = await queue.AcquireAsync(
@@ -827,9 +780,11 @@ public sealed class ApplicationJobQueueTests
         );
 
         Assert.True(pauseEntered.Wait(TimeSpan.FromSeconds(1)));
-        var releaseTask = RunOnDedicatedThread(async () =>
-            await first.ReleaseForHandlerStartAsync()
-        );
+        var releaseTask = RunOnDedicatedThread(() =>
+        {
+            first.Dispose();
+            return Task.CompletedTask;
+        });
         Assert.True(
             SpinWait.SpinUntil(
                 () =>
@@ -898,7 +853,7 @@ public sealed class ApplicationJobQueueTests
         Assert.Equal([ReceiveFlowState.Running, ReceiveFlowState.Paused], applied);
 
         queue.Dispose();
-        await lease.ReleaseForHandlerStartAsync();
+        lease.Dispose();
 
         Assert.Equal([ReceiveFlowState.Running, ReceiveFlowState.Paused], applied);
         var afterDisposeApplyCount = 0;
@@ -1030,7 +985,7 @@ public sealed class ApplicationJobQueueTests
         Assert.Equal(TimeSpan.Zero, resetMetrics.CumulativePauseDuration);
 
         time.Advance(TimeSpan.FromSeconds(3));
-        await first.ReleaseForHandlerStartAsync();
+        first.Dispose();
         var resumed = queue.GetPressureMetrics();
         Assert.Equal(ZLinkApplicationJobQueuePressureState.Running, resumed.State);
         Assert.Equal(1UL, resumed.RunningTransitionCount);
@@ -1056,7 +1011,7 @@ public sealed class ApplicationJobQueueTests
 
         oldestCancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => oldest);
-        await holder.ReleaseForHandlerStartAsync();
+        holder.Dispose();
 
         using var admitted = await next.WaitAsync(TimeSpan.FromSeconds(1));
         var status = queue.GetStatus();
@@ -1101,7 +1056,7 @@ public sealed class ApplicationJobQueueTests
     }
 
     [Fact]
-    public async Task Handler_start_release_waits_for_its_lane_result_without_blocking_the_caller()
+    public async Task Handler_start_release_joins_the_lane_order_without_waiting_for_its_turn()
     {
         using var entered = new ManualResetEventSlim();
         using var resume = new ManualResetEventSlim();
@@ -1119,10 +1074,10 @@ public sealed class ApplicationJobQueueTests
         try
         {
             Assert.True(entered.Wait(TimeSpan.FromSeconds(2)));
-            var release = lease.ReleaseForHandlerStartAsync();
-            Assert.False(release.IsCompleted);
+            using (ZLinkApplicationJobQueueInvocation.Enter(lease))
+                ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
+            Assert.False(lease.IsReleased);
             resume.Set();
-            await release;
 
             using var admitted = await waiting.WaitAsync(TimeSpan.FromSeconds(2));
             Assert.Equal(1UL, queue.GetStatus().PermitsInUse);
@@ -1189,13 +1144,13 @@ public sealed class ApplicationJobQueueTests
 
         await ZLinkApplicationJobQueueInvocation.EnsureQueuedPermitAsync(CancellationToken.None);
         Assert.Equal(1UL, queue.GetStatus().QueuedApplicationJobs);
-        await ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
+        ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
         Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
 
         await ZLinkApplicationJobQueueInvocation.EnsureQueuedPermitAsync(CancellationToken.None);
         Assert.Equal(1UL, queue.GetStatus().QueuedApplicationJobs);
         Assert.Equal(1UL, queue.GetStatus().PermitsInUse);
-        await ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
+        ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
         Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
     }
 
@@ -1275,9 +1230,9 @@ public sealed class ApplicationJobQueueTests
         var waiting = queue
             .AcquireAsync(CancellationToken.None, ZLinkApplicationJobOrigin.Remote)
             .AsTask();
-        await first.ReleaseForHandlerStartAsync();
+        first.Dispose();
         using var admitted = await waiting.WaitAsync(TimeSpan.FromSeconds(1));
-        await second.ReleaseForHandlerStartAsync();
+        second.Dispose();
 
         Assert.Equal(2UL, queue.GetStatus().PeakPermitsInUse);
         Assert.Equal(1UL, queue.GetStatus().CapacityWaitCount);
@@ -1306,7 +1261,7 @@ public sealed class ApplicationJobQueueTests
 
         queue.ResetMetrics();
         time.Advance(TimeSpan.FromSeconds(3));
-        await holder.ReleaseForHandlerStartAsync();
+        holder.Dispose();
         using var admitted = await oldEpochWaiter.WaitAsync(TimeSpan.FromSeconds(1));
 
         var afterOldEpochCompletion = queue.GetStatus();
@@ -1317,7 +1272,7 @@ public sealed class ApplicationJobQueueTests
             .AcquireAsync(CancellationToken.None, ZLinkApplicationJobOrigin.Remote)
             .AsTask();
         time.Advance(TimeSpan.FromSeconds(2));
-        await admitted.ReleaseForHandlerStartAsync();
+        admitted.Dispose();
         using var current = await currentEpochWaiter.WaitAsync(TimeSpan.FromSeconds(1));
 
         var currentEpoch = queue.GetStatus();

@@ -72,11 +72,7 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
 
         // The source waits for a permit, which keeps Core's input unclaimed while the
         // same receive owner applies the route snapshot; the grant then claims it.
-        var full = await queue.AcquireBatchAsync(
-            capacity,
-            CancellationToken.None,
-            ZLinkApplicationJobOrigin.Remote
-        );
+        var full = queue.Reserve(capacity);
         Assert.Equal(capacity, full.Count);
         Assert.False(
             fixture.Node._poller!.TryTakeBudget(

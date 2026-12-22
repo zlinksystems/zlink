@@ -827,9 +827,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                 await ZLinkApplicationJobQueueInvocation
                     .EnsureQueuedPermitAsync(cancellationToken)
                     .ConfigureAwait(false);
-                await ZLinkApplicationJobQueueInvocation
-                    .ReleaseForHandlerStartAsync()
-                    .ConfigureAwait(false);
+                ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
                 if (
                     _admissionQueue is { } admissionQueue
                     && authentication is { QueueEpoch: > 0 } lease
@@ -935,9 +933,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             await ZLinkApplicationJobQueueInvocation
                 .EnsureQueuedPermitAsync(cancellationToken)
                 .ConfigureAwait(false);
-            await ZLinkApplicationJobQueueInvocation
-                .ReleaseForHandlerStartAsync()
-                .ConfigureAwait(false);
+            ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
             _enqueuedForAdmission = true;
             var delivery = await queue
                 .EnqueueAsync(_streamName!, Stream.RoutingId!.Value, cancellationToken)
@@ -1167,9 +1163,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             await ZLinkApplicationJobQueueInvocation
                 .EnsureQueuedPermitAsync(callbackDeadline.Token)
                 .ConfigureAwait(false);
-            await ZLinkApplicationJobQueueInvocation
-                .ReleaseForHandlerStartAsync()
-                .ConfigureAwait(false);
+            ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
             var operation = _handler.OnActorBindingReplacedAsync(
                 identity.ActorId,
                 callbackDeadline.Token
@@ -1383,9 +1377,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         await ZLinkApplicationJobQueueInvocation
             .EnsureQueuedPermitAsync(cancellationToken)
             .ConfigureAwait(false);
-        await ZLinkApplicationJobQueueInvocation
-            .ReleaseForHandlerStartAsync()
-            .ConfigureAwait(false);
+        ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
         await _handler.OnConnectedAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -1469,9 +1461,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         await ZLinkApplicationJobQueueInvocation
             .EnsureQueuedPermitAsync(_terminalCallbackStop.Token)
             .ConfigureAwait(false);
-        await ZLinkApplicationJobQueueInvocation
-            .ReleaseForHandlerStartAsync()
-            .ConfigureAwait(false);
+        ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
         var operation = callback(_terminalCallbackStop.Token);
         if (operation.IsCompletedSuccessfully)
             return;

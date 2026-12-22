@@ -209,7 +209,7 @@ public sealed class PermitGrantReceiveRoleTests
         {
             IsBackground = true,
         };
-        ValueTask<ZLinkApplicationJobQueueReservation> pending = default;
+        ValueTask<ZLinkApplicationJobQueueLease> pending = default;
         var acquired = new ManualResetEventSlim();
         var acquiring = new Thread(() =>
         {
@@ -225,7 +225,7 @@ public sealed class PermitGrantReceiveRoleTests
                 cancelling.Start();
                 callbackEntered.Wait();
             };
-            pending = queue.AcquireBatchAsync(1, stop.Token, ZLinkApplicationJobOrigin.Remote);
+            pending = queue.AcquireAsync(stop.Token, ZLinkApplicationJobOrigin.Remote);
             acquired.Set();
         })
         {
@@ -239,7 +239,7 @@ public sealed class PermitGrantReceiveRoleTests
         Assert.True(completed, "The registration turn waits for the cancellation callback.");
         cancelling.Join();
         var granted = pending.AsTask().GetAwaiter().GetResult();
-        Assert.Equal(1, granted.Count);
+        Assert.Equal(1UL, queue.GetStatus().PermitsInUse);
         granted.Dispose();
         Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
         Assert.Equal(0UL, queue.GetStatus().CapacityWaiters);
@@ -304,8 +304,7 @@ public sealed class PermitGrantReceiveRoleTests
 
     private static ZLinkApplicationJobQueueLease Acquire(ZLinkApplicationJobQueue queue)
     {
-        Assert.True(queue.TryAcquire(out var lease, ZLinkApplicationJobOrigin.Remote));
-        return lease!;
+        return queue.Reserve(1).Claim()!;
     }
 
     private static void WaitUntil(Func<bool> condition) =>

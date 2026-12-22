@@ -81,6 +81,7 @@
         <Compile Include="Runtime/ActorCreateLateStoreReplyTests.cs"/>
         <Compile Include="AssemblyInfo.cs"/>
         <Compile Include="Support/PerCallAllocation.cs"/>
+        <Compile Include="Support/ApplicationJobQueueTestSupport.cs"/>
         <Compile Include="Support/MessageFinalizerProbe.cs"/>
         <Compile Include="Support/FailureTimeline.cs"/>
         <Compile Include="Support/MessageTestAssertions.cs"/>
@@ -182,6 +183,7 @@
         <Compile Include="Runtime/MeshPermitHandoffTests.cs"/>
         <Compile Include="Runtime/PermitGrantReceiveRoleTests.cs"/>
         <Compile Include="Runtime/ReceiveSourcePermitTests.cs"/>
+        <Compile Include="Runtime/HandlerStartReleaseTests.cs"/>
         <Compile Include="Runtime/IsolatedTestProcess.cs"/>
         <Compile Include="Runtime/TestUnderlyingSocketPoller.cs"/>
         <Compile Include="Runtime/MeshReceiveWakeTests.cs"/>

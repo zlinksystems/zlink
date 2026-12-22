@@ -101,11 +101,12 @@ public sealed class SerialExecutorTests
         var calls = new ConcurrentQueue<string>();
         Assert.True(
             serial.TryPost(
-                async _ =>
+                _ =>
                 {
-                    await scope.Lease!.ReleaseForHandlerStartAsync();
+                    scope.Lease!.Dispose();
                     Assert.Equal(0UL, jobs.GetStatus().PermitsInUse);
                     calls.Enqueue("accepted");
+                    return ValueTask.CompletedTask;
                 },
                 out var accepted
             )

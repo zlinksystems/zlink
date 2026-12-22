@@ -205,7 +205,7 @@ public sealed class LocalJobBacklogTests
                 ZLinkApplicationJobOrigin.Local,
                 ZLinkApplicationJobQueueInvocation.CurrentOrigin
             );
-            await ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
+            ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
         }
         var pending = originals.Select(Reacquire).ToArray();
         MessageFlowDeliveryTests.WaitForDelivery();

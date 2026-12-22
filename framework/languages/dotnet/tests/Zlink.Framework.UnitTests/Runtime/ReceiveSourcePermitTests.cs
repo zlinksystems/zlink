@@ -210,7 +210,8 @@ public sealed class ReceiveSourcePermitTests
     [Fact]
     public async Task ReleaseOnTheQueueLane_GrantsAfterThatTurn()
     {
-        using var queue = CreateQueue(1);
+        var clock = new LaneClock();
+        using var queue = CreateQueue(1, clock);
         var held = Acquire(queue);
         await using var source = ZLinkProcessExecutionPool.CreateReceiveSource();
         var receive = Task.Run(async () =>
@@ -231,12 +232,14 @@ public sealed class ReceiveSourcePermitTests
         });
         WaitUntil(() => source.AwaitsPermit);
 
-        var grantedInTurn = await QueueLane(queue)
-            .RunAsync(() =>
-            {
-                held.Dispose();
-                return !source.AwaitsPermit;
-            });
+        var grantedInTurn = true;
+        clock.OnNextTurn(() =>
+        {
+            Assert.True(QueueLane(queue).IsOnLane);
+            held.Dispose();
+            grantedInTurn = !source.AwaitsPermit;
+        });
+        queue.GetStatus();
         Assert.False(grantedInTurn);
         var (thread, resumedThread, count) = await receive.WaitAsync(TestTimeouts.Hang);
         Assert.Equal(thread, resumedThread);
@@ -373,13 +376,14 @@ public sealed class ReceiveSourcePermitTests
         CancellationToken token = default
     ) => source.TryTakeBudget(readable, queue, Maximum, token, out budget);
 
-    private static ZLinkApplicationJobQueue CreateQueue(ulong capacity) =>
-        new(new(ZLinkApplicationJobQueueProfile.Balanced, capacity, 1, capacity));
+    private static ZLinkApplicationJobQueue CreateQueue(
+        ulong capacity,
+        TimeProvider? clock = null
+    ) => new(new(ZLinkApplicationJobQueueProfile.Balanced, capacity, 1, capacity), clock);
 
     private static ZLinkApplicationJobQueueLease Acquire(ZLinkApplicationJobQueue queue)
     {
-        Assert.True(queue.TryAcquire(out var lease, ZLinkApplicationJobOrigin.Remote));
-        return lease!;
+        return queue.Reserve(1).Claim()!;
     }
 
     private static void AssertIdle(ZLinkApplicationJobQueue queue)

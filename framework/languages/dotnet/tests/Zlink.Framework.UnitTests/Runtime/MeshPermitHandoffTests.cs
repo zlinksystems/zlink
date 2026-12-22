@@ -254,11 +254,7 @@ public sealed class MeshPermitHandoffTests
         await using var fixture = await RawIngressFixture.CreateAsync(4, "claim-failure");
         // The queue's grant to the source is outstanding when Recv fails on a
         // socket closed by shutdown.
-        var full = await fixture.Queue.AcquireBatchAsync(
-            4,
-            CancellationToken.None,
-            ZLinkApplicationJobOrigin.Remote
-        );
+        var full = fixture.Queue.Reserve(4);
         await fixture.DrainAsync(CancellationToken.None);
         full.Claim()!.Dispose();
         Assert.Equal(4UL, fixture.Queue.GetStatus().ReservedSupplyPermits);
@@ -333,11 +329,7 @@ public sealed class MeshPermitHandoffTests
 
         // The granted permit admits the last child. The rotation tops its
         // budget up to two; the unclaimed permit returns when the socket is empty.
-        var full = await fixture.Queue.AcquireBatchAsync(
-            capacity,
-            CancellationToken.None,
-            ZLinkApplicationJobOrigin.Remote
-        );
+        var full = fixture.Queue.Reserve(capacity);
         await fixture.DrainAsync(CancellationToken.None);
         Assert.Equal(1UL, fixture.Queue.GetStatus().CapacityWaiters);
         full.Claim()!.Dispose();

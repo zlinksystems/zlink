@@ -147,8 +147,7 @@ public sealed class MeshMailboxReadinessTests(Xunit.Abstractions.ITestOutputHelp
         var mailbox = new ZLinkMeshNodeOwnedMailbox(_ => { }, _ => { });
         try
         {
-            Assert.True(queue.TryAcquire(out var first, ZLinkApplicationJobOrigin.Remote));
-            Assert.NotNull(first);
+            var first = queue.Reserve(1).Claim()!;
             first.MarkQueued();
             Assert.True(
                 mailbox.TryEnqueue(NewRecord(new ZLinkApplicationJobQueueRecordOwner(null, first)))
@@ -158,8 +157,7 @@ public sealed class MeshMailboxReadinessTests(Xunit.Abstractions.ITestOutputHelp
             Assert.Equal(1, batch.Count);
             Assert.Same(first, batch.GetApplicationJobAdmission(0));
 
-            Assert.True(queue.TryAcquire(out var second, ZLinkApplicationJobOrigin.Remote));
-            Assert.NotNull(second);
+            var second = queue.Reserve(1).Claim()!;
             second.MarkQueued();
             Assert.True(
                 mailbox.TryEnqueue(NewRecord(new ZLinkApplicationJobQueueRecordOwner(null, second)))
