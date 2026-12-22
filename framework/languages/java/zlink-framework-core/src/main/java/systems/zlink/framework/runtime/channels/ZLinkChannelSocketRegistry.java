@@ -11,7 +11,6 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendObject;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendPublisherSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotRouteBridge;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscriberSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
@@ -59,7 +58,9 @@ final class ZLinkChannelSocketRegistry {
     // Bound listener records: written when a listener finishes binding. The listener status query
     // reads only this map.
     private final Map<ListenerKey, String> listenerEndpoints = new HashMap<>();
-    private final Map<String, ZLinkBackendRouterSocket> servers = new HashMap<>();
+    // Changed only on the lane. The forced stop reads it without the lane: it ends reply waits that
+    // hold the carriers a queued lane turn needs.
+    private final Map<String, ZLinkBackendRouterSocket> servers = new ConcurrentHashMap<>();
     private final Map<String, ZLinkClientServerServerState> clientServerServers =
             new ConcurrentHashMap<>();
     private final Map<String, RoutingId> serverRoutingIds = new HashMap<>();
@@ -126,8 +127,7 @@ final class ZLinkChannelSocketRegistry {
 
     void setClientServerSendTimeout(Duration timeout) {
         Duration normalized = timeout == null || timeout.isNegative() ? Duration.ZERO : timeout;
-        List<ZLinkBackendRouterSocket> routers = inStateLane(() -> List.copyOf(servers.values()));
-        for (ZLinkBackendRouterSocket router : routers) {
+        for (ZLinkBackendRouterSocket router : servers.values()) {
             Duration current = router.sendTimeout();
             if (normalized.isZero() || current.isNegative() || current.compareTo(normalized) > 0) {
                 router.setSendTimeout(normalized);
@@ -785,20 +785,6 @@ final class ZLinkChannelSocketRegistry {
                 : null;
     }
 
-    Map<String, ZLinkBackendSocket> monitoringSocketSources() {
-        return inStateLane(
-                () -> {
-                    Map<String, ZLinkBackendSocket> sources = new HashMap<>();
-                    clientServerClients.forEach(
-                            (name, client) -> sources.put(name, client.dealer()));
-                    sources.putAll(servers);
-                    sources.putAll(publishers);
-                    sources.putAll(subscribers);
-                    routeRouters.forEach((name, record) -> sources.put(name, record.socket()));
-                    return Map.copyOf(sources);
-                });
-    }
-
     List<ZLinkChannelRuntime.AutoConnectSurface> autoConnectSurfaces() {
         AutoConnectSnapshot snapshot =
                 inStateLane(
@@ -862,6 +848,7 @@ final class ZLinkChannelSocketRegistry {
                         () -> {
                             List<ZLinkBackendObject> snapshot = List.copyOf(ownedSockets);
                             ownedSockets.clear();
+                            servers.clear();
                             return snapshot;
                         });
         owned.forEach(this::deregisterReceiveFlow);

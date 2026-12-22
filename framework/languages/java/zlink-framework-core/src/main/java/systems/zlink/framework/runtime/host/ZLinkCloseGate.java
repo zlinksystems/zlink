@@ -14,6 +14,11 @@ final class ZLinkCloseGate {
         return started.get();
     }
 
+    /** Completes when the close that owns this gate ends. */
+    CompletableFuture<Void> closed() {
+        return ownershipCleanup;
+    }
+
     synchronized boolean publish(Runnable publication) {
         if (started.get()) return false;
         publication.run();

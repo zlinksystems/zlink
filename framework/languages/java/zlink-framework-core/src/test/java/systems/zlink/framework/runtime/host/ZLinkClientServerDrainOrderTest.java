@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.host;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -160,6 +161,9 @@ class ZLinkClientServerDrainOrderTest {
             Duration applied =
                     router.lingerEventsBeforeClose.get(router.lingerEventsBeforeClose.size() - 1);
             assertEquals(Duration.ZERO, applied);
+            assertDoesNotThrow(
+                    () -> runtime.channels().disableClientServerReplyWait(),
+                    "a closed server socket has no reply wait to change");
         }
     }
 
@@ -522,6 +526,7 @@ class ZLinkClientServerDrainOrderTest {
                 Collections.synchronizedList(new ArrayList<>());
         final AtomicInteger receivedCount = new AtomicInteger();
         volatile boolean suppressZeroWeightOnWire;
+        volatile Duration replyWait = Duration.ofSeconds(1);
         private volatile boolean closed;
 
         SpyRouterSocket(ZLinkBackendRouterSocket inner) {
@@ -536,6 +541,17 @@ class ZLinkClientServerDrainOrderTest {
         @Override
         public void configureClientServerTcpLiveness() {
             inner.configureClientServerTcpLiveness();
+        }
+
+        @Override
+        public Duration sendTimeout() {
+            return inner.sendTimeout();
+        }
+
+        @Override
+        public void setSendTimeout(Duration timeout) {
+            replyWait = timeout;
+            inner.setSendTimeout(timeout);
         }
 
         @Override
