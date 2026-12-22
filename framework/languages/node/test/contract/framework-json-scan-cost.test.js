@@ -90,13 +90,23 @@ test('a long string value costs no per-character reads', (t) => {
   assert.equal(readsOf(4096), readsOf(1024));
 });
 
-test('decoding looks nothing up on String.prototype for each character', (t) => {
-  const charCodeAt = t.mock.method(String.prototype, 'charCodeAt');
-  const value = frameworkJson.parseFrameworkJsonV1('{"id":12345,"name":"short"}');
-  const lookups = charCodeAt.mock.callCount();
-  charCodeAt.mock.restore();
-  assert.deepEqual(value, { id: 12345, name: 'short' });
-  assert.equal(lookups, 0);
+test('decoding looks up no String.prototype method that runs for each character or token', (t) => {
+  const mocks = ['charCodeAt', 'indexOf', 'slice', 'startsWith'].map((name) =>
+    t.mock.method(String.prototype, name)
+  );
+  const value = frameworkJson.parseFrameworkJsonV1(
+    '{"id":12345,"ok":true,"name":"short","text":"longer than one short string","exp":1e3}'
+  );
+  const lookups = mocks.map((method) => method.mock.callCount());
+  for (const method of mocks) method.mock.restore();
+  assert.deepEqual(value, {
+    id: 12345,
+    ok: true,
+    name: 'short',
+    text: 'longer than one short string',
+    exp: 1000
+  });
+  assert.deepEqual(lookups, [0, 0, 0, 0]);
 });
 
 test('values that do not match an enum join its names once, for the reported failure', () => {

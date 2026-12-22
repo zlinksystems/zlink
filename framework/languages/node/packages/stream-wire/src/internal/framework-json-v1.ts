@@ -439,11 +439,18 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
 const hasOwn = Object.prototype.hasOwnProperty;
 
 // Bound once: a class that extends String, such as one in @redis/client, turns String.prototype into
-// a slow dictionary in V8, and then every text.charCodeAt() in a loop is a full property lookup.
-const charCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt) as (
-  text: string,
-  index: number
-) => number;
+// a slow dictionary in V8, and then every text.method() is a full property lookup. The decoder calls
+// these for each character or token, so it never goes through the prototype.
+const charCodeAt = bindStringMethod(String.prototype.charCodeAt);
+const indexOf = bindStringMethod(String.prototype.indexOf);
+const slice = bindStringMethod(String.prototype.slice);
+const startsWith = bindStringMethod(String.prototype.startsWith);
+
+function bindStringMethod<TArgs extends unknown[], TResult>(
+  method: (this: string, ...args: TArgs) => TResult
+): (text: string, ...args: TArgs) => TResult {
+  return Function.prototype.call.bind(method) as (text: string, ...args: TArgs) => TResult;
+}
 
 type JsonObjectSchema = Extract<JsonWireSchema, { type: 'object' }>;
 
@@ -727,7 +734,7 @@ class JsonDecoder {
 
   /** Looks for the closing quote first, because walking into a long string is wasted work. */
   private readString(): string {
-    const end = this.text.indexOf('"', this.index + 1);
+    const end = indexOf(this.text, '"', this.index + 1);
     return end - this.index > COPIED_SLICE_LENGTH + 1 ? this.parseString() : this.readPlainString();
   }
 
@@ -742,7 +749,7 @@ class JsonDecoder {
       const code = charCodeAt(text, index);
       if (code === QUOTE) {
         this.index = index + 1;
-        return text.slice(start, index);
+        return slice(text, start, index);
       }
       if (code < 0x20 || code === BACKSLASH) break;
     }
@@ -753,14 +760,14 @@ class JsonDecoder {
   private parseString(): string {
     const text = this.text;
     const start = this.index;
-    let end = text.indexOf('"', start + 1);
-    while (end !== -1 && isEscaped(text, end)) end = text.indexOf('"', end + 1);
+    let end = indexOf(text, '"', start + 1);
+    while (end !== -1 && isEscaped(text, end)) end = indexOf(text, '"', end + 1);
     if (end === -1) this.fail('unterminated string', text.length);
     this.index = end + 1;
-    const token = text.slice(start, end + 1);
+    const token = slice(text, start, end + 1);
     // The text is rejected anyway, so one text costs at most one JSON.parse error of this kind.
     if (this.controlCharacterOffset !== undefined && !token.includes('\\')) {
-      return token.slice(1, -1);
+      return slice(token, 1, -1);
     }
     try {
       return JSON.parse(token) as string;
@@ -769,12 +776,12 @@ class JsonDecoder {
       // Only a control character is left. It is reported after the text, so that the property
       // callback still receives the name.
       this.controlCharacterOffset = start;
-      return token.slice(1, -1);
+      return slice(token, 1, -1);
     }
   }
 
   private readLiteral(literal: string): void {
-    if (!this.text.startsWith(literal, this.index)) this.fail(literal);
+    if (!startsWith(this.text, literal, this.index)) this.fail(literal);
     this.index += literal.length;
   }
 
@@ -817,7 +824,7 @@ class JsonDecoder {
     if (index === digitsEnd && index - digitsStart <= EXACT_DECIMAL_DIGITS) {
       return (negative ? -digits : digits) / scale;
     }
-    const value = Number(text.slice(start, index));
+    const value = Number(slice(text, start, index));
     if (!Number.isFinite(value)) {
       throw new TypeError('framework-json-v1 only accepts finite JSON numbers.');
     }
