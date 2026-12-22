@@ -967,6 +967,9 @@ Framework 계층의 비용과 스레드를 나눈 효과가 섞이기 때문이�
   send에서 처리 속도가 아니라 받는 속도를 재게 된다.
 - **처리 스레드 수를 Framework의 worker 수에 맞추지 않는다.** Framework가 그 수를 줄여 느려졌을 때 binding도
   함께 느려져 회귀가 보이지 않기 때문이다.
+- **C++은 `workers`일 때 source도 reply의 decode·검증을 CPU 수만큼의 스레드로 나눈다.** 스레드 하나가 메시지를
+  내고 reply까지 검증하면 그 스레드가 가득 차기 때문이다. 메시지를 내는 스레드는 그대로 하나다. 결과에
+  `sourceWorkers`를 기록한다(`receive-thread`와 send면 0). 다른 언어의 source는 두 구조에서 같다.
 - **Warmup과 measured의 경계는 받은 메시지를 모두 처리한 뒤에 넘어간다.** 앞 구간의 메시지가 뒤 구간의 규칙으로
   검증되거나 뒤 구간의 수에 들어가지 않는다.
 

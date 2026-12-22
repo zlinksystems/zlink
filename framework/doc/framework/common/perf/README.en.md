@@ -941,6 +941,10 @@ layer with the effect of using more threads.
 - **The binding source takes completions once for every logical-stream count of messages it submits.** If it took them
   only when it had nothing to submit, replies would pile up uncounted until the Core HWM blocked it, as long as
   admissions complete at once. Taking them after every message would add that cost to the binding side only.
+- **With `workers`, the C++ source also decodes and validates replies on as many threads as it has CPUs.** One thread that
+  submitted messages and validated replies would fill up. Submitting stays on one thread. The result records
+  `sourceWorkers` (0 for `receive-thread` and for send). The sources of the other languages are the same in both
+  structures.
 - **The target moves from warmup to measured only after it has handled every message it received.** No message of one
   phase is validated by the rules of the next or counted in it.
 
