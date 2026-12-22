@@ -288,6 +288,7 @@ internal sealed partial class ZLinkActorSessionManager
                         await lifecycle
                             .ActorOwnership.ReleaseActorAsync(
                                 state.RuntimeActorId,
+                                nativeActor.Generation,
                                 cancellationToken
                             )
                             .ConfigureAwait(false);
@@ -478,6 +479,7 @@ internal sealed partial class ZLinkActorSessionManager
     /// </summary>
     public async ValueTask ReleaseActorLocationAfterMoveAsync(
         ZLinkActorRuntimeState state,
+        ulong objectGeneration,
         CancellationToken cancellationToken = default
     )
     {
@@ -485,7 +487,11 @@ internal sealed partial class ZLinkActorSessionManager
             return;
 
         await lifecycle
-            .ActorOwnership.ReleaseActorAsync(state.RuntimeActorId, cancellationToken)
+            .ActorOwnership.ReleaseActorAsync(
+                state.RuntimeActorId,
+                objectGeneration,
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 

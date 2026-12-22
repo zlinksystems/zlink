@@ -32,7 +32,7 @@ internal sealed class ZLinkActorOperationTarget(
         if (retained is not null)
         {
             var retainedTerminal = DecodeTerminal(retained, operation.ActorId);
-            await PublishCreatedActorAsync(operation, retainedTerminal, cancellationToken)
+            await PublishRetainedActorAsync(operation, retainedTerminal, cancellationToken)
                 .ConfigureAwait(false);
             return retainedTerminal;
         }
@@ -116,7 +116,14 @@ internal sealed class ZLinkActorOperationTarget(
         ZLinkActivationConcurrencyAdmission.Lease? admission = null;
         try
         {
+            var published = new ActorRef(
+                operation.ActorId,
+                snapshot.ObjectGeneration,
+                meshName,
+                node.RoutingId
+            );
             CreateActorResult prepared;
+            ZLinkActorRuntimeState? reserved = null;
             try
             {
                 ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -141,6 +148,7 @@ internal sealed class ZLinkActorOperationTarget(
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     runtime.LocationLifecycle?.EnsureOwnerAdmissionOpen();
+                    reserved = runtime.RequireReservedActor(published);
                 }
             }
             catch (Exception exception)
@@ -203,19 +211,14 @@ internal sealed class ZLinkActorOperationTarget(
                             new ActorCreateCompletion(ActorCreateResult.Rejected, default),
                             EncodeReply(rejected.Reply)
                         ),
-                        readyPayload: null,
+                        ready: null,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
             }
 
-            var published = new ActorRef(
-                operation.ActorId,
-                snapshot.ObjectGeneration,
-                meshName,
-                node.RoutingId
-            );
-            var readyPayload = ZLinkActorAuthorityPayloadCodec.Encode(
+            var ready = new ReadyActor(
+                reserved!,
                 authority with
                 {
                     State = ZLinkActorAuthorityState.Ready,
@@ -243,7 +246,7 @@ internal sealed class ZLinkActorOperationTarget(
                         operationId,
                         reservation,
                         terminal,
-                        readyPayload,
+                        ready,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -270,29 +273,18 @@ internal sealed class ZLinkActorOperationTarget(
         }
     }
 
-    private async ValueTask PublishCreatedActorAsync(
+    private ValueTask PublishRetainedActorAsync(
         ActorCreateOperation operation,
         ActorCreateOperationTerminal terminal,
-        CancellationToken cancellationToken,
-        ZLinkAuthoritySnapshot? committedAuthority = null
-    )
-    {
-        if (
-            terminal.Completion
-            is not { Result: ActorCreateResult.Created, Actor: var committedActor }
-        )
-            return;
-
-        await runtime
-            .PublishCreatedReservedActorAsync(
-                operation.ActorId,
+        CancellationToken cancellationToken
+    ) =>
+        terminal.Completion is { Result: ActorCreateResult.Created, Actor: var committedActor }
+            ? runtime.PublishRetainedReservedActorAsync(
                 operation.StableType,
                 committedActor,
-                cancellationToken,
-                committedAuthority
+                cancellationToken
             )
-            .ConfigureAwait(false);
-    }
+            : ValueTask.CompletedTask;
 
     public async ValueTask<bool> DestroyAsync(
         ActorDestroyOperation operation,
@@ -393,7 +385,7 @@ internal sealed class ZLinkActorOperationTarget(
                 operationId,
                 reservation,
                 terminal,
-                readyPayload: null,
+                ready: null,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -404,7 +396,7 @@ internal sealed class ZLinkActorOperationTarget(
         ZLinkCreationOperationId operationId,
         ZLinkObjectReservation reservation,
         ActorCreateOperationTerminal terminal,
-        ReadOnlyMemory<byte>? readyPayload,
+        ReadyActor? ready,
         CancellationToken cancellationToken
     )
     {
@@ -417,35 +409,46 @@ internal sealed class ZLinkActorOperationTarget(
                 .Add(ZLinkServiceRuntimeRules.ActorCreationTerminalRetention)
         );
         ZLinkObjectCreationCompletion completion =
-            readyPayload is { } ready
-                ? new ZLinkObjectCreationCompletion.Created(ready, publication)
+            ready is not null
+                ? new ZLinkObjectCreationCompletion.Created(
+                    ZLinkActorAuthorityPayloadCodec.Encode(ready.Authority),
+                    publication
+                )
             : terminal.Completion?.Result == ActorCreateResult.Rejected
                 ? new ZLinkObjectCreationCompletion.Rejected(publication)
             : new ZLinkObjectCreationCompletion.Failed(publication);
-        var result = await authorityStore
-            .CompleteCreationAsync(reservation, completion, cancellationToken)
-            .ConfigureAwait(false);
+        ZLinkObjectCreationCompleteResult result;
+        try
+        {
+            result = await authorityStore
+                .CompleteCreationAsync(reservation, completion, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch when (ready is not null)
+        {
+            // Location runtime §7: a cancelled, timed out or lost response does not tell whether
+            // Ready was committed. The retained result does.
+            var retained = await authorityStore
+                .ReadCreationTerminalAsync(operationId, CancellationToken.None)
+                .ConfigureAwait(false);
+            if (retained is not ZLinkCreationTerminalReadResult.Found found)
+                throw;
+            result = new ZLinkObjectCreationCompleteResult.AlreadyCompleted(found.Record);
+        }
         switch (result)
         {
             case ZLinkObjectCreationCompleteResult.Created created:
-            {
-                var createdTerminal = terminal;
-                await PublishCreatedActorAsync(
-                        operation,
-                        createdTerminal,
-                        CancellationToken.None,
-                        created.Snapshot
-                    )
+                await runtime
+                    .PublishReservedActorAsync(ready!.State, created.Snapshot, ready.Authority)
                     .ConfigureAwait(false);
-                return createdTerminal;
-            }
+                return terminal;
             case ZLinkObjectCreationCompleteResult.Rejected:
             case ZLinkObjectCreationCompleteResult.Failed:
                 return terminal;
             case ZLinkObjectCreationCompleteResult.AlreadyCompleted existing:
             {
                 var existingTerminal = DecodeTerminal(existing.Terminal, operation.ActorId);
-                await PublishCreatedActorAsync(operation, existingTerminal, CancellationToken.None)
+                await PublishRetainedActorAsync(operation, existingTerminal, CancellationToken.None)
                     .ConfigureAwait(false);
                 return existingTerminal;
             }
@@ -453,7 +456,7 @@ internal sealed class ZLinkActorOperationTarget(
             {
                 var replay = await ReplayAfterConflictAsync(operationId, operation.ActorId)
                     .ConfigureAwait(false);
-                await PublishCreatedActorAsync(operation, replay, CancellationToken.None)
+                await PublishRetainedActorAsync(operation, replay, CancellationToken.None)
                     .ConfigureAwait(false);
                 return replay;
             }
@@ -574,4 +577,10 @@ internal sealed class ZLinkActorOperationTarget(
             ZLinkFrameworkErrorKind.ProtocolError,
             string.IsNullOrEmpty(actorId) ? message : $"Actor '{actorId}': {message}"
         );
+
+    /// <summary>What the Ready commit makes visible, settled before that commit.</summary>
+    private sealed record ReadyActor(
+        ZLinkActorRuntimeState State,
+        ZLinkActorAuthorityPayload Authority
+    );
 }

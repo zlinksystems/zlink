@@ -24,7 +24,8 @@ internal enum ZLinkActorClaimStatus
 
 internal readonly record struct ZLinkActorClaimResult(
     ZLinkActorClaimStatus Status,
-    ZLinkActorLocation? Existing
+    ZLinkActorLocation? Existing,
+    ulong ObjectGeneration = 0
 );
 
 internal readonly record struct ZLinkActorClaimActivation<TActor>(
@@ -41,11 +42,23 @@ internal sealed class ZLinkActorOwnershipCoordinator(
     private readonly ZLinkStateLane _lane = new();
     private readonly SemaphoreSlim _backgroundDrainGate = new(1, 1);
     private readonly Dictionary<ZLinkActorId, TrackedActor> _actors = [];
-    private readonly HashSet<TrackedActor> _trackedActors = [];
+
+    // Release and reconciliation work, which can outlive its record in _actors.
+    private readonly HashSet<Task> _backgroundTasks = [];
+
+    // Store writes in progress. Disposal waits for them because they come back to the lane.
+    private int _activeWrites;
+    private TaskCompletionSource? _writesDrained;
     private CancellationTokenSource _reconciliationStop = new();
     private bool _backgroundStopping;
     private int _disposed;
     private TaskCompletionSource? _disposeCompletion;
+
+    /// <summary>
+    /// Raised with the ObjectGeneration of the write that found the Store no longer naming this
+    /// owner. The Actor tracked by then may already be a later incarnation.
+    /// </summary>
+    internal event Action<ZLinkActorId, ulong>? OwnershipLost;
 
     public async ValueTask<
         ZLinkActorClaimActivation<TActor>
@@ -103,14 +116,16 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         {
             // The claim preceded the failed activation; without a rollback
             // the key would stay owned by an instance that never existed.
-            await MarkActivationFailedAsync(actorId).ConfigureAwait(false);
+            await MarkActivationFailedAsync(actorId, claim.ObjectGeneration).ConfigureAwait(false);
             try
             {
-                await ReleaseActorAsync(actorId, CancellationToken.None).ConfigureAwait(false);
+                await ReleaseActorAsync(actorId, claim.ObjectGeneration, CancellationToken.None)
+                    .ConfigureAwait(false);
             }
             catch (Exception releaseFailure)
             {
-                await StartActivationFailureReconciliationAsync(actorId).ConfigureAwait(false);
+                await StartActivationFailureReconciliationAsync(actorId, claim.ObjectGeneration)
+                    .ConfigureAwait(false);
                 throw new AggregateException(activationFailure, releaseFailure);
             }
             throw;
@@ -128,21 +143,14 @@ internal sealed class ZLinkActorOwnershipCoordinator(
     )
     {
         var canonical = actorId;
-        while (true)
-        {
-            var retryFailedActivation = await _lane
+        while (
+            await _lane
                 .RunAsync(() =>
-                    _actors.TryGetValue(canonical, out var tracked)
-                        ? tracked.ActivationFailed
-                            ? 1
-                            : 2
-                        : 0
+                    _actors.TryGetValue(canonical, out var tracked) && tracked.ActivationFailed
                 )
-                .ConfigureAwait(false);
-            if (retryFailedActivation == 2)
-                return new ZLinkActorClaimResult(ZLinkActorClaimStatus.AlreadyOwned, null);
-            if (retryFailedActivation == 0)
-                break;
+                .ConfigureAwait(false)
+        )
+        {
             try
             {
                 await ReleaseActorAsync(actorId, cancellationToken).ConfigureAwait(false);
@@ -191,15 +199,14 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                 ToLocation(found.Snapshot, authority)
             );
 
-        await _lane
-            .RunAsync(() =>
-            {
-                var tracked = new TrackedActor(found.Snapshot, authority, deactivate);
-                _actors[canonical] = tracked;
-                _trackedActors.Add(tracked);
-            })
+        var claimed = await _lane
+            .RunAsync(() => TrackOnLane(canonical, found.Snapshot, authority, deactivate) is null)
             .ConfigureAwait(false);
-        return new ZLinkActorClaimResult(ZLinkActorClaimStatus.Claimed, null);
+        return new ZLinkActorClaimResult(
+            claimed ? ZLinkActorClaimStatus.Claimed : ZLinkActorClaimStatus.AlreadyOwned,
+            null,
+            found.Snapshot.ObjectGeneration
+        );
     }
 
     public async ValueTask PublishActorRefAsync(
@@ -220,7 +227,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         CancellationToken cancellationToken = default
     )
     {
-        if (await _lane.RunAsync(() => _actors.ContainsKey(actorId)).ConfigureAwait(false))
+        if (await IsAdoptedAsync(actorId, actorType, actorRef).ConfigureAwait(false))
             return;
 
         var read = await runtime
@@ -269,31 +276,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         Func<CancellationToken, ValueTask>? deactivate
     )
     {
-        var existing = await _lane
-            .RunAsync(() =>
-            {
-                if (_actors.TryGetValue(actorId, out var tracked))
-                {
-                    if (
-                        tracked.Snapshot.ObjectGeneration == actorRef.ObjectGeneration
-                        && tracked.Payload.NodeRid == actorRef.NodeRid
-                        && string.Equals(
-                            tracked.Payload.StableType,
-                            actorType,
-                            StringComparison.Ordinal
-                        )
-                    )
-                        return true;
-                    throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.Unavailable,
-                        $"Actor '{actorId}' is already tracked with another authority.",
-                        ZLinkRetryAdvice.RetryAfterBackoff
-                    );
-                }
-                return false;
-            })
-            .ConfigureAwait(false);
-        if (existing)
+        if (await IsAdoptedAsync(actorId, actorType, actorRef).ConfigureAwait(false))
             return;
 
         if (
@@ -344,6 +327,62 @@ internal sealed class ZLinkActorOwnershipCoordinator(
             actorRef,
             snapshot,
             deactivate
+        );
+
+    private ValueTask<bool> IsAdoptedAsync(
+        ZLinkActorId actorId,
+        string actorType,
+        ActorRef actorRef
+    ) =>
+        _lane.RunAsync(() =>
+        {
+            if (TrackedIncarnationOnLane(actorId, actorRef.ObjectGeneration) is not { } tracked)
+                return false;
+            if (
+                tracked.Payload.NodeRid != actorRef.NodeRid
+                || !string.Equals(tracked.Payload.StableType, actorType, StringComparison.Ordinal)
+            )
+                throw AlreadyTracked(actorId);
+            return true;
+        });
+
+    /// <summary>
+    /// The rule for registering an Actor that may already be tracked (Location runtime §3.2,
+    /// §5.1). The record of the same incarnation is kept and returned. Null means that a new
+    /// record takes the place, also over one that an ended incarnation left behind. An ended
+    /// incarnation is refused.
+    /// </summary>
+    private TrackedActor? TrackedIncarnationOnLane(ZLinkActorId actorId, ulong objectGeneration)
+    {
+        if (
+            !_actors.TryGetValue(actorId, out var tracked)
+            || tracked.Snapshot.ObjectGeneration < objectGeneration
+        )
+            return null;
+        return tracked.Snapshot.ObjectGeneration == objectGeneration
+            ? tracked
+            : throw AlreadyTracked(actorId);
+    }
+
+    /// <summary>Returns the record that was kept, or null when a new one was installed.</summary>
+    private TrackedActor? TrackOnLane(
+        ZLinkActorId actorId,
+        ZLinkAuthoritySnapshot snapshot,
+        ZLinkActorAuthorityPayload payload,
+        Func<CancellationToken, ValueTask>? deactivate
+    )
+    {
+        if (TrackedIncarnationOnLane(actorId, snapshot.ObjectGeneration) is { } tracked)
+            return tracked;
+        _actors[actorId] = new TrackedActor(snapshot, payload, deactivate);
+        return null;
+    }
+
+    private static ZLinkFrameworkException AlreadyTracked(ZLinkActorId actorId) =>
+        new(
+            ZLinkFrameworkErrorKind.Unavailable,
+            $"Actor '{actorId}' is already tracked with another authority.",
+            ZLinkRetryAdvice.RetryAfterBackoff
         );
 
     internal async ValueTask NotifyActorJoinedSpotAsync(
@@ -996,7 +1035,8 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         return false;
     }
 
-    private ValueTask TrackCommittedActorAuthorityAsync(
+    /// <summary>Registers the authority that the caller has just committed.</summary>
+    internal ValueTask TrackCommittedActorAuthorityAsync(
         ZLinkActorId actorId,
         ZLinkAuthoritySnapshot snapshot,
         ZLinkActorAuthorityPayload payload,
@@ -1004,16 +1044,10 @@ internal sealed class ZLinkActorOwnershipCoordinator(
     ) =>
         _lane.RunAsync(() =>
         {
-            if (_actors.TryGetValue(actorId, out var current))
-            {
-                current.Snapshot = snapshot;
-                current.Payload = payload;
+            if (TrackOnLane(actorId, snapshot, payload, deactivate) is not { } tracked)
                 return;
-            }
-
-            var tracked = new TrackedActor(snapshot, payload, deactivate);
-            _actors.Add(actorId, tracked);
-            _trackedActors.Add(tracked);
+            tracked.Snapshot = snapshot;
+            tracked.Payload = payload;
         });
 
     internal async ValueTask NotifyActorMovedToEntrySpotAsync(
@@ -1137,7 +1171,12 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         var actorId = actor.RuntimeActorId;
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId.Value);
         var tracked = await _lane
-            .RunAsync(() => _actors.GetValueOrDefault(actorId))
+            .RunAsync(() =>
+            {
+                if (_actors.TryGetValue(actorId, out var current))
+                    _activeWrites++;
+                return current;
+            })
             .ConfigureAwait(false);
         if (tracked is null)
         {
@@ -1149,6 +1188,24 @@ internal sealed class ZLinkActorOwnershipCoordinator(
             throw DestroyAuthorityChanged(actorId);
         }
 
+        try
+        {
+            return await PublishTrackedClosingAsync(actorId, key, tracked, actorRef)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            await EndWriteAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask<bool> PublishTrackedClosingAsync(
+        ZLinkActorId actorId,
+        ZLinkAuthorityKey key,
+        TrackedActor tracked,
+        ZLinkBackendActorRef actorRef
+    )
+    {
         await tracked.WriteGate.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -1243,10 +1300,19 @@ internal sealed class ZLinkActorOwnershipCoordinator(
     public ValueTask ReleaseActorAsync(
         ZLinkActorId actorId,
         CancellationToken cancellationToken = default
-    ) => ReleaseActorCoreAsync(actorId, cancellationToken, CancellationToken.None);
+    ) => ReleaseActorCoreAsync(actorId, null, cancellationToken, CancellationToken.None);
+
+    /// <summary>Releases that incarnation only; a later one keeps its authority.</summary>
+    internal ValueTask ReleaseActorAsync(
+        ZLinkActorId actorId,
+        ulong objectGeneration,
+        CancellationToken cancellationToken
+    ) =>
+        ReleaseActorCoreAsync(actorId, objectGeneration, cancellationToken, CancellationToken.None);
 
     private async ValueTask ReleaseActorCoreAsync(
         ZLinkActorId actorId,
+        ulong? objectGeneration,
         CancellationToken cancellationToken,
         CancellationToken storeCancellationToken
     )
@@ -1255,7 +1321,11 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         var release = await _lane
             .RunAsync(() =>
             {
-                if (!_actors.TryGetValue(canonical, out var tracked))
+                if (
+                    !_actors.TryGetValue(canonical, out var tracked)
+                    || objectGeneration is { } expected
+                        && tracked.Snapshot.ObjectGeneration != expected
+                )
                     return null;
                 cancellationToken.ThrowIfCancellationRequested();
                 TaskCompletionSource? releaseCompletion = null;
@@ -1265,6 +1335,8 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                         TaskCreationOptions.RunContinuationsAsynchronously
                     );
                     tracked.ReleaseTask = releaseCompletion.Task;
+                    AddBackgroundTaskOnLane(releaseCompletion.Task);
+                    _activeWrites++;
                 }
 
                 return new ReleaseStart(tracked, releaseCompletion, tracked.ReleaseTask);
@@ -1273,30 +1345,31 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         if (release is null)
             return;
 
-        if (release.ReleaseCompletion is not null)
+        if (release.ReleaseCompletion is { } completion)
         {
+            Exception? failure = null;
             try
             {
                 await ReleaseTrackedActorAsync(canonical, release.Tracked, storeCancellationToken)
                     .ConfigureAwait(false);
-                release.ReleaseCompletion.TrySetResult();
             }
             catch (Exception exception)
             {
-                await _lane
-                    .RunAsync(() =>
-                    {
-                        if (
-                            _actors.TryGetValue(canonical, out var current)
-                            && ReferenceEquals(current, release.Tracked)
-                            && ReferenceEquals(current.ReleaseTask, release.ReleaseTask)
-                        )
-                            current.ReleaseTask = null;
-                    })
-                    .ConfigureAwait(false);
-
-                release.ReleaseCompletion.TrySetException(exception);
+                failure = exception;
             }
+
+            await _lane
+                .RunAsync(() =>
+                {
+                    if (failure is not null)
+                        release.Tracked.ReleaseTask = null;
+                    EndWriteOnLane();
+                })
+                .ConfigureAwait(false);
+            if (failure is null)
+                completion.TrySetResult();
+            else
+                completion.TrySetException(failure);
         }
 
         await release.ReleaseTask.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -1317,9 +1390,15 @@ internal sealed class ZLinkActorOwnershipCoordinator(
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (await OwnsActorAsync(actorId).ConfigureAwait(false))
+        var objectGeneration = expectedSourceSnapshot.ObjectGeneration;
+        if (await OwnsActorAsync(actorId, objectGeneration).ConfigureAwait(false))
         {
-            await ReleaseActorCoreAsync(actorId, cancellationToken, cancellationToken)
+            await ReleaseActorCoreAsync(
+                    actorId,
+                    objectGeneration,
+                    cancellationToken,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             return;
         }
@@ -1364,26 +1443,33 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         }
     }
 
-    internal ValueTask<bool> OwnsActorAsync(ZLinkActorId actorId) =>
-        _lane.RunAsync(() => _actors.ContainsKey(actorId));
+    internal ValueTask<bool> OwnsActorAsync(ZLinkActorId actorId, ulong? objectGeneration = null) =>
+        _lane.RunAsync(() =>
+            _actors.TryGetValue(actorId, out var tracked)
+            && (objectGeneration is null || tracked.Snapshot.ObjectGeneration == objectGeneration)
+        );
 
     internal ValueTask ResetGenerationAsync() => _lane.RunAsync(_actors.Clear);
 
-    private ValueTask MarkActivationFailedAsync(ZLinkActorId actorId) =>
+    private ValueTask MarkActivationFailedAsync(ZLinkActorId actorId, ulong objectGeneration) =>
         _lane.RunAsync(() =>
         {
-            var canonical = actorId;
-            if (_actors.TryGetValue(canonical, out var tracked))
+            if (
+                _actors.TryGetValue(actorId, out var tracked)
+                && tracked.Snapshot.ObjectGeneration == objectGeneration
+            )
                 tracked.ActivationFailed = true;
         });
 
-    private ValueTask StartActivationFailureReconciliationAsync(ZLinkActorId actorId) =>
+    private ValueTask StartActivationFailureReconciliationAsync(
+        ZLinkActorId actorId,
+        ulong objectGeneration
+    ) =>
         _lane.RunAsync(() =>
         {
-            var canonical = actorId;
-            TrackedActor? tracked;
             if (
-                !_actors.TryGetValue(canonical, out tracked)
+                !_actors.TryGetValue(actorId, out var tracked)
+                || tracked.Snapshot.ObjectGeneration != objectGeneration
                 || Interlocked.Exchange(ref tracked.ReconciliationStarted, 1) != 0
             )
                 return;
@@ -1393,17 +1479,19 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                 return;
             }
             using (ExecutionContext.SuppressFlow())
-                tracked.ReconciliationTask = ReconcileActivationFailureAsync(
-                    actorId,
-                    canonical,
-                    tracked,
-                    _reconciliationStop.Token
+                AddBackgroundTaskOnLane(
+                    ReconcileActivationFailureAsync(
+                        actorId,
+                        objectGeneration,
+                        tracked,
+                        _reconciliationStop.Token
+                    )
                 );
         });
 
     private async Task ReconcileActivationFailureAsync(
         ZLinkActorId actorId,
-        ZLinkActorId canonical,
+        ulong objectGeneration,
         TrackedActor tracked,
         CancellationToken stopToken
     )
@@ -1413,7 +1501,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         {
             await ZLinkReconciliationRunner
                 .RunAsync(
-                    token => ReleaseActorAsync(actorId, token),
+                    token => ReleaseActorAsync(actorId, objectGeneration, token),
                     exception =>
                         ZLinkFrameworkDebugLog.SpotDiscovery(
                             $"failed actor activation claim release retry for '{actorId}': {exception.Message}"
@@ -1425,16 +1513,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         catch (OperationCanceledException) when (stopToken.IsCancellationRequested) { }
         finally
         {
-            await _lane
-                .RunAsync(() =>
-                {
-                    if (
-                        _actors.TryGetValue(canonical, out var current)
-                        && ReferenceEquals(current, tracked)
-                    )
-                        Interlocked.Exchange(ref tracked.ReconciliationStarted, 0);
-                })
-                .ConfigureAwait(false);
+            Interlocked.Exchange(ref tracked.ReconciliationStarted, 0);
         }
     }
 
@@ -1476,25 +1555,37 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         reconciliationStop.Cancel();
         await DrainBackgroundWorkCoreAsync().ConfigureAwait(false);
 
-        var trackedActors = await _lane
+        var writesDrained = await _lane
             .RunAsync(() =>
             {
-                var actors = _trackedActors.ToArray();
                 _actors.Clear();
-                _trackedActors.Clear();
-                return actors;
+                if (_activeWrites != 0)
+                    _writesDrained = new TaskCompletionSource(
+                        TaskCreationOptions.RunContinuationsAsynchronously
+                    );
+                return _writesDrained;
             })
             .ConfigureAwait(false);
-
-        foreach (var tracked in trackedActors)
-        {
-            await tracked.WriteGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-            tracked.WriteGate.Dispose();
-        }
+        if (writesDrained is not null)
+            await writesDrained.Task.ConfigureAwait(false);
 
         await _lane.DisposeAsync().ConfigureAwait(false);
         reconciliationStop.Dispose();
         _backgroundDrainGate.Dispose();
+    }
+
+    private void AddBackgroundTaskOnLane(Task task)
+    {
+        _backgroundTasks.RemoveWhere(static item => item.IsCompleted);
+        _backgroundTasks.Add(task);
+    }
+
+    private ValueTask EndWriteAsync() => _lane.RunAsync(EndWriteOnLane);
+
+    private void EndWriteOnLane()
+    {
+        if (--_activeWrites == 0)
+            _writesDrained?.TrySetResult();
     }
 
     internal ValueTask PauseBackgroundWorkAsync() => DrainBackgroundWorkCoreAsync();
@@ -1531,15 +1622,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                     _backgroundStopping = true;
                     if (!stop.IsCancellationRequested)
                         stop.Cancel();
-                    var tasks = _actors
-                        .Values.SelectMany(static actor =>
-                            new[] { actor.ReconciliationTask, actor.ReleaseTask }
-                        )
-                        .Where(static task => task is not null)
-                        .Cast<Task>()
-                        .Distinct()
-                        .ToArray();
-                    return new BackgroundDrainStart(stop, tasks);
+                    return new BackgroundDrainStart(stop, _backgroundTasks.ToArray());
                 })
                 .ConfigureAwait(false);
 
@@ -1565,23 +1648,22 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         }
     }
 
+    internal void NotifyOwnershipLost(ZLinkActorId actorId, ulong objectGeneration) =>
+        OwnershipLost?.Invoke(actorId, objectGeneration);
+
     internal ValueTask<Func<CancellationToken, ValueTask>?> TakeOwnershipLostDeactivationAsync(
-        string canonicalKey
+        ZLinkActorId actorId,
+        ulong objectGeneration
     ) =>
         _lane.RunAsync(() =>
         {
-            // Ownership loss carries the exact authority key while local tracking
-            // uses the framework-wide Actor id.
-            foreach (var (actorId, actor) in _actors)
-            {
-                var encoded = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId.Value).Value;
-                if (!string.Equals(encoded, canonicalKey, StringComparison.Ordinal))
-                    continue;
-                _actors.Remove(actorId);
-                return actor.Deactivate;
-            }
-
-            return null;
+            if (
+                !_actors.TryGetValue(actorId, out var tracked)
+                || tracked.Snapshot.ObjectGeneration != objectGeneration
+            )
+                return null;
+            _actors.Remove(actorId);
+            return tracked.Deactivate;
         });
 
     private async ValueTask RenewOwnedActorAsync(
@@ -1609,16 +1691,47 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                         ZLinkFrameworkErrorKind.NotFound,
                         $"Actor '{actorId}' location is being released."
                     );
+                _activeWrites++;
                 return current;
             })
             .ConfigureAwait(false);
 
+        try
+        {
+            await RenewTrackedActorAsync(
+                    actorId,
+                    tracked,
+                    mutate,
+                    expectedActorRef,
+                    cancellationToken,
+                    settleMembership
+                )
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            await EndWriteAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask RenewTrackedActorAsync(
+        ZLinkActorId actorId,
+        TrackedActor tracked,
+        Func<ZLinkActorAuthorityPayload, ZLinkActorAuthorityPayload> mutate,
+        ActorRef? expectedActorRef,
+        CancellationToken cancellationToken,
+        bool settleMembership
+    )
+    {
+        var canonical = actorId;
         await tracked.WriteGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var original = await _lane
                 .RunAsync(() => new RenewAttempt(tracked.Snapshot, tracked.Payload))
                 .ConfigureAwait(false);
+            var objectGeneration =
+                expectedActorRef?.ObjectGeneration ?? original.Snapshot.ObjectGeneration;
             var authorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId.Value);
             string? firstStoreVersion = null;
             for (; ; )
@@ -1654,13 +1767,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                             );
 
                         var snapshot = found.Snapshot;
-                        if (
-                            snapshot.ObjectGeneration
-                            != (
-                                expectedActorRef?.ObjectGeneration
-                                ?? original.Snapshot.ObjectGeneration
-                            )
-                        )
+                        if (snapshot.ObjectGeneration != objectGeneration)
                             return (RenewAttempt?)
                                 new RenewAttempt(
                                     snapshot,
@@ -1701,10 +1808,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                 if (attempt.Failure is { } failureKind)
                 {
                     if (attempt.Snapshot.StoreVersion != original.Snapshot.StoreVersion)
-                        runtime.NotifyAuthorityOwnershipLost(
-                            ZLinkLocationKind.Actor,
-                            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId.Value)
-                        );
+                        NotifyOwnershipLost(actorId, objectGeneration);
                     throw new ZLinkFrameworkException(
                         failureKind,
                         $"Actor '{actorId}' generation no longer matches its authority."
@@ -1777,8 +1881,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                     break;
             }
 
-            var lostKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId.Value);
-            runtime.NotifyAuthorityOwnershipLost(ZLinkLocationKind.Actor, lostKey);
+            NotifyOwnershipLost(actorId, objectGeneration);
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"Actor '{actorId}' authority changed before its update.",
@@ -1831,10 +1934,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                             )
                                 return snapshot;
                         }
-                        runtime.NotifyAuthorityOwnershipLost(
-                            ZLinkLocationKind.Actor,
-                            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId.Value)
-                        );
+                        NotifyOwnershipLost(actorId, attempt.Snapshot.ObjectGeneration);
                         return null;
                     }
                     catch (Exception error)
@@ -2095,7 +2195,10 @@ internal sealed class ZLinkActorOwnershipCoordinator(
     ) =>
         _lane.RunAsync(() =>
         {
-            if (_actors.TryGetValue(actorId, out var tracked))
+            if (
+                _actors.TryGetValue(actorId, out var tracked)
+                && tracked.Snapshot.ObjectGeneration == snapshot.ObjectGeneration
+            )
             {
                 tracked.Snapshot = snapshot;
                 if (
@@ -2159,8 +2262,6 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         public SemaphoreSlim WriteGate { get; } = new(1, 1);
 
         public Task? ReleaseTask { get; set; }
-
-        public Task? ReconciliationTask { get; set; }
 
         public bool ActivationFailed { get; set; }
 

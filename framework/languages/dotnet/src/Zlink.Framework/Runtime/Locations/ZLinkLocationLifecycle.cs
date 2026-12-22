@@ -26,6 +26,7 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
         _runtime = runtime;
         _runtime.OwnershipLost += OnOwnershipLost;
         ActorOwnership = new ZLinkActorOwnershipCoordinator(runtime, resolver);
+        ActorOwnership.OwnershipLost += OnActorOwnershipLost;
         SpotLocations = new ZLinkSpotLocationLifecycle(runtime);
         runtime.CaptureRecoveryAuthoritiesAsync = async episode =>
         {
@@ -118,6 +119,7 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
 
                     Interlocked.Exchange(ref _disposed, 1);
                     _runtime.OwnershipLost -= OnOwnershipLost;
+                    ActorOwnership.OwnershipLost -= OnActorOwnershipLost;
                     _disposeTask = StartDetached(DisposeCoreAsync);
                     return _disposeTask;
                 })
@@ -164,27 +166,27 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
         AwaitStateLane(ActorOwnership.ResetGenerationAsync());
     }
 
+    private void OnActorOwnershipLost(ZLinkActorId actorId, ulong objectGeneration) =>
+        RunDeactivation(
+            AwaitStateLane(
+                ActorOwnership.TakeOwnershipLostDeactivationAsync(actorId, objectGeneration)
+            )
+        );
+
     private void OnOwnershipLost(ZLinkLocationKind kind, string canonicalKey)
     {
-        Func<CancellationToken, ValueTask>? deactivate = null;
-        if (kind == ZLinkLocationKind.Actor)
-        {
-            deactivate = AwaitStateLane(
-                ActorOwnership.TakeOwnershipLostDeactivationAsync(canonicalKey)
+        if (kind == ZLinkLocationKind.Spot)
+            RunDeactivation(
+                AwaitStateLane(SpotLocations.TakeOwnershipLostDeactivationAsync(canonicalKey))
             );
-        }
-        else if (kind == ZLinkLocationKind.Spot)
-        {
-            deactivate = AwaitStateLane(
-                SpotLocations.TakeOwnershipLostDeactivationAsync(canonicalKey)
-            );
-        }
+    }
 
-        if (deactivate is not null)
-        {
-            var completion = deactivate(CancellationToken.None);
-            _ = TryRunBackgroundAsync(_ => completion);
-        }
+    private void RunDeactivation(Func<CancellationToken, ValueTask>? deactivate)
+    {
+        if (deactivate is null)
+            return;
+        var completion = deactivate(CancellationToken.None);
+        _ = TryRunBackgroundAsync(_ => completion);
     }
 
     private async ValueTask PauseBackgroundWorkCoreAsync(bool pauseActorOwnership)

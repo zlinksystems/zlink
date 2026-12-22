@@ -3712,55 +3712,76 @@ internal sealed partial class ZLinkFrameworkRuntime
     internal void PublishReservedActor(string actorId) =>
         _actorSessionManager.PublishReservedActor(actorId);
 
-    internal async ValueTask PublishCreatedReservedActorAsync(
-        string actorId,
-        string actorType,
-        ActorRef committedActor,
-        CancellationToken cancellationToken,
-        ZLinkAuthoritySnapshot? committedAuthority = null
-    )
+    /// <summary>
+    /// Returns the Actor prepared for <paramref name="reserved"/>. Every check that can refuse the
+    /// Actor runs here, before Ready is committed, because the Store answers Created from then on
+    /// (Location runtime §7).
+    /// </summary>
+    internal ZLinkActorRuntimeState RequireReservedActor(ActorRef reserved)
     {
-        _locationRuntime?.EnsureOwnerAdmissionOpen();
-        var state = GetOrCreateActorState(actorId);
+        var found = TryGetActorState(reserved.ActorId, out var state);
         Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"actor_state_commit_check actor={actorId} committed_generation={committedActor.ObjectGeneration} committed_node={committedActor.NodeRid} actor_present={state.Actor is not null} native_generation={Diagnostics.ZLinkFrameworkDebugLog.OrAbsent(state.NativeActorRef?.Generation)} native_node={Diagnostics.ZLinkFrameworkDebugLog.OrAbsent(state.NativeActorRef?.NodeRid)} retired_generation={Diagnostics.ZLinkFrameworkDebugLog.OrAbsent(state.RetiredLocalActorRef?.Generation)} blocked={state.IsDispatchBlocked}"
+            $"actor_state_commit_check actor={reserved.ActorId} committed_generation={reserved.ObjectGeneration} committed_node={reserved.NodeRid} actor_present={found && state.Actor is not null} native_generation={Diagnostics.ZLinkFrameworkDebugLog.OrAbsent(found ? state.NativeActorRef?.Generation : null)} native_node={Diagnostics.ZLinkFrameworkDebugLog.OrAbsent(found ? state.NativeActorRef?.NodeRid : null)} retired_generation={Diagnostics.ZLinkFrameworkDebugLog.OrAbsent(found ? state.RetiredLocalActorRef?.Generation : null)} blocked={found && state.IsDispatchBlocked}"
         );
         if (
-            state.Actor is null
-            || state.NativeActorRef is not { } nativeActor
-            || nativeActor.Generation != committedActor.ObjectGeneration
-            || nativeActor.NodeRid != committedActor.NodeRid
+            found
+            && state.Actor is not null
+            && state.NativeActorRef is { } nativeActor
+            && nativeActor.Generation == reserved.ObjectGeneration
+            && nativeActor.NodeRid == reserved.NodeRid
         )
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.NotFound,
-                $"Actor '{actorId}' reserved creation is not materialized on its committed owner."
-            );
+            return state;
+        throw new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.Unavailable,
+            $"Actor '{reserved.ActorId}' reserved creation is not materialized on its owner.",
+            ZLinkRetryAdvice.RetryAfterBackoff
+        );
+    }
 
+    /// <summary>
+    /// Opens the Actor whose Ready authority this call has just committed. The owner lease is not
+    /// checked again: a lease that ended meanwhile closes this Actor like any other one.
+    /// </summary>
+    internal async ValueTask PublishReservedActorAsync(
+        ZLinkActorRuntimeState state,
+        ZLinkAuthoritySnapshot committed,
+        ZLinkActorAuthorityPayload authority
+    )
+    {
         if (LocationLifecycle is { } locations)
-        {
-            if (committedAuthority is { } snapshot)
-                await locations
-                    .ActorOwnership.AdoptCommittedActorAuthorityAsync(
-                        actorId,
-                        actorType,
-                        committedActor,
-                        snapshot,
-                        _ => DeactivateActorOnOwnershipLossAsync(state)
-                    )
-                    .ConfigureAwait(false);
-            else
-                await locations
-                    .ActorOwnership.AdoptCommittedActorAuthorityAsync(
-                        actorId,
-                        actorType,
-                        committedActor,
-                        _ => DeactivateActorOnOwnershipLossAsync(state),
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-        }
+            await locations
+                .ActorOwnership.TrackCommittedActorAuthorityAsync(
+                    state.RuntimeActorId,
+                    committed,
+                    authority,
+                    _ => DeactivateActorOnOwnershipLossAsync(state)
+                )
+                .ConfigureAwait(false);
+        state.PublishReservedCreation();
+    }
 
-        _actorSessionManager.PublishReservedActor(actorId);
+    /// <summary>
+    /// Opens the Actor of a creation whose result is read back from the Store, unless the call
+    /// that committed it has already done so.
+    /// </summary>
+    internal async ValueTask PublishRetainedReservedActorAsync(
+        string actorType,
+        ActorRef committedActor,
+        CancellationToken cancellationToken
+    )
+    {
+        var state = RequireReservedActor(committedActor);
+        if (LocationLifecycle is { } locations)
+            await locations
+                .ActorOwnership.AdoptCommittedActorAuthorityAsync(
+                    state.RuntimeActorId,
+                    actorType,
+                    committedActor,
+                    _ => DeactivateActorOnOwnershipLossAsync(state),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        state.PublishReservedCreation();
     }
 
     internal ValueTask DiscardReservedActorAsync(

@@ -2421,9 +2421,9 @@ public sealed partial class LocationRuntimeTests
                 );
                 Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, spotCreateClosed.Kind);
             }
-            locations.NotifyAuthorityOwnershipLost(
-                ZLinkLocationKind.Actor,
-                ZLinkActorAuthorityPayloadCodec.AuthorityKey("lost-actor")
+            runtime.LocationLifecycle!.ActorOwnership.NotifyOwnershipLost(
+                lostActor.RuntimeActorId,
+                lostActor.NativeActorRef!.Value.Generation
             );
             Assert.True(lostActor.ContextInvalidated);
             Assert.False(activation.IsDisposed);
