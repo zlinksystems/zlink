@@ -177,7 +177,22 @@ export class ZLinkChannelOutboundOperations {
     existing?: PendingOperation<unknown>,
     replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply> {
-    return runWithOutboundFlow(this.dispatchServices.flowCreationEnabled(), () =>
+    const flowEnabled = this.dispatchServices.flowCreationEnabled();
+    if (!flowEnabled) {
+      return this.requestResultScoped<TReply>(
+        channelName,
+        packetName,
+        request,
+        timeoutMs,
+        signal,
+        metadata,
+        onAdmitted,
+        existing,
+        replyType,
+        false
+      );
+    }
+    return runWithOutboundFlow(true, () =>
       this.requestResultScoped<TReply>(
         channelName,
         packetName,
@@ -187,7 +202,8 @@ export class ZLinkChannelOutboundOperations {
         metadata,
         onAdmitted,
         existing,
-        replyType
+        replyType,
+        true
       )
     );
   }
@@ -197,14 +213,14 @@ export class ZLinkChannelOutboundOperations {
     packetName: string | undefined,
     request: unknown,
     timeoutMs: number | undefined,
-    signal?: AbortSignal,
-    metadata?: ReadonlyMap<string, string>,
-    onAdmitted?: () => void,
-    existing?: PendingOperation<unknown>,
-    replyType?: Type<TReply>
+    signal: AbortSignal | undefined,
+    metadata: ReadonlyMap<string, string> | undefined,
+    onAdmitted: (() => void) | undefined,
+    existing: PendingOperation<unknown> | undefined,
+    replyType: Type<TReply> | undefined,
+    flowEnabled: boolean
   ): ZLinkRequestResult<TReply> {
     let correlationId: string | undefined;
-    const flowEnabled = this.dispatchServices.flowCreationEnabled();
     const ambientFlow = flowEnabled ? currentFlowContext() : undefined;
     const traceTerminal = (result: ZLinkRuntimeMessageFlowResult): void => {
       const emit = (): void => {
