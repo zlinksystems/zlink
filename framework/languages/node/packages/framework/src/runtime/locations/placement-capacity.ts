@@ -26,6 +26,16 @@ export function emptyCapacityRecord(): CapacityRecord {
   return EMPTY_CAPACITY;
 }
 
+export function sameCapacity(left: ZLinkCapacityVector, right: ZLinkCapacityVector): boolean {
+  return (
+    left.actors === right.actors &&
+    left.spots === right.spots &&
+    left.spotType?.objectKind === right.spotType?.objectKind &&
+    left.spotType?.stableType === right.spotType?.stableType &&
+    left.spotType?.count === right.spotType?.count
+  );
+}
+
 export function capacityAvailable(
   descriptor: ZLinkMeshNodeDescriptor,
   requested: ZLinkCapacityVector,
