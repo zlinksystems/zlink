@@ -21,6 +21,7 @@
 #include "api/socket/request_timeout_scheduler_internal.hpp"
 #include "api/socket/socket_api_internal.hpp"
 #include "api/socket/socket_completion_queue_internal.hpp"
+#include "utils/routing_id_hash.hpp"
 
 namespace zlink
 {

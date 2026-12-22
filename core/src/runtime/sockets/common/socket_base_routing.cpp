@@ -62,7 +62,7 @@ void zlink::routing_socket_base_t::xwrite_activated (pipe_t *pipe_)
     // after validation even though it intentionally has no outbound route.
     if (index_it == _out_pipe_index.end ())
         return;
-    mark_out_pipe_active (index_it->second.second);
+    mark_out_pipe_active (&index_it->second->second);
 }
 
 void zlink::routing_socket_base_t::snapshot_pending_connect_routing_id (
@@ -131,7 +131,7 @@ void zlink::routing_socket_base_t::add_out_pipe (blob_t routing_id_,
       _out_pipes.ZLINK_MAP_INSERT_OR_EMPLACE (ZLINK_MOVE (routing_id_), outpipe);
     const bool ok = insert_res.second;
     zlink_assert (ok);
-    _out_pipe_index[pipe_] = std::make_pair (&insert_res.first->first, &insert_res.first->second);
+    _out_pipe_index[pipe_] = &(*insert_res.first);
     if (weight != 0)
         ++_writable_weighted_out_pipes;
 }
@@ -174,27 +174,26 @@ void zlink::routing_socket_base_t::erase_out_pipe (const pipe_t *pipe_)
 
     const out_pipe_index_t::iterator index_it = _out_pipe_index.find (const_cast<pipe_t *> (pipe_));
     if (index_it != _out_pipe_index.end ()) {
-        out_pipe_t *const out_pipe = index_it->second.second;
+        out_pipe_t *const out_pipe = &index_it->second->second;
         if (out_pipe->pipe != NULL && out_pipe->active && out_pipe->weight > 0)
             --_writable_weighted_out_pipes;
-        const out_pipes_t::iterator out_it = _out_pipes.find (*index_it->second.first);
-        if (out_it != _out_pipes.end ())
-            _out_pipes.erase (out_it);
+        const out_pipes_t::iterator out_it = _out_pipes.find (index_it->second->first);
+        zlink_assert (out_it != _out_pipes.end ());
+        _out_pipes.erase (out_it);
         _out_pipe_index.erase (index_it);
         return;
     }
 
     // Routing id may have been refreshed after attach. Fall back to
     // pointer-based lookup to keep teardown idempotent and avoid stale pipes.
-    for (out_pipes_t::iterator it = _out_pipes.begin (); it != _out_pipes.end ();) {
+    for (out_pipes_t::iterator it = _out_pipes.begin (), end = _out_pipes.end (); it != end; ++it) {
         if (it->second.pipe == pipe_) {
             if (it->second.active && it->second.weight > 0)
                 --_writable_weighted_out_pipes;
             _out_pipe_index.erase (it->second.pipe);
-            it = _out_pipes.erase (it);
+            _out_pipes.erase (it);
             return;
         }
-        ++it;
     }
 }
 

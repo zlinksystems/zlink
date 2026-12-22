@@ -18,6 +18,7 @@
 #include "core/own.hpp"
 #include "utils/array.hpp"
 #include "utils/blob.hpp"
+#include "utils/routing_id_hash.hpp"
 #include "utils/stdint.hpp"
 #include "core/poller.hpp"
 #include "core/i_poll_events.hpp"
@@ -1765,12 +1766,7 @@ class routing_socket_base_t : public socket_base_t
     {
         size_t operator() (const blob_t &blob_) const
         {
-            size_t hash = static_cast<size_t> (14695981039346656037ULL);
-            for (size_t i = 0; i < blob_.size (); ++i) {
-                hash ^= blob_.data ()[i];
-                hash *= static_cast<size_t> (1099511628211ULL);
-            }
-            return hash;
+            return routing_id_hash (blob_.data (), blob_.size ());
         }
     };
     struct blob_equal_t
@@ -1782,7 +1778,7 @@ class routing_socket_base_t : public socket_base_t
         }
     };
     typedef std::unordered_map<blob_t, out_pipe_t, blob_hash_t, blob_equal_t> out_pipes_t;
-    typedef std::map<pipe_t *, std::pair<const blob_t *, out_pipe_t *>> out_pipe_index_t;
+    typedef std::map<pipe_t *, out_pipes_t::value_type *> out_pipe_index_t;
     typedef std::set<blob_t> submit_retry_local_rids_t;
     out_pipes_t _out_pipes;
 
