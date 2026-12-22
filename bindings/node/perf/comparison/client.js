@@ -2,22 +2,18 @@
 "use strict";
 
 const { createInterface } = require("node:readline");
-const { setTimeout: delay } = require("node:timers/promises");
 const {
   zlink,
   createContext,
   runtime,
   payloadPattern,
   streamRequest,
-  setPhase,
-  encodeOperation,
-  validateIdentity,
-  validTicks,
+  startRequest,
   request,
   print,
   ticks,
-  seconds,
 } = require("./common");
+const { nsPerMs, withDeadline, runWindow } = require("./window");
 
 async function run(
   mode,
@@ -53,24 +49,7 @@ async function run(
     );
     let submitted = 0;
     let peakInFlight = 0;
-    const nsPerMs = 1000000n;
     const drainNs = BigInt(drainTimeoutMs) * nsPerMs;
-    async function withDeadline(work, deadline) {
-      const timer = new AbortController();
-      const remaining = deadline - ticks();
-      try {
-        return await Promise.race([
-          work,
-          delay(Number((remaining + nsPerMs - 1n) / nsPerMs), undefined, {
-            signal: timer.signal,
-          }).then(() => {
-            throw new Error("comparison drain timed out");
-          }),
-        ]);
-      } finally {
-        timer.abort();
-      }
-    }
 
     async function barrier(body) {
       if (
@@ -85,65 +64,24 @@ async function run(
     await barrier(["!start", runId, concurrency].join(" "));
 
     async function window(phase, duration) {
-      let completed = 0;
-      let depthArea = 0n;
-      let active = 0;
-      let peak = 0;
-      const start = ticks();
-      const end = start + BigInt(duration) * 1000000000n;
-      const deadline = end + drainNs;
-      const appliedHwmBytes = Number(
-        context.getCoreHwmBudgetSnapshot().totalAppliedHwmBytes,
-      );
-      const lanes = sequences.map(async (_, clientId) => {
-        const message = streamRequests[clientId];
-        setPhase(message, phase);
-        for (let issued = ticks(); issued < end; issued = ticks()) {
-          const body = encodeOperation(message, ++sequences[clientId], issued);
-          peak = Math.max(peak, ++active);
-          submitted++;
-          try {
-            if (mode === "request") {
-              const echo = JSON.parse(
-                await request(socket, body, drainTimeoutMs),
-              );
-              validateIdentity(message, echo);
-              if (
-                echo.payload !== message.payload ||
-                typeof echo.clockDomainId !== "string" ||
-                !echo.clockDomainId ||
-                !validTicks(echo.receivedTicks)
-              )
-                throw new Error("invalid reply payload or fields");
-            } else {
-              await socket.send().message(Buffer.from(body)).submit().admitted;
-            }
-            const terminal = ticks();
-            if (terminal >= deadline)
-              throw new Error("comparison drain timed out");
-            if (terminal < end) completed++;
-            depthArea += (terminal < end ? terminal : end) - issued;
-          } finally {
-            active--;
-          }
-        }
+      const result = await runWindow({
+        mode,
+        phase,
+        durationNs: BigInt(duration) * 1000000000n,
+        drainNs,
+        drainTimeoutMs,
+        appliedHwmBytes: Number(
+          context.getCoreHwmBudgetSnapshot().totalAppliedHwmBytes,
+        ),
+        streamRequests,
+        sequences,
+        submitRequest: (body, timeout) => startRequest(socket, body, timeout),
+        submitSend: (body) =>
+          socket.send().message(Buffer.from(body)).submit().admitted,
       });
-      for (const result of await withDeadline(
-        Promise.allSettled(lanes),
-        deadline,
-      )) {
-        if (result.status === "rejected") throw result.reason;
-      }
-      peakInFlight = Math.max(peakInFlight, peak);
-      return {
-        completed,
-        appliedHwmBytes,
-        measuredSeconds: seconds(end - start),
-        metrics: {
-          "load.inflight.max": String(peak),
-          "load.inflight.mean": Number(depthArea) / Number(end - start),
-        },
-      };
+      submitted += result.submitted;
+      peakInFlight = Math.max(peakInFlight, result.peak);
+      return result.window;
     }
 
     await window("warmup", warmupSeconds);

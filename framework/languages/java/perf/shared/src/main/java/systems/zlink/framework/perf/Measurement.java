@@ -234,10 +234,13 @@ public final class Measurement {
      * The deadline for every public call owned by this measurement, in its monotonic clock domain.
      */
     public long callDeadlineTicks() {
+        return callDeadlineTicks(PerfClock.now());
+    }
+
+    private long callDeadlineTicks(long nowTicks) {
         long phaseEnd = current.end();
         return phaseEnd == 0
-                ? PerfClock.now()
-                        + TimeUnit.MILLISECONDS.toNanos(config.workload().setupTimeoutMs())
+                ? nowTicks + TimeUnit.MILLISECONDS.toNanos(config.workload().setupTimeoutMs())
                 : phaseEnd + TimeUnit.MILLISECONDS.toNanos(config.workload().drainTimeoutMs());
     }
 
@@ -250,9 +253,15 @@ public final class Measurement {
     }
 
     public Duration callTimeout(boolean localDriver) {
-        long remaining = Math.max(1, callDeadlineTicks() - PerfClock.now());
+        long now = PerfClock.now();
+        long remaining = Math.max(1L, callDeadlineTicks(now) - now);
         Duration timeout = Duration.ofNanos(remaining);
         return localDriver ? timeout.plusMillis(config.workload().drainTimeoutMs()) : timeout;
+    }
+
+    /** §5.2 deadline for this measurement's current phase using the caller's issue tick. */
+    public Duration callTimeoutFrom(long issuedTicks) {
+        return Duration.ofNanos(Math.max(1L, callDeadlineTicks(issuedTicks) - issuedTicks));
     }
 
     private boolean isDrained() {
@@ -682,15 +691,14 @@ public final class Measurement {
     }
 
     /**
-     * Starts one measured logical operation; returns its start ticks, or -1 when the window is
-     * closed.
+     * Starts one measured logical operation using a caller-supplied start tick; returns that tick,
+     * or -1 when the window is closed.
      */
-    public long beginOperation(String direction) {
+    public long beginOperation(String direction, long started) {
         int index = directionIndex(direction);
         ThreadCounters shard = currentShard();
         shard.lock.lock();
         try {
-            long started = PerfClock.now();
             PhaseWindow window = current;
             if (window.sealed() || !window.contains(started)) {
                 return -1;
@@ -708,21 +716,34 @@ public final class Measurement {
         }
     }
 
+    /**
+     * Starts one measured logical operation; returns its start ticks, or -1 when the window is
+     * closed.
+     */
+    public long beginOperation(String direction) {
+        return beginOperation(direction, PerfClock.now());
+    }
+
     public long beginOperation() {
         return beginOperation("request");
     }
 
     public boolean completeOperation(long started) {
-        return completeOperation(started, null, null);
+        return completeOperation(started, null, PerfClock.now());
     }
 
     public boolean completeOperation(long started, Throwable error) {
-        return completeOperation(started, error, null);
+        return completeOperation(started, error, PerfClock.now());
     }
 
     /** Counts a terminal before sealing and before the measured window ends. */
     public boolean completeOperation(long started, Throwable error, Long completedTicks) {
-        long terminal = completedTicks == null ? PerfClock.now() : completedTicks;
+        return completeOperation(
+                started, error, completedTicks == null ? PerfClock.now() : completedTicks);
+    }
+
+    /** Counts a terminal using a caller-supplied tick without boxing or re-reading the clock. */
+    public boolean completeOperation(long started, Throwable error, long terminal) {
         boolean notify = false;
         boolean counted = false;
         ThreadCounters shard = currentShard();
@@ -782,7 +803,11 @@ public final class Measurement {
     }
 
     public void recordReply(PerfEchoRequest request) {
-        recordApplicationCall(request, "reply");
+        recordApplicationCall(request, "reply", PerfClock.now());
+    }
+
+    public void recordReply(PerfEchoRequest request, long receivedTicks) {
+        recordApplicationCall(request, "reply", receivedTicks);
     }
 
     /**
@@ -790,14 +815,20 @@ public final class Measurement {
      * own window.
      */
     public void recordApplicationCall(PerfEchoRequest request, String direction) {
+        recordApplicationCall(request, direction, PerfClock.now());
+    }
+
+    public void recordApplicationCall(
+            PerfEchoRequest request, String direction, long observedTicks) {
         int index = directionIndex(direction);
         ThreadCounters shard = currentShard();
         shard.lock.lock();
         try {
             PhaseWindow window = current;
             if (request.resetSeq().equals(window.resetSeq())
-                    && window.contains(PerfClock.now())
-                    && request.phase().equals("0".equals(window.resetSeq()) ? "warmup" : "measured")) {
+                    && window.contains(observedTicks)
+                    && request.phase()
+                            .equals("0".equals(window.resetSeq()) ? "warmup" : "measured")) {
                 shard.directional[index]++;
             }
         } finally {

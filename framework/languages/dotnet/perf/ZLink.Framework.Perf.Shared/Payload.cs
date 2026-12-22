@@ -74,7 +74,15 @@ public sealed class PayloadPattern(int size)
             );
     }
 
-    public static void ValidateIdentity(PerfEchoRequest request, PerfEchoReply reply)
+    public static void ValidateIdentity(PerfEchoRequest request, PerfEchoReply reply) =>
+        ValidateIdentity(request, reply, request.sequence, request.correlationId);
+
+    public static void ValidateIdentity(
+        PerfEchoRequest request,
+        PerfEchoReply reply,
+        string sequence,
+        string correlationId
+    )
     {
         if (
             request.runId != reply.runId
@@ -82,8 +90,8 @@ public sealed class PayloadPattern(int size)
             || request.resetSeq != reply.resetSeq
             || request.phase != reply.phase
             || request.clientId != reply.clientId
-            || request.sequence != reply.sequence
-            || request.correlationId != reply.correlationId
+            || sequence != reply.sequence
+            || correlationId != reply.correlationId
             || string.IsNullOrEmpty(reply.clockDomainId)
         )
             throw new PerfValidationException(

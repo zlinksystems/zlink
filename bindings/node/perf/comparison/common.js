@@ -7,8 +7,8 @@ const zlink = require("../../dist/index.js");
 const identityKeys = [
   "runId",
   "cellId",
-  "phase",
   "resetSeq",
+  "phase",
   "clientId",
   "sequence",
   "correlationId",
@@ -52,8 +52,8 @@ function identity(runId, cellId, phase, clientId, sequence) {
   return {
     runId,
     cellId,
-    phase,
     resetSeq: phase === "warmup" ? "0" : "1",
+    phase,
     clientId,
     sequence,
     correlationId: [cellId, phase, clientId, sequence].join("/"),
@@ -83,9 +83,20 @@ function encodeOperation(message, sequence, sentTicks) {
   return JSON.stringify(message);
 }
 
-function validateIdentity(expected, actual) {
+function validateIdentity(
+  expected,
+  actual,
+  sequence = expected.sequence,
+  correlationId = expected.correlationId,
+) {
   for (const key of identityKeys) {
-    if (expected[key] !== actual[key])
+    const expectedValue =
+      key === "sequence"
+        ? sequence
+        : key === "correlationId"
+          ? correlationId
+          : expected[key];
+    if (expectedValue !== actual[key])
       throw new Error("echo " + key + " mismatch");
   }
 }
@@ -132,19 +143,27 @@ function reply(request, receivedTicks) {
   };
 }
 
-async function request(socket, body, timeout) {
+function startRequest(socket, body, timeout) {
   const pending = socket
     .request()
     .message(Buffer.from(body))
     .timeout(timeout)
     .submit();
-  const [, parts] = await Promise.all([pending.admitted, pending.reply]);
-  try {
-    if (parts.length !== 1) throw new Error("expected one reply part");
-    return parts[0].data().toString("utf8");
-  } finally {
-    for (const part of parts) part.close();
-  }
+  const reply = pending.reply.then((parts) => {
+    try {
+      if (parts.length !== 1) throw new Error("expected one reply part");
+      return parts[0].data().toString("utf8");
+    } finally {
+      for (const part of parts) part.close();
+    }
+  });
+  return { admitted: pending.admitted, reply };
+}
+
+async function request(socket, body, timeout) {
+  const pending = startRequest(socket, body, timeout);
+  const [, text] = await Promise.all([pending.admitted, pending.reply]);
+  return text;
 }
 
 function print(record) {
@@ -164,6 +183,7 @@ module.exports = {
   validateRequest,
   reply,
   validTicks,
+  startRequest,
   request,
   print,
   clockDomainId,
