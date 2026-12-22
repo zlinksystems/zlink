@@ -5,6 +5,7 @@ import systems.zlink.contracts.errors.ZlinkRecvException;
 import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.ZLinkHandlerFilter;
 import systems.zlink.framework.ZLinkMessageSerializer;
@@ -40,6 +41,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorRe
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
@@ -1602,33 +1604,60 @@ public final class ZLinkChannelRuntime
         receiveLoops.startRequest(
                 router,
                 serverState == null ? null : serverState::onMonitorEvent,
-                (received, permit) -> {
-                    if (!received.isSinglePart()) {
-                        reportReceiveFailure(
-                                ZLinkDispatchErrorSurface.CHANNEL,
-                                received.replyToken().isPresent()
-                                        ? ZLinkDispatchMessageKind.REQUEST
-                                        : ZLinkDispatchMessageKind.SEND,
-                                channelName,
-                                new ZLinkFrameworkException(
-                                        ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
-                                        "record must contain exactly one Core part"));
-                        return false;
+                new ZLinkChannelReceiveLoops.RequestHandler() {
+                    private final java.util.ArrayList<
+                                    ZLinkApplicationExecutionScheduler.ChannelRecord>
+                            batch =
+                                    new java.util.ArrayList<>(
+                                            systems.zlink.framework.runtime.internal.dispatch
+                                                    .ZLinkReceiveBatchBudget.DEFAULT_MAX_MESSAGES);
+
+                    @Override
+                    public boolean handle(
+                            Received received, ZLinkApplicationJobQueue.Permit permit) {
+                        if (!received.isSinglePart()) {
+                            reportReceiveFailure(
+                                    ZLinkDispatchErrorSurface.CHANNEL,
+                                    received.replyToken().isPresent()
+                                            ? ZLinkDispatchMessageKind.REQUEST
+                                            : ZLinkDispatchMessageKind.SEND,
+                                    channelName,
+                                    new ZLinkFrameworkException(
+                                            ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                                            "record must contain exactly one Core part"));
+                            return false;
+                        }
+                        int kind =
+                                ZLinkRecordCodec.peekKind(
+                                        received.singlePartOrThrow().dataBuffer());
+                        if (kind != ZLinkRecordCodec.CHANNEL) {
+                            reportReceiveFailure(
+                                    ZLinkDispatchErrorSurface.CHANNEL,
+                                    received.replyToken().isPresent()
+                                            ? ZLinkDispatchMessageKind.REQUEST
+                                            : ZLinkDispatchMessageKind.SEND,
+                                    channelName,
+                                    new ZLinkFrameworkException(
+                                            ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                                            "unexpected ClientServer record kind " + kind));
+                            return false;
+                        }
+                        var record =
+                                messageDispatcher.stageClientServerRaw(
+                                        channelName, received, permit);
+                        if (record == null) {
+                            return false;
+                        }
+                        batch.add(record);
+                        return true;
                     }
-                    int kind = ZLinkRecordCodec.peekKind(received.singlePartOrThrow().dataBuffer());
-                    if (kind != ZLinkRecordCodec.CHANNEL) {
-                        reportReceiveFailure(
-                                ZLinkDispatchErrorSurface.CHANNEL,
-                                received.replyToken().isPresent()
-                                        ? ZLinkDispatchMessageKind.REQUEST
-                                        : ZLinkDispatchMessageKind.SEND,
-                                channelName,
-                                new ZLinkFrameworkException(
-                                        ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
-                                        "unexpected ClientServer record kind " + kind));
-                        return false;
+
+                    @Override
+                    public void flushBatch() {
+                        if (!batch.isEmpty()) {
+                            messageDispatcher.flushClientServerBatch(channelName, batch);
+                        }
                     }
-                    return messageDispatcher.dispatchClientServerRaw(channelName, received, permit);
                 },
                 error ->
                         reportReceiveFailure(

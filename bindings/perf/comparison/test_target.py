@@ -11,6 +11,8 @@ import select
 import subprocess
 import tempfile
 
+from run_cell import LANGUAGES, TARGET_HANDLINGS, configured_target_handling
+
 ROOT = Path(__file__).resolve().parents[3]
 RUN_ID = "test"
 CELL_ID = "stream-clientserver-comparison/1024/send-echo-test-cell"
@@ -45,8 +47,8 @@ def body(case):
 
 
 @contextmanager
-def start_target(launcher, env, mode="send"):
-    with subprocess.Popen([str(launcher), mode, "1024", RUN_ID, CELL_ID], stdout=subprocess.PIPE,
+def start_target(launcher, env, handling, mode="send"):
+    with subprocess.Popen([str(launcher), mode, "1024", RUN_ID, CELL_ID, *handling], stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, env=env) as target:
         try:
             if not select.select([target.stdout], [], [], READINESS_TIMEOUT_SECONDS)[0]:
@@ -62,19 +64,25 @@ def start_target(launcher, env, mode="send"):
                 target.wait()
 
 
-def check_target(launcher, env=None):
+def check_target(launcher, handling, env=None):
     env = dict(os.environ if env is None else env)
-    for workload in (["send", "1024"], ["send", "1024", "1", "1", "1", "30000", "tcp://127.0.0.1:1"]):
+    for workload, last in ((["send", "1024"], handling),
+                           (["send", "1024", "1", "1", "1", "30000", "tcp://127.0.0.1:1"], [])):
         for supplied in ([], [RUN_ID]):
-            rejected = subprocess.run([str(launcher), *workload, *supplied], input=b"",
+            rejected = subprocess.run([str(launcher), *workload, *supplied, *last], input=b"",
                                       capture_output=True, env=env, timeout=STARTUP_FAILURE_TIMEOUT_SECONDS)
             assert rejected.returncode and not rejected.stdout and b"run and cell IDs" in rejected.stderr, rejected
     print("missing run or cell ID: both roles rejected before readiness", flush=True)
+    if handling:
+        rejected = subprocess.run([str(launcher), "send", "1024", RUN_ID, CELL_ID, "unknown"], input=b"",
+                                  capture_output=True, env=env, timeout=STARTUP_FAILURE_TIMEOUT_SECONDS)
+        assert rejected.returncode and not rejected.stdout, rejected
+        print("unknown target handling: rejected before readiness", flush=True)
     with tempfile.TemporaryDirectory() as folder:
         library = Path(folder) / "libzlink.so.0"
         probe = Path(folder) / "target-probe"
         # Build before starting the targets that will receive the workload.
-        with start_target(launcher, env) as (_, ready):
+        with start_target(launcher, env, handling) as (_, ready):
             library.write_bytes(Path(ready["loadedCoreFile"]).read_bytes())
         subprocess.run([
             "cc", "-std=c11", "-I", str(ROOT / "core/include"),
@@ -83,7 +91,7 @@ def check_target(launcher, env=None):
         ], check=True)
 
         for case, reasons in CASES.items():
-            with start_target(launcher, env) as (target, ready):
+            with start_target(launcher, env, handling) as (target, ready):
                 sent = subprocess.run([str(probe), ready["endpoint"], case],
                                       input=body(case), text=True, capture_output=True,
                                       env=env, timeout=PROBE_TIMEOUT_SECONDS)
@@ -102,10 +110,10 @@ def check_target(launcher, env=None):
                 print(f"{case}: {outcome}", flush=True)
 
 
-def check_request_source(launcher, env=None):
+def check_request_source(launcher, handling, env=None):
     """A request stream advances at admission, so more requests than streams are in flight (perf README section 11.4)."""
     env = dict(os.environ if env is None else env)
-    with start_target(launcher, env, "request") as (target, ready):
+    with start_target(launcher, env, handling, "request") as (target, ready):
         source = subprocess.run(
             [str(launcher), "request", "1024", str(SOURCE_STREAMS), str(SOURCE_PHASE_SECONDS),
              str(SOURCE_PHASE_SECONDS), str(SOURCE_DRAIN_MS), ready["endpoint"], RUN_ID, CELL_ID],
@@ -124,6 +132,11 @@ def check_request_source(launcher, env=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("launcher", type=Path)
+    parser.add_argument("--language", choices=LANGUAGES, required=True,
+                        help="drive both target structures when target_handling.json lists this language")
     args = parser.parse_args()
-    check_target(args.launcher.resolve())
-    check_request_source(args.launcher.resolve())
+    takes_handling = configured_target_handling(args.language, "send") is not None
+    for handling in ([[name] for name in TARGET_HANDLINGS] if takes_handling else [[]]):
+        print(f"target handling: {handling[0] if handling else 'not an argument'}", flush=True)
+        check_target(args.launcher.resolve(), handling)
+        check_request_source(args.launcher.resolve(), handling)
