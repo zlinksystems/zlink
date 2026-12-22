@@ -235,6 +235,113 @@ public sealed class ChannelEnvelopeHandoffTests
     }
 
     [Theory]
+    [InlineData(typeof(InvalidOperationException))]
+    [InlineData(typeof(TaskCanceledException))]
+    [InlineData(typeof(OperationCanceledException))]
+    public async Task ClientServer_handler_exception_replies_internal_failure(Type exceptionType)
+    {
+        var failure = (Exception)Activator.CreateInstance(exceptionType, "order store failed")!;
+        var registration = new ZLinkFrameworkRegistration();
+        var errors = new ZLinkDispatchErrorReporter(
+            registration.DispatchOptions,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance
+        );
+        await using var services = new ServiceCollection()
+            .AddSingleton(new PublishProbe())
+            .BuildServiceProvider();
+        var groups = new HashSet<string>(StringComparer.Ordinal);
+        var dispatcher = new ZLinkClientServerDispatcher(
+            null!,
+            new ZLinkChannelRequestDispatchPipeline(
+                null,
+                new ZLinkHandlerRegistry([
+                    new ZLinkHandlerEndpointDescriptor(
+                        ZLinkMessageKind.Request,
+                        "failing-request",
+                        typeof(PublishHandler),
+                        (_, _, _, _, _, _) => throw failure,
+                        [ZLinkHandlerArgumentKind.Message],
+                        typeof(PublishPayload),
+                        typeof(PublishPayload),
+                        null,
+                        false,
+                        groups,
+                        "work"
+                    ),
+                ]),
+                new ZLinkHandlerDispatcher(
+                    services.GetRequiredService<IServiceScopeFactory>(),
+                    registration
+                ),
+                _ => groups,
+                registration.Codecs,
+                errors
+            ),
+            registration.Codecs,
+            static () => false,
+            errors
+        );
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        using var router = context.CreateRouterSocket();
+        using var dealer = context.CreateDealerSocket();
+        using var poller = Systems.Zlink.Zlink.CreatePoller();
+        poller.Add(dealer, PollEventFlags.PollCompletion, 1);
+        var endpoint = $"inproc://handler-failure-{Guid.NewGuid():N}";
+        router.Bind(endpoint);
+        dealer.Connect(endpoint);
+        var request = ZLinkEnvelopeCodec.EncodeChannelRecord(
+            new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Request,
+                "work",
+                "failing-request",
+                ZLinkEnvelopeCodec.DefaultContentType,
+                "failing-correlation",
+                null,
+                null,
+                null,
+                null
+            ),
+            new PublishPayload(1),
+            typeof(PublishPayload),
+            registration.Codecs
+        );
+        var replyTask = dealer.Request().Messages(request).Async(CancellationToken.None).Reply;
+        ZLinkMessageParts.DisposeAll(request);
+        using var received = Received.Create();
+        Assert.True(router.Recv(received));
+
+        await dispatcher.DispatchAsync(
+            "work",
+            router,
+            received,
+            new ZLinkChannelReplyGate(),
+            CancellationToken.None
+        );
+
+        Assert.True(poller.Wait(new PollEvent[1], TimeSpan.FromSeconds(3)) > 0);
+        var reply = await replyTask;
+        try
+        {
+            var error = ZLinkEnvelopeCodec.DecodeHeader(
+                ZLinkEnvelopeCodec.DecodeChannelRecord(reply)
+            );
+            Assert.Equal(ZLinkMessageKind.Error, error.Kind);
+            Assert.Equal("internal_failure", error.ErrorCode);
+            Assert.Equal("order store failed", error.ErrorMessage);
+            Assert.Null(error.Metadata);
+            var observed = Assert.IsType<ZLinkFrameworkException>(
+                ZLinkEnvelopeErrorMapper.CreateException(error, "fallback")
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.InternalFailure, observed.Kind);
+            Assert.Equal(ZLinkErrorOrigin.Application, observed.Origin);
+        }
+        finally
+        {
+            ZLinkMessageParts.DisposeAll(reply);
+        }
+    }
+
+    [Theory]
     [InlineData("work", "handoff-event", null)]
     [InlineData("work", "", "ZLink envelope message name is missing.")]
     [InlineData("", "handoff-event", "ZLink envelope channel name is missing.")]
