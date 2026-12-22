@@ -127,23 +127,24 @@ another Spot's processing.
 Priority: `P0`
 
 If a Ready owner terminates, the Framework does not automatically pick another node as the new owner
-or create a new incarnation of the same ID. A new request cannot be used until the Application has
-explicitly completed Close and re-create.
+or create a new incarnation of the same ID. A new incarnation is created only when a call that
+states creation intent arrives (an Instance-intent message or an explicit create).
 
 **Verification question:** After the previous owner terminates, do both single and concurrent
 requests each end in bounded `Unavailable` without running on another owner?
 
 - Starting condition: The Spot is Ready on owner A, and domain state is stored in the external
-  store. Another node, B, provides the same type but is not this Spot's owner. The type's
-  relocation policy isn't `Disabled` (it isn't subject to the
-  [Location runtime §6.1](../spec/server/05-location-relocation/01-location-runtime.en.md#61-read-and-cas) release).
+  store. Another node, B, provides the same type but is not this Spot's owner.
 - Procedure: Crash A and wait until public liveness/owner-lease status becomes invalid. In fresh
-  fixtures, send one single-caller request and then two concurrent requests from separate callers.
+  fixtures, send one single-caller request and then two concurrent requests from separate callers, all without
+  Instance intent. After the release wait, send one request with Instance intent.
   Whether the Location Store authority record is automatically deleted is not judged in this
   scenario.
-- Verification: The single request and both concurrent requests each end exactly once in
-  `Unavailable`. Neither A nor B has handler/factory evidence for any operation ID, and the Framework
-  does not automatically create a new generation. Explicit recreate and rebind are confirmed
+- Verification: The single request and both concurrent requests without Instance intent each end exactly once in
+  `Unavailable`. Neither A nor B has handler/factory evidence for those operation IDs, and the Framework does not
+  automatically create a new generation. The request with Instance intent is processed once in a new
+  `ObjectGeneration` after the [Location runtime §6.1](../spec/server/05-location-relocation/01-location-runtime.en.md#61-read-and-cas) release,
+  without the previous incarnation's state. The result is the same for every relocation policy. Explicit recreate and rebind are confirmed
   separately in `IS-E2E-08` and application recovery scenarios.
 - Contract basis: [Failure And Failover](../spec/server/05-location-relocation/06-failure-failover-policy.en.md)
 
@@ -215,10 +216,9 @@ has not recreated it. This scenario has no automatically created current owner.
 without the stale owner processing it?
 
 - Starting condition: The Spot is Ready on A; A is paused, and public owner lease is invalidated. B
-  provides the same type but does not automatically own this Spot. The type's relocation policy
-  isn't `Disabled`.
-- Procedure: A is resumed, and a request with a unique operation ID and a timer-observation request
-  are sent.
+  provides the same type but does not automatically own this Spot.
+- Procedure: A is resumed, and a request with a unique operation ID and a timer-observation request, both
+  without Instance intent, are sent.
 - Verification: The request ends in `Unavailable`, with no new handler/timer evidence on either A or
   B.
 - Contract basis: [Failure And Failover](../spec/server/05-location-relocation/06-failure-failover-policy.en.md)
@@ -666,7 +666,7 @@ replay the first request and follow-ups on another owner.
 **Verification question:** After the crash, does each operation end in exactly one terminal without
 another owner's handler running?
 
-- Starting condition: The type's relocation policy is `Disabled`. The gap between the public lookup returning the Spot as `Ready` and the first
+- Starting condition: The gap between the public lookup returning the Spot as `Ready` and the first
   handler starting is widened with an application gate. The owner is already Ready.
 - Procedure: First and follow-up requests are sent, then the owner is crashed and restarted within
   the gate window. No application recreate is run.

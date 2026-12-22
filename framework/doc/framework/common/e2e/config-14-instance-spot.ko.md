@@ -108,20 +108,22 @@ One-way send의 성공은 Framework가 message를 전송 경로에 수락했다�
 우선순위: `P0`
 
 Ready owner가 종료되면 Framework는 다른 node를 새 owner로 선택하거나 같은 ID의 새 incarnation을 자동으로
-만들지 않는다. 새 request는 Application이 명시적으로 Close와 recreate를 완료하기 전까지 사용할 수 없다.
+만들지 않는다. 새 incarnation은 생성 의사를 밝힌 호출(Instance intent message, 명시적 create)이 왔을 때만 만든다.
 
 **검증 질문:** 이전 owner 종료 뒤 single·concurrent request가 각각 bounded `Unavailable`로 끝나고 다른
 owner에서 실행되지 않는가.
 
 - 시작 조건: Spot이 owner A에서 Ready이고 domain state는 external store에 저장되어 있다. 다른 node B는
-  같은 type을 제공하지만 이 Spot의 owner가 아니다. 이 type의 relocation 정책은 `Disabled`가 아니다
-  ([Location runtime §6.1](../spec/server/05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의 해제 대상이 아니다).
-- 절차: A를 crash하고 public liveness·owner lease 상태가 invalid가 된 뒤 fresh fixture에서 single caller
-  request와 두 caller의 concurrent requests를 각각 보낸다. Location Store authority record가 자동으로
+  같은 type을 제공하지만 이 Spot의 owner가 아니다.
+- 절차: A를 crash하고 public liveness·owner lease 상태가 invalid가 된 뒤 fresh fixture에서 Instance intent가 없는
+  single caller request와 두 caller의 concurrent requests를 각각 보낸다. 해제 대기가 지난 뒤 Instance intent가 있는
+  request를 하나 보낸다. Location Store authority record가 자동으로
   삭제되는지는 이 scenario의 판정 대상이 아니다.
-- 검증: Single request와 두 concurrent requests는 각각 `Unavailable`로 한 번 끝난다. A와 B 어느 쪽에도
-  해당 operation ID의 handler·factory evidence가 없고 Framework가 자동으로 새 generation을 만들지
-  않는다. 명시적 recreate와 rebind는 `IS-E2E-08`과 Application 복구 시나리오에서 별도로 확인한다.
+- 검증: Instance intent가 없는 single request와 두 concurrent requests는 각각 `Unavailable`로 한 번 끝난다. A와 B 어느 쪽에도
+  그 operation ID의 handler·factory evidence가 없고 Framework가 자동으로 새 generation을 만들지
+  않는다. Instance intent가 있는 request는 [Location runtime §6.1](../spec/server/05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의
+  해제 뒤 새 `ObjectGeneration`에서 한 번 처리되고, 이전 incarnation의 state는 이어받지 않는다. Type의 relocation
+  정책이 달라도 결과가 같다. 명시적 recreate와 rebind는 `IS-E2E-08`과 Application 복구 시나리오에서 별도로 확인한다.
 - 계약 근거: [Failure와 failover](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md)
 
 #### IS-E2E-06 Creating owner crash 뒤에는 새 activation으로 시작한다
@@ -180,8 +182,8 @@ instance를 준비해야 한다.
 **검증 질문:** 이전 owner 재개 뒤 request가 `Unavailable`로 끝나고 stale owner가 처리하지 않는가.
 
 - 시작 조건: Spot은 A에서 Ready이고 A를 pause한 뒤 public owner lease가 무효화된다. B는 같은 type을 제공하지만
-  이 Spot을 자동으로 소유하지 않는다. 이 type의 relocation 정책은 `Disabled`가 아니다.
-- 절차: A를 resume하고 고유 operation ID request와 timer 관찰 request를 보낸다.
+  이 Spot을 자동으로 소유하지 않는다.
+- 절차: A를 resume하고 Instance intent가 없는 고유 operation ID request와 timer 관찰 request를 보낸다.
 - 검증: Request는 `Unavailable`로 끝나고 A와 B 어느 쪽에도 신규 handler·timer evidence가 없다.
 - 계약 근거: [Failure와 failover](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md)
 
@@ -551,7 +553,7 @@ Spot이 이미 `Ready`가 된 뒤 owner가 종료되면 Framework는 first reque
 
 **검증 질문:** Crash 뒤 각 operation이 terminal 하나로 끝나고 다른 owner에서 handler가 실행되지 않는가.
 
-- 시작 조건: Type의 relocation 정책은 `Disabled`다. Public lookup이 Spot을 `Ready`로 반환한 뒤 first handler 시작 사이를 Application gate로
+- 시작 조건: Public lookup이 Spot을 `Ready`로 반환한 뒤 first handler 시작 사이를 Application gate로
   넓힌다. Owner는 이미 Ready다.
 - 절차: First와 follow-up requests를 보낸 뒤 gate 구간에서 owner를 crash하고 restart한다. Application
   recreate는 실행하지 않는다.
