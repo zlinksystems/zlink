@@ -407,7 +407,15 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 settled = settlement.Outcome;
                 var preserved = settlement.Outcome == ZLinkSourceSettlement.SourcePreserved;
                 if (preserved)
+                {
+                    await runtime
+                        .RecordAuthorityWriteAsync(
+                            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorState.ActorId),
+                            settlement.Snapshot!
+                        )
+                        .ConfigureAwait(false);
                     await RestoreSourceAsync().ConfigureAwait(false);
+                }
                 else
                 {
                     relocationMetric.CompleteSource(settlement.Outcome);
@@ -492,8 +500,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         restoredPrecommit = true;
                     }
                     if (
-                        !ZLinkStandaloneActorRelocationPrecommitCoordinator.IsExactSourceAuthority(
-                            authority,
+                        authority is not ZLinkAuthorityReadResult.Found source
+                        || !ZLinkStandaloneActorRelocationPrecommitCoordinator.IsExactSourceAuthority(
+                            source,
                             found.Snapshot,
                             sourceAuthority,
                             requireStoreVersion: !restoredPrecommit
@@ -505,6 +514,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         throw DataLost(
                             $"Actor '{actorState.ActorId}' authority changed to an unrelated owner during relocation."
                         );
+                    await runtime
+                        .RecordAuthorityWriteAsync(
+                            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorState.ActorId),
+                            source.Snapshot
+                        )
+                        .ConfigureAwait(false);
                     await RestoreSourceAsync().ConfigureAwait(false);
                 }
                 if (
@@ -2516,8 +2531,14 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     ),
                 async () =>
                 {
-                    await coordinator
+                    var steady = await coordinator
                         .NormalizeSteadyAsync(stage.Envelope, owner, cancellationToken)
+                        .ConfigureAwait(false);
+                    await runtime
+                        .RecordAuthorityWriteAsync(
+                            stage.Envelope.Participants.Single().AuthorityKey,
+                            steady
+                        )
                         .ConfigureAwait(false);
                 },
                 cancellationToken,
@@ -4089,8 +4110,13 @@ internal sealed partial class ZLinkFrameworkRuntime
 
         async ValueTask NormalizeAndFinishAsync()
         {
-            await coordinator
+            var steady = await coordinator
                 .NormalizeSteadyAsync(relocationIdentity, targetOwner, cancellationToken)
+                .ConfigureAwait(false);
+            await RecordAuthorityWriteAsync(
+                    relocationIdentity.Participants.Single().AuthorityKey,
+                    steady
+                )
                 .ConfigureAwait(false);
             finishTargetStage?.Invoke();
             actorState.Handoff.Complete(handoffId);

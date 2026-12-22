@@ -3939,6 +3939,11 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal ZLinkLocationLifecycle? LocationLifecycle => _locationLifecycle;
 
+    internal ValueTask RecordAuthorityWriteAsync(
+        ZLinkAuthorityKey key,
+        ZLinkAuthoritySnapshot stored
+    ) => LocationLifecycle?.RecordAuthorityWriteAsync(key, stored) ?? ValueTask.CompletedTask;
+
     internal ZLinkSessionBindingEntry[] BindSessionActor(
         string actorId,
         ZLinkSessionContext context,

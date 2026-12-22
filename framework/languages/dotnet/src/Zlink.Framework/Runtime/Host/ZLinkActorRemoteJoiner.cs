@@ -450,6 +450,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                         throw new ZLinkRelocationDataLostException(
                             "Actor source authority changed during precommit abort."
                         );
+                    await runtime.RecordAuthorityWriteAsync(key, restored).ConfigureAwait(false);
                     sourcePreserved = true;
                 }
                 else if (
@@ -1182,7 +1183,15 @@ internal sealed class ZLinkActorRemoteJoiner(
                 //  work to the source (the caller's rollback); an expired source
                 //  lease ends the unit without reopening its dispatch.
                 if (settlement.Outcome == ZLinkSourceSettlement.SourcePreserved)
+                {
+                    await runtime
+                        .RecordAuthorityWriteAsync(
+                            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.Context.ActorId),
+                            settlement.Snapshot!
+                        )
+                        .ConfigureAwait(false);
                     return settlement;
+                }
                 relocationMetric.CompleteSource(settlement.Outcome);
                 if (settlement.Outcome == ZLinkSourceSettlement.SourceLeaseExpired)
                 {
