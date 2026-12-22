@@ -232,13 +232,16 @@ create a separate readiness callback, retry waiter, or separate binding adapter,
 Pending admission keeps the caller-specified Node RID, global Spot/Actor ID, and session
 binding token. A select-one Channel in a
 [RouteMesh](../00-foundation/02-glossary.en.md#routemesh) — the scope in which multiple
-MeshNodes participate to exchange node and Channel messages — or ClientServer picks one
+MeshNodes participate to exchange node and Channel messages — picks one
 current eligible member of the same
 [ChannelName](../00-foundation/02-glossary.en.md#channelname) immediately before starting the
 first binding operation. It may choose another eligible member only while checking route
-eligibility or source-local admission before any binding operation has started.
+eligibility or source-local admission before any binding operation has started. ClientServer has no such
+stage. It submits straight to the channel's `DEALER`, and Core picks, waits, and goes around a blocked
+Server ([ClientServer §4](../02-channel-transport/03-client-server-channel.en.md#4-weight-and-target-selection)).
 
-Starting the binding operation fixes the selected target. The binding owns resubmission and
+On RouteMesh and on calls that name a RID, starting the binding operation fixes the selected target. On ClientServer
+it is fixed when Core accepts the message into one Server's queue. The binding owns resubmission and
 completion after an HWM wait; the Framework does not reselect for capacity or resubmit the binding operation.
 There is no automatic resubmission after completion. Termination of a send wait follows [§7](#7-one-way-send-wait-termination-and-classic-fanout-send-timeout). A new select-one operation may choose members eligible when it starts.
 
@@ -248,9 +251,10 @@ under the existing rules, it checks, under the rules below, that owner's descrip
 starting a binding operation. Lifecycle requests that the Framework starts (Actor create and Join, session bind,
 relocation PREPARE) do the same. Each language decides this in one logical request admission point.
 
-- HELLO, ADMIT, and REJECT are control records that drive the handshake and aren't subject to this wait. ClientServer
-  uses the existing ClientServer ready (completion of the directional handshake) as connection readiness, and the
-  selected-route conditions below apply to RouteMesh.
+- HELLO, ADMIT, and REJECT are control records that drive the handshake and aren't subject to this wait. This rule
+  applies to RouteMesh. A ClientServer request is submitted without a separate connection readiness check and waits on
+  Core's wait token until there is a Server it can be sent to. [§10.1](#101-pending-entry-and-deadline-index) below
+  defines the deadline while it waits.
 - When a request first starts waiting, it keeps the target intent's `intent_id` and `last_failure_id` as baselines.
   The socket's single observer handles the snapshot that read the baselines and the change subscription in the same
   turn, so no change between them is missed. If, while waiting, the target intent disappears, its `intent_id`
@@ -316,7 +320,7 @@ not exposed as a public result.
 **A one-way send has no time limit and no caller cancellation.** This covers RouteMesh
 node/Channel, Spot, Actor, ClientServer, bound session and session Actor relay sends, per-target
 submission of a committed Logical Multicast, and STREAM send/reply. Stages before a binding
-operation starts, such as route resolve and the ClientServer ready wait, are the same. A pending
+operation starts, such as route resolve, are the same. A pending
 send ends only with one of these three events.
 
 | Ending event | Result |
@@ -455,7 +459,8 @@ result of a binding send is decided as in [§15](#15-consuming-binding-send-term
 A send admitted immediately completes with that result and creates no entry in the in-progress
 call table. No other completion path can contend for it — a one-way send has no timeout or
 cancellation input (§7), and shutdown does not change a result already decided. A send that
-waits for a later admission with `BACKPRESSURED`, and every request, registers an entry and
+waits for a later admission with `BACKPRESSURED`, and every request except a ClientServer request accepted at once
+([§10.1](#101-pending-entry-and-deadline-index)), registers an entry and
 decides completion authority with the take-out above. Either way the caller continuation
 follows the new-execution-turn condition of
 [§11](#11-the-execution-turn-of-the-completion-callback-implementation).
@@ -513,6 +518,15 @@ cancellation source with its own deadline) is created per request. The same hold
 readiness waits, and admission (HWM) waits — they read the same absolute deadline
 ([§9](#9-request-completion--the-completion-race-and-timeout-budget)) from the entry, and expiry is decided by the
 operation owner's deadline index.
+
+**For a ClientServer request, Core measures the time after it is sent.** When the binding accepts the submit at once
+(`OK`), one Core request timeout, given the remaining time, decides expiry, and Core and the binding decide once which
+of reply, timeout, and disconnect came first. The Framework doesn't register this request in the pending entry table or
+the deadline index. Core's time doesn't run while the request waits as `BACKPRESSURED`, and the binding's later
+resubmission still uses the timeout it was first given. So in that case an entry is registered and kept until the request
+ends, and the caller's wait ends when the original absolute deadline passes. Caller cancellation uses the binding's
+cancellation. The request ends with one Core request and doesn't go through relocation, so what the other rules of this
+section protect — bringing the results of several paths together under one `OperationId` — isn't needed.
 
 **A call that must learn from authority which mesh owns the entry may create the entry after the mesh is determined.**
 The authority reads and waits before that point also finish within the remaining time of the same absolute deadline

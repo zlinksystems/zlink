@@ -190,7 +190,7 @@ selections. The transport options exposed by each topology are only set
 before startup, and a runtime setter isn't provided. RouteMesh SS has no
 Framework-level `MaxMessageSize` option.
 
-Framework service liveness uses a fixed 5-second probe and a fixed
+RouteMesh service liveness uses a fixed 5-second probe and a fixed
 15-second peer deadline. [Transport liveness §3](../../../02-channel-transport/05-transport-liveness.en.md#3-routemesh-and-clientserver) owns how the
 deadline is refreshed. A C# public
 option to change this value isn't provided, and it isn't treated as the

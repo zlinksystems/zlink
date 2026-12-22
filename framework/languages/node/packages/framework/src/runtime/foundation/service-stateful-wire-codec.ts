@@ -2,7 +2,7 @@ import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
 import { zlink } from '../protocol/generated/service-wire-v1';
 import type { ServiceMetadataWire } from './service-metadata-codec';
 import {
-  decodeServiceWireRecord,
+  decodeServiceWireFields,
   encodeServiceRecord,
   encodeServiceWireMessageWithFieldBytes,
   receivedServiceWireBytes,
@@ -1753,10 +1753,7 @@ export function encodeMaintenanceRelocationData(value: ServiceMaintenanceRelocat
   validateServiceWireMessage(
     'ServiceRecord',
     { [command]: body },
-    {
-      frameCount: payload === undefined ? 1 : 2,
-      payloadBytes: payload?.byteLength
-    }
+    { payloadBytes: payload?.byteLength ?? 0 }
   );
   const { bytes: head, fieldBytes: recordBytes } = encodeServiceWireMessageWithFieldBytes(
     'ServiceRecord',
@@ -1823,10 +1820,7 @@ function encodeCheckedRelocationHead(
   validateServiceWireMessage(
     'ServiceRecord',
     { [command]: body },
-    {
-      frameCount: payload === undefined ? 1 : 2,
-      payloadBytes: payload?.byteLength
-    }
+    { payloadBytes: payload?.byteLength ?? 0 }
   );
   return encodeServiceRecord(command, body);
 }
@@ -1835,7 +1829,7 @@ export function decodeMaintenanceRelocationControl(
   frame: Uint8Array | readonly Uint8Array[]
 ): ServiceMaintenanceRelocationControl {
   const parts = frame instanceof Uint8Array ? [frame] : frame;
-  const { value, payload } = decodeServiceWireRecord(parts);
+  const { value, payload } = decodeServiceWireFields(parts);
   const result = projectMaintenanceRelocationControl(value, payload);
   if (result === undefined) fail('Unsupported maintenance relocation command.');
   return result;
@@ -1948,7 +1942,7 @@ export function encodeMaintenanceReplyRelay(
 export function decodeMaintenanceReplyRelay(
   frames: readonly Uint8Array[]
 ): ServiceMaintenanceReplyRelay {
-  const { value, payload } = decodeServiceWireRecord(frames);
+  const { value, payload } = decodeServiceWireFields(frames);
   return projectMaintenanceReplyRelay(value, payload);
 }
 
@@ -2049,7 +2043,7 @@ export function decodeStatefulReply(
   operationKind: keyof typeof replyOperationKinds,
   targetNodeRid = ''
 ): ServiceStatefulReply & { readonly payload?: ServiceApplicationPayload } {
-  const { value, payload } = decodeServiceWireRecord(parts, {
+  const { value, payload } = decodeServiceWireFields(parts, {
     contexts: { originalOperationKind: operationKindToWire[replyOperationKinds[operationKind]] }
   });
   if (value.command !== replyCommand) fail('Invalid stateful reply command.');

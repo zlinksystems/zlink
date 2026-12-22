@@ -15,8 +15,7 @@ public final class ZLinkControlWireTestDecoder {
             byte[] frame,
             int expectedCommand,
             RoutingId sourceRoutingId) {
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(frame));
-        ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
+        var record = ZLinkServiceM6AWireCodec.decodeRecord(ByteBuffer.wrap(frame));
         if (record.getCommandCase().getNumber() != expectedCommand) {
             throw new ZLinkServiceWireException("unexpected admission command");
         }
@@ -99,8 +98,7 @@ public final class ZLinkControlWireTestDecoder {
 
     private static ServiceWireV1.ServiceRecord requireControlRecord(
             byte[] frame, ServiceWireV1.ServiceRecord.CommandCase expected) {
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(frame));
-        ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
+        var record = ZLinkServiceM6AWireCodec.decodeRecord(ByteBuffer.wrap(frame));
         if (record.getCommandCase() != expected) {
             throw new ZLinkServiceWireException("unexpected service command");
         }

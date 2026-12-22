@@ -901,7 +901,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                         std::uint64_t expected_binding_generation,
                         std::uint64_t authority_owner_generation,
                         std::uint64_t owner_lease_generation,
-                        std::variant<protocol::application_payload_t, zlink::message_t> application,
+                        protocol::application_payload_t application,
                         zlink::framework::detail::backend::raw_send_stage_trace_t trace = {},
                         std::optional<std::uint8_t> channel = std::nullopt);
     task_t<zlink::submit_result_t> request_to_actor (
@@ -1111,7 +1111,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::uint64_t authority_owner_generation = 0,
       std::uint64_t owner_lease_generation = 0);
     task_t<zlink::submit_result_t>
-    enqueue_local_spot_send (const protocol::spot_route_fence_t &target,
+    enqueue_local_spot_send (protocol::spot_route_fence_t target,
                              const std::vector<zlink::message_t> &parts,
                              std::string source_spot_id = {});
     task_t<zlink::submit_result_t>

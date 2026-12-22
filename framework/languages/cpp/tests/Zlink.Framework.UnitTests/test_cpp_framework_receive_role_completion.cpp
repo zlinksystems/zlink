@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/runtime_failure_fixture.hpp"
+#include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
@@ -9,6 +10,7 @@
 #include <cassert>
 #include <chrono>
 #include <future>
+#include <thread>
 
 #if defined(ZLINK_TEST_RECEIVE_WAIT_WRAP)
 #include <zlink.h>
@@ -94,8 +96,127 @@ extern "C" receive_wait_result_t wrapped_receive_wait (receive_wait_host_t *host
 }
 #endif
 
+namespace zlink::framework::runtime
+{
+struct offload_executor_test_access_t
+{
+    static std::size_t assign_and_wake (offload_executor_t &pool, offload_executor_t::turns_t work)
+    {
+        // Declared before the lock so that retired workers join outside the mutex.
+        offload_executor_t::retired_worker_joiner_t retired;
+        std::lock_guard lock (pool._mutex);
+        pool.push_batch_locked (work, retired.workers);
+        std::size_t woken = 0;
+        while (auto worker = pool.assign_worker_locked (nullptr)) {
+            worker->ready.notify_one ();
+            ++woken;
+        }
+        return woken;
+    }
+
+    static void verify_work_after_reserved_batch (offload_executor_t &pool)
+    {
+        offload_executor_t::retired_worker_joiner_t retired;
+        std::lock_guard lock (pool._mutex);
+        offload_executor_t::turns_t work;
+        work.emplace_back ([] {});
+        pool.push_batch_locked (work, retired.workers);
+        auto batch_worker = pool.assign_worker_locked (nullptr);
+        assert (batch_worker);
+        pool._queue.push_back ({std::function<void ()> ([] {}), std::nullopt, true});
+        auto following_worker = pool.assign_worker_locked (nullptr);
+        assert (following_worker);
+        assert (
+          std::holds_alternative<std::function<void ()>> (following_worker->assignment->work));
+        batch_worker->ready.notify_one ();
+        following_worker->ready.notify_one ();
+    }
+
+    static bool all_idle (offload_executor_t &pool, std::size_t workers)
+    {
+        std::lock_guard lock (pool._mutex);
+        return pool.idle_workers_exceed_locked (workers - 1);
+    }
+};
+}
+
+void verify_batch_wake_limit ()
+{
+    using namespace zlink::framework::runtime;
+    using namespace std::chrono_literals;
+    for (const auto workers : {3u, 5u, 8u}) {
+        offload_executor_t pool (workers, "batch-wake-limit");
+        for (std::size_t iteration = 0; iteration < 4000; ++iteration) {
+            const auto size = iteration < 2 ? iteration + 1 : (iteration % (2 * workers)) + 1;
+            const auto deadline = std::chrono::steady_clock::now () + 5s;
+            while (!offload_executor_test_access_t::all_idle (pool, workers)) {
+                assert (std::chrono::steady_clock::now () < deadline);
+                std::this_thread::yield ();
+            }
+            std::atomic_size_t completed{0};
+            offload_executor_t::turns_t batch;
+            for (std::size_t i = 0; i < size; ++i)
+                batch.emplace_back ([&] { ++completed; });
+            if (iteration < 2) {
+                const auto woken =
+                  offload_executor_test_access_t::assign_and_wake (pool, std::move (batch));
+                assert (woken <= size && "native batch woke more workers than it had items");
+            } else {
+                assert (pool.try_submit_native_batch (batch));
+            }
+            assert (pool.wait_for_idle_until (deadline));
+            assert (completed == size);
+        }
+        const auto deadline = std::chrono::steady_clock::now () + 5s;
+        while (!offload_executor_test_access_t::all_idle (pool, workers)) {
+            assert (std::chrono::steady_clock::now () < deadline);
+            std::this_thread::yield ();
+        }
+        offload_executor_test_access_t::verify_work_after_reserved_batch (pool);
+        pool.drain ();
+    }
+}
+
+void verify_blocked_batch_items_leave_remaining_completion_claimable ()
+{
+    using namespace std::chrono_literals;
+    zlink::framework::runtime::offload_executor_t pool (3, "batch-independence");
+    std::promise<void> occupied, release_worker, release_batch, third;
+    std::promise<void> first, second;
+    auto worker_gate = release_worker.get_future ().share ();
+    auto batch_gate = release_batch.get_future ().share ();
+
+    assert (pool.try_submit_native ([&] {
+        occupied.set_value ();
+        worker_gate.wait ();
+    }));
+    occupied.get_future ().wait ();
+
+    zlink::framework::runtime::offload_executor_t::turns_t batch;
+    batch.emplace_back ([&] {
+        first.set_value ();
+        batch_gate.wait ();
+    });
+    batch.emplace_back ([&] {
+        second.set_value ();
+        batch_gate.wait ();
+    });
+    batch.emplace_back ([&] { third.set_value (); });
+    assert (pool.try_submit_native_batch (batch));
+    const auto first_ready = first.get_future ().wait_for (2s) == std::future_status::ready;
+    const auto second_ready = second.get_future ().wait_for (2s) == std::future_status::ready;
+    release_worker.set_value ();
+    const auto third_ready = third.get_future ().wait_for (2s) == std::future_status::ready;
+    release_batch.set_value ();
+    pool.drain ();
+    assert (first_ready && second_ready);
+    assert (third_ready && "an unrelated batch completion waited for a blocked callback");
+}
+
 int main ()
 {
+    verify_batch_wake_limit ();
+    verify_blocked_batch_items_leave_remaining_completion_claimable ();
     zlink::framework::completion_owner_t completion_owner;
     using namespace zlink::framework;
     using namespace std::chrono_literals;

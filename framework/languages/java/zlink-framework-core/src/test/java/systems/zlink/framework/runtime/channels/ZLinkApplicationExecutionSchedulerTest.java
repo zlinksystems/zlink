@@ -45,7 +45,10 @@ final class ZLinkApplicationExecutionSchedulerTest {
         var claims = new ArrayList<Object>();
         for (int i = 0; i < 20; i++) {
             var claim = scheduler.takeLocked();
-            assertSame(operations.get(i), claim.operation, "FIFO is checked at take");
+            assertSame(
+                    operations.get(i),
+                    ((ZLinkApplicationExecutionScheduler.Record) claim).operation,
+                    "FIFO is checked at take");
             claims.add(claim);
             assertEquals(i == 19 ? 0 : 1, ready.size());
         }

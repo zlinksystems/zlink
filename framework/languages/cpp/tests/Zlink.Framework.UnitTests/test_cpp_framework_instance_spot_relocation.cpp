@@ -363,7 +363,7 @@ void test_instance_spot_relocation (test_context_t &test)
         fw::service::v1::ServiceRecord header;
         if (!wire::parse_service_record_head (frames.front (), header))
             throw std::runtime_error ("cannot parse Instance Spot relay");
-        wire::validate_service_record (header, frames.size (), frames.at (1).size ());
+        wire::validate_service_record (header, frames.at (1).size ());
         auto mailbox = mesh::service_mailbox_record_t::from_parts (
           "target", mesh::service_mailbox_domain_t::infrastructure,
           fw::detail::backend::materialize_binding_parts (std::move (frames)), sender, std::nullopt,
@@ -410,7 +410,7 @@ void test_instance_spot_relocation (test_context_t &test)
       fw::tests::frozen_pb::RELOCATION_ROLE_TARGET);
     bool rejected_target_sender = false;
     try {
-        wire::validate_service_record (target_sender, 2, expected_payload.size ());
+        wire::validate_service_record (target_sender, expected_payload.size ());
     }
     catch (const wire::service_wire_validation_error_t &error) {
         rejected_target_sender = error.rule == "relocation-source-sender";

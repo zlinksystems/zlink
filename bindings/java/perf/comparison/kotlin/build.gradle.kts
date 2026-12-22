@@ -38,6 +38,7 @@ val testComparisonTarget by tasks.registering(Exec::class) {
     commandLine(
         "python3", rootProject.file("../../perf/comparison/test_target.py"),
         layout.buildDirectory.file("install/zlink-binding-comparison-kotlin/bin/zlink-binding-comparison-kotlin").get().asFile,
+        "--language", "kotlin",
     )
 }
 

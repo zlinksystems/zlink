@@ -1,3 +1,4 @@
+const { channelRecord, channelFields, serviceRecord, serviceHead } = require('./helpers/framework-record');
 const { observeDiagnosticSubmissions } = require('./helpers/diagnostic-submissions.cjs');
 const { createMeshHost } = require('./fixtures/mesh-host');
 const {
@@ -1917,7 +1918,7 @@ test('ZLinkChannelClient sends through public dealer/router binding sockets', as
     const received = new zlink.Received();
     try {
       assert.equal(router.recv(received), true);
-      const envelope = decodeDotnetEnvelope(received.parts);
+      const envelope = decodeClientServerEnvelope(received.parts);
       assert.equal(envelope.header.kind, 3);
       assert.equal(envelope.header.channelName, 'api');
       assert.equal(envelope.header.messageName, 'Greeting');
@@ -1973,7 +1974,7 @@ test('ZLinkChannelClient request/reply round-trips through public binding socket
     });
     await replyPromise.admitted;
     assert.equal(replied, false);
-    const envelope = decodeDotnetEnvelope(request.parts);
+    const envelope = decodeClientServerEnvelope(request.parts);
     assert.equal(envelope.header.kind, 1);
     assert.equal(envelope.header.channelName, 'api');
     assert.equal(envelope.header.messageName, 'Ping');
@@ -1981,7 +1982,7 @@ test('ZLinkChannelClient request/reply round-trips through public binding socket
     assert.notEqual(request.replyToken, null);
     submitRawReplyMultipart(
       router.reply(request.routingId, request.replyToken),
-      encodeDotnetEnvelope(
+      encodeClientServerEnvelope(
         {
           ...envelope.header,
           kind: 2,
@@ -2053,14 +2054,14 @@ test('ZLinkChannelClient keeps an unawaited request independent from a following
     );
     await requestPromise.admitted;
     request = await recvRouterMessage(router);
-    const requestEnvelope = decodeDotnetEnvelope(request.parts);
+    const requestEnvelope = decodeClientServerEnvelope(request.parts);
     assert.equal(requestEnvelope.header.kind, 1);
     assert.equal(requestEnvelope.header.messageName, 'Ping');
     assert.equal(requestSettled, false);
 
     await client.sendToChannel('api', typedPacket('Greeting', 'after-request')).submit();
     send = await recvRouterMessage(router);
-    const sendEnvelope = decodeDotnetEnvelope(send.parts);
+    const sendEnvelope = decodeClientServerEnvelope(send.parts);
     assert.equal(sendEnvelope.header.kind, 3);
     assert.equal(sendEnvelope.header.messageName, 'Greeting');
     assert.equal(sendEnvelope.body, 'after-request');
@@ -2068,7 +2069,7 @@ test('ZLinkChannelClient keeps an unawaited request independent from a following
 
     submitRawReplyMultipart(
       router.reply(request.routingId, request.replyToken),
-      encodeDotnetEnvelope(
+      encodeClientServerEnvelope(
         {
           ...requestEnvelope.header,
           kind: 2,
@@ -3224,7 +3225,7 @@ test('ZLinkFrameworkRuntimeHost waits for in-flight channel dispatch before clos
     handlerCanFinish = resolve;
   });
   const router = fakeRuntimeRouter(calls, {
-    parts: encodeDotnetEnvelope(
+    parts: encodeClientServerEnvelope(
       {
         kind: 1,
         channelName: 'api',
@@ -4767,7 +4768,7 @@ test('Node direct deadline reports the last route request stage once', async (t)
             return {
               message(part) {
                 if (correlation !== undefined) return this;
-                correlation = require('./helpers/route-mesh-wire').decodeNodeRequestHeader(part);
+                correlation = require('./helpers/route-mesh-wire').decodeNodeRequestHeader(serviceHead([part]));
                 if (stage === 'binding_submit')
                   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
                 return this;
@@ -4781,7 +4782,7 @@ test('Node direct deadline reports the last route request stage once', async (t)
                   stage === 'reply_completion'
                     ? Promise.resolve([
                         zlink.Message.from(
-                          require('./helpers/route-mesh-wire').encodeReplyHeader(correlation, zlink.RequestResult.TimedOut)
+                          serviceRecord([require('./helpers/route-mesh-wire').encodeReplyHeader(correlation, zlink.RequestResult.TimedOut)])[0]
                         )
                       ])
                     : never;
@@ -5545,7 +5546,10 @@ test('ZLinkChannelRequestDispatcher invokes request handler and replies through 
       .timeout(1000)
       .submit();
     const received = await recvRouterMessage(router);
-    await dispatcher.dispatch(received, router);
+    const dispatchRouter = {
+      reply: router.reply.bind(router)
+    };
+    await dispatcher.dispatch(received, dispatchRouter);
 
     const reply = await withTimeout(replyPromise, 1000, 'framework dispatcher reply');
     assert.equal(reply, 'tenant-42');
@@ -5556,7 +5560,7 @@ test('ZLinkChannelRequestDispatcher invokes request handler and replies through 
       .metadata('tenant-id', 'tenant-42')
       .submit();
     const sent = await recvRouterMessage(router);
-    await dispatcher.dispatch(sent, router);
+    await dispatcher.dispatch(sent, dispatchRouter);
     assert.equal(sendMetadata, 'tenant-42');
     sent.close();
   } finally {
@@ -5611,7 +5615,7 @@ test('ClientServer malformed protobuf metadata replies ProtocolError before hand
       correlationId: 'invalid-metadata',
       metadata: scenario.metadata
     });
-    const parts = [header, Buffer.from('{}')].map(fakeMessagePart);
+    const parts = channelRecord([header, Buffer.from('{}')]).map(fakeMessagePart);
     await dispatcher.dispatch(
       { parts, routingId: 'client-1', replyToken: {} },
       {
@@ -5623,7 +5627,7 @@ test('ClientServer malformed protobuf metadata replies ProtocolError before hand
     assert.equal(invocations, 0, scenario.name);
     const channelCodec = require('../../packages/framework/dist/runtime/channels/channel-envelope');
     assert.throws(
-      () => channelCodec.decodeChannelReply(replies),
+      () => channelCodec.decodeChannelReply(replies, undefined, undefined, undefined, true),
       (error) => error.kind === framework.ZLinkFrameworkErrorKind.ProtocolError,
       scenario.name
     );
@@ -5690,7 +5694,7 @@ test('ZLinkChannelRequestDispatcher replies error and reports provider record fo
     handlers: new Map(),
     sendHandlers: new Map()
   });
-  const parts = encodeDotnetEnvelope(
+  const parts = encodeClientServerEnvelope(
     {
       kind: 1,
       channelName: 'api',
@@ -5720,8 +5724,8 @@ test('ZLinkChannelRequestDispatcher replies error and reports provider record fo
   );
   await new Promise((resolve) => setImmediate(resolve));
 
-  assert.equal(replies.length, 2);
-  const replyEnvelope = decodeDotnetEnvelope(replies);
+  assert.equal(replies.length, 1);
+  const replyEnvelope = decodeClientServerEnvelope(replies);
   assert.equal(replyEnvelope.header.kind, 5);
   assert.equal(replyEnvelope.header.correlationId, 'corr-1');
   await telemetry.observed();
@@ -5766,7 +5770,7 @@ test('ZLinkChannelRequestDispatcher rejects filter short circuit without seriali
       }
     ]
   });
-  const parts = encodeDotnetEnvelope(
+  const parts = encodeClientServerEnvelope(
     {
       kind: 1,
       channelName: 'api',
@@ -5799,7 +5803,7 @@ test('ZLinkChannelRequestDispatcher rejects filter short circuit without seriali
   assert.equal(filterContexts[0].dispatchKind, framework.ZLinkHandlerDispatchKind.ChannelRequest);
   assert.equal(filterContexts[0].meshName, 'mesh-a');
   assert.equal('sourceNodeRid' in filterContexts[0], false);
-  const replyEnvelope = decodeDotnetEnvelope(replies);
+  const replyEnvelope = decodeClientServerEnvelope(replies);
   assert.equal(replyEnvelope.header.kind, 5);
   assert.equal(replyEnvelope.header.errorCode, 'rejected');
   assert.notEqual(replyEnvelope.body, 'filter-reply');
@@ -5827,7 +5831,7 @@ test('ZLinkChannelRequestDispatcher drops requests without a reply token without
       ]
     ])
   });
-  const parts = encodeDotnetEnvelope(
+  const parts = encodeClientServerEnvelope(
     {
       kind: 1,
       channelName: 'api',
@@ -5902,9 +5906,7 @@ test('DERR-006 ZLinkChannelRequestDispatcher replies error and reports provider 
     ]),
     sendHandlers: new Map()
   });
-  const parts = [
-    fakeMessagePart(
-      encodeChannelHeader({
+  const parts = channelRecord([encodeChannelHeader({
         flowId: '018f2b63-9d4a-7abc-8def-0123456789ab',
         flowOrigin: 1,
         kind: 1,
@@ -5916,10 +5918,7 @@ test('DERR-006 ZLinkChannelRequestDispatcher replies error and reports provider 
         topic: null,
         errorCode: null,
         errorMessage: null
-      })
-    ),
-    fakeMessagePart(Buffer.from('{'))
-  ];
+      }), Buffer.from('{')]).map(fakeMessagePart);
   const router = {
     reply() {
       return captureMultipart(replies);
@@ -5937,8 +5936,8 @@ test('DERR-006 ZLinkChannelRequestDispatcher replies error and reports provider 
   await new Promise((resolve) => setImmediate(resolve));
 
   assert.equal(handlerInvocations, 0);
-  assert.equal(replies.length, 2);
-  const replyEnvelope = decodeDotnetEnvelope(replies);
+  assert.equal(replies.length, 1);
+  const replyEnvelope = decodeClientServerEnvelope(replies);
   assert.equal(replyEnvelope.header.kind, 5);
   assert.equal(replyEnvelope.header.correlationId, 'corr-decode');
   assert.match(replyEnvelope.header.errorMessage, /PayloadDecodeFailed/);
@@ -5959,7 +5958,7 @@ test('DERR-006 ZLinkChannelRequestDispatcher replies error and reports provider 
   replies.length = 0;
   await dispatcher.dispatch(
     {
-      parts: encodeDotnetEnvelope(
+      parts: encodeClientServerEnvelope(
         {
           kind: 1,
           channelName: 'api',
@@ -5978,7 +5977,7 @@ test('DERR-006 ZLinkChannelRequestDispatcher replies error and reports provider 
     },
     router
   );
-  const afterEnvelope = decodeDotnetEnvelope(replies);
+  const afterEnvelope = decodeClientServerEnvelope(replies);
   assert.equal(afterEnvelope.header.kind, 2);
   assert.deepEqual(afterEnvelope.body, { value: 'known:after-decode-error' });
 });
@@ -6017,7 +6016,7 @@ test('ZLinkChannelRequestDispatcher submits error replies directly to the comple
   const replyToken = {};
   await dispatcher.dispatch(
     {
-      parts: encodeDotnetEnvelope(
+      parts: encodeClientServerEnvelope(
         {
           kind: 1,
           channelName: 'api',
@@ -6040,8 +6039,8 @@ test('ZLinkChannelRequestDispatcher submits error replies directly to the comple
   assert.equal(router.attempts, 1);
   assert.equal(router.routingId, 'client-1');
   assert.equal(router.replyToken, replyToken);
-  assert.equal(replies.length, 2);
-  const replyEnvelope = decodeDotnetEnvelope(replies);
+  assert.equal(replies.length, 1);
+  const replyEnvelope = decodeClientServerEnvelope(replies);
   assert.equal(replyEnvelope.header.kind, 5);
   assert.equal(replyEnvelope.header.correlationId, 'corr-backpressured-error');
   assert.match(replyEnvelope.header.errorMessage, /deterministic handler failure/);
@@ -6151,7 +6150,7 @@ test('DERR-009 ZLinkChannelRequestDispatcher writes structured dispatch errors t
 
   await dispatcher.dispatch(
     {
-      parts: encodeDotnetEnvelope(
+      parts: encodeClientServerEnvelope(
         {
           kind: 1,
           channelName: 'api',
@@ -6172,9 +6171,7 @@ test('DERR-009 ZLinkChannelRequestDispatcher writes structured dispatch errors t
   );
   await dispatcher.dispatch(
     {
-      parts: [
-        fakeMessagePart(
-          encodeChannelHeader({
+      parts: channelRecord([encodeChannelHeader({
             flowId: '018f2b63-9d4a-7abc-8def-0123456789ab',
             flowOrigin: 1,
             kind: 1,
@@ -6186,10 +6183,7 @@ test('DERR-009 ZLinkChannelRequestDispatcher writes structured dispatch errors t
             topic: null,
             errorCode: null,
             errorMessage: null
-          })
-        ),
-        fakeMessagePart(Buffer.from('{'))
-      ],
+          }), Buffer.from('{')]).map(fakeMessagePart),
       routingId: 'client-1',
       replyToken: {}
     },
@@ -6197,7 +6191,7 @@ test('DERR-009 ZLinkChannelRequestDispatcher writes structured dispatch errors t
   );
   await dispatcher.dispatch(
     {
-      parts: encodeDotnetEnvelope(
+      parts: encodeClientServerEnvelope(
         {
           kind: 1,
           channelName: 'api',
@@ -6736,6 +6730,18 @@ function subscribeMaybe(socket, received) {
   }
 }
 
+function decodeClientServerEnvelope(parts) {
+  const [head, payload] = channelFields(parts);
+  return {
+    header: decodeProtobufChannelHeader(head),
+    body: JSON.parse(payload.toString())
+  };
+}
+
+function encodeClientServerEnvelope(header, body) {
+  return channelRecord(encodeDotnetEnvelope(header, body));
+}
+
 function decodeDotnetEnvelope(parts) {
   assert.equal(parts.length, 2);
   return {
@@ -7043,15 +7049,25 @@ function fakeChannelAdapter({ dealer, router }) {
 }
 
 function readyPoller() {
+  let ready = true;
   return {
     wait() {
-      return true;
+      return ready;
     },
     waitForReadable() {
-      return new Promise((resolve) => setImmediate(() => resolve(true)));
+      return new Promise((resolve) =>
+        setImmediate(() => {
+          ready = true;
+          resolve(true);
+        })
+      );
     },
-    markDrained() {},
-    dispose() {}
+    markDrained() {
+      ready = false;
+    },
+    dispose() {
+      ready = false;
+    }
   };
 }
 
@@ -7132,10 +7148,15 @@ function fakeRouteRouter(options = {}) {
 }
 
 function fakeMessagePart(part) {
-  const payload = Buffer.from(part);
+  const payload = Buffer.from(
+    part instanceof Uint8Array || typeof part === 'string' ? part : part.data()
+  );
   return {
     data() {
       return payload;
+    },
+    size() {
+      return payload.byteLength;
     },
     close() {}
   };

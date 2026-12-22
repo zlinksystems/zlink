@@ -131,7 +131,7 @@ void write_application (Record &record,
 inline std::vector<std::uint8_t> serialize (const pb::ServiceRecord &record,
                                             std::size_t payload_bytes)
 {
-    validate_service_record (record, 2, payload_bytes);
+    validate_service_record (record, payload_bytes);
     const auto head_size = record.ByteSizeLong ();
     if (head_size > static_cast<std::size_t> (std::numeric_limits<int>::max ()))
         throw service_wire_error_t ("Instance Spot head exceeds protobuf size");

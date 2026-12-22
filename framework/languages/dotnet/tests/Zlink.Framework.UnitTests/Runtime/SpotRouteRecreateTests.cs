@@ -194,12 +194,14 @@ public sealed class SpotRouteRecreateTests(Xunit.Abstractions.ITestOutputHelper 
                 )
             );
             using var probe = Message.From("probe");
-            using var payload = Message.From(
+            using var record = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                head.AsReadOnlySpan(),
                 ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload([probe])
             );
             var reply = await source.RequestDirectWireAsync(
                 target.RoutingId,
-                [head, payload],
+                [record],
                 TimeSpan.FromSeconds(5),
                 CancellationToken.None
             );

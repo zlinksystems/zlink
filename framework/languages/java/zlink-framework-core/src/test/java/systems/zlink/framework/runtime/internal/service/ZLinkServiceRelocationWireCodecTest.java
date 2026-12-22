@@ -59,13 +59,18 @@ final class ZLinkServiceRelocationWireCodecTest {
                         new ZLinkServiceRelocationWireCodec.StoredReply(expected, null, null));
 
         assertEquals(1, encoded.size());
-        assertArrayEquals(golden, encoded.getFirst());
-        assertEquals(expected, codec.decodeReplyRelayFrames(List.of(golden)).relay());
+        assertArrayEquals(ZLinkWireFiles.serviceRecord(golden), encoded.getFirst());
+        assertEquals(
+                expected,
+                codec.decodeReplyRelayFrames(List.of(ZLinkWireFiles.serviceRecord(golden)))
+                        .relay());
         assertThrows(
                 IllegalArgumentException.class,
                 () ->
                         codec.decodeReplyRelayFrames(
-                                List.of(Arrays.copyOf(golden, golden.length - 1))));
+                                List.of(
+                                        ZLinkWireFiles.serviceRecord(
+                                                Arrays.copyOf(golden, golden.length - 1)))));
         assertThrows(
                 IllegalArgumentException.class,
                 () ->
@@ -94,17 +99,19 @@ final class ZLinkServiceRelocationWireCodecTest {
         System.arraycopy(golden, golden.length - 2, received, 3, 2);
         System.arraycopy(golden, 3, received, 5, golden.length - 5);
         assertEquals(
-                codec.decodeReplyRelayFrames(List.of(golden)).relay(),
-                codec.decodeReplyRelayFrames(List.of(received)).relay());
+                codec.decodeReplyRelayFrames(List.of(ZLinkWireFiles.serviceRecord(golden))).relay(),
+                codec.decodeReplyRelayFrames(List.of(ZLinkWireFiles.serviceRecord(received)))
+                        .relay());
+        byte[] part = ZLinkWireFiles.serviceRecord(received);
         byte[] stored =
-                ByteBuffer.allocate(8 + received.length)
+                ByteBuffer.allocate(8 + part.length)
                         .putInt(1)
-                        .putInt(received.length)
-                        .put(received)
+                        .putInt(part.length)
+                        .put(part)
                         .array();
 
         assertArrayEquals(
-                received, codec.encodeReplyRelayFrames(codec.decodeStoredReply(stored)).getFirst());
+                part, codec.encodeReplyRelayFrames(codec.decodeStoredReply(stored)).getFirst());
     }
 
     @Test
@@ -126,9 +133,9 @@ final class ZLinkServiceRelocationWireCodecTest {
         byte[] encoded = codec.encodeReplyRelayAck(expected);
 
         byte[] golden = golden("replyRelayAlreadyTerminalAck");
-        assertArrayEquals(golden, encoded);
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(golden));
-        ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
+        assertArrayEquals(ZLinkWireFiles.serviceRecord(golden), encoded);
+        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(encoded));
+        ZLinkServiceM6AWireCodec.validatePayload(record, 0, ServiceWireValidator.NO_CONTEXT);
         assertEquals(expected, codec.projectReplyRelayAck(record.getReplyRelayAck()));
         assertThrows(
                 IllegalArgumentException.class,

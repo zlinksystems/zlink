@@ -24,6 +24,11 @@ class channel_reply_writer_t
                          const framework_exception_t &error) const;
 
     runtime::messaging::message_parts_t
+    reply_error_record (std::string_view channel_name,
+                        const runtime::messaging::envelope_header_t &request,
+                        const framework_exception_t &error) const;
+
+    runtime::messaging::message_parts_t
     reply_raw_envelope (const runtime::messaging::envelope_header_t &header,
                         zlink::message_t body) const;
 };

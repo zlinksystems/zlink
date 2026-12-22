@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.channels;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
@@ -13,6 +14,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorRe
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 
@@ -37,9 +39,43 @@ final class ZLinkChannelDispatchReporter {
             ZLinkChannelEnvelope.Header header,
             ZLinkFrameworkMultipartView reply,
             ZLinkChannelEnvelope.PreparedNames channelNames,
-            ZLinkChannelEnvelope.PreparedNames names) {
+            ZLinkChannelEnvelope.PreparedNames names,
+            ZLinkDispatchErrorSurface surface) {
         replyPartsAndClose(
-                router, received, replyParts(header, reply, channelNames, names, codecs));
+                router,
+                received,
+                encodeReply(surface, replyParts(header, reply, channelNames, names, codecs)));
+    }
+
+    void replyRegisteredPayloadAndClose(
+            Received received,
+            ZLinkChannelEnvelope.Header header,
+            ZLinkFrameworkMultipartView reply,
+            ZLinkChannelEnvelope.PreparedNames channelNames,
+            ZLinkChannelEnvelope.PreparedNames names,
+            ZLinkDispatchErrorSurface surface) {
+        Message message;
+        if (surface == ZLinkDispatchErrorSurface.CHANNEL && header != null) {
+            try {
+                message =
+                        ZLinkChannelEnvelope.encodeChannelRecord(
+                                ZLinkChannelEnvelope.reply(header),
+                                reply,
+                                channelNames,
+                                names,
+                                codecs == null
+                                        ? null
+                                        : codecs.envelopeContentNamesFor(header.contentType()));
+            } catch (RuntimeException | Error failure) {
+                reply.close();
+                throw failure;
+            }
+        } else {
+            message =
+                    encodeReplyMessage(
+                            surface, replyParts(header, reply, channelNames, names, codecs));
+        }
+        replyRawMessageAndClose(received, message);
     }
 
     static void onAdmissionRejected(
@@ -168,12 +204,45 @@ final class ZLinkChannelDispatchReporter {
             Throwable error) {
         Throwable cause = unwrap(error);
         List<Message> reply =
-                ZLinkFrameworkErrorReply.create(
-                        requestHeader,
-                        frameworkErrorKind(error),
-                        errorText(reason, packetName, cause),
-                        java.util.Map.of());
+                encodeReply(
+                        surface,
+                        ZLinkFrameworkErrorReply.create(
+                                requestHeader,
+                                frameworkErrorKind(error),
+                                errorText(reason, packetName, cause),
+                                java.util.Map.of()));
         replyRawAndClose(received, reply);
+        report(
+                surface,
+                kind,
+                reason,
+                ZLinkDispatchErrorAction.REPLY_ERROR,
+                packetName,
+                channelName,
+                sourceRid,
+                cause);
+    }
+
+    void replyError(
+            Received received,
+            ZLinkDispatchErrorSurface surface,
+            ZLinkDispatchMessageKind kind,
+            ZLinkDispatchErrorReason reason,
+            String packetName,
+            String channelName,
+            String sourceRid,
+            systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.Header requestHeader,
+            Throwable error) {
+        Throwable cause = unwrap(error);
+        Message reply =
+                encodeReplyMessage(
+                        surface,
+                        ZLinkFrameworkErrorReply.create(
+                                requestHeader,
+                                frameworkErrorKind(error),
+                                errorText(reason, packetName, cause),
+                                java.util.Map.of()));
+        replyRawMessageAndClose(received, reply);
         report(
                 surface,
                 kind,
@@ -224,11 +293,13 @@ final class ZLinkChannelDispatchReporter {
             Throwable error) {
         Throwable cause = unwrap(error);
         List<Message> reply =
-                ZLinkFrameworkErrorReply.create(
-                        requestHeader,
-                        frameworkErrorKind(error),
-                        errorText(reason, packetName, cause),
-                        java.util.Map.of());
+                encodeReply(
+                        surface,
+                        ZLinkFrameworkErrorReply.create(
+                                requestHeader,
+                                frameworkErrorKind(error),
+                                errorText(reason, packetName, cause),
+                                java.util.Map.of()));
         replyRawAndClose(router, routingId, requestSeq, reply);
         report(
                 surface,
@@ -333,6 +404,30 @@ final class ZLinkChannelDispatchReporter {
             systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.Header requestHeader,
             ZLinkFrameworkMultipartView reply) {
         replyPartsAndClose(router, received, replyParts(requestHeader, reply, null, null, null));
+    }
+
+    private static List<Message> encodeReply(
+            ZLinkDispatchErrorSurface surface, List<Message> logicalParts) {
+        return surface == ZLinkDispatchErrorSurface.CHANNEL
+                ? ZLinkRecordCodec.channelMessage(logicalParts)
+                : logicalParts;
+    }
+
+    // Used by replyError(...) and headerless CHANNEL replies (header == null).
+    private static Message encodeReplyMessage(
+            ZLinkDispatchErrorSurface surface, List<Message> logicalParts) {
+        if (surface == ZLinkDispatchErrorSurface.CHANNEL) {
+            return ZLinkRecordCodec.channelRecordMessage(logicalParts);
+        }
+        return logicalParts.getFirst();
+    }
+
+    static void replyRawMessageAndClose(Received received, Message reply) {
+        try {
+            received.reply().message(reply).submit();
+        } finally {
+            reply.close();
+        }
     }
 
     private static void replyPartsAndClose(

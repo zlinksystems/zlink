@@ -10,7 +10,7 @@ public sealed class SpotDriverClassificationTests
     [Fact]
     public async Task DriverUsesHandlerEchoAsSuccessWithoutSecondValidation()
     {
-        var workload = TestWorkload.Create(.02, .02, drainTimeoutMs: 200, setupTimeoutMs: 1_000);
+        var workload = TestWorkload.Create(.5, .5, drainTimeoutMs: 200, setupTimeoutMs: 1_000);
         var config = new RoleConfig(
             "test",
             "s2s-spot-to-channel-request-echo/1024/test",

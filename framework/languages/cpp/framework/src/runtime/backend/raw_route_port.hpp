@@ -203,6 +203,13 @@ struct raw_send_submission_t
     std::shared_ptr<task_t<zlink::submit_result_t>> pending_completion;
 };
 
+enum class raw_reply_outcome_t
+{
+    delivered,
+    message_too_large,
+    failed
+};
+
 class raw_route_port_t
 {
   public:
@@ -264,6 +271,9 @@ class raw_route_port_t
     bool reply (const zlink::routing_id_t &source,
                 const zlink::reply_token_t &token,
                 std::vector<zlink::message_t> parts);
+    raw_reply_outcome_t reply_with_outcome (const zlink::routing_id_t &source,
+                                            const zlink::reply_token_t &token,
+                                            std::vector<zlink::message_t> parts);
     void close ();
 
   private:

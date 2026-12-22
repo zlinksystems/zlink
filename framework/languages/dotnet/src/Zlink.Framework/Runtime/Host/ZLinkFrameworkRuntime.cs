@@ -488,6 +488,15 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 .ConfigureAwait(false);
         }
 
+        var clientServerServers = AwaitStateLane(
+            state.RunStateAsync(() => state.ClientServerServerBundles.Values.ToArray())
+        );
+        foreach (var bundle in clientServerServers)
+        {
+            if (bundle.ClientServerServer is { } identity)
+                await identity.MarkDrainingAsync().ConfigureAwait(false);
+        }
+
         return published;
     }
 
@@ -515,8 +524,16 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             spotNode.Node.PublishDraining();
     }
 
-    internal void SealApplicationAdmissionsForDrain(CancellationToken cancellationToken)
+    internal void DisableClientServerReplyWait() =>
+        _channels.DisableClientServerReplyWait(Volatile.Read(ref _state));
+
+    internal void SealApplicationAdmissionsForDrain(
+        CancellationToken cancellationToken,
+        TimeSpan? remainingDeadline = null
+    )
     {
+        if (_state is { } state && remainingDeadline is { } remaining)
+            _channels.LowerClientServerReplySendTimeout(state, remaining);
         //  Shutdown claims the admission owner before taking the runtime lock.
         //  Relocation fence and shutdown therefore use the same drain-gate ->
         //  operation-gate order without allowing rollback to reopen shutdown.
@@ -579,6 +596,19 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         await operationsDrained.ConfigureAwait(false);
         if (_drainAdmission.IsSealedForShutdown)
         {
+            if (_state is { } currentState)
+            {
+                var clientServerServers = AwaitStateLane(
+                    currentState.RunStateAsync(() =>
+                        currentState.ClientServerServerBundles.Values.ToArray()
+                    )
+                );
+                foreach (var bundle in clientServerServers)
+                {
+                    if (bundle.ClientServerServer is { } identity)
+                        await identity.WaitForAcceptedWorkAsync().ConfigureAwait(false);
+                }
+            }
             await DrainAcceptedTargetAttemptsAsync(CancellationToken.None).ConfigureAwait(false);
             if (_state is { } state)
                 await state.WaitForDeferredActorJoinsAsync().ConfigureAwait(false);
@@ -1108,6 +1138,21 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     private ZLinkRuntimeOperationAdmission? RefuseClosedApplicationAdmission() =>
         _drainAdmission.IsSealed ? ZLinkRuntimeOperationAdmission.Refused : null;
 
+    internal void EnsureChannelOperationAdmitted()
+    {
+        if (
+            AmbientOperation.Value is { IsActive: true } current
+            && ReferenceEquals(current.Runtime, this)
+        )
+        {
+            EnsureAmbientOperationCurrent(current);
+            return;
+        }
+        if (ZLinkApplicationJobQueueInvocation.IsActive)
+            return;
+        RefuseClosedApplicationAdmission()?.Enter();
+    }
+
     private async ValueTask<ZLinkRuntimeOperationAdmission> AdmitUnnestedOperationAsync(
         bool countAsRequest,
         bool boundExecution
@@ -1592,6 +1637,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             )
                 return;
             var stateToDispose = _state;
+            _channels.DisableClientServerReplyWait(stateToDispose);
             Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
             try
             {
@@ -1650,6 +1696,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 return;
 
             var stateToDispose = _state;
+            _channels.DisableClientServerReplyWait(stateToDispose);
             Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
             try
             {

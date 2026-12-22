@@ -149,6 +149,28 @@ if(UNIX AND NOT APPLE)
     configure_perf_target(cpp_binding_comparison_json_test "comparison")
     target_link_libraries(cpp_binding_comparison_json_test PRIVATE yyjson::yyjson)
     add_test(NAME perf_cpp_binding_comparison_json COMMAND cpp_binding_comparison_json_test)
+    add_executable(cpp_binding_comparison_fairness_test
+      "${PERF_ROOT_DIR}/comparison/comparison_fairness_test.cpp")
+    configure_perf_target(cpp_binding_comparison_fairness_test "comparison")
+    target_link_libraries(cpp_binding_comparison_fairness_test PRIVATE yyjson::yyjson)
+    add_test(NAME perf_cpp_binding_comparison_fairness
+      COMMAND cpp_binding_comparison_fairness_test)
+    add_executable(cpp_binding_comparison_target_test
+      "${PERF_ROOT_DIR}/comparison/comparison_target_test.cpp")
+    configure_perf_target(cpp_binding_comparison_target_test "comparison")
+    target_link_libraries(cpp_binding_comparison_target_test PRIVATE yyjson::yyjson)
+    add_test(NAME perf_cpp_binding_comparison_target
+      COMMAND cpp_binding_comparison_target_test $<TARGET_FILE:cpp_binding_stream_comparison>)
+    set_tests_properties(perf_cpp_binding_comparison_target PROPERTIES
+      LABELS "perf-regression" TIMEOUT 60)
+    add_executable(cpp_binding_comparison_source_test
+      "${PERF_ROOT_DIR}/comparison/comparison_source_test.cpp")
+    configure_perf_target(cpp_binding_comparison_source_test "comparison")
+    target_link_libraries(cpp_binding_comparison_source_test PRIVATE yyjson::yyjson)
+    add_test(NAME perf_cpp_binding_comparison_source
+      COMMAND cpp_binding_comparison_source_test $<TARGET_FILE:cpp_binding_stream_comparison>)
+    set_tests_properties(perf_cpp_binding_comparison_source PROPERTIES
+      LABELS "perf-regression" TIMEOUT 60)
     add_test(NAME perf_cpp_binding_comparison_wire
       COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/comparison/test_wire.py"
         --runner $<TARGET_FILE:cpp_binding_stream_comparison>)

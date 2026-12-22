@@ -199,7 +199,7 @@ ZLINK_EXPORT zlink_close_result_t zlink_timer_destroy (void **timer_p_);
 **반환값:** 성공 시 `ZLINK_CLOSE_OK`, 실패 시 `zlink_close_result_t` 값. `zlink_errno()`는
 진단용 내부 errno를 그대로 유지한다.
 
-**스레드 안전성:** 다른 thread가 같은 timer를 사용하는 동안 호출하면 안 된다.
+**스레드 안전성:** 다른 thread가 같은 timer에서 `zlink_timer_start`, `zlink_timer_stop`, `zlink_timer_recv` 또는 `zlink_timer_destroy`를 호출하는 동안 호출하면 안 된다. 진행 중인 `zlink_timer_recv`가 있으면 `zlink_timer_stop` 등으로 먼저 반환시킨 뒤 호출한다.
 
 **참고:** `zlink_timer_new`
 
@@ -228,7 +228,7 @@ repeat count로 교체하고, 이전 start에서 아직 읽지 않은 fire와 po
 **에러:** `interval_ns_ == 0`이면 `ZLINK_CONFIG_INVALID_ARGUMENT`이며 내부 errno는
 `EINVAL`이다.
 
-**스레드 안전성:** 같은 timer의 다른 작업과 동시에 호출하면 안 된다.
+**스레드 안전성:** 같은 timer에서 `zlink_timer_start`, `zlink_timer_stop`, `zlink_timer_recv`끼리는 동시에 호출할 수 있으며 내부에서 직렬화된다. `zlink_timer_destroy`와는 동시에 호출하면 안 된다.
 
 **참고:** `zlink_timer_stop`
 
@@ -247,7 +247,7 @@ timer를 정지한다. 다시 시작할 때까지 새 fire event를 생성하지
 **반환값:** 성공 시 `ZLINK_CONFIG_OK`, 실패 시 `zlink_config_result_t` 값. `zlink_errno()`는
 진단용 내부 errno를 그대로 유지한다.
 
-**스레드 안전성:** 같은 timer의 다른 작업과 동시에 호출하면 안 된다.
+**스레드 안전성:** 같은 timer에서 `zlink_timer_start`, `zlink_timer_stop`, `zlink_timer_recv`끼리는 동시에 호출할 수 있으며 내부에서 직렬화된다. 다른 thread에서 대기 중인 `zlink_timer_recv`는 stop 시 깨어나 남은 fire가 없으면 `ZLINK_RECV_NO_DATA`(내부 `EAGAIN`)로 반환한다. `zlink_timer_destroy`와는 동시에 호출하면 안 된다.
 
 **참고:** `zlink_timer_start`
 
@@ -270,7 +270,7 @@ recv 모드에서 다음 timer fire를 기다린다. 성공하면 `*fire_count_o
 **에러:** `timer_`가 유효하지 않거나 `fire_count_out_ == NULL`이면 `ZLINK_RECV_INVALID_HANDLE`
 (내부 `EFAULT`). timer가 이미 멈췄고 더 읽을 fire가 없으면 `ZLINK_RECV_NO_DATA` (내부 `EAGAIN`).
 
-**스레드 안전성:** 같은 timer의 다른 작업과 동시에 호출하면 안 된다.
+**스레드 안전성:** 같은 timer에서 `zlink_timer_start`, `zlink_timer_stop`, `zlink_timer_recv`끼리는 동시에 호출할 수 있으며 내부에서 직렬화된다. `zlink_timer_destroy`와는 동시에 호출하면 안 된다.
 
 **참고:** `zlink_timer_start`
 
@@ -477,6 +477,7 @@ unit test 하나로 이어진다.
 - `zlink_timer_start`에 양수 `repeat_count_`를 주면 그 횟수만큼 fire한 뒤 자동으로 정지하고, `0`이면 명시적으로 정지할 때까지 반복한다.
 - `zlink_timer_recv`는 다음 fire를 기다렸다가 성공 시 `*fire_count_out_`에 현재 start 실행에서 1부터 증가하는 fire 횟수를 기록한다. stop 뒤 다시 start하면 첫 값은 다시 `1`이다. timer가 이미 멈췄고 읽을 fire가 없으면 `ZLINK_RECV_NO_DATA`(내부 `EAGAIN`)다.
 - `zlink_timer_stop` 후 다시 시작할 때까지 새 fire event가 발생하지 않는다.
+- 같은 timer에서 `zlink_timer_start`·`zlink_timer_stop`·`zlink_timer_recv`를 동시에 호출해도 안전하다. 특히 다른 thread가 `zlink_timer_recv`에서 대기 중일 때 `zlink_timer_stop`을 호출하면 대기가 깨어나 남은 fire가 없을 때 `ZLINK_RECV_NO_DATA`(내부 `EAGAIN`)로 반환한다.
 - `zlink_timer_destroy` 후 `*timer_p_`가 `NULL`이다.
 
 **Stopwatch**

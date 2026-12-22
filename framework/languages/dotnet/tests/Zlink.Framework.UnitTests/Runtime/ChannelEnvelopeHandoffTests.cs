@@ -33,8 +33,31 @@ public sealed class ChannelEnvelopeHandoffTests
             static () => false,
             errors
         );
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        using var router = context.CreateRouterSocket();
+        using var dealer = context.CreateDealerSocket();
+        using var poller = Systems.Zlink.Zlink.CreatePoller();
+        poller.Add(dealer, PollEventFlags.PollCompletion, 1);
+        var endpoint = $"inproc://reply-alloc-{Guid.NewGuid():N}";
+        router.Bind(endpoint);
+        dealer.Connect(endpoint);
+        using var probe = Message.From([1]);
+        var pendingReply = dealer
+            .Request()
+            .Message(probe)
+            .Timeout(TimeSpan.FromSeconds(5))
+            .Async()
+            .Reply;
+        _ = pendingReply.ContinueWith(
+            static t => _ = t.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
         using var received = Received.Create();
+        Assert.True(router.Recv(received));
         var gate = new ZLinkChannelReplyGate();
+        await gate.CloseAsync();
         var header = new ZLinkEnvelopeHeader(
             ZLinkMessageKind.Request,
             "work",
@@ -49,7 +72,7 @@ public sealed class ChannelEnvelopeHandoffTests
         Task Baseline() =>
             pipeline.DispatchAsync(
                 "work",
-                received.Parts,
+                default(ZLinkMultipartPayloadView),
                 header,
                 gate,
                 static (_, _, _, _) => throw new InvalidOperationException(),
@@ -66,9 +89,8 @@ public sealed class ChannelEnvelopeHandoffTests
                 null!,
                 received,
                 gate,
-                uint.MaxValue,
                 CancellationToken.None,
-                (header, null)
+                (header, null, default)
             );
         for (var i = 0; i < 1000; i++)
         {
@@ -152,7 +174,7 @@ public sealed class ChannelEnvelopeHandoffTests
                     Value = "invalid",
                 }
             );
-        using var headerFrame = Message.From(protoHeader.ToByteArray());
+        using var headerFrame = ZLinkRecordCodec.Encode(ZLinkRecordKind.Channel, protoHeader);
         var replyTask = dealer.Request().Message(headerFrame).Async(CancellationToken.None).Reply;
         using var received = Received.Create();
         Assert.True(router.Recv(received));
@@ -177,7 +199,6 @@ public sealed class ChannelEnvelopeHandoffTests
             router,
             received,
             new ZLinkChannelReplyGate(),
-            uint.MaxValue,
             CancellationToken.None,
             envelope
         );
@@ -193,7 +214,9 @@ public sealed class ChannelEnvelopeHandoffTests
         var reply = await replyTask;
         try
         {
-            var error = ZLinkEnvelopeCodec.DecodeHeader(reply);
+            var error = ZLinkEnvelopeCodec.DecodeHeader(
+                ZLinkEnvelopeCodec.DecodeChannelRecord(reply)
+            );
             Assert.Equal(ZLinkMessageKind.Error, error.Kind);
             Assert.Equal("handoff-request", error.CorrelationId);
             Assert.Equal(
@@ -355,7 +378,7 @@ public sealed class ChannelEnvelopeHandoffTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Empty_ClientServer_preserves_the_original_missing_part_exception(
+    public async Task Empty_ClientServer_reports_a_protocol_error_without_a_reply(
         bool readAtIngress
     )
     {
@@ -368,21 +391,20 @@ public sealed class ChannelEnvelopeHandoffTests
         );
         using var received = Received.Create();
         Assert.Empty(received.Parts);
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        if (readAtIngress)
         {
-            if (readAtIngress)
-                dispatcher.ReadHeader(received.Parts);
-            else
-                await dispatcher.DispatchAsync(
-                    "work",
-                    null!,
-                    received,
-                    new ZLinkChannelReplyGate(),
-                    uint.MaxValue,
-                    CancellationToken.None
-                );
-        });
-        Assert.Equal("ZLink envelope header part is missing.", error.Message);
+            var envelope = dispatcher.ReadHeader(received.Parts);
+            Assert.Null(envelope.Header);
+            Assert.NotNull(envelope.Error);
+        }
+        else
+            await dispatcher.DispatchAsync(
+                "work",
+                null!,
+                received,
+                new ZLinkChannelReplyGate(),
+                CancellationToken.None
+            );
     }
 
     private sealed record PublishPayload(int Value);

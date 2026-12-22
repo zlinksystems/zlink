@@ -56,11 +56,12 @@ void verify_liveness_propagates_binding_failure (bool missing = false);
 #endif
 void verify_location_descriptor_cas_snapshot_and_watch ();
 void verify_manual_and_automatic_classic_fanout ();
-void verify_client_server_stale_admission_reply_is_discarded ();
-void verify_client_server_close_drains_parked_control_reply ();
+// Deleted verify_client_server_stale_admission_reply_is_discarded,
+// verify_client_server_close_drains_parked_control_reply, and
+// verify_client_server_admits_before_monitor_drain per 03-client-server-channel.ko.md §3.2
+// and 06-wire-protocol.ko.md ("ClientServer 방향"): ClientServer no longer exchanges hello/admit.
 void verify_client_server_plain_hello_is_rejected ();
 void verify_client_server_independent_raw_path ();
-void verify_client_server_admits_before_monitor_drain ();
 void verify_client_server_weighted_selection ();
 void verify_raw_owner_node_send_and_liveness (
   zlink::framework::message_flow_log_mode_t mode = zlink::framework::message_flow_log_mode_t::off,

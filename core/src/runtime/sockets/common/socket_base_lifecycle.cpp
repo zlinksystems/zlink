@@ -1159,11 +1159,15 @@ int zlink::socket_base_t::ensure_async_command_processing (bool retain_)
     for (;;) {
         bool wait_for_quiescence = false;
         {
-            socket_public_api_scope_t admission (lifecycle);
-            if (!admission.acquired ())
-                return -1;
-
+            // A connecting or disconnecting inproc peer starts this executor
+            // too. That is internal command work, not a public call on this
+            // handle that can reject close. The caller keeps the socket alive.
             socket_public_api_lock_scope_t guard (lifecycle);
+            if (lifecycle.public_close_requested ()) {
+                errno = ESHUTDOWN;
+                return -1;
+            }
+
             scoped_lock_t progress_lock (
               _transport_pair_owner_progress_sync);
             if (retain_) {

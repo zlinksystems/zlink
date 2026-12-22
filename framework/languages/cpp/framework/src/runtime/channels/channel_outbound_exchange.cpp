@@ -15,6 +15,7 @@
 #include "runtime/transport/listener_identity.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/protocol/record_envelope.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 
@@ -78,23 +79,15 @@ bool has_connection (const channel_capability_snapshot_t *capability)
                || !capability->connect_endpoints.empty ());
 }
 
-bool exceeds_configured_max_message_size (const runtime::messaging::message_parts_t &parts,
+bool exceeds_configured_max_message_size (std::size_t size,
                                           const channel_capability_snapshot_t &capability) noexcept
 {
-    if (!capability.max_message_size) {
-        return false;
-    }
-    const auto limit = capability.max_message_size->bytes ();
-    if (limit <= 0) {
-        return false;
-    }
-    const auto &items = parts.items ();
-    return std::any_of (items.begin (), items.end (), [limit] (const zlink::message_t &part) {
-        return static_cast<std::int64_t> (part.size ()) > limit;
-    });
+    return capability.max_message_size && capability.max_message_size->bytes () > 0
+           && size > static_cast<std::size_t> (capability.max_message_size->bytes ());
 }
 
-bool can_wait_for_client_endpoint (const std::shared_ptr<channel_runtime_state_t> &state,
+bool can_wait_for_client_endpoint (const channel_runtime_state_t::channel_transport_index_t &index,
+                                   const std::string &channel_name,
                                    const channel_capability_snapshot_t *capability)
 {
     if (capability == nullptr || !capability->enabled) {
@@ -103,34 +96,14 @@ bool can_wait_for_client_endpoint (const std::shared_ptr<channel_runtime_state_t
     if (!capability->bind_endpoints.empty () || !capability->connect_endpoints.empty ()) {
         return true;
     }
+    if (index.client_server_senders.contains (channel_name)
+        || index.client_server_requesters.contains (channel_name)) {
+        return true;
+    }
     if (!capability->discovery) {
         return false;
     }
-    return state->lane.run_sync ([&] { return state->auto_connect_active; });
-}
-
-std::optional<channel_runtime_state_t::client_server_send_t>
-client_server_sender (const std::shared_ptr<channel_runtime_state_t> &state,
-                      const std::string &channel_name)
-{
-    const auto index =
-      std::atomic_load_explicit (&state->channel_transports, std::memory_order_acquire);
-    const auto found = index->client_server_senders.find (channel_name);
-    return found == index->client_server_senders.end ()
-             ? std::nullopt
-             : std::optional<channel_runtime_state_t::client_server_send_t> (found->second);
-}
-
-std::optional<channel_runtime_state_t::client_server_request_t>
-client_server_requester (const std::shared_ptr<channel_runtime_state_t> &state,
-                         const std::string &channel_name)
-{
-    const auto index =
-      std::atomic_load_explicit (&state->channel_transports, std::memory_order_acquire);
-    const auto found = index->client_server_requesters.find (channel_name);
-    return found == index->client_server_requesters.end ()
-             ? std::nullopt
-             : std::optional<channel_runtime_state_t::client_server_request_t> (found->second);
+    return index.auto_connect_active;
 }
 
 std::optional<channel_runtime_state_t::fanout_publish_t>
@@ -192,9 +165,8 @@ std::exception_ptr map_native_exception (bool classic_publish = false)
             if (classic_publish && submit_error->result () == zlink::submit_result_t::backpressured)
                 return std::make_exception_ptr (detail::make_boundary_exception (
                   detail::boundary_error_t::timed_out, submit_error->what ()));
-            return std::make_exception_ptr (
-              runtime::messaging::map_channel_submit_result_exception (submit_error->result (),
-                                                                       submit_error->what ()));
+            return std::make_exception_ptr (runtime::messaging::map_channel_submit_error_exception (
+              *submit_error, submit_error->what ()));
         }
         message = error.what ();
     }
@@ -228,23 +200,6 @@ void trace_channel_backpressure (const dispatch_options_t &dispatch,
     });
 }
 
-std::chrono::milliseconds
-resolve_channel_wait_timeout (const std::shared_ptr<channel_runtime_state_t> &state,
-                              const std::string &channel_name,
-                              std::chrono::milliseconds timeout)
-{
-    if (timeout > std::chrono::milliseconds::zero ()) {
-        return timeout;
-    }
-    return state->lane.run_sync ([&] {
-        const auto found = state->channels.find (channel_name);
-        if (found != state->channels.end () && found->second.default_request_timeout) {
-            return *found->second.default_request_timeout;
-        }
-        return state->default_request_timeout;
-    });
-}
-
 } // namespace
 
 class channel_native_client_t
@@ -254,12 +209,11 @@ class channel_native_client_t
                              const channel_capability_snapshot_t &client,
                              channel_runtime_t runtime,
                              std::shared_ptr<zlink::context_t> core_context,
-                             detail::channel_runtime_bundle_t &connections,
-                             runtime::state_lane_t &owner) :
+                             detail::channel_runtime_bundle_t &connections) :
         _channel_name (std::move (channel_name)),
         _runtime (std::move (runtime)),
         _connections (connections),
-        _transport (std::make_shared<transport_t> (client, std::move (core_context), owner))
+        _transport (std::make_shared<transport_t> (client, std::move (core_context)))
     {
         const std::weak_ptr<transport_t> transport = _transport;
         _connections.attach_manual_connections (
@@ -277,15 +231,18 @@ class channel_native_client_t
                       current->socket->disconnect (endpoint);
               }
           });
-        _transport->start_monitoring (_runtime, _channel_name, owner);
+        _transport->start_monitoring (_runtime, _channel_name);
     }
 
     ~channel_native_client_t () { close (); }
 
     request_task_t<runtime::messaging::message_parts_t>
-    request (const runtime::messaging::message_parts_t &parts, std::chrono::milliseconds timeout)
+    request (zlink::message_t wire,
+             std::chrono::steady_clock::time_point deadline,
+             std::shared_ptr<std::atomic_size_t> pending)
     {
-        const auto deadline = std::chrono::steady_clock::now () + timeout;
+        const auto timeout = std::chrono::ceil<std::chrono::milliseconds> (
+          deadline - std::chrono::steady_clock::now ());
         if (_closed.load (std::memory_order_acquire)) {
             co_return detail::boundary_failure<runtime::messaging::message_parts_t> (
               detail::boundary_error_t::shutdown, "channel native client is closed");
@@ -310,12 +267,21 @@ class channel_native_client_t
                 transport = _transport;
             }
             auto admitted = co_await detail::request_admission_source_t{};
-            std::vector<zlink::message_t> messages{parts[0], parts[1]};
-            auto reply = co_await transport->port->request (std::move (messages), timeout, {},
-                                                            admitted, deadline);
-            if (reply.terminal != zlink::request_result_t::ok)
+            std::vector<zlink::message_t> messages;
+            messages.push_back (std::move (wire));
+            auto reply = co_await transport->port->request (
+              std::move (messages), timeout, {}, admitted, deadline, std::move (pending));
+            if (reply.terminal != zlink::request_result_t::ok) {
+                if (reply.terminal == zlink::request_result_t::not_found) {
+                    throw detail::make_boundary_exception (detail::boundary_error_t::disconnected,
+                                                           "channel request lost its connection");
+                }
                 throw runtime::messaging::map_request_result_exception (reply.terminal,
                                                                         "channel request");
+            }
+            const auto record = runtime::protocol::decode_record (
+              reply.parts, runtime::protocol::record_kind_t::channel);
+            runtime::protocol::retain_record_fields (reply.parts, record, true);
             co_return runtime::messaging::message_parts_t (std::move (reply.parts));
         }
         catch (const std::exception &) {
@@ -325,7 +291,7 @@ class channel_native_client_t
         }
     }
 
-    task_t<void> send (const runtime::messaging::message_parts_t &parts,
+    task_t<void> send (zlink::message_t wire,
                        const std::string &packet_name,
                        std::optional<std::string> correlation_id)
     {
@@ -342,8 +308,6 @@ class channel_native_client_t
          * copy the frames (and the trace identifiers used by the catch
          * blocks) into the coroutine frame before the first co_await
          * (session-reconnect-and-coroutine-lifetime doc). */
-        zlink::message_t send_header = parts[0];
-        zlink::message_t send_body = parts[1];
         const std::string trace_packet_name = packet_name;
         try {
             std::shared_ptr<transport_t> transport;
@@ -365,11 +329,7 @@ class channel_native_client_t
                     throw detail::make_boundary_exception (detail::boundary_error_t::shutdown,
                                                            "channel native client is closed");
                 }
-                pending.emplace (transport->socket->send ()
-                                   .message (send_header)
-                                   .message (send_body)
-                                   .async ()
-                                   .admitted);
+                pending.emplace (transport->socket->send ().message (wire).async ().admitted);
             }
             co_await std::move (*pending);
             co_return;
@@ -408,11 +368,11 @@ class channel_native_client_t
     struct transport_t
     {
         transport_t (const channel_capability_snapshot_t &client,
-                     std::shared_ptr<zlink::context_t> context,
-                     runtime::state_lane_t &owner) :
+                     std::shared_ptr<zlink::context_t> context) :
             context (std::move (context)),
-            socket (std::make_unique<zlink::dealer_socket_t> (*this->context))
+            socket (std::make_shared<zlink::dealer_socket_t> (*this->context))
         {
+            apply_client_server_tcp_liveness_options (*socket);
             apply_weighted_channel_socket_options (*socket, client);
             if (client.routing_id) {
                 socket->set_routing_id (*client.routing_id);
@@ -423,8 +383,8 @@ class channel_native_client_t
                                             | zlink::monitor_event::disconnected);
             monitor_poller.add (monitor, zlink::poll_event_flag_t::pollin, 1);
             wake.attach (monitor_poller);
-            port = std::make_shared<detail::backend::raw_dealer_port_t> (
-              *socket, mutex, &monitor_poller, 2, &owner, [this] { wake.signal (); });
+            port = std::make_shared<detail::backend::raw_dealer_port_t> (socket, mutex,
+                                                                         &monitor_poller, 2);
             monitor_poller.modify (*socket, zlink::poll_event_flag_t::pollout
                                               | zlink::poll_event_flag_t::pollcompletion);
         }
@@ -433,27 +393,13 @@ class channel_native_client_t
 
         // The one poller of this DEALER: waiting on it drains the binding
         // completions; monitor events are diagnostics only (server 05 §5).
-        void start_monitoring (channel_runtime_t runtime,
-                               std::string channel_name,
-                               runtime::state_lane_t &owner)
+        void start_monitoring (channel_runtime_t runtime, std::string channel_name)
         {
-            monitor_thread = std::thread ([this, &owner, runtime = std::move (runtime),
+            monitor_thread = std::thread ([this, runtime = std::move (runtime),
                                            channel_name = std::move (channel_name)] () mutable {
                 while (!monitor_stop.load (std::memory_order_acquire)) {
                     try {
-                        const auto now = std::chrono::steady_clock::now ();
-                        if (const auto visit = port->next_request_deadline ();
-                            visit && *visit <= now) {
-                            if (!owner.try_post (
-                                  [port = port, now] { (void) port->expire_requests (now); }))
-                                break;
-                        }
-                        auto wait = std::chrono::milliseconds (50);
-                        if (const auto visit = port->next_request_deadline ())
-                            wait = std::min (
-                              wait, std::max (std::chrono::milliseconds::zero (),
-                                              std::chrono::ceil<std::chrono::milliseconds> (
-                                                *visit - std::chrono::steady_clock::now ())));
+                        const auto wait = std::chrono::milliseconds (50);
                         zlink::poll_event_t poll_event;
                         const auto count = monitor_poller.wait (&poll_event, 1, wait);
                         if (count == 1 && wake.is_event (poll_event)) {
@@ -502,7 +448,7 @@ class channel_native_client_t
         }
 
         std::shared_ptr<zlink::context_t> context;
-        std::unique_ptr<zlink::dealer_socket_t> socket;
+        std::shared_ptr<zlink::dealer_socket_t> socket;
         zlink::socket_monitor_t monitor;
         zlink::poller_t monitor_poller;
         runtime::eventing::runtime_wake_timer_t wake;
@@ -632,7 +578,8 @@ admit_native_publisher (const std::shared_ptr<channel_runtime_state_t> &state,
     std::shared_ptr<runtime::listener_status_registry_t> listener_statuses;
     auto admitted = state->lane
                       .run ([&] () -> std::shared_ptr<channel_native_publisher_t> {
-                          if (state->closed || state->shutdown)
+                          const auto &index = state->transport_index ();
+                          if (index.closed || index.shutdown)
                               return nullptr;
                           auto &stored = state->native_publishers[channel_name];
                           if (!stored) {
@@ -659,7 +606,8 @@ void initialize_manual_channel_publishers (const std::shared_ptr<channel_runtime
     std::shared_ptr<zlink::context_t> core_context;
     state->lane
       .run ([&] {
-          if (state->closed || state->shutdown)
+          const auto &index = state->transport_index ();
+          if (index.closed || index.shutdown)
               return;
           advertise_hosts = state->fanout_publisher_advertise_hosts;
           core_context = state->core_context;
@@ -746,14 +694,6 @@ channel_outbound_exchange_t::channel_outbound_exchange_t (
 
 namespace
 {
-
-struct channel_request_reservation_guard_t
-{
-    channel_runtime_t &runtime;
-    std::uint64_t sequence;
-
-    ~channel_request_reservation_guard_t () { (void) runtime.cancel_outbound_request (sequence); }
-};
 
 message_flow_result_t request_terminal_result (const std::exception &error) noexcept
 {
@@ -848,8 +788,10 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
     /* Coroutine on a caller-owned object: copy the shared state into the
      * frame so resumes after the owner unwinds never touch `this`. */
     const auto state = _state;
-    const auto deadline = std::chrono::steady_clock::now ()
-                          + resolve_channel_wait_timeout (state, channel_name, timeout);
+    const auto deadline =
+      std::chrono::steady_clock::now ()
+      + (timeout > std::chrono::milliseconds::zero () ? timeout
+                                                      : state->request_timeout (channel_name));
     auto submit_flow = runtime::flow_context_t::enter_current_or_create (
       flow_origin_t::application, detail::message_flow_tracer_t (state->dispatch).mode ());
     channel_runtime_t runtime (state);
@@ -857,43 +799,45 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
     const auto call_packet_name = std::move (packet_name);
     channel_request_terminal_trace_t terminal_trace (state->dispatch, channel_name,
                                                      call_packet_name);
-    auto reservation = runtime.reserve_outbound_request (channel_name);
-    if (!reservation) {
-        if (reservation.error () != nullptr) {
-            terminal_trace.failed_as (*reservation.error ());
-        } else {
-            terminal_trace.failed_as (framework_exception_t (reservation.error_kind (),
-                                                             "channel request reservation failed"));
-        }
-        co_return reservation.error () != nullptr
-          ? detail::result_access_t::failure<zlink::message_t> (*reservation.error ())
-          : result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                 "channel request failed");
+    const auto &index = state->transport_index ();
+    try {
+        index.ensure_transport_open ();
+        if (!client || !client->enabled)
+            throw framework_exception_t (
+              framework_error_kind_t::not_configured,
+              "ClientServer Client role is not registered for this channel");
     }
-    channel_request_reservation_guard_t request_reservation{runtime, reservation.value ()};
-    if (!can_wait_for_client_endpoint (state, client)) {
+    catch (const framework_exception_t &error) {
+        terminal_trace.failed_as (error);
+        co_return detail::result_access_t::failure<zlink::message_t> (error);
+    }
+    if (!can_wait_for_client_endpoint (index, channel_name, client)) {
         const auto error = detail::make_boundary_exception (detail::boundary_error_t::disconnected,
                                                             "channel client is not connected");
         terminal_trace.failed_as (error);
         co_return detail::result_access_t::failure<zlink::message_t> (error);
     }
     if (state->serializers != nullptr && client != nullptr) {
-        if (const auto requester = client_server_requester (state, channel_name)) {
+        if (const auto requester = index.client_server_requesters.find (channel_name);
+            requester != index.client_server_requesters.end ()) {
             try {
                 auto serialized = encode_payload (*state->serializers);
-                auto payload = detail::encoded_payload_to_raw (serialized.payload);
-                if (client->max_message_size && client->max_message_size->bytes () > 0
-                    && static_cast<std::int64_t> (payload.size ())
-                         > client->max_message_size->bytes ()) {
-                    co_return result_t<zlink::message_t>::failure (
-                      framework_error_kind_t::internal_failure,
-                      "channel message exceeds configured max message size");
-                }
-                const auto effective_timeout = std::chrono::ceil<std::chrono::milliseconds> (
-                  deadline - std::chrono::steady_clock::now ());
-                auto submission = detail::request_submission (
-                  (*requester) (call_packet_name, std::move (serialized.content_type),
-                                std::move (payload), effective_timeout, metadata));
+                auto payload = detail::encoded_payload_to_raw (std::move (serialized.payload));
+                auto selected = detail::request_task_access_t::receive_internal<zlink::message_t> (
+                  [&] (auto receiver) {
+                      requester->second (
+                        call_packet_name, serialized.content_type, std::move (payload), deadline,
+                        metadata,
+                        receiver.template project<encoded_payload_t> (
+                          [] (const result_t<encoded_payload_t> &reply) {
+                              if (!reply)
+                                  return detail::result_access_t::failure<zlink::message_t> (
+                                    reply.exception ());
+                              return result_t<zlink::message_t>::success (
+                                detail::encoded_payload_to_raw (reply.value ()));
+                          }));
+                  });
+                auto submission = detail::request_submission (std::move (selected));
                 // Classify admission before publishing it, while retaining the
                 // request frame until the physical reply finishes cleanup.
                 detail::observe_task_terminal (
@@ -912,13 +856,6 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
                       }
                   });
                 auto reply = co_await std::move (submission.reply);
-                auto completion = runtime.complete_outbound_reply (reservation.value ());
-                if (!completion) {
-                    co_return completion.error () != nullptr
-                      ? detail::result_access_t::failure<zlink::message_t> (*completion.error ())
-                      : result_t<zlink::message_t>::failure (
-                          framework_error_kind_t::internal_failure, "channel request failed");
-                }
                 terminal_trace.succeeded ();
                 co_return reply;
             }
@@ -968,20 +905,16 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
             runtime::messaging::envelope_codec_t envelope;
             auto parts = encode_channel_payload_parts (header, request_type, encode_payload,
                                                        *state->serializers);
-            if (exceeds_configured_max_message_size (parts, *client)) {
-                co_return result_t<zlink::message_t>::failure (
-                  framework_error_kind_t::internal_failure,
-                  "channel message exceeds configured max message size");
-            }
+            auto wire = runtime::protocol::encode_record_parts (
+              runtime::protocol::record_kind_t::channel, parts.items ());
             auto native_selection = state->lane.run_sync ([&] {
-                state->ensure_transport_open ();
+                state->transport_index ().ensure_transport_open ();
                 auto &slot = state->native_clients[channel_name];
                 if (!slot) {
                     slot = std::make_shared<channel_native_client_t> (
                       channel_name, *client, runtime, state->core_context,
                       detail::channel_runtime_manager_t (state).get_or_create_client_bundle (
-                        channel_name),
-                      state->lane);
+                        channel_name));
                 }
                 return result_t<std::shared_ptr<channel_native_client_t>>::success (slot);
             });
@@ -993,8 +926,7 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
             }
             auto native_client = native_selection.value ();
             auto native_reply = co_await detail::request_submission (
-              native_client->request (parts, std::chrono::ceil<std::chrono::milliseconds> (
-                                               deadline - std::chrono::steady_clock::now ())));
+              native_client->request (std::move (wire), deadline, state->pending));
             auto validation = validate_channel_native_reply (native_reply);
             if (!validation) {
                 co_return validation.error () != nullptr
@@ -1002,14 +934,6 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
                   : result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
                                                          "channel reply decode failed");
             }
-            auto completion = runtime.complete_outbound_reply (reservation.value ());
-            if (!completion) {
-                co_return completion.error () != nullptr
-                  ? detail::result_access_t::failure<zlink::message_t> (*completion.error ())
-                  : result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                         "channel request failed");
-            }
-
             auto reply_header = envelope.decode_header_view (native_reply, false);
             if (!reply_header) {
                 co_return result_t<zlink::message_t>::failure (
@@ -1068,30 +992,25 @@ channel_outbound_exchange_t::submit_send (std::string channel_name,
     auto submit_flow = runtime::flow_context_t::enter_current_or_create (
       flow_origin_t::application, detail::message_flow_tracer_t (state->dispatch).mode ());
     const auto call_packet_name = std::move (packet_name);
-    state->lane.run_sync ([&] { state->ensure_transport_open (); });
+    const auto &index = state->transport_index ();
+    index.ensure_transport_open ();
     const auto *client = client_capability (*state, channel_name);
     if (client == nullptr || !client->enabled) {
         throw framework_exception_t (framework_error_kind_t::not_configured,
                                      "ClientServer Client role is not registered for this channel");
     }
-    if (!can_wait_for_client_endpoint (state, client)) {
+    if (!can_wait_for_client_endpoint (index, channel_name, client)) {
         throw detail::make_boundary_exception (detail::boundary_error_t::disconnected,
                                                "channel client is not connected");
     }
     if (state->serializers != nullptr && client != nullptr) {
-        if (const auto sender = client_server_sender (state, channel_name)) {
+        if (const auto sender = index.client_server_senders.find (channel_name);
+            sender != index.client_server_senders.end ()) {
             try {
                 auto serialized = encode_payload (*state->serializers);
-                auto payload = detail::encoded_payload_to_raw (serialized.payload);
-                if (client->max_message_size && client->max_message_size->bytes () > 0
-                    && static_cast<std::int64_t> (payload.size ())
-                         > client->max_message_size->bytes ()) {
-                    throw framework_exception_t (
-                      framework_error_kind_t::internal_failure,
-                      "channel message exceeds configured max message size");
-                }
-                co_await (*sender) (call_packet_name, std::move (serialized.content_type),
-                                    std::move (payload), metadata);
+                auto payload = detail::encoded_payload_to_raw (std::move (serialized.payload));
+                co_await sender->second (call_packet_name, serialized.content_type,
+                                         std::move (payload), metadata);
                 if (detail::message_flow_tracer_t (state->dispatch)
                       .enabled_for (message_flow_outcome_t::sent)) {
                     detail::message_flow_tracer_t (state->dispatch)
@@ -1127,23 +1046,20 @@ channel_outbound_exchange_t::submit_send (std::string channel_name,
             header.metadata = metadata;
             auto parts = encode_channel_payload_parts (header, message_type, encode_payload,
                                                        *state->serializers);
-            if (exceeds_configured_max_message_size (parts, *client)) {
-                throw framework_exception_t (framework_error_kind_t::internal_failure,
-                                             "channel message exceeds configured max message size");
-            }
+            auto wire = runtime::protocol::encode_record_parts (
+              runtime::protocol::record_kind_t::channel, parts.items ());
             auto native_client = state->lane.run_sync ([&] {
-                state->ensure_transport_open ();
+                state->transport_index ().ensure_transport_open ();
                 auto &slot = state->native_clients[channel_name];
                 if (!slot) {
                     slot = std::make_shared<channel_native_client_t> (
                       channel_name, *client, channel_runtime_t (state), state->core_context,
                       detail::channel_runtime_manager_t (state).get_or_create_client_bundle (
-                        channel_name),
-                      state->lane);
+                        channel_name));
                 }
                 return slot;
             });
-            co_await native_client->send (parts, call_packet_name,
+            co_await native_client->send (std::move (wire), call_packet_name,
                                           header.correlation_id.empty ()
                                             ? std::nullopt
                                             : std::make_optional (header.correlation_id));
@@ -1188,7 +1104,7 @@ channel_outbound_exchange_t::submit_publish (std::string channel_name,
     auto submit_flow = runtime::flow_context_t::enter_current_or_create (
       flow_origin_t::application, detail::message_flow_tracer_t (state->dispatch).mode ());
     const auto call_packet_name = std::move (packet_name);
-    state->lane.run_sync ([&] { state->ensure_transport_open (); });
+    state->lane.run_sync ([&] { state->transport_index ().ensure_transport_open (); });
     const auto *publisher = publisher_capability (*state, channel_name);
     if (!has_connection (publisher)) {
         throw framework_exception_t (framework_error_kind_t::unavailable,
@@ -1226,12 +1142,14 @@ channel_outbound_exchange_t::submit_publish (std::string channel_name,
             header.metadata = metadata;
             auto parts = encode_channel_payload_parts (header, event_type, encode_payload,
                                                        *state->serializers);
-            if (exceeds_configured_max_message_size (parts, *publisher)) {
+            if (std::ranges::any_of (parts.items (), [&] (const auto &part) {
+                    return exceeds_configured_max_message_size (part.size (), *publisher);
+                })) {
                 throw framework_exception_t (framework_error_kind_t::internal_failure,
                                              "channel message exceeds configured max message size");
             }
             auto native_publisher = state->lane.run_sync ([&] {
-                state->ensure_transport_open ();
+                state->transport_index ().ensure_transport_open ();
                 const auto found = state->native_publishers.find (channel_name);
                 if (found == state->native_publishers.end ()) {
                     throw framework_exception_t (framework_error_kind_t::unavailable,

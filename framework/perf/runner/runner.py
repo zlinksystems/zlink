@@ -19,7 +19,9 @@ from urllib.parse import urlsplit
 import urllib.request
 import uuid
 
+from cpuset import CpusetMismatchError, parse_role_cpusets, taskset_command, verify_process_cpuset
 from environment import ROOT, collect, digest
+import hang
 from launchers import Launcher, declared_framework_version, launcher
 from results import aggregate, null_reason, read_binding_result, write_json
 from roles import plan_roles
@@ -72,8 +74,12 @@ def options(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--channel-topology", choices=TOPOLOGY_VALUES)
     parser.add_argument("--codec", choices=("json",), default="json")
     parser.add_argument("--package-source", choices=("published", "local"), default="published")
+    parser.add_argument("--prebuilt", action="store_true",
+                        help="run the existing role outputs without building; requires --package-source local")
     parser.add_argument("--binding-result", type=Path,
                         help="validated binding DEALER/ROUTER result for a comparison cell")
+    parser.add_argument("--defer-binding-comparison", action="store_true",
+                        help="record a comparison cell for later binding attachment")
     parser.add_argument("--print-cell-identity", action="store_true",
                         help="print comparison runId and cellId as JSON using the prepared Framework build")
     parser.add_argument("--output", type=Path)
@@ -91,11 +97,14 @@ def options(argv: list[str]) -> argparse.Namespace:
     problem = check(args, matrix)
     if problem:
         parser.error(problem)
+    if args.prebuilt and args.package_source != "local":
+        parser.error("--prebuilt requires --package-source local")
     is_comparison = any(s.comparison for s in selected(args))
-    if args.print_cell_identity and (not is_comparison or args.binding_result is not None):
+    if args.print_cell_identity and (not is_comparison or args.binding_result is not None or args.defer_binding_comparison):
         parser.error("--print-cell-identity requires a comparison cell without --binding-result")
-    if not args.print_cell_identity and is_comparison != (args.binding_result is not None):
-        parser.error("--binding-result is required only for stream-clientserver-comparison")
+    if not args.print_cell_identity and (is_comparison != (args.binding_result is not None or args.defer_binding_comparison)
+                                         or (args.binding_result is not None and args.defer_binding_comparison)):
+        parser.error("comparison cells require exactly one of --binding-result or --defer-binding-comparison")
     for scenario in selected(args):
         consumed = values(scenario, args)
         if consumed["client_count"] > consumed.get("connections", consumed["client_count"]):
@@ -183,14 +192,28 @@ class OwnedProcesses:
         self.processes: list[tuple[str, subprocess.Popen]] = []
         self.logs = []
     def start(self, name: str, command: list[str], client: bool = False,
-              diagnostics: str | None = None) -> subprocess.Popen:
+              diagnostics: str | None = None, cpuset_role: str | None = None) -> subprocess.Popen:
+        role_cpusets = parse_role_cpusets()
+        launch_command = taskset_command(command, cpuset_role, role_cpusets)
         log = (self.cell / "logs" / (name + ".log")).open("x")
         self.logs.append(log)
-        process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.PIPE if client else subprocess.DEVNULL,
+        process = subprocess.Popen(launch_command, cwd=ROOT, stdin=subprocess.PIPE if client else subprocess.DEVNULL,
                                    stdout=subprocess.PIPE if client else log, stderr=log, text=False, close_fds=True,
+                                   preexec_fn=hang.allow_debugger,
                                    env=os.environ | {"ZLINK_CPP_MESH_TRACE": "1"} if diagnostics == "cpp" else None)
         self.processes.append((name, process))
-        write_json(self.cell / "tmp" / (name + "-process.json"), {"pid": process.pid, "command": command})
+        record = {"pid": process.pid, "command": launch_command}
+        try:
+            record.update(verify_process_cpuset(process.pid, cpuset_role, role_cpusets, settle_seconds=0.5))
+        except CpusetMismatchError as error:
+            record.update(error.record)
+            write_json(self.cell / "tmp" / (name + "-process.json"), record)
+            raise
+        except Exception as error:
+            record["cpusetError"] = str(error)
+            write_json(self.cell / "tmp" / (name + "-process.json"), record)
+            raise
+        write_json(self.cell / "tmp" / (name + "-process.json"), record)
         return process
 
     def check(self) -> None:
@@ -204,7 +227,7 @@ class OwnedProcesses:
         killed = set()
         # A target starts before the process that sends to it. Stop one at a time from the last
         # start, so requests still in flight at the window end get their replies.
-        for _, process in reversed(self.processes):
+        for name, process in reversed(self.processes):
             if process.poll() is not None:
                 continue
             termination_requested.add(process)
@@ -212,6 +235,10 @@ class OwnedProcesses:
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
+                try:
+                    hang.record(process, self.cell / "logs" / (name + "-hang.txt"))
+                except Exception as error:  # Diagnosis never stops the cleanup.
+                    print(f"cannot record hung process {name}: {error}", file=sys.stderr)
                 process.kill()
                 killed.add(process)
                 process.wait(timeout=5)
@@ -231,7 +258,7 @@ class OwnedProcesses:
                         (not was_terminated and exit_code != 0))
             if abnormal:
                 if was_killed:
-                    detail = "required kill after terminate timed out"
+                    detail = f"required kill after terminate timed out; see logs/{name}-hang.txt"
                 elif was_terminated:
                     detail = f"exited with unexpected code {exit_code} after terminate"
                 else:
@@ -535,10 +562,15 @@ def check_binding_identity(binding: dict, config: dict) -> None:
             raise ValueError(f"binding result {key} must equal {config[key]!r}")
 
 
+def is_core_library(path: str) -> bool:
+    name = Path(path).name
+    return name == "libzlink.so" or name.startswith("libzlink.so.")
+
+
 def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunStore) -> dict:
     scenario, language = cell_spec.scenario, launcher(args.language)
     config = cell_configuration(args, cell_spec, env)
-    if scenario.comparison:
+    if scenario.comparison and not args.defer_binding_comparison:
         check_binding_identity(args.binding_input, config)
     cell_id, config_hash = config["cellId"], config["configHash"]
     cell = args.output / cell_id
@@ -553,6 +585,7 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
     server_files = []
     roles = []
     issues = []
+    loaded_core_hashes: dict[str, list[str]] | None = None
     interrupted = False
     try:
         common = {"runId": args.run_id, "cellId": cell_id, "configHash": config_hash, "language": args.language,
@@ -571,6 +604,13 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
             manifests[role.name] = manifest
             roles.append(manifest)
 
+        def cpuset_role_for(role) -> str:
+            if getattr(role, "source", False):
+                return "source"
+            if role.config.get("role") == "channel":
+                return "target"
+            return "other"
+
         def start_role(role):
             role.config["provenance"]["startupFile"] = str(cell / "tmp" / (role.name + "-startup.json"))
             write_json(cell / role.config_file, role.config)
@@ -582,6 +622,7 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
                     str(cell / role.config_file),
                 ],
                 diagnostics=args.language if role.config["diagnostics"] is not None else None,
+                cpuset_role=cpuset_role_for(role),
             )
 
         peer_targets = {role.peer_target for role in planned if role.peer_target is not None}
@@ -628,7 +669,7 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
         for index in range(config["workload"]["clientCount"]):
             name = f"client-{index}"
             process = owned.start(name, [*language.command(args.perf_dir, CLIENT), "--endpoint-config", str(cell / "endpoints.json"),
-                                        "--client-index", str(index)], client=True)
+                                        "--client-index", str(index)], client=True, cpuset_role="other")
             client = ClientControl(process, cell / "logs" / (name + "-control.log"))
             clients.append(client)
         setup_snapshots = []
@@ -710,6 +751,14 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
                             if "/" in line and any(token in line for token in language.loaded_artifact_markers)})
             loaded.append({"process": name, "pid": process.pid, "artifacts": [{"actualLoadPath": path,
                            "sha256": digest(Path(path))} for path in paths if Path(path).is_file()]})
+        loaded_core_hashes = {
+            entry["process"]: [
+                artifact["sha256"]
+                for artifact in entry["artifacts"]
+                if is_core_library(artifact["actualLoadPath"])
+            ]
+            for entry in loaded
+        }
         # The role processes report the version of the libzlink they actually loaded; every role must agree.
         role_versions = {name: json.loads((cell / name).read_text())["provenance"].get("coreVersion") for name in server_files}
         for entry in loaded:
@@ -747,8 +796,14 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
             except (BrokenPipeError, OSError, subprocess.TimeoutExpired) as cleanup_error:
                 issues.append({"code": "CollectionFailure", "message": "Client shutdown: " + str(cleanup_error), "sourceFile": "cleanup.json"})
         issues.extend(owned.cleanup())
+    if scenario.comparison and args.defer_binding_comparison:
+        write_json(cell / "deferred-aggregation.json", {
+            "clientFiles": client_files, "serverFiles": server_files, "issues": issues,
+            "owners": owners, "aggregation": scenario.aggregation, "loadedCoreHashes": loaded_core_hashes})
     result = aggregate(cell, config, client_files, server_files, issues, owners, scenario.aggregation,
-                       args.binding_input if scenario.comparison else None)
+                       args.binding_input if scenario.comparison and not args.defer_binding_comparison else None,
+                       loaded_core_hashes=loaded_core_hashes if scenario.comparison else None,
+                       deferred=scenario.comparison and args.defer_binding_comparison)
     print(f"cell={cell_id} status={result['status']} result={cell / 'result.json'}", flush=True)
     if interrupted:
         raise KeyboardInterrupt("run interrupted after the cell result was written")
@@ -760,7 +815,50 @@ def run_exit_code(results: list[dict], store: RunStore) -> int:
     return 0 if store_removed and all(result["status"] == "valid" for result in results) else 1
 
 
+def attach_binding_result(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Attach a binding result to a deferred comparison run.")
+    parser.add_argument("--attach-binding-result", type=Path, required=True, metavar="RUN_ROOT")
+    parser.add_argument("--binding-result", type=Path, required=True)
+    args = parser.parse_args(argv)
+    root = args.attach_binding_result.resolve()
+    index = json.loads((root / "index.json").read_text())
+    deferred_cells = [root / item["resultFile"] for item in index["cells"]
+                      if json.loads((root / item["resultFile"]).read_text()).get("bindingComparisonDeferred")]
+    if len(deferred_cells) != 1:
+        raise ValueError("run root must contain exactly one deferred comparison cell")
+    result_file = deferred_cells[0]
+    cell = result_file.parent
+    config = json.loads((cell / "config.json").read_text())
+    inputs = json.loads((cell / "deferred-aggregation.json").read_text())
+    binding = read_binding_result(args.binding_result, config["language"], config["mode"], config["workload"])
+    check_binding_identity(binding, config)
+    backup = cell / "result.deferred.json"
+    if backup.exists():
+        raise FileExistsError("Deferred result backup already exists: " + str(backup))
+    summary_file = cell / "summary.json"
+    summary_backup = cell / "summary.deferred.json"
+    if summary_backup.exists():
+        raise FileExistsError("Deferred summary backup already exists: " + str(summary_backup))
+    summary_file.rename(summary_backup)
+    result_file.rename(backup)
+    try:
+        aggregate(cell, config, inputs["clientFiles"], inputs["serverFiles"], inputs["issues"], inputs["owners"],
+                  inputs["aggregation"], binding, loaded_core_hashes=inputs["loadedCoreHashes"])
+    except Exception:
+        result_file.unlink(missing_ok=True)
+        summary_file.unlink(missing_ok=True)
+        backup.rename(result_file)
+        summary_backup.rename(summary_file)
+        raise
+    summary_backup.unlink()
+    (root / "summary.txt").write_text((cell / "summary.txt").read_text())
+    print(f"cell={config['cellId']} result={result_file}", flush=True)
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if "--attach-binding-result" in argv:
+        return attach_binding_result(argv)
     args = options(argv)
     executables = role_executables(args)
     env = collect(args.language, args.perf_dir, executables, require_versions=False)
@@ -778,10 +876,12 @@ def main(argv: list[str]) -> int:
     args.output.mkdir(parents=True)
     preflight(args, env)
     print("run_root=" + str(args.output), flush=True)
-    build(args, executables)
+    if not args.prebuilt:
+        build(args, executables)
     local_dotnet = args.language == "dotnet" and args.package_source == "local"
     env = collect(args.language, args.perf_dir, executables, require_versions=not local_dotnet)
     env["packageSource"] = args.package_source
+    env["prebuilt"] = args.prebuilt
     if args.package_source == "published":
         env["frameworkVersion"] = agreed_framework_version(env["frameworkVersion"], env["declaredFrameworkVersion"])
     elif local_dotnet:

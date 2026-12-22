@@ -10,6 +10,8 @@
 #include "sockets/dealer/dealer.hpp"
 
 #include <unity.h>
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <cstdio>
 #include <string>
@@ -649,6 +651,131 @@ void test_zmp_malformed_ready_weight_fails_eproto ()
     run_malformed_weight_case (over_max_weight, sizeof (over_max_weight));
 }
 
+const long route_wait_ms = 10000;
+
+//  Waits until rid_ selects a route other than old_generation_. Returns the new
+//  generation, or 0 when the wait limit expires.
+uint64_t wait_selected_route (void *router_,
+                              const zlink_routing_id_t &rid_,
+                              uint64_t old_generation_)
+{
+    typedef std::chrono::steady_clock clock_type;
+    const clock_type::time_point deadline =
+      clock_type::now () + std::chrono::milliseconds (route_wait_ms);
+    while (clock_type::now () < deadline) {
+        zlink_router_route_t route = {};
+        size_t count = 0;
+        if (zlink_router_routes_snapshot (router_, &route, 1, &count)
+              == ZLINK_CONFIG_OK
+            && count == 1 && route.rid.size == rid_.size
+            && memcmp (route.rid.data, rid_.data, rid_.size) == 0
+            && route.route_generation != old_generation_)
+            return route.route_generation;
+        zlink_pollitem_t item = {router_, 0, ZLINK_POLLROUTE, 0};
+        (void) zlink_poll (&item, 1, 100, NULL);
+    }
+    return 0;
+}
+
+void *connect_named_dealer (const zlink_routing_id_t &rid_, const char *endpoint_)
+{
+    void *dealer = create_sync_socket (ZLINK_SOCKET_DEALER);
+    const int timeout_ms = static_cast<int> (route_wait_ms);
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_set_option (dealer, ZLINK_OPT_RCVTIMEO, &timeout_ms, sizeof (timeout_ms)));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_routing_id (dealer, rid_.data, rid_.size));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (dealer, endpoint_));
+    return dealer;
+}
+
+//  The ROUTER renames the superseded peer's pipe on every handover, and renames
+//  it back when that pipe is promoted again. The superseded DEALER looks up its
+//  peers by routing ID meanwhile, which reads the ROUTER-owned pipe's ID from
+//  outside the ROUTER's turn.
+void test_router_rid_replacement_concurrent_cold_reads ()
+{
+    const int replacement_count = 50;
+    const char *endpoint = "inproc://router-rid-replacement-race";
+    void *router = create_sync_socket (ZLINK_SOCKET_ROUTER);
+    const int handover = ZLINK_RID_DUPLICATE_HANDOVER;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+      router, ZLINK_OPT_RID_DUPLICATE_POLICY, &handover, sizeof (handover)));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (router, endpoint));
+
+    zlink_routing_id_t target_rid = {};
+    memcpy (target_rid.data, "DUP-PEER", 8);
+    target_rid.size = 8;
+    zlink_routing_id_t absent_rid = {};
+    memcpy (absent_rid.data, "NO-PEER", 7);
+    absent_rid.size = 7;
+
+    void *superseded = connect_named_dealer (target_rid, endpoint);
+    uint64_t generation = wait_selected_route (router, target_rid, 0);
+    TEST_ASSERT_NOT_EQUAL (0, generation);
+
+    std::atomic<bool> stop (false);
+    int unexpected_lookups = 0;
+    std::thread lookup ([superseded, &absent_rid, &stop, &unexpected_lookups] () {
+        do {
+            if (zlink_disconnect_rid (superseded, &absent_rid)
+                != ZLINK_CONNECT_NOT_FOUND)
+                ++unexpected_lookups;
+        } while (!stop.load (std::memory_order_relaxed));
+    });
+
+    int replaced = 0;
+    int promoted = 0;
+    for (int i = 0; i < replacement_count; ++i) {
+        void *replacement = connect_named_dealer (target_rid, endpoint);
+        const uint64_t replacement_generation =
+          wait_selected_route (router, target_rid, generation);
+        char received = 0;
+        if (replacement_generation != 0
+            && test_stream_send_bytes (router, &target_rid, "r", 1, 0) == 1
+            && zlink_recv (replacement, &received, 1, 0) == 1 && received == 'r')
+            ++replaced;
+        close_sync_socket (replacement);
+        generation =
+          wait_selected_route (router, target_rid, replacement_generation);
+        if (generation != 0)
+            ++promoted;
+        if (replaced != i + 1 || promoted != i + 1)
+            break;
+    }
+
+    stop.store (true, std::memory_order_relaxed);
+    lookup.join ();
+    close_sync_socket (superseded);
+    close_sync_socket (router);
+
+    TEST_ASSERT_EQUAL_INT (replacement_count, replaced);
+    TEST_ASSERT_EQUAL_INT (replacement_count, promoted);
+    TEST_ASSERT_EQUAL_INT (0, unexpected_lookups);
+}
+
+//  Disconnecting right after connecting reads the ROUTER pipe's event sink while
+//  the ROUTER may still be attaching that pipe on another thread.
+void test_dealer_inproc_disconnect_during_router_attach ()
+{
+    const int disconnect_count = 1000;
+    const char *endpoint = "inproc://dealer-disconnect-router-attach-race";
+    void *router = create_sync_socket (ZLINK_SOCKET_ROUTER);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (router, endpoint));
+
+    zlink_routing_id_t peer_rid = {};
+    memcpy (peer_rid.data, "PEER", 4);
+    peer_rid.size = 4;
+    void *dealer = connect_named_dealer (peer_rid, endpoint);
+    for (int i = 0; i < disconnect_count; ++i) {
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_disconnect (dealer, endpoint));
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (dealer, endpoint));
+    }
+    TEST_ASSERT_EQUAL_INT (1, zlink_send (dealer, "x", 1, 0));
+
+    close_sync_socket (dealer);
+    close_sync_socket (router);
+}
+
 int main ()
 {
     setup_test_environment ();
@@ -658,5 +785,7 @@ int main ()
     RUN_TEST (test_zmp_router_weight_zero_end_to_end);
     RUN_TEST (test_zmp_legacy_ready_without_weight_defaults_to_100_and_updates);
     RUN_TEST (test_zmp_malformed_ready_weight_fails_eproto);
+    RUN_TEST (test_router_rid_replacement_concurrent_cold_reads);
+    RUN_TEST (test_dealer_inproc_disconnect_during_router_attach);
     return UNITY_END ();
 }

@@ -140,6 +140,154 @@ inline bool is_wildcard_host (std::string_view host) noexcept
     return host == "0.0.0.0" || host == "*" || detail::is_zero_ipv6 (host);
 }
 
+namespace detail
+{
+
+inline bool is_ipv4_loopback (std::string_view host) noexcept
+{
+    int octets = 0;
+    unsigned first_octet = 0;
+    std::size_t start = 0;
+    while (start <= host.size ()) {
+        const auto end = host.find ('.', start);
+        const auto length = end == std::string_view::npos ? host.size () - start : end - start;
+        if (length == 0 || length > 3)
+            return false;
+        unsigned value = 0;
+        for (std::size_t index = start; index < start + length; ++index) {
+            const auto ch = host[index];
+            if (ch < '0' || ch > '9')
+                return false;
+            value = value * 10u + static_cast<unsigned> (ch - '0');
+        }
+        if (value > 255u)
+            return false;
+        if (octets == 0)
+            first_octet = value;
+        ++octets;
+        if (end == std::string_view::npos)
+            break;
+        start = end + 1;
+    }
+    return octets == 4 && first_octet == 127u;
+}
+
+inline bool is_ipv6_loopback (std::string_view host) noexcept
+{
+    if (host.size () >= 2 && host.front () == '[' && host.back () == ']')
+        host = host.substr (1, host.size () - 2);
+    if (host == "::1")
+        return true;
+    if (host.empty () || host.find (':') == std::string_view::npos)
+        return false;
+    // Check uncompressed/padded ::1 forms (7 zero groups followed by 0001).
+    const auto last_colon = host.rfind (':');
+    const auto tail = host.substr (last_colon + 1);
+    if (tail.empty () || tail.size () > 4)
+        return false;
+    unsigned tail_val = 0;
+    for (const auto ch : tail) {
+        unsigned digit = 0;
+        if (ch >= '0' && ch <= '9')
+            digit = static_cast<unsigned> (ch - '0');
+        else if (ch >= 'a' && ch <= 'f')
+            digit = static_cast<unsigned> (ch - 'a') + 10u;
+        else if (ch >= 'A' && ch <= 'F')
+            digit = static_cast<unsigned> (ch - 'A') + 10u;
+        else
+            return false;
+        tail_val = (tail_val << 4u) | digit;
+    }
+    if (tail_val != 1u)
+        return false;
+    std::string zeroed (host.substr (0, last_colon + 1));
+    zeroed.push_back ('0');
+    return is_zero_ipv6 (zeroed);
+}
+
+struct parsed_host_port_endpoint_t
+{
+    std::string_view scheme;
+    std::string_view host;
+    std::string_view port;
+    std::string_view path;
+};
+
+inline std::optional<parsed_host_port_endpoint_t>
+parse_host_port_endpoint (std::string_view endpoint) noexcept
+{
+    const auto sep = endpoint.find ("://");
+    if (sep == std::string_view::npos || sep == 0)
+        return std::nullopt;
+    const auto scheme = endpoint.substr (0, sep);
+    if (scheme == "ipc" || scheme == "inproc")
+        return std::nullopt;
+    const auto rest = endpoint.substr (sep + 3);
+    const auto slash = rest.find ('/');
+    const auto authority = slash == std::string_view::npos ? rest : rest.substr (0, slash);
+    const auto path = slash == std::string_view::npos ? std::string_view{} : rest.substr (slash);
+    if (authority.empty ())
+        return std::nullopt;
+    std::string_view host;
+    std::string_view port;
+    if (authority.front () == '[') {
+        const auto close = authority.find (']');
+        if (close == std::string_view::npos || close + 2 >= authority.size ()
+            || authority[close + 1] != ':')
+            return std::nullopt;
+        host = authority.substr (1, close - 1);
+        port = authority.substr (close + 2);
+    } else {
+        const auto colon = authority.rfind (':');
+        if (colon == std::string_view::npos || colon == 0 || colon + 1 >= authority.size ())
+            return std::nullopt;
+        host = authority.substr (0, colon);
+        port = authority.substr (colon + 1);
+    }
+    if (host.empty () || port.empty ())
+        return std::nullopt;
+    for (const auto ch : port) {
+        if (ch < '0' || ch > '9')
+            return std::nullopt;
+    }
+    return parsed_host_port_endpoint_t{scheme, host, port, path};
+}
+
+} // namespace detail
+
+// Spec 03-client-server-channel.ko.md:172-176 (1ec69db828):
+// A manual endpoint matches the same-process local Server when the Server binds
+// wildcard or loopback, scheme/port/path match, and the manual host is a loopback
+// notation (localhost, 127.0.0.0/8, ::1), with numeric addresses matching the
+// listener's IPv4/IPv6 address family.
+inline bool manual_matches_local_server (std::string_view manual_endpoint,
+                                         std::string_view local_bound_endpoint)
+{
+    const auto norm_manual = normalize_endpoint (manual_endpoint);
+    const auto norm_local = normalize_endpoint (local_bound_endpoint);
+    const auto manual = detail::parse_host_port_endpoint (norm_manual);
+    const auto local = detail::parse_host_port_endpoint (norm_local);
+    if (!manual || !local)
+        return false;
+    if (manual->scheme != local->scheme || manual->port != local->port
+        || manual->path != local->path)
+        return false;
+    const bool local_is_any = local->host == "*";
+    const bool local_is_v4 = local->host == "0.0.0.0" || detail::is_ipv4_loopback (local->host)
+                             || local->host == "localhost";
+    const bool local_is_v6 =
+      detail::is_zero_ipv6 (local->host) || detail::is_ipv6_loopback (local->host);
+    if (!local_is_any && !local_is_v4 && !local_is_v6)
+        return false;
+    if (manual->host == "localhost")
+        return true;
+    if (detail::is_ipv4_loopback (manual->host))
+        return local_is_v4 || local_is_any;
+    if (detail::is_ipv6_loopback (manual->host))
+        return local_is_v6 || local_is_any;
+    return false;
+}
+
 /* Resolves the host that a remote process uses for a bound listener.  This is
  * the single policy seam shared by every listener kind: an omitted advertise
  * host preserves a concrete bind host and maps a wildcard bind to the

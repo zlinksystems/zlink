@@ -26,8 +26,7 @@ public final class ZLinkServiceReplyValidationFixture {
         }
         var context =
                 new ServiceWireValidator.ValidatorContext(
-                        1,
-                        -1,
+                        0,
                         false,
                         0,
                         ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE,

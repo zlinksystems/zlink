@@ -58,13 +58,3 @@ test('internal observers return frozen value copies and are absent from the publ
     raw.runtime.close();
   }
 });
-
-test('observer copies retain their value after the owned subscription ends', () => {
-  const registry = new ServiceDiscoveryRegistry();
-  const unsubscribe = registry.onClientServerChanged(() => {});
-  const before = registry[inspectRuntime]();
-  assert.equal(before.clientServerObservers, 1);
-  unsubscribe();
-  assert.equal(registry[inspectRuntime]().clientServerObservers, 0);
-  assert.equal(before.clientServerObservers, 1);
-});

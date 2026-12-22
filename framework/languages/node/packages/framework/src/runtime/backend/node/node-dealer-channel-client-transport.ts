@@ -39,25 +39,23 @@ export class ZLinkDealerChannelClientTransport implements ZLinkChannelClientTran
   ): Promise<ZLinkSubmitResult> {
     // Call-scoped flow (spec 27 §4): the envelope flow pair does not outlive
     // this outbound call.
-    await runWithOutboundFlow(
-      true,
-      () =>
-        appendParts(
-          this.dealer.send(),
-          encodeChannelEnvelopeParts(
-            ZLinkChannelMessageKind.Command,
-            channelName,
-            packetName,
-            message,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            true,
-            metadata
-          )
-        ).submit().admitted
+    const parts = runWithOutboundFlow(true, () =>
+      encodeChannelEnvelopeParts(
+        ZLinkChannelMessageKind.Command,
+        channelName,
+        packetName,
+        message,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        metadata,
+        'record'
+      )
     );
+    const submission = appendParts(this.dealer.send(), parts).submit();
+    await submission.admitted;
     return { status: ZLinkSubmitStatus.Submitted };
   }
 
@@ -86,28 +84,33 @@ export class ZLinkDealerChannelClientTransport implements ZLinkChannelClientTran
     );
     try {
       throwIfAborted(signal);
-      const operation = runWithOutboundFlow(true, () =>
-        appendParts(
-          this.dealer.request(),
-          encodeChannelEnvelopeParts(
-            ZLinkChannelMessageKind.Request,
-            channelName,
-            packetName,
-            request,
-            timeoutMs,
-            undefined,
-            undefined,
-            undefined,
-            true,
-            metadata
-          )
+      const parts = runWithOutboundFlow(true, () =>
+        encodeChannelEnvelopeParts(
+          ZLinkChannelMessageKind.Request,
+          channelName,
+          packetName,
+          request,
+          timeoutMs,
+          undefined,
+          undefined,
+          undefined,
+          true,
+          metadata,
+          'record'
         )
       );
+      const operation = appendParts(this.dealer.request(), parts);
       if (timeoutMs !== undefined) operation.timeout(timeoutMs);
       const decode = (raw: unknown): TReply => {
         const reply = raw as readonly Message[];
         try {
-          return decodeChannelReply<TReply>(reply, undefined, requestOperation.replyType);
+          return decodeChannelReply<TReply>(
+            reply,
+            undefined,
+            requestOperation.replyType,
+            undefined,
+            true
+          );
         } finally {
           closeReply(reply);
         }
@@ -134,13 +137,8 @@ export class ZLinkDealerChannelClientTransport implements ZLinkChannelClientTran
           }
         };
         try {
-          bindingRequestReply(
-            operation.submit(),
-            receiver,
-            requestOperation,
-            undefined,
-            onAdmitted
-          );
+          const submission = operation.submit();
+          bindingRequestReply(submission, receiver, requestOperation, undefined, onAdmitted);
         } catch (error) {
           receiver.operationFailed(requestOperation.id, error);
         }

@@ -9,12 +9,21 @@ import select
 import shlex
 import signal
 import subprocess
+import sys
 import tempfile
 from provenance import sha256, verify_runtime_hashes
 
 ROOT = Path(__file__).resolve().parents[3]
+_RUNNER_DIR = str(ROOT / "framework/perf/runner")
+if _RUNNER_DIR not in sys.path:
+    sys.path.append(_RUNNER_DIR)
+from cpuset import CpusetMismatchError, parse_role_cpusets, taskset_command, verify_process_cpuset  # noqa: E402
 
 LANGUAGES = ("cpp", "dotnet", "node", "java", "kotlin")
+TARGET_HANDLINGS = ("receive-thread", "workers")
+# The sources that take the target's structure as their last argument and check replies the same way.
+SOURCE_HANDLING_LANGUAGES = ("cpp",)
+TARGET_HANDLING_FILE = Path(__file__).with_name("target_handling.json")
 PEER_METRIC_FIELDS = ("peerMeasurementSeconds", "peerCpuCores", "peerFramesReceived",
                       "peerFramesTotal",
                       "peerBytesReceived", "peerFramesPerSecond", "peerBytesPerSecond")
@@ -28,6 +37,12 @@ def drain_timeout_ms():
     return int(match.group(1))
 
 
+def configured_target_handling(language, mode):
+    """The structure fixed for this language and mode; None when its target takes no handling argument."""
+    modes = json.loads(TARGET_HANDLING_FILE.read_text()).get(language)
+    return None if modes is None else modes[mode]
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--language", choices=LANGUAGES, required=True)
@@ -36,6 +51,8 @@ def parse_args(argv=None):
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--build-provenance", type=Path, required=True)
     parser.add_argument("--mode", choices=("send", "request"), required=True)
+    parser.add_argument("--target-handling", choices=TARGET_HANDLINGS,
+                        help=f"target structure (default: {TARGET_HANDLING_FILE.name})")
     parser.add_argument("--payload-size", type=int, choices=(1024, 4096), required=True)
     parser.add_argument("--concurrency", type=int, required=True)
     parser.add_argument("--warmup-seconds", type=int, required=True)
@@ -51,6 +68,10 @@ def parse_args(argv=None):
     for path in (args.launcher, args.binary, args.build_provenance, args.peer_binary):
         if not path.is_file():
             parser.error(f"missing executable or provenance: {path}")
+    configured = configured_target_handling(args.language, args.mode)
+    if configured is None and args.target_handling is not None:
+        parser.error(f"the {args.language} target takes no handling argument")
+    args.target_handling = args.target_handling or configured
     return args
 
 
@@ -101,6 +122,47 @@ def role_provenance(artifact, runtime):
     return {**runtime, "sourceFile": str(artifact.resolve()), "artifactSha256": sha256(artifact)}
 
 
+def target_handling_fields(args, target):
+    """The structure the target reports, which must be the requested one."""
+    if args.target_handling is None:
+        return {}
+    fields = {key: target[key] for key in ("targetHandling", "targetWorkers", "targetQueueLimit")}
+    if fields["targetHandling"] != args.target_handling:
+        raise ValueError("artifact targetHandling does not match the requested cell")
+    workers, limit = fields["targetWorkers"], fields["targetQueueLimit"]
+    if args.target_handling == "receive-thread":
+        valid = type(workers) is int and workers == 0 and limit is None
+    else:
+        valid = type(workers) is int and workers > 0 and type(limit) is int and limit > 0
+    if not valid:
+        raise ValueError("artifact targetWorkers or targetQueueLimit does not fit targetHandling")
+    return fields
+
+
+def source_worker_fields(args, observation):
+    """The threads a source used to check replies; only a request has a reply to hand over."""
+    if args.language not in SOURCE_HANDLING_LANGUAGES:
+        return {}
+    workers = observation.get("sourceWorkers")
+    hands_over = args.target_handling == "workers" and args.mode == "request"
+    if type(workers) is not int or workers < 0 or (workers > 0) != hands_over:
+        raise ValueError("artifact sourceWorkers does not fit the requested cell")
+    return {"sourceWorkers": workers}
+
+
+def cpu_seconds_per_operation(observation, target):
+    """Each role's CPU seconds in its measured span, per message it finished in that span."""
+    source_cpu = observation.get("sourceCpuSeconds")
+    if type(source_cpu) not in (int, float) or not 0 <= source_cpu < float("inf"):
+        raise ValueError("artifact sourceCpuSeconds must be finite and nonnegative")
+    if target["peerFramesReceived"] <= 0:
+        raise ValueError("artifact peerFramesReceived must be positive")
+    return {"cpuSecondsPerOperation": {
+        "source": source_cpu / observation["completed"],
+        "target": target["peerCpuCores"] * target["peerMeasurementSeconds"] / target["peerFramesReceived"],
+    }}
+
+
 def result_from_artifacts(args, command, source_artifact, target_artifact, source_runtime, target_runtime):
     observation = json.loads(source_artifact.read_bytes())
     target = json.loads(target_artifact.read_bytes())
@@ -115,10 +177,13 @@ def result_from_artifacts(args, command, source_artifact, target_artifact, sourc
     ):
         if observation[key] != expected:
             raise ValueError(f"artifact {key} does not match the requested cell")
-    if type(observation.get("peakInFlight")) is not int or not 0 < observation["peakInFlight"] <= args.concurrency:
-        raise ValueError("artifact peakInFlight is outside the logical stream limit")
-    if type(observation.get("submitted")) is not int or observation["submitted"] < observation["completed"]:
+    submitted = observation.get("submitted")
+    if type(submitted) is not int or submitted < observation["completed"]:
         raise ValueError("artifact submitted count is invalid")
+    peak_limit = submitted if args.mode == "request" else args.concurrency
+    peak = observation.get("peakInFlight")
+    if type(peak) is not int or not 0 < peak <= peak_limit:
+        raise ValueError(f"artifact peakInFlight is outside the range 1..{peak_limit}")
     if type(target.get("peerFramesTotal")) is not int or target["peerFramesTotal"] != observation["submitted"]:
         raise ValueError("peer received count differs from client submitted count")
     for role, record in (("source", observation), ("target", target)):
@@ -140,9 +205,10 @@ def result_from_artifacts(args, command, source_artifact, target_artifact, sourc
         "source": role_provenance(source_artifact, source_runtime),
         "target": role_provenance(target_artifact, target_runtime),
     }
-    for key in ("gc", "nodeRuntime"):
-        if key in observation:
-            provenance["source"][key] = observation[key]
+    for role, record in (("source", observation), ("target", target)):
+        for key in ("gc", "nodeRuntime"):
+            if key in record:
+                provenance[role][key] = record[key]
     result = {
         "transport": "DEALER-ROUTER", "language": args.language, "mode": args.mode,
         "runId": args.run_id, "cellId": args.cell_id,
@@ -161,6 +227,9 @@ def result_from_artifacts(args, command, source_artifact, target_artifact, sourc
     result["targetSendHwmBytes"] = target["sendHwmBytes"]
     result["sourceAppliedHwmBytes"] = observation["appliedHwmBytes"]
     result["targetAppliedHwmBytes"] = target["appliedHwmBytes"]
+    result.update(target_handling_fields(args, target))
+    result.update(source_worker_fields(args, observation))
+    result.update(cpu_seconds_per_operation(observation, target))
     return result
 
 
@@ -178,7 +247,26 @@ def ready_record(process):
     return json.loads(line)
 
 
+def _record_process(output: Path, role: str, pid: int, launch_command: list[str], role_cpusets: dict[str, str]) -> None:
+    if not role_cpusets:
+        return  # no cpuset rule in force: launch and record exactly as before
+    record_path = output.with_name(f"{output.name}.{role}-process.json")
+    record = {"pid": pid, "command": launch_command}
+    try:
+        record.update(verify_process_cpuset(pid, role, role_cpusets, settle_seconds=0.5))
+    except CpusetMismatchError as error:
+        record.update(error.record)
+        record_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        raise
+    except Exception as error:
+        record["cpusetError"] = str(error)
+        record_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        raise
+    record_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+
 def run(args, build, source_artifact, target_artifact):
+    role_cpusets = parse_role_cpusets()
     command = [str(args.launcher.resolve())]
     peer_command = [str(args.peer_binary.resolve())]
     if args.language == "node":
@@ -186,6 +274,9 @@ def run(args, build, source_artifact, target_artifact):
         peer_command.insert(0, str(args.launcher.resolve()))
     identity = [args.run_id, args.cell_id]
     peer_command += [args.mode, str(args.payload_size), *identity]
+    if args.target_handling is not None:
+        peer_command.append(args.target_handling)
+    launch_peer_command = taskset_command(peer_command, "target", role_cpusets)
     environment = os.environ.copy()
     environment.pop("ZLINK_LIBRARY_PATH", None)
     if args.language == "dotnet":
@@ -193,16 +284,21 @@ def run(args, build, source_artifact, target_artifact):
     source = target = None
     with tempfile.TemporaryFile() as source_errors, tempfile.TemporaryFile() as target_errors:
         try:
-            target = subprocess.Popen(peer_command, stdout=subprocess.PIPE, stderr=target_errors,
+            target = subprocess.Popen(launch_peer_command, stdout=subprocess.PIPE, stderr=target_errors,
                                       env=environment, start_new_session=True)
+            _record_process(args.output, "target", target.pid, launch_peer_command, role_cpusets)
             target_ready = ready_record(target)
             endpoint = target_ready["endpoint"]
             if not re.fullmatch(r"tcp://127\.0\.0\.1:[1-9][0-9]*", endpoint):
                 raise ValueError(f"invalid target endpoint: {endpoint}")
             target_runtime = runtime_provenance(args, build, target_ready)
             command += [*client_workload(args), endpoint, *identity]
-            source = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            if args.language in SOURCE_HANDLING_LANGUAGES:
+                command.append(args.target_handling)
+            launch_command = taskset_command(command, "source", role_cpusets)
+            source = subprocess.Popen(launch_command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=source_errors, env=environment, start_new_session=True)
+            _record_process(args.output, "source", source.pid, launch_command, role_cpusets)
             source_runtime = runtime_provenance(args, build, ready_record(source))
             if source_runtime["loadedBindingSha256"] != target_runtime["loadedBindingSha256"]:
                 raise ValueError("source and target loadedBindingSha256 differ")

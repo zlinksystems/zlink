@@ -8,10 +8,12 @@
 #include "runtime/execution/state_lane.hpp"
 
 #include <atomic>
+#include <deque>
 #include <limits>
 #include <map>
 #include <set>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 
 namespace zlink::framework::detail
@@ -28,16 +30,20 @@ struct serializer_descriptor_t
 class serializer_registry_state_t
 {
   public:
-    using resolved_serializer_cache_t = std::map<std::type_index, std::shared_ptr<const void>>;
+    using resolved_serializer_cache_t =
+      std::unordered_map<std::type_index, std::shared_ptr<const void>>;
 
     std::map<std::type_index, serializer_descriptor_t> serializers;
     std::map<std::string, std::set<std::type_index>> types_by_content_type;
-    std::shared_ptr<const resolved_serializer_cache_t> resolved_serializers =
-      std::make_shared<const resolved_serializer_cache_t> ();
+    std::deque<resolved_serializer_cache_t> resolved_versions{1};
+    static_assert (std::atomic<const resolved_serializer_cache_t *>::is_always_lock_free);
+    std::atomic<const resolved_serializer_cache_t *> resolved_serializers{
+      &resolved_versions.front ()};
 
     runtime::state_lane_t resolved_serializers_lane;
     std::atomic_size_t resolved_serializer_cache_capacity{serializer_send_type_cache_capacity};
     std::atomic_bool frozen{false};
+    std::atomic_bool has_custom_serializers{false};
     std::size_t next_registration = 1;
 };
 
@@ -108,6 +114,7 @@ serializer_registry_t::serializer_registry_t () :
                                        "Protobuf registration marker cannot deserialize payloads");
       },
       "application/x-protobuf", begin_registration ());
+    _state->has_custom_serializers.store (false, std::memory_order_release);
 }
 
 serializer_registry_t::~serializer_registry_t () = default;
@@ -155,6 +162,7 @@ serializer_registry_t &serializer_registry_t::add_erased (std::type_index type,
       type, detail::serializer_descriptor_t{std::move (serialize), std::move (deserialize),
                                             normalized, registration_id});
     _state->types_by_content_type[normalized].insert (type);
+    _state->has_custom_serializers.store (true, std::memory_order_release);
     // A replaced codec can match payload types beyond its registration key.
     clear_cached_serializers ();
     return *this;
@@ -172,8 +180,7 @@ std::size_t serializer_registry_t::begin_registration ()
 std::shared_ptr<const void>
 serializer_registry_t::cached_serializer (std::type_index type) const noexcept
 {
-    const auto cache =
-      std::atomic_load_explicit (&_state->resolved_serializers, std::memory_order_acquire);
+    const auto *cache = _state->resolved_serializers.load (std::memory_order_acquire);
     const auto found = cache->find (type);
     return found == cache->end () ? nullptr : found->second;
 }
@@ -184,8 +191,7 @@ serializer_registry_t::cache_serializer (std::type_index type,
 {
     return _state->resolved_serializers_lane
       .run ([&] {
-          const auto current =
-            std::atomic_load_explicit (&_state->resolved_serializers, std::memory_order_acquire);
+          const auto *current = _state->resolved_serializers.load (std::memory_order_acquire);
           if (const auto found = current->find (type); found != current->end ())
               return found->second;
 
@@ -193,15 +199,12 @@ serializer_registry_t::cache_serializer (std::type_index type,
               >= _state->resolved_serializer_cache_capacity.load (std::memory_order_acquire))
               return serializer;
 
-          auto next =
-            std::make_shared<detail::serializer_registry_state_t::resolved_serializer_cache_t> (
-              *current);
-          next->emplace (type, std::move (serializer));
-          const auto resolved = next->at (type);
-          std::shared_ptr<const detail::serializer_registry_state_t::resolved_serializer_cache_t>
-            published = std::move (next);
-          std::atomic_store_explicit (&_state->resolved_serializers, published,
-                                      std::memory_order_release);
+          auto next = *current;
+          next.emplace (type, std::move (serializer));
+          const auto resolved = next.at (type);
+          _state->resolved_versions.push_back (std::move (next));
+          _state->resolved_serializers.store (&_state->resolved_versions.back (),
+                                              std::memory_order_release);
           return resolved;
       })
       .get ();
@@ -211,14 +214,12 @@ void serializer_registry_t::clear_cached_serializers () noexcept
 {
     _state->resolved_serializers_lane
       .run ([this] {
-          const auto current =
-            std::atomic_load_explicit (&_state->resolved_serializers, std::memory_order_acquire);
+          const auto *current = _state->resolved_serializers.load (std::memory_order_acquire);
           if (current->empty ())
               return;
-          auto empty = std::make_shared<
-            const detail::serializer_registry_state_t::resolved_serializer_cache_t> ();
-          std::atomic_store_explicit (&_state->resolved_serializers, std::move (empty),
-                                      std::memory_order_release);
+          _state->resolved_versions.emplace_back ();
+          _state->resolved_serializers.store (&_state->resolved_versions.back (),
+                                              std::memory_order_release);
       })
       .get ();
 }
@@ -232,6 +233,12 @@ void serializer_registry_t::set_resolved_serializer_cache_capacity_for_tests (
 bool detail::serializer_registry_access_t::frozen (const serializer_registry_t &registry) noexcept
 {
     return registry._state->frozen.load (std::memory_order_acquire);
+}
+
+bool detail::serializer_registry_access_t::only_default_serializers (
+  const serializer_registry_t &registry) noexcept
+{
+    return !registry._state->has_custom_serializers.load (std::memory_order_acquire);
 }
 
 void serializer_registry_t::freeze () noexcept

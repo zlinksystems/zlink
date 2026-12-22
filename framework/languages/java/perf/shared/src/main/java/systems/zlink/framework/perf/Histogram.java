@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,6 +24,10 @@ public final class Histogram {
     private long max;
     private long sum;
     private BigInteger bigSum;
+
+    static long[] boundsNsCopy() {
+        return BOUNDS_NS.clone();
+    }
 
     private static double[] loadBounds() {
         try (InputStream stream = Histogram.class.getResourceAsStream("/histogram-bounds.json")) {
@@ -48,15 +53,25 @@ public final class Histogram {
             throw new IllegalArgumentException("elapsedNs");
         }
         count = Math.addExact(count, 1);
-        int bucket = 0;
-        while (bucket < BOUNDS_NS.length && elapsedNs > BOUNDS_NS[bucket]) {
-            bucket++;
-        }
-        if (bucket == BOUNDS_NS.length) {
-            overflow++;
+        // Buckets are [0, b[0]] then (b[i-1], b[i]]; most comparison calls land in bucket 0.
+        if (BOUNDS_NS.length > 0 && elapsedNs <= BOUNDS_NS[0]) {
+            counts[0]++;
         } else {
-            counts[bucket]++;
+            int found =
+                    Arrays.binarySearch(
+                            BOUNDS_NS, BOUNDS_NS.length > 0 ? 1 : 0, BOUNDS_NS.length, elapsedNs);
+            int bucket = found >= 0 ? found : -(found + 1);
+            if (bucket == BOUNDS_NS.length) {
+                overflow++;
+            } else {
+                counts[bucket]++;
+            }
         }
+        addSum(elapsedNs);
+        max = Math.max(max, elapsedNs);
+    }
+
+    private void addSum(long elapsedNs) {
         if (bigSum == null) {
             long next = sum + elapsedNs;
             if (((sum ^ next) & (elapsedNs ^ next)) < 0) {
@@ -67,7 +82,34 @@ public final class Histogram {
         } else {
             bigSum = bigSum.add(BigInteger.valueOf(elapsedNs));
         }
-        max = Math.max(max, elapsedNs);
+    }
+
+    void merge(Histogram other) {
+        if (other.count == 0) {
+            return;
+        }
+        count = Math.addExact(count, other.count);
+        overflow = Math.addExact(overflow, other.overflow);
+        for (int i = 0; i < counts.length; i++) {
+            counts[i] = Math.addExact(counts[i], other.counts[i]);
+        }
+        if (bigSum == null && other.bigSum == null) {
+            addSum(other.sum);
+        } else {
+            BigInteger left = bigSum != null ? bigSum : BigInteger.valueOf(sum);
+            BigInteger right = other.bigSum != null ? other.bigSum : BigInteger.valueOf(other.sum);
+            bigSum = left.add(right);
+        }
+        max = Math.max(max, other.max);
+    }
+
+    void clear() {
+        Arrays.fill(counts, 0L);
+        count = 0;
+        overflow = 0;
+        max = 0;
+        sum = 0;
+        bigSum = null;
     }
 
     private String sumText() {

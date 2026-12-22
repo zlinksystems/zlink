@@ -17,7 +17,8 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
         CancellationToken cancellationToken,
         ZLinkMessageMetadata? metadata = null,
         RoutingId? sourceNodeRid = null,
-        DateTimeOffset? receivedAt = null
+        DateTimeOffset? receivedAt = null,
+        string? serverRid = null
     )
     {
         var scope = new ZLinkDispatchFlowScope(
@@ -29,7 +30,8 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
             header.MessageName,
             channelName,
             header.ContentType,
-            header.CorrelationId
+            header.CorrelationId,
+            serverRid: serverRid
         );
         if (
             !handlerRegistry.TryGetCommand(
@@ -92,7 +94,8 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
                                 message,
                                 context,
                                 ZLinkHandlerDispatchKind.ChannelSend,
-                                cancellationToken
+                                cancellationToken,
+                                serverRid: serverRid
                             )
                             .ConfigureAwait(false)
                     ).HandlerInvoked
@@ -117,7 +120,8 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
         CancellationToken cancellationToken,
         ZLinkMessageMetadata? metadata = null,
         RoutingId? sourceNodeRid = null,
-        DateTimeOffset? receivedAt = null
+        DateTimeOffset? receivedAt = null,
+        string? serverRid = null
     )
     {
         var scope = new ZLinkDispatchFlowScope(
@@ -129,7 +133,8 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
             header.MessageName,
             channelName,
             header.ContentType,
-            header.CorrelationId
+            header.CorrelationId,
+            serverRid: serverRid
         );
         if (
             !handlerRegistry.TryGetCommand(
@@ -189,7 +194,8 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
                             message,
                             context,
                             ZLinkHandlerDispatchKind.ChannelSend,
-                            cancellationToken
+                            cancellationToken,
+                            serverRid: serverRid
                         )
                         .ConfigureAwait(false)
                 ).HandlerInvoked

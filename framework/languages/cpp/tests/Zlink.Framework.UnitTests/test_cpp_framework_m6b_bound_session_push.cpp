@@ -56,9 +56,9 @@ struct raw_mesh_node_owner_test_access_t
                                                 bool extra_body_part)
     {
         std::vector<zlink::message_t> parts;
-        parts.reserve (extra_body_part ? 3 : 2);
-        parts.push_back (std::move (head));
-        parts.push_back (protocol::encode_service_payload_frame (payload));
+        parts.reserve (extra_body_part ? 2 : 1);
+        parts.push_back (protocol::encode_service_application_record (
+          payload, [&] (std::size_t) { return std::move (head); }));
         if (extra_body_part)
             parts.push_back (protocol::encode_service_payload_frame (payload));
         return source.submit_owned_send_result (target, parts, {});

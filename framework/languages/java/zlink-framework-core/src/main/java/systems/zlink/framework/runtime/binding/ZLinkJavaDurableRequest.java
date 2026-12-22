@@ -29,7 +29,7 @@ import java.util.logging.Logger;
 import java.util.stream.Collectors;
 
 /** Owns connection admission for one registered remote request. */
-public final class ZLinkJavaDurableRequest<T> {
+public final class ZLinkJavaDurableRequest<P, T> {
     public static Throwable requestFailure(Throwable failure) {
         return ZLinkJavaRawMeshNode.requestFailure(failure);
     }
@@ -44,9 +44,9 @@ public final class ZLinkJavaDurableRequest<T> {
     }
 
     @FunctionalInterface
-    interface ProgressSubmit<T> {
+    interface ProgressSubmit<P, T> {
         CompletionStage<?> apply(
-                List<byte[]> frames,
+                P prepared,
                 Duration remaining,
                 CompletableFuture<Void> admission,
                 BiConsumer<T, Throwable> terminal,
@@ -55,8 +55,8 @@ public final class ZLinkJavaDurableRequest<T> {
 
     private static final CompletionStage<Void> SUBMITTING = CompletableFuture.completedStage(null);
     private static final Logger LOGGER = Logger.getLogger(ZLinkJavaDurableRequest.class.getName());
-    private final Supplier<List<byte[]>> prepare;
-    private final ProgressSubmit<T> submit;
+    private final Supplier<P> prepare;
+    private final ProgressSubmit<P, T> submit;
     private final Supplier<PeerRouteObservation> route;
     private final Function<Runnable, CompletionStage<Void>> owner;
     private final ZLinkServiceOperationRegistry operations;
@@ -72,8 +72,8 @@ public final class ZLinkJavaDurableRequest<T> {
     private Runnable abandon = () -> {};
 
     private ZLinkJavaDurableRequest(
-            Supplier<List<byte[]>> prepare,
-            ProgressSubmit<T> submit,
+            Supplier<P> prepare,
+            ProgressSubmit<P, T> submit,
             Supplier<PeerRouteObservation> route,
             Function<Runnable, CompletionStage<Void>> owner,
             ZLinkServiceOperationRegistry operations,
@@ -159,9 +159,9 @@ public final class ZLinkJavaDurableRequest<T> {
                 null);
     }
 
-    static <T> CompletionStage<T> request(
-            Supplier<List<byte[]>> prepare,
-            ProgressSubmit<T> submit,
+    static <P, T> CompletionStage<T> request(
+            Supplier<P> prepare,
+            ProgressSubmit<P, T> submit,
             Supplier<PeerRouteObservation> route,
             BiFunction<Runnable, Runnable, AutoCloseable> observe,
             Function<Runnable, CompletionStage<Void>> owner,
@@ -201,9 +201,9 @@ public final class ZLinkJavaDurableRequest<T> {
         return caller;
     }
 
-    static <T> CompletionStage<?> attempt(
-            Supplier<List<byte[]>> prepare,
-            ProgressSubmit<T> submit,
+    static <P, T> CompletionStage<?> attempt(
+            Supplier<P> prepare,
+            ProgressSubmit<P, T> submit,
             Supplier<PeerRouteObservation> route,
             Supplier<List<ConnectionAttempt>> connections,
             BiFunction<Runnable, Runnable, AutoCloseable> observe,
@@ -239,9 +239,9 @@ public final class ZLinkJavaDurableRequest<T> {
                 telemetryHost);
     }
 
-    private static <T> CompletionStage<?> waitForAdmission(
-            Supplier<List<byte[]>> prepare,
-            ProgressSubmit<T> submit,
+    private static <P, T> CompletionStage<?> waitForAdmission(
+            Supplier<P> prepare,
+            ProgressSubmit<P, T> submit,
             Supplier<PeerRouteObservation> route,
             Supplier<List<ConnectionAttempt>> connections,
             BiFunction<Runnable, Runnable, AutoCloseable> observe,
@@ -359,9 +359,9 @@ public final class ZLinkJavaDurableRequest<T> {
         if (pending == null && !operations.isPending(caller.id())) release();
     }
 
-    private static <T> CompletionStage<?> submit(
-            Supplier<List<byte[]>> prepare,
-            ProgressSubmit<T> submit,
+    private static <P, T> CompletionStage<?> submit(
+            Supplier<P> prepare,
+            ProgressSubmit<P, T> submit,
             ZLinkServiceOperationRegistry operations,
             Operation<?> caller,
             BiConsumer<T, Throwable> terminal,
@@ -371,14 +371,14 @@ public final class ZLinkJavaDurableRequest<T> {
         var progress = caller.requestProgress();
         progress.peerAdmitted();
         try {
-            List<byte[]> frames = prepare.get();
-            if (frames == null) return null;
+            P prepared = prepare.get();
+            if (prepared == null) return null;
             remaining = operations.remainingTimeout(caller.id());
             if (remaining.isZero() || !operations.isPending(caller.id())) return null;
             // §5: after this binding operation starts, route changes cannot resubmit it.
             return Objects.requireNonNull(
                     submit.apply(
-                            frames,
+                            prepared,
                             remaining,
                             admission,
                             (reply, failure) ->

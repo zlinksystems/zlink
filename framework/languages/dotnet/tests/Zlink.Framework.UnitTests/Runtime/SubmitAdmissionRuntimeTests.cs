@@ -222,7 +222,7 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
         );
         // Access only Framework state. The socket double implements the public
         // binding contracts and never accesses binding implementation details.
-        using var payload = Message.From("request");
+        using var payload = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, "request"u8);
         var request = node.RequestDirectWireAsync(
             RoutingId.From("peer"),
             new[] { payload },
@@ -565,12 +565,12 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
             await RecoverCapacityAsync();
         using var received = Received.Create();
         Assert.True(pair.Server.Recv(received));
-        Assert.Equal(2, received.Parts.Count);
+        Assert.Single(received.Parts);
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
-                received.Parts[1],
-                out var payloadView
-            )
+            ZLinkRecordCodec.TryRead(received.Parts, ZLinkRecordKind.Service, out var record)
+        );
+        Assert.True(
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(record, out var payloadView)
         );
         Assert.Equal(AdmissionPair.Payload(100), payloadView.GetSpan(0).ToArray());
         using var reply = Message.From("late-reply");

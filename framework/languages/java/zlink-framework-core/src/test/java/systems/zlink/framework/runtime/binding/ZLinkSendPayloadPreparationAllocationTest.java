@@ -142,7 +142,11 @@ public final class ZLinkSendPayloadPreparationAllocationTest {
                         "direct=%s sends=%d controlCallbacks=%d submitCallbacks=%d%n",
                         direct, SENDS, callbackControl[2], submitted[2]);
                 assertEquals(SENDS, callbackControl[2]);
-                excessCallbacks += Math.abs(submitted[2] - callbackControl[2]);
+                if (direct) {
+                    excessCallbacks += Math.abs(submitted[2] - callbackControl[2]);
+                } else {
+                    assertEquals(0, submitted[2], "ChannelSendCall allocates no submit callback");
+                }
                 total += actual[0];
                 totalOptionals += actual[1];
             }

@@ -663,17 +663,27 @@ final class ZLinkChannelMessageDispatcherTest {
                                 Optional.of(RoutingId.from("client")),
                                 Optional.empty(),
                                 Optional.of(7L),
-                                messageParts(
+                                transportParts(
+                                        route,
                                         ZLinkChannelEnvelope.KIND_REQUEST,
                                         "orders",
                                         "Request",
                                         "first"),
-                                parts -> rejected.complete(ZLinkFrameworkErrorReply.kind(parts)),
+                                parts ->
+                                        rejected.complete(
+                                                route
+                                                        ? ZLinkFrameworkErrorReply.kind(parts)
+                                                        : ZLinkChannelEnvelope.errorKindFromCode(
+                                                                ZLinkChannelEnvelope.decodeRecord(
+                                                                                parts, false)
+                                                                        .header()
+                                                                        .errorCode())),
                                 () -> {});
                 if (route) {
                     mesh.dispatch("orders", null, received);
                 } else {
-                    client.dispatchRequest("orders", null, received);
+                    client.dispatchClientServerRaw(
+                            "orders", ZLinkTestReceived.fromBackend(received), null);
                 }
                 assertEquals(
                         ZLinkFrameworkErrorKind.SHUTTING_DOWN, rejected.get(2, TimeUnit.SECONDS));
@@ -681,6 +691,178 @@ final class ZLinkChannelMessageDispatcherTest {
             } finally {
                 gateProbe = null;
             }
+        }
+    }
+
+    @Test
+    void binaryRoutingIdClientServerDispatchDoesNotThrowMalformedInputException() throws Exception {
+        RoutingId binaryRid = RoutingId.from(new byte[] {(byte) 0xFF, (byte) 0xFE, 0x01, 0x02});
+        ZLinkDispatchOptionsRegistration options = new ZLinkDispatchOptionsRegistration();
+        ZLinkDispatchErrorReporter errors =
+                new ZLinkDispatchErrorReporter(
+                        options, ZLinkHandlerActivator.reflection(), Runnable::run);
+        ZLinkChannelDispatchRegistry registry = new ZLinkChannelDispatchRegistry(Runnable::run);
+        registry.registerClientServer(
+                "orders",
+                Map.of(
+                        "Send",
+                        new ChannelSendHandlerRegistration(
+                                AllocationSendHandler.class, String.class, "Send", List.of())),
+                Map.of(
+                        "Request",
+                        new ChannelRequestHandlerRegistration(
+                                SuccessfulRequestHandler.class,
+                                String.class,
+                                String.class,
+                                "Request",
+                                List.of())));
+        ZLinkChannelMessageDispatcher dispatcher =
+                new ZLinkChannelMessageDispatcher(
+                        registry,
+                        invoker(),
+                        new ZLinkChannelDispatchReporter(errors, null),
+                        errors.flow());
+        AllocationSendHandler.calls = 0;
+
+        java.nio.file.Path jfrFile = java.nio.file.Files.createTempFile("zlink-rid-exc-", ".jfr");
+        long malformedExceptions = 0L;
+        try {
+            try (var recording = new jdk.jfr.Recording()) {
+                recording.enable("jdk.JavaExceptionThrow");
+                recording.start();
+                try {
+                    for (int index = 0; index < 50; index++) {
+                        ZLinkBackendReceived send =
+                                new ZLinkBackendReceived(
+                                        ZLinkBackendRequestResult.OK,
+                                        Optional.of(binaryRid),
+                                        Optional.empty(),
+                                        Optional.empty(),
+                                        transportParts(
+                                                false,
+                                                ZLinkChannelEnvelope.KIND_COMMAND,
+                                                "orders",
+                                                "Send",
+                                                "send-" + index),
+                                        null,
+                                        () -> {});
+                        dispatcher.dispatchClientServerRaw(
+                                "orders", ZLinkTestReceived.fromBackend(send), null);
+
+                        CompletableFuture<Boolean> replied = new CompletableFuture<>();
+                        ZLinkBackendReceived request =
+                                new ZLinkBackendReceived(
+                                        ZLinkBackendRequestResult.OK,
+                                        Optional.of(binaryRid),
+                                        Optional.empty(),
+                                        Optional.of((long) (index + 1)),
+                                        transportParts(
+                                                false,
+                                                ZLinkChannelEnvelope.KIND_REQUEST,
+                                                "orders",
+                                                "Request",
+                                                "req-" + index),
+                                        ignored -> replied.complete(true),
+                                        () -> {});
+                        dispatcher.dispatchClientServerRaw(
+                                "orders", ZLinkTestReceived.fromBackend(request), null);
+                        assertTrue(replied.get(2, TimeUnit.SECONDS));
+                    }
+                } finally {
+                    recording.stop();
+                    recording.dump(jfrFile);
+                }
+            }
+            try (var reader = new jdk.jfr.consumer.RecordingFile(jfrFile)) {
+                while (reader.hasMoreEvents()) {
+                    var event = reader.readEvent();
+                    if (event.getEventType().getName().equals("jdk.JavaExceptionThrow")
+                            && event.getClass("thrownClass")
+                                    .getName()
+                                    .equals(
+                                            java.nio.charset.MalformedInputException.class
+                                                    .getName())) {
+                        malformedExceptions++;
+                    }
+                }
+            }
+        } finally {
+            java.nio.file.Files.deleteIfExists(jfrFile);
+        }
+        assertEquals(
+                0L,
+                malformedExceptions,
+                "binary RoutingId must not trigger MalformedInputException on happy path");
+        assertEquals(50, AllocationSendHandler.calls);
+    }
+
+    @Test
+    void wrongChannelErrorPathStillReportsSourceRoutingId() throws Exception {
+        RoutingId senderRid = RoutingId.from("client-wrong-channel");
+        List<String> traces = new CopyOnWriteArrayList<>();
+        CompletableFuture<String> errorReported = new CompletableFuture<>();
+        Logger logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
+        Level previousLevel = logger.getLevel();
+        Handler handler =
+                new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        String message = record.getMessage();
+                        traces.add(message);
+                        if (message.contains("event_id=zlink.dispatch_error")
+                                && message.contains("reason=invalid_frame")) {
+                            errorReported.complete(message);
+                        }
+                    }
+
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {}
+                };
+        logger.setLevel(Level.ALL);
+        systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence.awaitIdle();
+        logger.addHandler(handler);
+        try {
+            ZLinkDispatchOptionsRegistration options = new ZLinkDispatchOptionsRegistration();
+            options.messageFlow(ZLinkMessageFlowLogMode.NORMAL);
+            ZLinkDispatchErrorReporter errors =
+                    new ZLinkDispatchErrorReporter(
+                            options, ZLinkHandlerActivator.reflection(), Runnable::run);
+            ZLinkChannelDispatchRegistry registry = new ZLinkChannelDispatchRegistry(Runnable::run);
+            registry.registerClientServer("orders", Map.of(), Map.of());
+            ZLinkChannelMessageDispatcher dispatcher =
+                    new ZLinkChannelMessageDispatcher(
+                            registry,
+                            invoker(),
+                            new ZLinkChannelDispatchReporter(errors, null),
+                            errors.flow());
+            ZLinkBackendReceived wrongChannel =
+                    new ZLinkBackendReceived(
+                            ZLinkBackendRequestResult.OK,
+                            Optional.of(senderRid),
+                            Optional.empty(),
+                            Optional.empty(),
+                            transportParts(
+                                    false,
+                                    ZLinkChannelEnvelope.KIND_COMMAND,
+                                    "other",
+                                    "Send",
+                                    "payload"),
+                            ignored -> {},
+                            () -> {});
+            dispatcher.dispatchClientServerRaw(
+                    "orders", ZLinkTestReceived.fromBackend(wrongChannel), null);
+            String event = errorReported.get(2, TimeUnit.SECONDS);
+            assertTrue(
+                    event.contains("source_rid=" + senderRid)
+                            || event.contains(senderRid.toString()),
+                    event);
+        } finally {
+            systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence.awaitIdle();
+            logger.removeHandler(handler);
+            logger.setLevel(previousLevel);
         }
     }
 
@@ -911,7 +1093,8 @@ final class ZLinkChannelMessageDispatcherTest {
                         Optional.of(RoutingId.from("client")),
                         Optional.empty(),
                         reply == null ? Optional.empty() : Optional.of(7L),
-                        messageParts(
+                        transportParts(
+                                route,
                                 reply == null
                                         ? ZLinkChannelEnvelope.KIND_COMMAND
                                         : ZLinkChannelEnvelope.KIND_REQUEST,
@@ -921,17 +1104,35 @@ final class ZLinkChannelMessageDispatcherTest {
                         reply == null
                                 ? null
                                 : parts -> {
-                                    var failure = ZLinkFrameworkErrorReply.failure(parts);
-                                    reply.complete(
-                                            failure == null
-                                                    ? parts.getLast().toUtf8String()
-                                                    : "error:" + failure.kind());
+                                    if (route) {
+                                        var failure = ZLinkFrameworkErrorReply.failure(parts);
+                                        reply.complete(
+                                                failure == null
+                                                        ? parts.getLast().toUtf8String()
+                                                        : "error:" + failure.kind());
+                                    } else {
+                                        var record =
+                                                ZLinkChannelEnvelope.decodeRecord(parts, false);
+                                        var failure =
+                                                ZLinkFrameworkErrorReply.failure(record.header());
+                                        reply.complete(
+                                                failure == null
+                                                        ? StandardCharsets.UTF_8
+                                                                .decode(record.payload())
+                                                                .toString()
+                                                        : "error:" + failure.kind());
+                                    }
                                 },
                         () -> {});
         if (route) {
             mesh.dispatch(channel, null, received);
         } else {
-            client.dispatchRequest(channel, null, received);
+            var permit =
+                    systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
+                            .current()
+                            .orElse(null);
+            client.dispatchClientServerRaw(
+                    channel, ZLinkTestReceived.fromBackend(received), permit);
         }
     }
 
@@ -1048,9 +1249,82 @@ final class ZLinkChannelMessageDispatcherTest {
                             errors.flow());
             ZLinkBackendReceived received = receivedWithFailingReply("orders");
 
-            dispatcher.dispatchRequest("orders", null, received);
+            dispatcher.dispatchClientServerRaw(
+                    "orders", ZLinkTestReceived.fromBackend(received), null);
 
             assertReplyPathMissingWithoutReplied(traces, dispatchError);
+        } finally {
+            systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence.awaitIdle();
+            logger.removeHandler(handler);
+            logger.setLevel(previousLevel);
+        }
+    }
+
+    @Test
+    void clientServerFrameworkErrorPacketNameReportsChannelSurfaceDrop() throws Exception {
+        CompletableFuture<String> dispatchError = new CompletableFuture<>();
+        Logger logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
+        Level previousLevel = logger.getLevel();
+        Handler handler =
+                new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        String message = record.getMessage();
+                        if (message != null
+                                && message.contains("event_id=zlink.dispatch_error")
+                                && message.contains("reason=no_handler")) {
+                            dispatchError.complete(message);
+                        }
+                    }
+
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {}
+                };
+        logger.setLevel(Level.ALL);
+        systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence.awaitIdle();
+        logger.addHandler(handler);
+        try {
+            ZLinkDispatchOptionsRegistration options = new ZLinkDispatchOptionsRegistration();
+            options.messageFlow(ZLinkMessageFlowLogMode.NORMAL);
+            ZLinkDispatchErrorReporter errors =
+                    new ZLinkDispatchErrorReporter(
+                            options, ZLinkHandlerActivator.reflection(), Runnable::run);
+            ZLinkChannelDispatchRegistry registry = new ZLinkChannelDispatchRegistry(Runnable::run);
+            registry.registerClientServer("orders", Map.of(), Map.of());
+            ZLinkChannelMessageDispatcher dispatcher =
+                    new ZLinkChannelMessageDispatcher(
+                            registry,
+                            invoker(),
+                            new ZLinkChannelDispatchReporter(errors, null),
+                            errors.flow());
+            List<Message> parts =
+                    transportParts(
+                            false,
+                            ZLinkChannelEnvelope.KIND_COMMAND,
+                            "orders",
+                            "ZLinkFrameworkError",
+                            "{}");
+            ZLinkBackendReceived received =
+                    new ZLinkBackendReceived(
+                            Optional.of(RoutingId.from("client")),
+                            Optional.empty(),
+                            Optional.empty(),
+                            parts,
+                            ignored -> {});
+
+            dispatcher.dispatchClientServerRaw(
+                    "orders", ZLinkTestReceived.fromBackend(received), null);
+
+            String line = dispatchError.get(2, TimeUnit.SECONDS);
+            assertTrue(
+                    line.contains("surface=channel"), "expected surface=channel but got: " + line);
+            assertFalse(
+                    line.contains("surface=classic_fanout"),
+                    "must not report surface=classic_fanout: " + line);
+            assertTrue(line.contains("action=drop"), "expected action=drop but got: " + line);
         } finally {
             systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence.awaitIdle();
             logger.removeHandler(handler);
@@ -1172,11 +1446,25 @@ final class ZLinkChannelMessageDispatcherTest {
                 Optional.of(RoutingId.from("client")),
                 Optional.empty(),
                 Optional.of(7L),
-                messageParts(ZLinkChannelEnvelope.KIND_REQUEST, channel, "Request", "request"),
+                transportParts(
+                        channel.equals("routes"),
+                        ZLinkChannelEnvelope.KIND_REQUEST,
+                        channel,
+                        "Request",
+                        "request"),
                 ignored -> {
                     throw new IllegalStateException("reply path closed");
                 },
                 () -> {});
+    }
+
+    private static List<Message> transportParts(
+            boolean route, int kind, String channel, String packet, String body) {
+        var logicalParts = messageParts(kind, channel, packet, body);
+        return route
+                ? logicalParts
+                : systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec.channelMessage(
+                        logicalParts);
     }
 
     private static List<Message> messageParts(

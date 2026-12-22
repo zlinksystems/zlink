@@ -1,24 +1,29 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/protocol/record_envelope.hpp"
 #include "runtime/client_server/raw_client_server_owner.hpp"
 #include "runtime/client_server/client_server_failure_mapper.hpp"
+#include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
+#include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/application_job_receive_flow.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/channels/channel_socket_options.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
+#include "runtime/transport/endpoint_notation.hpp"
 #include "runtime/transport/listener_identity.hpp"
-#include "runtime/protocol/service_record_codec.hpp"
 
-#include <zlink/Contracts/Eventing/poller.hpp>
 #include <zlink/Contracts/Core/byte_count.hpp>
 #include <zlink/Contracts/Core/context.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/Contracts/Eventing/events.hpp>
 #include <zlink/Contracts/Eventing/monitor.hpp>
 #include <zlink/Contracts/Eventing/poll_event.hpp>
+#include <zlink/Contracts/Eventing/poller.hpp>
+#include <zlink/Contracts/Messaging/operation_contracts.hpp>
 #include <zlink/Contracts/Sockets/message_socket_contracts.hpp>
 #include <zlink/Contracts/Sockets/results.hpp>
 #include <zlink/Contracts/Sockets/routed_socket_contracts.hpp>
@@ -37,46 +42,16 @@ namespace zlink::framework::runtime::client_server
 namespace
 {
 
-// The socket HWM counts frame metadata in addition to application bytes.
-// Leave a protocol margin so one message at the advertised limit remains
-// admissible when Auto HWM selected a smaller default.
-constexpr std::uint64_t client_server_wire_hwm_margin = 64u * 1024u;
+using protocol::record_kind_t;
 
-// Spec 51 §4 (ClientServer direction): the client starts hello and
-// livenessProbe as Core dealer requests; admit/reject and the probe ACK
-// travel back only as the matching request reply. These bounds cap how long
-// one control request may stay outstanding before the client retries (hello)
-// or lets the liveness deadline decide (probe).
-constexpr std::chrono::milliseconds client_server_admission_timeout{5000};
-constexpr std::chrono::milliseconds client_server_probe_request_timeout{5000};
-
-using service::v1::ServiceRecord;
-
-detail::backend::raw_message_t envelope_wire_parts (runtime::messaging::message_parts_t parts)
+bool client_server_trace_enabled () noexcept
 {
-    detail::backend::raw_message_t wire;
-    auto items = std::move (parts).take_items ();
-    wire.reserve (items.size ());
-    for (auto &item : items)
-        wire.push_back (item.to_bytes ());
-    return wire;
-}
-
-// Owns the control record and port for the lifetime of one asynchronous
-// dealer control request so the caller does not need to keep them alive.
-task_t<detail::backend::raw_request_completion_t>
-request_control_record (std::shared_ptr<detail::backend::raw_dealer_port_t> port,
-                        detail::backend::raw_message_t parts,
-                        std::chrono::milliseconds timeout,
-                        mesh::service_liveness_registry_t::connection_t admission = {})
-{
-    co_return co_await port->request (parts, timeout, std::move (admission));
-}
-
-bool client_server_trace_enabled ()
-{
-    const char *value = std::getenv ("ZLINK_CPP_CLIENT_SERVER_TRACE");
-    return value != nullptr && std::string_view (value) != "0" && std::string_view (value) != "";
+    static const bool enabled = [] {
+        const char *value = std::getenv ("ZLINK_CPP_CLIENT_SERVER_TRACE");
+        return value != nullptr && std::string_view (value) != "0"
+               && std::string_view (value) != "";
+    }();
+    return enabled;
 }
 
 void trace_client_server (std::string_view stage, std::string details = {})
@@ -111,31 +86,6 @@ template <typename Parts> std::size_t raw_message_bytes (const Parts &parts) noe
     return result;
 }
 
-std::vector<std::uint8_t>
-liveness_connection_identity (const protocol::client_server_server_admission_t &server)
-{
-    if (!server.server_routing_id.empty ())
-        return server.server_routing_id;
-    return {server.advertised_endpoint.begin (), server.advertised_endpoint.end ()};
-}
-
-class pending_request_guard_t
-{
-  public:
-    explicit pending_request_guard_t (std::atomic_size_t &pending) : _pending (&pending)
-    {
-        _pending->fetch_add (1, std::memory_order_relaxed);
-    }
-
-    ~pending_request_guard_t () { _pending->fetch_sub (1, std::memory_order_relaxed); }
-
-    pending_request_guard_t (const pending_request_guard_t &) = delete;
-    pending_request_guard_t &operator= (const pending_request_guard_t &) = delete;
-
-  private:
-    std::atomic_size_t *_pending;
-};
-
 // A request that ends before Core admission is a failure, not a completion
 // record: request_task_t then ends `admitted` and the reply with this cause.
 result_t<client_server_request_completion_t>
@@ -145,10 +95,6 @@ request_failed_before_admission (foundation::operation_terminal_t terminal)
       client_server_operation_exception (terminal, "ClientServer request"));
 }
 
-} // namespace
-
-namespace
-{
 template <class Port, class Socket>
 void close_client_server_resources (Port &port,
                                     zlink::poller_t *&monitor_poller,
@@ -170,7 +116,8 @@ void close_client_server_resources (Port &port,
         failures.capture ([&] { runtime_failure_collector_t::close_resources (socket); });
     failures.rethrow_if_failed ();
 }
-}
+
+} // namespace
 
 std::uint64_t make_lifecycle_generation ()
 {
@@ -184,16 +131,6 @@ std::uint64_t make_lifecycle_generation ()
     return value == 0 ? 1 : value;
 }
 
-namespace
-{
-bool is_client_server_application (std::size_t frame_count) noexcept
-{
-    // ClientServer admission and liveness controls are header-only.
-    // Application records carry ChannelHeader followed by the body.
-    return frame_count == 2;
-}
-}
-
 raw_client_server_server_t::raw_client_server_server_t (
   raw_client_server_server_options_t options,
   std::shared_ptr<zlink::context_t> context,
@@ -205,8 +142,7 @@ raw_client_server_server_t::raw_client_server_server_t (
         return runtime::state_lane_t ();
     }()),
     _context (context ? std::move (context) : std::make_shared<zlink::context_t> ()),
-    _mailbox (_options.descriptor.channel_name),
-    _liveness (_lane)
+    _mailbox (_options.descriptor.channel_name)
 {
     if (!_options.runtime_failures)
         throw std::invalid_argument ("A host runtime failure collector is required");
@@ -239,17 +175,27 @@ void raw_client_server_server_t::start (const channel_capability_snapshot_t *man
             return;
 
         _router = std::make_unique<zlink::router_socket_t> (*_context);
+        detail::apply_client_server_tcp_liveness_options (*_router);
         if (manual_options) {
             detail::apply_weighted_channel_socket_options (*_router, *manual_options);
+            if (!manual_options->peer_weight) {
+                const std::uint32_t initial_weight =
+                  _fenced.load (std::memory_order_acquire) ? 0u : _options.descriptor.weight;
+                _router->options ().peer_weight (zlink::peer_weight_t::value (initial_weight));
+            }
         } else {
             _router->options ().handover (true);
             _router->options ().mandatory (true);
             _router->options ().linger (std::chrono::milliseconds (0));
             _router->options ().max_message_size (
               zlink::byte_size_t::bytes (_options.descriptor.effective_max_message_bytes));
+            const std::uint32_t initial_weight =
+              _fenced.load (std::memory_order_acquire) ? 0u : _options.descriptor.weight;
+            _router->options ().peer_weight (zlink::peer_weight_t::value (initial_weight));
             trace_client_server_lazy ("server-socket-options", [&] {
                 return "endpoint=" + _options.descriptor.advertised_endpoint + " max_message_bytes="
-                       + std::to_string (_router->options ().max_message_size ().bytes ());
+                       + std::to_string (_router->options ().max_message_size ().bytes ())
+                       + " peer_weight=" + std::to_string (initial_weight);
             });
         }
         if (!_options.descriptor.server_routing_id.empty ())
@@ -278,12 +224,15 @@ void raw_client_server_server_t::start (const channel_capability_snapshot_t *man
             _router->get_routing_id (rid);
             _options.descriptor.server_routing_id = rid.to_bytes ();
         }
-        _options.descriptor.advertised_endpoint = transport::advertised_tcp_endpoint (
-          _router->options ().last_endpoint (), _options.advertise_host, "ClientServer");
+        const auto last_ep = _router->options ().last_endpoint ();
+        _bound_endpoint = transport::normalize_endpoint (last_ep);
+        _options.descriptor.advertised_endpoint =
+          transport::advertised_tcp_endpoint (last_ep, _options.advertise_host, "ClientServer");
         if (_options.descriptor.descriptor_revision == std::numeric_limits<std::uint64_t>::max ())
             throw std::overflow_error ("ClientServer descriptor revision is exhausted");
         ++_options.descriptor.descriptor_revision;
         _options.descriptor.state = mesh::service_node_state_t::serving;
+        _draining.store (false, std::memory_order_release);
         if (_options.transport_poller) {
             _options.transport_poller->add (*_monitor, zlink::poll_event_flag_t::pollin,
                                             _options.transport_monitor_slot);
@@ -308,18 +257,44 @@ void raw_client_server_server_t::signal_activity () noexcept
         _port->signal_activity ();
 }
 
-void raw_client_server_server_t::close ()
+void raw_client_server_server_t::close (
+  std::optional<std::chrono::steady_clock::time_point> deadline)
 {
-    auto resources = _lane
-                       .run_checked ([this] {
-                           _receive_flow_registration.close ();
-                           _mailbox.close ();
-                           // _port stays published: off-lane readers (reply, receive) read it, and
-                           // the port itself rejects work once closed.
-                           return std::tuple{_port, std::exchange (_monitor_poller, nullptr),
-                                             std::move (_monitor), std::move (_router)};
-                       })
-                       .get ();
+    auto resources =
+      _lane
+        .run_checked ([this, deadline] {
+            _receive_flow_registration.close ();
+            _mailbox.close ();
+            // Spec 03-client-server-channel.ko.md §6 step 4:
+            // Set listener linger to remaining shutdown deadline before closing
+            // (0 if no deadline or already expired) so Core flushes submitted replies.
+            if (_router && _router->valid ()) {
+                std::chrono::milliseconds linger_ms{0};
+                if (deadline) {
+                    const auto now = std::chrono::steady_clock::now ();
+                    if (*deadline > now) {
+                        const auto remaining =
+                          std::chrono::ceil<std::chrono::milliseconds> (*deadline - now);
+                        const auto max_ms =
+                          static_cast<std::int64_t> (std::numeric_limits<int>::max ());
+                        linger_ms = std::chrono::milliseconds (
+                          std::min<std::int64_t> (remaining.count (), max_ms));
+                    }
+                }
+                try {
+                    std::lock_guard lock (*_socket_mutex);
+                    if (_router && _router->valid ())
+                        _router->options ().linger (linger_ms);
+                }
+                catch (...) {
+                }
+            }
+            // _port stays published: off-lane readers (reply, receive) read it, and
+            // the port itself rejects work once closed.
+            return std::tuple{_port, std::exchange (_monitor_poller, nullptr), std::move (_monitor),
+                              std::move (_router)};
+        })
+        .get ();
     std::exception_ptr failure;
     try {
         std::apply (close_client_server_resources<decltype (_port), decltype (_router)>, resources);
@@ -336,14 +311,34 @@ void raw_client_server_server_t::close ()
     if (failure)
         std::rethrow_exception (failure);
 }
+
 std::string raw_client_server_server_t::endpoint () const
 {
     return _lane.run_checked ([this] { return _options.descriptor.advertised_endpoint; }).get ();
 }
 
+std::string raw_client_server_server_t::bound_endpoint () const
+{
+    return _lane.run_checked ([this] { return _bound_endpoint; }).get ();
+}
+
 protocol::client_server_server_admission_t raw_client_server_server_t::descriptor () const
 {
     return _lane.run_checked ([this] { return _options.descriptor; }).get ();
+}
+
+void raw_client_server_server_t::apply_effective_router_weight_owned ()
+{
+    if (!_router || !_router->valid ())
+        return;
+    const std::uint32_t effective_weight =
+      (_fenced.load (std::memory_order_acquire)
+       || _options.descriptor.state != mesh::service_node_state_t::serving)
+        ? 0u
+        : _options.descriptor.weight;
+    std::lock_guard lock (*_socket_mutex);
+    if (_router && _router->valid ())
+        _router->options ().peer_weight (zlink::peer_weight_t::value (effective_weight));
 }
 
 protocol::client_server_server_admission_t raw_client_server_server_t::revise_descriptor_owned (
@@ -358,7 +353,9 @@ protocol::client_server_server_admission_t raw_client_server_server_t::revise_de
         ++descriptor.descriptor_revision;
         descriptor.state = next_state;
         descriptor.weight = next_weight;
-        _descriptor_update_pending = true;
+        _draining.store (descriptor.state == mesh::service_node_state_t::draining,
+                         std::memory_order_release);
+        apply_effective_router_weight_owned ();
         if (_options.publish_descriptor)
             _options.publish_descriptor (descriptor);
     }
@@ -375,7 +372,20 @@ void raw_client_server_server_t::publish_draining ()
 {
     _lane.run_sync_result ([this] {
         (void) revise_descriptor_owned (mesh::service_node_state_t::draining, std::nullopt);
-        send_descriptor_update_owned ();
+    });
+}
+
+void raw_client_server_server_t::set_fenced (bool fenced)
+{
+    set_fenced_task (fenced).result ().value ();
+}
+
+task_t<void> raw_client_server_server_t::set_fenced_task (bool fenced)
+{
+    return _lane.run_task ([this, fenced] {
+        const bool previous = _fenced.exchange (fenced, std::memory_order_acq_rel);
+        if (previous != fenced)
+            apply_effective_router_weight_owned ();
     });
 }
 
@@ -392,81 +402,325 @@ mesh::service_mailbox_t &raw_client_server_server_t::mailbox () noexcept
     return _mailbox;
 }
 
-std::size_t raw_client_server_server_t::drain_monitor_events (
-  mesh::service_liveness_registry_t::clock_t::time_point now)
+std::size_t raw_client_server_server_t::drain_monitor_events ()
 {
-    return drain_monitor_events_task (now).result ().value ();
+    return drain_monitor_events_task ().result ().value ();
 }
 
-task_t<std::size_t> raw_client_server_server_t::drain_monitor_events_task (
-  mesh::service_liveness_registry_t::clock_t::time_point now)
+task_t<std::size_t> raw_client_server_server_t::drain_monitor_events_task ()
 {
-    return _lane.run_task ([this, now] { return drain_monitor_events_owned (now); });
+    return _lane.run_task ([this] { return drain_monitor_events_owned (); });
 }
 
-std::size_t raw_client_server_server_t::drain_monitor_events_owned (
-  mesh::service_liveness_registry_t::clock_t::time_point now)
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+void raw_client_server_server_t::fail_next_monitor_drain_for_tests ()
 {
-    static_cast<void> (now);
+    _fail_next_monitor_drain.store (true, std::memory_order_release);
+}
+#endif
+
+std::size_t raw_client_server_server_t::drain_monitor_events_owned ()
+{
     std::size_t count = 0;
-    for (;;) {
-        if (!_monitor || !_monitor->valid ())
-            return count;
-        const auto event = _monitor->recv (zlink::recv_flags_t::dontwait);
-        if (!event) {
-            return count;
+    try {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (_fail_next_monitor_drain.exchange (false, std::memory_order_acq_rel))
+            throw std::runtime_error ("injected monitor drain failure");
+#endif
+        for (;;) {
+            if (!_monitor || !_monitor->valid ())
+                return count;
+            const auto event = _monitor->recv (zlink::recv_flags_t::dontwait);
+            if (!event) {
+                return count;
+            }
+            ++count;
+            trace_client_server_lazy ("server-monitor-event", [&] {
+                return "event=" + std::to_string (static_cast<int> (event->event)) + " routing_id="
+                       + (event->routing_id ? event->routing_id->to_string () : std::string ("-"))
+                       + " value=" + std::to_string (event->value) + " local=" + event->local_addr
+                       + " remote=" + event->remote_addr;
+            });
+            observe_monitor_event (*event);
         }
-        ++count;
-        trace_client_server_lazy ("server-monitor-event", [&] {
-            return "event=" + std::to_string (static_cast<int> (event->event)) + " routing_id="
-                   + (event->routing_id ? event->routing_id->to_string () : std::string ("-"))
-                   + " value=" + std::to_string (event->value) + " local=" + event->local_addr
-                   + " remote=" + event->remote_addr;
-        });
-        observe_monitor_event_owned (*event);
     }
+    catch (...) {
+        if (_options.runtime_failures)
+            _options.runtime_failures->report_diagnostic (std::current_exception ());
+    }
+    return count;
 }
 
 void raw_client_server_server_t::observe_monitor_event (const zlink::monitor_event_t &event)
 {
-    _lane.run_sync_result ([this, &event] { observe_monitor_event_owned (event); });
-}
-
-void raw_client_server_server_t::observe_monitor_event_owned (const zlink::monitor_event_t &event)
-{
-    if (!event.routing_id) {
+    if (!event.routing_id)
         return;
-    }
     const auto client = event.routing_id->to_bytes ();
     if (event.event == zlink::monitor_event::connection_ready) {
-        trace_client_server_lazy ("server-connection-ready", [&] {
-            return "channel=" + _options.descriptor.channel_name
-                   + " client=" + routing_id_label (client);
-        });
-
-        // The monitor value is a ready-count, not a physical connection
-        // identity.  The route id is the stable identity available at
-        // this framework boundary.
-        _connections.try_emplace (client, nullptr);
-
-    } else if (event.event == zlink::monitor_event::disconnected) {
-        trace_client_server_lazy ("server-disconnected", [&] {
-            return "channel=" + _options.descriptor.channel_name
-                   + " client=" + routing_id_label (client);
-        });
-
-        const auto found = _connections.find (client);
-        if (found == _connections.end ())
+        if (!zlink::has_flag (event.flags, zlink::monitor_event_flag_t::connection_ready_edge))
             return;
-        const auto connection = std::move (found->second);
-        _connections.erase (found);
-        if (connection)
-            (void) _liveness.disconnect_owned (client, connection->connection_id);
+        if (!event.remote_addr.empty ()) {
+            std::lock_guard lock (_peer_addrs_mutex);
+            _peer_remote_addrs.insert_or_assign (
+              client, peer_addr_entry_t{event.connection_id, event.remote_addr});
+        }
+    } else if (event.event == zlink::monitor_event::disconnected) {
+        std::lock_guard lock (_peer_addrs_mutex);
+        if (const auto found = _peer_remote_addrs.find (client);
+            found != _peer_remote_addrs.end ()) {
+            if (found->second.connection_id == 0 || event.connection_id == 0
+                || found->second.connection_id == event.connection_id) {
+                _peer_remote_addrs.erase (found);
+            }
+        }
     }
+}
+
+std::string raw_client_server_server_t::lookup_peer_remote_addr (
+  const std::optional<zlink::routing_id_t> &sender_rid) const
+{
+    if (!sender_rid)
+        return "(unknown)";
+    const auto key = sender_rid->to_bytes ();
+    std::lock_guard lock (_peer_addrs_mutex);
+    if (const auto found = _peer_remote_addrs.find (key); found != _peer_remote_addrs.end ())
+        return found->second.remote_addr;
+    return "(unknown)";
+}
+
+void raw_client_server_server_t::log_wrong_channel_message (
+  std::string_view message_channel, const std::optional<zlink::routing_id_t> &sender_rid) noexcept
+{
+    // Spec 03-client-server-channel.ko.md §3.4 & 01-runtime-monitoring.ko.md:423:
+    // Emit a log_level_t::error event "zlink.runtime.client_server.wrong_channel" for EVERY
+    // wrong-channel message with server_channel, message_channel, sender_rid, sender_address.
+    // Never throttle, suppress, or batch.
+    try {
+        const auto sender_address = lookup_peer_remote_addr (sender_rid);
+        std::vector<log_field_t> fields;
+        fields.reserve (4);
+        detail::diagnostic_event_sink_t::append_field (fields, "server_channel",
+                                                       _options.descriptor.channel_name);
+        detail::diagnostic_event_sink_t::append_field (fields, "message_channel",
+                                                       std::string (message_channel));
+        detail::diagnostic_event_sink_t::append_field (
+          fields, "sender_rid", sender_rid ? sender_rid->to_string () : std::string ("(unknown)"));
+        detail::diagnostic_event_sink_t::append_field (fields, "sender_address", sender_address);
+        detail::diagnostic_event_sink_t::log_if_configured (
+          _options.diagnostics_logger, log_level_t::error,
+          "zlink.runtime.client_server.wrong_channel", std::move (fields));
+    }
+    catch (...) {
+    }
+}
+
+void raw_client_server_server_t::report_protocol_error (
+  const dispatch_options_t *dispatch_options,
+  bool is_request,
+  bool replied,
+  const std::optional<messaging::envelope_header_t> &context,
+  std::exception_ptr failure) const noexcept
+{
+    if (!dispatch_options)
+        return;
+    detail::dispatch_error_reporter_t (*dispatch_options).report_lazy ([&] {
+        std::optional<std::string> packet_name;
+        std::optional<std::string> correlation_id;
+        if (context) {
+            if (!context->message_name.empty ())
+                packet_name = std::string (context->message_name);
+            if (!context->correlation_id.empty ())
+                correlation_id = std::string (context->correlation_id);
+        }
+        return message_dispatch_error_event_t{
+          dispatch_error_surface_t::channel,
+          is_request ? dispatch_message_kind_t::request : dispatch_message_kind_t::send,
+          dispatch_error_reason_t::invalid_frame,
+          replied ? dispatch_error_action_t::reply_error : dispatch_error_action_t::drop,
+          std::move (packet_name),
+          _options.descriptor.channel_name,
+          std::nullopt,
+          std::nullopt,
+          std::nullopt,
+          std::nullopt,
+          std::move (correlation_id),
+          std::move (failure)};
+    });
+}
+
+void raw_client_server_server_t::report_rejected_send_drop (
+  const dispatch_options_t *dispatch_options,
+  const messaging::envelope_header_t &context,
+  const framework_exception_t &failure) const noexcept
+{
+    if (!dispatch_options)
+        return;
+    detail::dispatch_error_reporter_t (*dispatch_options).report_lazy ([&] {
+        std::optional<std::string> packet_name;
+        std::optional<std::string> correlation_id;
+        if (!context.message_name.empty ())
+            packet_name = std::string (context.message_name);
+        if (!context.correlation_id.empty ())
+            correlation_id = std::string (context.correlation_id);
+        return message_dispatch_error_event_t{dispatch_error_surface_t::channel,
+                                              dispatch_message_kind_t::send,
+                                              detail::dispatch_reason_from_error (&failure),
+                                              dispatch_error_action_t::drop,
+                                              std::move (packet_name),
+                                              _options.descriptor.channel_name,
+                                              std::nullopt,
+                                              std::nullopt,
+                                              std::nullopt,
+                                              std::nullopt,
+                                              std::move (correlation_id),
+                                              std::make_exception_ptr (failure)};
+    });
+}
+
+raw_client_server_server_t::validated_inbound_t
+raw_client_server_server_t::validate_inbound_record (zlink::received_t &received,
+                                                     bool capture_flow,
+                                                     const dispatch_options_t *dispatch_options)
+{
+    validated_inbound_t result;
+    const auto &channel_name = _options.descriptor.channel_name;
+    const bool has_reply_token = received.reply_token ().has_value ();
+    try {
+        if (!received.is_single_part ()) {
+            report_protocol_error (dispatch_options, has_reply_token, false, std::nullopt,
+                                   std::make_exception_ptr (framework_exception_t (
+                                     framework_error_kind_t::protocol_error,
+                                     "ClientServer record must be a single part")));
+            return result;
+        }
+        result.wire = protocol::decode_record (received.first_part ());
+    }
+    catch (const framework_exception_t &) {
+        report_protocol_error (dispatch_options, has_reply_token, false, std::nullopt,
+                               std::current_exception ());
+        return result;
+    }
+    catch (...) {
+        report_protocol_error (dispatch_options, has_reply_token, false, std::nullopt,
+                               std::current_exception ());
+        return result;
+    }
+    if (result.wire.kind != record_kind_t::channel) {
+        report_protocol_error (dispatch_options, has_reply_token, false, std::nullopt,
+                               std::make_exception_ptr (framework_exception_t (
+                                 framework_error_kind_t::protocol_error,
+                                 "ClientServer does not accept non-channel records")));
+        return result;
+    }
+    std::optional<messaging::envelope_header_t> rejection_context;
+    auto decoded = messaging::envelope_codec_t{}.decode_header (result.wire.head, capture_flow,
+                                                                &rejection_context);
+    if (!decoded) {
+        const bool can_reply = has_reply_token && received.routing_id () && rejection_context
+                               && rejection_context->can_correlate_reply ();
+        report_protocol_error (dispatch_options, has_reply_token, can_reply, rejection_context,
+                               decoded.exception ());
+        if (can_reply) {
+            result.reply_context = std::move (rejection_context);
+            result.error_reply = *decoded.error ();
+        }
+        return result;
+    }
+    auto envelope = std::move (decoded.value ());
+    if (envelope.channel_name != channel_name) {
+        log_wrong_channel_message (envelope.channel_name, received.routing_id ());
+        if (has_reply_token && received.routing_id ()) {
+            result.reply_context = std::move (envelope);
+            result.error_reply.emplace (framework_error_kind_t::protocol_error,
+                                        "ClientServer received message for another channel");
+        }
+        return result;
+    }
+    // Spec 02-channel-messaging.ko.md:591-595:
+    // Reject invalid inbound message kinds (only request with reply_token or command without
+    // reply_token are valid ClientServer server inputs), recording ProtocolError once and replying
+    // ProtocolError when reply_token and valid correlation_id exist.
+    const bool valid_kind =
+      (envelope.kind == messaging::message_kind_t::request && has_reply_token)
+      || (envelope.kind == messaging::message_kind_t::command && !has_reply_token);
+    if (!valid_kind) {
+        const framework_exception_t invalid_kind (framework_error_kind_t::protocol_error,
+                                                  "ClientServer inbound message kind is invalid");
+        const bool can_reply =
+          has_reply_token && received.routing_id () && envelope.can_correlate_reply ();
+        report_protocol_error (dispatch_options, has_reply_token, can_reply, envelope,
+                               std::make_exception_ptr (invalid_kind));
+        if (can_reply) {
+            result.reply_context = std::move (envelope);
+            result.error_reply = invalid_kind;
+        }
+        return result;
+    }
+    // Spec 03-client-server-channel.ko.md:521-522:
+    // While fenced, arriving requests end with Rejected and one-way sends are dropped & recorded.
+    if (_fenced.load (std::memory_order_acquire)) {
+        const framework_exception_t fenced_error (
+          framework_error_kind_t::rejected, "ClientServer server is fenced after lease deadline");
+        if (has_reply_token && received.routing_id ()) {
+            result.reply_context = std::move (envelope);
+            result.error_reply = fenced_error;
+        } else {
+            report_rejected_send_drop (dispatch_options, envelope, fenced_error);
+        }
+        return result;
+    }
+    // Spec 03-client-server-channel.ko.md §6:
+    // Drain rejects newly arriving requests with Rejected and drops & records one-way sends,
+    // while already-accepted requests finish and reply. Once the host closes the application
+    // queue (_mailbox.is_closed()), newly arriving requests end with ShuttingDown instead.
+    if (_draining.load (std::memory_order_acquire) && !_mailbox.is_closed ()) {
+        const framework_exception_t draining_error (framework_error_kind_t::rejected,
+                                                    "ClientServer server is draining");
+        if (has_reply_token && received.routing_id ()) {
+            result.reply_context = std::move (envelope);
+            result.error_reply = draining_error;
+        } else {
+            report_rejected_send_drop (dispatch_options, envelope, draining_error);
+        }
+        return result;
+    }
+    result.accepted = true;
+    result.header = std::move (envelope);
+    return result;
+}
+
+bool raw_client_server_server_t::accept_manual_inbound (
+  zlink::received_t &received,
+  const dispatch_options_t *dispatch_options,
+  messaging::envelope_header_t *decoded_header_out)
+{
+    const auto &channel_name = _options.descriptor.channel_name;
+    const bool capture_flow =
+      dispatch_options && detail::message_flow_tracer_t (*dispatch_options).flow_tracing ();
+    auto validated = validate_inbound_record (received, capture_flow, dispatch_options);
+    if (validated.accepted) {
+        if (decoded_header_out && validated.header)
+            *decoded_header_out = std::move (*validated.header);
+        return true;
+    }
+    if (validated.error_reply && validated.reply_context && received.reply_token ()
+        && received.routing_id () && _router && _router->valid ()) {
+        try {
+            zlink::framework::detail::channel_reply_writer_t writer;
+            auto parts = writer.reply_error_record (channel_name, *validated.reply_context,
+                                                    *validated.error_reply);
+            auto wire_reply = parts[0];
+            _router->reply (*received.routing_id (), *received.reply_token ())
+              .message (wire_reply)
+              .submit ();
+        }
+        catch (...) {
+        }
+    }
+    return false;
 }
 
 task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
-  mesh::service_liveness_registry_t::clock_t::time_point now,
   std::shared_ptr<application_job_queue_t::permit_t> application_permit,
   receive_batch_budget_t *budget,
   std::vector<received_application_record_t> *application_records,
@@ -485,175 +739,31 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
     }
     if (budget != nullptr) {
         std::size_t bytes = 0;
-        for (const auto &part : received->parts ())
-            bytes += part.size ();
+        if (received->is_single_part ())
+            bytes = received->first_part ().size ();
+        else
+            for (const auto &part : received->parts ())
+                bytes += part.size ();
         budget->account (bytes);
     }
-    std::optional<result_t<messaging::envelope_header_t>> application_header;
-    std::optional<messaging::envelope_header_t> rejection_context;
-    if (is_client_server_application (received->parts ().size ())) {
-        application_header.emplace (messaging::envelope_codec_t{}.decode_header (
-          received->parts ().front (),
-          dispatch_options && detail::message_flow_tracer_t (*dispatch_options).flow_tracing (),
-          &rejection_context));
-        if (*application_header) {
-            const auto &envelope = application_header->value ();
-            if (envelope.channel_name == channel_name
-                && ((envelope.kind == messaging::message_kind_t::request
-                     && received->reply_token ())
-                    || envelope.kind == messaging::message_kind_t::command)) {
-                co_return co_await enqueue_application_record (
-                  std::move (*received), std::move (application_header->value ()),
-                  std::move (application_permit), application_records, now, dispatch_options);
-            }
-        }
+    const bool capture_flow =
+      dispatch_options && detail::message_flow_tracer_t (*dispatch_options).flow_tracing ();
+    auto validated = validate_inbound_record (*received, capture_flow, dispatch_options);
+    if (validated.accepted) {
+        protocol::retain_record_fields (received->parts (), validated.wire, true);
+        co_return co_await enqueue_application_record (
+          std::move (*received), std::move (*validated.header), std::move (application_permit),
+          application_records, dispatch_options);
     }
     if (application_records && !application_records->empty ())
         (void) co_await enqueue_application_records (*application_records, dispatch_options);
-    if (application_header) {
-        if (!*application_header) {
-            auto rejected = mesh::service_mailbox_record_t::from_received (
-              channel_name, mesh::service_mailbox_domain_t::application, std::move (*received));
-            const bool admitted = co_await _lane.run_task ([this, &rejected, now] {
-                const auto peer = _connections.find (rejected.source_routing_id);
-                if (peer == _connections.end () || !peer->second)
-                    return false;
-                if (detail::backend::is_route_connection (peer->second->connection_id,
-                                                          rejected.route_generation ()))
-                    peer->second->record_received (now);
-                return true;
-            });
-            if (admitted && rejected.reply_token ()) {
-                if (rejection_context)
-                    rejected.envelope_header = std::move (*rejection_context);
-                else {
-                    rejected.envelope_header.channel_name = channel_name;
-                    rejected.envelope_header.content_type =
-                      messaging::envelope_codec_t::default_content_type;
-                }
-                (void) co_await reply (rejected, *application_header->error ());
-            }
-        }
-        co_return client_server_pump_result_t::protocol_error;
+    if (validated.error_reply && validated.reply_context && received->reply_token ()) {
+        auto rejected = mesh::service_mailbox_record_t::from_received (
+          channel_name, mesh::service_mailbox_domain_t::application, std::move (*received));
+        rejected.envelope_header = std::move (*validated.reply_context);
+        (void) co_await reply (rejected, *validated.error_reply);
     }
-    co_return co_await _lane.run_task (
-      [this, &received, now] { return process_control_received (*received, now); });
-}
-
-std::optional<client_server_pump_result_t>
-raw_client_server_server_t::consume_control (const zlink::received_t &received)
-{
-    if (is_client_server_application (received.parts ().size ()))
-        return std::nullopt;
-    return _lane.run_sync_result ([this, &received] {
-        zlink::received_t control = received;
-        return process_control_received (std::move (control),
-                                         mesh::service_liveness_registry_t::clock_t::now ());
-    });
-}
-
-client_server_pump_result_t raw_client_server_server_t::process_control_received (
-  const detail::backend::raw_received_t &received,
-  mesh::service_liveness_registry_t::clock_t::time_point now)
-{
-    ServiceRecord control;
-    const auto &parts = received.parts ();
-    if (parts.size () != 1
-        || !protocol::parse_service_record_head (protocol::message_bytes (parts.front ()), control))
-        return client_server_pump_result_t::protocol_error;
-    const auto source =
-      received.routing_id () ? received.routing_id ()->to_bytes () : std::vector<std::uint8_t>{};
-    try {
-        protocol::validate_service_record (control, received.parts ().size ());
-        if (control.has_hello ()) {
-            //  Spec 51 §4 (ClientServer direction): the server sends only
-            //  reply, liveness, update, and reject. Admission therefore
-            //  travels as the reply of the client's hello request — a hello
-            //  without a request sequence cannot be answered and is a
-            //  protocol error.
-            if (!received.reply_token ()) {
-                return client_server_pump_result_t::protocol_error;
-            }
-            const auto client = protocol::client_server_hello (control);
-            trace_client_server_lazy ("server-hello", [&] {
-                return "channel=" + client.channel_name + " client=" + routing_id_label (source)
-                       + " endpoint=" + _options.descriptor.advertised_endpoint;
-            });
-            if (client.channel_name != _options.descriptor.channel_name
-                || client.security_identity != _options.descriptor.security_identity) {
-                const auto reason = client.channel_name != _options.descriptor.channel_name
-                                      ? service::v1::REJECT_REASON_IDENTITY_MISMATCH
-                                      : service::v1::REJECT_REASON_SECURITY_IDENTITY_MISMATCH;
-                const detail::backend::raw_message_t reject_message{
-                  protocol::encode_service_reject (reason)};
-                (void) _port->reply (received, reject_message);
-                return client_server_pump_result_t::infrastructure;
-            }
-
-            _connections.insert_or_assign (
-              source,
-              _liveness.admit_owned (
-                source, detail::backend::route_connection_id (received.route_generation ()), now));
-
-            const detail::backend::raw_message_t admit_message{
-              protocol::encode_client_server_server_admission (protocol::service_command_t::kAdmit,
-                                                               _options.descriptor)};
-            const auto admitted = _port->reply (received, admit_message);
-            if (!admitted) {
-                return client_server_pump_result_t::protocol_error;
-            }
-            trace_client_server_lazy ("server-admit-sent", [&] {
-                return "channel=" + _options.descriptor.channel_name
-                       + " client=" + routing_id_label (source)
-                       + " endpoint=" + _options.descriptor.advertised_endpoint;
-            });
-            return client_server_pump_result_t::infrastructure;
-        }
-        const auto found = _connections.find (source);
-        if (found == _connections.end () || !found->second)
-            return client_server_pump_result_t::protocol_error;
-        if (detail::backend::is_route_connection (found->second->connection_id,
-                                                  received.route_generation ()))
-            found->second->record_received (now);
-        const auto connection = detail::backend::route_connection_id (received.route_generation ());
-        if (control.has_liveness_probe () || control.has_liveness_ack ()) {
-            const auto liveness = protocol::service_liveness (control);
-            if (liveness.kind == protocol::service_command_t::kLivenessProbe) {
-                const auto acknowledged =
-                  _liveness.acknowledge_probe_owned (source, connection, liveness.probe_id);
-                const detail::backend::raw_message_t ack_message{protocol::encode_liveness (
-                  protocol::service_command_t::kLivenessAck, liveness.probe_id)};
-                if (!acknowledged)
-                    return client_server_pump_result_t::protocol_error;
-                //  A request-framed probe is acknowledged on its reply leg;
-                //  a raw probe keeps the raw routed ACK.
-                if (received.reply_token ()) {
-                    if (!_port->reply (received, ack_message))
-                        return client_server_pump_result_t::protocol_error;
-                } else {
-                    observe_control_submission (_port->submit_send (source, ack_message),
-                                                _options.runtime_failures);
-                }
-            } else {
-                (void) _liveness.acknowledge_owned (source, connection, liveness.probe_id, now);
-            }
-            return client_server_pump_result_t::infrastructure;
-        }
-        //  Any other service-wire command is not valid on a ClientServer
-        //  connection (application records ride the channel envelope).
-        return client_server_pump_result_t::protocol_error;
-    }
-    catch (const protocol::service_wire_validation_error_t &) {
-        if (protocol::unsupported_service_hello_version (control) && received.reply_token ()) {
-            const detail::backend::raw_message_t reject{protocol::encode_service_reject (
-              service::v1::REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED)};
-            (void) _port->reply (received, reject);
-        }
-        return client_server_pump_result_t::protocol_error;
-    }
-    catch (const protocol::service_wire_error_t &) {
-        return client_server_pump_result_t::protocol_error;
-    }
+    co_return client_server_pump_result_t::protocol_error;
 }
 
 task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_application_record (
@@ -661,7 +771,6 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
   messaging::envelope_header_t envelope,
   std::shared_ptr<application_job_queue_t::permit_t> application_permit,
   std::vector<received_application_record_t> *application_records,
-  mesh::service_liveness_registry_t::clock_t::time_point received_at,
   const dispatch_options_t *dispatch_options)
 {
     trace_client_server_lazy ("server-received", [&] {
@@ -671,7 +780,6 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
                + routing_id_label (received.routing_id ()->to_bytes ()) + " reply_token="
                + (received.reply_token () ? std::string ("present") : std::string ("-"));
     });
-    const auto route_generation = received.route_generation ();
     auto record = mesh::service_mailbox_record_t::from_received (
       envelope.channel_name, mesh::service_mailbox_domain_t::application, std::move (received));
     record.before_application_handler = [permit = application_permit] () mutable {
@@ -681,8 +789,8 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
         permit.reset ();
     };
     record.envelope_header = std::move (envelope);
-    received_application_record_t received_record{
-      std::move (record), std::move (application_permit), received_at, route_generation};
+    received_application_record_t received_record{std::move (record),
+                                                  std::move (application_permit)};
     if (application_records) {
         application_records->push_back (std::move (received_record));
         co_return client_server_pump_result_t::application;
@@ -692,107 +800,80 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
     co_return co_await enqueue_application_records (one, dispatch_options);
 }
 
-bool raw_client_server_server_t::record_application_activity_in_owner (
-  const received_application_record_t &received)
-{
-    const auto peer = _connections.find (received.record.source_routing_id);
-    if (peer == _connections.end () || !peer->second)
-        return false;
-    if (detail::backend::is_route_connection (peer->second->connection_id,
-                                              received.route_generation))
-        peer->second->record_received (received.received_at);
-    return true;
-}
-
-void raw_client_server_server_t::record_application_activity (
-  const std::vector<received_application_record_t> &records)
-{
-    _lane.run_sync_result ([this, &records] {
-        for (const auto &received : records)
-            (void) record_application_activity_in_owner (received);
-    });
-}
-
 task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_application_records (
   std::vector<received_application_record_t> &records, const dispatch_options_t *dispatch_options)
 {
     if (records.empty ())
         co_return client_server_pump_result_t::no_data;
-    // Connection admission and enqueue execute in the same owner turn.
     auto results = co_await _lane.run_task ([this, &records, dispatch_options] {
         std::vector<client_server_pump_result_t> results;
         results.reserve (records.size ());
         for (auto &received : records) {
-            if (!record_application_activity_in_owner (received)) {
-                results.push_back (client_server_pump_result_t::protocol_error);
-            } else if (_mailbox.try_enqueue (
-                         std::move (received.record), [&received, dispatch_options] {
-                             // From here the admitted record alone owns its permit.
-                             if (received.permit)
-                                 received.permit->mark_queued ();
-                             if (dispatch_options) {
-                                 detail::message_flow_tracer_t flow (*dispatch_options);
-                                 auto &header = received.record.envelope_header;
-                                 auto scope = flow_context_t::enter (
-                                   header.flow_id, header.flow_origin, flow.mode (),
-                                   flow_origin_t::inbound, std::nullopt);
-                                 if (!header.flow_id && flow_context_t::current ()) {
-                                     header.flow_id = flow_context_t::current ()->flow_id;
-                                     header.flow_origin = flow_context_t::current ()->origin;
-                                 }
-                                 if (flow.enabled_for (message_flow_outcome_t::received)) {
-                                     flow.trace (message_flow_outcome_t::received,
-                                                 header.flow_id ? std::string_view (*header.flow_id)
-                                                                : std::string_view{},
-                                                 [&] {
-                                                     message_flow_event_t event{
-                                                       message_flow_outcome_t::received,
-                                                       dispatch_error_surface_t::channel,
-                                                       header.kind
-                                                           == messaging::message_kind_t::request
-                                                         ? dispatch_message_kind_t::request
-                                                         : dispatch_message_kind_t::send,
-                                                       header.message_name,
-                                                       received.record.owner,
-                                                       std::nullopt,
-                                                       header.correlation_id,
-                                                       std::nullopt,
-                                                       std::nullopt,
-                                                       std::nullopt,
-                                                       std::nullopt};
-                                                     event.flow_id = header.flow_id;
-                                                     event.flow_origin = header.flow_origin;
-                                                     return event;
-                                                 });
-                                 }
-                                 if (flow.enabled_for (message_flow_outcome_t::admitted)) {
-                                     flow.trace (message_flow_outcome_t::admitted,
-                                                 header.flow_id ? std::string_view (*header.flow_id)
-                                                                : std::string_view{},
-                                                 [&] {
-                                                     message_flow_event_t event{
-                                                       message_flow_outcome_t::admitted,
-                                                       dispatch_error_surface_t::channel,
-                                                       header.kind
-                                                           == messaging::message_kind_t::request
-                                                         ? dispatch_message_kind_t::request
-                                                         : dispatch_message_kind_t::send,
-                                                       header.message_name,
-                                                       received.record.owner,
-                                                       std::nullopt,
-                                                       header.correlation_id,
-                                                       std::nullopt,
-                                                       std::nullopt,
-                                                       std::nullopt,
-                                                       std::nullopt};
-                                                     event.flow_id = header.flow_id;
-                                                     event.flow_origin = header.flow_origin;
-                                                     return event;
-                                                 });
-                                 }
-                             }
-                             received.permit.reset ();
-                         })) {
+            if (_mailbox.try_enqueue (std::move (received.record), [&received, dispatch_options] {
+                    // From here the admitted record alone owns its permit.
+                    if (received.permit)
+                        received.permit->mark_queued ();
+                    if (dispatch_options) {
+                        detail::message_flow_tracer_t flow (*dispatch_options);
+                        auto &header = received.record.envelope_header;
+                        auto scope =
+                          flow_context_t::enter (header.flow_id, header.flow_origin, flow.mode (),
+                                                 flow_origin_t::inbound, std::nullopt);
+                        if (!header.flow_id && flow_context_t::current ()) {
+                            header.flow_id = flow_context_t::current ()->flow_id;
+                            header.flow_origin = flow_context_t::current ()->origin;
+                        }
+                        if (flow.enabled_for (message_flow_outcome_t::received)) {
+                            flow.trace (message_flow_outcome_t::received,
+                                        header.flow_id ? std::string_view (*header.flow_id)
+                                                       : std::string_view{},
+                                        [&] {
+                                            message_flow_event_t event{
+                                              message_flow_outcome_t::received,
+                                              dispatch_error_surface_t::channel,
+                                              header.kind == messaging::message_kind_t::request
+                                                ? dispatch_message_kind_t::request
+                                                : dispatch_message_kind_t::send,
+                                              header.message_name,
+                                              received.record.owner,
+                                              std::nullopt,
+                                              header.correlation_id,
+                                              std::nullopt,
+                                              std::nullopt,
+                                              std::nullopt,
+                                              std::nullopt};
+                                            event.flow_id = header.flow_id;
+                                            event.flow_origin = header.flow_origin;
+                                            return event;
+                                        });
+                        }
+                        if (flow.enabled_for (message_flow_outcome_t::admitted)) {
+                            flow.trace (message_flow_outcome_t::admitted,
+                                        header.flow_id ? std::string_view (*header.flow_id)
+                                                       : std::string_view{},
+                                        [&] {
+                                            message_flow_event_t event{
+                                              message_flow_outcome_t::admitted,
+                                              dispatch_error_surface_t::channel,
+                                              header.kind == messaging::message_kind_t::request
+                                                ? dispatch_message_kind_t::request
+                                                : dispatch_message_kind_t::send,
+                                              header.message_name,
+                                              received.record.owner,
+                                              std::nullopt,
+                                              header.correlation_id,
+                                              std::nullopt,
+                                              std::nullopt,
+                                              std::nullopt,
+                                              std::nullopt};
+                                            event.flow_id = header.flow_id;
+                                            event.flow_origin = header.flow_origin;
+                                            return event;
+                                        });
+                        }
+                    }
+                    received.permit.reset ();
+                })) {
                 results.push_back (client_server_pump_result_t::application);
             } else {
                 results.push_back (client_server_pump_result_t::backpressured);
@@ -802,9 +883,7 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
     });
     auto result = client_server_pump_result_t::application;
     for (std::size_t index = 0; index < results.size (); ++index) {
-        if (results[index] == client_server_pump_result_t::protocol_error) {
-            result = client_server_pump_result_t::protocol_error;
-        } else if (results[index] == client_server_pump_result_t::backpressured) {
+        if (results[index] == client_server_pump_result_t::backpressured) {
             result = client_server_pump_result_t::backpressured;
             if (records[index].record.reply_token ()) {
                 const framework_exception_t error (
@@ -816,72 +895,6 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
     }
     records.clear ();
     co_return result;
-}
-
-task_t<mesh::service_liveness_tick_t> raw_client_server_server_t::tick_liveness (
-  mesh::service_liveness_registry_t::clock_t::time_point now)
-{
-    return _lane.run_task ([this, now] { return tick_liveness_owned (now); });
-}
-
-mesh::service_liveness_tick_t raw_client_server_server_t::tick_liveness_owned (
-  mesh::service_liveness_registry_t::clock_t::time_point now)
-{
-    auto tick = _liveness.tick_owned (now);
-    send_descriptor_update_owned ();
-    if (_port) {
-        for (const auto &probe : tick.probes) {
-            const detail::backend::raw_message_t message{protocol::encode_liveness (
-              protocol::service_command_t::kLivenessProbe, probe.probe_id)};
-            observe_control_submission (_port->submit_send (probe.node_routing_id, message),
-                                        _options.runtime_failures);
-        }
-    }
-    return tick;
-}
-
-void raw_client_server_server_t::send_descriptor_update_owned ()
-{
-    if (_descriptor_update_pending) {
-        _descriptor_update_pending = false;
-        if (_port) {
-            const detail::backend::raw_message_t update{
-              protocol::encode_client_server_server_admission (protocol::service_command_t::kUpdate,
-                                                               _options.descriptor)};
-            for (const auto &[client, connection] : _connections)
-                if (connection)
-                    observe_control_submission (_port->submit_send (client, update),
-                                                _options.runtime_failures);
-        }
-    }
-}
-
-std::optional<mesh::service_liveness_registry_t::clock_t::time_point>
-raw_client_server_server_t::advance_liveness (
-  mesh::service_liveness_registry_t::clock_t::time_point now)
-{
-    return _lane.run_sync_result ([this, now] {
-        (void) tick_liveness_owned (now);
-        return next_liveness_activity_owned ();
-    });
-}
-
-std::optional<mesh::service_liveness_registry_t::clock_t::time_point>
-raw_client_server_server_t::next_liveness_activity ()
-{
-    return _lane.run_sync_result ([this] { return next_liveness_activity_owned (); });
-}
-
-task_t<std::optional<mesh::service_liveness_registry_t::clock_t::time_point>>
-raw_client_server_server_t::next_liveness_activity_task () const
-{
-    return _lane.run_task ([this] { return next_liveness_activity_owned (); });
-}
-
-std::optional<mesh::service_liveness_registry_t::clock_t::time_point>
-raw_client_server_server_t::next_liveness_activity_owned () const
-{
-    return _liveness.next_activity_owned ();
 }
 
 task_t<bool> raw_client_server_server_t::reply (const mesh::service_mailbox_record_t &request,
@@ -908,9 +921,18 @@ task_t<bool> raw_client_server_server_t::reply (const mesh::service_mailbox_reco
     auto header = writer.create_reply_header (messaging::message_kind_t::response,
                                               request_header.channel_name, request_header);
     header.content_type = std::move (content_type);
-    auto parts = std::move (writer.reply_raw_envelope (header, std::move (body))).take_items ();
-    const auto delivered =
-      port->reply (request.source_rid (), *request.reply_token (), std::move (parts));
+    std::vector<zlink::message_t> parts;
+    parts.push_back (messaging::envelope_codec_t{}.encode_channel_record (header, body.bytes ()));
+    const auto outcome =
+      port->reply_with_outcome (request.source_rid (), *request.reply_token (), std::move (parts));
+    if (outcome == detail::backend::raw_reply_outcome_t::message_too_large) {
+        // Spec 06-wire-protocol.ko.md:211-212: when a Server reply exceeds Client's
+        // max_message_size (EMSGSIZE), reply Rejected so the Client does not wait for timeout.
+        const framework_exception_t rejected (framework_error_kind_t::rejected,
+                                              "ClientServer reply exceeds client max_message_size");
+        co_return co_await reply (request, rejected);
+    }
+    const bool delivered = outcome == detail::backend::raw_reply_outcome_t::delivered;
     trace_client_server_lazy ("server-reply", [&] {
         return "channel=" + request_header.channel_name + " packet=" + request_header.message_name
                + " client=" + routing_id_label (request.source_routing_id) + " reply_token="
@@ -933,57 +955,30 @@ task_t<bool> raw_client_server_server_t::reply (const mesh::service_mailbox_reco
     if (!port)
         co_return false;
     zlink::framework::detail::channel_reply_writer_t writer;
-    auto header = writer.create_error_header (decoded_header.channel_name, decoded_header, error);
-    //  The error reply body is the JSON literal `null`, matching the other
-    //  language runtimes' error envelope emission.
-    auto parts = envelope_wire_parts (writer.reply_raw_envelope (
-      header, zlink::message_t::from (std::vector<std::uint8_t>{'n', 'u', 'l', 'l'})));
-    co_return port->reply (request.source_rid (), *request.reply_token (), parts);
+    auto parts = writer.reply_error_record (decoded_header.channel_name, decoded_header, error);
+    co_return port->reply (request.source_rid (), *request.reply_token (),
+                           std::move (parts).take_items ());
 }
 
 bool raw_client_server_server_t::byte_vector_less_t::operator() (
-  const std::vector<std::uint8_t> &left, const std::vector<std::uint8_t> &right) const noexcept
+  std::span<const std::uint8_t> left, std::span<const std::uint8_t> right) const noexcept
 {
     return std::lexicographical_compare (left.begin (), left.end (), right.begin (), right.end ());
 }
 
-// Completed admission/probe request replies parked by the asynchronous
-// completion callbacks until the pump loop applies them. The callbacks
-// capture only this shared state (never the owning client). Client close seals
-// and drains its lane before releasing ownership; late posts are rejected.
-struct raw_client_server_client_t::control_reply_state_t
-{
-    /* Spec 51 §4 physical-connection replacement: a late event from a
-     * previous pair must not alter the new connection's admission or
-     * liveness. Each parked completion therefore carries the connection
-     * identity its request was started on; apply discards a mismatch. */
-    struct parked_reply_t
-    {
-        std::vector<std::uint8_t> connection;
-        std::uint64_t connection_generation = 0;
-        detail::backend::raw_request_completion_t completion;
-    };
-
-    runtime::state_lane_t lane;
-    bool admission_in_flight = false;
-    std::optional<parked_reply_t> admission;
-    std::vector<std::pair<std::uint64_t, parked_reply_t>> probes;
-};
+// ---------------------------------------------------------------------------
+// raw_client_server_client_t — one Core DEALER per ChannelName
+// ---------------------------------------------------------------------------
 
 raw_client_server_client_t::raw_client_server_client_t (raw_client_server_client_options_t options,
                                                         std::shared_ptr<zlink::context_t> context) :
     _options (std::move (options)),
-    _context (context ? std::move (context) : std::make_shared<zlink::context_t> ()),
-    _liveness (_lane),
-    _control_replies (std::make_shared<control_reply_state_t> ())
+    _context (context ? std::move (context) : std::make_shared<zlink::context_t> ())
 {
     if (!_options.runtime_failures)
         throw std::invalid_argument ("A host runtime failure collector is required");
-    if (_options.client_routing_id.empty () || _options.admission.channel_name.empty ()
-        || _options.expected_server.advertised_endpoint.empty ()) {
-        throw std::invalid_argument (
-          "ClientServer client identity, channel and endpoint are required");
-    }
+    if (_options.channel_name.empty ())
+        throw std::invalid_argument ("ClientServer client channel is required");
 }
 
 raw_client_server_client_t::~raw_client_server_client_t () noexcept
@@ -992,7 +987,9 @@ raw_client_server_client_t::~raw_client_server_client_t () noexcept
         _options.runtime_failures->retain (
           [context = std::move (_context), socket_mutex = std::move (_socket_mutex),
            socket = std::move (_dealer), poller = _monitor_poller, monitor = std::move (_monitor),
-           port = std::move (_port)] () mutable {
+           port = std::atomic_exchange_explicit (
+             &_port, std::shared_ptr<detail::backend::raw_dealer_port_t>{},
+             std::memory_order_acq_rel)] () mutable {
               // Keep the native context and the port's borrowed mutex alive.
               (void) context;
               (void) socket_mutex;
@@ -1008,54 +1005,63 @@ void raw_client_server_client_t::start ()
 
 task_t<void> raw_client_server_client_t::start_task (transport_turn_t transport_turn)
 {
-    std::unique_ptr<zlink::dealer_socket_t> dealer;
+    std::shared_ptr<zlink::dealer_socket_t> dealer;
     std::unique_ptr<zlink::socket_monitor_t> monitor;
-    decltype (_port) port;
+    std::shared_ptr<detail::backend::raw_dealer_port_t> port;
     zlink::poller_t *monitor_poller = nullptr;
     const bool starting = co_await _lane.run_task ([&] {
-        if (_port) {
+        if (std::atomic_load_explicit (&_port, std::memory_order_acquire))
             return false;
-        }
-        if (_closed) {
+        if (_closed)
             throw std::logic_error ("ClientServer client cannot restart after close");
-        }
-        dealer = std::make_unique<zlink::dealer_socket_t> (*_context);
+        dealer = std::make_shared<zlink::dealer_socket_t> (*_context);
         dealer->options ().linger (std::chrono::milliseconds (0));
-        dealer->options ().max_message_size (
-          zlink::byte_size_t::bytes (_options.admission.effective_max_message_bytes));
-        trace_client_server_lazy ("client-socket-options", [&] {
-            return "endpoint=" + _options.expected_server.advertised_endpoint
-                   + " max_message_bytes="
-                   + std::to_string (dealer->options ().max_message_size ().bytes ());
-        });
-        dealer->set_routing_id (zlink::routing_id_t::from (_options.client_routing_id));
+        dealer->options ().immediate (true);
+        detail::apply_client_server_tcp_liveness_options (*dealer);
+        if (_options.max_message_bytes && *_options.max_message_bytes > 0) {
+            dealer->options ().max_message_size (
+              zlink::byte_size_t::bytes (*_options.max_message_bytes));
+        }
+        if (_options.client_routing_id && !_options.client_routing_id->empty ())
+            dealer->set_routing_id (zlink::routing_id_t::from (*_options.client_routing_id));
         monitor = std::make_unique<zlink::socket_monitor_t> (dealer->monitor_open (
-          zlink::monitor_event::connection_ready | zlink::monitor_event::disconnected));
-        dealer->connect (_options.expected_server.advertised_endpoint);
+          zlink::monitor_event::connection_ready | zlink::monitor_event::disconnected
+          | zlink::monitor_event::peer_weight_changed));
         return true;
     });
     if (!starting)
         co_return;
     const auto register_transport = [&] {
-        // Monitor events wake the transport poller's owner; drains read them without waiting.
         if (_options.transport_poller) {
             _options.transport_poller->add (*monitor, zlink::poll_event_flag_t::pollin,
                                             _options.transport_monitor_slot);
             monitor_poller = _options.transport_poller;
         }
-        port = std::make_shared<detail::backend::raw_dealer_port_t> (
-          *dealer, _socket_mutex, _options.transport_poller, _options.transport_poller_slot, &_lane,
-          _options.control_reply_parked);
+        try {
+            port = std::make_shared<detail::backend::raw_dealer_port_t> (
+              dealer, _socket_mutex, _options.transport_poller, _options.transport_poller_slot);
+        }
+        catch (...) {
+            if (monitor_poller && monitor && monitor->valid ()) {
+                try {
+                    monitor_poller->remove (*monitor);
+                }
+                catch (...) {
+                }
+            }
+            monitor_poller = nullptr;
+            throw;
+        }
     };
     if (transport_turn)
         co_await transport_turn (register_transport);
     else
         register_transport ();
     co_await _lane.run_task ([&] {
-        _port = std::move (port);
         _monitor = std::move (monitor);
         _monitor_poller = monitor_poller;
         _dealer = std::move (dealer);
+        std::atomic_store_explicit (&_port, std::move (port), std::memory_order_release);
         return true;
     });
 }
@@ -1067,10 +1073,13 @@ void raw_client_server_client_t::close ()
 
 task_t<void> raw_client_server_client_t::close_task (transport_turn_t transport_turn)
 {
-    std::tuple<decltype (_port), zlink::poller_t *, decltype (_monitor), decltype (_dealer)>
+    std::tuple<std::shared_ptr<detail::backend::raw_dealer_port_t>, zlink::poller_t *,
+               decltype (_monitor), decltype (_dealer)>
       resources;
     co_await _lane.run_task ([this, &resources] {
-        resources = std::tuple{std::move (_port), std::exchange (_monitor_poller, nullptr),
+        auto port = std::atomic_exchange_explicit (
+          &_port, std::shared_ptr<detail::backend::raw_dealer_port_t>{}, std::memory_order_acq_rel);
+        resources = std::tuple{std::move (port), std::exchange (_monitor_poller, nullptr),
                                std::move (_monitor), std::move (_dealer)};
         return true;
     });
@@ -1089,559 +1098,452 @@ task_t<void> raw_client_server_client_t::close_task (transport_turn_t transport_
         failure = std::current_exception ();
     }
     co_await _lane.run_task ([this, &resources, &failure] {
-        std::tie (_port, _monitor_poller, _monitor, _dealer) = std::move (resources);
+        std::shared_ptr<detail::backend::raw_dealer_port_t> port;
+        std::tie (port, _monitor_poller, _monitor, _dealer) = std::move (resources);
+        std::atomic_store_explicit (&_port, std::move (port), std::memory_order_release);
         if (!failure) {
-            _ready = false;
+            _connected_endpoints.clear ();
+            _peer_observations.clear ();
             _closed = true;
         }
         return true;
     });
-    co_await _control_replies->lane.close_async ();
     if (failure)
         std::rethrow_exception (failure);
 }
-bool raw_client_server_client_t::ready () const
+
+bool raw_client_server_client_t::connect_endpoint (std::string endpoint)
 {
-    return _lane.run_checked ([this] { return _ready; }).get ();
+    return connect_endpoint_task (std::move (endpoint)).result ().value ();
 }
 
-task_t<bool> raw_client_server_client_t::ready_task () const
+task_t<bool> raw_client_server_client_t::connect_endpoint_task (std::string endpoint)
 {
-    return _lane.run_task ([this] { return _ready; });
-}
-
-bool raw_client_server_client_t::selectable_owned () const noexcept
-{
-    return _ready && _options.expected_server.state == mesh::service_node_state_t::serving;
-}
-
-task_t<raw_client_server_client_t::pump_status_t>
-raw_client_server_client_t::pump_status_task () const
-{
-    return _lane.run_task ([this] {
-        auto next = _liveness.next_activity_owned ();
-        const auto request_visit = _port ? _port->next_request_deadline () : std::nullopt;
-        if (request_visit && (!next || *request_visit < *next))
-            next = request_visit;
-        return pump_status_t{
-          _ready ? std::make_optional (_options.expected_server.state) : std::nullopt, next};
-    });
-}
-
-task_t<raw_client_server_client_t::snapshot_status_t>
-raw_client_server_client_t::snapshot_status_task () const
-{
-    return _lane.run_task ([this] {
-        snapshot_status_t status{_ready, !_closed && static_cast<bool> (_dealer), std::nullopt,
-                                 _options.expected_server.state};
-        // A manual connection learns its Server RID on the first accepted admission.
-        const auto &rid = _options.expected_server.server_routing_id;
-        if (!rid.empty ())
-            status.server_rid = zlink::routing_id_t::from (rid);
-        return status;
-    });
-}
-
-task_t<std::size_t> raw_client_server_client_t::drain_monitor_events (
-  mesh::service_liveness_registry_t::clock_t::time_point now)
-{
-    static_cast<void> (now);
-    std::size_t count = 0;
-    for (;;) {
-        const auto event_and_port = co_await _lane.run_task ([this] {
-            std::pair<std::optional<zlink::monitor_event_t>,
-                      std::shared_ptr<detail::backend::raw_dealer_port_t>>
-              value;
-            if (_monitor && _monitor->valid ()) {
-                value.first = _monitor->recv (zlink::recv_flags_t::dontwait);
-                value.second = _port;
+    const auto normalized = transport::normalize_endpoint (endpoint);
+    if (normalized.empty ())
+        co_return false;
+    co_return co_await _lane.run_task ([this, normalized] {
+        if (_closed || !_dealer || !_dealer->valid ())
+            return false;
+        if (!_connected_endpoints.insert (normalized).second)
+            return false;
+        try {
+            std::lock_guard lock (*_socket_mutex);
+            if (!_dealer || !_dealer->valid ()) {
+                _connected_endpoints.erase (normalized);
+                return false;
             }
-            return value;
-        });
-        const auto &event = event_and_port.first;
-        const auto &port = event_and_port.second;
-        if (!event) {
-            co_return count;
+            _dealer->connect (normalized);
         }
-        ++count;
-        trace_client_server_lazy ("client-monitor-event", [&] {
-            return "event=" + std::to_string (static_cast<int> (event->event))
-                   + " value=" + std::to_string (event->value) + " local=" + event->local_addr
-                   + " remote=" + event->remote_addr;
-        });
-        if (event->event == zlink::monitor_event::connection_ready) {
-            trace_client_server_lazy ("client-connection-ready", [&] {
-                return "endpoint=" + _options.expected_server.advertised_endpoint
-                       + " channel=" + _options.admission.channel_name + " client="
-                       + routing_id_label (_options.admission.channel_name.empty ()
-                                             ? std::vector<std::uint8_t>{}
-                                             : _options.client_routing_id);
+        catch (...) {
+            _connected_endpoints.erase (normalized);
+            throw;
+        }
+        return true;
+    });
+}
+
+bool raw_client_server_client_t::disconnect_endpoint (std::string endpoint)
+{
+    return disconnect_endpoint_task (std::move (endpoint)).result ().value ();
+}
+
+task_t<bool> raw_client_server_client_t::disconnect_endpoint_task (std::string endpoint)
+{
+    const auto normalized = transport::normalize_endpoint (endpoint);
+    if (normalized.empty ())
+        co_return false;
+    co_return co_await _lane.run_task ([this, normalized] {
+        if (_connected_endpoints.erase (normalized) == 0)
+            return false;
+        _peer_observations.erase (normalized);
+        if (_dealer && _dealer->valid ()) {
+            std::lock_guard lock (*_socket_mutex);
+            if (_dealer && _dealer->valid ())
+                _dealer->disconnect (normalized);
+        }
+        return true;
+    });
+}
+
+task_t<std::set<std::string>> raw_client_server_client_t::connected_endpoints_task () const
+{
+    return _lane.run_task ([this] { return _connected_endpoints; });
+}
+
+std::size_t raw_client_server_client_t::drain_monitor_events_owned ()
+{
+    std::size_t count = 0;
+    try {
+        for (;;) {
+            if (!_monitor || !_monitor->valid ())
+                return count;
+            const auto event = _monitor->recv (zlink::recv_flags_t::dontwait);
+            if (!event)
+                return count;
+            ++count;
+            trace_client_server_lazy ("client-monitor-event", [&] {
+                return "event=" + std::to_string (static_cast<int> (event->event)) + " value="
+                       + std::to_string (event->value) + " flags=" + std::to_string (event->flags)
+                       + " conn=" + std::to_string (event->connection_id)
+                       + " remote=" + event->remote_addr;
             });
-            co_await _lane.run_task ([this] {
-                _connection_id = liveness_connection_identity (_options.expected_server);
-                ++_connection_generation;
-                _ready = false;
-                return true;
-            });
-            if (port) {
-                //  Spec 51 §4 (ClientServer direction): hello starts as a
-                //  Core dealer request; the admit/reject decision arrives
-                //  only as that request's reply.
-                co_await begin_admission_request (port);
-            }
-        } else if (event->event == zlink::monitor_event::disconnected) {
-            trace_client_server_lazy ("client-disconnected", [&] {
-                return "endpoint=" + _options.expected_server.advertised_endpoint
-                       + " channel=" + _options.admission.channel_name
-                       + " client=" + routing_id_label (_options.client_routing_id);
-            });
-            bool current = false;
-            std::vector<std::uint8_t> connection;
-            current = co_await _lane.run_task ([this, &connection] {
-                connection = liveness_connection_identity (_options.expected_server);
-                const auto current = _connection_id == connection;
-                if (current) {
-                    _ready = false;
-                    _connection_id.clear ();
-                    _liveness_connection.reset ();
-                    ++_connection_generation;
+            const auto ep = resolve_connected_monitor_endpoint (
+              _connected_endpoints, transport::normalize_endpoint (event->remote_addr));
+            if (ep.empty ())
+                continue;
+            if (event->event == zlink::monitor_event::connection_ready) {
+                // Core emits an edge-less CONNECTION_READY on disconnect carrying the
+                // remaining ready count (socket_base_monitor.cpp:489-504). Only the
+                // edge flag marks a peer becoming ready.
+                if (!zlink::has_flag (event->flags,
+                                      zlink::monitor_event_flag_t::connection_ready_edge))
+                    continue;
+                auto &obs = _peer_observations[ep];
+                if (event->connection_id != 0
+                    && ((obs.connection_id != 0 && event->connection_id < obs.connection_id)
+                        || (obs.closed_connection_id != 0
+                            && event->connection_id <= obs.closed_connection_id))) {
+                    continue;
                 }
-                return current;
-            });
-            if (current) {
-                (void) co_await _lane.run_task ([this, &connection] {
-                    return _liveness.disconnect_owned (_options.expected_server.server_routing_id,
-                                                       connection);
-                });
+                if (obs.connection_id != 0 && event->connection_id != 0
+                    && obs.connection_id != event->connection_id) {
+                    obs.weight.reset ();
+                    obs.server_rid.reset ();
+                }
+                if (event->connection_id != 0)
+                    obs.connection_id = event->connection_id;
+                if (event->routing_id)
+                    obs.server_rid = *event->routing_id;
+            } else if (event->event == zlink::monitor_event::disconnected) {
+                const auto found = _peer_observations.find (ep);
+                if (found != _peer_observations.end ()) {
+                    auto &obs = found->second;
+                    if (event->connection_id != 0
+                        && event->connection_id > obs.closed_connection_id) {
+                        obs.closed_connection_id = event->connection_id;
+                    }
+                    if (obs.connection_id == 0 || event->connection_id == 0
+                        || event->connection_id >= obs.connection_id) {
+                        obs.connection_id = 0;
+                        obs.weight.reset ();
+                        obs.server_rid.reset ();
+                    }
+                }
+            } else if (event->event == zlink::monitor_event::peer_weight_changed) {
+                auto &obs = _peer_observations[ep];
+                if (event->connection_id != 0
+                    && ((obs.connection_id != 0 && event->connection_id < obs.connection_id)
+                        || (obs.closed_connection_id != 0
+                            && event->connection_id <= obs.closed_connection_id))) {
+                    continue;
+                }
+                if (obs.connection_id != 0 && event->connection_id != 0
+                    && event->connection_id > obs.connection_id) {
+                    obs.server_rid.reset ();
+                }
+                if (event->connection_id != 0)
+                    obs.connection_id = event->connection_id;
+                obs.weight = static_cast<int> (event->value);
+                if (event->routing_id)
+                    obs.server_rid = *event->routing_id;
             }
         }
     }
+    catch (...) {
+        if (_options.runtime_failures)
+            _options.runtime_failures->report_diagnostic (std::current_exception ());
+    }
+    return count;
+}
+
+task_t<std::size_t> raw_client_server_client_t::drain_monitor_events ()
+{
+    return _lane.run_task ([this] { return drain_monitor_events_owned (); });
+}
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+void raw_client_server_client_t::drop_monitor_events_for_tests ()
+{
+    _lane
+      .run_checked ([this] {
+          if (!_monitor || !_monitor->valid ())
+              return;
+          while (_monitor->recv (zlink::recv_flags_t::dontwait).has_value ()) {
+          }
+      })
+      .get ();
+}
+#endif
+
+// Core 31723f7418이 배포되면 지운다.
+// Core 1.32.0 reports the resolved numeric loopback address
+// (e.g. tcp://127.0.0.1:<port> or tcp://[::1]:<port>) in reconnect monitor
+// events for a connect intent registered as <scheme>://localhost:<port>.
+// Map that numeric loopback event back to the active localhost intent without
+// allowing removed endpoints through.
+std::string resolve_connected_monitor_endpoint (const std::set<std::string> &connected_endpoints,
+                                                const std::string &normalized_endpoint)
+{
+    if (normalized_endpoint.empty ())
+        return {};
+    if (connected_endpoints.contains (normalized_endpoint))
+        return normalized_endpoint;
+    const auto parsed = transport::detail::parse_host_port_endpoint (normalized_endpoint);
+    if (!parsed || parsed->host == "localhost")
+        return {};
+    if (!transport::detail::is_ipv4_loopback (parsed->host)
+        && !transport::detail::is_ipv6_loopback (parsed->host))
+        return {};
+    std::string localhost_alias;
+    localhost_alias.reserve (parsed->scheme.size () + 13 + parsed->port.size ()
+                             + parsed->path.size ());
+    localhost_alias.append (parsed->scheme);
+    localhost_alias.append ("://localhost:");
+    localhost_alias.append (parsed->port);
+    localhost_alias.append (parsed->path);
+    return connected_endpoints.contains (localhost_alias) ? localhost_alias : std::string{};
+}
+
+task_t<std::vector<raw_client_server_client_t::target_observation_t>>
+raw_client_server_client_t::snapshot_targets_task ()
+{
+    return _lane.run_task ([this] {
+        (void) drain_monitor_events_owned ();
+        std::map<std::string, zlink::connection_attempt_state_t> attempts;
+        if (!_closed && _dealer && _dealer->valid ()) {
+            try {
+                std::lock_guard lock (*_socket_mutex);
+                if (_dealer && _dealer->valid ()) {
+                    for (const auto &attempt : _dealer->connection_attempts_snapshot ()) {
+                        const auto ep = transport::normalize_endpoint (attempt.endpoint);
+                        if (!ep.empty ())
+                            attempts.insert_or_assign (ep, attempt.state);
+                    }
+                }
+            }
+            catch (...) {
+            }
+        }
+        std::vector<target_observation_t> result;
+        result.reserve (_connected_endpoints.size ());
+        const bool active_socket = !_closed && _dealer && _dealer->valid ();
+        for (const auto &ep : _connected_endpoints) {
+            target_observation_t item;
+            item.endpoint = ep;
+            if (const auto found = _peer_observations.find (ep);
+                found != _peer_observations.end ()) {
+                item.server_rid = found->second.server_rid;
+                item.weight = found->second.weight;
+            }
+            // Spec 05-transport-liveness.ko.md:277, 01-runtime-monitoring.ko.md:254-255:
+            // Derive ready from Core's connection_attempts_snapshot() (CONNECTED) rather than
+            // monitor events, which can be dropped under queue overflow.
+            const auto attempt = attempts.find (ep);
+            item.ready = active_socket && attempt != attempts.end ()
+                         && attempt->second == zlink::connection_attempt_state_t::connected;
+            if (!item.ready) {
+                item.connecting =
+                  active_socket
+                  && (attempt == attempts.end ()
+                      || attempt->second == zlink::connection_attempt_state_t::connecting
+                      || attempt->second == zlink::connection_attempt_state_t::attempt_failed);
+            }
+            result.push_back (std::move (item));
+        }
+        return result;
+    });
 }
 
 task_t<client_server_pump_result_t>
-raw_client_server_client_t::pump_one (mesh::service_liveness_registry_t::clock_t::time_point now)
+raw_client_server_client_t::pump_one (const dispatch_options_t *dispatch_options)
 {
-    const auto port = co_await _lane.run_task ([this] {
-        _last_pump_bytes = 0;
-        return _port;
-    });
-    if (!port) {
+    const auto port = std::atomic_load_explicit (&_port, std::memory_order_acquire);
+    if (!port)
         co_return client_server_pump_result_t::no_data;
-    }
-    if (co_await apply_pending_control_replies (now)) {
-        co_return client_server_pump_result_t::infrastructure;
-    }
     const auto received = port->try_receive ();
-    if (!received) {
+    if (!received)
         co_return client_server_pump_result_t::no_data;
-    }
-    co_await _lane.run_task ([this, &received, now] {
-        if (_liveness_connection)
-            _liveness_connection->record_received (now);
-        for (const auto &part : *received)
-            _last_pump_bytes += part.size ();
+    const auto bytes = raw_message_bytes (*received);
+    co_await _lane.run_task ([this, bytes] {
+        _last_pump_bytes = bytes;
         return true;
     });
-    if (received->empty ()) {
-        co_return client_server_pump_result_t::protocol_error;
-    }
-    try {
-        ServiceRecord control;
-        if (!protocol::parse_service_record_head (received->front (), control))
-            co_return client_server_pump_result_t::protocol_error;
-        protocol::validate_service_record (control, received->size ());
-        if (control.has_update ())
-            co_return co_await accept_server_admission (
-              protocol::client_server_descriptor (control), true, now);
-        if (control.has_liveness_probe () || control.has_liveness_ack ()) {
-            const auto connection = co_await _lane.run_task ([this] { return _connection_id; });
-            const auto liveness = protocol::service_liveness (control);
-            if (liveness.kind == protocol::service_command_t::kLivenessProbe) {
-                const auto acknowledged = co_await _lane.run_task ([this, &connection, &liveness] {
-                    return _liveness.acknowledge_probe_owned (
-                      _options.expected_server.server_routing_id, connection, liveness.probe_id);
-                });
-                const detail::backend::raw_message_t ack_message{protocol::encode_liveness (
-                  protocol::service_command_t::kLivenessAck, liveness.probe_id)};
-                if (!acknowledged)
-                    co_return client_server_pump_result_t::protocol_error;
-                const auto ack_sent = co_await port->send (ack_message);
-                if (!ack_sent) {
-                    co_return client_server_pump_result_t::protocol_error;
-                }
-            } else {
-                (void) co_await _lane.run_task ([this, &connection, &liveness, now] {
-                    return _liveness.acknowledge_owned (_options.expected_server.server_routing_id,
-                                                        connection, liveness.probe_id, now);
-                });
-            }
-            co_return client_server_pump_result_t::infrastructure;
-        }
-        co_return client_server_pump_result_t::protocol_error;
-    }
-    catch (const protocol::service_wire_error_t &) {
-        co_return client_server_pump_result_t::protocol_error;
-    }
-}
-
-task_t<mesh::service_liveness_tick_t> raw_client_server_client_t::tick_liveness (
-  mesh::service_liveness_registry_t::clock_t::time_point now)
-{
-    const auto result = co_await _lane.run_task ([this, now] {
-        if (_port) {
-            const auto visit = _port->next_request_deadline ();
-            if (visit && *visit <= now)
-                (void) _port->expire_requests (now);
-        }
-        return _liveness.tick_owned (now);
-    });
-    const auto port = co_await _lane.run_task ([this] { return _port; });
-    if (port) {
-        for (const auto &probe : result.probes) {
-            //  Spec 51 §4 (ClientServer direction): the client-initiated
-            //  probe rides the Core dealer request envelope; its ACK is the
-            //  matching reply.
-            co_await begin_probe_request (port, probe.probe_id);
-        }
-    }
-    if (!result.timed_out_nodes.empty ()) {
-        co_await _lane.run_task ([this] {
-            _ready = false;
-            return true;
+    // Spec 03-client-server-channel.ko.md §2 & 02-channel-messaging.ko.md:605-606:
+    // ClientServer servers may only send request replies; any non-reply message reaching
+    // DEALER recv is dropped and recorded as ProtocolError.
+    if (dispatch_options) {
+        detail::dispatch_error_reporter_t (*dispatch_options).report_lazy ([&] {
+            return message_dispatch_error_event_t{
+              dispatch_error_surface_t::channel,
+              dispatch_message_kind_t::send,
+              dispatch_error_reason_t::invalid_frame,
+              dispatch_error_action_t::drop,
+              std::nullopt,
+              _options.channel_name,
+              std::nullopt,
+              std::nullopt,
+              std::nullopt,
+              std::nullopt,
+              std::nullopt,
+              std::make_exception_ptr (framework_exception_t (
+                framework_error_kind_t::protocol_error,
+                "ClientServer client received unexpected non-reply message"))};
         });
     }
-    co_return result;
-}
-
-task_t<client_server_pump_result_t> raw_client_server_client_t::accept_server_admission (
-  protocol::client_server_server_admission_t server,
-  bool update,
-  mesh::service_liveness_registry_t::clock_t::time_point now)
-{
-    const auto state = co_await _lane.run_task ([this, &server, update] {
-        struct state_t
-        {
-            std::vector<std::uint8_t> connection;
-            bool invalid = false;
-            bool ready = false;
-        } value;
-        const auto identity_is_not_pinned = _options.expected_server.server_routing_id.empty ()
-                                            && _options.expected_server.lifecycle_generation == 0;
-        const auto &previous = _options.expected_server;
-        value.invalid =
-          (update
-           && (!_ready
-               || server.effective_max_message_bytes != previous.effective_max_message_bytes))
-          || (_ready && server.descriptor_revision == previous.descriptor_revision
-              && server != previous)
-          || server.channel_name != _options.expected_server.channel_name
-          || (!identity_is_not_pinned
-              && (server.server_routing_id != _options.expected_server.server_routing_id
-                  || server.lifecycle_generation != _options.expected_server.lifecycle_generation))
-          || server.security_identity != _options.expected_server.security_identity
-          || server.advertised_endpoint != _options.expected_server.advertised_endpoint
-          || server.descriptor_revision < _options.expected_server.descriptor_revision
-          || server.server_routing_id.empty () || server.lifecycle_generation == 0
-          || _connection_id.empty ();
-        if (!value.invalid) {
-            _options.expected_server = server;
-            _ready = true;
-            value.ready = _ready;
-            value.connection = _connection_id;
-        }
-        return value;
-    });
-    if (state.invalid)
-        co_return client_server_pump_result_t::protocol_error;
-    trace_client_server_lazy ("client-admitted", [&] {
-        return "endpoint=" + server.advertised_endpoint + " channel=" + server.channel_name
-               + " client=" + routing_id_label (_options.client_routing_id)
-               + " ready=" + (state.ready ? "true" : "false");
-    });
-    co_await _lane.run_task ([this, &server, &state, now] {
-        _liveness_connection =
-          _liveness.admit_owned (server.server_routing_id, state.connection, now);
-        _liveness_connection->record_received (now);
-        return true;
-    });
-    co_return client_server_pump_result_t::infrastructure;
-}
-
-task_t<void> raw_client_server_client_t::begin_admission_request (
-  const std::shared_ptr<detail::backend::raw_dealer_port_t> &port)
-{
-    const auto replies = _control_replies;
-    const auto admitted = co_await replies->lane.run_task ([replies] {
-        if (replies->admission_in_flight)
-            return false;
-        replies->admission_in_flight = true;
-        return true;
-    });
-    if (!admitted)
-        co_return;
-    const auto state = co_await _lane.run_task ([this] {
-        struct state_t
-        {
-            protocol::client_server_client_admission_t admission;
-            std::vector<std::uint8_t> connection;
-            std::uint64_t connection_generation = 0;
-        } value;
-        value.admission = _options.admission;
-        value.connection = _connection_id;
-        value.connection_generation = _connection_generation;
-        return value;
-    });
-    auto admission = state.admission;
-    auto connection = state.connection;
-    const auto connection_generation = state.connection_generation;
-    if (connection.empty ()) {
-        co_await replies->lane.run_task ([replies] {
-            replies->admission_in_flight = false;
-            return true;
-        });
-        co_return;
-    }
-    trace_client_server_lazy ("client-admission-request",
-                              [&] { return "channel=" + admission.channel_name; });
-    detail::backend::raw_message_t hello_message{protocol::encode_client_server_client_admission (
-      protocol::service_command_t::kHello, admission)};
-    auto running = std::make_shared<task_t<detail::backend::raw_request_completion_t>> (
-      request_control_record (port, std::move (hello_message), client_server_admission_timeout));
-    detail::observe_task_completion (
-      *running, [state = replies, running, connection, connection_generation,
-                 parked = _options.control_reply_parked] (
-                  const result_t<detail::backend::raw_request_completion_t> &settled) {
-          trace_client_server_lazy ("client-admission-complete", [&] {
-              return std::string ("settled=") + (settled ? "true" : "false")
-                     + (settled ? " result="
-                                    + std::to_string (static_cast<int> (settled.value ().terminal))
-                                    + " parts=" + std::to_string (settled.value ().parts.size ())
-                                : std::string ());
-          });
-          (void) state->lane.try_post ([state, connection, connection_generation, settled, parked] {
-              state->admission_in_flight = false;
-              if (settled) {
-                  state->admission.emplace (control_reply_state_t::parked_reply_t{
-                    connection, connection_generation, settled.value ()});
-              } else {
-                  state->admission.emplace (control_reply_state_t::parked_reply_t{
-                    connection, connection_generation,
-                    detail::backend::raw_request_completion_t{
-                      zlink::request_result_t::internal_error, {}}});
-              }
-              if (parked)
-                  parked ();
-          });
-      });
-}
-
-task_t<void> raw_client_server_client_t::begin_probe_request (
-  const std::shared_ptr<detail::backend::raw_dealer_port_t> &port, std::uint64_t probe_id)
-{
-    const auto state = co_await _lane.run_task (
-      [this] { return std::tuple{_connection_id, _connection_generation, _liveness_connection}; });
-    const auto &connection = std::get<0> (state);
-    const auto connection_generation = std::get<1> (state);
-    if (connection.empty ())
-        co_return;
-    detail::backend::raw_message_t probe_message{
-      protocol::encode_liveness (protocol::service_command_t::kLivenessProbe, probe_id)};
-    auto running =
-      std::make_shared<task_t<detail::backend::raw_request_completion_t>> (request_control_record (
-        port, std::move (probe_message), client_server_probe_request_timeout, std::get<2> (state)));
-    detail::observe_task_completion (
-      *running, [state = _control_replies, running, probe_id, connection, connection_generation,
-                 parked = _options.control_reply_parked] (
-                  const result_t<detail::backend::raw_request_completion_t> &settled) {
-          if (!settled)
-              return;
-          (void) state->lane.try_post (
-            [state, probe_id, connection, connection_generation, settled, parked] {
-                state->probes.emplace_back (
-                  probe_id, control_reply_state_t::parked_reply_t{connection, connection_generation,
-                                                                  settled.value ()});
-                if (parked)
-                    parked ();
-            });
-      });
-}
-
-task_t<bool> raw_client_server_client_t::apply_pending_control_replies (
-  mesh::service_liveness_registry_t::clock_t::time_point now)
-{
-    const auto replies = _control_replies;
-    auto pending = co_await replies->lane.run_task ([replies] {
-        std::pair<std::optional<control_reply_state_t::parked_reply_t>,
-                  std::vector<std::pair<std::uint64_t, control_reply_state_t::parked_reply_t>>>
-          value;
-        value.first.swap (replies->admission);
-        value.second.swap (replies->probes);
-        return value;
-    });
-    auto admission = std::move (pending.first);
-    auto probes = std::move (pending.second);
-    const auto current = co_await _lane.run_task (
-      [this] { return std::pair{_connection_id, _connection_generation}; });
-    const auto &current_connection = current.first;
-    const auto current_generation = current.second;
-    bool progressed = false;
-    if (admission) {
-        progressed = true;
-        const bool stale = admission->connection != current_connection
-                           || admission->connection_generation != current_generation;
-        const auto &completion = admission->completion;
-        if (stale) {
-            //  Spec 51 §4: a late admission reply from a previous physical
-            //  pair cannot admit or reject the current connection.
-            trace_client_server_lazy ("client-admission-stale-discard", [&] {
-                return "channel=" + _options.admission.channel_name
-                       + " result=" + std::to_string (static_cast<int> (completion.terminal));
-            });
-            //  The current (new) connection still needs its own admission.
-            const auto retry_state = co_await _lane.run_task ([this] {
-                std::pair<bool, std::shared_ptr<detail::backend::raw_dealer_port_t>> value;
-                value.first = !_closed && !_ready && !_connection_id.empty ();
-                if (value.first)
-                    value.second = _port;
-                return value;
-            });
-            const auto request = retry_state.first;
-            const auto &port = retry_state.second;
-            if (request && port)
-                co_await begin_admission_request (port);
-        } else if (completion.terminal == zlink::request_result_t::ok
-                   && !completion.parts.empty ()) {
-            try {
-                ServiceRecord control;
-                if (!protocol::parse_service_record_head (
-                      protocol::message_bytes (completion.parts.front ()), control))
-                    throw protocol::service_wire_error_t ("invalid ClientServer admission reply");
-                protocol::validate_service_record (control, completion.parts.size ());
-                if (control.has_admit ()) {
-                    (void) co_await accept_server_admission (
-                      protocol::client_server_descriptor (control), false, now);
-                } else if (control.has_reject ()) {
-                    co_await _lane.run_task ([this] {
-                        _ready = false;
-                        return true;
-                    });
-                } else {
-                    trace_client_server ("client-admission-invalid-reply");
-                }
-            }
-            catch (const protocol::service_wire_error_t &) {
-                trace_client_server ("client-admission-malformed-reply");
-            }
-        } else {
-            //  The request failed or timed out. Retry while the physical
-            //  connection is still current and admission has not happened.
-            const auto retry_state = co_await _lane.run_task ([this] {
-                std::pair<bool, std::shared_ptr<detail::backend::raw_dealer_port_t>> value;
-                value.first = !_closed && !_ready && !_connection_id.empty ();
-                if (value.first)
-                    value.second = _port;
-                return value;
-            });
-            const auto retry = retry_state.first;
-            const auto &port = retry_state.second;
-            if (retry && port)
-                co_await begin_admission_request (port);
-        }
-    }
-    for (const auto &probe : probes) {
-        progressed = true;
-        if (probe.second.connection != current_connection
-            || probe.second.connection_generation != current_generation) {
-            //  Spec 51 §4/§5: a probe ACK from a previous physical pair
-            //  cannot extend the new connection's liveness deadline.
-            trace_client_server_lazy ("client-probe-stale-discard",
-                                      [&] { return "probe=" + std::to_string (probe.first); });
-            continue;
-        }
-        const auto &completion = probe.second.completion;
-        if (completion.terminal != zlink::request_result_t::ok || completion.parts.empty ()) {
-            continue;
-        }
-        try {
-            ServiceRecord control;
-            if (!protocol::parse_service_record_head (
-                  protocol::message_bytes (completion.parts.front ()), control))
-                throw protocol::service_wire_error_t ("invalid ClientServer probe reply");
-            protocol::validate_service_record (control, completion.parts.size ());
-            if (!control.has_liveness_ack ()
-                || control.liveness_ack ().probe_id () != probe.first) {
-                continue;
-            }
-            (void) co_await _lane.run_task (
-              [this, &current_connection, probe_id = probe.first, now] {
-                  return _liveness.acknowledge_owned (_options.expected_server.server_routing_id,
-                                                      current_connection, probe_id, now);
-              });
-        }
-        catch (const protocol::service_wire_error_t &) {
-            trace_client_server ("client-probe-malformed-reply");
-        }
-    }
-    co_return progressed;
+    co_return client_server_pump_result_t::protocol_error;
 }
 
 task_t<zlink::submit_result_t>
 raw_client_server_client_t::send (const protocol::application_payload_t &payload,
                                   std::map<std::string, std::string> metadata)
 {
-    return send (payload.packet_name (), payload.content_type (),
-                 zlink::message_t::from (payload.payload_bytes ()), std::move (metadata));
-}
-
-task_t<zlink::submit_result_t>
-raw_client_server_client_t::send (std::string packet_name,
-                                  std::string content_type,
-                                  zlink::message_t body,
-                                  std::map<std::string, std::string> metadata)
-{
-    const auto state = co_await _lane.run_task ([this] {
-        struct state_t
-        {
-            std::shared_ptr<detail::backend::raw_dealer_port_t> port;
-            std::string channel;
-            bool ready = false;
-        } value;
-        value.ready = selectable_owned ();
-        if (value.ready) {
-            value.port = _port;
-            value.channel = _options.admission.channel_name;
-        }
-        return value;
-    });
-    const auto &port = state.port;
-    const auto &channel = state.channel;
-    const auto ready = state.ready;
-    if (!ready)
+    const auto port = std::atomic_load_explicit (&_port, std::memory_order_acquire);
+    if (!port)
         co_return zlink::submit_result_t::not_connected;
-    //  A ClientServer one-way rides the channel envelope as a Command
-    //  record; per the shared dialect a Command carries no correlation id.
+    const auto &channel = _options.channel_name;
     messaging::envelope_header_t header;
     header.kind = messaging::message_kind_t::command;
     header.channel_name = channel;
-    header.message_name = packet_name;
-    header.content_type = content_type;
+    header.message_name = payload.packet_name ();
+    header.content_type = payload.content_type ();
     header.metadata = std::move (metadata);
-    auto wire =
-      std::move (messaging::envelope_codec_t{}.encode_raw_body_parts (header, std::move (body)))
-        .take_items ();
-    trace_client_server_lazy ("client-send-wire", [&] {
-        return "channel=" + channel + " packet=" + packet_name
-               + " payload_bytes=" + std::to_string (wire[1].size ())
-               + " wire_bytes=" + std::to_string (raw_message_bytes (wire));
-    });
-    if (!port)
-        co_return zlink::submit_result_t::terminated;
-    const auto submitted = co_await port->send_result (std::move (wire));
-    trace_client_server_lazy ("client-send-result", [&] {
-        return "channel=" + channel + " packet=" + packet_name
-               + " submitted=" + std::to_string (static_cast<int> (submitted));
-    });
-    co_return submitted;
+    auto body = zlink::message_t::from (payload.payload_bytes ());
+    std::vector<zlink::message_t> wire;
+    wire.push_back (messaging::envelope_codec_t{}.encode_channel_record (header, body.bytes ()));
+    co_return co_await port->send_result (std::move (wire));
+}
+
+task_t<void>
+raw_client_server_client_t::send_mapped (std::string_view packet_name,
+                                         std::string_view content_type,
+                                         detail::wire_body_t body,
+                                         const std::map<std::string, std::string> &metadata)
+{
+    const auto port = std::atomic_load_explicit (&_port, std::memory_order_acquire);
+    if (!port) {
+        return task_t<void> (
+          detail::result_access_t::failure<void> (client_server_operation_exception (
+            foundation::operation_terminal_t::transport_failed, "ClientServer send")));
+    }
+    const auto &channel = _options.channel_name;
+    messaging::envelope_header_t header{
+      .kind = messaging::message_kind_t::command,
+      .channel_name = messaging::header_text_t::view (channel),
+      .message_name = messaging::header_text_t::view (packet_name),
+      .content_type = messaging::header_text_t::view (content_type)};
+    if (!metadata.empty ())
+        header.metadata = metadata;
+    const auto body_bytes = body.is_borrowed ? body.borrowed : body.message.bytes ();
+    auto wire = messaging::envelope_codec_t{}.encode_channel_record (header, body_bytes);
+    return port->send_message_mapped (std::move (wire), "ClientServer send failed");
+}
+
+void raw_client_server_client_t::request_with_receiver (
+  std::string_view packet_name,
+  std::string_view content_type,
+  detail::wire_body_t body,
+  std::chrono::steady_clock::time_point deadline,
+  const std::map<std::string, std::string> &metadata,
+  detail::request_receiver_t<encoded_payload_t> receiver)
+{
+    const auto port = std::atomic_load_explicit (&_port, std::memory_order_acquire);
+    if (!port) {
+        const auto error = client_server_operation_exception (
+          foundation::operation_terminal_t::transport_failed, "ClientServer request");
+        receiver.admitted->complete (detail::result_access_t::failure<void> (error));
+        receiver.complete (detail::result_access_t::failure<encoded_payload_t> (error));
+        return;
+    }
+    const auto timeout =
+      std::chrono::ceil<std::chrono::milliseconds> (deadline - std::chrono::steady_clock::now ());
+    if (timeout <= std::chrono::milliseconds::zero ()) {
+        const auto error = client_server_operation_exception (
+          foundation::operation_terminal_t::timed_out, "ClientServer request");
+        receiver.admitted->complete (detail::result_access_t::failure<void> (error));
+        receiver.complete (detail::result_access_t::failure<encoded_payload_t> (error));
+        return;
+    }
+    const auto &channel = _options.channel_name;
+    messaging::client_call_codec_t codec;
+    auto header = codec.create_envelope_view (messaging::message_kind_t::request, channel,
+                                              packet_name, timeout, content_type);
+    if (!metadata.empty ())
+        header.metadata = metadata;
+    const auto body_bytes = body.is_borrowed ? body.borrowed : body.message.bytes ();
+    auto wire = messaging::envelope_codec_t{}.encode_channel_record (header, body_bytes);
+    struct reply_decoder_t
+    {
+        detail::request_callback_t<const result_t<encoded_payload_t> &> deliver;
+
+        void operator() (const result_t<detail::backend::raw_request_completion_t> &raw)
+        {
+            if (!raw) {
+                deliver (detail::result_access_t::failure<encoded_payload_t> (raw.exception ()));
+                return;
+            }
+            const auto &completion = raw.value ();
+            if (completion.terminal != zlink::request_result_t::ok) {
+                if (const auto terminal = client_server_transport_terminal (completion.terminal)) {
+                    deliver (detail::result_access_t::failure<encoded_payload_t> (
+                      client_server_operation_exception (*terminal, "ClientServer request")));
+                    return;
+                }
+                deliver (detail::result_access_t::failure<encoded_payload_t> (
+                  messaging::map_request_result_exception (completion.terminal,
+                                                           "ClientServer request")));
+                return;
+            }
+            protocol::record_view_t record;
+            try {
+                record = protocol::decode_record (completion.parts, record_kind_t::channel);
+            }
+            catch (const framework_exception_t &) {
+                deliver (
+                  detail::result_access_t::failure<encoded_payload_t> (std::current_exception ()));
+                return;
+            }
+            const auto reply_header =
+              messaging::envelope_codec_t{}.decode_header_view (record.head, false);
+            if (!reply_header) {
+                deliver (detail::result_access_t::failure<encoded_payload_t> (
+                  messaging::request_failure_mapper_t{}.error_header_exception (
+                    "protocol_error",
+                    reply_header.error () != nullptr ? reply_header.error ()->what ()
+                                                     : "ClientServer reply envelope is malformed",
+                    "ClientServer request")));
+                return;
+            }
+            const auto &reply = reply_header.value ();
+            if (reply.kind == messaging::message_kind_t::error) {
+                deliver (detail::result_access_t::failure<encoded_payload_t> (
+                  messaging::request_failure_mapper_t{}.error_header_exception (
+                    reply.error_code.value_or ("request_failed"),
+                    reply.error_message.value_or ("ClientServer request failed"),
+                    "ClientServer request")));
+                return;
+            }
+            // Spec 03-client-server-channel.ko.md §5: Core matches request and reply;
+            // Framework does not re-check correlation_id on the reply.
+            if (reply.kind != messaging::message_kind_t::response) {
+                deliver (detail::result_access_t::failure<encoded_payload_t> (
+                  messaging::request_failure_mapper_t{}.error_header_exception (
+                    "protocol_error", "ClientServer reply kind is invalid",
+                    "ClientServer request")));
+                return;
+            }
+            deliver (result_t<encoded_payload_t>::success (
+              detail::encoded_payload_from_raw (record.payload)));
+        }
+    };
+    auto on_complete =
+      receiver.complete
+        .template capture<const result_t<detail::backend::raw_request_completion_t> &> (
+          reply_decoder_t{receiver.complete.borrow ()});
+    // P1 + S10: Increment outbound_pending inside raw_dealer_port before Core submit,
+    // keep zero extra allocations on immediate OK, and release while parked unadmitted.
+    port->request_message (std::move (wire), timeout, {}, std::move (receiver.admitted), deadline,
+                           std::move (on_complete), _options.outbound_pending, true);
 }
 
 request_task_t<client_server_request_completion_t>
@@ -1649,87 +1551,31 @@ raw_client_server_client_t::request (const protocol::application_payload_t &payl
                                      std::chrono::milliseconds timeout,
                                      std::map<std::string, std::string> metadata)
 {
-    return request (payload.packet_name (), payload.content_type (),
-                    zlink::message_t::from (payload.payload_bytes ()), timeout,
-                    std::move (metadata));
-}
-
-request_task_t<client_server_request_completion_t>
-raw_client_server_client_t::request (std::string packet_name,
-                                     std::string content_type,
-                                     zlink::message_t body,
-                                     std::chrono::milliseconds timeout,
-                                     std::map<std::string, std::string> metadata)
-{
-    if (timeout <= std::chrono::milliseconds::zero ()) {
+    if (timeout <= std::chrono::milliseconds::zero ())
         throw std::invalid_argument ("ClientServer request timeout must be positive");
-    }
-    const auto deadline = std::chrono::steady_clock::now () + timeout;
-    const auto state = co_await _lane.run_task ([this] {
-        struct state_t
-        {
-            std::shared_ptr<detail::backend::raw_dealer_port_t> port;
-            std::string channel;
-            bool ready = false;
-            mesh::service_liveness_registry_t::connection_t admission;
-        } value;
-        value.ready = selectable_owned () && static_cast<bool> (_port);
-        if (value.ready) {
-            value.port = _port;
-            value.channel = _options.admission.channel_name;
-            value.admission = _liveness_connection;
-        }
-        return value;
-    });
-    const auto &port = state.port;
-    const auto &channel = state.channel;
-    const auto ready = state.ready;
-    if (!ready)
+    const auto port = std::atomic_load_explicit (&_port, std::memory_order_acquire);
+    if (!port)
         co_return request_failed_before_admission (
           foundation::operation_terminal_t::transport_failed);
-    //  A ClientServer request rides the channel envelope as a Request
-    //  record with a required correlation id; the deadline mirrors the
-    //  caller timeout like the other language runtimes.
+    const auto deadline = std::chrono::steady_clock::now () + timeout;
+    const auto &channel = _options.channel_name;
     messaging::client_call_codec_t codec;
-    auto header =
-      codec.create_envelope (messaging::message_kind_t::request, channel, packet_name, timeout);
-    header.content_type = content_type;
+    auto header = codec.create_envelope (messaging::message_kind_t::request, channel,
+                                         payload.packet_name (), timeout);
+    header.content_type = payload.content_type ();
     header.metadata = std::move (metadata);
-    const auto correlation_id = header.correlation_id;
-    trace_client_server_lazy ("client-request-submit", [&] {
-        return "channel=" + channel + " correlation=" + correlation_id;
-    });
-    auto wire =
-      std::move (messaging::envelope_codec_t{}.encode_raw_body_parts (header, std::move (body)))
-        .take_items ();
-    trace_client_server_lazy ("client-request-wire", [&] {
-        return "channel=" + channel + " correlation=" + correlation_id + " packet=" + packet_name
-               + " payload_bytes=" + std::to_string (wire[1].size ())
-               + " wire_bytes=" + std::to_string (raw_message_bytes (wire));
-    });
-    pending_request_guard_t pending_request (_pending_requests);
-    const auto remaining =
-      std::chrono::ceil<std::chrono::milliseconds> (deadline - std::chrono::steady_clock::now ());
-    if (remaining <= std::chrono::milliseconds::zero ())
-        co_return request_failed_before_admission (foundation::operation_terminal_t::timed_out);
+    auto body = zlink::message_t::from (payload.payload_bytes ());
+    std::vector<zlink::message_t> wire;
+    wire.push_back (messaging::envelope_codec_t{}.encode_channel_record (header, body.bytes ()));
     auto admitted = co_await detail::request_admission_source_t{};
-    auto completion =
-      co_await port->request (std::move (wire), remaining, state.admission, admitted, deadline);
-    trace_client_server_lazy ("client-request-complete", [&] {
-        return "channel=" + channel + " correlation=" + correlation_id
-               + " result=" + std::to_string (static_cast<int> (completion.terminal))
-               + " parts=" + std::to_string (completion.parts.size ());
-    });
+    auto completion = co_await port->request (std::move (wire), timeout, {}, admitted, deadline,
+                                              _options.outbound_pending, true);
     if (completion.terminal != zlink::request_result_t::ok) {
-        if (const auto terminal =
-              messaging::request_failure_mapper_t{}.transport_terminal (completion.terminal)) {
+        if (const auto terminal = client_server_transport_terminal (completion.terminal)) {
             co_return client_server_request_completion_t{*terminal};
         }
         throw messaging::map_request_result_exception (completion.terminal, "ClientServer request");
     }
-    //  Spec 32-framework-error-model:91-92 — a malformed ClientServer reply
-    //  is ProtocolError, not a transport failure; report it as a completed
-    //  terminal carrying the protocol_error code for the consumer's mapper.
     const auto protocol_failure = [] (std::string message) {
         client_server_request_completion_t failure{foundation::operation_terminal_t::completed};
         failure.error_code = "protocol_error";
@@ -1737,10 +1583,14 @@ raw_client_server_client_t::request (std::string packet_name,
         return failure;
     };
     auto &parts = completion.parts;
-    if (parts.size () != 2) {
-        co_return protocol_failure ("ClientServer reply has an invalid part count");
+    protocol::record_view_t record;
+    try {
+        record = protocol::decode_record (parts, record_kind_t::channel);
     }
-    const auto reply_header = messaging::envelope_codec_t{}.decode_header (parts.front (), false);
+    catch (const framework_exception_t &error) {
+        co_return protocol_failure (error.what ());
+    }
+    const auto reply_header = messaging::envelope_codec_t{}.decode_header_view (record.head, false);
     if (!reply_header) {
         co_return protocol_failure (reply_header.error () != nullptr
                                       ? reply_header.error ()->what ()
@@ -1753,19 +1603,13 @@ raw_client_server_client_t::request (std::string packet_name,
         failure.error_message = reply.error_message.value_or ("ClientServer request failed");
         co_return failure;
     }
-    if (reply.kind != messaging::message_kind_t::response
-        || reply.correlation_id != correlation_id) {
-        co_return protocol_failure ("ClientServer reply kind or correlation does not match");
+    if (reply.kind != messaging::message_kind_t::response) {
+        co_return protocol_failure ("ClientServer reply kind is invalid");
     }
     client_server_request_completion_t success{foundation::operation_terminal_t::completed};
     success.content_type = reply.content_type;
-    success.payload = std::move (parts[1]);
+    success.payload = protocol::take_record_payload (std::move (parts.front ()), record);
     co_return success;
-}
-
-std::size_t raw_client_server_client_t::pending_request_count () const noexcept
-{
-    return _pending_requests.load (std::memory_order_relaxed);
 }
 
 task_t<std::size_t> raw_client_server_client_t::last_pump_bytes_task () const

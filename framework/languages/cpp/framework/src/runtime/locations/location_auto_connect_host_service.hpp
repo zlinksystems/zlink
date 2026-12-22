@@ -139,6 +139,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
     bool wait_for_accepted_callbacks_until (
       std::chrono::steady_clock::time_point deadline) noexcept override
     {
+        _shutdown_deadline = deadline;
         const bool client_server_drained =
           !_client_server || !_client_server_started
           || _client_server->wait_for_accepted_callbacks_until (deadline);
@@ -323,6 +324,8 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
 
     std::chrono::steady_clock::time_point stop_deadline () const
     {
+        if (_shutdown_deadline)
+            return *_shutdown_deadline;
         return std::chrono::steady_clock::now ()
                + (_runtime ? _runtime->options ().owner_lease_renew_timeout
                            : std::chrono::milliseconds::zero ());
@@ -916,6 +919,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
     live_location_reader_t *_live_store = nullptr;
     store_location_resolvers_t *_route_cache = nullptr;
     const detail::delay_owner_t *_shutdown_delays = nullptr;
+    std::optional<std::chrono::steady_clock::time_point> _shutdown_deadline;
     std::stop_source _stop_requested;
     std::shared_ptr<task_completion_source_t<void>> _loop_finished;
     task_completion_source_t<bool> _startup_publication;

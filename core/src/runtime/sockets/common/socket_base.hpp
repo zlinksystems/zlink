@@ -1125,13 +1125,13 @@ class socket_base_t : public own_t,
     int connect_internal (const char *endpoint_uri_,
                           bool process_pending_commands_ = true);
     void begin_inproc_pipe_termination (
-      pipe_t *pipe_, std::vector<pipe_t *> *peer_progress_pipes_);
+      pipe_t *pipe_, std::vector<socket_base_t *> *progress_peers_);
     void finish_inproc_endpoint_termination (
       std::vector<pipe_t *> *terminating_pipes_,
-      std::vector<pipe_t *> *peer_progress_pipes_);
+      std::vector<socket_base_t *> *progress_peers_);
     int term_endpoint_internal (
       const char *endpoint_uri_, std::vector<pipe_t *> *terminating_pipes_,
-      std::vector<pipe_t *> *peer_progress_pipes_,
+      std::vector<socket_base_t *> *progress_peers_,
       std::vector<own_t *> *bound_children_,
       endpoint_type_t endpoint_filter_);
     int bind_inproc_endpoint (const char *endpoint_uri_);

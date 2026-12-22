@@ -5,6 +5,7 @@ import systems.zlink.contracts.errors.ZlinkRecvException;
 import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.ZLinkHandlerFilter;
 import systems.zlink.framework.ZLinkMessageSerializer;
@@ -40,14 +41,14 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorRe
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
-import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkClassicFanoutLiveness;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
+import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
@@ -57,7 +58,6 @@ import systems.zlink.framework.spots.ZLinkSpotSendCall;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -92,7 +92,6 @@ public final class ZLinkChannelRuntime
                 ZLinkChannelRuntimeOptions,
                 AutoCloseable {
     private static final int DESCRIPTOR_SCAN_PAGE_SIZE = 1000;
-    private static final long CLIENT_SERVER_LIVENESS_TICK_MILLIS = 100;
     private static final Logger LOGGER = Logger.getLogger(ZLinkChannelRuntime.class.getName());
     private static final String SPOT_ROUTE_BRIDGE_SEND_PACKET_NAME =
             "__zlink.routed_spot.egress.send";
@@ -118,11 +117,11 @@ public final class ZLinkChannelRuntime
     private final ZLinkBackendAdapterProvider backendFactory;
     private final ZLinkBackendAdapterOptions adapterOptions;
     private final ZLinkChannelBackendAdapter channelBackend;
-    private final ZLinkMonitoringBackendAdapter clientServerMonitoringBackend;
     private final ZLinkMonitoringBackendAdapter fanoutMonitoringBackend;
+    private final LongSupplier nanoTime;
     private final ZLinkDispatchErrorReporter dispatchErrors;
     private final ZLinkChannelDispatchReporter dispatchReporter;
-    private final ZLinkChannelMessageDispatcher messageDispatcher;
+    final ZLinkChannelMessageDispatcher messageDispatcher;
     private final ZLinkChannelRouteDispatcher routeDispatcher;
     private final Map<String, List<String>> fanoutApplicationTopics;
     private ZLinkFanoutLocationRuntime fanoutLocationRuntime;
@@ -138,6 +137,7 @@ public final class ZLinkChannelRuntime
     // virtual-thread lane receives at most one queued or running task from
     // that source regardless of timer frequency.
     final ExecutorService infrastructureExecutor;
+    private volatile AutoCloseable ownerAdmissionSubscription;
     private volatile boolean running = true;
 
     public record AutoConnectSurface(
@@ -677,7 +677,9 @@ public final class ZLinkChannelRuntime
                         dispatchRegistry,
                         channelHandlerInvoker,
                         dispatchReporter,
-                        dispatchErrors.flow());
+                        dispatchErrors.flow(),
+                        sockets::clientServerServerState,
+                        eventDispatcher);
         this.routeDispatcher =
                 new ZLinkChannelRouteDispatcher(
                         sockets,
@@ -689,9 +691,7 @@ public final class ZLinkChannelRuntime
                         this::resolveSpotRouteBridgeForDispatch);
         this.context = Objects.requireNonNull(context, "context");
         this.ownsContext = ownsContext;
-        this.clientServerMonitoringBackend =
-                tryCreateClientServerMonitoringBackend(
-                        backendFactory, adapterOptions, registration.channels());
+        this.nanoTime = actualNanoTime;
         this.fanoutMonitoringBackend =
                 tryCreateFanoutMonitoringBackend(
                         backendFactory, adapterOptions, registration.channels());
@@ -727,45 +727,25 @@ public final class ZLinkChannelRuntime
                 new ZLinkChannelRuntimeConfigurator(
                         channelBackend,
                         context,
+                        fanoutMonitoringBackend,
                         sockets,
                         dispatchRegistry,
                         channelHandlers,
                         this::startRequestLoop,
                         this::startRouteLoop,
                         this::startSubscribeLoop,
-                        clientServerMonitoringBackend != null);
+                        (channelName, failure) ->
+                                reportReceiveFailure(
+                                        ZLinkDispatchErrorSurface.CHANNEL,
+                                        ZLinkDispatchMessageKind.REQUEST,
+                                        channelName,
+                                        failure),
+                        nanoTime);
         for (ChannelRegistration channel : registration.channels()) {
             sockets.registerChannel(channel);
             configurator.configure(channel);
         }
-        if (backendFactory == null || clientServerMonitoringBackend == null) {
-            sockets.enableUnmanagedBackendClientMode();
-            for (ChannelRegistration channel : registration.channels()) {
-                ZLinkBackendDealerSocket client = sockets.client(channel.name());
-                if (client != null) {
-                    channel.clientConnections().attach(client);
-                }
-            }
-        }
-        if (backendFactory != null) {
-            sockets.initializeClientServerServerDescriptors("runtime-" + UUID.randomUUID());
-            if (clientServerMonitoringBackend != null) {
-                attachManualClientServerAdmissions(registration.channels());
-            }
-            attachProcessLocalClientServerAdmissions(registration.channels());
-            sockets.reportClientServerReceiveFailuresTo(
-                    (channelName, failure) ->
-                            reportReceiveFailure(
-                                    ZLinkDispatchErrorSurface.CHANNEL,
-                                    ZLinkDispatchMessageKind.REQUEST,
-                                    channelName,
-                                    failure));
-            scheduleInfrastructureAtFixedRate(
-                    () -> sockets.tickClientServerLiveness(System.nanoTime()),
-                    CLIENT_SERVER_LIVENESS_TICK_MILLIS,
-                    CLIENT_SERVER_LIVENESS_TICK_MILLIS,
-                    TimeUnit.MILLISECONDS);
-        }
+        sockets.initializeClientServerServerDescriptors("runtime-" + UUID.randomUUID());
         installClientServerLocationRuntime(handlerFactory);
         installManualFanoutRuntime(registration.channels());
         installFanoutLocationRuntime(handlerFactory);
@@ -807,18 +787,11 @@ public final class ZLinkChannelRuntime
         if (configuration == null || configuration.store() == null) {
             return;
         }
-        if (backendFactory == null || adapterOptions == null) {
-            throw new ZLinkConfigurationException(
-                    "automatic ClientServer discovery requires a backend provider");
-        }
         ZLinkClientServerLocationRuntime runtime =
                 new ZLinkClientServerLocationRuntime(
                         configuration.store(),
                         configuration.liveRows(),
                         configuration.owner(),
-                        backendFactory,
-                        context,
-                        adapterOptions,
                         sockets,
                         timeoutExecutor,
                         infrastructureExecutor,
@@ -843,25 +816,6 @@ public final class ZLinkChannelRuntime
                         return runtime.stop();
                     }
                 });
-    }
-
-    private static ZLinkMonitoringBackendAdapter tryCreateClientServerMonitoringBackend(
-            ZLinkBackendAdapterProvider backendFactory,
-            ZLinkBackendAdapterOptions adapterOptions,
-            List<ChannelRegistration> registrations) {
-        if (backendFactory == null
-                || registrations.stream()
-                        .noneMatch(
-                                channel ->
-                                        channel.kind() == ChannelKind.CLIENT_SERVER
-                                                && channel.clientEnabled())) {
-            return null;
-        }
-        try {
-            return backendFactory.createMonitoringAdapter(adapterOptions);
-        } catch (UnsupportedOperationException unavailable) {
-            return null;
-        }
     }
 
     private void installFanoutLocationRuntime(ZLinkHandlerActivator activator) {
@@ -939,8 +893,10 @@ public final class ZLinkChannelRuntime
                 || registrations.stream()
                         .noneMatch(
                                 channel ->
-                                        channel.kind() == ChannelKind.FANOUT
-                                                && channel.subscriberEnabled())) {
+                                        (channel.kind() == ChannelKind.FANOUT
+                                                        && channel.subscriberEnabled())
+                                                || (channel.kind() == ChannelKind.CLIENT_SERVER
+                                                        && channel.clientEnabled()))) {
             return null;
         }
         try {
@@ -994,224 +950,8 @@ public final class ZLinkChannelRuntime
         }
     }
 
-    private void attachManualClientServerAdmissions(List<ChannelRegistration> registrations) {
-        for (ChannelRegistration registration : registrations) {
-            if (registration.kind() != ChannelKind.CLIENT_SERVER || !registration.clientEnabled()) {
-                continue;
-            }
-            String channelName = registration.name();
-            registration
-                    .clientConnections()
-                    .attach(
-                            new ZLinkBackendConnectableSocket() {
-                                @Override
-                                public String name() {
-                                    return "clientServerAdmissionController";
-                                }
-
-                                @Override
-                                public void bind(String endpoint) {
-                                    throw new UnsupportedOperationException(
-                                            "ClientServer client controller cannot bind");
-                                }
-
-                                @Override
-                                public void connect(String endpoint) {
-                                    openManualClientServerConnection(channelName, endpoint);
-                                }
-
-                                @Override
-                                public void disconnect(String endpoint) {
-                                    String connectionId = manualConnectionId(channelName, endpoint);
-                                    sockets.removeClientServerConnection(connectionId);
-                                }
-
-                                @Override
-                                public void close() {}
-                            });
-        }
-    }
-
-    private void attachProcessLocalClientServerAdmissions(List<ChannelRegistration> registrations) {
-        for (ChannelRegistration registration : registrations) {
-            if (registration.kind() != ChannelKind.CLIENT_SERVER
-                    || !registration.clientEnabled()
-                    || registration.serverBinds().isEmpty()) {
-                continue;
-            }
-            ZLinkClientServerServerDescriptor local =
-                    sockets.clientServerServerDescriptor(registration.name());
-            if (local != null) {
-                // Local selection still traverses DEALER -> ROUTER admission.
-                openManualClientServerConnection(registration.name(), local.endpoint());
-            }
-        }
-    }
-
-    private void openManualClientServerConnection(String channelName, String endpoint) {
-        String connectionId = manualConnectionId(channelName, endpoint);
-        ZLinkBackendDealerSocket dealer = channelBackend.createDealerSocket(context);
-        dealer.setChannelName(channelName);
-        ZLinkClientServerServerDescriptor pending =
-                new ZLinkClientServerServerDescriptor(
-                        channelName,
-                        RoutingId.from(UUID.randomUUID()),
-                        1,
-                        1,
-                        endpoint,
-                        0,
-                        ZLinkFrameworkRuntimeState.PREPARING,
-                        ZLinkServiceNodeDescriptor.PLAINTEXT_SECURITY_IDENTITY,
-                        "manual",
-                        1,
-                        Instant.EPOCH);
-        try {
-            sockets.addClientServerConnection(
-                    connectionId,
-                    pending,
-                    dealer,
-                    fence ->
-                            infrastructureExecutor.execute(
-                                    () ->
-                                            requestManualClientServerAdmission(
-                                                    connectionId,
-                                                    channelName,
-                                                    endpoint,
-                                                    dealer,
-                                                    fence)));
-            ZLinkBackendSocketMonitor monitor =
-                    clientServerMonitoringBackend.openSocketMonitor(dealer);
-            sockets.registerClientServerMonitor(connectionId, monitor);
-            ZLinkSocketMonitorDrainLoop.start(
-                    "zlink-client-server-monitor",
-                    monitor,
-                    event -> {
-                        if (isConnectionReady(event.event())) {
-                            ZLinkChannelSocketRegistry.AdmissionFence fence =
-                                    sockets.clientServerTransportReady(connectionId, dealer);
-                            if (fence != null) {
-                                requestManualClientServerAdmission(
-                                        connectionId, channelName, endpoint, dealer, fence);
-                            }
-                        } else if (isConnectionTerminated(event.event())) {
-                            sockets.clientServerTransportTerminated(connectionId, dealer);
-                        }
-                    });
-            dealer.connect(endpoint);
-            sockets.startClientServerControlReceive(connectionId);
-        } catch (RuntimeException failure) {
-            sockets.removeClientServerConnection(connectionId, dealer);
-            throw failure;
-        }
-    }
-
-    private void requestManualClientServerAdmission(
-            String connectionId,
-            String channelName,
-            String endpoint,
-            ZLinkBackendDealerSocket dealer,
-            ZLinkChannelSocketRegistry.AdmissionFence fence) {
-        if (!running) return;
-        byte[] hello =
-                ZLinkClientServerServiceWire.encodeHello(
-                        new ZLinkClientServerServiceWire.Hello(
-                                channelName,
-                                ZLinkServiceNodeDescriptor.PLAINTEXT_SECURITY_IDENTITY,
-                                Integer.MAX_VALUE));
-        try (Message message = Message.from(hello)) {
-            dealer.request(
-                            List.of(message),
-                            defaultRequestTimeout(channelName),
-                            dealer.receiveAdmission(),
-                            null)
-                    .whenComplete(
-                            (reply, failure) -> {
-                                if (failure != null) {
-                                    if (sockets.retryTimedOutClientServerAdmission(
-                                            connectionId,
-                                            fence,
-                                            failure,
-                                            infrastructureExecutor,
-                                            next ->
-                                                    requestManualClientServerAdmission(
-                                                            connectionId,
-                                                            channelName,
-                                                            endpoint,
-                                                            dealer,
-                                                            next))) {
-                                        return;
-                                    }
-                                    sockets.clientServerTransportTerminated(connectionId, dealer);
-                                    return;
-                                }
-                                completeManualClientServerAdmission(
-                                        connectionId, channelName, endpoint, fence, reply);
-                            });
-        } catch (ZlinkSubmitException ignored) {
-            // A monitor callback may race with draining or socket teardown.
-            // Treat the failed admission request as a terminated candidate;
-            // reconnect policy decides whether a later attempt is required.
-            sockets.clientServerTransportTerminated(connectionId, dealer);
-        }
-    }
-
-    private static String manualConnectionId(String channelName, String endpoint) {
-        return "manual\0" + channelName + '\0' + endpoint;
-    }
-
-    private void completeManualClientServerAdmission(
-            String connectionId,
-            String channelName,
-            String endpoint,
-            ZLinkChannelSocketRegistry.AdmissionFence fence,
-            ZLinkBackendReceived reply) {
-        try (reply) {
-            if (reply.result() != ZLinkBackendRequestResult.OK) {
-                sockets.restartClientServerAdmission(connectionId, fence);
-                return;
-            }
-            ZLinkClientServerServiceWire.Control control =
-                    ZLinkClientServerServiceWire.decode(reply.parts());
-            if (!(control instanceof ZLinkClientServerServiceWire.Admit admit)
-                    || !admit.admission().channelName().equals(channelName)
-                    || !admit.admission()
-                            .securityIdentity()
-                            .equals(ZLinkServiceNodeDescriptor.PLAINTEXT_SECURITY_IDENTITY)) {
-                sockets.restartClientServerAdmission(connectionId, fence);
-                return;
-            }
-            ZLinkClientServerServiceWire.Admission value = admit.admission();
-            ZLinkClientServerServerDescriptor descriptor =
-                    new ZLinkClientServerServerDescriptor(
-                            value.channelName(),
-                            value.serverRid(),
-                            value.lifecycleGeneration(),
-                            value.descriptorRevision(),
-                            value.advertisedEndpoint(),
-                            value.weight(),
-                            value.state(),
-                            value.securityIdentity(),
-                            "manual",
-                            1,
-                            Instant.EPOCH);
-            sockets.admitClientServerConnection(connectionId, descriptor, fence);
-        } catch (RuntimeException failure) {
-            sockets.restartClientServerAdmission(connectionId, fence);
-        }
-    }
-
-    private static boolean isConnectionReady(String event) {
-        return "CONNECTION_READY".equals(event) || "ConnectionReady".equals(event);
-    }
-
-    private static boolean isConnectionTerminated(String event) {
-        return "DISCONNECTED".equals(event)
-                || "CLOSED".equals(event)
-                || "HANDSHAKE_FAILED_NO_DETAIL".equals(event)
-                || "HANDSHAKE_FAILED_PROTOCOL".equals(event)
-                || "HANDSHAKE_FAILED_AUTH".equals(event)
-                || "Disconnected".equals(event)
-                || "Closed".equals(event);
+    ZLinkClientServerClientRuntime clientServerClientRuntime(String channelName) {
+        return sockets.clientServerClient(channelName);
     }
 
     @Override
@@ -1606,9 +1346,18 @@ public final class ZLinkChannelRuntime
         }
     }
 
+    /** Lowers ClientServer ROUTER send timeout to the remaining drain deadline. */
+    public void beginDrain(Duration remainingDeadline) {
+        sockets.setClientServerSendTimeout(remainingDeadline);
+    }
+
+    /** Disables blocking reply waits on ClientServer ROUTER sockets once drain ends. */
+    public void disableClientServerReplyWait() {
+        sockets.setClientServerSendTimeout(Duration.ZERO);
+    }
+
     /** Completes the channel teardown using the host's absolute shutdown deadline. */
     public CompletionStage<Void> closeAsync(long deadline) {
-
         CompletableFuture<Void> completion = new CompletableFuture<>();
         Thread.ofVirtual()
                 .name("zlink-java-channel-close")
@@ -1624,10 +1373,52 @@ public final class ZLinkChannelRuntime
         return completion;
     }
 
+    public void markClientServerDraining() {
+        sockets.markClientServerDraining();
+    }
+
+    public AutoCloseable bindOwnerAdmission(
+            systems.zlink.framework.runtime.locations.ZLinkLocationRuntime locationRuntime) {
+        Objects.requireNonNull(locationRuntime, "locationRuntime");
+        AutoCloseable subscription =
+                locationRuntime.addOwnerAdmissionListener(
+                        open -> sockets.setClientServerFenced(!open));
+        AutoCloseable previous = ownerAdmissionSubscription;
+        ownerAdmissionSubscription = subscription;
+        if (previous != null) {
+            try {
+                previous.close();
+            } catch (Exception ignored) {
+            }
+        }
+        return subscription;
+    }
+
+    long reportedDispatchErrorCount() {
+        return dispatchErrors.reportedCount();
+    }
+
+    ZLinkClientServerServerState clientServerServerState(String channelName) {
+        return sockets.clientServerServerState(channelName);
+    }
+
+    public CompletionStage<Void> awaitClientServerQuiescence() {
+        return dispatchRegistry.awaitQuiescence();
+    }
+
     private void closeCore(Long deadline)
             throws InterruptedException, TimeoutException, ExecutionException {
         boolean terminatedWithinDeadline = true;
         try {
+            AutoCloseable subscription = ownerAdmissionSubscription;
+            ownerAdmissionSubscription = null;
+            if (subscription != null) {
+                try {
+                    subscription.close();
+                } catch (Exception ignored) {
+                }
+            }
+            markClientServerDraining();
             beginClose();
             // Location stop removes native connections, so settle their liveness callers first.
             timeoutExecutor.shutdownNow();
@@ -1635,6 +1426,14 @@ public final class ZLinkChannelRuntime
             terminatedWithinDeadline =
                     awaitTerminated(timeoutExecutor, deadline)
                             & awaitTerminated(infrastructureExecutor, deadline);
+            // Spec 03-client-server-channel §6: wait for accepted handlers and replies to finish
+            // before removing Store descriptors.
+            Throwable quiescenceFailure = null;
+            try {
+                awaitWithinDeadline(dispatchRegistry.awaitQuiescence(), deadline);
+            } catch (InterruptedException | TimeoutException | ExecutionException failure) {
+                quiescenceFailure = failure;
+            }
             CompletionStage<Void> clientServerStop = CompletableFuture.completedFuture(null);
             if (clientServerLocationRuntime != null) {
                 clientServerStop = clientServerLocationRuntime.stop();
@@ -1648,12 +1447,20 @@ public final class ZLinkChannelRuntime
             }
             awaitInfrastructureSettlement("ClientServer location", clientServerStop, deadline);
             awaitInfrastructureSettlement("fanout location", fanoutStop, deadline);
-            awaitWithinDeadline(dispatchRegistry.awaitQuiescence(), deadline);
+            if (quiescenceFailure instanceof InterruptedException interrupted) {
+                throw interrupted;
+            }
+            if (quiescenceFailure instanceof TimeoutException timeout) {
+                throw timeout;
+            }
+            if (quiescenceFailure instanceof ExecutionException execution) {
+                throw execution;
+            }
         } finally {
             receiveLoops.close();
             receiveLoops.awaitTermination();
             closeSpotRouteBridges();
-            sockets.closeAll();
+            sockets.closeAll(deadline);
             if (ownsContext) {
                 context.close();
             }
@@ -1696,6 +1503,7 @@ public final class ZLinkChannelRuntime
 
     public void beginClose() {
         running = false;
+        sockets.setClientServerSendTimeout(Duration.ZERO);
         callRuntime.beginClose();
         sockets.rejectPendingAdmission();
         dispatchRegistry.sealClosingAdmission();
@@ -1792,24 +1600,63 @@ public final class ZLinkChannelRuntime
     }
 
     private void startRequestLoop(String channelName, ZLinkBackendRouterSocket router) {
-        var serverPeers = sockets.clientServerServerPeersForChannel(channelName);
+        ZLinkClientServerServerState serverState = sockets.clientServerServerState(channelName);
         receiveLoops.startRequest(
                 router,
-                received -> {
-                    var applicationHeader = messageDispatcher.tryRequestHeader(received);
-                    if (sockets.tryHandleClientServerControl(
-                            channelName,
-                            router,
-                            received,
-                            serverPeers,
-                            applicationHeader != null)) {
-                        return;
+                serverState == null ? null : serverState::onMonitorEvent,
+                new ZLinkChannelReceiveLoops.RequestHandler() {
+                    private final java.util.ArrayList<
+                                    ZLinkApplicationExecutionScheduler.ChannelRecord>
+                            batch =
+                                    new java.util.ArrayList<>(
+                                            systems.zlink.framework.runtime.internal.dispatch
+                                                    .ZLinkReceiveBatchBudget.DEFAULT_MAX_MESSAGES);
+
+                    @Override
+                    public boolean handle(
+                            Received received, ZLinkApplicationJobQueue.Permit permit) {
+                        if (!received.isSinglePart()) {
+                            reportReceiveFailure(
+                                    ZLinkDispatchErrorSurface.CHANNEL,
+                                    received.replyToken().isPresent()
+                                            ? ZLinkDispatchMessageKind.REQUEST
+                                            : ZLinkDispatchMessageKind.SEND,
+                                    channelName,
+                                    new ZLinkFrameworkException(
+                                            ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                                            "record must contain exactly one Core part"));
+                            return false;
+                        }
+                        int kind =
+                                ZLinkRecordCodec.peekKind(
+                                        received.singlePartOrThrow().dataBuffer());
+                        if (kind != ZLinkRecordCodec.CHANNEL) {
+                            reportReceiveFailure(
+                                    ZLinkDispatchErrorSurface.CHANNEL,
+                                    received.replyToken().isPresent()
+                                            ? ZLinkDispatchMessageKind.REQUEST
+                                            : ZLinkDispatchMessageKind.SEND,
+                                    channelName,
+                                    new ZLinkFrameworkException(
+                                            ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                                            "unexpected ClientServer record kind " + kind));
+                            return false;
+                        }
+                        var record =
+                                messageDispatcher.stageClientServerRaw(
+                                        channelName, received, permit);
+                        if (record == null) {
+                            return false;
+                        }
+                        batch.add(record);
+                        return true;
                     }
-                    if (routeDispatcher.dispatchBridgePacket(channelName, received)) {
-                        received.close();
-                    } else {
-                        messageDispatcher.dispatchRequest(
-                                channelName, router, received, applicationHeader);
+
+                    @Override
+                    public void flushBatch() {
+                        if (!batch.isEmpty()) {
+                            messageDispatcher.flushClientServerBatch(channelName, batch);
+                        }
                     }
                 },
                 error ->

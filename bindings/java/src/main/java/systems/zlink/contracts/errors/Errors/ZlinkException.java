@@ -80,7 +80,7 @@ public abstract sealed class ZlinkException extends RuntimeException
                 || errno == NativeErrorCodes.ETERM) {
             return SubmitResult.TERMINATED;
         }
-        if (errno == NativeErrorCodes.EINVAL) {
+        if (errno == NativeErrorCodes.EINVAL || errno == NativeErrorCodes.EMSGSIZE) {
             return SubmitResult.INVALID_ARGUMENT;
         }
         if (errno == NativeErrorCodes.ENOTSUP) {

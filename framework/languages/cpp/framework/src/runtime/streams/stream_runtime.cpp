@@ -153,8 +153,10 @@ void ensure_stream_dispatch_executor ()
     std::lock_guard lock (stream_dispatch_executor_mutex ());
     if (!stream_dispatch_executor_ref ()) {
         stream_dispatch_executor_ref () = std::make_shared<runtime::offload_executor_t> (
-          0, std::max<std::size_t> (1, ::zlink::framework::runtime::available_processor_count ()),
-          std::chrono::milliseconds (100), "zlink-stream-ex");
+          0, ::zlink::framework::runtime::default_channel_handler_worker_count (),
+          ::zlink::framework::runtime::default_worker_idle_timeout, "zlink-stream-ex",
+          ::zlink::framework::runtime::default_channel_handler_worker_count (),
+          ::zlink::framework::runtime::default_application_worker_budget ());
     }
 }
 
@@ -786,21 +788,26 @@ std::optional<disconnect_reason_t> stream_error_t::disconnect_reason () const no
     return _disconnect_reason;
 }
 
-stream_metadata_t::stream_metadata_t (std::map<std::string, std::string> values) :
-    _values (std::move (values))
+stream_metadata_t::stream_metadata_t (std::map<std::string, std::string> values)
 {
+    if (!values.empty ())
+        _values.emplace (std::move (values));
 }
 
 stream_metadata_t &stream_metadata_t::with (std::string key, std::string value)
 {
-    _values[std::move (key)] = std::move (value);
+    if (!_values)
+        _values.emplace ();
+    (*_values)[std::move (key)] = std::move (value);
     return *this;
 }
 
 std::optional<std::string_view> stream_metadata_t::find (std::string_view key) const
 {
-    const auto found = _values.find (std::string (key));
-    if (found == _values.end ()) {
+    if (!_values)
+        return std::nullopt;
+    const auto found = _values->find (std::string (key));
+    if (found == _values->end ()) {
         return std::nullopt;
     }
     return std::string_view (found->second);
@@ -808,12 +815,13 @@ std::optional<std::string_view> stream_metadata_t::find (std::string_view key) c
 
 bool stream_metadata_t::empty () const noexcept
 {
-    return _values.empty ();
+    return !_values || _values->empty ();
 }
 
 const std::map<std::string, std::string> &stream_metadata_t::values () const noexcept
 {
-    return _values;
+    static const std::map<std::string, std::string> empty_values;
+    return _values ? *_values : empty_values;
 }
 
 stream_header_t::stream_header_t () = default;
