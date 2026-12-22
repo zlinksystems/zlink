@@ -499,8 +499,10 @@ placement candidate nodes. Even if concurrently sent first messages arrive
 at different targets, only the target that obtains creation authority in
 the Store runs the factory. The other targets don't create a local Spot.
 
-**A target keeps only one local activation per Spot ID.** An Instance-intent operation that arrives
-at that target while an activation of the same Spot is in progress joins that activation instead of
+**A target keeps only one local activation with a valid owner lease per Spot ID.** An activation of an
+authority whose owner lease became invalid isn't counted here, and its handler finishing late doesn't change
+the new activation. An Instance-intent operation that arrives
+at that target while a valid activation of the same Spot is in progress joins that activation instead of
 trying `Reserve` again. Joined operations enter the queue in their arrival order at the target after
 the activation becomes `Ready`. An activation failure is handled by the existing completion contract
 of each joined operation, preserving its original identity, deadline, reply correlation, and reply

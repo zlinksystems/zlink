@@ -138,7 +138,7 @@ stale owner와 섞이지 않는가.
 
 - 시작 조건: Factory가 Application gate에서 대기한다.
 - 절차: 첫 request를 시작해 factory 진입을 확인하고 owner를 crash한다. 이전 call의 terminal을 받은 뒤 새 request를 보낸다.
-- 검증: 이전 request는 success 또는 정식 failure 중 하나로 한 번 끝난다. Reservation이 해제되어
+- 검증: 이전 request는 failure 또는 timeout으로 한 번 끝나고 그 handler는 실행되지 않는다. Reservation이 해제되어
   `Missing`이 된 뒤 후속 request가 새 activation을 시작한다. Stale owner의 handler evidence와 generation 혼합은 없어야 한다.
 - 계약 근거: [Location runtime](../spec/server/05-location-relocation/01-location-runtime.ko.md)과
   [Failure와 failover](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md)
@@ -507,11 +507,12 @@ reservation이 해제된다.
 **검증 질문:** Source 또는 target crash 뒤 기존 call이 terminal 하나로 끝나고 후속 call이 같은 generation
 recovery 또는 명시적 새 activation 경계 안에서 처리되는가.
 
-- 시작 조건: Source call 전과 target factory 진입을 구분해 crash할 수 있다.
-- 절차: 두 경계를 별도 실행으로 crash하고 기존 call terminal 뒤 후속 request를 보낸다.
-- 검증: 각 기존 call은 reply 또는 failure 하나로 끝난다. Source만 종료된 실행에서는
-  후속 request가 target의 진행 중인 activation에 합류한다. Target이 종료된 실행에서는 reservation이 해제되어
-  `Missing`이 된 뒤 다음 call이 새 activation을 시작한다. Ready
+- 시작 조건: Target의 factory가 Application gate에서 대기한다. 후속 request는 crash하지 않는 다른 node가 보낸다.
+- 절차: Factory 진입을 확인한 뒤 source만, 또는 target만 crash하는 두 실행을 따로 한다. Source 실행에서는
+  gate가 닫힌 동안 후속 request를 보낸 뒤 gate를 연다. Target 실행에서는 기존 call의 terminal 뒤에 보낸다.
+- 검증: Source만 종료된 실행에서는 후속 request가 target의 진행 중인 activation에 합류해 한 번 처리된다. Target이
+  종료된 실행에서는 기존 call이 failure 또는 timeout 하나로 끝나고, reservation이 해제되어 `Missing`이 된 뒤 다음
+  call이 새 activation을 시작한다. Ready
   owner crash를 다른 owner의 자동 처리로 해석하지 않으며 모든 operation ID의 처리 수는 최대 한 번이다.
 - 계약 근거: [Failure와 failover](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md)
 

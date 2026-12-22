@@ -419,8 +419,9 @@ cursor로 최초 record를 먼저 복원하며, 끝나기 전에는 그 owner의
 target에 도착해도 Store에서 생성 권한을 얻은 target 하나만 factory를 실행한다. 나머지 target은
 local Spot을 만들지 않는다.
 
-**한 target은 같은 Spot ID의 local activation을 하나만 둔다.** 그 target에서 같은 Spot의 activation이
-진행 중일 때 도착한 Instance-intent operation은 `Reserve`를 다시 시도하지 않고 그 activation에 합류한다.
+**한 target은 같은 Spot ID에서 owner lease가 유효한 local activation을 하나만 둔다.** Owner lease가 무효가 된
+authority의 activation은 여기서 세지 않는다. 그 handler가 늦게 끝나도 새 activation을 바꾸지 않는다. 그
+target에서 같은 Spot의 유효한 activation이 진행 중일 때 도착한 Instance-intent operation은 `Reserve`를 다시 시도하지 않고 그 activation에 합류한다.
 합류한 operation은 activation이 `Ready`가 된 뒤 target에 도착한 순서대로 queue에 들어간다. Activation 실패는
 합류한 각 operation의 원래 identity·deadline·reply correlation·reply route를 보존해 기존 완료 계약으로
 처리한다. Request는 이미 확정된 terminal을 유지하고, 아직 유효하면 원래 reply route로 activation 오류를 한 번

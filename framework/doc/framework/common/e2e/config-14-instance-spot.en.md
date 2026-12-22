@@ -162,7 +162,7 @@ with follow-up requests not mixing with a different generation or a stale owner?
 - Starting condition: The factory waits on an application gate.
 - Procedure: The first request is started, factory entry is confirmed, and the owner is crashed.
   After the previous call's terminal, a new request is sent.
-- Verification: The previous request ends exactly once, in either success or a formal failure. After the
+- Verification: The previous request ends exactly once, in a failure or timeout, and its handler does not run. After the
   reservation is released and becomes `Missing`, the follow-up request starts a new activation. There must be no stale
   owner's handler evidence or generation mixing.
 - Contract basis: [Location Runtime](../spec/server/05-location-relocation/01-location-runtime.en.md) and
@@ -608,13 +608,14 @@ duplicate-process the same first operation. If only the source terminates before
 terminal, with a follow-up call handled within the same-generation-recovery or explicit-new-activation
 boundary?
 
-- Starting condition: The pre-source-call and target-factory-entry points can be crashed separately.
-- Procedure: The two boundaries are crashed in separate runs, and after the existing call's terminal,
-  a follow-up request is sent.
-- Verification: Each existing call ends in exactly one reply or failure. In the run
-  where only the source terminates, the follow-up request joins the target's activation in progress. In the run
-  where the target terminates, the next call starts a new activation after the reservation is released and
-  becomes `Missing`. A Ready-owner crash is not interpreted as
+- Starting condition: The target's factory waits on an application gate. A node that isn't crashed sends the
+  follow-up request.
+- Procedure: After factory entry is confirmed, only the source or only the target is crashed, in separate runs. In
+  the source run, the follow-up request is sent while the gate is still closed, and the gate is opened after that.
+  In the target run, it is sent after the existing call's terminal.
+- Verification: In the run where only the source terminates, the follow-up request joins the target's activation in
+  progress and is processed once. In the run where the target terminates, the existing call ends in one failure or
+  timeout, and the next call starts a new activation after the reservation is released and becomes `Missing`. A Ready-owner crash is not interpreted as
   automatic handling by another owner, and every operation ID's processed count is at most one.
 - Contract basis: [Failure And Failover](../spec/server/05-location-relocation/06-failure-failover-policy.en.md)
 
