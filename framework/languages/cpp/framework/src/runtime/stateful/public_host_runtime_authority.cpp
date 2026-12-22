@@ -188,7 +188,7 @@ void public_host_runtime_t::configure_location_execution (
   std::function<std::chrono::steady_clock::time_point ()> clock,
   std::function<task_t<runtime::serial_execution_queue_t::ready_confirmation_t> (
     stateful::object_ref_t)> observer,
-  std::function<std::optional<location_owner_token_t> (const runtime::serial_execution_queue_t &)>
+  std::function<result_t<location_owner_token_t> (const runtime::serial_execution_queue_t &)>
     bound_owner)
 {
     if (!clock || !observer)
@@ -254,12 +254,16 @@ public_host_runtime_t::accepted_record_authority (
               std::move (gate),
               [self = shared_from_this (), query = std::move (query),
                sources] (std::shared_ptr<runtime::serial_execution_queue_t> queue) mutable {
-                  auto token = queue ? self->_bound_execution_owner (*queue) : std::nullopt;
-                  if (!token)
+                  if (!queue)
                       return task_t<authority_t> (result_t<authority_t>::success (std::nullopt));
+                  auto token = self->_bound_execution_owner (*queue);
+                  if (!token)
+                      return task_t<authority_t> (detail::propagate_failure<authority_t> (
+                        token, "Location execution owner refused the record"));
                   return self->accepted_record_authority (
                     std::move (query),
-                    std::make_shared<const location_owner_token_t> (std::move (*token)), sources);
+                    std::make_shared<const location_owner_token_t> (std::move (token.value ())),
+                    sources);
               });
         }
         const auto finish =

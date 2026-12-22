@@ -41,6 +41,17 @@ struct location_runtime_test_access_t
           .get ();
     }
 
+    // Ends admission as its deadline does, without a Store failure or a new lease.
+    static void end_admission (location_runtime_t &runtime)
+    {
+        runtime._lane
+          ->run_checked ([&] {
+              runtime.update_owner_lease_on_lane (
+                [&] (auto &lease) { lease.admission_deadline = (*runtime._lease_now) (); });
+          })
+          .get ();
+    }
+
     static bool outage_discarded (const location_runtime_t &runtime)
     {
         return runtime.observation_status_task ().result ().value ().store_outage_discarded;

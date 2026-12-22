@@ -923,17 +923,25 @@ location_runtime_t::retained_execution_admission (
     return now () < episode->cutoff ? status_t::allowed : status_t::ownership_lost;
 }
 
-std::optional<location_owner_token_t> location_runtime_t::bound_execution_owner (
+result_t<location_owner_token_t> location_runtime_t::bound_execution_owner (
   const owner_lease_snapshot_t &lease,
   const serial_execution_queue_t &queue,
   const std::function<std::chrono::steady_clock::time_point ()> &now)
 {
+    using owner_t = result_t<location_owner_token_t>;
+    using status_t = serial_execution_queue_t::execution_status_t;
     if (owner_lease_usable (lease, now ()))
-        return lease.token;
-    if (retention_eligible (lease.outage, queue.execution_ready_at ())
-        && queue.execution_status () == serial_execution_queue_t::execution_status_t::allowed)
-        return lease.outage->token;
-    return std::nullopt;
+        return owner_t::success (*lease.token);
+    const auto status = queue.execution_status ();
+    if (status == status_t::allowed
+        && retention_eligible (lease.outage, queue.execution_ready_at ()))
+        return owner_t::success (lease.outage->token);
+    // Location §5: a closed host ends a new operation with ShuttingDown. A discarded
+    // object is not closed; its route is no longer available here.
+    if (status == status_t::ownership_lost)
+        return owner_t::failure (framework_error_kind_t::unavailable,
+                                 "Location execution ownership was lost");
+    return owner_t::failure (framework_error_kind_t::shutting_down, "Location admission is closed");
 }
 
 void location_runtime_t::schedule_owner_deadlines (

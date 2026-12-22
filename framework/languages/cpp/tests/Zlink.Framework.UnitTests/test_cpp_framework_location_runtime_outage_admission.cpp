@@ -40,6 +40,7 @@
 #include <stop_token>
 #include <thread>
 #include "../support/location_runtime_outage_fixture.hpp"
+#include "../support/location_runtime_outage_request_fixture.hpp"
 
 namespace zlink::framework::runtime
 {
@@ -951,6 +952,103 @@ TEST_P (StoreOutageRetention, OutagePolicyAllowsLifecycleAndLateCompletionWithou
         EXPECT_EQ (0u, actor->pending_count ());
         EXPECT_EQ (0u, spot->pending_count ());
     }
+}
+
+using zlink::framework::test::outage_requests::authority_store_key;
+using zlink::framework::test::outage_requests::LocationOutageRequests;
+using zlink::framework::test::outage_requests::observe;
+
+TEST_F (LocationOutageRequests, NewRequestsEndWithShuttingDownWhileAdmissionIsClosed)
+{
+    ASSERT_NO_FATAL_FAILURE (create_actor ("alice"));
+    ASSERT_NO_FATAL_FAILURE (create_spot ("lobby"));
+    ASSERT_EQ (strings_t (6, "accepted"), request_all ());
+    ASSERT_EQ (6u, calls);
+
+    lease_access::end_admission (*location);
+    EXPECT_EQ (strings_t (6, "ShuttingDown"), request_all ());
+    EXPECT_EQ (6u, calls) << "a request refused while closed must not run";
+
+    renew ();
+    EXPECT_EQ (strings_t (6, "accepted"), request_all ());
+    EXPECT_EQ (12u, calls);
+}
+
+TEST_F (LocationOutageRequests, UnreadableStoreEndsRequestsWithUnavailable)
+{
+    ASSERT_NO_FATAL_FAILURE (create_actor ("alice"));
+    ASSERT_NO_FATAL_FAILURE (create_spot ("lobby"));
+    ASSERT_EQ (strings_t (6, "accepted"), request_all ());
+    ASSERT_TRUE (location->owner_lease_usable ());
+
+    // The owner cannot read the Instance Spot record that its activation path confirms.
+    owner_store->failing = true;
+    const auto faults = owner_store->faults.load ();
+    EXPECT_EQ ("Unavailable", instance (caller, "quest-1"));
+    EXPECT_LT (faults, owner_store->faults);
+    EXPECT_TRUE (location->owner_lease_usable ());
+    EXPECT_EQ (6u, calls);
+
+    // The caller cannot resolve an address it has not read before.
+    owner_store->failing = false;
+    ASSERT_NO_FATAL_FAILURE (create_actor ("bob"));
+    ASSERT_NO_FATAL_FAILURE (create_spot ("attic"));
+    caller_store->failing = true;
+    EXPECT_EQ ("Unavailable", actor (caller, "bob"));
+    EXPECT_EQ ("Unavailable", spot (caller, "attic"));
+    EXPECT_EQ (6u, calls);
+}
+
+TEST_F (LocationOutageRequests, OnlyObjectsAwaitingRecoveryConfirmationRefuseNewRequests)
+{
+    ASSERT_NO_FATAL_FAILURE (create_actor ("alice"));
+    ASSERT_NO_FATAL_FAILURE (create_spot ("lobby"));
+    ASSERT_NO_FATAL_FAILURE (create_actor ("held"));
+    ASSERT_NO_FATAL_FAILURE (create_spot ("held-room"));
+    ASSERT_NO_FATAL_FAILURE (create_spot ("lost-room"));
+    ASSERT_EQ (strings_t (6, "accepted"), request_all ());
+
+    // One renewal fails. Its admission deadline is still an hour away.
+    owner_store->failing = true;
+    renew ();
+    owner_store->failing = false;
+    ASSERT_TRUE (lease_access::snapshot (*location)->outage);
+    ASSERT_TRUE (location->owner_lease_usable ());
+    EXPECT_EQ (strings_t (6, "accepted"), request_all ());
+
+    // The next renewal succeeds. Three confirmation reads stay pending.
+    owner_store->hold ({authority_store_key ("actor", "held"),
+                        authority_store_key ("spot", "held-room"),
+                        authority_store_key ("spot", "lost-room")});
+    renew ();
+    ASSERT_TRUE (owner_store->wait_held ());
+    ASSERT_TRUE (lease_access::snapshot (*location)->outage) << "recovery must still be pending";
+    ASSERT_TRUE (location->owner_lease_usable ());
+
+    // Confirmed objects accept requests before the other confirmations finish.
+    ASSERT_TRUE (observe ([&] { return request_all () == strings_t (6, "accepted"); }));
+    const auto before = calls.load ();
+    EXPECT_EQ ("ShuttingDown", actor (caller, "held"));
+    EXPECT_EQ ("ShuttingDown", actor (owner, "held"));
+    EXPECT_EQ ("ShuttingDown", spot (caller, "held-room"));
+    EXPECT_EQ ("ShuttingDown", spot (owner, "held-room"));
+    EXPECT_EQ (before, calls);
+    ASSERT_TRUE (lease_access::snapshot (*location)->outage);
+
+    store_write_request_t remove;
+    remove.mutations.emplace_back (store_delete_t{{authority_store_key ("spot", "lost-room")}});
+    ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+      records->write (std::move (remove)).result ().value ()));
+    EXPECT_EQ (serial_execution_queue_t::execution_status_t::stopped, spot_status ("lost-room"));
+    owner_store->release ();
+    ASSERT_TRUE (observe ([&] { return !lease_access::snapshot (*location)->outage; }));
+    EXPECT_EQ ("accepted", actor (caller, "held"));
+    EXPECT_EQ ("accepted", spot (caller, "held-room"));
+    // The confirmed mismatch permanently ends only its object's execution.
+    EXPECT_EQ (serial_execution_queue_t::execution_status_t::ownership_lost,
+               spot_status ("lost-room"));
+    EXPECT_EQ (serial_execution_queue_t::execution_status_t::allowed, spot_status ("held-room"));
+    EXPECT_EQ ("NotFound", spot (caller, "lost-room"));
 }
 } // namespace
 } // namespace zlink::framework::runtime

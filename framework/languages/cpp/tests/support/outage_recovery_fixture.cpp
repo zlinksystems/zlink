@@ -1336,6 +1336,20 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         scheduler->run_all ();
         EXPECT_EQ (loss == -12 ? 0 : 1, fresh_calls);
         EXPECT_EQ (0, early_calls);
+        // Host admission stays open. Only an object that awaits its own confirmation, or that of
+        // its Spot, refuses new work.
+        EXPECT_TRUE (runtime.owner_lease_usable ());
+        const auto submit = [] (const auto &queue) {
+            return queue->try_post_cancellable_async (
+              "new-during-confirmation", [] (auto complete) { complete ([] {}); }, [] {});
+        };
+        const auto refused = submit (early);
+        EXPECT_FALSE (refused);
+        if (!refused)
+            EXPECT_EQ (framework_error_kind_t::shutting_down, refused.error_kind ());
+        for (const auto &queue : {late, spot, fresh})
+            EXPECT_EQ (loss != -12, bool (submit (queue)));
+        scheduler->run_all ();
         const auto late_ready = late->execution_ready_at ();
         EXPECT_TRUE (late_ready);
         if (late_ready)
@@ -1451,9 +1465,10 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         provider.forbid_io = memory.forbid_io = true;
         const auto actor_authority =
           native->accepted_record_authority (actor_query, runtime.current_owner_observation ())
-            .result ()
-            .value ();
-        EXPECT_EQ (retained, actor_authority.has_value ());
+            .result ();
+        EXPECT_EQ (retained, bool (actor_authority));
+        if (!actor_authority)
+            EXPECT_EQ (framework_error_kind_t::unavailable, actor_authority.error_kind ());
         auto prepared = owner.prepare_spot_dispatch ("registered-spot", route).result ();
         EXPECT_EQ (retained, bool (prepared));
         if (prepared)
@@ -1463,10 +1478,11 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         move_to (episode->cutoff);
         detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
         EXPECT_FALSE (owner.prepare_spot_dispatch ("registered-spot", route).result ());
-        EXPECT_FALSE (
+        const auto discarded =
           native->accepted_record_authority (actor_query, runtime.current_owner_observation ())
-            .result ()
-            .value ());
+            .result ();
+        ASSERT_FALSE (discarded);
+        EXPECT_EQ (framework_error_kind_t::unavailable, discarded.error_kind ());
         provider.forbid_io = memory.forbid_io = false;
         ASSERT_TRUE (close_executor (executor));
         context->node.reset ();

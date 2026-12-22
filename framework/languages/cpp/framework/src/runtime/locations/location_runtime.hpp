@@ -391,13 +391,13 @@ class location_runtime_t
     auto bound_execution_owner () const
     {
         return [lease = _owner_lease, now = _lease_now] (
-                 const serial_execution_queue_t &queue) -> std::optional<location_owner_token_t> {
+                 const serial_execution_queue_t &queue) -> result_t<location_owner_token_t> {
             return bound_execution_owner (
               *std::atomic_load_explicit (lease.get (), std::memory_order_acquire), queue, *now);
         };
     }
 
-    std::optional<location_owner_token_t>
+    result_t<location_owner_token_t>
     bound_execution_owner (const serial_execution_queue_t &queue) const
     {
         return bound_execution_owner (
@@ -644,7 +644,8 @@ class location_runtime_t
                && now < *lease.admission_deadline;
     }
 
-    static std::optional<location_owner_token_t>
+    // The token a new record is accepted under, or the one reason it is refused.
+    static result_t<location_owner_token_t>
     bound_execution_owner (const owner_lease_snapshot_t &lease,
                            const serial_execution_queue_t &queue,
                            const std::function<std::chrono::steady_clock::time_point ()> &now);

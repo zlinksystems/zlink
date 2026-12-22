@@ -1030,9 +1030,14 @@ spot_node_runtime_t::prepare_spot_dispatch (
         if (route) {
             const auto lifecycle = context->node ? context->node->location_lifecycle : nullptr;
             const auto queue = context->ensure_spot_serial_executor ()->spot_queue ();
-            const auto lease = lifecycle
-                                 ? lifecycle->execution_runtime ().bound_execution_owner (*queue)
-                                 : std::optional<location_owner_token_t>{};
+            std::optional<location_owner_token_t> lease;
+            if (lifecycle) {
+                auto owner = lifecycle->execution_runtime ().bound_execution_owner (*queue);
+                if (!owner)
+                    throw detail::make_framework_origin_exception (owner.error_kind (),
+                                                                   owner.error ()->what ());
+                lease = std::move (owner.value ());
+            }
             if (!context->accepts_route_fence (*route, lease))
                 throw detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
                                                                "Spot route fence is stale");

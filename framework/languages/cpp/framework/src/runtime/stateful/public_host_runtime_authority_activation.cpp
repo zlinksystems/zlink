@@ -98,12 +98,19 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             }
         };
     };
-    const auto instance_owner = instance_owner_resolver ? instance_owner_resolver () : std::nullopt;
-    if (!store || !instance_relocations || !instance_materializer || !instance_owner) {
+    if (!store || !instance_relocations || !instance_materializer || !instance_owner_resolver) {
         reply_terminal (
           {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
            static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
            std::nullopt});
+        co_return;
+    }
+    const auto instance_owner = instance_owner_resolver ();
+    if (!instance_owner) {
+        // Location §5: no usable owner lease means that this host's admission is closed.
+        const auto failure = messaging::request_failure_mapper_t{}.target_failure_reply (
+          framework_error_kind_t::shutting_down);
+        reply_terminal ({failure->terminal_result, failure->failure_code, std::nullopt});
         co_return;
     }
     const auto authority_key = spot_authority_key (request.target.spot_id);
