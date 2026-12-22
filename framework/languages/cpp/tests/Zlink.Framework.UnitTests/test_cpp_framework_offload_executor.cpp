@@ -16,7 +16,6 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 #if defined(__unix__)
@@ -997,17 +996,20 @@ void dispatch_pending_respects_max_batch_parallelism ()
     constexpr std::size_t item_count = 32;
 
     rt::offload_executor_t executor (worker_count, worker_count, 0ms, "s2-batch-cap", max_parallel);
-    std::mutex threads_mutex;
-    std::unordered_set<std::thread::id> worker_threads;
+    std::atomic_size_t in_flight{0};
+    std::atomic_size_t peak_in_flight{0};
     std::atomic_size_t executed{0};
 
     for (std::size_t i = 0; i < item_count; ++i) {
         assert (executor.try_submit_internal ([&] {
-            {
-                std::lock_guard lock (threads_mutex);
-                worker_threads.insert (std::this_thread::get_id ());
+            const std::size_t current = in_flight.fetch_add (1, std::memory_order_acq_rel) + 1;
+            std::size_t prev = peak_in_flight.load (std::memory_order_relaxed);
+            while (current > prev
+                   && !peak_in_flight.compare_exchange_weak (
+                     prev, current, std::memory_order_relaxed)) {
             }
             std::this_thread::sleep_for (1ms);
+            in_flight.fetch_sub (1, std::memory_order_acq_rel);
             executed.fetch_add (1, std::memory_order_relaxed);
         }));
     }
@@ -1015,7 +1017,7 @@ void dispatch_pending_respects_max_batch_parallelism ()
     executor.drain ();
 
     assert (executed.load () == item_count);
-    assert (worker_threads.size () <= max_parallel);
+    assert (peak_in_flight.load (std::memory_order_relaxed) <= max_parallel);
 }
 
 void retained_work_does_not_starve_max_batch_parallelism ()
