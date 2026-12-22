@@ -917,6 +917,10 @@ It creates no separate executable, CLI scenario, result or second completion cou
 Its question, roles, per-language public calls, completion, Store and null conditions all refer to
 that same §10.7 cell.
 
+Keep the warmup of `stream-clientserver-comparison` long enough that a longer one would no longer change the throughput. With 2 seconds, the .NET, Java, and Kotlin
+Frameworks were still being compiled: their throughput rose 1.4 to 1.8 times by 12 seconds, while the binding hardly
+changed. A short warmup would mix that cost into the ratio. All five languages and both measurements use the same value.
+
 The binding target of `stream-clientserver-comparison` runs one of the two structures below, fixed per language and
 mode. The Framework handles received messages on several threads. If the binding target handled them on one thread,
 that thread would fill up first, and the difference between the two measurements would mix the cost of the Framework
@@ -927,9 +931,11 @@ layer with the effect of using more threads.
 | `receive-thread` | One thread | The same thread, right after it receives |
 | `workers` | One thread | As many handling threads as the process has CPUs |
 
-- **`bindings/perf/comparison/target_handling.json` fixes the structure.** The two structures are measured in pairs and
-  the faster one is written there; the comparison itself uses only that one. Picking a structure from the comparison
-  results would pick values that came out high by chance. Node.js handles messages on its single JavaScript thread in
+- **`bindings/perf/comparison/target_handling.json` fixes the structure.** Before the comparison, the two structures are
+  measured in pairs for each language and mode. The file says `workers` when the median of `workers` ÷ `receive-thread`
+  is at least 0.95, and `receive-thread` otherwise: `workers`, which is shaped like the Framework, is the default, and
+  `receive-thread` is used only when `workers` is clearly slower. The comparison itself uses only what the file says.
+  Picking a structure from the comparison results would pick values that came out high by chance. Node.js handles messages on its single JavaScript thread in
   both measurements, so the file does not list it.
 - **With `workers`, at most 128 messages per handling thread are received but not yet handled.** This equals the
   Framework's default Application job queue limit. At the limit the target stops receiving and leaves the rest to the
@@ -939,6 +945,11 @@ layer with the effect of using more threads.
 - **The binding source takes completions once for every logical-stream count of messages it submits.** If it took them
   only when it had nothing to submit, replies would pile up uncounted until the Core HWM blocked it, as long as
   admissions complete at once. Taking them after every message would add that cost to the binding side only.
+- **With `workers`, the C++ source also decodes and validates replies on as many threads as it has CPUs.** One thread that
+  submitted messages and validated replies would fill up. Submitting stays on one thread. The result records
+  `sourceWorkers` (0 for `receive-thread` and for send). The sources of the other languages are the same in both
+  structures. The Java and Kotlin sources need no split: their binding already completes replies on a thread other than
+  the one that submits.
 - **The target moves from warmup to measured only after it has handled every message it received.** No message of one
   phase is validated by the rules of the next or counted in it.
 
@@ -1157,10 +1168,13 @@ perf-results/<run-id>/
             `-- logs/
                 |-- client-<index>.log
                 |-- server-<role>-<instance>.log
+                |-- <process>-hang.txt
                 `-- message-flow-<role>-<instance>.log
 ```
 
-Sequence files are PS-only. Do not enable extra tracing in ordinary measurement merely to create
+`<process>-hang.txt` exists only for a process that did not end within 5 seconds after the termination signal. It holds
+the thread states from before the process was killed and, where gdb is available, its native stacks. Java stacks of a JVM
+server are in that process's log. Sequence files are PS-only. Do not enable extra tracing in ordinary measurement merely to create
 message-flow files. Section 21 separates diagnostic runs from standard performance results.
 `variant` is `<mode>-<terminal>-<topology>-s<spotCount>-n<subscriberCount>-<configHash>`.
 Use `na` for inapplicable counts/topology in paths. `configHash` is the full lowercase SHA-256 hex

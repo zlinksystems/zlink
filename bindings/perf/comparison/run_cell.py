@@ -21,6 +21,8 @@ from cpuset import CpusetMismatchError, parse_role_cpusets, taskset_command, ver
 
 LANGUAGES = ("cpp", "dotnet", "node", "java", "kotlin")
 TARGET_HANDLINGS = ("receive-thread", "workers")
+# The sources that take the target's structure as their last argument and check replies the same way.
+SOURCE_HANDLING_LANGUAGES = ("cpp",)
 TARGET_HANDLING_FILE = Path(__file__).with_name("target_handling.json")
 PEER_METRIC_FIELDS = ("peerMeasurementSeconds", "peerCpuCores", "peerFramesReceived",
                       "peerFramesTotal",
@@ -137,6 +139,17 @@ def target_handling_fields(args, target):
     return fields
 
 
+def source_worker_fields(args, observation):
+    """The threads a source used to check replies; only a request has a reply to hand over."""
+    if args.language not in SOURCE_HANDLING_LANGUAGES:
+        return {}
+    workers = observation.get("sourceWorkers")
+    hands_over = args.target_handling == "workers" and args.mode == "request"
+    if type(workers) is not int or workers < 0 or (workers > 0) != hands_over:
+        raise ValueError("artifact sourceWorkers does not fit the requested cell")
+    return {"sourceWorkers": workers}
+
+
 def cpu_seconds_per_operation(observation, target):
     """Each role's CPU seconds in its measured span, per message it finished in that span."""
     source_cpu = observation.get("sourceCpuSeconds")
@@ -215,6 +228,7 @@ def result_from_artifacts(args, command, source_artifact, target_artifact, sourc
     result["sourceAppliedHwmBytes"] = observation["appliedHwmBytes"]
     result["targetAppliedHwmBytes"] = target["appliedHwmBytes"]
     result.update(target_handling_fields(args, target))
+    result.update(source_worker_fields(args, observation))
     result.update(cpu_seconds_per_operation(observation, target))
     return result
 
@@ -279,6 +293,8 @@ def run(args, build, source_artifact, target_artifact):
                 raise ValueError(f"invalid target endpoint: {endpoint}")
             target_runtime = runtime_provenance(args, build, target_ready)
             command += [*client_workload(args), endpoint, *identity]
+            if args.language in SOURCE_HANDLING_LANGUAGES:
+                command.append(args.target_handling)
             launch_command = taskset_command(command, "source", role_cpusets)
             source = subprocess.Popen(launch_command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=source_errors, env=environment, start_new_session=True)

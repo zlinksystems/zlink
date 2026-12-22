@@ -95,7 +95,8 @@ Remote User Spot close도 종료 대상 `SpotRef`, owner generation·`StoreVersi
 terminal service operation이다. Target은 active Actor membership과 relocation 상태를 admission 전에
 확인한다.
 
-1. Runtime이 global key, stable type, optional Mesh·placement와 durable creation input을 고정하고 role, type
+1. 같은 ID의 record가 남아 있으면 [Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의 판정을 먼저 따른다. 아래는
+   `Missing`에서 시작하는 절차다. Runtime이 global key, stable type, optional Mesh·placement와 durable creation input을 고정하고 role, type
    capability와 typed population capacity를 만족하는 positive node-wide weight 후보를 선택한다.
 2. Actor·User Spot manager create는 coordinator가 `Reserve`를 호출한다. Instance Spot은 source가 first-message
    activation envelope를 후보 target에 먼저 제출하고 target activation registry가 `Reserve`를 호출한다.
