@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "framework/perf/runner"))
@@ -381,6 +382,18 @@ class BindingComparisonTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 driver.main()
         self.assertEqual(self.output.read_text(), "existing")
+
+    def test_dotnet_comparison_uses_the_channel_role_gc(self):
+        # Microsoft.NET.Sdk.Web turns server GC on by default; the console comparison must ask for it.
+        channel = ElementTree.parse(ROOT / "framework/languages/dotnet/perf/ZLink.Framework.Perf.ChannelServer"
+                                    / "ZLink.Framework.Perf.ChannelServer.csproj").getroot()
+        binding = ElementTree.parse(ROOT / "bindings/dotnet/perf/comparison/Zlink.BindingComparison.csproj").getroot()
+
+        def server_gc(project):
+            declared = project.findtext("PropertyGroup/ServerGarbageCollection")
+            return project.get("Sdk") == "Microsoft.NET.Sdk.Web" if declared is None else declared.strip().lower() == "true"
+
+        self.assertEqual(server_gc(channel), server_gc(binding))
 
 
 if __name__ == "__main__":
