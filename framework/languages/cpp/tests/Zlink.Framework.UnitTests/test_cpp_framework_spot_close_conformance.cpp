@@ -370,6 +370,27 @@ TEST (ZLinkFrameworkSpotCloseConformance, ShutdownDeadlineCancelsClosingCleanup)
                                     {"deadlineExceeded", true}}}});
 }
 
+TEST (ZLinkFrameworkSpotCloseConformance, ShutdownClosingFailureReportsTeardownFailed)
+{
+    for (const auto *closing : {"returns", "throws", "throwsDirectly"}) {
+        const bool fails = std::string_view (closing) != "returns";
+        run_and_check (nlohmann::json{
+          {"name", std::string ("shutdown-closing-") + closing},
+          {"given", {{"authority", "Ready"}, {"onClosing", closing}}},
+          {"act", "shutdownWithOtherRooms"},
+          {"expect",
+           {{"stopped", !fails},
+            {"teardownFailed", fails},
+            {"onClosingCalls", 3},
+            {"closedBeforeOwnerCleanup", std::string_view (closing) == "throwsDirectly" ? 2 : 3},
+            {"diagnostics",
+             fails ? nlohmann::json::array ({"onClosingFailed"}) : nlohmann::json::array ()},
+            {"authority", "Missing"},
+            {"otherAuthority", "Missing"},
+            {"annexAuthority", "Missing"}}}});
+    }
+}
+
 TEST (ZLinkFrameworkSpotCloseConformance, ShutdownJoinsExplicitCloseBeforeOwnerCleanup)
 {
     run_and_check (nlohmann::json{{"name", "shutdown-joins-close"},

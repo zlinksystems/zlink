@@ -1055,19 +1055,24 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
             }
             return false;
         };
-        while (outbound_pending () && std::chrono::steady_clock::now () < deadline_at)
-            std::this_thread::sleep_for (std::chrono::milliseconds (50));
-        if (outbound_pending ()) {
-            force ();
-        } else {
-            for (const auto &service : state.hosted_services) {
-                auto *lifecycle = detail::lifecycle_of (service.get ());
-                if (lifecycle && !lifecycle->wait_for_accepted_callbacks_until (deadline_at)) {
-                    force ();
-                    break;
-                }
+        const auto accepted_work_settled = [&] {
+            bool pending = outbound_pending ();
+            while (pending && std::chrono::steady_clock::now () < deadline_at) {
+                std::this_thread::sleep_for (std::chrono::milliseconds (50));
+                pending = outbound_pending ();
             }
-        }
+            return !pending
+                   && std::ranges::all_of (state.hosted_services, [&] (const auto &service) {
+                          auto *lifecycle = detail::lifecycle_of (service.get ());
+                          return !lifecycle
+                                 || lifecycle->wait_for_accepted_callbacks_until (deadline_at);
+                      });
+        };
+        // A handler that ended while a later service was awaited may have sent
+        // work through a service the first pass had already checked. Admission is
+        // sealed, so no handler is left to do that once the first pass ends.
+        if (!accepted_work_settled () || !accepted_work_settled ())
+            force ();
     }
 
     if (std::holds_alternative<shutdown_completed_t> (result)) {
@@ -1092,7 +1097,9 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
                     spots_closed = false;
                     state.monitoring->diagnostics_logger.error (
                       "Host shutdown Spot teardown did not complete");
-                    break;
+                    // A failed callback leaves the other MeshNodes' Spots to close.
+                    if (deadline_expired ())
+                        break;
                 }
             }
         }

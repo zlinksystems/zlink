@@ -12,6 +12,7 @@
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/channels/channel_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/host/hosted_service_lifecycle.hpp"
 #include "runtime/timers/async_delay.hpp"
@@ -365,6 +366,7 @@ class shutdown_stage_probe_service_t final : public hosted_service_t,
   public:
     std::function<void ()> on_seal;
     std::function<bool (framework_runtime_state_t)> on_publish_descriptor;
+    std::function<bool (std::chrono::steady_clock::time_point)> on_wait_for_accepted_callbacks;
     std::function<bool (std::chrono::steady_clock::time_point)> on_drain_sessions;
 
     task_t<void> start (service_provider_t &) override { co_return; }
@@ -379,6 +381,12 @@ class shutdown_stage_probe_service_t final : public hosted_service_t,
     bool publish_descriptor_state (framework_runtime_state_t state) noexcept override
     {
         return on_publish_descriptor ? on_publish_descriptor (state) : true;
+    }
+
+    bool wait_for_accepted_callbacks_until (
+      std::chrono::steady_clock::time_point deadline) noexcept override
+    {
+        return on_wait_for_accepted_callbacks ? on_wait_for_accepted_callbacks (deadline) : true;
     }
 
     bool drain_sessions_until (std::chrono::steady_clock::time_point deadline) noexcept override
@@ -482,11 +490,14 @@ TEST (ZLinkFrameworkOpaqueStoreProviders,
     app.add_hosted_service (std::move (probe));
 
     std::jthread running ([&] { app.run (0, nullptr); });
+    // A failed assertion must stop the host before the thread above joins.
+    struct stop_on_exit_t
+    {
+        app_t &app;
+        ~stop_on_exit_t () { app.request_stop (); }
+    } guard{app};
     ASSERT_TRUE (wait_ready_with_manual_renewal (app));
     const auto terminal = app.shutdown (20ms).result_for (2s);
-    if (!terminal)
-        app.request_stop ();
-    running.join ();
     ASSERT_TRUE (terminal.has_value ());
     ASSERT_TRUE (*terminal);
     EXPECT_EQ (terminal->value ().outcome, termination_outcome_t::force_stopped);
@@ -542,9 +553,11 @@ TEST (ZLinkFrameworkOpaqueStoreProviders,
             }
         } guard{app, *probe};
         ASSERT_TRUE (wait_ready_with_manual_renewal (app));
-        auto shutdown = app.shutdown (100ms);
+        // Only the deadline hands the pending call off, so it must leave the
+        // shutdown thread time to enter the Store.
+        auto shutdown = app.shutdown (1s);
         ASSERT_EQ (entered.wait_for (2s), std::future_status::ready);
-        const auto terminal = shutdown.result_for (2s);
+        const auto terminal = shutdown.result_for (3s);
         ASSERT_TRUE (terminal.has_value ());
         ASSERT_TRUE (*terminal);
         EXPECT_EQ (terminal->value ().outcome, termination_outcome_t::force_stopped);
@@ -555,6 +568,67 @@ TEST (ZLinkFrameworkOpaqueStoreProviders,
         guard.release_on_exit = false;
         ASSERT_EQ (disposed.wait_for (2s), std::future_status::ready);
         EXPECT_EQ (probe->destroyed.load (), 1);
+    }
+}
+
+TEST (ZLinkFrameworkOpaqueStoreProviders, ShutdownAwaitsWorkSentThroughAnAlreadyCheckedService)
+{
+    auto app = app_t::create ();
+    int earlier_checks = 0;
+    bool sent = false;
+    bool settled = false;
+    bool settled_at_session_drain = false;
+    auto earlier = std::make_unique<shutdown_stage_probe_service_t> ();
+    earlier->on_wait_for_accepted_callbacks = [&] (std::chrono::steady_clock::time_point) {
+        ++earlier_checks;
+        settled = sent;
+        return true;
+    };
+    auto later = std::make_unique<shutdown_stage_probe_service_t> ();
+    later->on_wait_for_accepted_callbacks = [&] (std::chrono::steady_clock::time_point) {
+        // The accepted handler sends through the earlier service, then ends.
+        if (!sent) {
+            EXPECT_EQ (earlier_checks, 1);
+            sent = true;
+        }
+        return true;
+    };
+    later->on_drain_sessions = [&] (std::chrono::steady_clock::time_point) {
+        settled_at_session_drain = settled;
+        return true;
+    };
+    app.add_hosted_service (std::move (earlier));
+    app.add_hosted_service (std::move (later));
+    const auto terminal = app.shutdown (5s).result_for (6s);
+    ASSERT_TRUE (terminal.has_value ());
+    ASSERT_TRUE (*terminal);
+    EXPECT_TRUE (sent);
+    EXPECT_TRUE (settled_at_session_drain);
+    EXPECT_EQ (terminal->value ().outcome, termination_outcome_t::stopped);
+    EXPECT_EQ (terminal->value ().reason, termination_reason_t::none);
+}
+
+TEST (ZLinkFrameworkOpaqueStoreProviders, ShutdownKeepsWaitingWhenOutboundWorkReappears)
+{
+    // The pending count changes between any two reads, so a decision that reads
+    // it twice force-stops some of these hosts before their deadline.
+    for (int host = 0; host < 20; ++host) {
+        SCOPED_TRACE (host);
+        auto app = app_t::create ();
+        const auto pending =
+          detail::channel_runtime_t::from (app.advanced ().zlink ().message_bus ())
+            .outbound_pending_counter ();
+        std::jthread sender ([pending] (std::stop_token stop) {
+            while (!stop.stop_requested ()) {
+                pending->fetch_add (1);
+                pending->fetch_sub (1);
+            }
+        });
+        const auto terminal = app.shutdown (30s).result_for (40s);
+        ASSERT_TRUE (terminal.has_value ());
+        ASSERT_TRUE (*terminal);
+        EXPECT_EQ (terminal->value ().outcome, termination_outcome_t::stopped);
+        EXPECT_EQ (terminal->value ().reason, termination_reason_t::none);
     }
 }
 
