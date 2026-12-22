@@ -1561,6 +1561,8 @@ Source와 Session owner는 target 선택 결과나 timeout을 근거로 Location
 
 Aggregate에 참여한 record는 aggregate 기록([§8.3](#83-aggregate-기록과-이동-대상-목록의-저장-형식))이 `committed`이면 `aggregate.relocation.phase`가 아직 `prepared`여도 `Committed` 행으로 읽는다. Authority read([§6.1](#61-read와-cas))가 이 record를 `Found(currentRecord)`로 반환할 때 `aggregate.relocation`은 phase만 `committed`로 바꾸고 기록된 나머지 값(`target` 포함)을 그대로 내놓는다. 이 field를 생략하지 않는다.
 
+Aggregate 기록이 `aborted`이면 그 aggregate의 `aggregate.relocation`(`relocationId`가 marker의 `aggregateId`와 같은 것)도 marker와 함께 없는 것으로 읽는다. 이 marker를 지우는 변경은 같은 쓰기에서 이 relocation도 지운다.
+
 User Spot membership을 바꾸지 않는 Actor 이동은 `NewOwner` CAS 한 번으로 owner를 바꾼다.
 같은 target process에서 준비를 다시 하면 target 시도 번호와 준비 정보만 교체한다. 다른
 target으로 교체하지 않는다. 이전 시도는 owner를 바꿀 수 없다.
@@ -1726,7 +1728,9 @@ Page 분할은 저장 bytes만으로 정해서, 같은 목록은 어느 언어�
 새 `aggregateGeneration`을 쓴다. Commit 또는 abort 뒤 이 record들의 정리는 §8.1의 진행 정보
 제거 변경이 맡는다.
 
-**정리는 page와 participant 변경 record를 먼저, 목록 root를 그다음, aggregate 기록을 마지막에 지운다.** Batch
+**이 aggregate를 가리키는 authority record의 marker를 모두 지운 뒤에만 목록과 aggregate 기록을 지운다.** Marker가
+가리키는 기록이 먼저 없어지면 살아 있는 record를 읽을 수 없게 되기 때문이다. **정리는 page와 participant 변경
+record를 먼저, 목록 root를 그다음, aggregate 기록을 마지막에 지운다.** Batch
 key 상한 때문에 여러 batch로 나눌 수 있다. 읽는 쪽은 aggregate 기록이 `committed`·`aborted`인데 목록 root가
 없으면 정리가 끝난 것으로 보고, aggregate 기록이 `preparing`·`prepared`인데 root나 page가 없으면 손상된
 record로 처리한다.

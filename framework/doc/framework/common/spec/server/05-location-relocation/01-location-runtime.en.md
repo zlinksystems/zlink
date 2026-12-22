@@ -1763,6 +1763,8 @@ selection or a timeout.
 
 A record that participates in an aggregate is read as the `Committed` row when the aggregate record ([§8.3](#83-storage-format-of-aggregate-records-and-the-participant-inventory)) is `committed`, even if its `aggregate.relocation.phase` is still `prepared`. When an authority read ([§6.1](#61-read-and-cas)) returns this record as `Found(currentRecord)`, its `aggregate.relocation` carries phase `committed` and keeps every other recorded value, including `target`. The field is not omitted.
 
+If the aggregate record is `aborted`, that aggregate's `aggregate.relocation` (the one whose `relocationId` equals the marker's `aggregateId`) is read as absent, together with the marker. The change that removes this marker removes this relocation in the same write.
+
 An Actor move that doesn't change User Spot membership changes owner with a single
 `NewOwner` CAS. Re-preparing on the same target process only replaces the target attempt
 number and prep info — it doesn't swap in a different target. A previous attempt can't
@@ -1949,6 +1951,8 @@ of the same `(aggregateId, aggregateGeneration)` aren't rewritten with different
 content uses a new `aggregateGeneration`. Cleaning up these records after commit or abort is done
 by the progress-information removal change of §8.1.
 
+**The inventory and the aggregate record are deleted only after every authority record's marker for this aggregate
+has been removed.** If the record a marker points to disappears first, a live record can no longer be read.
 **Cleanup deletes the pages and participant change records first, the inventory root next, and the aggregate
 record last.** It can be split across batches because of the batch key limit. A reader that finds the
 aggregate record `committed` or `aborted` without an inventory root treats cleanup as finished, and one that
