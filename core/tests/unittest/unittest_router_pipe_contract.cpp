@@ -14,6 +14,7 @@
 #include "sockets/internal/dist.hpp"
 #include "sockets/internal/lb.hpp"
 #include "sockets/dealer/dealer.hpp"
+#include "sockets/router/router.hpp"
 #include "sockets/common/socket_runtime.hpp"
 
 #include <unity.h>
@@ -46,6 +47,92 @@ class session_termination_test_access_t
     static uint64_t out_generation (const pipe_t *pipe_)
     {
         return pipe_->_out_generation.load (std::memory_order_acquire);
+    }
+};
+
+class routing_socket_test_access_t
+{
+  public:
+    static void check_outbound_routes (routing_socket_base_t &router_,
+                                       const std::vector<pipe_t *> &pipes_)
+    {
+        std::vector<blob_t> ids;
+        for (unsigned int i = 0; i < 128; ++i) {
+            const unsigned char bytes[] = {'r', 0, static_cast<unsigned char> (i)};
+            ids.emplace_back (bytes, sizeof (bytes));
+        }
+        const unsigned char prefix[] = {'r', 0};
+        const unsigned char longer[] = {'r', 0, 0, 0};
+        const unsigned char different[] = {'r', 1, 0};
+        ids.emplace_back (prefix, sizeof (prefix));
+        ids.emplace_back (longer, sizeof (longer));
+        ids.emplace_back (different, sizeof (different));
+        ids.emplace_back ();
+
+        TEST_ASSERT_EQUAL_UINT (ids.size () + 2, pipes_.size ());
+        const routing_socket_base_t &const_router = router_;
+
+        for (size_t i = 0; i < ids.size (); ++i) {
+            TEST_ASSERT_FALSE (const_router.has_out_pipe (ids[i]));
+            TEST_ASSERT_NULL (router_.lookup_out_pipe (ids[i]));
+            router_.add_out_pipe (blob_t (ids[i].data (), ids[i].size ()), pipes_[i], false, 1);
+        }
+
+        for (size_t i = 0; i < ids.size (); ++i) {
+            blob_t key (ids[i].data (), ids[i].size ());
+            TEST_ASSERT_TRUE (const_router.has_out_pipe (key));
+            const routing_socket_base_t::out_pipe_t *route = const_router.lookup_out_pipe (key);
+            TEST_ASSERT_NOT_NULL (route);
+            TEST_ASSERT_EQUAL_PTR (pipes_[i], route->pipe);
+            TEST_ASSERT_EQUAL_PTR (route, router_.lookup_out_pipe (key));
+            TEST_ASSERT_TRUE (route->active);
+            TEST_ASSERT_FALSE (route->locally_initiated);
+            TEST_ASSERT_EQUAL_UINT32 (1, route->weight);
+        }
+        TEST_ASSERT_EQUAL_UINT (ids.size (), router_._out_pipes.size ());
+        TEST_ASSERT_EQUAL_UINT (ids.size (), router_._writable_weighted_out_pipes);
+
+        // Rehash invalidates iterators, but the reverse pipe index must still
+        // refer to the original nodes.
+        router_._out_pipes.rehash (router_._out_pipes.bucket_count () * 2);
+
+        for (size_t i = 0; i < ids.size (); i += 2) {
+            router_.erase_out_pipe (pipes_[i]);
+            TEST_ASSERT_FALSE (const_router.has_out_pipe (ids[i]));
+            TEST_ASSERT_NULL (const_router.lookup_out_pipe (ids[i]));
+        }
+        for (size_t i = 1; i < ids.size (); i += 2) {
+            const routing_socket_base_t::out_pipe_t *route = const_router.lookup_out_pipe (ids[i]);
+            TEST_ASSERT_NOT_NULL (route);
+            TEST_ASSERT_EQUAL_PTR (pipes_[i], route->pipe);
+        }
+
+        // Reconnect replaces an erased route with a fresh pipe and state.
+        pipe_t *const replacement = pipes_[ids.size ()];
+        router_.add_out_pipe (blob_t (ids[0].data (), ids[0].size ()), replacement, true, 42);
+        router_.erase_out_pipe (pipes_[0]);
+        const routing_socket_base_t::out_pipe_t *route = const_router.lookup_out_pipe (ids[0]);
+        TEST_ASSERT_NOT_NULL (route);
+        TEST_ASSERT_EQUAL_PTR (replacement, route->pipe);
+        TEST_ASSERT_TRUE (route->active);
+        TEST_ASSERT_TRUE (route->locally_initiated);
+        TEST_ASSERT_EQUAL_UINT32 (42, route->weight);
+        TEST_ASSERT_EQUAL_UINT (ids.size () / 2 + 1, router_._writable_weighted_out_pipes);
+
+        router_.erase_out_pipe (replacement);
+        TEST_ASSERT_NULL (const_router.lookup_out_pipe (ids[0]));
+
+        // Exercise teardown when a reverse index entry is absent.
+        TEST_ASSERT_EQUAL_UINT (1, router_._out_pipe_index.erase (pipes_[1]));
+        for (size_t i = 1; i < ids.size (); i += 2)
+            router_.erase_out_pipe (pipes_[i]);
+        for (size_t i = 0; i < ids.size (); ++i) {
+            TEST_ASSERT_FALSE (const_router.has_out_pipe (ids[i]));
+            TEST_ASSERT_NULL (const_router.lookup_out_pipe (ids[i]));
+        }
+        TEST_ASSERT_TRUE (router_._out_pipes.empty ());
+        TEST_ASSERT_TRUE (router_._out_pipe_index.empty ());
+        TEST_ASSERT_FALSE (router_.has_writable_weighted_out_pipes ());
     }
 };
 }
@@ -104,6 +191,40 @@ void process_socket_control_commands (void *socket_)
     size_t events_size = sizeof (events);
     TEST_ASSERT_SUCCESS_ERRNO (
       zlink_get_option (socket_, ZLINK_OPT_EVENTS, &events, &events_size));
+}
+
+void test_outbound_routing_id_table_contract ()
+{
+    void *router_handle = create_sync_socket (ZLINK_SOCKET_ROUTER);
+    zlink::routing_socket_base_t *const router =
+      static_cast<zlink::routing_socket_base_t *> (as_socket_handle (router_handle).socket);
+    void *owner_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
+    zlink::object_t *owner =
+      static_cast<zlink::object_t *> (as_socket_handle (owner_handle).socket);
+    zlink::object_t *parents[] = {owner, owner};
+    const uint64_t hwms[] = {1, 1};
+    const bool conflate[] = {false, false};
+
+    // Local pipe objects only: no socket connections, I/O or traffic.
+    pipe_cleanup_sink_t cleanup_sink;
+    std::vector<zlink::pipe_t *> pipes;
+    for (size_t i = 0; i < 67; ++i) {
+        zlink::pipe_t *pair[2];
+        TEST_ASSERT_SUCCESS_ERRNO (zlink::pipepair (parents, pair, hwms, conflate));
+        for (size_t j = 0; j < 2; ++j) {
+            pair[j]->set_event_sink (&cleanup_sink);
+            pipes.push_back (pair[j]);
+        }
+    }
+
+    zlink::routing_socket_test_access_t::check_outbound_routes (*router, pipes);
+
+    for (size_t i = 0; i < pipes.size (); ++i)
+        pipes[i]->terminate (false);
+    process_socket_control_commands (owner_handle);
+    TEST_ASSERT_EQUAL_INT (pipes.size (), cleanup_sink.terminated_count);
+    close_sync_socket (owner_handle);
+    close_sync_socket (router_handle);
 }
 
 void test_peer_control_does_not_complete_open_application_multipart ()
@@ -2733,6 +2854,7 @@ int main (int argc, char **argv)
     }
     if (argc != 1)
         return 1;
+    RUN_TEST (test_outbound_routing_id_table_contract);
     RUN_TEST (test_peer_control_does_not_complete_open_application_multipart);
     RUN_TEST (test_connection_guarded_write_rejects_stale_generation);
     RUN_TEST (test_peer_control_slots_reject_non_dealer_router_pipe);

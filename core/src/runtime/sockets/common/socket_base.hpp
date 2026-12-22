@@ -5,6 +5,7 @@
 
 #include <string>
 #include <map>
+#include <unordered_map>
 #include <stdarg.h>
 #include <atomic>
 #include <deque>
@@ -1712,6 +1713,9 @@ class transport_pair_owner_progress_scope_t
 
 class routing_socket_base_t : public socket_base_t
 {
+#ifdef ZLINK_BUILD_TESTS
+    friend class routing_socket_test_access_t;
+#endif
   protected:
     routing_socket_base_t (class ctx_t *parent_, uint32_t tid_, int sid_);
     ~routing_socket_base_t () ZLINK_OVERRIDE;
@@ -1757,10 +1761,31 @@ class routing_socket_base_t : public socket_base_t
     }
   protected:
     //  Outbound pipes indexed by the peer IDs.
-    typedef std::map<blob_t, out_pipe_t> out_pipes_t;
-    typedef std::map<pipe_t *, out_pipes_t::iterator> out_pipe_index_t;
+    struct blob_hash_t
+    {
+        size_t operator() (const blob_t &blob_) const
+        {
+            size_t hash = static_cast<size_t> (14695981039346656037ULL);
+            for (size_t i = 0; i < blob_.size (); ++i) {
+                hash ^= blob_.data ()[i];
+                hash *= static_cast<size_t> (1099511628211ULL);
+            }
+            return hash;
+        }
+    };
+    struct blob_equal_t
+    {
+        bool operator() (const blob_t &lhs_, const blob_t &rhs_) const
+        {
+            return lhs_.size () == rhs_.size ()
+                   && (lhs_.size () == 0 || memcmp (lhs_.data (), rhs_.data (), lhs_.size ()) == 0);
+        }
+    };
+    typedef std::unordered_map<blob_t, out_pipe_t, blob_hash_t, blob_equal_t> out_pipes_t;
+    typedef std::map<pipe_t *, std::pair<const blob_t *, out_pipe_t *>> out_pipe_index_t;
     typedef std::set<blob_t> submit_retry_local_rids_t;
     out_pipes_t _out_pipes;
+
   private:
     out_pipe_index_t _out_pipe_index;
     submit_retry_local_rids_t _submit_retry_local_rids;
