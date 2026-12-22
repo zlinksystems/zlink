@@ -381,8 +381,8 @@ public sealed class InMemoryLocationStoreTests
 
         var first = await CreateAuthorityAsync(store, OwnerA, "actor-1");
 
-        // Location runtime §6.1 requires Disabled on the creating node before
-        // releasing an ended Active Actor. This request carries no such policy.
+        // Location runtime §6.1 releases only a steady Ready Actor, and this
+        // payload is not one.
         time.Advance(LeaseTtl + TimeSpan.FromSeconds(1));
 
         var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>

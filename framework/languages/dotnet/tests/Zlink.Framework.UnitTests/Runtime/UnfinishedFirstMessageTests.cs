@@ -33,7 +33,8 @@ public sealed class UnfinishedFirstMessageTests
         var left = await world.ReadAuthorityAsync();
 
         await using var next = await world.StartAsync();
-        await next.AssertRefusedAsync("while-leased");
+        // This request goes to the killed host, which never answers.
+        await next.AssertRefusedAsync("while-leased", TimeSpan.FromSeconds(2));
         Assert.Equal(left.StoreVersion, (await world.ReadAuthorityAsync()).StoreVersion);
         await next.AdvanceAsync(next.Options.OwnerLeaseTtl);
         await next.AssertRefusedAsync("before-the-wait");
@@ -241,10 +242,7 @@ internal static class FirstMessageScenarios
             await host.Locations.Store.ReleaseEndedReservationAsync(
                 FirstMessageWorld.Key,
                 ready.StoreVersion,
-                new ZLinkCreationAuthorityRecovery(
-                    ready.Allocation.Descriptor,
-                    ready.Allocation.DescriptorLifecycleGeneration
-                )
+                forCreation: true
             )
         );
         Assert.Equal(ready.StoreVersion, (await world.ReadAuthorityAsync()).StoreVersion);
@@ -427,10 +425,13 @@ internal sealed class FirstMessageHost(ServiceProvider provider, FirstMessageSto
             .Timeout(timeout)
             .Async<FirstMessageReply>();
 
-    internal async Task AssertRefusedAsync(string marker)
+    /// <summary>
+    /// A deadline that ended first would leave the activation running behind the refusal.
+    /// </summary>
+    internal async Task AssertRefusedAsync(string marker, TimeSpan? timeout = null)
     {
         var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-            AskAsync(marker, TimeSpan.FromSeconds(2)).WaitAsync(TestTimeouts.Hang)
+            AskAsync(marker, timeout ?? TimeSpan.FromMinutes(10)).WaitAsync(TestTimeouts.Hang)
         );
         Assert.Contains(
             failure.Kind,

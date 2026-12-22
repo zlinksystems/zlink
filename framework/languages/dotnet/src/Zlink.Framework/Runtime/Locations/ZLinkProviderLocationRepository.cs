@@ -575,7 +575,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
                         await ReleaseEndedReservationAsync(
                                 key,
                                 row.Value.Version.Value,
-                                null,
+                                forCreation: false,
                                 cancellationToken,
                                 owner
                             )

@@ -203,19 +203,6 @@ internal sealed class ZLinkSpotRuntimeManager(
             ZLinkObjectReservation snapshot;
             while (true)
             {
-                ZLinkMeshNodeDescriptor? placementTarget = null;
-                async ValueTask<ZLinkMeshNodeDescriptor?> SelectTargetAsync() =>
-                    placementTarget ??= await resolver
-                        .SelectPlacementAsync(
-                            meshName,
-                            ZLinkPlacementObjectKind.UserSpot,
-                            stableType,
-                            source.Node,
-                            excluded,
-                            deadlineToken.Token
-                        )
-                        .ConfigureAwait(false);
-
                 var authority = await locationStore
                     .ReadAuthorityAsync(key, deadlineToken.Token)
                     .ConfigureAwait(false);
@@ -230,7 +217,6 @@ internal sealed class ZLinkSpotRuntimeManager(
                             requestedSpotId,
                             stableType,
                             observed.Snapshot,
-                            SelectTargetAsync,
                             deadlineAt,
                             deadlineToken.Token
                         )
@@ -238,7 +224,16 @@ internal sealed class ZLinkSpotRuntimeManager(
                     if (joined.HasValue)
                         return joined.Value;
                 }
-                var selectedTarget = await SelectTargetAsync().ConfigureAwait(false);
+                var selectedTarget = await resolver
+                    .SelectPlacementAsync(
+                        meshName,
+                        ZLinkPlacementObjectKind.UserSpot,
+                        stableType,
+                        source.Node,
+                        excluded,
+                        deadlineToken.Token
+                    )
+                    .ConfigureAwait(false);
                 if (selectedTarget is null)
                 {
                     if (
@@ -443,7 +438,6 @@ internal sealed class ZLinkSpotRuntimeManager(
         string spotId,
         string stableType,
         ZLinkAuthoritySnapshot current,
-        Func<ValueTask<ZLinkMeshNodeDescriptor?>> selectTarget,
         TimeSpan deadline,
         CancellationToken cancellationToken
     )
@@ -473,12 +467,11 @@ internal sealed class ZLinkSpotRuntimeManager(
             )
             {
                 var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId);
-                await ZLinkAuthorityCleanup
-                    .ReleaseEndedAuthorityForCreationAsync(
-                        _locationStore!,
+                await _locationStore!
+                    .ReleaseEndedReservationAsync(
                         key,
-                        current,
-                        selectTarget,
+                        current.StoreVersion,
+                        forCreation: true,
                         cancellationToken
                     )
                     .ConfigureAwait(false);

@@ -82,6 +82,7 @@
         <Compile Include="Runtime/ActorRecreateAfterLeaseLossTests.cs"/>
         <Compile Include="Runtime/CreationCommitSettlementTests.cs"/>
         <Compile Include="Runtime/UnfinishedFirstMessageTests.cs"/>
+        <Compile Include="Runtime/EndedOwnerRecreationTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.FailedSpotPublication.cs"/>
         <Compile Include="AssemblyInfo.cs"/>
         <Compile Include="Support/PerCallAllocation.cs"/>

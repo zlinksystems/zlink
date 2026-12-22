@@ -376,8 +376,10 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
-    [Fact]
-    public async Task EndedEmptyDisabledUserSpotGetOrCreateCreatesNewGeneration()
+    [Theory]
+    [InlineData(ZLinkObjectRelocationRegistration.DisabledPolicy)]
+    [InlineData(ZLinkObjectRelocationRegistration.RecreatePolicy)]
+    public async Task EndedEmptyUserSpotGetOrCreateCreatesNewGeneration(byte policy)
     {
         await using var fixture = await CreateReadyAuthorityFixtureAsync(
             "ended-empty-user",
@@ -390,7 +392,7 @@ public sealed partial class EntrySpotActorDispatchTests
             new ZLinkObjectRelocationRegistration(
                 typeof(EmptyUserSpot),
                 new ZLinkObjectPlacementOptions(),
-                ZLinkObjectRelocationRegistration.DisabledPolicy,
+                policy,
                 null,
                 null
             );
@@ -416,8 +418,7 @@ public sealed partial class EntrySpotActorDispatchTests
             "expired-ready-spot-owner",
             RoutingId.From("expired-ready-spot-node"),
             TimeSpan.FromSeconds(1),
-            userSpot: true,
-            userSpotRelocationPolicy: ZLinkObjectRelocationRegistration.RecreatePolicy
+            userSpot: true
         );
         try
         {
@@ -438,7 +439,7 @@ public sealed partial class EntrySpotActorDispatchTests
             var elapsed = Stopwatch.GetElapsedTime(started);
 
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
-            Assert.Equal($"User Spot '{fixture.ObjectId}' owner lease is not live.", error.Message);
+            Assert.Equal("The Location owner lease release wait has not elapsed.", error.Message);
             Assert.Equal(ZLinkRetryAdvice.RetryAfterStateChange, error.RetryAdvice);
             Assert.True(
                 elapsed < JoinDecisionBudget,
@@ -931,8 +932,7 @@ public sealed partial class EntrySpotActorDispatchTests
         RoutingId ownerNodeRid,
         TimeSpan leaseTtl,
         bool userSpot,
-        bool corruptExpiry = false,
-        byte? userSpotRelocationPolicy = null
+        bool corruptExpiry = false
     )
     {
         var time = new ManualTimeProvider();
@@ -949,20 +949,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     corruptStore = new(inner, ZLinkProviderLocationRepository.OwnerKey(ownerId))
                 : null,
             locationTimeProvider: time,
-            joinTimeProvider: time,
-            configureNode: registration =>
-            {
-                if (userSpotRelocationPolicy is { } targetPolicy)
-                {
-                    var stableType = typeof(EmptyUserSpot).FullName!;
-                    registration.SpotRelocations[stableType] = registration.SpotRelocations[
-                        stableType
-                    ] with
-                    {
-                        PolicyKind = targetPolicy,
-                    };
-                }
-            }
+            joinTimeProvider: time
         );
         try
         {

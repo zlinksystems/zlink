@@ -84,65 +84,6 @@ internal static class ZLinkAuthorityCleanup
         return await release(current, cancellationToken).ConfigureAwait(false);
     }
 
-    internal static async ValueTask ReleaseEndedAuthorityForCreationAsync(
-        IZLinkLocationRepository repository,
-        ZLinkAuthorityKey key,
-        ZLinkAuthoritySnapshot current,
-        Func<ValueTask<ZLinkMeshNodeDescriptor?>> selectTarget,
-        CancellationToken cancellationToken
-    )
-    {
-        ZLinkCreationAuthorityRecovery? creationTarget = null;
-        if (
-            current.Allocation.State == ZLinkPlacementAllocationState.Active
-            && !ZLinkActorAuthorityPayloadCodec.IsClosing(current)
-        )
-        {
-            if (await selectTarget().ConfigureAwait(false) is not { } target)
-                return;
-            creationTarget = new ZLinkCreationAuthorityRecovery(
-                new ZLinkMeshNodeDescriptorKey(target.MeshName, target.Rid),
-                target.LifecycleGeneration
-            );
-        }
-        await repository
-            .ReleaseEndedReservationAsync(
-                key,
-                current.StoreVersion,
-                creationTarget,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-    }
-
-    internal static void RequireDisabledCreationPolicy(
-        ZLinkAuthorityKey key,
-        ZLinkPlacementAllocation allocation,
-        ulong targetNodeLifecycleGeneration,
-        ZLinkMeshNodeDescriptor? target
-    )
-    {
-        if (
-            target is not null
-            && target.LifecycleGeneration == targetNodeLifecycleGeneration
-            && target.ObjectCapabilities.Any(capability =>
-                capability.ObjectKind == allocation.ObjectKind
-                && capability.StableType == allocation.StableType
-                && capability.Policy == ZLinkObjectMaintenancePolicyKind.Disabled
-            )
-        )
-            return;
-
-        throw new ZLinkFrameworkException(
-            ZLinkFrameworkErrorKind.Unavailable,
-            allocation.ObjectKind == ZLinkPlacementObjectKind.UserSpot
-            && ZLinkAuthorityKeyCodec.TryDecodeSpot(key, out var unavailableSpotId)
-                ? $"User Spot '{unavailableSpotId}' owner lease is not live."
-                : "Object owner lease is unavailable.",
-            ZLinkRetryAdvice.RetryAfterStateChange
-        );
-    }
-
     internal static string? RequireReclaimableAuthority(ZLinkAuthoritySnapshot snapshot) =>
         ZLinkActorAuthorityPayloadCodec.IsClosing(snapshot) ? null : RequireSteadyReady(snapshot);
 
