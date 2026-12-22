@@ -924,8 +924,8 @@ Framework layer alone under the same conditions. Otherwise `ratio` and `meets95P
 | Condition | When it is not met |
 |---|---|
 | Both queues were full: `load.inflight.mean` is at least 0.95 times the logical stream count for send and 1.0 times for request. `queueSaturation` records the values used | `QUEUE_NOT_SATURATED` |
-| Source and target of the Framework and binding measurements loaded the same Core file (SHA-256) | The cell becomes invalid: `FRAMEWORK_NOT_VALID` |
-| For .NET, source and target use the same GC mode in both measurements | The cell becomes invalid: `FRAMEWORK_NOT_VALID` |
+| Source and target of the Framework and binding measurements loaded the same Core file (SHA-256) | The cell status becomes `failed`: `FRAMEWORK_NOT_VALID` |
+| For .NET, source and target use the same GC mode in both measurements | The cell status becomes `failed`: `FRAMEWORK_NOT_VALID` |
 | The Framework cell is valid and baseline eligible | `FRAMEWORK_NOT_VALID`, `NOT_BASELINE_ELIGIBLE` |
 | Framework throughput and `load.inflight.mean` were recorded | `FRAMEWORK_RATE_MISSING`, `FRAMEWORK_INFLIGHT_MEAN_MISSING` |
 

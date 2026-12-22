@@ -960,8 +960,8 @@ target의 binding SHA-256이 다르면 측정을 시작하지 않는다. Binding
 | 조건 | 채우지 못하면 |
 |---|---|
 | 두 측정의 큐가 모두 찼다. `load.inflight.mean`이 send는 logical stream 수의 0.95배, request는 1.0배 이상이다. 판정 값은 `queueSaturation`에 남긴다 | `QUEUE_NOT_SATURATED` |
-| Framework와 binding의 source·target이 같은 Core 파일을 불러왔다(SHA-256) | 셀이 invalid가 되고 `FRAMEWORK_NOT_VALID` |
-| .NET은 source·target의 GC mode가 두 측정에서 같다 | 셀이 invalid가 되고 `FRAMEWORK_NOT_VALID` |
+| Framework와 binding의 source·target이 같은 Core 파일을 불러왔다(SHA-256) | 셀 상태가 `failed`가 되고 `FRAMEWORK_NOT_VALID` |
+| .NET은 source·target의 GC mode가 두 측정에서 같다 | 셀 상태가 `failed`가 되고 `FRAMEWORK_NOT_VALID` |
 | Framework 셀이 valid이고 baseline 자격이 있다 | `FRAMEWORK_NOT_VALID`, `NOT_BASELINE_ELIGIBLE` |
 | Framework의 처리량과 `load.inflight.mean`이 기록됐다 | `FRAMEWORK_RATE_MISSING`, `FRAMEWORK_INFLIGHT_MEAN_MISSING` |
 
