@@ -377,7 +377,17 @@ final class Comparison {
 
     /** Messages completely handled by one thread. */
     static final class Tally {
-        long handled;
+        // The slot has 64 bytes on both sides, so counts of two threads never share a cache line.
+        private static final int SLOT = 7;
+        private final long[] cells = new long[16];
+
+        void add() {
+            cells[SLOT]++;
+        }
+
+        long handled() {
+            return cells[SLOT];
+        }
     }
 
     /**
@@ -442,7 +452,7 @@ final class Comparison {
 
         Map<String, Object> settle(LongSupplier sendHwm, Context context) {
             if (acknowledge == null) return null;
-            long total = tallies.stream().mapToLong(tally -> tally.handled).sum();
+            long total = tallies.stream().mapToLong(Tally::handled).sum();
             if (total > expected)
                 throw new IllegalStateException(
                         "target validated more operations than source submitted");

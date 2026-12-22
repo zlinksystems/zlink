@@ -75,7 +75,7 @@ private fun serveOnReceiveThread(
                 control(socket, window, envelope)
             } else {
                 handler(envelope)
-                tally.handled++
+                tally.add()
             }
             result = window.settle(socket.options()::sendHwm, context)
         }
@@ -111,7 +111,7 @@ private fun serveWithWorkers(
         workers.launch {
             for (envelope in work) {
                 handler(envelope)
-                tally.handled++
+                tally.add()
                 free.send(envelope)
             }
         }

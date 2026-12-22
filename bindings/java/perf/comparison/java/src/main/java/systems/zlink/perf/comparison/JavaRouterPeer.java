@@ -74,7 +74,7 @@ final class JavaRouterPeer {
                     control(socket, window, envelope);
                 } else {
                     handler.handle(envelope);
-                    tally.handled++;
+                    tally.add();
                 }
                 var result = window.settle(socket.options()::sendHwm, context);
                 if (result != null) return result;
@@ -136,7 +136,7 @@ final class JavaRouterPeer {
             while (true) {
                 var envelope = work.take();
                 handler.handle(envelope);
-                tally.handled++;
+                tally.add();
                 free.add(envelope);
             }
         } catch (Throwable error) {
