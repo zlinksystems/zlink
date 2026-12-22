@@ -119,7 +119,14 @@ function validateRequest(request, runId, cellId, phase, streams, payload) {
     BigInt(sequence) > 0xffffffffffffffffn
   )
     throw new Error("invalid stream identity");
-  validateIdentity(identity(runId, cellId, phase, clientId, sequence), request);
+  if (
+    request.runId !== runId ||
+    request.cellId !== cellId ||
+    request.resetSeq !== (phase === "warmup" ? "0" : "1") ||
+    request.phase !== phase ||
+    request.correlationId !== `${cellId}/${phase}/${clientId}/${sequence}`
+  )
+    throw new Error("invalid request identity");
   if (
     request.payload !== payload ||
     !validTicks(request.sentTicks) ||

@@ -44,7 +44,7 @@ void run_peer (const std::string &mode, int size, const std::string &run, const 
     std::optional<barrier_t> barrier;
     zlink::received_t envelope;
     while (socket.recv (envelope) == 0) {
-        const auto received = ticks ();
+        const auto received = mode == "request" ? ticks () : 0;
         if (!envelope.is_single_part () || !envelope.routing_id ())
             throw std::runtime_error ("expected one routed part");
         const auto bytes = body (envelope.first_part ());
