@@ -125,10 +125,8 @@ public sealed class FrameworkDiagnosticLogTests
         );
     }
 
-    [Theory]
-    [InlineData(LogLevel.Information, 0)]
-    [InlineData(LogLevel.Debug, 5)]
-    public async Task Ordinary_actor_requests_log_only_at_debug(LogLevel minimum, int logged)
+    [Fact]
+    public async Task Ordinary_actor_requests_write_no_log()
     {
         const string mesh = "actor-request-log";
         var logger = new BlockingDiagnosticLogger<ZLinkFrameworkRuntime>(
@@ -137,7 +135,7 @@ public sealed class FrameworkDiagnosticLogTests
         );
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
-        builder.Logging.SetMinimumLevel(minimum);
+        builder.Logging.SetMinimumLevel(LogLevel.Information);
         builder.Logging.AddProvider(logger);
         builder.Services.AddZLinkFramework(options =>
         {
@@ -171,16 +169,10 @@ public sealed class FrameworkDiagnosticLogTests
             for (var request = 0; request < 5; request++)
                 await AskAsync();
 
+            // Records are delivered in order, so a log of the requests would come before this one.
+            host.Services.GetRequiredService<ZLinkFrameworkRuntime>().LogActorHandoff("marker");
             MessageFlowDeliveryTests.WaitForDelivery();
-            var entries = logger.Entries.Skip(before).ToArray();
-            Assert.DoesNotContain(entries, static entry => entry.Level >= LogLevel.Information);
-            // The same requests do reach the log at Debug, so the check above sees their path.
-            Assert.Equal(
-                logged,
-                entries.Count(static entry =>
-                    entry.Message.StartsWith("request_reply_direct ", StringComparison.Ordinal)
-                )
-            );
+            Assert.Equal("marker", Assert.Single(logger.Entries.Skip(before)).Message);
 
             async Task AskAsync() =>
                 Assert.Equal(
