@@ -165,13 +165,15 @@ internal static class NativeLibraryLoader
 
     private static IEnumerable<string> GetCandidates()
     {
-        // Publishing without a RID keeps the package's runtimes folder;
-        // publishing with a RID puts the same files next to the executable.
-        var baseDirs = GetBaseDirs().ToArray();
+        // Publishing without a RID keeps the package's runtimes folder. In every
+        // other layout the runtime knows where it put the app's native files:
+        // next to the executable or in a single-file extraction folder.
         var packageDir = Path.Combine("runtimes", GetRid(), "native");
-        return from dir in baseDirs
+        var runtimeDirs = AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") as string ?? "";
+        return from dir in GetBaseDirs()
                 .Select(baseDir => Path.Combine(baseDir, packageDir))
-                .Concat(baseDirs)
+                .Concat(runtimeDirs.Split(Path.PathSeparator,
+                    StringSplitOptions.RemoveEmptyEntries))
             from libName in GetLibNames()
             select Path.Combine(dir, libName);
     }
@@ -191,14 +193,6 @@ internal static class NativeLibraryLoader
         var entryBase = Path.GetDirectoryName(Assembly.GetEntryAssembly()?.Location);
         if (!string.IsNullOrEmpty(entryBase) && seen.Add(entryBase))
             yield return entryBase;
-
-        // A single-file app may extract its native files to a folder that only
-        // the runtime knows.
-        var nativeDirs = AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") as string;
-        foreach (var nativeDir in (nativeDirs ?? "").Split(Path.PathSeparator,
-                     StringSplitOptions.RemoveEmptyEntries))
-            if (seen.Add(nativeDir))
-                yield return nativeDir;
     }
 
     private static string GetRid()

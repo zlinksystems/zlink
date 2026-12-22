@@ -35,12 +35,13 @@ shape_args() { # <shape> -> ARGS
 }
 
 # The package cache is private to this run: the package under test has the version of a released one.
-cat > "$WORK/nuget.config" <<EOF
+# NuGet resolves these relative paths from the folder of this file.
+cat > "$WORK/nuget.config" <<'EOF'
 <configuration>
-  <config><add key="globalPackagesFolder" value="$WORK/packages" /></config>
+  <config><add key="globalPackagesFolder" value="packages" /></config>
   <packageSources>
     <clear />
-    <add key="local" value="$WORK/feed" />
+    <add key="local" value="feed" />
     <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
   </packageSources>
   <packageSourceMapping>
