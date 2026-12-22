@@ -46,7 +46,7 @@ export interface ZLinkRemoteBoundSessionRelayOptions {
   readonly diagnosticLease?: ZLinkDiagnosticLease;
   readonly currentOwner: () =>
     import('../locations/internal-location-contracts').ZLinkLocationOwnerToken | undefined;
-  readonly requestTimeoutMs?: number;
+  readonly requestTimeoutMs: number;
   readonly sessionRelocationSealTimeoutMs: number;
   readonly routeTransport: ZLinkActorRoutedJoinTransport;
   readonly streamBindingRuntime: () => ZLinkRemoteBoundSessionPort & ZLinkStreamActorLookupPort;

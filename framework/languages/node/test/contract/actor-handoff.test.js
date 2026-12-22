@@ -1831,8 +1831,10 @@ for (const configured of [false, true]) {
     const {
       DEFAULT_REQUEST_TIMEOUT_MS
     } = require('../../packages/framework/dist/contracts/Configuration/Registration');
-    const requestTimeoutMs = configured ? DEFAULT_REQUEST_TIMEOUT_MS / 2 : undefined;
-    const relayWindowMs = requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const relayWindowMs = configured ? DEFAULT_REQUEST_TIMEOUT_MS / 2 : DEFAULT_REQUEST_TIMEOUT_MS;
+    const { requestTimeoutMs } = framework.createFrameworkRegistration(
+      configured ? { requestTimeoutMs: relayWindowMs } : {}
+    );
     const clientTimeoutMs = 80;
     let entered;
     const admitted = new Promise((resolve) => {

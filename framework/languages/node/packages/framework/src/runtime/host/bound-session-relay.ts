@@ -24,7 +24,7 @@ export interface ZLinkBoundSessionRelayOptions {
   readonly diagnosticLease?: ZLinkRemoteBoundSessionRelayOptions['diagnosticLease'];
   readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
-  readonly requestTimeoutMs?: number;
+  readonly requestTimeoutMs: number;
   readonly sessionRelocationSealTimeoutMs: number;
   readonly routeTransport: ZLinkActorRoutedJoinTransport;
   readonly streamBindingRuntime: () => ZLinkBoundSessionResponsePort &

@@ -72,9 +72,10 @@ export function normalizeFrameworkRegistration(
     maintenanceWave: normalizeMaintenanceWave(options.maintenanceWave),
     messageSerializers: codecRegistry.registeredSerializers,
     codecs: codecRegistry.registration,
-    requestTimeoutMs: normalizeOptionalPositiveInteger(
+    requestTimeoutMs: normalizePositiveInteger(
       options.requestTimeoutMs,
-      'requestTimeoutMs'
+      'requestTimeoutMs',
+      DEFAULT_REQUEST_TIMEOUT_MS
     ),
     actorFactories: actorFactoriesFromSpotNodes(spotNodes),
     actorTransferTimeoutMs: normalizeOptionalPositiveInteger(

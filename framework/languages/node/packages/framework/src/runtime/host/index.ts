@@ -57,7 +57,6 @@ import {
   DEFAULT_ACTIVATION_CONCURRENCY_LIMIT,
   DEFAULT_HOST_CONTROL_TIMEOUT_MS
 } from '../../contracts/Configuration/InternalDefaults';
-import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
 import {
   ZLinkDispatchErrorSurface,
   ZLinkDispatchMessageKind,
@@ -508,7 +507,7 @@ export class ZLinkFrameworkRuntimeHost
       meshNode: (meshName) => this.spotNodeRuntime?.meshNode(meshName),
       completions: (meshName) => this.spotNodeRuntime?.meshCompletionTable(meshName),
       codecs: { serializers: options.registration.messageSerializers },
-      defaultRequestTimeoutMs: options.registration.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+      defaultRequestTimeoutMs: options.registration.requestTimeoutMs,
       dispatchErrors: this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink)
     });
     this.locationOwner = new ZLinkLocationRuntimeOwner({
@@ -2517,7 +2516,7 @@ export class ZLinkFrameworkRuntimeHost
       remoteDestroy: async (actor, signal) =>
         (await this.actorPlacement?.destroy(
           actor,
-          this.options.registration.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+          this.options.registration.requestTimeoutMs,
           async (meshName, fence) => {
             const node = this.spotNodeRuntime?.meshNode(meshName);
             if (node === undefined) {
@@ -3131,7 +3130,7 @@ export class ZLinkFrameworkRuntimeHost
         }
         return node.requestUserSpotClose(targetNodeRid, request, timeoutMs);
       },
-      defaultTimeoutMs: this.options.registration.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+      defaultTimeoutMs: this.options.registration.requestTimeoutMs,
       messageSerializers: this.options.registration.messageSerializers
     });
   }
