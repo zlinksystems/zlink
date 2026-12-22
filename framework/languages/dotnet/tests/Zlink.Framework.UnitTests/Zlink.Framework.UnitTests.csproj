@@ -250,6 +250,7 @@
         <Compile Include="Runtime/EnvelopeCodecTests.cs"/>
         <Compile Include="Runtime/ApplicationMetadataSizeTests.cs"/>
         <Compile Include="Runtime/ChannelHeaderGoldenConformanceTests.cs"/>
+        <Compile Include="Runtime/EnvelopeCodecWireParityTests.cs"/>
         <Compile Include="Runtime/EnvelopeCodecAllocationRegressionTests.cs"/>
         <Compile Include="Runtime/SinglePartRecordTests.cs"/>
         <Compile Include="Runtime/SinglePartStepCountTests.cs"/>

@@ -10,8 +10,6 @@ using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using ProtoChannelHeader = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelHeader;
-using ProtoChannelKind = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelKind;
-using ProtoFlowOrigin = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.FlowOrigin;
 using ProtoMetadataEntry = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.MetadataEntry;
 
 namespace Zlink.Framework.Runtime.Messaging;
@@ -395,22 +393,171 @@ internal static class ZLinkEnvelopeCodec
         );
         if (prefix is null && prepared is not null)
             prefix = prepared.Encode(header, contentType);
-        return new EncodedHeader(ToProto(header, contentType, flowId, flowOrigin, prefix), prefix);
+        return new EncodedHeader(header, contentType, flowId, flowOrigin, prefix);
     }
 
-    internal readonly struct EncodedHeader(ProtoChannelHeader protobuf, byte[]? prefix)
+    internal readonly struct EncodedHeader
     {
-        internal int Size => (prefix?.Length ?? 0) + protobuf.CalculateSize();
+        private readonly ZLinkEnvelopeHeader _header;
+        private readonly string _contentType;
+        private readonly string? _flowId;
+        private readonly ZLinkFlowOrigin? _flowOrigin;
+        private readonly string? _deadline;
+        private readonly byte[]? _prefix;
+        private readonly KeyValuePair<string, string>[]? _metadata;
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal EncodedHeader(
+            ZLinkEnvelopeHeader header,
+            string contentType,
+            string? flowId,
+            ZLinkFlowOrigin? flowOrigin,
+            byte[]? prefix
+        )
+        {
+            _header = header;
+            _contentType = contentType;
+            _flowId = flowId;
+            _flowOrigin = flowOrigin;
+            _deadline = header.DeadlineText ?? FormatHeaderDeadline(header.Deadline);
+            _prefix = prefix;
+            _metadata = header.Metadata is { Count: > 0 } metadata
+                ? metadata
+                    .OrderBy(static pair => pair.Key, ZLinkUtf8ByteComparer.Instance)
+                    .ToArray()
+                : null;
+            Size = 0;
+            var writer = new HeaderWriter();
+            Encode(ref writer);
+            Size = writer.Position;
+        }
+
+        internal int Size { get; }
+
         internal void WriteTo(Span<byte> destination)
         {
-            if (prefix is not null)
+            var writer = new HeaderWriter(destination);
+            Encode(ref writer);
+        }
+
+        private void Encode(ref HeaderWriter writer)
+        {
+            if (_prefix is null)
+                EncodeInitialFields(ref writer, _header, _contentType);
+            else
+                writer.WriteRaw(_prefix);
+            writer.WriteString(
+                ProtoChannelHeader.CorrelationIdFieldNumber,
+                _header.CorrelationId,
+                optional: true
+            );
+            writer.WriteString(ProtoChannelHeader.DeadlineFieldNumber, _deadline, optional: true);
+            writer.WriteString(
+                ProtoChannelHeader.ErrorCodeFieldNumber,
+                _header.ErrorCode,
+                optional: true
+            );
+            writer.WriteString(
+                ProtoChannelHeader.ErrorMessageFieldNumber,
+                _header.ErrorMessage,
+                optional: true
+            );
+            writer.WriteString(ProtoChannelHeader.FlowIdFieldNumber, _flowId, optional: true);
+            if (_flowOrigin is { } origin)
+                writer.WriteEnum(ProtoChannelHeader.FlowOriginFieldNumber, (int)origin);
+            writer.WriteString(
+                ProtoChannelHeader.SourceFieldNumber,
+                _header.Source,
+                optional: true
+            );
+            writer.WriteString(ProtoChannelHeader.TopicFieldNumber, _header.Topic, optional: true);
+            if (_metadata is not null)
+                foreach (var (key, value) in _metadata)
+                    writer.WriteEntry(key, value);
+        }
+    }
+
+    private static void EncodeInitialFields(
+        ref HeaderWriter writer,
+        ZLinkEnvelopeHeader header,
+        string contentType
+    )
+    {
+        if (header.Kind != 0)
+            writer.WriteEnum(ProtoChannelHeader.KindFieldNumber, (int)header.Kind);
+        ArgumentNullException.ThrowIfNull(header.ChannelName);
+        ArgumentNullException.ThrowIfNull(header.MessageName);
+        ArgumentNullException.ThrowIfNull(contentType);
+        writer.WriteString(ProtoChannelHeader.ChannelNameFieldNumber, header.ChannelName);
+        writer.WriteString(ProtoChannelHeader.MessageNameFieldNumber, header.MessageName);
+        writer.WriteString(ProtoChannelHeader.ContentTypeFieldNumber, contentType);
+    }
+
+    // With no destination, the same field sequence measures its encoded size.
+    private ref struct HeaderWriter(Span<byte> destination)
+    {
+        private readonly Span<byte> _destination = destination;
+        internal int Position { get; private set; }
+
+        internal void WriteRaw(ReadOnlySpan<byte> bytes)
+        {
+            if (!_destination.IsEmpty)
+                bytes.CopyTo(_destination[Position..]);
+            Position += bytes.Length;
+        }
+
+        internal void WriteEnum(int fieldNumber, int value)
+        {
+            WriteVarint((uint)(fieldNumber << 3));
+            WriteVarint(unchecked((ulong)(long)value));
+        }
+
+        internal void WriteString(int fieldNumber, string? value, bool optional = false)
+        {
+            if (value is null || (!optional && value.Length == 0))
+                return;
+            var byteCount = ZLinkMeshMetadataCodec.StrictUtf8.GetByteCount(value);
+            WriteLength(fieldNumber, byteCount);
+            if (!_destination.IsEmpty)
+                ZLinkMeshMetadataCodec.StrictUtf8.GetBytes(value, _destination[Position..]);
+            Position += byteCount;
+        }
+
+        internal void WriteEntry(string key, string value)
+        {
+            var entry = new HeaderWriter();
+            entry.WriteEntryBody(key, value);
+            WriteLength(ProtoChannelHeader.MetadataFieldNumber, entry.Position);
+            if (_destination.IsEmpty)
+                Position += entry.Position;
+            else
+                WriteEntryBody(key, value);
+        }
+
+        private void WriteEntryBody(string key, string value)
+        {
+            WriteString(ProtoMetadataEntry.KeyFieldNumber, key);
+            WriteString(ProtoMetadataEntry.ValueFieldNumber, value);
+        }
+
+        private void WriteLength(int fieldNumber, int length)
+        {
+            WriteVarint((uint)((fieldNumber << 3) | 2));
+            WriteVarint((uint)length);
+        }
+
+        private void WriteVarint(ulong value)
+        {
+            if (_destination.IsEmpty)
             {
-                prefix.AsSpan().CopyTo(destination);
-                destination = destination[prefix.Length..];
+                Position += CodedOutputStream.ComputeUInt64Size(value);
+                return;
             }
-            protobuf.WriteTo(destination);
+            while (value >= 0x80)
+            {
+                _destination[Position++] = (byte)((value & 0x7f) | 0x80);
+                value >>= 7;
+            }
+            _destination[Position++] = (byte)value;
         }
     }
 
@@ -452,7 +599,11 @@ internal static class ZLinkEnvelopeCodec
 
         internal byte[] Encode(ZLinkEnvelopeHeader header, string contentType)
         {
-            var bytes = FixedFields(header, contentType).ToByteArray();
+            var size = new HeaderWriter();
+            EncodeInitialFields(ref size, header, contentType);
+            var bytes = new byte[size.Position];
+            var writer = new HeaderWriter(bytes);
+            EncodeInitialFields(ref writer, header, contentType);
             Volatile.Write(
                 ref _entry,
                 new Entry(
@@ -594,21 +745,99 @@ internal static class ZLinkEnvelopeCodec
 
     internal static ZLinkEnvelopeHeader DecodeHeader(ReadOnlySpan<byte> bytes, bool validateFlow)
     {
-        ProtoChannelHeader proto;
+        var reader = new HeaderReader(bytes);
+        var kind = (ZLinkMessageKind)0;
+        var channelName = string.Empty;
+        var messageName = string.Empty;
+        var contentType = string.Empty;
+        string? correlationId = null;
+        string? deadline = null;
+        string? errorCode = null;
+        string? errorMessage = null;
+        string? flowId = null;
+        ZLinkFlowOrigin? flowOrigin = null;
+        string? source = null;
+        string? topic = null;
+        Dictionary<string, string>? metadata = null;
+        var metadataHasDuplicate = false;
         try
         {
-            proto = ProtoChannelHeader.Parser.ParseFrom(bytes);
+            while (!reader.End)
+            {
+                var tag = reader.ReadTag();
+                switch (tag)
+                {
+                    case ProtoChannelHeader.KindFieldNumber << 3:
+                        kind = (ZLinkMessageKind)reader.ReadEnum();
+                        break;
+                    case (ProtoChannelHeader.ChannelNameFieldNumber << 3) | 2:
+                        channelName = reader.ReadString();
+                        break;
+                    case (ProtoChannelHeader.MessageNameFieldNumber << 3) | 2:
+                        messageName = reader.ReadString();
+                        break;
+                    case (ProtoChannelHeader.ContentTypeFieldNumber << 3) | 2:
+                        contentType = reader.ReadString();
+                        break;
+                    case (ProtoChannelHeader.CorrelationIdFieldNumber << 3) | 2:
+                        correlationId = reader.ReadString();
+                        break;
+                    case (ProtoChannelHeader.DeadlineFieldNumber << 3) | 2:
+                        deadline = reader.ReadString();
+                        break;
+                    case (ProtoChannelHeader.ErrorCodeFieldNumber << 3) | 2:
+                        errorCode = reader.ReadString();
+                        break;
+                    case (ProtoChannelHeader.ErrorMessageFieldNumber << 3) | 2:
+                        errorMessage = reader.ReadString();
+                        break;
+                    case (ProtoChannelHeader.FlowIdFieldNumber << 3) | 2:
+                        flowId = reader.ReadString();
+                        break;
+                    case ProtoChannelHeader.FlowOriginFieldNumber << 3:
+                        flowOrigin = (ZLinkFlowOrigin)reader.ReadEnum();
+                        break;
+                    case (ProtoChannelHeader.SourceFieldNumber << 3) | 2:
+                        source = reader.ReadString();
+                        break;
+                    case (ProtoChannelHeader.TopicFieldNumber << 3) | 2:
+                        topic = reader.ReadString();
+                        break;
+                    case (ProtoChannelHeader.MetadataFieldNumber << 3) | 2:
+                        var (key, value) = ReadEntry(reader.ReadLengthDelimited());
+                        metadata ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                        if (!metadata.TryAdd(key, value))
+                            metadataHasDuplicate = true;
+                        break;
+                    default:
+                        reader.SkipField(tag);
+                        break;
+                }
+            }
         }
-        catch (Exception error)
-            when (error is Google.Protobuf.InvalidProtocolBufferException or ArgumentException)
+        catch (DecoderFallbackException error)
         {
-            throw new ZLinkEnvelopeProtocolException(
-                InvalidProtocolHeader(),
-                $"ZLink envelope header is invalid: {error.Message}"
-            );
+            throw InvalidWire(error.Message);
         }
 
-        var header = FromProto(proto, validateFlow, out var metadataHasDuplicate);
+        var header = new ZLinkEnvelopeHeader(
+            kind,
+            channelName,
+            messageName,
+            contentType,
+            correlationId,
+            null,
+            topic,
+            errorCode,
+            errorMessage,
+            source
+        )
+        {
+            DeadlineText = deadline,
+            FlowId = validateFlow ? flowId : null,
+            FlowOrigin = validateFlow ? flowOrigin : null,
+            Metadata = metadata,
+        };
         ValidateProtocolHeader(
             header,
             validateFlow,
@@ -618,99 +847,106 @@ internal static class ZLinkEnvelopeCodec
         return header;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ProtoChannelHeader FixedFields(ZLinkEnvelopeHeader header, string contentType) =>
-        new()
-        {
-            Kind = (ProtoChannelKind)(int)header.Kind,
-            ChannelName = header.ChannelName,
-            MessageName = header.MessageName,
-            ContentType = contentType,
-        };
-
-    private static ProtoChannelHeader ToProto(
-        ZLinkEnvelopeHeader header,
-        string contentType,
-        string? flowId,
-        ZLinkFlowOrigin? flowOrigin,
-        byte[]? prefix
-    )
+    private static (string Key, string Value) ReadEntry(ReadOnlySpan<byte> bytes)
     {
-        var proto = prefix is null ? FixedFields(header, contentType) : new ProtoChannelHeader();
-        if (header.CorrelationId is not null)
-            proto.CorrelationId = header.CorrelationId;
-        var deadline = header.DeadlineText ?? FormatHeaderDeadline(header.Deadline);
-        if (deadline is not null)
-            proto.Deadline = deadline;
-        if (header.ErrorCode is not null)
-            proto.ErrorCode = header.ErrorCode;
-        if (header.ErrorMessage is not null)
-            proto.ErrorMessage = header.ErrorMessage;
-        if (flowId is not null)
-            proto.FlowId = flowId;
-        if (flowOrigin is { } origin)
-            proto.FlowOrigin = (ProtoFlowOrigin)(int)origin;
-        if (header.Source is not null)
-            proto.Source = header.Source;
-        if (header.Topic is not null)
-            proto.Topic = header.Topic;
-        if (header.Metadata is { Count: > 0 } metadata)
-            WriteMetadata(proto, metadata);
-        return proto;
+        var reader = new HeaderReader(bytes);
+        var key = string.Empty;
+        var value = string.Empty;
+        while (!reader.End)
+        {
+            var tag = reader.ReadTag();
+            switch (tag)
+            {
+                case (ProtoMetadataEntry.KeyFieldNumber << 3) | 2:
+                    key = reader.ReadString();
+                    break;
+                case (ProtoMetadataEntry.ValueFieldNumber << 3) | 2:
+                    value = reader.ReadString();
+                    break;
+                default:
+                    reader.SkipField(tag);
+                    break;
+            }
+        }
+        return (key, value);
     }
 
-    private static void WriteMetadata(
-        ProtoChannelHeader header,
-        IReadOnlyDictionary<string, string> metadata
-    )
+    private static ZLinkEnvelopeProtocolException InvalidWire(string message) =>
+        new(InvalidProtocolHeader(), $"ZLink envelope header is invalid: {message}");
+
+    private ref struct HeaderReader(ReadOnlySpan<byte> bytes)
     {
-        foreach (
-            var (key, value) in metadata.OrderBy(
-                static pair => pair.Key,
-                ZLinkUtf8ByteComparer.Instance
-            )
-        )
-            header.Metadata.Add(new ProtoMetadataEntry { Key = key, Value = value });
-    }
+        private ReadOnlySpan<byte> _remaining = bytes;
+        internal bool End => _remaining.IsEmpty;
 
-    private static ZLinkEnvelopeHeader FromProto(
-        ProtoChannelHeader proto,
-        bool validateFlow,
-        out bool metadataHasDuplicate
-    )
-    {
-        var deadlineText = proto.HasDeadline ? proto.Deadline : null;
-
-        var metadata =
-            proto.Metadata.Count == 0
-                ? null
-                : new Dictionary<string, string>(proto.Metadata.Count, StringComparer.Ordinal);
-        metadataHasDuplicate = false;
-        if (metadata is not null)
-            foreach (var entry in proto.Metadata)
-                if (!metadata.TryAdd(entry.Key, entry.Value))
-                    metadataHasDuplicate = true;
-
-        var header = new ZLinkEnvelopeHeader(
-            (ZLinkMessageKind)(int)proto.Kind,
-            proto.ChannelName,
-            proto.MessageName,
-            proto.ContentType,
-            proto.HasCorrelationId ? proto.CorrelationId : null,
-            null,
-            proto.HasTopic ? proto.Topic : null,
-            proto.HasErrorCode ? proto.ErrorCode : null,
-            proto.HasErrorMessage ? proto.ErrorMessage : null,
-            proto.HasSource ? proto.Source : null
-        )
+        internal uint ReadTag()
         {
-            DeadlineText = deadlineText,
-            FlowId = validateFlow && proto.HasFlowId ? proto.FlowId : null,
-            FlowOrigin =
-                validateFlow && proto.HasFlowOrigin ? (ZLinkFlowOrigin)(int)proto.FlowOrigin : null,
-            Metadata = metadata,
-        };
-        return header;
+            var tag = ReadVarint();
+            if (tag > uint.MaxValue || (tag >> 3) == 0)
+                throw InvalidWire("Invalid protobuf field tag.");
+            return (uint)tag;
+        }
+
+        internal int ReadEnum() => unchecked((int)ReadVarint());
+
+        internal string ReadString() =>
+            ZLinkMeshMetadataCodec.StrictUtf8.GetString(ReadLengthDelimited());
+
+        internal ReadOnlySpan<byte> ReadLengthDelimited()
+        {
+            var length = ReadVarint();
+            if (length > int.MaxValue)
+                throw InvalidWire("Invalid protobuf field length.");
+            return ReadBytes((int)length);
+        }
+
+        internal void SkipField(uint tag)
+        {
+            switch (tag & 7)
+            {
+                case 0:
+                    ReadVarint();
+                    break;
+                case 1:
+                    ReadBytes(8);
+                    break;
+                case 2:
+                    ReadLengthDelimited();
+                    break;
+                case 5:
+                    ReadBytes(4);
+                    break;
+                default:
+                    throw InvalidWire("Invalid protobuf wire type.");
+            }
+        }
+
+        private ReadOnlySpan<byte> ReadBytes(int length)
+        {
+            if (length > _remaining.Length)
+                throw InvalidWire("Truncated protobuf field.");
+            var bytes = _remaining[..length];
+            _remaining = _remaining[length..];
+            return bytes;
+        }
+
+        private ulong ReadVarint()
+        {
+            ulong value = 0;
+            for (var shift = 0; shift < 64; shift += 7)
+            {
+                if (_remaining.IsEmpty)
+                    throw InvalidWire("Truncated protobuf varint.");
+                var next = _remaining[0];
+                _remaining = _remaining[1..];
+                if (shift == 63 && next > 1)
+                    throw InvalidWire("Malformed protobuf varint.");
+                value |= (ulong)(next & 0x7f) << shift;
+                if ((next & 0x80) == 0)
+                    return value;
+            }
+            throw InvalidWire("Malformed protobuf varint.");
+        }
     }
 
     private static DeadlineSecond? _deadlineSecond;
