@@ -24,8 +24,8 @@ thread_local offload_executor_t *offload_executor_t::_publishing_executor = null
 
 std::shared_ptr<shared_worker_budget_t> default_application_worker_budget ()
 {
-    static auto budget = std::make_shared<shared_worker_budget_t> (
-      default_channel_handler_worker_count ());
+    static auto budget =
+      std::make_shared<shared_worker_budget_t> (default_channel_handler_worker_count ());
     return budget;
 }
 
@@ -58,11 +58,10 @@ const offload_executor_t *offload_executor_t::current_worker_executor () noexcep
 
 #endif
 
-offload_executor_t::offload_executor_t (
-  std::size_t worker_count,
-  std::string thread_name,
-  std::size_t max_batch_parallelism,
-  std::shared_ptr<shared_worker_budget_t> shared_budget) :
+offload_executor_t::offload_executor_t (std::size_t worker_count,
+                                        std::string thread_name,
+                                        std::size_t max_batch_parallelism,
+                                        std::shared_ptr<shared_worker_budget_t> shared_budget) :
     offload_executor_t (worker_count == 0 ? 1 : worker_count,
                         worker_count == 0 ? 1 : worker_count,
                         std::chrono::milliseconds{0},
@@ -72,13 +71,12 @@ offload_executor_t::offload_executor_t (
 {
 }
 
-offload_executor_t::offload_executor_t (
-  std::size_t min_worker_count,
-  std::size_t max_worker_count,
-  std::chrono::milliseconds idle_timeout,
-  std::string thread_name,
-  std::size_t max_batch_parallelism,
-  std::shared_ptr<shared_worker_budget_t> shared_budget) :
+offload_executor_t::offload_executor_t (std::size_t min_worker_count,
+                                        std::size_t max_worker_count,
+                                        std::chrono::milliseconds idle_timeout,
+                                        std::string thread_name,
+                                        std::size_t max_batch_parallelism,
+                                        std::shared_ptr<shared_worker_budget_t> shared_budget) :
     _min_worker_count (min_worker_count),
     _max_worker_count (std::max (min_worker_count, max_worker_count)),
     _max_batch_parallelism (
@@ -328,10 +326,11 @@ offload_executor_t::retired_worker_joiner_t::~retired_worker_joiner_t ()
 }
 
 void offload_executor_t::start_worker_locked (
-  std::vector<std::shared_ptr<worker_t>> &retired_workers)
+  std::vector<std::shared_ptr<worker_t>> &retired_workers, bool budget_claimed)
 {
     take_retired_workers_locked (retired_workers);
     auto worker = std::make_shared<worker_t> ();
+    worker->budget_claimed = budget_claimed;
     auto *slot = worker.get ();
     worker->thread = std::thread ([this, slot] { worker_loop (*slot); });
     _workers.push_back (std::move (worker));
@@ -353,15 +352,13 @@ void offload_executor_t::maybe_start_non_role_worker_locked (
         claimed = true;
     }
     try {
-        start_worker_locked (retired_workers);
+        start_worker_locked (retired_workers, claimed);
     }
     catch (...) {
         if (claimed)
             _shared_budget->release ();
         throw;
     }
-    if (claimed)
-        ++_budget_claims;
 }
 
 // A returning worker leaves the running range. It no longer needs the mutex,
@@ -372,12 +369,12 @@ void offload_executor_t::retire_current_worker_locked ()
     const auto self = std::find_if (_workers.begin (), running, [] (const auto &worker) {
         return worker->thread.get_id () == std::this_thread::get_id ();
     });
+    const bool release_budget = _shared_budget && (*self)->budget_claimed;
+    (*self)->budget_claimed = false;
     std::iter_swap (self, running - 1);
     --_live_workers;
-    if (_shared_budget && _budget_claims > 0) {
-        --_budget_claims;
+    if (release_budget)
         _shared_budget->release ();
-    }
     _empty.notify_all ();
 }
 

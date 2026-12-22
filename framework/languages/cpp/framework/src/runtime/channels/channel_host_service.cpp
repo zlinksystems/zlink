@@ -105,8 +105,8 @@ class channel_host_service_t::server_loop_t
   public:
     friend struct manual_channel_server_test_access_t;
 
-    static std::unique_ptr<offload_executor_t> make_handler_executor (
-      zlink::context_t *core_context = nullptr)
+    static std::unique_ptr<offload_executor_t>
+    make_handler_executor (zlink::context_t *core_context = nullptr)
     {
         const auto workers = channel_handler_workers (core_context);
         return std::make_unique<offload_executor_t> (
@@ -694,8 +694,7 @@ class channel_host_service_t::subscriber_loop_t
         detail::apply_common_channel_socket_options (*_subscriber, _capability);
         fanout::apply_fanout_subscriptions (*_subscriber, _capability.subscription_topics);
         apply_runtime_connections ();
-        const auto hardware_workers =
-          channel_handler_workers (_context.get ());
+        const auto hardware_workers = channel_handler_workers (_context.get ());
         const auto max_handler_workers = std::max<std::size_t> (
           1, std::min<std::size_t> (hardware_workers, channel_handler_worker_limit));
         _handler_executor = std::make_unique<offload_executor_t> (

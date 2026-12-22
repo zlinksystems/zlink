@@ -192,6 +192,7 @@ class offload_executor_t
         std::optional<work_item_t> assignment;
         worker_t *previous_idle = nullptr;
         worker_t *next_idle = nullptr;
+        bool budget_claimed = false;
     };
     struct retired_worker_joiner_t
     {
@@ -211,9 +212,10 @@ class offload_executor_t
     void worker_loop (worker_t &worker);
     bool application_queue_empty_locked () const noexcept;
     void complete_work_locked ();
-    void start_worker_locked (std::vector<std::shared_ptr<worker_t>> &retired_workers);
-    void maybe_start_non_role_worker_locked (
-      std::vector<std::shared_ptr<worker_t>> &retired_workers);
+    void start_worker_locked (std::vector<std::shared_ptr<worker_t>> &retired_workers,
+                              bool budget_claimed = false);
+    void
+    maybe_start_non_role_worker_locked (std::vector<std::shared_ptr<worker_t>> &retired_workers);
     void retire_current_worker_locked ();
     void take_retired_workers_locked (std::vector<std::shared_ptr<worker_t>> &out);
 
@@ -228,7 +230,6 @@ class offload_executor_t
     std::size_t _max_worker_count = 1;
     std::size_t _max_batch_parallelism = 2;
     std::shared_ptr<shared_worker_budget_t> _shared_budget;
-    std::size_t _budget_claims = 0;
     std::chrono::milliseconds _idle_timeout{0};
     std::string _thread_name;
     bool _stopping = false;
