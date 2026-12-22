@@ -314,6 +314,8 @@ export class ZLinkChannelOutboundOperations {
         consumeAbandonedSubmission(submission);
         throw error;
       }
+      // An operation that has already ended (cancelled during submit) never starts below.
+      if (!operation.isPending()) consumeAbandonedSubmission(submission);
       const settled = (terminal = new ChannelRequestTerminal<TReply>(
         channelName,
         packetName,

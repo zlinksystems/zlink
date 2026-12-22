@@ -286,6 +286,35 @@ for (const result of [SubmitResult.Ok, SubmitResult.Backpressured]) {
   });
 }
 
+test('ClientServer request cancelled while it is submitted closes the late reply', async () => {
+  const controller = new AbortController();
+  const completion = deferred();
+  const reason = new Error('cancelled during submit');
+  const outbound = new ZLinkChannelOutboundOperations(
+    {
+      clientDealerForOutbound: () => ({
+        submitRequest: () => {
+          controller.abort(reason);
+          return {
+            result: SubmitResult.Backpressured,
+            reply: completion.promise,
+            admitted: Promise.resolve()
+          };
+        }
+      })
+    },
+    undefined,
+    { flowCreationEnabled: () => false, beginOutbound: () => undefined }
+  );
+  const call = outbound.requestResult('orders', 'Get', { key: 1 }, 10000, controller.signal);
+  await assert.rejects(call.pending);
+  const late = reply({ ok: true });
+  completion.resolve(late.parts);
+  await new Promise(setImmediate);
+  assert.equal(late.closes, 1);
+  assert.equal(outbound.pendingRequestCount('orders'), 0);
+});
+
 test('ClientServer backpressured request expires at its original deadline', async () => {
   const f = fixture(SubmitResult.Backpressured);
   const call = f.outbound.requestResult('orders', 'Get', { key: 1 }, 5);
