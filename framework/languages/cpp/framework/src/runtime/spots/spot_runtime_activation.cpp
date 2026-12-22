@@ -303,7 +303,7 @@ bool spot_node_runtime_t::close_all_spots (std::chrono::steady_clock::time_point
     if (!moves_closed || !*moves_closed)
         return false;
     std::vector<spot_id_t> spots;
-    std::vector<task_t<bool>> running_closes;
+    std::vector<std::pair<std::string, task_t<bool>>> running_closes;
     _state->lane
       .run ([&] {
           spots.reserve (_state->spot_contexts_by_id.size ());
@@ -316,7 +316,7 @@ bool spot_node_runtime_t::close_all_spots (std::chrono::steady_clock::time_point
               if (context._state->merge_into_running_close_core ([running] (result_t<bool> result) {
                       running->complete (std::move (result));
                   })) {
-                  running_closes.push_back (running->task ());
+                  running_closes.emplace_back (rid, running->task ());
                   continue;
               }
               if (context._state->closed || context._state->native_spot.expired ())
@@ -325,21 +325,28 @@ bool spot_node_runtime_t::close_all_spots (std::chrono::steady_clock::time_point
           }
       })
       .get ();
-    const auto wait_for_close = [&remaining, &cleanup_cancellation] (const task_t<bool> &closing) {
+    const auto wait_for_close = [this, &remaining, &cleanup_cancellation] (const auto &running) {
+        const auto &[spot_id, closing] = running;
         const auto result = closing.result_for (remaining ());
         // Host shutdown §14 observes accepted Close completion before local teardown.
         if (!result) {
             cleanup_cancellation.request_stop ();
             static_cast<void> (detail::task_result_access_t::read (closing));
+            return false;
         }
-        return result && result->value ();
+        // One failed Close leaves the others to finish before owner cleanup.
+        if (!*result) {
+            report_spot_close_diagnostic (_state, spot_id, "close_failed", result->exception ());
+            return false;
+        }
+        return result->value ();
     };
     // Every Spot enters its existing Close gate before the host observes the
     // shared deadline. Entry closing must precede owner and transport teardown.
-    for (auto &spot_id : spots)
-        running_closes.push_back (close_spot (std::move (spot_id),
-                                              spot_close_reason_t::host_shutdown, closing_deadline,
-                                              cleanup_cancellation.get_token ()));
+    for (const auto &spot_id : spots)
+        running_closes.emplace_back (
+          std::string (spot_id), close_spot (spot_id, spot_close_reason_t::host_shutdown,
+                                             closing_deadline, cleanup_cancellation.get_token ()));
     return static_cast<std::size_t> (std::ranges::count_if (running_closes, wait_for_close))
              == running_closes.size ()
            && active_user_spot_count () == 0;

@@ -330,7 +330,13 @@ void verify_writable_request_timeout_remains_deadline_exceeded ()
     auto pending = port.request (request_parts (), raw_request_capacity_timeout, {}, acceptance,
                                  caller_deadline);
     auto admitted = acceptance->task ();
-    assert (!admitted.await_ready ());
+    // Neither task may end before the caller's deadline. Read the task first and the clock
+    // second, so a deadline that passes in between does not count as an early end.
+    const auto ended_early = [caller_deadline] (const auto &task) {
+        const bool ended = task.await_ready ();
+        return ended && std::chrono::steady_clock::now () < caller_deadline;
+    };
+    assert (!ended_early (admitted));
     std::atomic_int terminal_count{0};
     zlink::framework::detail::observe_task_completion (pending, [&] (const auto &settled) {
         assert (!settled
@@ -338,7 +344,7 @@ void verify_writable_request_timeout_remains_deadline_exceeded ()
                      == zlink::framework::framework_error_kind_t::deadline_exceeded);
         terminal_count.fetch_add (1, std::memory_order_release);
     });
-    assert (!pending.await_ready ());
+    assert (!ended_early (pending));
     const auto deadline = std::chrono::steady_clock::now () + raw_route_fixture_timeout;
     while ((!pending.await_ready () || terminal_count.load (std::memory_order_acquire) == 0)
            && std::chrono::steady_clock::now () < deadline) {
