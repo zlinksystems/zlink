@@ -308,8 +308,8 @@ TEST (ChannelShutdownReplyTimeout, DrainWithPositiveDeadlineDeliversLiveClientRe
     const auto record_view = zlink::framework::runtime::protocol::decode_record (
       response.value (), zlink::framework::runtime::protocol::record_kind_t::channel);
     const auto reply_header =
-      zlink::framework::runtime::messaging::envelope_codec_t{}.decode_header (
-        record_view.head, false);
+      zlink::framework::runtime::messaging::envelope_codec_t{}.decode_header (record_view.head,
+                                                                              false);
     ASSERT_TRUE (reply_header);
     EXPECT_EQ (zlink::framework::runtime::messaging::message_kind_t::response,
                reply_header.value ().kind);
