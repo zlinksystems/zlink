@@ -29,10 +29,6 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         {
             message = rented;
         }
-        else if (TryRentShared(s_sharedReceivePool, ref s_sharedReceiveCount, out rented))
-        {
-            message = rented;
-        }
         else
         {
             message = new Message(false);
@@ -63,25 +59,24 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         if (_poolState != PoolState.Owned)
         {
             _poolState = PoolState.Returned;
-            if (TryReturn(ref t_receivePool, this)
-                || TryReturnShared(s_sharedReceivePool, ref s_sharedReceiveCount,
-                    SharedReceivePoolCapacity, this))
-            {
+            if (TryReturn(ref t_receivePool, this))
                 return;
-            }
-        }
-        else
-        {
-            _storage = null;
-            if (TryReturn(ref t_storagePool, storage)
-                || TryReturnShared(s_sharedStoragePool, ref s_sharedStorageCount,
-                    SharedStoragePoolCapacity, storage))
-            {
-                return;
-            }
         }
 
         _storage = null;
+        if (
+            TryReturn(ref t_storagePool, storage)
+            || TryReturnShared(
+                s_sharedStoragePool,
+                ref s_sharedStorageCount,
+                SharedStoragePoolCapacity,
+                storage
+            )
+        )
+        {
+            return;
+        }
+
         storage.Release();
         GC.SuppressFinalize(storage);
     }
@@ -95,8 +90,8 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         return true;
     }
 
-    private static bool TryRentShared<T>(
-        ConcurrentQueue<T> pool, ref int count, out T entry) where T : class
+    private static bool TryRentShared<T>(ConcurrentQueue<T> pool, ref int count, out T entry)
+        where T : class
     {
         if (pool.TryDequeue(out entry!))
         {
@@ -108,7 +103,11 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     }
 
     private static bool TryReturnShared<T>(
-        ConcurrentQueue<T> pool, ref int count, int capacity, T entry)
+        ConcurrentQueue<T> pool,
+        ref int count,
+        int capacity,
+        T entry
+    )
         where T : class
     {
         if (Volatile.Read(ref count) >= capacity)

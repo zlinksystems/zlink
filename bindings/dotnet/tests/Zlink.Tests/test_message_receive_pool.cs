@@ -1,3 +1,4 @@
+using System.Reflection;
 using Xunit;
 
 namespace Systems.Zlink.Tests;
@@ -74,14 +75,21 @@ public sealed class test_message_receive_pool
         subscriber.Connect(endpoint);
         subscriber.SetSubscription(string.Empty);
         var subscription = new SubscriptionEvent();
-        Assert.True(CoreTestSupport.WaitUntil(
-            () => publisher.ReceiveSubscriptionEvent(subscription, RecvFlags.DontWait),
-            ReceiveTimeoutMs));
+        Assert.True(
+            CoreTestSupport.WaitUntil(
+                () => publisher.ReceiveSubscriptionEvent(subscription, RecvFlags.DontWait),
+                ReceiveTimeoutMs
+            )
+        );
 
         using var first = new TopicMessage();
         CoreTestSupport.PublishWithRetry(publisher, "first", "one"u8, ReceiveTimeoutMs);
-        Assert.True(CoreTestSupport.WaitUntil(
-            () => subscriber.Subscribe(first, RecvFlags.DontWait), ReceiveTimeoutMs));
+        Assert.True(
+            CoreTestSupport.WaitUntil(
+                () => subscriber.Subscribe(first, RecvFlags.DontWait),
+                ReceiveTimeoutMs
+            )
+        );
         first.SinglePartOrThrow().Dispose();
         if (reuse)
             first.ReleaseForReuse();
@@ -92,15 +100,23 @@ public sealed class test_message_receive_pool
 
         using var second = reuse ? first : new TopicMessage();
         CoreTestSupport.PublishWithRetry(publisher, "second", "two"u8, ReceiveTimeoutMs);
-        Assert.True(CoreTestSupport.WaitUntil(
-            () => subscriber.Subscribe(second, RecvFlags.DontWait), ReceiveTimeoutMs));
+        Assert.True(
+            CoreTestSupport.WaitUntil(
+                () => subscriber.Subscribe(second, RecvFlags.DontWait),
+                ReceiveTimeoutMs
+            )
+        );
         Assert.Equal("second", second.Topic);
         Assert.Equal("two", second.SinglePartOrThrow().GetString());
 
         using var third = new TopicMessage();
         CoreTestSupport.PublishWithRetry(publisher, "third", "three"u8, ReceiveTimeoutMs);
-        Assert.True(CoreTestSupport.WaitUntil(
-            () => subscriber.Subscribe(third, RecvFlags.DontWait), ReceiveTimeoutMs));
+        Assert.True(
+            CoreTestSupport.WaitUntil(
+                () => subscriber.Subscribe(third, RecvFlags.DontWait),
+                ReceiveTimeoutMs
+            )
+        );
         Assert.NotSame(second.SinglePartOrThrow(), third.SinglePartOrThrow());
         Assert.Equal("two", second.SinglePartOrThrow().GetString());
         Assert.Equal("three", third.SinglePartOrThrow().GetString());
@@ -126,20 +142,30 @@ public sealed class test_message_receive_pool
         IReadOnlyList<Message> Exchange(string text)
         {
             using var payload = Message.From(text);
-            var pending = dealer.Request().Message(payload)
-                .Timeout(TimeSpan.FromMilliseconds(ReceiveTimeoutMs)).Async().Reply;
+            var pending = dealer
+                .Request()
+                .Message(payload)
+                .Timeout(TimeSpan.FromMilliseconds(ReceiveTimeoutMs))
+                .Async()
+                .Reply;
             Assert.True(router.Recv(request));
             using var response = Message.From(text);
-            var operation = router.Reply(request.RoutingId!.Value, request.ReplyToken!)
+            var operation = router
+                .Reply(request.RoutingId!.Value, request.ReplyToken!)
                 .Message(response);
             for (var index = 1; index < count; index++)
                 operation.Message(response);
             operation.Submit();
-            Assert.True(CoreTestSupport.WaitUntil(() =>
-            {
-                poller.Wait(events, TimeSpan.Zero);
-                return pending.IsCompleted;
-            }, ReceiveTimeoutMs));
+            Assert.True(
+                CoreTestSupport.WaitUntil(
+                    () =>
+                    {
+                        poller.Wait(events, TimeSpan.Zero);
+                        return pending.IsCompleted;
+                    },
+                    ReceiveTimeoutMs
+                )
+            );
             return pending.GetAwaiter().GetResult();
         }
 
@@ -164,27 +190,30 @@ public sealed class test_message_receive_pool
     }
 
     [Fact]
-    public void cross_thread_dispose_reuses_messages_via_shared_pool()
+    public void cross_thread_dispose_reuses_storage_but_not_messages()
     {
         const int count = 512;
-        int reusedCount = 0;
+        var storageField = typeof(Message).GetField(
+            "_storage",
+            BindingFlags.Instance | BindingFlags.NonPublic
+        )!;
+        var firstBatch = new Message[count];
+        var firstStorages = new object[count];
+        var secondBatch = new Message[count];
+        var secondStorages = new object[count];
         Exception? failure = null;
 
         var threadA = new Thread(() =>
         {
             try
             {
-                var firstBatch = new Message[count];
-                var firstSet = new HashSet<Message>(ReferenceEqualityComparer.Instance);
                 for (var i = 0; i < count; i++)
                 {
                     var msg = Message.RentForNativeReceive();
                     firstBatch[i] = msg;
-                    firstSet.Add(msg);
+                    firstStorages[i] = storageField.GetValue(msg)!;
                 }
 
-                // Hand off all messages to another thread to dispose (producer/consumer pattern).
-                // Prime thread B's L1 pool so the steady-state handoff spills to L2.
                 var threadB = new Thread(() =>
                 {
                     var primer = new Message[256];
@@ -199,13 +228,11 @@ public sealed class test_message_receive_pool
                 threadB.Start();
                 threadB.Join();
 
-                var secondBatch = new Message[count];
                 for (var i = 0; i < count; i++)
                 {
                     var msg = Message.RentForNativeReceive();
                     secondBatch[i] = msg;
-                    if (firstSet.Contains(msg))
-                        reusedCount++;
+                    secondStorages[i] = storageField.GetValue(msg)!;
                 }
 
                 for (var i = 0; i < count; i++)
@@ -220,7 +247,10 @@ public sealed class test_message_receive_pool
         threadA.Join();
 
         Assert.Null(failure);
-        Assert.True(reusedCount > (int)(count * 0.95),
-            $"Expected >95% cross-thread Message reuse via L2 pool, got {reusedCount}/{count}.");
+        Assert.All(secondBatch, message => Assert.DoesNotContain(message, firstBatch));
+        Assert.True(
+            secondStorages.Intersect(firstStorages, ReferenceEqualityComparer.Instance).Any(),
+            "Expected cross-thread disposal to return NativeStorage to the shared storage pool."
+        );
     }
 }

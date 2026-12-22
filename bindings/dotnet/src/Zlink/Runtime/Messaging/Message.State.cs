@@ -10,14 +10,14 @@ namespace Systems.Zlink;
 public sealed unsafe partial class Message
 {
     private const int PoolCapacity = 256;
-    private const int SharedReceivePoolCapacity = 2048;
     private const int SharedStoragePoolCapacity = 2048;
 
-    [ThreadStatic] private static Stack<Message>? t_receivePool;
-    [ThreadStatic] private static Stack<NativeStorage>? t_storagePool;
+    [ThreadStatic]
+    private static Stack<Message>? t_receivePool;
 
-    private static readonly ConcurrentQueue<Message> s_sharedReceivePool = new();
-    private static int s_sharedReceiveCount;
+    [ThreadStatic]
+    private static Stack<NativeStorage>? t_storagePool;
+
     private static readonly ConcurrentQueue<NativeStorage> s_sharedStoragePool = new();
     private static int s_sharedStorageCount;
 
@@ -30,7 +30,7 @@ public sealed unsafe partial class Message
         Owned,
         Rented,
         Held,
-        Returned
+        Returned,
     }
 
     internal Message(bool init)
@@ -43,8 +43,8 @@ public sealed unsafe partial class Message
     // Its finalizer is registered once, when the storage enters service.
     private sealed class NativeStorage
     {
-        internal ZlinkMsg* Header = (ZlinkMsg*)NativeMemory.AlignedAlloc(
-            (nuint)sizeof(ZlinkMsg), (nuint)IntPtr.Size);
+        internal ZlinkMsg* Header = (ZlinkMsg*)
+            NativeMemory.AlignedAlloc((nuint)sizeof(ZlinkMsg), (nuint)IntPtr.Size);
         internal bool IsValid;
 
         internal NativeStorage() => *Header = default;
