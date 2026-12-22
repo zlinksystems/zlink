@@ -4,8 +4,9 @@ set -euo pipefail
 
 container=${1:?Usage: failover.sh POSTGRES_CONTAINER TEST_BINARY}
 test_binary=${2:?Usage: failover.sh POSTGRES_CONTAINER TEST_BINARY}
-primary_port=5433
-standby_port=5434
+# The test-postgres action publishes these two container ports for a failover pair.
+primary_port=35432
+standby_port=35433
 replica_name=failover_standby
 
 run_db() { docker exec -u postgres "$container" "$@"; }
@@ -27,12 +28,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-server=$(docker inspect "$container" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
-gateway=$(docker inspect "$container" --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}')
+# Connect through the published ports: Docker Desktop does not route the container address to the host.
+published() { docker port "$container" "$1/tcp" | head -n 1; }
+primary_address=$(published "$primary_port")
+standby_address=$(published "$standby_port")
 password=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
 run_db sh -c 'printf "%s\n" "$1" > "$2"' sh "$password" "$data/password"
 run_db initdb -D "$primary_data" -A scram-sha-256 --auth-local=trust --pwfile="$data/password"
-run_db sh -c 'printf "\nhost all all %s/32 scram-sha-256\n" "$1" >> "$2/pg_hba.conf"' sh "$gateway" "$primary_data"
+run_db sh -c 'printf "\nhost all all all scram-sha-256\n" >> "$1/pg_hba.conf"' sh "$primary_data"
 run_db pg_ctl -D "$primary_data" -l "$data/primary.log" -o "-p $primary_port -c listen_addresses=*" -w start
 run_db pg_basebackup -R -d "host=127.0.0.1 port=$primary_port user=postgres password=$password application_name=$replica_name" -D "$standby_data"
 run_db pg_ctl -D "$standby_data" -l "$data/standby.log" -o "-p $standby_port -c listen_addresses=*" -w start
@@ -61,8 +64,8 @@ commit_waits_for_replica() {
 }
 wait_until replica_is_synchronous
 
-export ZLINK_POSTGRESQL_PRIMARY_CONNECTION_STRING="host=$server port=$primary_port dbname=postgres user=postgres password=$password"
-export ZLINK_POSTGRESQL_STANDBY_CONNECTION_STRING="host=$server port=$standby_port dbname=postgres user=postgres password=$password"
+export ZLINK_POSTGRESQL_PRIMARY_CONNECTION_STRING="host=${primary_address%:*} port=${primary_address##*:} dbname=postgres user=postgres password=$password"
+export ZLINK_POSTGRESQL_STANDBY_CONNECTION_STRING="host=${standby_address%:*} port=${standby_address##*:} dbname=postgres user=postgres password=$password"
 export ZLINK_POSTGRESQL_FAILOVER_TEST=1
 export ZLINK_POSTGRESQL_FAILOVER_CONTROL_DIR=$control
 "$test_binary" --gtest_filter='PostgreSqlFailover.SynchronousCommitAndPromotion' &
