@@ -127,22 +127,25 @@ another Spot's processing.
 Priority: `P0`
 
 If a Ready owner terminates, the Framework does not automatically pick another node as the new owner
-or create a new incarnation of the same ID. A new incarnation is created only when a call that
-states creation intent arrives (an Instance-intent message or an explicit create).
+or create a new incarnation of the same ID. A new incarnation is created only when a
+message with Instance intent arrives.
 
-**Verification question:** After the previous owner terminates, do both single and concurrent
-requests each end in bounded `Unavailable` without running on another owner?
+**Verification question:** After the previous owner terminates, do single and concurrent requests
+without Instance intent each end in bounded `Unavailable` without running on another owner? Is a request with
+Instance intent processed in a new incarnation after the release?
 
 - Starting condition: The Spot is Ready on owner A, and domain state is stored in the external
   store. Another node, B, provides the same type but is not this Spot's owner.
 - Procedure: Crash A and wait until public liveness/owner-lease status becomes invalid. In fresh
   fixtures, send one single-caller request and then two concurrent requests from separate callers, all without
-  Instance intent. After the release wait, send one request with Instance intent.
+  Instance intent. Then send a request with Instance intent. The release wait starts when the releasing
+  node first reads the lease as invalid, so while the result is `Unavailable`, send a new request until that time
+  has passed.
   Whether the Location Store authority record is automatically deleted is not judged in this
   scenario.
 - Verification: The single request and both concurrent requests without Instance intent each end exactly once in
   `Unavailable`. Neither A nor B has handler/factory evidence for those operation IDs, and the Framework does not
-  automatically create a new generation. The request with Instance intent is processed once in a new
+  automatically create a new generation. The successful request with Instance intent is processed once in a new
   `ObjectGeneration` after the [Location runtime §6.1](../spec/server/05-location-relocation/01-location-runtime.en.md#61-read-and-cas) release,
   without the previous incarnation's state. The result is the same for every relocation policy. Explicit recreate and rebind are confirmed
   separately in `IS-E2E-08` and application recovery scenarios.

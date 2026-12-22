@@ -108,21 +108,22 @@ One-way send의 성공은 Framework가 message를 전송 경로에 수락했다�
 우선순위: `P0`
 
 Ready owner가 종료되면 Framework는 다른 node를 새 owner로 선택하거나 같은 ID의 새 incarnation을 자동으로
-만들지 않는다. 새 incarnation은 생성 의사를 밝힌 호출(Instance intent message, 명시적 create)이 왔을 때만 만든다.
+만들지 않는다. 새 incarnation은 Instance intent가 있는 message가 왔을 때만 만든다.
 
-**검증 질문:** 이전 owner 종료 뒤 single·concurrent request가 각각 bounded `Unavailable`로 끝나고 다른
-owner에서 실행되지 않는가.
+**검증 질문:** 이전 owner 종료 뒤 Instance intent가 없는 single·concurrent request가 각각 bounded `Unavailable`로 끝나고
+다른 owner에서 실행되지 않는가. Instance intent가 있는 request는 해제 뒤 새 incarnation에서 처리되는가.
 
 - 시작 조건: Spot이 owner A에서 Ready이고 domain state는 external store에 저장되어 있다. 다른 node B는
   같은 type을 제공하지만 이 Spot의 owner가 아니다.
 - 절차: A를 crash하고 public liveness·owner lease 상태가 invalid가 된 뒤 fresh fixture에서 Instance intent가 없는
-  single caller request와 두 caller의 concurrent requests를 각각 보낸다. 해제 대기가 지난 뒤 Instance intent가 있는
-  request를 하나 보낸다. Location Store authority record가 자동으로
+  single caller request와 두 caller의 concurrent requests를 각각 보낸다. 그다음 Instance intent가 있는 request를
+  보낸다. 해제 대기는 해제하는 node가 무효를 처음 읽은 때부터 세므로, 그 시간이 지날 때까지 `Unavailable`이면 새
+  request로 다시 보낸다. Location Store authority record가 자동으로
   삭제되는지는 이 scenario의 판정 대상이 아니다.
 - 검증: Instance intent가 없는 single request와 두 concurrent requests는 각각 `Unavailable`로 한 번 끝난다. A와 B 어느 쪽에도
   그 operation ID의 handler·factory evidence가 없고 Framework가 자동으로 새 generation을 만들지
-  않는다. Instance intent가 있는 request는 [Location runtime §6.1](../spec/server/05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의
-  해제 뒤 새 `ObjectGeneration`에서 한 번 처리되고, 이전 incarnation의 state는 이어받지 않는다. Type의 relocation
+  않는다. Instance intent가 있는 request 가운데 성공한 것은
+  [Location runtime §6.1](../spec/server/05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의 해제 뒤 새 `ObjectGeneration`에서 한 번 처리되고, 이전 incarnation의 state는 이어받지 않는다. Type의 relocation
   정책이 달라도 결과가 같다. 명시적 recreate와 rebind는 `IS-E2E-08`과 Application 복구 시나리오에서 별도로 확인한다.
 - 계약 근거: [Failure와 failover](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md)
 

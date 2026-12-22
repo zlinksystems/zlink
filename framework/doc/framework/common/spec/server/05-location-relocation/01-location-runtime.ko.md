@@ -912,8 +912,7 @@ Downgrade나 이전 버전 host 추가 전에는 보존을 끄고 기존 `T` 보
   - Authority가 같은 incarnation이지만 무효가 된 자기 옛 token을 가리키면, 애플리케이션의 생성
     호출 없이 이 정리가 §6.1의 해제를 시작한다. 그 token의 무효를 처음 관찰한 뒤 `3·margin`을
     기다리고, authority `StoreVersion`·owner lease 무효·descriptor·수용 공간을 한 batch의 조건으로
-    검사해 authority와 수용 공간을 해제한다. 새 incarnation을 만들지 않으므로 생성 경로의 type
-    relocation 정책 조건은 적용하지 않는다. 무효 token으로 `Delete`하지 않는다.
+    검사해 authority와 수용 공간을 해제한다. 새 incarnation을 만들지 않는다. 무효 token으로 `Delete`하지 않는다.
   - 다른 owner·incarnation으로 바뀌었거나 authority가 `Missing`이면 그 객체의 정리를 끝낸다.
 - 폐기한 User Spot은 폐기한 local member Actor의 정리 완료를 모두 확인한 뒤 정리한다. Spot 자신도 위
   세 경우를 따른다. Spot 정리는 그 Spot이 폐기 전에 수락한 membership 추가 operation(다른 node에서 오는
@@ -2176,7 +2175,8 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   적용한다. 해제되는 입력(Actor, member가 없거나 owner가 끝난 member만 남은 User Spot, steady `Ready` Instance Spot의 새 Instance
   intent)은 relocation 정책마다(`PerActor` User Spot 포함) 새 `ObjectGeneration`, 이전 allocation의 공간 반환과 factory 실행 한 번을 확인한다. 해제 조건을
   하나씩 어긴 입력(유효한 lease, owner lease가 유효하거나 이동 중인 member가 남은 User Spot, provider 한 batch 상한을 넘는 member, User Spot의 `Closing`, owner lease가 유효한 Actor `Closing`, aggregate·relocation 진행, 일반 message·`Find`)은 authority·membership·수용 공간과
-  factory 실행 수가 바뀌지 않음을 확인한다. 요청 node에 type이 등록되지 않은 분리 배치에서도 해제되는 입력을 넣는다. Owner가 끝난 member가 남은 User Spot의 해제는 그 member
+  factory 실행 수가 바뀌지 않음을 확인한다. 요청 node에 type이 등록되지 않은 분리 배치에서도 해제되는 입력을 넣는다. 해제 뒤 배치할
+  target이 없는 입력은 record가 `Missing`이 되고 공간을 반환하며 factory를 실행하지 않음을 확인한다. Owner가 끝난 member가 남은 User Spot의 해제는 그 member
   Actor authority와 수용 공간도 같은 batch에서 해제되고, 이후 같은 ActorId 생성이 새 incarnation으로 시작함을 확인한다.
 - 첫 page 뒤에 member가 있는 scan, snapshot 만료, Store failure를 빈 membership으로 처리하지 않는다. Old
   Spot의 lease 무효화와 늦은 Join commit을 경합시키고, 두 재생성 요청을 경합시켜 old version으로 새

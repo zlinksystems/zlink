@@ -1028,8 +1028,7 @@ retention does not shorten §6.1's release wait.
     invalid, this cleanup starts §6.1's release without any application create call. It waits
     `3·margin` after first observing that token invalid, then checks authority `StoreVersion`,
     owner-lease invalidity, descriptor, and capacity as conditions of one batch and releases the
-    authority and capacity. No new incarnation is created, so the create path's type relocation
-    policy condition does not apply. Never `Delete` with an invalid token.
+    authority and capacity. No new incarnation is created. Never `Delete` with an invalid token.
   - If authority changed to another owner or incarnation, or is `Missing`, cleanup for that
     object ends.
 - Clean a discarded User Spot only after confirming cleanup of every discarded local member
@@ -1256,8 +1255,7 @@ and the release conditions aren't met, `Unavailable` is returned. Ordinary messa
 don't start this release. This release is a conditional repository batch, distinct from `Delete`,
 which requires a valid owner lease. Besides create operations and a call that destroys an Actor in `Closing`, only the post-discard cleanup of
 §5.1 starts this release, when the owner's own same-incarnation record points at its own old
-invalid token. The conditions are the same, but no new incarnation is created, so the type's
-relocation policy condition does not apply.
+invalid token. The conditions are the same, and no new incarnation is created.
 
 **An operation that receives `Conflict` continues after re-checking its eligibility.** A provider
 `Conflict` changed nothing but doesn't say which condition failed. The Framework re-reads the
@@ -2471,7 +2469,8 @@ store record golden fixture. Each item maps to one test.
   member whose owner lease is valid or that is moving, members exceeding the provider's single-batch bound, a User Spot's `Closing`, an Actor `Closing` with a valid owner lease, aggregate or relocation progress, an ordinary
   message or `Find`) verify that authority, membership, capacity, and factory execution count don't
   change. Include an input that is released in a split
-  deployment where the requesting node doesn't register the type. Releasing a User
+  deployment where the requesting node doesn't register the type. For an input with no placement target after the
+  release, verify that the record becomes `Missing`, the capacity is returned, and no factory runs. Releasing a User
   Spot with only ended-owner members verifies that those member Actor authorities and capacity are released in the same
   batch and that a later creation of the same ActorId starts a new incarnation.
 - A scan with a member after the first page, snapshot expiry, and Store failure aren't treated as
