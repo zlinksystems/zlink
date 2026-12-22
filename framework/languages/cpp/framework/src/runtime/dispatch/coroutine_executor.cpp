@@ -237,7 +237,6 @@ void configure_handler_coroutine_executor (std::size_t worker_count,
     std::unique_ptr<coroutine_executor_t> stopped_executor;
     {
         std::lock_guard lock (executor_mutex ());
-        ++executor_owner_count ();
         auto &executor = executor_instance ();
         if (executor_shutdown_requested () && executor) {
             executor_fast_path ().store (nullptr, std::memory_order_release);
@@ -251,6 +250,7 @@ void configure_handler_coroutine_executor (std::size_t worker_count,
             auto &configured = ensure_executor_locked ();
             configured.bind_completion_dispatcher (std::move (dispatcher));
         }
+        ++executor_owner_count ();
         publish_state_locked ();
     }
     retire_executor (std::move (stopped_executor));
