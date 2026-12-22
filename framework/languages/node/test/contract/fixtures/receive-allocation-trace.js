@@ -1,3 +1,4 @@
+const { serviceRecord } = require('../helpers/framework-record');
 const assert = require('node:assert/strict');
 const { Session } = require('node:inspector');
 const {
@@ -20,7 +21,8 @@ function rawFixture(mode) {
   const head = mode === 'dispatch'
     ? encodeServiceRecord('nodeRequest', { correlation: 1n, payloadDescriptor })
     : Buffer.alloc(32);
-  const parts = [head, Buffer.alloc(1024)];
+  const fields = [head, Buffer.alloc(1024)];
+  const parts = mode === 'dispatch' ? serviceRecord(fields) : fields;
   const iterator = parts[Symbol.iterator];
   parts[Symbol.iterator] = function () {
     counts.iterators += 1;

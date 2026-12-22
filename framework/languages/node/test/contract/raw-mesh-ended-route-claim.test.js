@@ -1,3 +1,4 @@
+const { serviceRecord } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
@@ -62,7 +63,7 @@ function setup(t) {
       sourceRid: rid,
       sourceRoute: Buffer.from(rid),
       routeGeneration,
-      parts,
+      parts: serviceRecord(parts),
       close() {}
     });
     const result = await f.runtime.pumpOne();

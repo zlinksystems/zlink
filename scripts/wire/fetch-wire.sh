@@ -21,7 +21,14 @@ die() { echo "fetch-wire: $2" >&2; exit "$1"; }
 
 if command -v sha256sum >/dev/null; then SHA=sha256sum; else SHA="shasum -a 256"; fi
 
-lock_get() { sed -n "s/^$1=//p" "$LOCK" | head -n 1; }
+lock_get() {
+  local line
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "$1="*) printf '%s\n' "${line#"$1="}"; return 0 ;;
+    esac
+  done < "$LOCK"
+}
 
 mode=fetch
 if [ "${1:-}" = "--update" ]; then
@@ -36,10 +43,12 @@ case "$tag" in v[0-9]*.[0-9]*.[0-9]*) ;; *) die 1 "tag 형식은 vMAJOR.MINOR.PA
 
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 git -c core.autocrlf=false -c core.safecrlf=false clone -q --depth 1 --branch "$tag" "$REPO" "$tmp/src" 2>"$tmp/clone.err" \
-  || die 4 "내려받지 못했다(오프라인이거나 읽기 권한이 없다): $(tail -n 1 "$tmp/clone.err" | sed 's#//[^@/]*@#//***@#')"
+  || die 4 "내려받지 못했다(오프라인이거나 읽기 권한이 없다): $(sed '$!d; s#//[^@/]*@#//***@#' "$tmp/clone.err")"
 
 commit="$(git -C "$tmp/src" rev-parse HEAD)"
-sha="$(git -C "$tmp/src" ls-tree -r --full-tree HEAD | $SHA | cut -d' ' -f1)"
+git -C "$tmp/src" ls-tree -r --full-tree HEAD > "$tmp/tree.txt"
+sha="$($SHA < "$tmp/tree.txt")"
+sha="${sha%% *}"
 
 if [ "$mode" = update ]; then
   printf 'repo=zlinksystems/zlink-wire\ntag=%s\ncommit=%s\nsha256=%s\n' "$tag" "$commit" "$sha" > "$LOCK"
@@ -51,6 +60,7 @@ fi
 [ "$sha" = "$want_sha" ] || die 3 "묶음 sha256($sha)이 잠금 파일($want_sha)과 다르다. 풀지 않는다"
 
 rm -rf "$DEST"; mkdir -p "$DEST"
-git -C "$tmp/src" archive HEAD | tar -x -C "$DEST"
+git -C "$tmp/src" archive HEAD > "$tmp/wire.tar"
+tar -xf "$tmp/wire.tar" -C "$DEST"
 printf '%s\n' "$commit" > "$DEST/.verified-commit"
 echo "fetch-wire: $tag ($commit)을 검증하고 $DEST 에 풀었다."

@@ -33,7 +33,8 @@ from runner import (
     role_executables,
     run_exit_code,
 )
-from scenarios import BY_NAME, ROLE_KINDS, SCENARIOS, expand, owner_files, values
+from scenarios import (BY_NAME, ROLE_KINDS, SCENARIOS, STREAM_COMPARISON_WARMUP_SECONDS, expand, owner_files,
+                       values)
 from store import RunStore
 
 
@@ -91,7 +92,7 @@ class OwnedProcessCleanupTests(unittest.TestCase):
                  "os.kill(os.getpid(), signal.SIGSEGV)")
         normal = "import pathlib, sys, time; pathlib.Path(sys.argv[1]).touch(); time.sleep(30)"
         ignore_term = ("import pathlib, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-                       "pathlib.Path(sys.argv[1]).touch(); time.sleep(30)")
+                       "pathlib.Path(sys.argv[1]).touch(); time.sleep(300)")
         terminated_143 = ("import pathlib, signal, sys, time; "
                           "signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM)); "
                           "pathlib.Path(sys.argv[1]).touch(); time.sleep(30)")
@@ -146,6 +147,11 @@ class OwnedProcessCleanupTests(unittest.TestCase):
                     self.assertEqual(entry["killed"], name == "ignore-term")
                     self.assertEqual(entry["terminationRequested"], name == "ignore-term")
                     self.assertEqual(entry["exitCode"], -signal.SIGSEGV if name == "crash" else -signal.SIGKILL)
+                    hang = cell / "logs" / (name + "-hang.txt")
+                    self.assertEqual(hang.exists(), name == "ignore-term")
+                    if hang.exists():
+                        self.assertRegex(hang.read_text(), r"state=\w userTicks=\d+ systemTicks=\d+ wait=")
+                        self.assertIn("native stacks", hang.read_text())
                 elif name in ("term-exit", "term-exit-143"):
                     expected_exit = -signal.SIGTERM if name == "term-exit" else 128 + signal.SIGTERM
                     self.assertEqual(entry["exitCode"], expected_exit)
@@ -158,6 +164,25 @@ class OwnedProcessCleanupTests(unittest.TestCase):
                     self.assertFalse(entry["killed"])
                     self.assertFalse(issues)
 
+
+    def test_cleanup_kills_a_hung_process_even_when_it_cannot_be_recorded(self):
+        script = ("import pathlib, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                  "pathlib.Path(sys.argv[1]).touch(); time.sleep(300)")
+        with tempfile.TemporaryDirectory() as directory:
+            cell = Path(directory)
+            (cell / "logs").mkdir()
+            (cell / "tmp").mkdir()
+            owner = OwnedProcesses(cell, None)
+            ready = cell / "tmp" / "ready"
+            process = owner.start("hung", [sys.executable, "-c", script, str(ready)])
+            deadline = time.monotonic() + 10
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            with patch("hang.record", side_effect=OSError("disk full")), contextlib.redirect_stderr(io.StringIO()):
+                issues = owner.cleanup()
+            self.assertEqual(process.returncode, -signal.SIGKILL)
+            self.assertEqual([issue["code"] for issue in issues], ["OwnedProcessFailure"])
+            self.assertTrue((cell / "cleanup.json").exists())
 
     @unittest.skipUnless(os.name == "posix", "The stop order is observed through SIGTERM handlers")
     def test_cleanup_stops_the_requesting_process_while_its_target_still_runs(self):
@@ -284,6 +309,7 @@ class HarnessTests(unittest.TestCase):
         binding = {"transport": "DEALER-ROUTER", "language": "node", "mode": "request", "payloadSize": 1024,
                    "concurrency": 8, "warmupSeconds": 2.0, "durationSeconds": 5.0,
                    "completionBoundary": "typed-echo", "unit": "operations/s", "operationsPerSecond": 1000.0,
+                   "metrics": {"load.inflight.mean": 8.0},
                    "sourceSendHwmBytes": 65536, "targetSendHwmBytes": 65536,
                    "sourceAppliedHwmBytes": 1048576, "targetAppliedHwmBytes": 1048576,
                    "provenance": {"command": "binding benchmark", **{
@@ -296,12 +322,19 @@ class HarnessTests(unittest.TestCase):
             path = cell / "binding.json"
             path.write_text(json.dumps(binding))
             imported = read_binding_result(path, "node", "request", workload)
+            processes = [{"sourceFile": "server-channel-0.json", "provenance": {"loadedCoreSha256": "b" * 64}}]
             result = attach_binding_comparison({"status": "valid", "baselineEligible": True,
-                                                "metrics": {"throughput.kops": 0.96}}, imported)
+                                                "servers": ["server-channel-0.json"],
+                                                "processes": processes,
+                                                "metrics": {"throughput.kops": 0.96, "load.inflight.mean": 8.0}},
+                                               imported)
             self.assertAlmostEqual(result["bindingComparison"]["ratio"], 0.96)
             self.assertTrue(result["bindingComparison"]["meets95Percent"])
             diagnostic = attach_binding_comparison({"status": "valid", "baselineEligible": False,
-                                                    "metrics": {"throughput.kops": 0.96}}, imported)
+                                                    "servers": ["server-channel-0.json"],
+                                                    "processes": processes,
+                                                    "metrics": {"throughput.kops": 0.96, "load.inflight.mean": 8.0}},
+                                                   imported)
             self.assertIsNone(diagnostic["bindingComparison"]["meets95Percent"])
             for key, bad in (("language", "cpp"), ("mode", "send"), ("payloadSize", 4096),
                              ("concurrency", 7), ("warmupSeconds", 1.0), ("durationSeconds", 4.0),
@@ -321,17 +354,21 @@ class HarnessTests(unittest.TestCase):
                                    "payloadSize": 1024, "concurrency": 8, "warmupSeconds": 2,
                                    "durationSeconds": 5, "completionBoundary": "send-admission",
                                    "unit": "operations/s", "operationsPerSecond": 1000,
+                                   "metrics": {"load.inflight.mean": 8.0},
                                    "sourceSendHwmBytes": 65536, "targetSendHwmBytes": 65536,
                                    "sourceAppliedHwmBytes": 1048576, "targetAppliedHwmBytes": 1048576,
                                    "provenance": {"command": "binding benchmark", "sourceFile": "binding.log",
-                                                  "artifactSha256": "a" * 64}}, "inputSha256": "b" * 64}
+                                                  "artifactSha256": "a" * 64, **{
+                                                      role: {"sourceFile": f"{role}.json", "artifactSha256": "a" * 64,
+                                                             "loadedCoreSha256": "c" * 64, "loadedBindingSha256": "d" * 64}
+                                                      for role in ("source", "target")}}}, "inputSha256": "b" * 64}
 
         def run(root, imported):
             metrics = {"messages.sent": "1", "messages.completed": "1", "messages.failed": "0",
                        "messages.timeout": "0", "messages.cancelled": "0", "messages.inflightAtEnd": "0",
                        "errors.byKind": {}, "errors.harness": {}, "errors.language": {},
                        "throughput.messagesPerSec": 0.2, "throughput.megabytesPerSec": 0.2 * 1024 / 1048576}
-            inflight = {"load.inflight.max": "8", "load.inflight.mean": 7.5}
+            inflight = {"load.inflight.max": "8", "load.inflight.mean": 7.6}
             metrics.update(inflight)
             for direction in ("request", "send", "reply", "event"):
                 metrics["applicationMessages." + direction] = "1" if direction == "send" else "0"
@@ -344,7 +381,8 @@ class HarnessTests(unittest.TestCase):
             write_json(root / "server-channel-0.json", original)
             with patch("results.write_json", wraps=write_json) as writes:
                 result = aggregate(root, config, [], ["server-channel-0.json"], [],
-                                   ["server-channel-0.json"], binding=imported)
+                                   ["server-channel-0.json"], binding=imported,
+                                   loaded_core_hashes={"server-channel-0": ["c" * 64]})
             self.assertEqual([call.args[0].name for call in writes.call_args_list],
                              ["result.json", "summary.json"])
             written = json.loads((root / "result.json").read_text())
@@ -370,7 +408,8 @@ class HarnessTests(unittest.TestCase):
             for mode in ("request", "send"):
                 args = options(["single", "--scenario", "stream-clientserver-comparison", "--mode", mode,
                                 "--language", language, "--perf-dir", "/tmp/perf", "--payload-size", "1024",
-                                "--logical-streams", "8", "--warmup-seconds", "2", "--duration-seconds", "5",
+                                "--logical-streams", "8", "--warmup-seconds", str(STREAM_COMPARISON_WARMUP_SECONDS),
+                                "--duration-seconds", "5",
                                 "--binding-result", "/tmp/binding.json"])
                 cell = expand(args, False)[0]
                 self.assertEqual((cell.mode, cell.topology, cell.payload), (mode, "clientserver", 1024))
@@ -383,7 +422,7 @@ class HarnessTests(unittest.TestCase):
                 self.assertEqual(planned[1].config["transportEndpoints"], {})
                 self.assertEqual(planned[1].peer_target, planned[0].name)
         valid = ["single", "--scenario", "stream-clientserver-comparison", "--perf-dir", "/tmp/perf",
-                 "--language", "node", "--mode", "request", "--warmup-seconds", "2",
+                 "--language", "node", "--mode", "request", "--warmup-seconds", str(STREAM_COMPARISON_WARMUP_SECONDS),
                  "--duration-seconds", "5", "--binding-result", "/tmp/binding.json"]
         for extra in (["--mode", "publish"], ["--language", "ruby"],
                       ["--payload-size", "256"], ["--warmup-seconds", "1"],

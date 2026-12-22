@@ -213,7 +213,7 @@ function createPair({ endpointOnly, hostAttached }) {
         const record = {
           sourceRid: rid,
           routeGeneration,
-          parts: parts.map((part) => Buffer.from(part))
+          parts: parts.map((part) => Buffer.from(require('./helpers/framework-record').recordBytes(part)))
         };
         const deliver = () => {
           sent.push(record);

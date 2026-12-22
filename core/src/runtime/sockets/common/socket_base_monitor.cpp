@@ -645,11 +645,8 @@ void zlink::socket_base_t::event_transport_pair_lane_ready (
 
     endpoint_uri_pair_t endpoint_pair = application->get_endpoint_pair ();
     endpoint_pair.connection_id = application->get_transport_connection_id ();
-    const blob_t &application_routing_id = application->get_routing_id ();
     blob_t public_routing_id;
-    if (application_routing_id.size () > 0)
-        public_routing_id.set (application_routing_id.data (),
-                               application_routing_id.size ());
+    application->snapshot_routing_id (&public_routing_id);
     application->release_lifetime_ref ();
     event_connection_ready_changed (
       endpoint_pair,
@@ -672,7 +669,8 @@ void zlink::socket_base_t::emit_inproc_connection_ready (pipe_t *pipe_)
         return;
 
     const endpoint_uri_pair_t &endpoint_pair = pipe_->get_endpoint_pair ();
-    const blob_t &routing_id = pipe_->get_routing_id ();
+    blob_t routing_id;
+    pipe_->snapshot_routing_id (&routing_id);
     const unsigned char *routing_id_data = routing_id.size () > 0 ? routing_id.data () : NULL;
     const uint64_t pair_id = pipe_->get_transport_pair_id ();
     if (pair_id != 0) {
@@ -728,8 +726,13 @@ void zlink::socket_base_t::emit_peer_weight_changed (
     if (!pipe_)
         return;
 
-    const blob_t &routing_id =
-      public_routing_id_ ? *public_routing_id_ : pipe_->get_routing_id ();
+    blob_t snapshot_rid;
+    const blob_t *routing_id_ptr = public_routing_id_;
+    if (!routing_id_ptr) {
+        pipe_->snapshot_routing_id (&snapshot_rid);
+        routing_id_ptr = &snapshot_rid;
+    }
+    const blob_t &routing_id = *routing_id_ptr;
     const unsigned char *routing_id_data = routing_id.size () > 0 ? routing_id.data () : NULL;
     endpoint_uri_pair_t endpoint_pair = pipe_->get_endpoint_pair ();
     endpoint_pair.connection_id = pipe_->get_transport_connection_id ();

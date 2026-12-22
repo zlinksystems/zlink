@@ -85,14 +85,16 @@ final class ZLinkBoundSessionPushIngressTest {
                             command.actor(),
                             command.expectedBindingGeneration(),
                             command.channel());
-            var golden = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head));
+            var golden = ZLinkServiceM6AWireCodec.parseHead(ByteBuffer.wrap(head));
             var wireHead = record.toBuilder();
             wireHead.getBoundSessionSendBuilder()
                     .setPayloadDescriptor(golden.getBoundSessionSend().getPayloadDescriptor());
             assertArrayEquals(head, wireHead.build().toByteArray());
             var encoded = ZLinkRouteMeshApplicationWire.bytes(record, List.of(frame));
-            assertArrayEquals(multipartHead(head), encoded.getFirst());
-            assertArrayEquals(payload.payload(), encoded.getLast());
+            assertEquals(1, encoded.size());
+            var ranges = ZLinkServiceM6AWireCodec.serviceBytes(encoded);
+            assertEquals(java.nio.ByteBuffer.wrap(multipartHead(head)), ranges.head());
+            assertEquals(ByteBuffer.wrap(payload.payload()), ranges.payload());
         }
     }
 
@@ -356,7 +358,7 @@ final class ZLinkBoundSessionPushIngressTest {
     private static byte[] asSentHead(byte[] golden) {
         ServiceRecord parsed;
         try {
-            parsed = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(golden));
+            parsed = ZLinkServiceM6AWireCodec.parseHead(ByteBuffer.wrap(golden));
         } catch (RuntimeException unparsable) {
             return golden;
         }
@@ -366,7 +368,7 @@ final class ZLinkBoundSessionPushIngressTest {
     }
 
     private static byte[] multipartHead(byte[] golden) {
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(golden)).toBuilder();
+        var record = ZLinkServiceM6AWireCodec.parseHead(ByteBuffer.wrap(golden)).toBuilder();
         record.getBoundSessionSendBuilder()
                 .setPayloadDescriptor(ZLinkServiceM6AWireCodec.multipartDescriptor());
         return record.build().toByteArray();
@@ -406,10 +408,13 @@ final class ZLinkBoundSessionPushIngressTest {
                 new Received(
                         SOURCE,
                         new Message[] {
-                            Message.from(head),
                             Message.from(
-                                    ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts)
-                                            .payload())
+                                    systems.zlink.framework.testfixtures.ZLinkWireFiles
+                                            .serviceRecord(
+                                                    head,
+                                                    ZLinkServiceM6AWireCodec
+                                                            .encodeFrameworkMultipart(parts)
+                                                            .payload()))
                         });
         try (var inbound = new ZLinkJavaRawServicePort.Inbound(SOURCE, null, received)) {
             node.dispatch(inbound);

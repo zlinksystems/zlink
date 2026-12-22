@@ -64,6 +64,7 @@ import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -373,7 +374,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                                     peer,
                                                     localRid,
                                                     frames,
-                                                    correlation < 0
+                                                    correlation < 0 || extraFrame
                                                             ? Duration.ofMillis(20)
                                                             : Duration.ofSeconds(2),
                                                     null)
@@ -397,11 +398,11 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                             ZLinkTelemetryTestFence.awaitIdle();
                             assertEquals(beforeMalformed + 1, protocolErrors.get());
                             awaitDecodeCompletion(peerPort, peer, response);
-                            if (correlation < 0) {
+                            if (correlation < 0 || extraFrame) {
                                 assertDecodeDeadline(response);
                             } else {
                                 var reply =
-                                        ServiceWireV1.ServiceRecord.parseFrom(
+                                        ZLinkJavaRawMeshNodeTesting.record(
                                                         response.get().getFirst())
                                                 .getReply();
                                 assertEquals(correlation, reply.getCorrelation());
@@ -449,7 +450,10 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                 byte[] reserved =
                         java.util.HexFormat.of().parseHex("aa020c0a0161100122017328013001");
                 byte[] unknown = java.util.HexFormat.of().parseHex("c20300");
-                for (byte[] frame : List.of(reserved, unknown)) {
+                for (byte[] frame :
+                        List.of(
+                                ZLinkWireFiles.serviceRecord(reserved),
+                                ZLinkWireFiles.serviceRecord(unknown))) {
                     peerPort.send(peer, localRid, List.of(frame))
                             .toCompletableFuture()
                             .get(2, TimeUnit.SECONDS);
@@ -475,7 +479,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         peerPort.request(
                                         peer,
                                         localRid,
-                                        List.of(malformedPrepare),
+                                        List.of(ZLinkWireFiles.serviceRecord(malformedPrepare)),
                                         Duration.ofMillis(20),
                                         null)
                                 .toCompletableFuture();
@@ -500,7 +504,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         (source, seal) -> {
                             throw new AssertionError("malformed seal must be dropped at ingress");
                         });
-                peerPort.send(peer, localRid, List.of(invalidSeal))
+                peerPort.send(peer, localRid, List.of(ZLinkWireFiles.serviceRecord(invalidSeal)))
                         .toCompletableFuture()
                         .get(2, TimeUnit.SECONDS);
                 ZLinkTelemetryTestFence.awaitIdle();
@@ -545,7 +549,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                             ServiceWireV1.ActorJoin.newBuilder().setCorrelation(correlation));
             default -> throw new AssertionError("unexpected request " + command);
         }
-        return record.build().toByteArray();
+        return ZLinkWireFiles.serviceRecord(record.build().toByteArray());
     }
 
     private static void assertDecodeDeadline(CompletableFuture<?> response) {
@@ -1812,7 +1816,12 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                 ServiceRecord.SESSION_RELOCATION_SEAL_FIELD_NUMBER)) {
                     assertArrayEquals(seal, outgoing.frames().getFirst());
                     assertEquals(1, node.operationRegistry().pendingCount());
-                    var invalidFence = ServiceWireV1.ServiceRecord.parseFrom(sealed).toBuilder();
+                    var invalidFence =
+                            ServiceWireV1.ServiceRecord.parseFrom(
+                                    systems.zlink.framework.runtime.internal.service
+                                            .ZLinkRecordCodec.decode(ByteBuffer.wrap(sealed))
+                                            .head())
+                                    .toBuilder();
                     invalidFence.getSessionRelocationSealedBuilder().setBindingGeneration(7);
                     sendOneWaySealResult(
                             peerPort,
@@ -1821,7 +1830,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                             node,
                             port,
                             router,
-                            invalidFence.build().toByteArray());
+                            ZLinkWireFiles.serviceRecord(invalidFence.build().toByteArray()));
                     assertEquals(
                             1,
                             node.operationRegistry().pendingCount(),
@@ -1831,7 +1840,12 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                     sendOneWaySealResult(peerPort, peer, localRid, node, port, router, sealed);
                     assertEquals(0, node.operationRegistry().pendingCount());
                     sendOneWaySealResult(peerPort, peer, localRid, node, port, router, sealed);
-                    var changedResult = ServiceWireV1.ServiceRecord.parseFrom(sealed).toBuilder();
+                    var changedResult =
+                            ServiceWireV1.ServiceRecord.parseFrom(
+                                    systems.zlink.framework.runtime.internal.service
+                                            .ZLinkRecordCodec.decode(ByteBuffer.wrap(sealed))
+                                            .head())
+                                    .toBuilder();
                     changedResult
                             .getSessionRelocationSealedBuilder()
                             .setSealResult(
@@ -1844,7 +1858,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                             node,
                             port,
                             router,
-                            changedResult.build().toByteArray());
+                            ZLinkWireFiles.serviceRecord(changedResult.build().toByteArray()));
 
                     assertArrayEquals(
                             sealed,
@@ -1925,7 +1939,9 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                     var reply =
                             ZLinkServiceM6AWireCodec.encodeGenericReply(
                                     close.correlation(), withPayload ? List.of(payload) : null);
-                    assertEquals(withPayload ? 2 : 1, reply.size());
+                    assertEquals(1, reply.size());
+                    var record = ZLinkServiceM6AWireCodec.serviceMessages(reply);
+                    assertEquals(withPayload, record.payload().hasRemaining());
                     peerPort.replyMessages(peer, localRid, outgoing.requestSequence(), reply);
                 }
                 awaitDecodeCompletion(port, router, completion);
@@ -2119,7 +2135,11 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                     .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS);
 
-            assertArrayEquals(cutover, received.get(2, TimeUnit.SECONDS));
+            assertEquals(
+                    systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec.decode(
+                                    ByteBuffer.wrap(cutover))
+                            .head(),
+                    ByteBuffer.wrap(received.get(2, TimeUnit.SECONDS)));
             assertEquals(0, applicationDispatches.get());
         }
     }
@@ -2168,7 +2188,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                 node.sendCanonicalRelocationControl(
                                 targetRid,
                                 new CanonicalRelocationPacket(
-                                        ServiceRecord.parseFrom(golden), null))
+                                        ZLinkJavaRawMeshNodeTesting.record(golden), null))
                         .toCompletableFuture()
                         .get(2, TimeUnit.SECONDS);
                 while (true) {
@@ -2219,18 +2239,21 @@ final class ZLinkJavaRawMeshNodeM6ATest {
             source.connectPeer(endpoint, targetRid);
             awaitAdmitted(source);
 
-            assertArrayEquals(
-                    command30,
-                    source.requestCanonicalRelocationPrepare(
-                                    targetRid,
-                                    ZLinkJavaRawMeshNodeTesting.record(command40)
-                                            .getRelocationPrepare(),
-                                    Duration.ofSeconds(2),
-                                    null,
-                                    target.lifecycleGeneration())
-                            .toCompletableFuture()
-                            .get(2, TimeUnit.SECONDS)
-                            .toByteArray());
+            assertEquals(
+                    systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec.decode(
+                                    ByteBuffer.wrap(command30))
+                            .head(),
+                    ByteBuffer.wrap(
+                            source.requestCanonicalRelocationPrepare(
+                                            targetRid,
+                                            ZLinkJavaRawMeshNodeTesting.record(command40)
+                                                    .getRelocationPrepare(),
+                                            Duration.ofSeconds(2),
+                                            null,
+                                            target.lifecycleGeneration())
+                                    .toCompletableFuture()
+                                    .get(2, TimeUnit.SECONDS)
+                                    .toByteArray()));
         }
     }
 
@@ -2289,7 +2312,11 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                     ZLinkJavaRawMeshNodeTesting.record(cutover), null))
                     .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS);
-            assertArrayEquals(cutover, controlReceived.get(2, TimeUnit.SECONDS));
+            assertEquals(
+                    systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec.decode(
+                                    ByteBuffer.wrap(cutover))
+                            .head(),
+                    ByteBuffer.wrap(controlReceived.get(2, TimeUnit.SECONDS)));
         } finally {
             releaseApplication.countDown();
         }
@@ -2410,7 +2437,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
     }
 
     @Test
-    void serviceValidatorChecksControlFrameCounts() throws Exception {
+    void serviceValidatorChecksControlPayloadBytes() throws Exception {
         var liveness =
                 ServiceWireV1.ServiceRecord.newBuilder()
                         .setLivenessProbe(ServiceWireV1.LivenessProbe.newBuilder().setProbeId(1))
@@ -2430,23 +2457,28 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                                 ZLinkServiceM6AWireCodec.multipartDescriptor()))
                         .build();
 
-        ZLinkServiceM6AWireCodec.validateRecord(liveness, 1, -1);
-        ZLinkServiceM6AWireCodec.validateRecord(data, 2, relocationPayload.length);
-        ZLinkServiceM6AWireCodec.validateRecord(relay, 1, -1);
-        ZLinkServiceM6AWireCodec.validateRecord(relayWithPayload, 2, 1);
+        int operation = ServiceWireValidator.NO_CONTEXT;
+        ZLinkServiceM6AWireCodec.validatePayload(liveness, 0, operation);
+        ZLinkServiceM6AWireCodec.validatePayload(data, relocationPayload.length, operation);
+        ZLinkServiceM6AWireCodec.validatePayload(relay, 0, operation);
+        ZLinkServiceM6AWireCodec.validatePayload(relayWithPayload, 1, operation);
+        ZLinkServiceM6AWireCodec.validatePayload(relayWithPayload, 0, operation);
         assertThrows(
                 IllegalArgumentException.class,
-                () -> ZLinkServiceM6AWireCodec.validateRecord(relayWithPayload, 1, -1));
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> ZLinkServiceM6AWireCodec.validateRecord(liveness, 65, -1));
+                () -> ZLinkServiceM6AWireCodec.validatePayload(relay, 1, operation));
         assertThrows(
                 IllegalArgumentException.class,
                 () ->
-                        ZLinkServiceM6AWireCodec.validateRecord(
+                        ZLinkServiceM6AWireCodec.serviceBytes(
+                                java.util.Collections.nCopies(
+                                        65, ZLinkServiceM6AWireCodec.encodeRecord(liveness))));
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        ZLinkServiceM6AWireCodec.validatePayload(
                                 data,
-                                2,
-                                ServiceWireValidator.BOUNDS.applicationPayloadAbsoluteBytes + 1));
+                                ServiceWireValidator.BOUNDS.applicationPayloadAbsoluteBytes + 1,
+                                operation));
     }
 
     @Test
@@ -2824,7 +2856,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
             byte[] head = HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());
             if (ServiceWireV1.ServiceRecord.parseFrom(head).getCommandCase().getNumber()
                     == command) {
-                return head;
+                return systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(head);
             }
         }
         throw new IllegalStateException(

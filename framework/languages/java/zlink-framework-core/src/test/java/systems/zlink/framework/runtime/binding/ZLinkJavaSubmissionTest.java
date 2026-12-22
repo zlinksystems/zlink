@@ -565,11 +565,6 @@ final class ZLinkJavaSubmissionTest {
             assertFalse(
                     systems.zlink.framework.runtime.internal.service
                             .ZLinkServiceOperationRegistryTestAccess.maintenanceStarted(
-                            dealer.operations),
-                    "dealer");
-            assertFalse(
-                    systems.zlink.framework.runtime.internal.service
-                            .ZLinkServiceOperationRegistryTestAccess.maintenanceStarted(
                             router.operations),
                     "router");
             assertFalse(
@@ -597,7 +592,16 @@ final class ZLinkJavaSubmissionTest {
                                     (proxy, method, args) ->
                                             switch (method.getName()) {
                                                 case "send" -> binding.sendOperation();
-                                                case "close" -> null;
+                                                case "close" -> {
+                                                    CompletableFuture.runAsync(
+                                                            () ->
+                                                                    binding.admission
+                                                                            .completeExceptionally(
+                                                                                    new ZlinkSubmitException(
+                                                                                            SubmitResult
+                                                                                                    .TERMINATED)));
+                                                    yield null;
+                                                }
                                                 default -> throw new AssertionError(method);
                                             });
             var dealer =
@@ -608,13 +612,14 @@ final class ZLinkJavaSubmissionTest {
                     lifetime == SocketLifetime.ROUTER
                             ? new ZLinkJavaRouterSocket(binding.router)
                             : null;
-            var registry = dealer != null ? dealer.operations : router.operations;
             Object owner = dealer != null ? dealer : router;
             var stage =
                     dealer != null
                             ? dealer.send(List.of(Message.from("pending")))
                             : router.send(TARGET, List.of(Message.from("pending")));
-            assertEquals(1, registry.pendingCount());
+            if (router != null) {
+                assertEquals(1, router.operations.pendingCount());
+            }
             var callbackEntered = new CountDownLatch(1);
             var releaseCallback = new CountDownLatch(1);
             var observed =
@@ -630,8 +635,10 @@ final class ZLinkJavaSubmissionTest {
                 if (dealer != null) dealer.close();
                 else router.close();
                 assertTrue(callbackEntered.await(5, TimeUnit.SECONDS));
-                assertEquals(0, registry.pendingCount());
-                assertTrue(binding.admission.complete(null));
+                if (router != null) {
+                    assertEquals(0, router.operations.pendingCount());
+                    assertTrue(binding.admission.complete(null));
+                }
             } finally {
                 releaseCallback.countDown();
                 if (dealer != null) dealer.close();

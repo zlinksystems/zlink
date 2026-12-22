@@ -3,6 +3,7 @@ using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Runtime.Diagnostics;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
@@ -161,7 +162,8 @@ public sealed partial class StatefulServiceRuntimeTests
         peer.SetRoutingId(rid);
         peer.Connect(Assert.IsType<string>(owner.Status().LocalEndpoint));
         using (
-            var hello = Message.From(
+            var hello = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
                     WireCommand.Hello,
                     "mesh",
@@ -185,7 +187,8 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.NotEqual(0UL, generation);
         Interlocked.Exchange(ref failure, new ZlinkSubmitException(result));
         using (
-            var probe = Message.From(
+            var probe = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
                 ZLinkServiceWireCodec.EncodeLiveness(WireCommand.LivenessProbe, 1)
             )
         )
@@ -245,7 +248,8 @@ public sealed partial class StatefulServiceRuntimeTests
         peer.Connect(Assert.IsType<string>(owner.Status().LocalEndpoint));
         const string endpoint = "inproc://liveness-form-peer";
         using (
-            var hello = Message.From(
+            var hello = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
                     WireCommand.Hello,
                     "mesh",
@@ -263,7 +267,10 @@ public sealed partial class StatefulServiceRuntimeTests
 
         using var monitor = owner.OpenMonitor();
         // Protobuf vectors for the same liveness probe and ACK, with probe ID 77.
-        using var probe = Message.From(Convert.FromHexString("2A02084D"));
+        using var probe = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            Convert.FromHexString("2A02084D")
+        );
         var request = peer.Request().Message(probe).Timeout(TimeSpan.FromSeconds(5)).Async();
         await request.Admitted;
         await WaitUntilAsync(() =>
@@ -272,7 +279,10 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.False(request.Reply.IsCompletedSuccessfully);
         Assert.Equal(1UL, monitor.Status().ProtocolErrors);
 
-        using var rawProbe = Message.From(Convert.FromHexString("2A02084D"));
+        using var rawProbe = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            Convert.FromHexString("2A02084D")
+        );
         await peer.Send().Message(rawProbe).Async().EnsureAcceptedAsync();
         byte[]? acknowledgement = null;
         await WaitUntilAsync(() =>
@@ -281,7 +291,7 @@ public sealed partial class StatefulServiceRuntimeTests
             if (!peer.Recv(response, RecvFlags.DontWait))
                 return false;
             Assert.Equal(ReceivedMessageType.Raw, response.MessageType);
-            var frame = Assert.Single(response.Parts).AsReadOnlySpan();
+            var frame = RawMeshPeerAdmission.ServiceHead(response.Parts);
             var parsed =
                 Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.Parser.ParseFrom(
                     frame
@@ -289,10 +299,10 @@ public sealed partial class StatefulServiceRuntimeTests
             if (parsed.CommandCase == WireCommand.LivenessProbe)
                 return false;
             Assert.Equal(WireCommand.LivenessAck, parsed.CommandCase);
-            acknowledgement = frame.ToArray();
+            acknowledgement = Assert.Single(response.Parts).ToArray();
             return true;
         });
-        Assert.Equal(Convert.FromHexString("3202084D"), acknowledgement);
+        Assert.Equal(Convert.FromHexString("01000000043202084D"), acknowledgement);
     }
 
     [Fact]

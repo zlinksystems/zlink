@@ -283,30 +283,44 @@ public final class ZLinkFrameworkJsonProfile {
     }
 
     private static final class ProfileParser extends JsonParserDelegate {
-        private ObjectScope[] objectScopes = new ObjectScope[4];
         private int objectDepth;
+        // Single root ObjectScope avoids ObjectScope[] allocation for flat JSON objects;
+        // DupDetector and extra mask words are created on demand inside ObjectScope.
+        private final ObjectScope rootScope = new ObjectScope();
+        private ObjectScope[] nestedScopes;
 
         ProfileParser(JsonParser parser) {
             super(parser);
+        }
+
+        private ObjectScope currentScope() {
+            return objectDepth == 1 ? rootScope : nestedScopes[objectDepth - 2];
         }
 
         @Override
         public JsonToken nextToken() throws IOException {
             JsonToken token = super.nextToken();
             if (token == JsonToken.START_OBJECT) {
-                if (objectDepth == objectScopes.length) {
-                    objectScopes = Arrays.copyOf(objectScopes, objectScopes.length * 2);
+                if (objectDepth == 0) {
+                    rootScope.reset();
+                } else {
+                    int nestedIndex = objectDepth - 1;
+                    if (nestedScopes == null) {
+                        nestedScopes = new ObjectScope[4];
+                    } else if (nestedIndex == nestedScopes.length) {
+                        nestedScopes = Arrays.copyOf(nestedScopes, nestedScopes.length * 2);
+                    }
+                    ObjectScope scope = nestedScopes[nestedIndex];
+                    if (scope == null) {
+                        scope = new ObjectScope();
+                        nestedScopes[nestedIndex] = scope;
+                    }
+                    scope.reset();
                 }
-                ObjectScope scope = objectScopes[objectDepth];
-                if (scope == null) {
-                    scope = new ObjectScope(this);
-                    objectScopes[objectDepth] = scope;
-                }
-                scope.reset();
                 objectDepth++;
             } else if (token == JsonToken.FIELD_NAME && objectDepth != 0) {
                 String name = currentName();
-                if (objectScopes[objectDepth - 1].isDuplicate(name)) {
+                if (currentScope().isDuplicate(name, this)) {
                     throw new JsonParseException(this, "Duplicate field '" + name + "'");
                 }
             } else if (token == JsonToken.END_OBJECT && objectDepth != 0) {
@@ -339,11 +353,9 @@ public final class ZLinkFrameworkJsonProfile {
             return expected.getValue().equals(nextFieldName());
         }
 
-        void usePropertyMask(Map<String, Integer> propertyIndexes) throws IOException {
+        void usePropertyMask(Map<String, Integer> propertyIndexes) {
             if (objectDepth == 0) return;
-            ObjectScope scope = objectScopes[objectDepth - 1];
-            scope.usePropertyMask(propertyIndexes);
-            if (currentToken() == JsonToken.FIELD_NAME) scope.mark(currentName());
+            currentScope().usePropertyMask(propertyIndexes);
         }
 
         @Override
@@ -361,47 +373,32 @@ public final class ZLinkFrameworkJsonProfile {
         }
 
         private static final class ObjectScope {
-            private final DupDetector fallback;
+            private DupDetector fallback;
             private Map<String, Integer> propertyIndexes;
             private long seen;
             private long[] seenWords;
 
-            private ObjectScope(JsonParser parser) {
-                fallback = DupDetector.rootDetector(parser);
-            }
-
-            private void reset() {
+            void reset() {
                 propertyIndexes = null;
-                seen = 0;
+                seen = 0L;
                 if (seenWords != null) Arrays.fill(seenWords, 0L);
-                fallback.reset();
+                if (fallback != null) fallback.reset();
             }
 
-            private void usePropertyMask(Map<String, Integer> indexes) {
-                propertyIndexes = indexes;
-                seen = 0;
-                int words = (indexes.size() + Long.SIZE - 1) / Long.SIZE;
-                if (words > 1) {
-                    if (seenWords == null || seenWords.length < words) {
-                        seenWords = new long[words];
-                    } else {
-                        Arrays.fill(seenWords, 0, words, 0L);
+            void usePropertyMask(Map<String, Integer> propertyIndexes) {
+                this.propertyIndexes = propertyIndexes;
+                seen = 0L;
+                seenWords = prepareSeenWords(seenWords, propertyIndexes.size());
+            }
+
+            boolean isDuplicate(String name, JsonParser parser) throws JsonParseException {
+                Integer index = propertyIndexes == null ? null : propertyIndexes.get(name);
+                if (index == null) {
+                    if (fallback == null) {
+                        fallback = DupDetector.rootDetector(parser);
                     }
+                    return fallback.isDup(name);
                 }
-            }
-
-            private boolean isDuplicate(String name) throws JsonParseException {
-                Integer index = propertyIndexes == null ? null : propertyIndexes.get(name);
-                if (index == null) return fallback.isDup(name);
-                return mark(index);
-            }
-
-            private void mark(String name) {
-                Integer index = propertyIndexes == null ? null : propertyIndexes.get(name);
-                if (index != null) mark(index);
-            }
-
-            private boolean mark(int index) {
                 if (index < Long.SIZE) {
                     long bit = 1L << index;
                     boolean duplicate = (seen & bit) != 0;
@@ -413,6 +410,16 @@ public final class ZLinkFrameworkJsonProfile {
                 boolean duplicate = (seenWords[word] & bit) != 0;
                 seenWords[word] |= bit;
                 return duplicate;
+            }
+
+            private static long[] prepareSeenWords(long[] existing, int size) {
+                int words = (size + Long.SIZE - 1) / Long.SIZE;
+                if (words <= 1) return existing;
+                if (existing == null || existing.length < words) {
+                    return new long[words];
+                }
+                Arrays.fill(existing, 0, words, 0L);
+                return existing;
             }
         }
     }

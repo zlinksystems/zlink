@@ -27,6 +27,7 @@ export interface ZLinkRuntimeStartRollbackParts {
 export interface ZLinkRuntimeStopParts {
   readonly state: ZLinkFrameworkExecutionState;
   readonly cleanupDeadline?: SpotClosingDeadline;
+  readonly listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal };
   readonly shutdownSignal?: AbortSignal;
   readonly locationSnapshot: ZLinkLocationRuntimeStopSnapshot;
   readonly streamRuntime?: ZLinkStreamRuntimeManager;
@@ -73,7 +74,7 @@ export async function stopRuntimeParts(parts: ZLinkRuntimeStopParts): Promise<vo
   );
   await runShutdownStep(
     errors,
-    () => parts.channelRuntime?.dispose(),
+    () => parts.channelRuntime?.dispose(parts.shutdownSignal, parts.listenerLingerDeadline),
     'transport_cleanup.channels'
   );
   await runShutdownStep(

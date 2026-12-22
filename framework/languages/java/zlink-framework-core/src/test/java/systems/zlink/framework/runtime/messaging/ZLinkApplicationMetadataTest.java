@@ -8,6 +8,7 @@ import com.google.protobuf.InvalidProtocolBufferException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 
@@ -52,14 +53,14 @@ final class ZLinkApplicationMetadataTest {
         assertThrows(
                 IllegalArgumentException.class,
                 () ->
-                        ZLinkServiceM6AWireCodec.validateRecord(
+                        ZLinkServiceM6AWireCodec.validatePayload(
                                 ZLinkRouteMeshApplicationWire.node(
                                         null,
                                         ZLinkApplicationMetadata.copyOf(
                                                         Map.of("key", "x".repeat(1024)))
                                                 .frame()),
-                                2,
-                                1));
+                                1,
+                                ServiceWireValidator.NO_CONTEXT));
         assertThrows(
                 InvalidProtocolBufferException.class,
                 () -> MetadataFrame.parseFrom(new byte[] {0x0a, 0x03, 0x0a, 0x01}));

@@ -72,7 +72,8 @@ called [select-one](../00-foundation/02-glossary.en.md#select-one). A Channel in
 [RouteMesh](../00-foundation/02-glossary.en.md#routemesh) — the scope in which multiple MeshNodes
 participate in exchanging node and Channel messages — uses a server that's in
 the [Ready](../00-foundation/02-glossary.en.md#ready) state — able to accept a new operation — with weight
-greater than 0, as a candidate; a ClientServer Channel uses a `Ready` server as a candidate.
+greater than 0, as a candidate. On a ClientServer Channel, Core's `DEALER` picks among the servers that
+are connected with weight greater than 0, and skips a blocked server for that message only.
 
 If the first target's non-blocking submit isn't accepted due to insufficient capacity, a
 different eligible server can be selected until the transport queue accepts the operation. Once
@@ -96,7 +97,7 @@ failure doesn't stop processing by another ready peer or local owner, or turn th
 
 [Core socket `zlink_connect`](../../../../../../../core/doc/spec/core/socket/README.en.md#zlink_connect)
 owns transport reconnection to the same endpoint. The framework retains the current
-configuration or discovery descriptor intent and repeats the service handshake and identity
+configuration or discovery descriptor intent and, on RouteMesh, repeats the service handshake and identity
 verification after Core reports a selected route ready. A previous connection ID, reply route, Session binding, and ready state aren't
 reused. If it is unknown whether transport accepted an operation before the connection loss, that
 operation isn't submitted to a different peer. The detailed timing and state transition are

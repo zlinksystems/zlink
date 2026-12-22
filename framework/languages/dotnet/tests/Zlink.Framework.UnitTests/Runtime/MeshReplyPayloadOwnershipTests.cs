@@ -20,9 +20,8 @@ public sealed class MeshReplyPayloadOwnershipTests
         var wire = Wire(expected, typeof(Probe));
         using var reply = Unpack(wire);
         AssertAlive(wire);
-        Assert.True(
-            reply.ApplicationPayloadView!.Value.GetSpan(1).Overlaps(wire[1].AsReadOnlySpan())
-        );
+        Assert.True(ZLinkRecordCodec.TryRead(wire, ZLinkRecordKind.Service, out var frame));
+        Assert.True(reply.ApplicationPayloadView!.Value.GetSpan(1).Overlaps(frame.Payload));
         Assert.Equal(expected, Decode<Probe>(reply));
         Assert.All(wire, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
     }
@@ -36,9 +35,8 @@ public sealed class MeshReplyPayloadOwnershipTests
         using var reply = Unpack(wire);
         AssertAlive(wire);
         Assert.NotNull(reply.ApplicationPayloadView);
-        Assert.True(
-            reply.ApplicationPayloadView.Value.GetSpan(1).Overlaps(wire[1].AsReadOnlySpan())
-        );
+        Assert.True(ZLinkRecordCodec.TryRead(wire, ZLinkRecordKind.Service, out var frame));
+        Assert.True(reply.ApplicationPayloadView.Value.GetSpan(1).Overlaps(frame.Payload));
         Assert.Equal(expected, Decode<BytesValue>(reply, codecs));
         Assert.All(wire, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
     }
@@ -190,8 +188,11 @@ public sealed class MeshReplyPayloadOwnershipTests
         };
         return
         [
-            Message.From(reply.ToByteArray()),
-            Message.From(ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts)),
+            ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                reply.ToByteArray(),
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts)
+            ),
         ];
     }
 

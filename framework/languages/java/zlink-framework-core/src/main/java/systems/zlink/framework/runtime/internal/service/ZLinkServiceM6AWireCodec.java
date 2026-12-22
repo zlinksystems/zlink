@@ -125,8 +125,7 @@ public final class ZLinkServiceM6AWireCodec {
                         .build();
         var context =
                 new ServiceWireValidator.ValidatorContext(
-                        1,
-                        -1,
+                        0,
                         false,
                         0,
                         ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE,
@@ -297,7 +296,19 @@ public final class ZLinkServiceM6AWireCodec {
                 extension.getPendingCapacityUsed());
     }
 
-    public static ServiceWireV1.ServiceRecord parseRecord(ByteBuffer head) {
+    public static ServiceWireV1.ServiceRecord parseRecord(ByteBuffer part) {
+        var ranges = ZLinkRecordCodec.decode(part).requireKind(ZLinkRecordCodec.SERVICE);
+        return parseHead(ranges.head());
+    }
+
+    public static ServiceWireV1.ServiceRecord decodeRecord(ByteBuffer part) {
+        var ranges = ZLinkRecordCodec.decode(part).requireKind(ZLinkRecordCodec.SERVICE);
+        var record = parseHead(ranges.head());
+        validatePayload(record, ranges.payload().remaining(), ServiceWireValidator.NO_CONTEXT);
+        return record;
+    }
+
+    public static ServiceWireV1.ServiceRecord parseHead(ByteBuffer head) {
         try {
             return ServiceWireV1.ServiceRecord.parseFrom(head);
         } catch (InvalidProtocolBufferException invalid) {
@@ -340,21 +351,19 @@ public final class ZLinkServiceM6AWireCodec {
         }
     }
 
-    /** Owns the serialized DATA head shared by boundary accounting and retransmission. */
+    /** Retains relocation control data and the nested bytes used for boundary accounting. */
     public static final class CanonicalRelocationPacket {
         private final ServiceWireV1.ServiceRecord record;
         private final byte[] payload;
-        private final byte[] dataHead;
         private final ByteString frozenField;
 
         public CanonicalRelocationPacket(ServiceWireV1.ServiceRecord record, byte[] payload) {
             this.record = Objects.requireNonNull(record, "record");
             this.payload = payload;
-            dataHead = record.hasRelocationData() ? encode() : null;
             frozenField =
-                    dataHead == null
-                            ? ByteString.EMPTY
-                            : relocationFrozenField(ByteBuffer.wrap(dataHead));
+                    record.hasRelocationData()
+                            ? record.getRelocationData().getRecord().toByteString()
+                            : ByteString.EMPTY;
         }
 
         public ServiceWireV1.ServiceRecord record() {
@@ -369,52 +378,79 @@ public final class ZLinkServiceM6AWireCodec {
             return frozenField;
         }
 
-        public List<byte[]> frames() {
-            var head = dataHead == null ? encode() : dataHead;
-            return payload == null ? List.of(head) : List.of(head, payload);
-        }
-
-        private byte[] encode() {
-            validateRecord(record, payload == null ? 1 : 2, payload == null ? -1 : payload.length);
-            return record.toByteArray();
+        public Message message() {
+            return encodeRecordMessage(
+                    record, payload == null ? ByteBuffer.allocate(0) : ByteBuffer.wrap(payload));
         }
     }
 
-    public static void validateRecord(
-            ServiceWireV1.ServiceRecord record, int frameCount, long payloadBytes) {
-        validateRecord(record, frameCount, payloadBytes, ServiceWireValidator.NO_CONTEXT);
+    public static void validatePayload(
+            ServiceWireV1.ServiceRecord record, long payloadBytes, int operationKind) {
+        var violation = recordViolation(record, payloadBytes, operationKind);
+        if (violation != null) throw protocol(violation.rule() + " " + violation.field());
     }
 
-    public static void validateRecord(
-            ServiceWireV1.ServiceRecord record,
-            int frameCount,
-            long payloadBytes,
-            int operationKind) {
-        var violation = recordViolation(record, frameCount, payloadBytes, operationKind);
-        if (violation != null) {
-            throw protocol(violation.rule() + " " + violation.field());
+    private static final com.google.protobuf.Descriptors.OneofDescriptor COMMAND =
+            ServiceWireV1.ServiceRecord.getDescriptor().getOneofs().getFirst();
+
+    public static ServiceWireValidator.ValidatorContext validationContext(
+            long payloadBytes, int operationKind) {
+        return new ServiceWireValidator.ValidatorContext(
+                payloadBytes, false, 0, operationKind, ServiceWireValidator.NO_CONTEXT);
+    }
+
+    public static boolean hasPayloadDescriptor(ServiceWireV1.ServiceRecord record) {
+        if (record.hasRelocationData()) {
+            var body = record.getRelocationData().getRecord().getBody();
+            var active =
+                    body.getOneofFieldDescriptor(
+                            body.getDescriptorForType().getOneofs().getFirst());
+            return active != null
+                    && hasPayloadDescriptor((com.google.protobuf.Message) body.getField(active));
         }
+        var command = record.getOneofFieldDescriptor(COMMAND);
+        return command != null
+                && hasPayloadDescriptor((com.google.protobuf.Message) record.getField(command));
+    }
+
+    private static boolean hasPayloadDescriptor(com.google.protobuf.Message message) {
+        var descriptor = message.getDescriptorForType().findFieldByName("payload_descriptor");
+        return descriptor != null && message.hasField(descriptor);
     }
 
     public static ServiceWireValidator.ValidationError recordViolation(
-            ServiceWireV1.ServiceRecord record,
-            int frameCount,
-            long payloadBytes,
-            int operationKind) {
+            ServiceWireV1.ServiceRecord record, long payloadBytes, int operationKind) {
         return ServiceWireValidator.validate(
-                record,
-                new ServiceWireValidator.ValidatorContext(
-                        frameCount,
-                        payloadBytes,
-                        false,
-                        0,
-                        operationKind,
-                        ServiceWireValidator.NO_CONTEXT));
+                record, validationContext(payloadBytes, operationKind));
     }
 
     public static byte[] encodeRecord(ServiceWireV1.ServiceRecord record) {
-        validateRecord(record, 1, -1);
-        return record.toByteArray();
+        return encodeRecord(record, ByteBuffer.allocate(0));
+    }
+
+    public static byte[] encodeRecord(ServiceWireV1.ServiceRecord record, ByteBuffer payload) {
+        validatePayload(record, payload.remaining(), ServiceWireValidator.NO_CONTEXT);
+        return ZLinkRecordCodec.serviceBytes(record, payload);
+    }
+
+    public static Message encodeRecordMessage(
+            ServiceWireV1.ServiceRecord record, ByteBuffer payload) {
+        validatePayload(record, payload.remaining(), ServiceWireValidator.NO_CONTEXT);
+        return ZLinkRecordCodec.serviceMessage(
+                record, payload.remaining(), target -> target.put(payload.duplicate()));
+    }
+
+    static byte[] encodeMultipartRecord(ServiceWireV1.ServiceRecord record, List<Message> parts) {
+        int size = multipartSize(parts);
+        validatePayload(record, size, ServiceWireValidator.NO_CONTEXT);
+        return ZLinkRecordCodec.serviceBytes(record, size, target -> writeMultipart(target, parts));
+    }
+
+    static Message encodeMultipartMessage(ServiceWireV1.ServiceRecord record, List<Message> parts) {
+        int size = multipartSize(parts);
+        validatePayload(record, size, ServiceWireValidator.NO_CONTEXT);
+        return ZLinkRecordCodec.serviceMessage(
+                record, size, target -> writeMultipart(target, parts));
     }
 
     private static final ServiceWireV1.RequestSpecificTail GENERIC_REPLY_TAIL =
@@ -436,7 +472,8 @@ public final class ZLinkServiceM6AWireCodec {
                 terminal,
                 failure,
                 GENERIC_REPLY_TAIL,
-                -1,
+                null,
+                ByteBuffer.allocate(0),
                 ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE);
     }
 
@@ -453,50 +490,26 @@ public final class ZLinkServiceM6AWireCodec {
             ServiceWireV1.RequestSpecificTail tail,
             int operationKind,
             List<Message> parts) {
-        // A null list denotes success without an application payload.
-        int size = parts == null ? -1 : multipartSize(parts);
-        byte[] head =
-                encodeReplyRecord(
+        int size = parts == null ? 0 : multipartSize(parts);
+        var record =
+                replyRecord(
                         correlation,
                         RequestResult.OK.value(),
                         FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                         tail,
+                        parts == null ? null : MULTIPART_DESCRIPTOR);
+        validatePayload(record, size, operationKind);
+        return List.of(
+                ZLinkRecordCodec.serviceMessage(
+                        record,
                         size,
-                        operationKind);
-        Message headFrame = Message.from(head);
-        if (parts == null) {
-            return List.of(headFrame);
-        }
-        Message payloadFrame = null;
-        try {
-            payloadFrame = Message.allocate(size);
-            writeMultipart(payloadFrame.mutableDataBuffer().order(ByteOrder.BIG_ENDIAN), parts);
-            return List.of(headFrame, payloadFrame);
-        } catch (RuntimeException | Error failure) {
-            Message.closeAll(new Message[] {headFrame, payloadFrame});
-            throw failure;
-        }
+                        target -> {
+                            if (parts != null) writeMultipart(target, parts);
+                        }));
     }
 
     static ServiceWireV1.RequestSpecificTail genericReplyTail() {
         return GENERIC_REPLY_TAIL;
-    }
-
-    private static byte[] encodeReplyRecord(
-            long correlation,
-            int terminal,
-            int failure,
-            ServiceWireV1.RequestSpecificTail tail,
-            int payloadSize,
-            int operationKind) {
-        return encodeReplyRecord(
-                correlation,
-                terminal,
-                failure,
-                tail,
-                payloadSize < 0 ? null : MULTIPART_DESCRIPTOR,
-                payloadSize,
-                operationKind);
     }
 
     static byte[] encodeReplyRecord(
@@ -505,8 +518,19 @@ public final class ZLinkServiceM6AWireCodec {
             int failure,
             ServiceWireV1.RequestSpecificTail tail,
             ServiceWireV1.PayloadDescriptor descriptor,
-            int payloadSize,
+            ByteBuffer payload,
             int operationKind) {
+        var record = replyRecord(correlation, terminal, failure, tail, descriptor);
+        validatePayload(record, payload.remaining(), operationKind);
+        return ZLinkRecordCodec.serviceBytes(record, payload);
+    }
+
+    private static ServiceWireV1.ServiceRecord replyRecord(
+            long correlation,
+            int terminal,
+            int failure,
+            ServiceWireV1.RequestSpecificTail tail,
+            ServiceWireV1.PayloadDescriptor descriptor) {
         var reply =
                 ServiceWireV1.Reply.newBuilder()
                         .setCorrelation(correlation)
@@ -514,32 +538,42 @@ public final class ZLinkServiceM6AWireCodec {
                         .setTail(tail);
         if (failure != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) reply.setFailureCodeValue(failure);
         if (descriptor != null) reply.setPayloadDescriptor(descriptor);
-        var record = ServiceWireV1.ServiceRecord.newBuilder().setReply(reply).build();
-        validateRecord(record, payloadSize < 0 ? 1 : 2, payloadSize, operationKind);
-        return record.toByteArray();
+        return ServiceWireV1.ServiceRecord.newBuilder().setReply(reply).build();
+    }
+
+    public static ZLinkRecordCodec.Ranges serviceBytes(List<byte[]> parts) {
+        return ZLinkRecordCodec.bytes(parts).requireKind(ZLinkRecordCodec.SERVICE);
+    }
+
+    public static ZLinkRecordCodec.Ranges serviceMessages(List<Message> parts) {
+        return ZLinkRecordCodec.messages(parts).requireKind(ZLinkRecordCodec.SERVICE);
     }
 
     public static ServiceWireV1.Reply readReply(
-            ByteBuffer head,
-            int frameCount,
-            long payloadSize,
-            int operationKind,
-            long correlation) {
-        var reply = readReply(head, frameCount, payloadSize, operationKind);
-        if (reply.getCorrelation() != correlation) {
-            throw protocol("unexpected reply correlation");
-        }
+            ZLinkRecordCodec.Ranges ranges, int operationKind, long correlation) {
+        var reply = readReply(ranges, operationKind);
+        if (reply.getCorrelation() != correlation) throw protocol("unexpected reply correlation");
         return reply;
     }
 
-    static ServiceWireV1.Reply readReply(
-            ByteBuffer head, int frameCount, long payloadSize, int operationKind) {
-        var record = parseRecord(head);
-        validateRecord(record, frameCount, payloadSize, operationKind);
-        if (!record.hasReply()) {
-            throw protocol("unexpected reply command");
-        }
+    static ServiceWireV1.Reply readReply(ZLinkRecordCodec.Ranges ranges, int operationKind) {
+        var record = parseHead(ranges.head());
+        validatePayload(record, ranges.payload().remaining(), operationKind);
+        if (!record.hasReply()) throw protocol("unexpected reply command");
         return record.getReply();
+    }
+
+    public static ServiceWireV1.Reply readReply(
+            ByteBuffer part, int operationKind, long correlation) {
+        return readReply(
+                ZLinkRecordCodec.decode(part).requireKind(ZLinkRecordCodec.SERVICE),
+                operationKind,
+                correlation);
+    }
+
+    static ServiceWireV1.Reply readReply(ByteBuffer part, int operationKind) {
+        return readReply(
+                ZLinkRecordCodec.decode(part).requireKind(ZLinkRecordCodec.SERVICE), operationKind);
     }
 
     public static Reply replyStatus(ServiceWireV1.Reply reply) {
@@ -550,23 +584,23 @@ public final class ZLinkServiceM6AWireCodec {
     }
 
     public static List<Message> decodeBorrowedReplyPayload(
+            ServiceWireV1.Reply reply, ByteBuffer payload) {
+        return decodeReplyPayload(reply, payload, null).detachAll();
+    }
+
+    public static List<Message> decodeBorrowedReplyPayload(
             ServiceWireV1.Reply reply, Message payload) {
-        return decodeReplyPayload(reply, payload, false).detachAll();
+        return decodeReplyPayload(reply, payload.dataBuffer(), null).detachAll();
     }
 
     public static ZLinkFrameworkMultipartView decodeReplyPayload(
-            ServiceWireV1.Reply reply, Message payload, boolean ownsPayload) {
+            ServiceWireV1.Reply reply, ByteBuffer payload, AutoCloseable owner) {
         var descriptor = reply.getPayloadDescriptor();
-        try {
-            return decodeMultipartView(
-                    descriptor.getPacketName(),
-                    descriptor.getContentType(),
-                    Reader.view(payload.dataBuffer()),
-                    ownsPayload ? payload : null);
-        } catch (RuntimeException | Error failure) {
-            if (ownsPayload) payload.close();
-            throw failure;
-        }
+        return decodeMultipartView(
+                descriptor.getPacketName(),
+                descriptor.getContentType(),
+                Reader.view(payload),
+                owner);
     }
 
     public static ServiceWireV1.PayloadDescriptor multipartDescriptor() {
@@ -595,18 +629,8 @@ public final class ZLinkServiceM6AWireCodec {
         return decodeApplicationPayloadView(descriptor, payload, null);
     }
 
-    static ZLinkFrameworkMultipartView decodeOwnedApplicationPayloadView(
-            ServiceWireV1.PayloadDescriptor descriptor, Message payload) {
-        try {
-            return decodeApplicationPayloadView(descriptor, payload.dataBuffer(), payload);
-        } catch (RuntimeException | Error failure) {
-            payload.close();
-            throw failure;
-        }
-    }
-
-    private static ZLinkFrameworkMultipartView decodeApplicationPayloadView(
-            ServiceWireV1.PayloadDescriptor descriptor, ByteBuffer payload, Message owner) {
+    static ZLinkFrameworkMultipartView decodeApplicationPayloadView(
+            ServiceWireV1.PayloadDescriptor descriptor, ByteBuffer payload, AutoCloseable owner) {
         String packet = descriptor.getPacketName();
         String content = descriptor.getContentType();
         if (MULTIPART_DESCRIPTOR.getPacketName().equals(packet)
@@ -731,7 +755,7 @@ public final class ZLinkServiceM6AWireCodec {
     }
 
     private static ZLinkFrameworkMultipartView decodeMultipartView(
-            String packetName, String contentType, ByteBuffer reader, Message owner) {
+            String packetName, String contentType, ByteBuffer reader, AutoCloseable owner) {
         if (!MULTIPART_DESCRIPTOR.getPacketName().equals(packetName)
                 || !MULTIPART_DESCRIPTOR.getContentType().equals(contentType)) {
             throw protocol("framework application payload profile is unsupported");

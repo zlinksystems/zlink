@@ -327,7 +327,8 @@ internal readonly record struct ZLinkBackendSocketMonitorEvent(
     string LocalAddr,
     string RemoteAddr,
     ulong Value,
-    MonitorEventFlags Flags = MonitorEventFlags.None
+    MonitorEventFlags Flags = MonitorEventFlags.None,
+    ulong ConnectionId = 0
 );
 
 internal interface IZLinkBackendBoundSessionClose

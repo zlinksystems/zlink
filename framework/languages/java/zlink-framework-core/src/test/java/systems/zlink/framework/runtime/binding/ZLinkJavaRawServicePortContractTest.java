@@ -827,7 +827,11 @@ final class ZLinkJavaRawServicePortContractTest {
                         failure.getCause().getMessage());
             } else {
                 var decoded = caller.get(2, TimeUnit.SECONDS);
-                assertArrayEquals(reply, decoded.toByteArray());
+                assertEquals(
+                        systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec.decode(
+                                        java.nio.ByteBuffer.wrap(reply))
+                                .head(),
+                        java.nio.ByteBuffer.wrap(decoded.toByteArray()));
                 assertSame(terminal, decoded);
             }
             assertFalse(physical.isCancelled());
@@ -845,7 +849,7 @@ final class ZLinkJavaRawServicePortContractTest {
             byte[] head =
                     java.util.HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());
             if (ServiceWireV1.ServiceRecord.parseFrom(head).getCommandCase().getNumber() == command)
-                return head;
+                return systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(head);
         }
         throw new IllegalStateException("canonical relocation command was not found: " + command);
     }

@@ -115,7 +115,7 @@ export function submitBindingReply(operation: ZLinkBindingReplyOperation, payloa
     }
     current!.submit();
   } catch (error) {
-    throw translateBindingResultError(error);
+    throw translateBindingResultError(error, 'submit');
   }
 }
 
@@ -138,10 +138,14 @@ export function submitBindingSend(
   let submission: import('@zlink-systems/zlink').SendSubmission;
   try {
     let current: ZLinkBindingAsyncSendSubmitOperation | undefined;
-    const parts = Array.isArray(payload) ? payload : [payload];
-    for (const part of parts) {
-      const nativePart = toNativeMessageLike(part);
-      current = current === undefined ? operation.message(nativePart) : current.message(nativePart);
+    if (Array.isArray(payload)) {
+      for (let i = 0; i < payload.length; i += 1) {
+        const nativePart = toNativeMessageLike(payload[i]);
+        current =
+          current === undefined ? operation.message(nativePart) : current.message(nativePart);
+      }
+    } else if (payload !== undefined) {
+      current = operation.message(toNativeMessageLike(payload));
     }
     current ??= operation.message(Buffer.alloc(0));
     submission = current.submit();
@@ -158,6 +162,43 @@ export function submitBindingSend(
   }
   // Binding SendSubmission is the closed OK | BACKPRESSURED snapshot.
   return submission as import('../raw-binding-port').ZLinkRawSendSubmission;
+}
+
+export function submitBindingRawRequest(
+  operation: ZLinkBindingRequestOperation,
+  payload: unknown,
+  timeoutMs: number | undefined,
+  deadlineMs?: number
+): import('@zlink-systems/zlink').RequestSubmission {
+  try {
+    let current: ZLinkBindingRequestSubmitOperation | undefined;
+    if (Array.isArray(payload)) {
+      for (let i = 0; i < payload.length; i += 1) {
+        const nativePart = toNativeMessageLike(payload[i]);
+        current =
+          current === undefined ? operation.message(nativePart) : current.message(nativePart);
+      }
+    } else if (payload !== undefined) {
+      current = operation.message(toNativeMessageLike(payload));
+    }
+    current ??= operation.message(Buffer.alloc(0));
+    if (timeoutMs !== undefined || deadlineMs !== undefined) {
+      const remaining =
+        deadlineMs === undefined ? undefined : remainingRequestTimeout('Request', deadlineMs);
+      const effectiveTimeout =
+        timeoutMs === undefined
+          ? remaining
+          : remaining === undefined
+            ? timeoutMs
+            : Math.min(timeoutMs, remaining);
+      if (effectiveTimeout !== undefined) {
+        current = current.timeout(effectiveTimeout);
+      }
+    }
+    return current.submit();
+  } catch (error) {
+    throw translateBindingResultError(error, 'submit');
+  }
 }
 
 export function submitBindingSyncSend(
@@ -187,6 +228,7 @@ export function submitBindingRequest(
   pending: PendingOperation<unknown>,
   receiver: import('../../foundation/operation-registry').OperationObserver<unknown, unknown>
 ): void {
+  let submission: import('@zlink-systems/zlink').RequestSubmission;
   try {
     let current: ZLinkBindingRequestSubmitOperation | undefined;
     if (Array.isArray(payload)) {
@@ -204,10 +246,11 @@ export function submitBindingRequest(
         Math.min(timeoutMs, remainingRequestTimeout('Request', pending.deadlineMs) ?? timeoutMs)
       );
     }
-    bindingRequestReply(current.submit(), receiver, pending, recordReceived, onAdmitted);
+    submission = current.submit();
   } catch (error) {
-    receiver.operationFailed(pending.id, translateBindingResultError(error), undefined);
+    throw translateBindingResultError(error, 'submit');
   }
+  bindingRequestReply(submission, receiver, pending, recordReceived, onAdmitted);
 }
 
 export function bindingRequestReply(
@@ -238,7 +281,12 @@ export function bindingRequestReply(
           receiver.operationFailed(pending.id, error, undefined);
         }
       },
-      (error) => receiver.operationFailed(pending.id, error, undefined)
+      (error) =>
+        receiver.operationFailed(
+          pending.id,
+          translateBindingResultError(error, 'completion'),
+          undefined
+        )
     );
   } else {
     try {
@@ -287,12 +335,13 @@ export function isContextTerminatedError(error: unknown): boolean {
 }
 
 export function toNativeRoutingId(routingId: unknown): unknown {
+  if (routingId instanceof zlink.RoutingId) return routingId;
   if (typeof routingId === 'string') return zlink.RoutingId.from(routingId);
   const toHex = (routingId as { readonly toHex?: unknown } | null)?.toHex;
   return typeof toHex === 'function' ? zlink.RoutingId.fromHex(toHex.call(routingId)) : routingId;
 }
 
-function toNativeMessageLike(message: unknown): unknown {
+export function toNativeMessageLike(message: unknown): unknown {
   if (
     message instanceof zlink.Message ||
     Buffer.isBuffer(message) ||

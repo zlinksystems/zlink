@@ -19,6 +19,7 @@
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/utils/poll_interval_wait.hpp"
 #include <algorithm>
+#include <atomic>
 #include <csignal>
 #include <cstdlib>
 #include <exception>
@@ -117,12 +118,15 @@ app_state_t::enter_serving_after_publication (std::shared_ptr<app_state_access_t
     }
 }
 
-void app_state_t::close_framework_resources (service_provider_t &provider) noexcept
+void app_state_t::close_framework_resources (service_provider_t &provider,
+                                             bool shutdown_coroutine_executor) noexcept
 {
     const auto &failures = monitoring->runtime_failures;
     failures->capture ([&] { channel_runtime_t::from (zlink.message_bus ()).shutdown (); });
     failures->capture ([&] { drain_zlink_builder_runtime (zlink); });
-    failures->capture ([&] { runtime::shutdown_handler_coroutine_executor (); });
+    if (shutdown_coroutine_executor) {
+        failures->capture ([&] { runtime::shutdown_handler_coroutine_executor (); });
+    }
     failures->capture ([&] { shutdown_stream_dispatch_executor (); });
     failures->capture ([&] { shutdown_handler_invocation_executor (); });
     failures->capture ([&] { provider.close (); });
@@ -187,11 +191,12 @@ void app_state_t::stop_hosted_services (const std::vector<hosted_service_t *> &s
 namespace
 {
 
-volatile std::sig_atomic_t g_stop_signal_requested = 0;
+static_assert (std::atomic<std::sig_atomic_t>::is_always_lock_free);
+std::atomic<std::sig_atomic_t> g_stop_signal_requested{0};
 
 void handle_process_signal (int) noexcept
 {
-    g_stop_signal_requested = 1;
+    g_stop_signal_requested.store (1, std::memory_order_relaxed);
 }
 
 } // namespace
@@ -405,6 +410,7 @@ try {
     const auto completion_dispatcher = detail::borrow_completion_dispatcher ();
     std::optional<service_provider_t> provider;
     std::vector<hosted_service_t *> started;
+    bool coroutine_executor_configured = false;
     task_t<void> startup_publication (result_t<void>::success ());
     std::exception_ptr startup_failure;
     try {
@@ -413,7 +419,7 @@ try {
         detail::serializer_registry_access_t::freeze (_state->serializers);
         _state->handlers.bind_codecs (_state->serializers);
         _state->config.model ().set ("host.signal_handlers", "installed");
-        g_stop_signal_requested = 0;
+        g_stop_signal_requested.store (0, std::memory_order_relaxed);
         std::signal (SIGINT, handle_process_signal);
         std::signal (SIGTERM, handle_process_signal);
 #ifdef _WIN32
@@ -433,6 +439,7 @@ try {
         runtime::configure_handler_coroutine_executor (
           _state->framework_options ? _state->framework_options->handler_coroutine_workers () : 0,
           completion_dispatcher);
+        coroutine_executor_configured = true;
         _state->start_hosted_services (*provider, started);
         startup_publication = detail::app_state_t::enter_serving_after_publication (
           _state->status_access, _state->startup_publication ());
@@ -445,8 +452,8 @@ try {
                 }
             }
             _state->delays.reap_completed ();
-            if (g_stop_signal_requested != 0) {
-                g_stop_signal_requested = 0;
+            if (g_stop_signal_requested.load (std::memory_order_relaxed) != 0) {
+                g_stop_signal_requested.store (0, std::memory_order_relaxed);
                 (void) shutdown ();
             }
             zlink::framework::runtime::wait_poll_interval (std::chrono::milliseconds (1));
@@ -478,7 +485,7 @@ try {
     _state->wait_relocation_cleanup ();
     _state->stop_hosted_services (started);
     if (provider)
-        _state->close_framework_resources (*provider);
+        _state->close_framework_resources (*provider, coroutine_executor_configured);
     {
         std::lock_guard lock (_state->termination_teardown_mutex);
         _state->run_active = false;

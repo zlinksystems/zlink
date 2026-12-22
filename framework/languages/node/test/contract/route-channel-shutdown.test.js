@@ -169,6 +169,7 @@ function createHostBackend() {
         receiveTimeoutMs: 0,
         routingId: undefined,
         sendHighWaterMark: 0,
+        sendTimeout: 1000,
         setChannelName(channelName) {
           router.channelName = channelName;
         },

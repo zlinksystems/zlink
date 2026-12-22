@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
@@ -115,9 +116,9 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
                         }
 
                         @Override
-                        public ZLinkBackendReceived recv(ZLinkBackendRecvMode mode) {
+                        public boolean recv(Received target, ZLinkBackendRecvMode mode) {
                             pendingRecords.incrementAndGet();
-                            return received("ordinary");
+                            return ZLinkTestReceived.populate(target, received("ordinary"));
                         }
                     };
             try {
@@ -175,13 +176,14 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
                             }
 
                             @Override
-                            public ZLinkBackendReceived recv(ZLinkBackendRecvMode mode) {
+                            public boolean recv(Received target, ZLinkBackendRecvMode mode) {
                                 atClaim.complete(queue.snapshot());
                                 if (exit.equals("error")) {
                                     throw new IllegalStateException("injected receive failure");
                                 }
                                 loops.close();
-                                return exit.equals("close") ? received("close") : null;
+                                return exit.equals("close")
+                                        && ZLinkTestReceived.populate(target, received("close"));
                             }
                         };
                 try {
@@ -281,7 +283,7 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
         try {
             loops.startRequest(
                     router,
-                    ignored -> {},
+                    (ignored, permit) -> false,
                     error -> {
                         throw new AssertionError(error);
                     });
@@ -333,18 +335,22 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
         try {
             loops.startRequest(
                     router,
-                    ignored -> {
+                    (ignored, permit) -> {
                         int index = job.incrementAndGet();
-                        serial.enqueue(
-                                () -> {
-                                    if (index == 1) {
-                                        await(allowFirstInstruction);
-                                    }
-                                    ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
-                                    bothDispatched.countDown();
-                                    return CompletableFuture.completedFuture(null);
-                                },
-                                null);
+                        try (var scope = ZLinkApplicationJobContext.enter(permit)) {
+                            serial.enqueue(
+                                    () -> {
+                                        if (index == 1) {
+                                            await(allowFirstInstruction);
+                                        }
+                                        ZLinkApplicationJobContext
+                                                .beforeFirstApplicationInstruction();
+                                        bothDispatched.countDown();
+                                        return CompletableFuture.completedFuture(null);
+                                    },
+                                    null);
+                        }
+                        return false;
                     },
                     error -> {
                         throw new AssertionError(error);
@@ -384,7 +390,10 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
         try {
             loops.startRequest(
                     router,
-                    ignored -> dispatched.countDown(),
+                    (ignored, permit) -> {
+                        dispatched.countDown();
+                        return false;
+                    },
                     error -> {
                         throw new AssertionError(error);
                     });
@@ -421,7 +430,7 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
         try {
             loops.startRequest(
                     router,
-                    ignored -> {
+                    (ignored, permit) -> {
                         throw new AssertionError("receive resumed after close");
                     },
                     error -> {
@@ -466,9 +475,9 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
         try {
             loops.startRequest(
                     router,
-                    record -> {
-                        try (record) {
-                            if (record.parts().getFirst().toUtf8String().equals("request")) {
+                    (record, permit) -> {
+                        if (record.parts().getFirst().toUtf8String().equals("request")) {
+                            try (var scope = ZLinkApplicationJobContext.enter(permit)) {
                                 serial.enqueue(
                                         () -> {
                                             ZLinkApplicationJobContext
@@ -477,10 +486,11 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
                                             return releaseHandler;
                                         },
                                         null);
-                            } else {
-                                controlReceived.complete(null);
                             }
+                        } else {
+                            controlReceived.complete(null);
                         }
+                        return false;
                     },
                     controlReceived::completeExceptionally);
             handlerEntered.get(2, TimeUnit.SECONDS);
@@ -593,14 +603,15 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
         }
 
         @Override
-        public ZLinkBackendReceived recv(ZLinkBackendRecvMode mode) {
+        public boolean recv(Received target, ZLinkBackendRecvMode mode) {
             maxConcurrentReceives.accumulateAndGet(activeReceives.incrementAndGet(), Math::max);
             try {
                 ZLinkBackendReceived result = inbound.poll();
                 if (result != null) {
                     receiveCount.incrementAndGet();
+                    return ZLinkTestReceived.populate(target, result);
                 }
-                return result;
+                return false;
             } finally {
                 activeReceives.decrementAndGet();
             }
@@ -685,7 +696,7 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
         }
 
         @Override
-        public ZLinkBackendReceived recv(ZLinkBackendRecvMode mode) {
+        public boolean recv(Received target, ZLinkBackendRecvMode mode) {
             receiveEntered.countDown();
             boolean interrupted = false;
             while (true) {
@@ -700,7 +711,7 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
                 Thread.currentThread().interrupt();
             }
             receiveExited.set(true);
-            return null;
+            return false;
         }
 
         @Override

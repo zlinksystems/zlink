@@ -70,7 +70,7 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
                 canonicalCount += fixture.required("canonical").size();
                 rejectCount += rejects.size();
                 if (name.equals("protobuf-operation-boundaries-v2.json")) {
-                    assertEquals(12, fixture.required("canonical").size());
+                    assertEquals(13, fixture.required("canonical").size());
                     assertEquals(19, rejects.size());
                 }
                 for (var row : fixture.required("canonical")) {
@@ -88,8 +88,8 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
             }
         }
         assertEquals(21, filesChecked);
-        assertEquals(67, canonicalCount);
-        assertEquals(94, rejectCount);
+        assertEquals(70, canonicalCount);
+        assertEquals(92, rejectCount);
         addMetadataAndUtf8Tests(tests);
         return tests.stream();
     }
@@ -250,8 +250,7 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
                         : ServiceWireV1.MeshOperationKind.valueOf(kind.asText()).getNumber();
         var validatorContext =
                 new ServiceWireValidator.ValidatorContext(
-                        frames.size(),
-                        payload == null ? -1 : payload.length,
+                        payload == null ? 0 : payload.length,
                         context.has("maxPayloadBytes"),
                         context.path("maxPayloadBytes").asLong(),
                         operation,
@@ -298,7 +297,9 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
                 && payload == null
                 && context.isMissingNode()) {
             if (error == null) {
-                assertArrayEquals(head, ZLinkServiceM6AWireCodec.encodeRecord(record));
+                assertArrayEquals(
+                        ZLinkWireFiles.serviceRecord(head),
+                        ZLinkServiceM6AWireCodec.encodeRecord(record));
             } else {
                 var failure =
                         assertThrows(
@@ -443,12 +444,13 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
         var prepare = canonical.get(0);
         assertEquals("A.relocationPrepareApplicationVersion8", prepare.required("name").asText());
         byte[] bytes = HexFormat.of().parseHex(prepare.required("framesHex").get(0).asText());
-        var record = ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(bytes));
+        var record = ZLinkServiceM6AWireCodec.parseHead(java.nio.ByteBuffer.wrap(bytes));
         assertEquals(
                 ServiceWireV1.ServiceRecord.CommandCase.RELOCATION_PREPARE,
                 record.getCommandCase());
         assertEquals(8L, record.getRelocationPrepare().getApplicationVersion());
-        assertArrayEquals(bytes, ZLinkServiceM6AWireCodec.encodeRecord(record));
+        assertArrayEquals(
+                ZLinkWireFiles.serviceRecord(bytes), ZLinkServiceM6AWireCodec.encodeRecord(record));
 
         var storage = legacy.required("B");
         var storageRecords = storage.required("records");
@@ -535,20 +537,24 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
             var frames = fixtureFrames(canonical.get(index));
             assertEquals(2, frames.size());
             var record =
-                    ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(frames.get(0)));
+                    ZLinkServiceM6AWireCodec.parseHead(java.nio.ByteBuffer.wrap(frames.get(0)));
             assertEquals(commands.get(index), record.getCommandCase());
-            assertFramesEqual(frames, ZLinkRouteMeshApplicationWire.bytes(record, frames.get(1)));
+            assertFramesEqual(
+                    List.of(ZLinkWireFiles.serviceRecord(frames.getFirst(), frames.get(1))),
+                    ZLinkRouteMeshApplicationWire.bytes(record, frames.get(1)));
         }
         for (var vector : rejected) {
             var frames = fixtureFrames(vector);
             var record =
-                    ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(frames.get(0)));
+                    ZLinkServiceM6AWireCodec.parseHead(java.nio.ByteBuffer.wrap(frames.get(0)));
             var failure =
                     assertThrows(
                             ZLinkServiceWireException.class,
                             () ->
-                                    ZLinkServiceM6AWireCodec.validateRecord(
-                                            record, frames.size(), frames.get(1).length),
+                                    ZLinkServiceM6AWireCodec.validatePayload(
+                                            record,
+                                            frames.get(1).length,
+                                            ServiceWireValidator.NO_CONTEXT),
                             vector.required("name").asText());
             assertTrue(failure.getMessage().contains(vector.required("rule").asText()));
         }
@@ -563,7 +569,7 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
         assertEquals(4, rejected.size());
         var frames = fixtureFrames(canonical.get(0));
         assertEquals(1, frames.size());
-        byte[] bytes = frames.getFirst();
+        byte[] bytes = ZLinkWireFiles.serviceRecord(frames.getFirst());
         var record = ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(bytes));
         assertEquals(
                 ServiceWireV1.ServiceRecord.CommandCase.BOUND_SESSION_CLOSE,
@@ -589,12 +595,16 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
                     ZLinkServiceWireException.class,
                     () ->
                             ZLinkControlWireTestDecoder.decodeBoundSessionClose(
-                                    adapter, fixtureFrames(malformed).getFirst()),
+                                    adapter,
+                                    ZLinkWireFiles.serviceRecord(
+                                            fixtureFrames(malformed).getFirst())),
                     malformed.required("name").asText());
         }
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> ZLinkServiceM6AWireCodec.validateRecord(record, 2, 0));
+                () ->
+                        ZLinkServiceM6AWireCodec.validatePayload(
+                                record, 1, ServiceWireValidator.NO_CONTEXT));
     }
 
     @Test
@@ -827,7 +837,8 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
         return switch (record.getCommandCase()) {
             case REPLY_RELAY -> {
                 var relocation = new ZLinkServiceRelocationWireCodec();
-                ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
+                ZLinkServiceM6AWireCodec.validatePayload(
+                        record, 0, ServiceWireValidator.NO_CONTEXT);
                 yield relocation
                         .encodeReplyRelayFrames(
                                 relocation.projectReplyRelay(record.getReplyRelay(), null))
@@ -845,7 +856,8 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
                             ZLinkControlWireTestDecoder.decodeSessionRelocationRoute(codec, bytes));
             case REPLY_RELAY_ACK -> {
                 var relocation = new ZLinkServiceRelocationWireCodec();
-                ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
+                ZLinkServiceM6AWireCodec.validatePayload(
+                        record, 0, ServiceWireValidator.NO_CONTEXT);
                 yield relocation.encodeReplyRelayAck(
                         relocation.projectReplyRelayAck(record.getReplyRelayAck()));
             }
@@ -864,21 +876,25 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
 
     private static byte[] generatedCommandRoundTrip(byte[] bytes) throws Exception {
         var value = ServiceWireV1.ServiceRecord.parseFrom(bytes);
-        ZLinkServiceM6AWireCodec.validateRecord(value, 1, -1);
+        ZLinkServiceM6AWireCodec.validatePayload(value, 0, ServiceWireValidator.NO_CONTEXT);
         return value.toByteArray();
     }
 
     private static void assertCanonicalV2Commands(String... files) throws Exception {
         for (String file : files) {
             for (byte[] bytes : v2Heads(file, "canonical")) {
-                assertArrayEquals(bytes, runtimeCommandRoundTrip(bytes));
+                assertArrayEquals(
+                        ZLinkWireFiles.serviceRecord(bytes),
+                        runtimeCommandRoundTrip(ZLinkWireFiles.serviceRecord(bytes)));
                 assertArrayEquals(bytes, generatedCommandRoundTrip(bytes));
             }
         }
     }
 
     private static void assertBothReject(byte[] bytes) {
-        assertThrows(IllegalArgumentException.class, () -> runtimeCommandRoundTrip(bytes));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> runtimeCommandRoundTrip(ZLinkWireFiles.serviceRecord(bytes)));
         assertThrows(Exception.class, () -> generatedCommandRoundTrip(bytes));
     }
 

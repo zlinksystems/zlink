@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/protocol/record_envelope.hpp"
 #include "../utils/available_processor_count.hpp"
 
 #include "runtime/channels/channel_host_service.hpp"
@@ -21,6 +22,7 @@
 #include "runtime/dispatch/receive_batch_budget.hpp"
 #include "runtime/fanout/fanout_subscription.hpp"
 #include "runtime/handlers/handler_registry_runtime.hpp"
+#include "runtime/messaging/submit_result_mapper.hpp"
 
 #include <zlink/Contracts/Core/context.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>
@@ -52,7 +54,21 @@ namespace
 {
 constexpr std::size_t channel_handler_worker_limit = 8;
 constexpr std::chrono::milliseconds channel_poll_interval{50};
-constexpr std::chrono::milliseconds channel_worker_idle_timeout{100};
+std::size_t channel_handler_workers (zlink::context_t *context = nullptr)
+{
+    auto io_threads = ::zlink::framework::runtime::default_core_io_thread_count ();
+    if (context) {
+        try {
+            const auto configured = context->options ().io_threads ().value ();
+            if (configured > 0)
+                io_threads = static_cast<std::size_t> (configured);
+        }
+        catch (...) {
+        }
+    }
+    return ::zlink::framework::runtime::default_channel_handler_worker_count (
+      ::zlink::framework::runtime::available_processor_count (), io_threads);
+}
 void report_dispatch_failure (const detail::channel_runtime_t &runtime,
                               const std::string &channel_name,
                               const messaging::message_parts_t &parts,
@@ -91,13 +107,16 @@ class channel_host_service_t::server_loop_t
   public:
     friend struct manual_channel_server_test_access_t;
 
-    static std::unique_ptr<offload_executor_t> make_handler_executor ()
+    static std::unique_ptr<offload_executor_t>
+    make_handler_executor (zlink::context_t *core_context = nullptr)
     {
-        const auto workers = static_cast<std::size_t> (
-          std::max (1u, ::zlink::framework::runtime::available_processor_count ()));
+        const auto workers = std::min<std::size_t> (channel_handler_workers (core_context),
+                                                    channel_handler_worker_limit);
         return std::make_unique<offload_executor_t> (
-          0, std::min<std::size_t> (workers, channel_handler_worker_limit),
-          channel_worker_idle_timeout, "zlink-channel-server");
+          // Include the former standalone receiver in this executor's budget.
+          1, 1 + workers, ::zlink::framework::runtime::default_worker_idle_timeout,
+          "zlink-channel-server", workers,
+          ::zlink::framework::runtime::default_application_worker_budget ());
     }
 
     server_loop_t (message_bus_t bus,
@@ -185,22 +204,36 @@ class channel_host_service_t::server_loop_t
 
     void signal_activity () noexcept { _source->signal_activity (); }
 
-    void run ()
+    class receive_role_t final : public offload_executor_t::role_t
+    {
+      public:
+        explicit receive_role_t (server_loop_t &loop) : _loop (loop) {}
+        bool run () override { return _loop.receive (); }
+        bool publish () override
+        {
+            _loop._source->mailbox ().end_application_receive_turn ();
+            _loop._receive_turn.reset ();
+            return true;
+        }
+
+      private:
+        server_loop_t &_loop;
+    };
+
+    void start ()
+    {
+        if (!_handler_executor->start_role (std::make_shared<receive_role_t> (*this)))
+            throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                         "channel receive executor is stopped");
+    }
+
+    bool receive ()
     {
         while (!_stop->load (std::memory_order_acquire)) {
             apply_runtime_options ();
             drain_monitor_events ();
-            const auto now = mesh::service_liveness_registry_t::clock_t::now ();
-            auto next = _source->advance_liveness (now);
-            const auto remaining = [&] {
-                return next
-                         ? std::max (std::chrono::milliseconds::zero (),
-                                     std::chrono::ceil<std::chrono::milliseconds> (
-                                       *next - mesh::service_liveness_registry_t::clock_t::now ()))
-                         : std::chrono::milliseconds (-1);
-            };
             try {
-                const auto readiness = _source->poll (remaining ());
+                const auto readiness = _source->poll (std::chrono::milliseconds (-1));
                 if (!readiness || *readiness == zlink::poll_event_flag_t::none)
                     continue;
             }
@@ -215,78 +248,96 @@ class channel_host_service_t::server_loop_t
               [this] { _source->signal_activity (); }, application_job_queue_t::origin_t::remote,
               static_cast<std::uint32_t> (dispatch_limits::receive_batch_messages));
             if (!permit) {
-                (void) _source->poll (remaining (), false);
+                (void) _source->poll (std::chrono::milliseconds (-1), false);
                 continue;
             }
             if (!*permit)
                 break;
             auto &mailbox = _source->mailbox ();
             // Count publication of this batch alongside its queued and suspended handlers.
-            auto receive_turn = _handler_executor->retain_internal_work ();
+            _receive_turn = _handler_executor->retain_internal_work ();
             mailbox.begin_application_receive_turn ();
             try {
                 receive_batch_budget_t budget;
-                std::vector<client_server::received_application_record_t> activity;
                 auto next_permit = (**permit).take ();
                 while (next_permit && budget.can_receive ()
                        && !_stop->load (std::memory_order_acquire)) {
+                    mesh::service_mailbox_record_t incoming{};
+                    auto &received = incoming.receive_target ();
                     const int rc =
-                      _source->router ().recv (_received, zlink::recv_flags_t::dontwait);
+                      _source->router ().recv (received, zlink::recv_flags_t::dontwait);
                     if (rc != static_cast<int> (zlink::recv_result_t::ok))
                         break;
+                    // A single-part wire record stays one Core message until the handler thread
+                    // splits it, so this thread allocates no slice holders or part vectors.
                     std::size_t bytes = 0;
-                    for (const auto &part : _received.parts ())
-                        bytes += part.size ();
+                    if (received.is_single_part ())
+                        bytes = received.first_part ().size ();
+                    else
+                        for (const auto &part : received.parts ())
+                            bytes += part.size ();
                     budget.account (bytes);
-                    if (auto control = _source->consume_control (_received)) {
-                        _received.close ();
-                        next = _source->next_liveness_activity ();
+                    if (_source->accept_manual_inbound (received, &_runtime.dispatch_options_ref (),
+                                                        &incoming.envelope_header)) {
+                        enqueue_application (incoming, std::move (next_permit));
                     } else {
-                        if (next && _received.routing_id ()) {
-                            mesh::service_mailbox_record_t record{};
-                            record.source_routing_id = _received.routing_id ()->to_bytes ();
-                            activity.push_back ({std::move (record),
-                                                 {},
-                                                 mesh::service_liveness_registry_t::clock_t::now (),
-                                                 _received.route_generation ()});
-                        }
-                        enqueue_application (_received, std::move (next_permit));
+                        received.close ();
                     }
                     next_permit = (**permit).take ();
                 }
-                if (!activity.empty ())
-                    _source->record_application_activity (activity);
             }
             catch (...) {
                 mailbox.end_application_receive_turn ();
-                throw;
+                _receive_turn.reset ();
+                _runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
+                continue;
             }
-            mailbox.end_application_receive_turn ();
+            return true;
         }
+        disable_reply_wait ();
         _source->mailbox ().close ();
-        if (_handler_executor)
-            _handler_executor->drain ();
-        _source->mailbox ().bind_application_dispatch ({}, {});
-        drain_monitor_events ();
+        return false;
     }
 
     void seal_application_dispatch () { _source->mailbox ().close (); }
+
+    void lower_reply_wait_until (std::chrono::steady_clock::time_point deadline)
+    {
+        if (!_source)
+            return;
+        const auto now = std::chrono::steady_clock::now ();
+        const auto remaining =
+          now >= deadline ? std::chrono::milliseconds::zero ()
+                          : std::chrono::duration_cast<std::chrono::milliseconds> (deadline - now);
+        detail::lower_client_server_send_timeout (_source->router (), remaining);
+    }
+
+    void disable_reply_wait ()
+    {
+        if (!_source)
+            return;
+        detail::lower_client_server_send_timeout (_source->router (),
+                                                  std::chrono::milliseconds::zero ());
+    }
 
     void publish_draining () { _source->publish_draining (); }
 
     bool wait_for_accepted_callbacks_until (std::chrono::steady_clock::time_point deadline)
     {
-        return _handler_executor->wait_for_idle_until (deadline);
+        _shutdown_deadline = deadline;
+        return _handler_executor->wait_for_application_until (deadline);
     }
 
     void stop ()
     {
         if (!_source)
             return;
+        disable_reply_wait ();
         seal_application_dispatch ();
         _handler_executor->drain ();
         _source->mailbox ().bind_application_dispatch ({}, {});
-        _server_owners->finish_stop (_channel_name);
+        drain_monitor_events ();
+        _server_owners->finish_stop (_channel_name, _shutdown_deadline);
         _source.reset ();
     }
 
@@ -297,90 +348,77 @@ class channel_host_service_t::server_loop_t
           [registry = _server_owners, name = _channel_name] { registry->finish_stop (name); });
     }
 
-    void enqueue_application (zlink::received_t &received, application_job_queue_t::permit_t permit)
+    void enqueue_application (mesh::service_mailbox_record_t &record,
+                              application_job_queue_t::permit_t permit)
     {
-        auto application_job =
-          std::make_shared<application_job_queue_t::permit_t> (std::move (permit));
-        auto record = mesh::service_mailbox_record_t::from_received (
-          _channel_name, mesh::service_mailbox_domain_t::application, std::move (received));
-        record.before_application_handler = [application_job] {
-            application_job->release_for_handler_entry ();
-        };
-        auto parts = messaging::message_parts_t (record.take_parts ());
+        record.domain = mesh::service_mailbox_domain_t::application;
+        // The permit travels inside the record: no shared control block or std::function is
+        // allocated here and freed by the draining thread.
+        record.application_permit.emplace (std::move (permit));
         detail::message_flow_tracer_t flow (_runtime.dispatch_options_ref ());
         if (flow.enabled_for (message_flow_outcome_t::received)) {
-            auto header = messaging::envelope_codec_t{}.decode_header_view (parts, true);
-            if (header && header.value ().kind != messaging::message_kind_t::publish) {
+            auto &header = record.envelope_header;
+            if (header.kind != messaging::message_kind_t::publish) {
                 auto flow_scope =
-                  flow_context_t::enter (header.value ().flow_id, header.value ().flow_origin,
-                                         flow.mode (), flow_origin_t::inbound, std::nullopt);
-                if (!header.value ().flow_id && flow_context_t::current ()) {
-                    header.value ().flow_id = flow_context_t::current ()->flow_id;
-                    header.value ().flow_origin = flow_context_t::current ()->origin;
-                    auto items = std::move (parts).take_items ();
-                    items[0] = messaging::envelope_codec_t{}.encode_header (header.value ());
-                    parts = messaging::message_parts_t (std::move (items));
-                    // The view borrowed the replaced header item; read the new one.
-                    header = messaging::envelope_codec_t{}.decode_header_view (parts, true);
+                  flow_context_t::enter (header.flow_id, header.flow_origin, flow.mode (),
+                                         flow_origin_t::inbound, std::nullopt);
+                if (!header.flow_id && flow_context_t::current ()) {
+                    header.flow_id = flow_context_t::current ()->flow_id;
+                    header.flow_origin = flow_context_t::current ()->origin;
                 }
-
                 if (flow.enabled_for (message_flow_outcome_t::received)) {
                     flow.trace (message_flow_outcome_t::received,
-                                header.value ().flow_id
-                                  ? std::string_view (*header.value ().flow_id)
-                                  : std::string_view{},
+                                header.flow_id ? std::string_view (*header.flow_id)
+                                               : std::string_view{},
                                 [&] {
                                     message_flow_event_t event{
                                       message_flow_outcome_t::received,
                                       dispatch_error_surface_t::channel,
-                                      header.value ().kind == messaging::message_kind_t::request
+                                      header.kind == messaging::message_kind_t::request
                                         ? dispatch_message_kind_t::request
                                         : dispatch_message_kind_t::send,
-                                      header.value ().message_name,
+                                      header.message_name,
                                       _channel_name,
                                       std::nullopt,
-                                      header.value ().correlation_id,
+                                      header.correlation_id,
                                       std::nullopt,
                                       std::nullopt,
                                       std::nullopt,
                                       std::nullopt};
-                                    event.flow_id = header.value ().flow_id;
-                                    event.flow_origin = header.value ().flow_origin;
-
+                                    event.flow_id = header.flow_id;
+                                    event.flow_origin = header.flow_origin;
                                     return event;
                                 });
                 }
                 if (flow.enabled_for (message_flow_outcome_t::admitted)) {
                     flow.trace (message_flow_outcome_t::admitted,
-                                header.value ().flow_id
-                                  ? std::string_view (*header.value ().flow_id)
-                                  : std::string_view{},
+                                header.flow_id ? std::string_view (*header.flow_id)
+                                               : std::string_view{},
                                 [&] {
                                     message_flow_event_t event{
                                       message_flow_outcome_t::admitted,
                                       dispatch_error_surface_t::channel,
-                                      header.value ().kind == messaging::message_kind_t::request
+                                      header.kind == messaging::message_kind_t::request
                                         ? dispatch_message_kind_t::request
                                         : dispatch_message_kind_t::send,
-                                      header.value ().message_name,
+                                      header.message_name,
                                       _channel_name,
                                       std::nullopt,
-                                      header.value ().correlation_id,
+                                      header.correlation_id,
                                       std::nullopt,
                                       std::nullopt,
                                       std::nullopt,
                                       std::nullopt};
-                                    event.flow_id = header.value ().flow_id;
-                                    event.flow_origin = header.value ().flow_origin;
-
+                                    event.flow_id = header.flow_id;
+                                    event.flow_origin = header.flow_origin;
                                     return event;
                                 });
                 }
             }
         }
-        record.replace_parts (std::move (parts).take_items ());
-        if (!_source->mailbox ().try_enqueue (
-              std::move (record), [application_job] { application_job->mark_queued (); }))
+        if (!_source->mailbox ().try_enqueue_for_owner (
+              _channel_name, std::move (record),
+              [&record] { record.application_permit->mark_queued (); }))
             report_dispatch_rejection (record, true);
     }
 
@@ -424,11 +462,21 @@ class channel_host_service_t::server_loop_t
 
     void dispatch_application (mesh::service_mailbox_record_t record)
     {
-        auto routing_id = record.source_routing_id.empty ()
-                            ? std::optional<zlink::routing_id_t>{}
-                            : std::optional<zlink::routing_id_t> (record.source_rid ());
+        auto routing_id = record.routing_id ()
+                            ? std::optional<zlink::routing_id_t> (record.source_rid ())
+                            : std::optional<zlink::routing_id_t>{};
         auto reply_token = record.reply_token ();
-        auto parts = messaging::message_parts_t (record.take_parts ());
+        auto parts_items = record.take_parts ();
+        const auto wire = protocol::decode_record (parts_items, protocol::record_kind_t::channel);
+        protocol::retain_record_fields (parts_items, wire, true);
+        auto parts = messaging::message_parts_t (std::move (parts_items));
+        std::function<void ()> before_handler = std::move (record.before_application_handler);
+        if (record.application_permit) {
+            before_handler = [job = std::make_shared<application_job_queue_t::permit_t> (
+                                std::move (*record.application_permit))] {
+                job->release_for_handler_entry ();
+            };
+        }
         try {
             auto scope = detail::service_scope_t::create (
               *_services, detail::service_scope_kind_t::handler_invocation);
@@ -439,7 +487,7 @@ class channel_host_service_t::server_loop_t
                 try {
                     if (result) {
                         if (result.value ().size () != 0 && routing_id && reply_token)
-                            reply (*routing_id, *reply_token, result.value ());
+                            reply (*routing_id, *reply_token, result.value (), &parts);
                     } else {
                         failure = result.exception ();
                     }
@@ -452,8 +500,9 @@ class channel_host_service_t::server_loop_t
             };
             auto pending = _dispatcher.dispatch_server_message_in_handler (
               _channel_name, std::move (parts), *_services, *_serializers, *_handlers,
-              std::move (record.before_application_handler), std::move (scope),
-              _handler_executor.get (), std::move (finish), record.application_received_at ());
+              std::move (before_handler), std::move (scope), _handler_executor.get (),
+              std::move (finish), record.application_received_at (),
+              std::move (record.envelope_header));
         }
         catch (...) {
             report_dispatch_failure (_runtime, _channel_name, parts, std::current_exception ());
@@ -463,42 +512,53 @@ class channel_host_service_t::server_loop_t
     void report_dispatch_rejection (mesh::service_mailbox_record_t &record,
                                     bool reply_to_rejected_request = false)
     {
-        auto parts = messaging::message_parts_t (record.take_parts ());
-        auto decoded = messaging::envelope_codec_t{}.decode_header (
-          parts, detail::message_flow_tracer_t (_runtime.dispatch_options_ref ()).flow_tracing ());
+        std::optional<messaging::envelope_header_t> decoded_header;
+        if (!record.envelope_header.channel_name.empty ()) {
+            decoded_header.emplace (std::move (record.envelope_header));
+        } else {
+            auto parts_items = record.take_parts ();
+            const auto wire =
+              protocol::decode_record (parts_items, protocol::record_kind_t::channel);
+            protocol::retain_record_fields (parts_items, wire, true);
+            auto parts = messaging::message_parts_t (std::move (parts_items));
+            auto decoded = messaging::envelope_codec_t{}.decode_header (
+              parts,
+              detail::message_flow_tracer_t (_runtime.dispatch_options_ref ()).flow_tracing ());
+            if (decoded)
+                decoded_header.emplace (std::move (decoded.value ()));
+        }
         const auto token = record.reply_token ();
-        const bool can_reply = reply_to_rejected_request && token
-                               && !record.source_routing_id.empty () && decoded
-                               && decoded.value ().kind == messaging::message_kind_t::request;
+        const bool can_reply = reply_to_rejected_request && token && record.routing_id ()
+                               && decoded_header
+                               && decoded_header->kind == messaging::message_kind_t::request;
         if (can_reply) {
             detail::channel_reply_writer_t writer;
             framework_exception_t error (
               framework_error_kind_t::shutting_down,
               "ClientServer is shutting down and rejects application work");
             reply (record.source_rid (), *token,
-                   writer.reply_raw_envelope (
-                     writer.create_error_header (_channel_name, decoded.value (), error),
-                     zlink::message_t::from ("")));
+                   writer.reply_error_record (_channel_name, *decoded_header, error));
         }
         detail::dispatch_error_reporter_t (_runtime.dispatch_options_ref ()).report_lazy ([&] {
             message_dispatch_error_event_t event{
               dispatch_error_surface_t::channel,
-              decoded && decoded.value ().kind == messaging::message_kind_t::request
+              decoded_header && decoded_header->kind == messaging::message_kind_t::request
                 ? dispatch_message_kind_t::request
                 : dispatch_message_kind_t::send,
               dispatch_error_reason_t::shutdown,
               can_reply ? dispatch_error_action_t::reply_error : dispatch_error_action_t::drop,
-              decoded ? std::optional<std::string> (decoded.value ().message_name) : std::nullopt,
+              decoded_header ? std::optional<std::string> (decoded_header->message_name)
+                             : std::nullopt,
               _channel_name,
               std::nullopt,
               std::nullopt,
               std::nullopt,
               std::nullopt,
-              decoded ? std::optional<std::string> (decoded.value ().correlation_id)
-                      : std::nullopt};
-            if (decoded) {
-                event.flow_id = decoded.value ().flow_id;
-                event.flow_origin = decoded.value ().flow_origin;
+              decoded_header ? std::optional<std::string> (decoded_header->correlation_id)
+                             : std::nullopt};
+            if (decoded_header) {
+                event.flow_id = decoded_header->flow_id;
+                event.flow_origin = decoded_header->flow_origin;
             }
             return event;
         });
@@ -506,15 +566,61 @@ class channel_host_service_t::server_loop_t
 
     void reply (const zlink::routing_id_t &routing_id,
                 const zlink::reply_token_t &reply_token,
-                messaging::message_parts_t parts)
+                const messaging::message_parts_t &parts,
+                const messaging::message_parts_t *request_parts = nullptr,
+                const messaging::envelope_header_t *request_header = nullptr)
     {
         try {
-            auto messages = std::move (parts).take_items ();
-            auto operation =
-              _source->router ().reply (routing_id, reply_token).message (messages[0]);
-            for (std::size_t index = 1; index < messages.size (); ++index)
-                operation = std::move (operation).message (messages[index]);
-            std::move (operation).submit ();
+            auto wire = parts[0];
+            _source->router ().reply (routing_id, reply_token).message (wire).submit ();
+        }
+        catch (const zlink::submit_error_t &submit_error) {
+            // Spec 06-wire-protocol.ko.md:211-212: when a Server reply exceeds Client's
+            // max_message_size (EMSGSIZE), reply Rejected so the Client does not wait for timeout.
+            if (messaging::is_submit_message_too_large (submit_error)) {
+                std::optional<messaging::envelope_header_t> decoded_storage;
+                const messaging::envelope_header_t *header = request_header;
+                if (!header && request_parts) {
+                    if (auto decoded =
+                          messaging::envelope_codec_t{}.decode_header (*request_parts, false)) {
+                        decoded_storage.emplace (std::move (decoded.value ()));
+                        header = &*decoded_storage;
+                    }
+                }
+                if (header) {
+                    try {
+                        detail::channel_reply_writer_t writer;
+                        const framework_exception_t rejected (
+                          framework_error_kind_t::rejected,
+                          "ClientServer reply exceeds client max_message_size");
+                        auto err_parts =
+                          writer.reply_error_record (_channel_name, *header, rejected);
+                        auto err_wire = err_parts[0];
+                        _source->router ()
+                          .reply (routing_id, reply_token)
+                          .message (err_wire)
+                          .submit ();
+                        return;
+                    }
+                    catch (...) {
+                    }
+                }
+            }
+            const auto error = std::current_exception ();
+            detail::dispatch_error_reporter_t (_runtime.dispatch_options_ref ()).report_lazy ([&] {
+                return message_dispatch_error_event_t{dispatch_error_surface_t::channel,
+                                                      dispatch_message_kind_t::response,
+                                                      dispatch_error_reason_t::unexpected_reply,
+                                                      dispatch_error_action_t::drop,
+                                                      std::nullopt,
+                                                      _channel_name,
+                                                      std::nullopt,
+                                                      std::nullopt,
+                                                      std::nullopt,
+                                                      std::nullopt,
+                                                      std::nullopt,
+                                                      error};
+            });
         }
         catch (...) {
             const auto error = std::current_exception ();
@@ -540,8 +646,6 @@ class channel_host_service_t::server_loop_t
         const auto peer_weight = _runtime.server_peer_weight_override (_channel_name);
         if (!peer_weight || (_applied_peer_weight && *_applied_peer_weight == *peer_weight))
             return;
-        _source->router ().options ().peer_weight (
-          zlink::peer_weight_t::value (static_cast<std::uint32_t> (std::min (*peer_weight, 100))));
         _source->set_descriptor_weight (static_cast<std::uint32_t> (*peer_weight));
         _applied_peer_weight = *peer_weight;
     }
@@ -562,25 +666,18 @@ class channel_host_service_t::server_loop_t
             if (!event) {
                 return;
             }
-            _source->observe_monitor_event (*event);
-            const auto kind = detail::map_socket_monitor_event (event->event);
-            if (!kind) {
-                continue;
-            }
-            if (!event->remote_addr.empty ()) {
-                if (*kind == detail::socket_event_kind_t::connected) {
-                    _pending_handshake_remotes.insert (event->remote_addr);
-                } else if (*kind == detail::socket_event_kind_t::connection_ready) {
-                    _pending_handshake_remotes.erase (event->remote_addr);
-                } else if (*kind == detail::socket_event_kind_t::disconnected
-                           && _pending_handshake_remotes.erase (event->remote_addr) != 0) {
-                    _runtime.publish_socket_event (_channel_name,
-                                                   detail::socket_event_kind_t::handshake_failed,
-                                                   event->local_addr, event->remote_addr);
+            try {
+                _source->observe_monitor_event (*event);
+                const auto kind = detail::map_socket_monitor_event (event->event);
+                if (!kind) {
+                    continue;
                 }
+                _runtime.publish_socket_event (_channel_name, *kind, event->local_addr,
+                                               event->remote_addr);
             }
-            _runtime.publish_socket_event (_channel_name, *kind, event->local_addr,
-                                           event->remote_addr);
+            catch (...) {
+                _runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
+            }
         }
     }
 
@@ -594,11 +691,11 @@ class channel_host_service_t::server_loop_t
     std::shared_ptr<application_job_queue_t> _application_jobs;
     application_job_queue_t::supply_request_t _supply;
     std::shared_ptr<client_server::server_owner_registry_t> _server_owners;
-    zlink::received_t _received;
     std::shared_ptr<client_server::raw_client_server_server_t> _source;
-    std::set<std::string> _pending_handshake_remotes;
     std::optional<int> _applied_peer_weight;
+    std::optional<std::chrono::steady_clock::time_point> _shutdown_deadline;
     std::unique_ptr<offload_executor_t> _handler_executor;
+    offload_executor_t::retained_work_t _receive_turn;
 };
 
 manual_channel_server_test_access_t::manual_channel_server_test_access_t (
@@ -628,7 +725,10 @@ manual_channel_server_test_access_t::manual_channel_server_test_access_t (
 manual_channel_server_test_access_t::~manual_channel_server_test_access_t () = default;
 void manual_channel_server_test_access_t::run ()
 {
-    _loop->run ();
+    channel_host_service_t::server_loop_t::receive_role_t role (*_loop);
+    while (role.run ())
+        role.publish ();
+    _loop->_handler_executor->drain ();
 }
 void manual_channel_server_test_access_t::stop ()
 {
@@ -678,12 +778,13 @@ class channel_host_service_t::subscriber_loop_t
         detail::apply_common_channel_socket_options (*_subscriber, _capability);
         fanout::apply_fanout_subscriptions (*_subscriber, _capability.subscription_topics);
         apply_runtime_connections ();
-        const auto hardware_workers = static_cast<std::size_t> (
-          std::max (1u, ::zlink::framework::runtime::available_processor_count ()));
+        const auto hardware_workers = channel_handler_workers (_context.get ());
         const auto max_handler_workers = std::max<std::size_t> (
           1, std::min<std::size_t> (hardware_workers, channel_handler_worker_limit));
         _handler_executor = std::make_unique<offload_executor_t> (
-          0, max_handler_workers, channel_worker_idle_timeout, "zlink-channel-subscriber");
+          0, max_handler_workers, ::zlink::framework::runtime::default_worker_idle_timeout,
+          "zlink-channel-subscriber", max_handler_workers,
+          ::zlink::framework::runtime::default_application_worker_budget ());
         _poller.add (*_subscriber, zlink::poll_event_flag_t::pollin, 1);
     }
 
@@ -862,10 +963,10 @@ task_t<void> channel_host_service_t::start (service_provider_t &services)
                 continue;
             auto loop = std::make_unique<server_loop_t> (
               _bus, channel, services, *_serializers, *_handlers, _stop, _application_jobs,
-              _server_owners, server_loop_t::make_handler_executor ());
+              _server_owners, server_loop_t::make_handler_executor (_core_context.get ()));
             auto *raw = loop.get ();
             _loops.push_back (std::move (loop));
-            _threads.emplace_back ([raw] { raw->run (); });
+            raw->start ();
         }
         for (const auto &channel : _channels) {
             if (!channel.subscriber.enabled || channel.subscriber.discovery
@@ -895,6 +996,12 @@ task_t<void> channel_host_service_t::start (service_provider_t &services)
     return task_t<void> (result_t<void>::success ());
 }
 
+void channel_host_service_t::begin_drain (std::chrono::steady_clock::time_point deadline) noexcept
+{
+    for (const auto &loop : _loops)
+        _runtime_failures->capture ([&] { loop->lower_reply_wait_until (deadline); });
+}
+
 void channel_host_service_t::seal_application_dispatch () noexcept
 {
     for (const auto &loop : _loops)
@@ -917,6 +1024,7 @@ bool channel_host_service_t::wait_for_accepted_callbacks_until (
     return std::all_of (_loops.begin (), _loops.end (), [&] (const auto &loop) {
         bool settled = false;
         return _runtime_failures->capture ([&] {
+            loop->lower_reply_wait_until (deadline);
             settled = loop->wait_for_accepted_callbacks_until (deadline);
         }) && settled;
     });
@@ -925,8 +1033,10 @@ bool channel_host_service_t::wait_for_accepted_callbacks_until (
 void channel_host_service_t::request_stop () noexcept
 {
     _stop.store (true, std::memory_order_release);
-    for (const auto &loop : _loops)
+    for (const auto &loop : _loops) {
+        _runtime_failures->capture ([&] { loop->disable_reply_wait (); });
         loop->signal_activity ();
+    }
     if (_application_jobs)
         _application_jobs->stop ();
 }
