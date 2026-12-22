@@ -7,6 +7,7 @@ import {
 import { JSON_CONTENT_TYPE } from '../foundation/service-wire-constants';
 export { JSON_CONTENT_TYPE } from '../foundation/service-wire-constants';
 import { applicationMetadataInvalid } from '../foundation/service-metadata-codec';
+import { compareServiceWireText } from '../foundation/service-wire-binary-primitives';
 import type { Message } from '../../contracts/Common/Message';
 import type { ZLinkBackendMessageLike as MessageLike } from '../backend/runtime-values';
 import { randomBytes } from 'node:crypto';
@@ -45,6 +46,7 @@ import { BOUNDS } from '../protocol/generated/service_wire_validator.generated';
 import { zlink as ChannelHeaderProto } from './generated/channel-header-v1';
 import { formatDeadlineText } from './channel-deadline-text';
 import { ChannelHeaderPrefixes } from './channel-header-prefix';
+import { ChannelHeaderWriter } from './channel-header-writer';
 import { codecsForFrameworkPacket } from './channel-framework-packets';
 import {
   admissionQueueReplyName,
@@ -62,14 +64,6 @@ import {
 
 type ChannelRecordTarget = boolean | 'record';
 
-interface ChannelHeaderWriter {
-  readonly buf: Uint8Array;
-  readonly pos: number;
-  finish(): Uint8Array;
-  reset(): void;
-  raw(value: Uint8Array): unknown;
-}
-
 const CHANNEL_HEADER_CODEC = (
   ChannelHeaderProto as unknown as {
     framework: {
@@ -77,10 +71,7 @@ const CHANNEL_HEADER_CODEC = (
         v1: {
           ChannelHeader: {
             create(): Record<string, unknown>;
-            encode(
-              value: unknown,
-              writer?: ChannelHeaderWriter
-            ): ChannelHeaderWriter & { len: number };
+            encode(value: unknown, writer: ChannelHeaderWriter): ChannelHeaderWriter;
             decode(
               value: unknown,
               length?: number,
@@ -94,17 +85,19 @@ const CHANNEL_HEADER_CODEC = (
     };
   }
 ).framework.channel.v1.ChannelHeader;
-// These codec calls are synchronous, so one process-local scratch set can be reused safely.
-const CHANNEL_HEADER_WRITER = CHANNEL_HEADER_CODEC.encode({});
+// These codec calls are synchronous and run no application code, so one process-local scratch
+// set can be reused safely.
+const CHANNEL_HEADER_WRITER = new ChannelHeaderWriter();
 const CHANNEL_HEADER_READER = protobuf.Reader.create(Buffer.alloc(0));
 const CHANNEL_HEADER_TARGET = CHANNEL_HEADER_CODEC.create();
 // The four leading header fields repeat across messages; their bytes still come
 // from the generated encoder, see channel-header-prefix.ts.
 const CHANNEL_HEADER_PREFIXES = new ChannelHeaderPrefixes(
   (kind, channelName, messageName, contentType) =>
-    Buffer.from(
-      CHANNEL_HEADER_CODEC.encode({ kind, channelName, messageName, contentType }).finish()
-    )
+    CHANNEL_HEADER_CODEC.encode(
+      { kind, channelName, messageName, contentType },
+      new ChannelHeaderWriter()
+    ).finish() as Buffer
 );
 const EMPTY_PROTOBUF_METADATA: readonly Readonly<{ key: string; value: string }>[] = Object.freeze(
   []
@@ -387,24 +380,28 @@ export function encodeChannelErrorReplyParts(
   const errorCode = channelErrorCodeName(
     error instanceof ZLinkFrameworkException ? error.kind : ZLinkFrameworkErrorKind.InternalFailure
   );
-  const errorMessage = error instanceof Error ? error.message : String(error);
-  return writeChannelParts(
+  return writeChannelOutput(
     ZLinkChannelMessageKind.Error,
     request.channelName,
     request.messageName,
     JSON_CONTENT_TYPE,
     request.correlationId,
-    null,
-    null,
-    errorCode,
-    errorMessage,
     undefined,
+    undefined,
+    errorCode,
+    errorMessageText(error),
     metadata,
-    request.flowId,
-    request.flowOrigin,
+    request,
     encodeJsonText(null),
     forService
   );
+}
+
+/** Application code can assign any value to an error's message; without one the field is omitted. */
+function errorMessageText(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return String(error);
+  const message: unknown = error.message;
+  return message === null || message === undefined ? undefined : String(message);
 }
 
 export function decodeChannelReply<TReply>(
@@ -660,14 +657,12 @@ function encodePayload(
     request === undefined
       ? correlationIdForOutboundKind(kind, correlationId)
       : request.correlationId,
-    deadlineUnixMs === undefined ? null : formatDeadlineText(deadlineUnixMs),
-    topic ?? null,
-    contractPart === 'reply' ? undefined : null,
-    contractPart === 'reply' ? undefined : null,
+    deadlineUnixMs,
+    topic,
+    undefined,
     undefined,
     applicationMetadataRecord(metadata),
-    flow?.flowId,
-    flow?.flowOrigin,
+    flow,
     message,
     forService
   );
@@ -698,56 +693,20 @@ function encodeJsonText(value: unknown, schema?: ZLinkJsonSchema): string {
   return stringifyFrameworkJsonV1(value, schema);
 }
 
-function writeChannelParts(
-  kind: ZLinkChannelMessageKind,
-  channelName: string,
-  messageName: string,
-  contentType: string,
-  correlationId: string | null,
-  deadline: string | null,
-  topic: string | null,
-  errorCode: string | null | undefined,
-  errorMessage: string | null | undefined,
-  source: string | null | undefined,
-  metadata: Readonly<Record<string, string>>,
-  flowId: string | undefined,
-  flowOrigin: ZLinkFlowOrigin | undefined,
-  payload: MessageLike,
-  forService: ChannelRecordTarget
-): readonly MessageLike[] {
-  return writeChannelOutput(
-    kind,
-    channelName,
-    messageName,
-    contentType,
-    correlationId,
-    deadline,
-    topic,
-    errorCode,
-    errorMessage,
-    source,
-    metadata,
-    flowId,
-    flowOrigin,
-    payload,
-    forService
-  );
-}
+type OutboundFlow = Pick<ZLinkChannelEnvelopeHeader, 'flowId' | 'flowOrigin'>;
 
 function writeChannelOutput(
   kind: ZLinkChannelMessageKind,
   channelName: string,
   messageName: string,
   contentType: string,
-  correlationId: string | null,
-  deadline: string | null,
-  topic: string | null,
-  errorCode: string | null | undefined,
-  errorMessage: string | null | undefined,
-  source: string | null | undefined,
+  correlationId: string | null | undefined,
+  deadlineUnixMs: number | undefined,
+  topic: string | undefined,
+  errorCode: string | undefined,
+  errorMessage: string | undefined,
   metadata: Readonly<Record<string, string>>,
-  flowId: string | undefined,
-  flowOrigin: ZLinkFlowOrigin | undefined,
+  flow: OutboundFlow | undefined,
   payload: MessageLike,
   forService: 'record-buffer'
 ): Buffer;
@@ -756,15 +715,13 @@ function writeChannelOutput(
   channelName: string,
   messageName: string,
   contentType: string,
-  correlationId: string | null,
-  deadline: string | null,
-  topic: string | null,
-  errorCode: string | null | undefined,
-  errorMessage: string | null | undefined,
-  source: string | null | undefined,
+  correlationId: string | null | undefined,
+  deadlineUnixMs: number | undefined,
+  topic: string | undefined,
+  errorCode: string | undefined,
+  errorMessage: string | undefined,
   metadata: Readonly<Record<string, string>>,
-  flowId: string | undefined,
-  flowOrigin: ZLinkFlowOrigin | undefined,
+  flow: OutboundFlow | undefined,
   payload: MessageLike,
   forService: ChannelRecordTarget
 ): readonly MessageLike[];
@@ -773,15 +730,13 @@ function writeChannelOutput(
   channelName: string,
   messageName: string,
   contentType: string,
-  correlationId: string | null,
-  deadline: string | null,
-  topic: string | null,
-  errorCode: string | null | undefined,
-  errorMessage: string | null | undefined,
-  source: string | null | undefined,
+  correlationId: string | null | undefined,
+  deadlineUnixMs: number | undefined,
+  topic: string | undefined,
+  errorCode: string | undefined,
+  errorMessage: string | undefined,
   metadata: Readonly<Record<string, string>>,
-  flowId: string | undefined,
-  flowOrigin: ZLinkFlowOrigin | undefined,
+  flow: OutboundFlow | undefined,
   payload: MessageLike,
   forService: ChannelRecordTarget | 'record-buffer'
 ): Buffer | readonly MessageLike[];
@@ -790,81 +745,97 @@ function writeChannelOutput(
   channelName: string,
   messageName: string,
   contentType: string,
-  correlationId: string | null,
-  deadline: string | null,
-  topic: string | null,
-  errorCode: string | null | undefined,
-  errorMessage: string | null | undefined,
-  source: string | null | undefined,
+  correlationId: string | null | undefined,
+  deadlineUnixMs: number | undefined,
+  topic: string | undefined,
+  errorCode: string | undefined,
+  errorMessage: string | undefined,
   metadata: Readonly<Record<string, string>>,
-  flowId: string | undefined,
-  flowOrigin: ZLinkFlowOrigin | undefined,
+  flow: OutboundFlow | undefined,
   payload: MessageLike,
   forService: ChannelRecordTarget | 'record-buffer'
 ): Buffer | readonly MessageLike[] {
-  const sortedMetadata =
-    metadata === EMPTY_APPLICATION_METADATA
-      ? EMPTY_PROTOBUF_METADATA
-      : Object.keys(metadata)
-          .sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
-          .map((key) => ({ key, value: metadata[key]! }));
-  const prefix = CHANNEL_HEADER_PREFIXES.forFields(kind, channelName, messageName, contentType);
-  // OUTBOUND_CHANNEL_HEADER keeps kind, channelName, messageName and contentType at their
-  // proto3 defaults, so the encoder skips them; the prefix bytes stand in for them.
-  const payloadView = forService === true && !isMessage(payload) ? payload : undefined;
-  const header = OUTBOUND_CHANNEL_HEADER;
-  header.correlationId = correlationId;
-  header.deadline = deadline;
-  header.errorCode = errorCode ?? null;
-  header.errorMessage = errorMessage ?? null;
-  header.flowId = flowId ?? null;
-  header.flowOrigin = flowOrigin === undefined ? null : encodeFlowOrigin(flowOrigin);
-  header.source = source ?? null;
-  header.topic = topic;
-  header.metadata = sortedMetadata;
-  if (sortedMetadata.length !== 0) {
-    if (applicationMetadataInvalid(sortedMetadata)) {
-      throw new ZLinkConfigurationException(
-        `Channel application metadata exceeds the ${BOUNDS.metadataBytes}-byte limit.`
-      );
-    }
-  }
+  const isRecord = forService === 'record' || forService === 'record-buffer';
+  // The payload can be an application object whose data() sends again, so everything asked of it
+  // is asked before the shared scratch is used.
+  const payloadIsMessage = isMessage(payload);
+  const body = isRecord ? (payloadIsMessage ? payload.data() : payload) : undefined;
+  const headStart = CHANNEL_HEADER_PREFIXES.forFields(
+    kind,
+    channelName,
+    messageName,
+    contentType
+  ).bytes;
+  fillOutboundChannelHeader(
+    correlationId,
+    deadlineUnixMs,
+    topic,
+    errorCode,
+    errorMessage,
+    sortedChannelMetadata(metadata),
+    flow
+  );
   try {
-    CHANNEL_HEADER_WRITER.raw(prefix.bytes);
-    const writer = CHANNEL_HEADER_CODEC.encode(header, CHANNEL_HEADER_WRITER);
-    if (payloadView !== undefined) {
-      return encodeChannelMultipartApplicationPayload(writer.buf, writer.pos, payloadView);
+    CHANNEL_HEADER_WRITER.raw(headStart);
+    CHANNEL_HEADER_CODEC.encode(OUTBOUND_CHANNEL_HEADER, CHANNEL_HEADER_WRITER);
+    if (isRecord) {
+      const head = CHANNEL_HEADER_WRITER.buf.subarray(0, CHANNEL_HEADER_WRITER.pos);
+      const record = encodeRecord(RecordKind.Channel, head, body);
+      return forService === 'record-buffer' ? record : [record];
     }
-    if (forService === 'record-buffer' || forService === 'record') {
-      const record = encodeRecord(
-        RecordKind.Channel,
-        writer.buf.subarray(0, writer.pos),
-        isMessage(payload) ? payload.data() : payload
+    if (forService === true && !payloadIsMessage) {
+      return encodeChannelMultipartApplicationPayload(
+        CHANNEL_HEADER_WRITER.buf,
+        CHANNEL_HEADER_WRITER.pos,
+        payload
       );
-      return forService === 'record-buffer' ? record : ([record] as readonly MessageLike[]);
     }
-    const bytes = writer.finish();
-    return [Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes), payload];
+    return [CHANNEL_HEADER_WRITER.finish() as Buffer, payload];
   } finally {
-    CHANNEL_HEADER_WRITER.reset();
+    CHANNEL_HEADER_WRITER.clear();
   }
 }
 
-const OUTBOUND_CHANNEL_HEADER: Record<string, unknown> = {
-  kind: 0,
-  channelName: '',
-  messageName: '',
-  contentType: '',
-  correlationId: null,
-  deadline: null,
-  errorCode: null,
-  errorMessage: null,
-  flowId: null,
-  flowOrigin: null,
-  source: null,
-  topic: null,
-  metadata: EMPTY_PROTOBUF_METADATA
-};
+function sortedChannelMetadata(
+  metadata: Readonly<Record<string, string>>
+): readonly Readonly<{ key: string; value: string }>[] {
+  if (metadata === EMPTY_APPLICATION_METADATA) return EMPTY_PROTOBUF_METADATA;
+  const sorted = Object.keys(metadata)
+    .sort(compareServiceWireText)
+    .map((key) => ({ key, value: metadata[key]! }));
+  if (applicationMetadataInvalid(sorted)) {
+    throw new ZLinkConfigurationException(
+      `Channel application metadata exceeds the ${BOUNDS.metadataBytes}-byte limit.`
+    );
+  }
+  return sorted;
+}
+
+// Its first four fields are never set, so the encoder skips them: the prefix bytes of
+// ChannelHeaderPrefixes stand in for them.
+const OUTBOUND_CHANNEL_HEADER = CHANNEL_HEADER_CODEC.create();
+
+/** Decides which optional fields a header carries: the encoder omits null and undefined. */
+function fillOutboundChannelHeader(
+  correlationId: string | null | undefined,
+  deadlineUnixMs: number | undefined,
+  topic: string | undefined,
+  errorCode: string | undefined,
+  errorMessage: string | undefined,
+  metadata: readonly Readonly<{ key: string; value: string }>[],
+  flow: OutboundFlow | undefined
+): void {
+  const header = OUTBOUND_CHANNEL_HEADER;
+  const flowOrigin = flow?.flowOrigin;
+  header.correlationId = correlationId;
+  header.deadline = deadlineUnixMs === undefined ? undefined : formatDeadlineText(deadlineUnixMs);
+  header.errorCode = errorCode;
+  header.errorMessage = errorMessage;
+  header.flowId = flow?.flowId;
+  header.flowOrigin = flowOrigin === undefined ? undefined : encodeFlowOrigin(flowOrigin);
+  header.topic = topic;
+  header.metadata = metadata;
+}
 
 function encodeFlowOrigin(origin: ZLinkFlowOrigin): number {
   switch (origin) {
@@ -1062,24 +1033,20 @@ function validateChannelHeader(value: unknown, flowEnabled = true): ZLinkChannel
 
 function correlationIdForOutboundKind(
   kind: ZLinkChannelMessageKind,
-  correlationId: string | null | undefined
-): string | null {
-  if (kind === ZLinkChannelMessageKind.Request) {
-    if (correlationId === undefined || correlationId === null) return newChannelCorrelationId();
-    validateCorrelationValue(correlationId);
-    return correlationId;
-  }
+  correlationId: string | undefined
+): string | undefined {
+  // Every request passes an ID from newChannelCorrelationId or leaves it to this function.
+  if (kind === ZLinkChannelMessageKind.Request) return correlationId ?? newChannelCorrelationId();
   if (kind === ZLinkChannelMessageKind.Command || kind === ZLinkChannelMessageKind.Publish) {
-    if (correlationId !== undefined && correlationId !== null) {
+    if (correlationId !== undefined) {
       throw new ZLinkConfigurationException(
         `Channel ${kind === ZLinkChannelMessageKind.Publish ? 'publish' : 'send'} must not contain correlationId.`
       );
     }
-    return null;
+    return undefined;
   }
-  const selected = correlationId ?? null;
-  validateCorrelationForKind(kind, selected);
-  return selected;
+  validateCorrelationForKind(kind, correlationId ?? null);
+  return correlationId;
 }
 
 function validateCorrelationForKind(
