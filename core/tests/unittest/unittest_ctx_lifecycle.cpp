@@ -655,9 +655,13 @@ void check_connector_end_during_bind (bool close_)
     held.get_future ().wait ();
     int bind_rc = -1;
     std::thread bind_thread ([&] { bind_rc = zlink_bind (binder, endpoint); });
-    while (zlink::ctx_termination_test_access_t::has_pending_inproc (
-      static_cast<zlink::ctx_t *> (ctx)))
-        std::this_thread::yield ();
+    bool taken = false;
+    for (int i = 0; i != timeout_ms && !taken; ++i) {
+        taken = !zlink::ctx_termination_test_access_t::has_pending_inproc (
+          static_cast<zlink::ctx_t *> (ctx));
+        if (!taken)
+            msleep (1);
+    }
     const int end_rc = close_ ? static_cast<int> (zlink_close (second))
                               : static_cast<int> (zlink_disconnect (second, endpoint));
     //  The taken half must not end here: its commands belong to the binder.
@@ -671,6 +675,7 @@ void check_connector_end_during_bind (bool close_)
     attach_gate.join ();
     bind_thread.join ();
     taken_half->release_lifetime_ref ();
+    TEST_ASSERT_TRUE (taken);
     TEST_ASSERT_EQUAL_INT (0, end_rc);
     TEST_ASSERT_EQUAL_INT (0, bind_rc);
     TEST_ASSERT_FALSE (ended_by_connector);
