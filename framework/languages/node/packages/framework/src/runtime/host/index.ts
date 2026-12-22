@@ -14,6 +14,7 @@ import { currentApplicationJobOrigin } from '../application-jobs/application-job
 import { listAllMeshNodeDescriptors } from '../locations/location-store-pages';
 import { ZLinkDescriptorPublicationUnconfirmedError } from '../locations/descriptor-publication';
 import { ZLinkOwnerLeaseReleaseDelayPendingError } from '../locations/owner-lease-release-delay';
+import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
 import { ZLinkMeshNodeDescriptorConflictException } from '../spots/spot-node-runtime-manager';
 import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
 import { randomUUID } from 'node:crypto';
@@ -355,6 +356,8 @@ export class ZLinkFrameworkRuntimeHost
   };
   private telemetryLease = openTelemetryLease();
   private readonly diagnosticLease = () => this.telemetryLease;
+  private readonly writeAuthority: ZLinkLocationLifecycle['writeAuthority'] = (...write) =>
+    this.locationOwner.currentLifecycle?.writeAuthority(...write);
   private dispatchErrorReporters = new WeakMap<
     ZLinkDispatchErrorSink,
     ZLinkDispatchErrorReporter
@@ -931,8 +934,13 @@ export class ZLinkFrameworkRuntimeHost
         clear: () => this.boundSessionRelay.boundSessions.clearServiceWireSessionRelocations()
       },
       trackInstanceSpot: (input) => this.locationOwner.currentLifecycle?.trackInstanceSpot(input),
-      observeSpotAuthorityVersion: (spotId, storeVersion) =>
-        this.cachedLocationSpotRouteResolver?.observeAuthorityVersion?.(spotId, storeVersion),
+      confirmAuthority: (key, authority) =>
+        this.locationOwner.currentLifecycle?.confirmAuthority(key, authority),
+      forgetSpotAuthority: (meshName, spotId) =>
+        this.locationOwner.currentLifecycle?.forgetSpotAuthority(meshName, spotId),
+      writeAuthority: this.writeAuthority,
+      readBackAuthority: (...read) =>
+        this.locationOwner.currentLifecycle?.readBackAuthority(...read),
       observeActorAuthorityVersion: (actorId, storeVersion) =>
         this.actorClientLocationResolver?.observeActorAuthorityVersion(actorId, storeVersion),
       runtimeEventPublisher: this.runtimeEventPublisher,
@@ -2178,7 +2186,8 @@ export class ZLinkFrameworkRuntimeHost
           meshName,
           owner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
           metrics: this.metrics,
-          onReady: (target, route) => {
+          writeAuthority: this.writeAuthority,
+          onReady: (target, route, authority) => {
             activationNode.registerInstanceIntent(target.stableType, route);
             const activation = spotManager?.activations.activationForClose(
               meshName,
@@ -2195,6 +2204,7 @@ export class ZLinkFrameworkRuntimeHost
               ownerId: route.ownerId,
               ownerLeaseGeneration: route.leaseGeneration,
               storeVersion: route.storeVersion,
+              authority,
               executionOwner: activation === undefined ? undefined : new WeakRef(activation.spot),
               deactivate: async () => {
                 await spotManager?.close(meshName, target.targetSpotId as never);
@@ -2779,6 +2789,7 @@ export class ZLinkFrameworkRuntimeHost
           signal,
           record.target.expectedStoreVersion
         ),
+      writeAuthority: this.writeAuthority,
       publishReadyRoute: (meshName, route, authority) => {
         this.locationOwner.currentLifecycle?.confirmAuthority(
           encodeAuthorityKey('user_spot', String(route.spot.spotId)),

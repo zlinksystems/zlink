@@ -31,9 +31,10 @@ public sealed class ZLinkMessagePackCodec
 
     public ZlinkStreamEncodedPayload Encode<TPayload>(TPayload payload)
     {
+        using var written = Write(payload, typeof(TPayload));
         return new ZlinkStreamEncodedPayload(
             ZlinkStreamCodec.MessagePack,
-            MessagePackSerializer.Serialize(payload, MessagePackSerializerOptions.Standard),
+            written.WrittenSpan.ToArray(),
             typeof(TPayload)
         );
     }
@@ -51,15 +52,45 @@ public sealed class ZLinkMessagePackCodec
         );
     }
 
+    // The array-returning MessagePackSerializer.Serialize overloads write to an array the
+    // library shares between all calls on a thread, including a call a payload callback
+    // makes. This buffer belongs to one call until the caller disposes it.
+    private static ZLinkMessagePackBufferWriter Write<TValue>(TValue value, Type type)
+    {
+        var writer = ZLinkMessagePackBufferWriter.Take();
+        try
+        {
+            // The generic overload does not box a struct payload.
+            if (type == typeof(TValue))
+                MessagePackSerializer.Serialize(
+                    writer,
+                    value,
+                    MessagePackSerializerOptions.Standard
+                );
+            else
+                MessagePackSerializer.Serialize(
+                    type,
+                    writer,
+                    value,
+                    MessagePackSerializerOptions.Standard
+                );
+            return writer;
+        }
+        catch
+        {
+            writer.Dispose();
+            throw;
+        }
+    }
+
     private sealed class MessagePackSerializerAdapter : IZLinkMessageSerializer
     {
         public static MessagePackSerializerAdapter Instance { get; } = new();
 
         public ZLinkEncodedPayload Serialize(object value, Type type)
         {
-            return ZLinkEncodedPayload.From(
-                MessagePackSerializer.Serialize(type, value, MessagePackSerializerOptions.Standard)
-            );
+            using var written = Write(value, type);
+            return ZLinkEncodedPayload.From(written.WrittenSpan);
         }
 
         public object? Deserialize(ZLinkEncodedPayload payload, Type type)

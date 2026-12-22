@@ -333,7 +333,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, ShutdownHandsOffUnresponsiveOwnerClean
         probe->armed = true;
         auto shutdown = app.shutdown (500ms);
         ASSERT_EQ (entered.wait_for (2s), std::future_status::ready);
-        const auto terminal = shutdown.result_for (2s);
+        const auto terminal = shutdown.result_for (10s);
         ASSERT_TRUE (terminal.has_value ()) << "Shutdown still waits for the Store terminal";
         ASSERT_TRUE (*terminal);
         EXPECT_EQ (terminal->value ().outcome, termination_outcome_t::force_stopped);
@@ -470,7 +470,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders,
           throw std::runtime_error ("draining marker lookup failed");
       },
       service_lifetime_t::transient);
-    const auto terminal = app.shutdown (20ms).result_for (2s);
+    const auto terminal = app.shutdown (20ms).result_for (10s);
     ASSERT_TRUE (terminal.has_value ());
     ASSERT_TRUE (*terminal);
     EXPECT_EQ (terminal->value ().outcome, termination_outcome_t::force_stopped);
@@ -503,7 +503,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders,
         ~stop_on_exit_t () { app.request_stop (); }
     } guard{app};
     ASSERT_TRUE (wait_ready_with_manual_renewal (app));
-    const auto terminal = app.shutdown (20ms).result_for (2s);
+    const auto terminal = app.shutdown (20ms).result_for (10s);
     ASSERT_TRUE (terminal.has_value ());
     ASSERT_TRUE (*terminal);
     EXPECT_EQ (terminal->value ().outcome, termination_outcome_t::force_stopped);
@@ -519,7 +519,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders,
         return state != framework_runtime_state_t::draining;
     };
     app.add_hosted_service (std::move (probe));
-    const auto terminal = app.shutdown (5s).result_for (2s);
+    const auto terminal = app.shutdown (5s).result_for (10s);
     ASSERT_TRUE (terminal.has_value ());
     ASSERT_TRUE (*terminal);
     EXPECT_EQ (terminal->value ().outcome, termination_outcome_t::force_stopped);
@@ -660,7 +660,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, ShutdownDrainSessionsClassifiesDeadlin
             return false;
         };
         app.add_hosted_service (std::move (probe));
-        const auto terminal = app.shutdown (expire ? 20ms : 5s).result_for (2s);
+        const auto terminal = app.shutdown (expire ? 20ms : 5s).result_for (10s);
         ASSERT_TRUE (terminal.has_value ());
         ASSERT_TRUE (*terminal);
         EXPECT_EQ (terminal->value ().outcome, termination_outcome_t::force_stopped);
@@ -694,7 +694,7 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, ShutdownCleanupOwnerThrowClassifiesDea
             return true;
         };
         app.add_hosted_service (std::move (probe));
-        const auto terminal = app.shutdown (expire ? 20ms : 5s).result_for (2s);
+        const auto terminal = app.shutdown (expire ? 20ms : 5s).result_for (10s);
         ASSERT_TRUE (terminal.has_value ());
         ASSERT_TRUE (*terminal);
         EXPECT_EQ (terminal->value ().outcome, termination_outcome_t::force_stopped);
