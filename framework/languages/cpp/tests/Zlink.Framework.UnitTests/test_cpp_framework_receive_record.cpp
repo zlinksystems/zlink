@@ -817,7 +817,8 @@ TEST_F (ReceiveRecord, MalformedPrefixTruncationAndPartCountsKeepProtocolError)
         EXPECT_EQ (target.mailbox ().pending_messages (mesh::service_mailbox_domain_t::application),
                    0u);
     }
-    const auto deadline = now () + 3s;
+    // Each request ends at its own 3 s timeout, so this bound must be longer than that.
+    const auto deadline = now () + 10s;
     while (std::ranges::any_of (pending, [] (auto &request) { return !request.await_ready (); })
            && now () < deadline)
         (void) port->poll (10ms);

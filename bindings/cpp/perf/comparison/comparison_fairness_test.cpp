@@ -1,0 +1,137 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#include "comparison_source.hpp"
+
+#include <coroutine>
+#include <cstdint>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace
+{
+using namespace perf::comparison;
+
+struct ready_void_t
+{
+    bool await_ready () const noexcept { return true; }
+    void await_suspend (std::coroutine_handle<>) const noexcept {}
+    void await_resume () const noexcept {}
+};
+
+struct ready_reply_t
+{
+    std::vector<zlink::message_t> parts;
+
+    bool await_ready () const noexcept { return true; }
+    void await_suspend (std::coroutine_handle<>) const noexcept {}
+    std::vector<zlink::message_t> await_resume () { return std::move (parts); }
+};
+
+struct immediate_send_submission_t
+{
+    ready_void_t admitted;
+};
+
+struct immediate_request_submission_t
+{
+    ready_void_t admitted;
+    ready_reply_t reply;
+};
+
+struct immediate_submit_t
+{
+    std::string run, cell, phase;
+    std::vector<uint64_t> counts;
+
+    immediate_send_submission_t send (zlink::message_t &message)
+    {
+        const parsed_t req (body (message));
+        auto *client = yyjson_obj_get (req.root, "clientId");
+        if (!yyjson_is_int (client))
+            throw std::runtime_error ("missing clientId in send request");
+        const auto stream = static_cast<size_t> (yyjson_get_sint (client));
+        ++counts.at (stream);
+        return {};
+    }
+
+    immediate_request_submission_t request (zlink::message_t &message)
+    {
+        const parsed_t req (body (message));
+        auto *client = yyjson_obj_get (req.root, "clientId");
+        if (!yyjson_is_int (client))
+            throw std::runtime_error ("missing clientId in request");
+        const auto stream = static_cast<int> (yyjson_get_sint (client));
+        const auto sequence = decimal<uint64_t> (req.text ("sequence"));
+        ++counts.at (static_cast<size_t> (stream));
+        const identity_t id{run, cell, phase, stream, sequence};
+        json_t reply;
+        id.encode (reply);
+        reply.payload (req.text ("payload"));
+        reply.text ("receivedTicks", std::to_string (ticks ()));
+        reply.text ("clockDomainId", clock_domain);
+        std::vector<zlink::message_t> parts;
+        parts.push_back (zlink::message_t::from (reply.serialize ()));
+        return {ready_void_t{}, ready_reply_t{std::move (parts)}};
+    }
+};
+
+void check_fairness (const std::string &mode)
+{
+    constexpr int streams = 1000;
+    constexpr int payload_size = 64;
+    constexpr int64_t window_ns = 500'000'000;
+    constexpr int64_t drain_ns = 5'000'000'000;
+    const std::string run = "fairness-run";
+    const std::string cell = "binding-cpp-fairness";
+    const std::string phase = "measured";
+
+    source_state_t source{mode, run, cell, payload_pattern (payload_size),
+                          std::vector<uint64_t> (static_cast<size_t> (streams), 0)};
+    source.requests.reserve (static_cast<size_t> (streams));
+    for (int stream = 0; stream < streams; ++stream)
+        source.requests.emplace_back (identity_t{source.run, source.cell, phase, stream, 0},
+                                      source.payload);
+
+    immediate_submit_t submit{run, cell, phase,
+                              std::vector<uint64_t> (static_cast<size_t> (streams), 0)};
+    source.start = ticks ();
+    source.end = source.start + window_ns;
+    for (int stream = 0; stream < streams; ++stream)
+        submit_stream (source, stream, phase, submit);
+    drive (source, [] {}, source.end + drain_ns);
+
+    int zero_streams = 0;
+    for (int stream = 0; stream < streams; ++stream) {
+        const auto idx = static_cast<size_t> (stream);
+        if (submit.counts[idx] == 0)
+            ++zero_streams;
+        if (submit.counts[idx] != source.sequence[idx])
+            throw std::runtime_error ("binding comparison " + mode
+                                      + " submission count mismatch on stream "
+                                      + std::to_string (stream));
+    }
+    if (zero_streams > 0)
+        throw std::runtime_error ("binding comparison " + mode + " fairness failed: "
+                                  + std::to_string (zero_streams) + " of "
+                                  + std::to_string (streams) + " streams submitted 0 times");
+    if (source.submitted == 0 || source.completed == 0 || source.failures != 0)
+        throw std::runtime_error ("binding comparison " + mode
+                                  + " unexpected accounting summary");
+}
+} // namespace
+
+int main ()
+{
+    try {
+        check_fairness ("send");
+        check_fairness ("request");
+        std::cout << "binding cpp comparison fairness tests passed\n";
+        return 0;
+    }
+    catch (const std::exception &error) {
+        std::cerr << "binding cpp comparison fairness tests failed: " << error.what () << '\n';
+        return 1;
+    }
+}

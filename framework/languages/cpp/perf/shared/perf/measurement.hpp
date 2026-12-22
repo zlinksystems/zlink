@@ -409,6 +409,8 @@ class measurement_t
     {
         if (_phase_thread.joinable ())
             _phase_thread.join ();
+        if (_workload_thread.joinable ())
+            _workload_thread.join ();
     }
     measurement_t (const measurement_t &) = delete;
     measurement_t &operator= (const measurement_t &) = delete;
@@ -433,10 +435,15 @@ class measurement_t
         return remaining_timeout (call_deadline_ticks ())
                + std::chrono::milliseconds (driver ? _config.workload.drain_timeout_ms : 0);
     }
+    static std::chrono::milliseconds remaining_timeout_from (std::int64_t deadline,
+                                                             std::int64_t issued) noexcept
+    {
+        const auto remaining = std::max<std::int64_t> (1, deadline - issued);
+        return std::chrono::ceil<std::chrono::milliseconds> (std::chrono::nanoseconds (remaining));
+    }
     static std::chrono::milliseconds remaining_timeout (std::int64_t deadline)
     {
-        const auto remaining = std::max<std::int64_t> (1, deadline - now_ticks ());
-        return std::chrono::ceil<std::chrono::milliseconds> (std::chrono::nanoseconds (remaining));
+        return remaining_timeout_from (deadline, now_ticks ());
     }
     bool can_issue () const
     {
@@ -594,6 +601,15 @@ class measurement_t
         _phase_thread = std::thread (
           [this, workload = std::move (workload)] () mutable { run_phase (std::move (workload)); });
         return reply;
+    }
+
+    // Called by a workload that submits from a thread of its own. The measured phase completes without waiting for the
+    // workload's last steps, so the measurement owns the thread: it ends before the next one starts and before this object.
+    void run_workload_thread (std::function<void ()> body)
+    {
+        if (_workload_thread.joinable ())
+            _workload_thread.join ();
+        _workload_thread = std::thread (std::move (body));
     }
 
     // Blocks until the phase window has ended (the control pipe's `wait`).
@@ -756,17 +772,21 @@ class measurement_t
     {
         return static_cast<int> (_active_handlers.load (std::memory_order_acquire));
     }
-    void record_reply (const echo_request_t &request)
+    void record_reply (const echo_request_t &request,
+                       std::optional<std::int64_t> observed_ticks = std::nullopt)
     {
-        record_application_call (request, direction_t::reply);
+        record_application_call (request, direction_t::reply, observed_ticks);
     }
     // A public call this process starts (send) or a typed reply it returns, counted once inside its own window.
-    void record_application_call (const echo_request_t &request, direction_t direction)
+    void record_application_call (const echo_request_t &request,
+                                  direction_t direction,
+                                  std::optional<std::int64_t> observed_ticks = std::nullopt)
     {
         auto &shard = local_shard ();
         std::lock_guard lock (shard.mutex);
         const auto &window = current_window ();
-        if (request.reset_seq == window.reset_seq && window.start != 0 && now_ticks () < window.end
+        const auto observed = observed_ticks ? *observed_ticks : now_ticks ();
+        if (request.reset_seq == window.reset_seq && window.start != 0 && observed < window.end
             && request.phase == (window.reset_seq == "0" ? "warmup" : "measured"))
             ++shard.directional[static_cast<std::size_t> (direction)];
     }
@@ -1207,6 +1227,7 @@ class measurement_t
     std::optional<json> _reset_ack;
     std::unordered_map<std::string, trigger_reply_t> _starts;
     std::thread _phase_thread;
+    std::thread _workload_thread;
     json _setup_evidence = json::array ();
     std::function<json ()> _sample_public_state;
     std::vector<std::function<void ()>> _on_reset;

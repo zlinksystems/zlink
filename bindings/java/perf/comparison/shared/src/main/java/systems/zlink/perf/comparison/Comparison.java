@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 package systems.zlink.perf.comparison;
 
+import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.cfg.CoercionAction;
 import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
 import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.type.LogicalType;
 import com.sun.management.OperatingSystemMXBean;
 
@@ -45,39 +46,98 @@ final class Comparison {
                                                     CoercionAction.Fail))
                     .build();
 
-    static ObjectNode streamRequest(
+    static StreamRequest streamRequest(
             String run, String cell, int stream, String domain, String payload) {
-        return JSON.valueToTree(
-                EchoRequest.create(run, cell, "warmup", stream, 0, "0", domain, payload));
+        return new StreamRequest(run, cell, "warmup", stream, domain, payload);
     }
 
-    static void setPhase(ObjectNode dto, String phase) {
-        dto.put("phase", phase);
-        dto.put("resetSeq", phase.equals("warmup") ? "0" : "1");
+    static void setPhase(StreamRequest dto, String phase) {
+        dto.updatePhase(phase);
     }
 
     static byte[] encodeOperation(
-            ObjectNode dto, String cell, String phase, int stream, String serial, long ticks)
+            StreamRequest dto, String cell, String phase, int stream, String serial, long ticks)
             throws IOException {
-        dto.put("sequence", serial);
-        dto.put("correlationId", cell + "/" + phase + "/" + stream + "/" + serial);
-        dto.put("sentTicks", Long.toString(ticks));
+        dto.updateOperation(phase, serial, ticks);
         return JSON.writeValueAsBytes(dto);
     }
 
-    static void validateReply(ObjectNode request, EchoReply echo) {
-        if (!request.path("runId").asText().equals(echo.runId())
-                || !request.path("cellId").asText().equals(echo.cellId())
-                || !request.path("resetSeq").asText().equals(echo.resetSeq())
-                || !request.path("phase").asText().equals(echo.phase())
-                || request.path("clientId").asInt() != echo.clientId()
-                || !request.path("sequence").asText().equals(echo.sequence())
-                || !request.path("correlationId").asText().equals(echo.correlationId())
-                || !request.path("payload").asText().equals(echo.payload())
+    static void validateReply(
+            StreamRequest request, String sequence, String correlationId, EchoReply echo) {
+        if (!request.runId.equals(echo.runId())
+                || !request.cellId.equals(echo.cellId())
+                || !request.resetSeq.equals(echo.resetSeq())
+                || !request.phase.equals(echo.phase())
+                || request.clientId != echo.clientId()
+                || !sequence.equals(echo.sequence())
+                || !correlationId.equals(echo.correlationId())
+                || !request.payload.equals(echo.payload())
                 || !validTicks(echo.receivedTicks())
                 || echo.clockDomainId() == null
                 || echo.clockDomainId().isEmpty())
             throw new IllegalStateException("invalid reply identity or payload");
+    }
+
+    // Source-only mutable DTO reused per logical stream (§11.4); fields match EchoRequest order.
+    @JsonAutoDetect(fieldVisibility = JsonAutoDetect.Visibility.ANY)
+    @JsonPropertyOrder({
+        "runId",
+        "cellId",
+        "resetSeq",
+        "phase",
+        "clientId",
+        "sequence",
+        "correlationId",
+        "sentTicks",
+        "clockDomainId",
+        "returnSpotId",
+        "returnChannel",
+        "payload"
+    })
+    static final class StreamRequest {
+        final String runId;
+        final String cellId;
+        String resetSeq;
+        String phase;
+        final int clientId;
+        String sequence;
+        String correlationId;
+        String sentTicks;
+        final String clockDomainId;
+        final String returnSpotId;
+        final String returnChannel;
+        final String payload;
+
+        StreamRequest(
+                String runId,
+                String cellId,
+                String phase,
+                int clientId,
+                String domain,
+                String payload) {
+            this.runId = runId;
+            this.cellId = cellId;
+            this.clientId = clientId;
+            this.clockDomainId = domain;
+            this.returnSpotId = null;
+            this.returnChannel = null;
+            this.payload = payload;
+            updatePhase(phase);
+            this.sequence = "0";
+            this.correlationId = cellId + "/" + phase + "/" + clientId + "/0";
+            this.sentTicks = "0";
+        }
+
+        void updatePhase(String nextPhase) {
+            phase = nextPhase;
+            resetSeq = nextPhase.equals("warmup") ? "0" : "1";
+        }
+
+        void updateOperation(String opPhase, String serial, long ticks) {
+            sequence = serial;
+            correlationId = cellId + "/" + opPhase + "/" + clientId + "/" + serial;
+            sentTicks = Long.toString(ticks);
+        }
     }
 
     record EchoRequest(

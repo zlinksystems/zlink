@@ -53,14 +53,19 @@ public final class Histogram {
             throw new IllegalArgumentException("elapsedNs");
         }
         count = Math.addExact(count, 1);
-        // Buckets are [0, b[0]] then (b[i-1], b[i]]; binarySearch returns the exact match or
-        // -(insertionPoint + 1) where insertionPoint is the first bound > elapsedNs.
-        int found = Arrays.binarySearch(BOUNDS_NS, elapsedNs);
-        int bucket = found >= 0 ? found : -(found + 1);
-        if (bucket == BOUNDS_NS.length) {
-            overflow++;
+        // Buckets are [0, b[0]] then (b[i-1], b[i]]; most comparison calls land in bucket 0.
+        if (BOUNDS_NS.length > 0 && elapsedNs <= BOUNDS_NS[0]) {
+            counts[0]++;
         } else {
-            counts[bucket]++;
+            int found =
+                    Arrays.binarySearch(
+                            BOUNDS_NS, BOUNDS_NS.length > 0 ? 1 : 0, BOUNDS_NS.length, elapsedNs);
+            int bucket = found >= 0 ? found : -(found + 1);
+            if (bucket == BOUNDS_NS.length) {
+                overflow++;
+            } else {
+                counts[bucket]++;
+            }
         }
         addSum(elapsedNs);
         max = Math.max(max, elapsedNs);
