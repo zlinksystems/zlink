@@ -432,7 +432,8 @@ void settlement_after_target_destroy (bool drain)
     } release_store{source_store};
     release_callbacks_t release{evidence};
     configure (source, evidence_owner, first_rid, source_store, relocations,
-               default_follow_duration, 0, true);
+               default_follow_duration, 0, true, entry_kind_t::member, std::nullopt,
+               drain ? 30s : 10ms);
     source.app.advanced ()
       .services ()
       .add_factory<fw::runtime::stateful::authority_relocation_port_t> (
@@ -443,7 +444,7 @@ void settlement_after_target_destroy (bool drain)
         },
         fw::service_lifetime_t::singleton);
     source.start ();
-    ASSERT_TRUE (ready (source));
+    ASSERT_TRUE (drain ? ready_with_manual_lease_renewal (source) : ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
     source_store->delays = &services.get_required<fw::detail::delay_owner_t> ();
     auto join_terminal = std::make_shared<fw::task_completion_source_t<fw::result_t<void>>> ();

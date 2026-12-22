@@ -604,20 +604,6 @@ internal static class ZLinkRemoteActorJoinPackets
         );
     }
 
-    public static ZLinkRemoteActorJoinReply DecodeJoinReplyAndDispose(
-        ZLinkBackendRouteReceived parts,
-        string actorId,
-        string targetSpotId
-    )
-    {
-        return ZLinkClientCallCodec.DecodeEnvelopeReplyAndDispose<ZLinkRemoteActorJoinReply>(
-            parts,
-            "Remote actor join reply was empty.",
-            $"Remote actor join failed for '{actorId}' to SPOT '{targetSpotId}'.",
-            null
-        );
-    }
-
     public static ZLinkRemoteActorAdmissionReply DecodeAdmissionReplyAndDispose(
         ZLinkBackendRouteReceived parts,
         string actorId,
@@ -639,15 +625,6 @@ internal static class ZLinkRemoteActorJoinPackets
     {
         using var payload = Message.From(reply.Reply);
         return ZLinkMessage.FromEnvelopePayload(reply.ReplyContentType, payload, codecs);
-    }
-
-    public static ZLinkBackendActorRef ToActorRef(ZLinkRemoteActorJoinReply reply)
-    {
-        return new ZLinkBackendActorRef(
-            RoutingId.From(reply.ActorNodeRid),
-            reply.ActorId,
-            reply.ActorGeneration
-        );
     }
 
     private static RoutingId? ToRoutingId(byte[]? bytes)
