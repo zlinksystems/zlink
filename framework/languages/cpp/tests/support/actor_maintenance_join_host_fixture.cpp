@@ -89,9 +89,9 @@ release_callbacks_t::~release_callbacks_t ()
     {
         std::lock_guard lock (e.mutex);
         e.release_replay_post = true;
-        e.release_replay_prefix = true;
     }
     e.changed.notify_all ();
+    e.release_replay_prefix.complete (fw::result_t<void>::success ());
     e.joined_send_captured.complete (fw::result_t<void>::success ());
     e.release_leave.complete (fw::result_t<void>::success ());
     e.release_join_admission.complete (fw::result_t<void>::success ());
@@ -263,15 +263,6 @@ void configure (host_t &host,
                           hold->entered.complete (fw::result_t<void>::success ());
                           obs->changed.notify_all ();
                           hold->release.task ().result ().value ();
-                      }
-                  }
-                  if (obs->hold_replay_prefix && spot == local_spot
-                      && packet == probe_t::packet_name) {
-                      std::unique_lock lock (obs->mutex);
-                      if (!obs->replay_prefix_entered) {
-                          obs->replay_prefix_entered = true;
-                          obs->changed.notify_all ();
-                          obs->changed.wait (lock, [obs] { return obs->release_replay_prefix; });
                       }
                   }
               } else if (obs->joined_sender && !obs->send_after_close
