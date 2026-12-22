@@ -72,6 +72,31 @@ public sealed class JsonPayloadWriterReuseTests
     }
 
     [Fact]
+    public void FailureAfterTheBufferOutgrewTheRetainedSizeLeavesTheNextCallIntact()
+    {
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            ZLinkFrameworkJsonPayloadCodec.SerializePooled(
+                new LargeThenFailingPayload(
+                    new string('y', 70 * 1024),
+                    new WriterDisposingPayload()
+                ),
+                typeof(LargeThenFailingPayload)
+            )
+        );
+        Assert.Equal("converter failed", error.Message);
+
+        var payload = new SmallPayload(41, "after large failure");
+        using var pooled = ZLinkFrameworkJsonPayloadCodec.SerializePooled(
+            payload,
+            typeof(SmallPayload)
+        );
+        Assert.Equal(
+            ZLinkFrameworkJsonPayloadCodec.Serialize(payload, typeof(SmallPayload)),
+            pooled.WrittenSpan.ToArray()
+        );
+    }
+
+    [Fact]
     public void SerializationInsideAConverterDoesNotShareTheOuterWriter()
     {
         using var pooled = ZLinkFrameworkJsonPayloadCodec.SerializePooled(
@@ -137,6 +162,8 @@ public sealed class JsonPayloadWriterReuseTests
     private sealed record StringPayload(string Value);
 
     private sealed record OtherPayload(bool Enabled, double Ratio);
+
+    private sealed record LargeThenFailingPayload(string Text, WriterDisposingPayload Failing);
 
     private sealed class CyclePayload
     {
