@@ -1982,18 +1982,15 @@ void zlink::socket_base_t::pipe_terminated (pipe_t *pipe_)
     const bool term_pipe_ack_expected = is_terminating () && _term_pipes.erase (pipe_) != 0;
 
     endpoint_uri_pair_t endpoint_pair;
-    std::vector<unsigned char> routing_id_copy;
+    blob_t routing_id;
     if (pipe_) {
         endpoint_pair = pipe_->get_endpoint_pair ();
         endpoint_pair.connection_id = pipe_->get_transport_connection_id ();
         // A connecting session's I/O thread may still publish the handshake ID.
-        blob_t routing_id;
         pipe_->snapshot_routing_id (&routing_id);
-        if (routing_id.size () > 0)
-            routing_id_copy.assign (routing_id.data (), routing_id.data () + routing_id.size ());
     }
-    const unsigned char *routing_id_data = routing_id_copy.empty () ? NULL : &routing_id_copy[0];
-    const size_t routing_id_size = routing_id_copy.size ();
+    const unsigned char *routing_id_data = routing_id.data ();
+    const size_t routing_id_size = routing_id.size ();
 
     pipe_t *paired_pipe = NULL;
     const uint64_t pair_id = pipe_ ? pipe_->get_transport_pair_id () : 0;

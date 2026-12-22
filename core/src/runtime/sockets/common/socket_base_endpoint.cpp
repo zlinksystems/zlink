@@ -1001,9 +1001,11 @@ void zlink::socket_base_t::begin_inproc_pipe_termination (
         socket_base_t *peer_socket = NULL;
         {
             //  The peer socket cannot be destroyed before this pipe sends its
-            //  final acknowledgement, and the pipe sends it only under this
-            //  lock. Pin the socket here, because finish runs after this
-            //  socket's turn is released and another executor can acknowledge.
+            //  final acknowledgement. Before sending it the pipe changes its
+            //  state or drops its peer link under this lock, so a peer found
+            //  here is not yet acknowledged. Pin the socket now, because finish
+            //  runs after this socket's turn is released and another executor
+            //  can acknowledge.
             //  A peer already acknowledged is ending its side by itself.
             scoped_lock_t lock (pipe_->_out_sync);
             peer = pipe_->retain_unacknowledged_peer_unlocked ();
