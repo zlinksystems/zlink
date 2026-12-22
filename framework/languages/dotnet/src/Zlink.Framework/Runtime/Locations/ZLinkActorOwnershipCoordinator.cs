@@ -2051,17 +2051,6 @@ internal sealed class ZLinkActorOwnershipCoordinator(
             );
     }
 
-    internal ValueTask CaptureRecoveryAuthoritiesAsync(ZLinkStoreOutageEpisode episode) =>
-        _lane.RunAsync(() =>
-        {
-            foreach (var actor in episode.Executions.OfType<ZLinkActorRuntimeState>())
-                if (
-                    _actors.TryGetValue(actor.RuntimeActorId, out var tracked)
-                    && actor.NativeActorRef?.Generation == tracked.Snapshot.ObjectGeneration
-                )
-                    tracked.PreservedSnapshot = tracked.Snapshot;
-        });
-
     internal ValueTask<ZLinkAuthoritySnapshot?> ReadPreservedAuthorityAsync(
         ZLinkActorRuntimeState actor
     )
@@ -2070,7 +2059,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         return _lane.RunAsync(() =>
             _actors.TryGetValue(actor.RuntimeActorId, out var tracked)
             && generation == tracked.Snapshot.ObjectGeneration
-                ? tracked.PreservedSnapshot ?? tracked.Snapshot
+                ? tracked.Snapshot
                 : null
         );
     }
@@ -2095,7 +2084,10 @@ internal sealed class ZLinkActorOwnershipCoordinator(
     ) =>
         _lane.RunAsync(() =>
         {
-            if (_actors.TryGetValue(actorId, out var tracked))
+            if (
+                _actors.TryGetValue(actorId, out var tracked)
+                && tracked.Snapshot.ObjectGeneration == snapshot.ObjectGeneration
+            )
             {
                 tracked.Snapshot = snapshot;
                 if (
@@ -2144,7 +2136,6 @@ internal sealed class ZLinkActorOwnershipCoordinator(
     )
     {
         public ZLinkAuthoritySnapshot Snapshot { get; set; } = snapshot;
-        public ZLinkAuthoritySnapshot? PreservedSnapshot { get; set; }
 
         public ZLinkActorAuthorityPayload Payload { get; set; } = payload;
 

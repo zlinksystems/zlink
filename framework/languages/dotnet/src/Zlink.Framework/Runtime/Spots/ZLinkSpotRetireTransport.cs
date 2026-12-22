@@ -1864,7 +1864,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             .ConfigureAwait(false);
     }
 
-    private static async ValueTask<ZLinkAuthoritySnapshot> WriteTargetPhaseAsync(
+    private async ValueTask<ZLinkAuthoritySnapshot> WriteTargetPhaseAsync(
         IZLinkLocationRepository store,
         TargetStage stage,
         ZLinkAuthoritySnapshot snapshot,
@@ -1892,13 +1892,16 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 cancellationToken
             )
             .ConfigureAwait(false);
-        return result is ZLinkAuthorityCompareExchangeResult.Stored stored
-            ? stored.Snapshot
-            : throw new ZLinkFrameworkException(
+        if (result is not ZLinkAuthorityCompareExchangeResult.Stored stored)
+            throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"SPOT '{stage.Spot.Activation.SpotId}' dispatch phase update conflicted.",
                 ZLinkRetryAdvice.RetryAfterBackoff
             );
+        await runtime
+            .RecordAuthorityWriteAsync(stage.SpotParticipant.AuthorityKey, stored.Snapshot)
+            .ConfigureAwait(false);
+        return stored.Snapshot;
     }
 
     private async ValueTask<Dictionary<
@@ -2189,7 +2192,13 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                         == participant.AuthorityOwnerGeneration
                 )
             )
+            {
+                // An earlier attempt normalized this row and lost the reply.
+                await runtime
+                    .RecordAuthorityWriteAsync(participant.AuthorityKey, authority)
+                    .ConfigureAwait(false);
                 continue;
+            }
             if (!MatchesStageAuthority(stage, participant, authority, targetOwner, inventory))
                 throw new ZLinkRelocationDataLostException(
                     "Relocation authority differs from its staged publication."
@@ -2225,12 +2234,15 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            if (result is not ZLinkAuthorityCompareExchangeResult.Stored)
+            if (result is not ZLinkAuthorityCompareExchangeResult.Stored stored)
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.Unavailable,
                     $"SPOT '{stage.Spot.Activation.SpotId}' steady authority normalization conflicted.",
                     ZLinkRetryAdvice.RetryAfterBackoff
                 );
+            await runtime
+                .RecordAuthorityWriteAsync(participant.AuthorityKey, stored.Snapshot)
+                .ConfigureAwait(false);
         }
     }
 
