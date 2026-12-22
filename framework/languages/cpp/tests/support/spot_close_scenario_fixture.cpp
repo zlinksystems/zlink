@@ -311,6 +311,38 @@ class scenario_client_t final : public zf::hosted_service_t
         return *found.value ();
     }
 
+    // Starts an explicit Close of the watched Spot and holds the named Store commit.
+    zf::task_t<bool> hold_explicit_close (const std::string &spot_id)
+    {
+        auto held = _store->commit_held.get_future ();
+        // Exercise the node's explicit Close directly: manager request accounting
+        // would make the earlier host completion barrier mask this ordering bug.
+        auto runtime =
+          zf::detail::spot_node_runtime_t::from (_app->advanced ().zlink (), mesh_name);
+        auto closing = runtime->close_spot (zf::spot_id_t (spot_id));
+        if (held.wait_for (3s) != std::future_status::ready) {
+            _store->release_held_commit (false);
+            throw std::runtime_error ("Close did not reach authority release");
+        }
+        return closing;
+    }
+
+    void
+    wait_for_shutdown_to_join_close (const std::shared_ptr<zf::detail::spot_context_state_t> &state)
+    {
+        auto owner = state->lane_owner.lock ();
+        if (!owner)
+            owner = state->node;
+        if (!wait_until ([&] {
+                return _store->owner_lease_released.load ()
+                       || owner->lane.run ([&] { return !state->merged_close_results.empty (); })
+                            .get ();
+            })) {
+            _store->release_held_commit (false);
+            throw std::runtime_error ("shutdown did not reach the Close barrier");
+        }
+    }
+
     zf::result_t<bool> manager_close (zf::service_provider_t &services, const zf::spot_ref_t &ref)
     {
         auto &manager = services.get_required<zf::spot_manager_t> ();
@@ -834,8 +866,10 @@ class scenario_client_t final : public zf::hosted_service_t
             return;
         }
         if (act == "shutdownWithOtherRooms") {
-            // One OnClosing fails; its member, the other room of its MeshNode and the
-            // room of the next MeshNode still close before owner cleanup.
+            // One OnClosing or one Close fails; its member, the other room of its MeshNode
+            // and the room of the next MeshNode still close before owner cleanup.
+            const bool close_fails = given.value ("closeFails", false);
+            const auto room_state = current ().room_state;
             const auto other_id = spot_id + "-other";
             const auto annex_id = spot_id + "-annex";
             (void) create_room (services, other_id);
@@ -847,14 +881,23 @@ class scenario_client_t final : public zf::hosted_service_t
                     ++closed_before_owner_cleanup;
                 co_return;
             };
-            join_member (services, spot_id, "member-" + name);
-            if (!wait_until ([&] {
-                    std::lock_guard lock (current ().mutex);
-                    return std::ranges::count (current ().order, "joinCompleted") > 0;
-                }))
-                throw std::runtime_error ("member Join did not complete");
+            if (close_fails) {
+                store.hold_authority_release_once.store (true);
+                (void) hold_explicit_close (spot_id);
+            } else {
+                join_member (services, spot_id, "member-" + name);
+                if (!wait_until ([&] {
+                        std::lock_guard lock (current ().mutex);
+                        return std::ranges::count (current ().order, "joinCompleted") > 0;
+                    }))
+                    throw std::runtime_error ("member Join did not complete");
+            }
             auto shutdown = _app->shutdown (20s);
             stopping = true;
+            if (close_fails) {
+                wait_for_shutdown_to_join_close (room_state);
+                store.release_held_commit (true);
+            }
             const auto terminal = shutdown.result ();
             if (!terminal)
                 throw std::runtime_error ("shutdown did not return a terminal result");
@@ -879,34 +922,12 @@ class scenario_client_t final : public zf::hosted_service_t
                 store.hold_closing_commit_once.store (true);
             else
                 store.hold_authority_release_once.store (true);
-            auto held = store.commit_held.get_future ();
-            // Exercise the node's explicit Close directly: manager request accounting
-            // would make the earlier host completion barrier mask this ordering bug.
-            auto runtime =
-              zf::detail::spot_node_runtime_t::from (_app->advanced ().zlink (), mesh_name);
-            auto closing = runtime->close_spot (zf::spot_id_t (spot_id));
-            if (held.wait_for (3s) != std::future_status::ready) {
-                store.release_held_commit (false);
-                throw std::runtime_error ("Close did not reach authority release");
-            }
+            const auto closing = hold_explicit_close (spot_id);
             zf::runtime::provider_location_repository_t repository (store);
             auto shutdown = _app->shutdown (expires ? 100ms : 3s);
             stopping = true;
-            if (!expires) {
-                const auto state = current ().room_state;
-                auto owner = state->lane_owner.lock ();
-                if (!owner)
-                    owner = state->node;
-                if (!wait_until ([&] {
-                        return store.owner_lease_released.load ()
-                               || owner->lane
-                                    .run ([&] { return !state->merged_close_results.empty (); })
-                                    .get ();
-                    })) {
-                    store.release_held_commit (false);
-                    throw std::runtime_error ("shutdown did not reach the Close barrier");
-                }
-            }
+            if (!expires)
+                wait_for_shutdown_to_join_close (current ().room_state);
             auto terminal = shutdown.result_for (expires ? 2s : 0ms);
             actual["completedBeforeRelease"] = terminal.has_value ();
             actual["authorityBeforeRelease"] = authority_state (repository, spot_id);
@@ -1573,6 +1594,11 @@ nlohmann::json run_scenario (const nlohmann::json &scenario, std::string &failur
             && event.detail_result == std::optional<std::string> ("on_closing_failed")) {
             std::lock_guard lock (state.mutex);
             state.diagnostics.push_back ("onClosingFailed");
+        }
+        if (event.packet_name == std::optional<std::string> ("spot_close")
+            && event.detail_result == std::optional<std::string> ("close_failed")) {
+            std::lock_guard lock (state.mutex);
+            state.diagnostics.push_back ("closeFailed");
         }
     };
 

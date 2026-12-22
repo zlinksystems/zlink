@@ -355,7 +355,13 @@ void wait_until_shutdown_deadline_expired (detail::delay_owner_t &delays)
     std::mutex mutex;
     std::condition_variable changed;
     const auto token = delays.relocation_stop_token ();
-    std::stop_callback wake (token, [&] { changed.notify_all (); });
+    // Taking the mutex orders the notification after a waiter that already saw no stop.
+    std::stop_callback wake (token, [&] {
+        {
+            const std::lock_guard lock (mutex);
+        }
+        changed.notify_all ();
+    });
     std::unique_lock lock (mutex);
     changed.wait (lock, [&] { return token.stop_requested (); });
 }
@@ -573,39 +579,47 @@ TEST (ZLinkFrameworkOpaqueStoreProviders,
 
 TEST (ZLinkFrameworkOpaqueStoreProviders, ShutdownAwaitsWorkSentThroughAnAlreadyCheckedService)
 {
-    auto app = app_t::create ();
-    int earlier_checks = 0;
-    bool sent = false;
-    bool settled = false;
-    bool settled_at_session_drain = false;
-    auto earlier = std::make_unique<shutdown_stage_probe_service_t> ();
-    earlier->on_wait_for_accepted_callbacks = [&] (std::chrono::steady_clock::time_point) {
-        ++earlier_checks;
-        settled = sent;
-        return true;
-    };
-    auto later = std::make_unique<shutdown_stage_probe_service_t> ();
-    later->on_wait_for_accepted_callbacks = [&] (std::chrono::steady_clock::time_point) {
+    for (const bool during_session_drain : {false, true}) {
+        SCOPED_TRACE (during_session_drain);
+        auto app = app_t::create ();
+        int earlier_checks = 0;
+        bool sent = false;
+        bool settled = false;
+        bool settled_at_session_drain = false;
         // The accepted handler sends through the earlier service, then ends.
-        if (!sent) {
-            EXPECT_EQ (earlier_checks, 1);
+        const auto send = [&] {
+            EXPECT_GE (earlier_checks, 1);
             sent = true;
-        }
-        return true;
-    };
-    later->on_drain_sessions = [&] (std::chrono::steady_clock::time_point) {
-        settled_at_session_drain = settled;
-        return true;
-    };
-    app.add_hosted_service (std::move (earlier));
-    app.add_hosted_service (std::move (later));
-    const auto terminal = app.shutdown (5s).result_for (6s);
-    ASSERT_TRUE (terminal.has_value ());
-    ASSERT_TRUE (*terminal);
-    EXPECT_TRUE (sent);
-    EXPECT_TRUE (settled_at_session_drain);
-    EXPECT_EQ (terminal->value ().outcome, termination_outcome_t::stopped);
-    EXPECT_EQ (terminal->value ().reason, termination_reason_t::none);
+        };
+        auto earlier = std::make_unique<shutdown_stage_probe_service_t> ();
+        earlier->on_wait_for_accepted_callbacks = [&] (std::chrono::steady_clock::time_point) {
+            ++earlier_checks;
+            settled = sent;
+            return true;
+        };
+        auto later = std::make_unique<shutdown_stage_probe_service_t> ();
+        later->on_wait_for_accepted_callbacks = [&] (std::chrono::steady_clock::time_point) {
+            if (!during_session_drain && !sent)
+                send ();
+            return true;
+        };
+        later->on_drain_sessions = [&] (std::chrono::steady_clock::time_point) {
+            settled_at_session_drain = settled;
+            if (during_session_drain)
+                send ();
+            return true;
+        };
+        app.add_hosted_service (std::move (earlier));
+        app.add_hosted_service (std::move (later));
+        const auto terminal = app.shutdown (5s).result_for (6s);
+        ASSERT_TRUE (terminal.has_value ());
+        ASSERT_TRUE (*terminal);
+        EXPECT_TRUE (sent);
+        EXPECT_EQ (settled_at_session_drain, !during_session_drain);
+        EXPECT_TRUE (settled);
+        EXPECT_EQ (terminal->value ().outcome, termination_outcome_t::stopped);
+        EXPECT_EQ (terminal->value ().reason, termination_reason_t::none);
+    }
 }
 
 TEST (ZLinkFrameworkOpaqueStoreProviders, ShutdownKeepsWaitingWhenOutboundWorkReappears)

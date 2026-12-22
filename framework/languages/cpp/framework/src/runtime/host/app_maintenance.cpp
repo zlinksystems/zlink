@@ -1045,32 +1045,29 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
     /* Admission is sealed before this barrier. Each callback accepted before
      * the seal owns a pending/active count until its terminal reply or send
      * completion, so a normal request completion cannot close its Spot. */
+    auto outbound_pending = [&state] () -> bool {
+        try {
+            return detail::channel_runtime_t::from (state.zlink.message_bus ()).pending_count ()
+                   > 0;
+        }
+        catch (...) {
+        }
+        return false;
+    };
+    const auto accepted_work_settled = [&] {
+        bool pending = outbound_pending ();
+        while (pending && std::chrono::steady_clock::now () < deadline_at) {
+            std::this_thread::sleep_for (std::chrono::milliseconds (50));
+            pending = outbound_pending ();
+        }
+        return !pending && std::ranges::all_of (state.hosted_services, [&] (const auto &service) {
+            auto *lifecycle = detail::lifecycle_of (service.get ());
+            return !lifecycle || lifecycle->wait_for_accepted_callbacks_until (deadline_at);
+        });
+    };
     if (std::holds_alternative<shutdown_completed_t> (result)) {
-        auto outbound_pending = [&state] () -> bool {
-            try {
-                return detail::channel_runtime_t::from (state.zlink.message_bus ()).pending_count ()
-                       > 0;
-            }
-            catch (...) {
-            }
-            return false;
-        };
-        const auto accepted_work_settled = [&] {
-            bool pending = outbound_pending ();
-            while (pending && std::chrono::steady_clock::now () < deadline_at) {
-                std::this_thread::sleep_for (std::chrono::milliseconds (50));
-                pending = outbound_pending ();
-            }
-            return !pending
-                   && std::ranges::all_of (state.hosted_services, [&] (const auto &service) {
-                          auto *lifecycle = detail::lifecycle_of (service.get ());
-                          return !lifecycle
-                                 || lifecycle->wait_for_accepted_callbacks_until (deadline_at);
-                      });
-        };
         // A handler that ended while a later service was awaited may have sent
-        // work through a service the first pass had already checked. Admission is
-        // sealed, so no handler is left to do that once the first pass ends.
+        // work through a service the first pass had already checked.
         if (!accepted_work_settled () || !accepted_work_settled ())
             force ();
     }
@@ -1084,6 +1081,10 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
             }
         }
     }
+
+    // A STREAM session's handler can send work until its session is drained.
+    if (std::holds_alternative<shutdown_completed_t> (result) && !accepted_work_settled ())
+        force ();
 
     if (std::holds_alternative<shutdown_completed_t> (result)) {
         bool spots_closed = true;

@@ -391,6 +391,20 @@ TEST (ZLinkFrameworkSpotCloseConformance, ShutdownClosingFailureReportsTeardownF
     }
 }
 
+TEST (ZLinkFrameworkSpotCloseConformance, ShutdownFinishesOtherSpotsWhenOneCloseFails)
+{
+    run_and_check (nlohmann::json{{"name", "shutdown-close-fails"},
+                                  {"given", {{"authority", "Ready"}, {"closeFails", true}}},
+                                  {"act", "shutdownWithOtherRooms"},
+                                  {"expect",
+                                   {{"teardownFailed", true},
+                                    {"onClosingCalls", 3},
+                                    {"closedBeforeOwnerCleanup", 3},
+                                    {"diagnostics", nlohmann::json::array ({"closeFailed"})},
+                                    {"otherAuthority", "Missing"},
+                                    {"annexAuthority", "Missing"}}}});
+}
+
 TEST (ZLinkFrameworkSpotCloseConformance, ShutdownJoinsExplicitCloseBeforeOwnerCleanup)
 {
     run_and_check (nlohmann::json{{"name", "shutdown-joins-close"},
