@@ -3,12 +3,17 @@
 #undef NDEBUG
 #endif
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/handlers/handler_registry_runtime.hpp"
+#include "runtime/streams/stream_runtime.hpp"
+#include "runtime/utils/available_processor_count.hpp"
 #include "allocation_counter.hpp"
 
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <future>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -165,6 +170,119 @@ void deferred_wake_scope_wakes_on_exception_unwind ()
     }
     await (ran_future);
     executor.drain ();
+}
+
+void deferred_batch_never_starts_more_than_its_parallelism_limit ()
+{
+    constexpr std::size_t limit = 2;
+    rt::offload_executor_t executor (0, 8, 0ms, "zlink-test-batch", limit);
+    std::promise<void> release;
+    auto released = release.get_future ().share ();
+    std::atomic_int entered{0};
+    {
+        wake_scope_t scope (executor);
+        for (int index = 0; index != 7; ++index)
+            assert (executor.try_submit_internal ([&] {
+                ++entered;
+                released.wait ();
+            }));
+        assert (executor.live_worker_count () <= limit);
+    }
+    await ([&] { return entered.load () == static_cast<int> (limit); });
+    assert (executor.live_worker_count () <= limit);
+    release.set_value ();
+    executor.drain ();
+}
+
+#ifdef ZLINK_TEST_WRAP_NOTIFY_ONE
+void deferred_batch_wakes_at_most_max_batch_parallelism_workers ()
+{
+    constexpr std::size_t limit = 2;
+    rt::offload_executor_t executor (4, 4, 0ms, "zlink-test-s2-wake", limit);
+    await ([&] { return rt::offload_executor_test_access_t::idle (executor) == 4; });
+    std::promise<void> release;
+    auto released = release.get_future ().share ();
+    std::atomic_int entered{0};
+    const auto before = notify_one_calls.load ();
+    {
+        wake_scope_t scope (executor);
+        for (int index = 0; index != 6; ++index)
+            assert (executor.try_submit_internal ([&] {
+                ++entered;
+                released.wait ();
+            }));
+    }
+    await ([&] { return entered.load () == static_cast<int> (limit); });
+    const auto woken = notify_one_calls.load () - before;
+    assert (woken == static_cast<int> (limit));
+    release.set_value ();
+    executor.drain ();
+}
+#endif
+
+void production_pools_respect_s1_s2_s3_defaults ()
+{
+    const auto expected_workers = rt::default_channel_handler_worker_count ();
+
+    const auto handler_executor = zlink::framework::detail::handler_invocation_executor ();
+    assert (handler_executor != nullptr);
+    assert (handler_executor->max_worker_count () == expected_workers);
+    assert (handler_executor->idle_timeout () == rt::default_worker_idle_timeout);
+    assert (handler_executor->idle_timeout () >= 1s);
+    assert (handler_executor->max_batch_parallelism () == expected_workers);
+    assert (handler_executor->shared_budget () == rt::default_application_worker_budget ());
+
+    zlink::framework::detail::configure_stream_dispatch_executor ();
+    const auto stream_executor = zlink::framework::detail::stream_dispatch_executor_for_batch ();
+    assert (stream_executor != nullptr);
+    assert (stream_executor->max_worker_count () == expected_workers);
+    assert (stream_executor->idle_timeout () == rt::default_worker_idle_timeout);
+    assert (stream_executor->idle_timeout () >= 1s);
+    assert (stream_executor->max_batch_parallelism () == expected_workers);
+    assert (stream_executor->shared_budget () == rt::default_application_worker_budget ());
+    zlink::framework::detail::shutdown_stream_dispatch_executor ();
+}
+
+void shared_budget_coordinates_multiple_pools_with_floor_two ()
+{
+    auto budget = std::make_shared<rt::shared_worker_budget_t> (4);
+    rt::offload_executor_t pool_a (0, 6, 30s, "zlink-test-a", 6, budget);
+    rt::offload_executor_t pool_b (0, 6, 30s, "zlink-test-b", 6, budget);
+
+    std::promise<void> release_a, release_b;
+    auto wait_a = release_a.get_future ().share ();
+    auto wait_b = release_b.get_future ().share ();
+    std::atomic_int entered_a{0}, entered_b{0};
+
+    for (int i = 0; i < 4; ++i) {
+        assert (pool_a.try_submit_internal ([&] {
+            ++entered_a;
+            wait_a.wait ();
+        }));
+    }
+    await ([&] { return entered_a.load () == 4; });
+    assert (pool_a.live_worker_count () == 4);
+    assert (budget->claimed () == 4);
+
+    // Budget is saturated by pool_a; pool_b still gets its S1 floor of 2 workers
+    // and must not spawn workers 3..4 while pool_a holds the shared budget.
+    for (int i = 0; i < 4; ++i) {
+        assert (pool_b.try_submit_internal ([&] {
+            ++entered_b;
+            wait_b.wait ();
+        }));
+    }
+    await ([&] { return entered_b.load () == 2; });
+    assert (pool_b.live_worker_count () == 2);
+    assert (budget->claimed () == 6);
+
+    release_a.set_value ();
+    pool_a.drain ();
+    assert (budget->claimed () == 2);
+
+    release_b.set_value ();
+    pool_b.drain ();
+    assert (budget->claimed () == 0);
 }
 
 void internal_submission_does_not_allocate_a_callable_wrapper ()
@@ -763,6 +881,162 @@ void receive_role_exception_terminates ()
     assert (WIFEXITED (status) && WEXITSTATUS (status) == 73);
 #endif
 }
+
+struct retired_thread_dtor_state_t
+{
+    std::atomic_bool armed{false};
+    std::atomic_bool entered_once{false};
+    std::promise<void> dtor_entered;
+    std::shared_future<void> release_dtor;
+};
+
+struct retired_thread_dtor_guard_t
+{
+    retired_thread_dtor_state_t *state = nullptr;
+    ~retired_thread_dtor_guard_t ()
+    {
+        if (state && state->armed.load (std::memory_order_acquire)
+            && !state->entered_once.exchange (true, std::memory_order_acq_rel)) {
+            state->dtor_entered.set_value ();
+            state->release_dtor.wait ();
+        }
+    }
+};
+
+void retired_worker_join_does_not_block_mutex ()
+{
+    rt::offload_executor_t executor (1, 2, 20ms);
+    std::promise<void> release_dtor_promise;
+    retired_thread_dtor_state_t dtor_state;
+    dtor_state.release_dtor = release_dtor_promise.get_future ().share ();
+    auto dtor_entered = dtor_state.dtor_entered.get_future ();
+    dtor_state.armed.store (true, std::memory_order_release);
+
+    std::atomic_int entered_both{0};
+    std::promise<void> both_entered;
+    auto both_entered_future = both_entered.get_future ();
+    std::promise<void> release_both;
+    auto release_both_future = release_both.get_future ().share ();
+
+    for (int i = 0; i < 2; ++i) {
+        assert (executor.try_submit ([&] {
+            thread_local retired_thread_dtor_guard_t guard;
+            guard.state = &dtor_state;
+            if (entered_both.fetch_add (1, std::memory_order_acq_rel) == 1)
+                both_entered.set_value ();
+            release_both_future.wait ();
+        }));
+    }
+    await (both_entered_future);
+    assert (executor.live_worker_count () == 2);
+    release_both.set_value ();
+
+    await (dtor_entered);
+    await ([&] { return executor.live_worker_count () == 1; });
+
+    std::promise<void> blocker_entered;
+    auto blocker_entered_future = blocker_entered.get_future ();
+    std::promise<void> release_blocker;
+    auto release_blocker_future = release_blocker.get_future ().share ();
+    assert (executor.try_submit ([&] {
+        blocker_entered.set_value ();
+        release_blocker_future.wait ();
+    }));
+    await (blocker_entered_future);
+
+    std::atomic_bool t1_started{false};
+    std::thread t1 ([&] {
+        t1_started.store (true, std::memory_order_release);
+        assert (executor.try_submit ([] {}));
+    });
+    await ([&] { return t1_started.load (std::memory_order_acquire); });
+    std::this_thread::sleep_for (20ms);
+
+    std::promise<std::size_t> t2_done;
+    auto t2_future = t2_done.get_future ();
+    std::thread t2 ([&] { t2_done.set_value (executor.live_worker_count ()); });
+    const bool t2_returned = t2_future.wait_for (500ms) == std::future_status::ready;
+
+    dtor_state.armed.store (false, std::memory_order_release);
+    release_dtor_promise.set_value ();
+    release_blocker.set_value ();
+    t2.join ();
+    t1.join ();
+    executor.drain ();
+
+    assert (t2_returned && "live_worker_count() blocked while retired worker join() waited");
+}
+
+void default_worker_budget_respects_s1_invariant ()
+{
+    constexpr std::array<std::size_t, 4> io_thread_counts{1, 2, 4, 8};
+    constexpr std::array<std::size_t, 7> cpu_counts{1, 2, 4, 7, 8, 12, 32};
+    for (const auto core_io_threads : io_thread_counts) {
+        for (const auto cpus : cpu_counts) {
+            const auto expected_cap =
+              std::max<std::size_t> (2, cpus > core_io_threads ? cpus - core_io_threads : 0);
+            const auto budget = rt::default_framework_worker_budget (cpus, core_io_threads);
+            const auto completion = rt::default_completion_worker_count (cpus, core_io_threads);
+            const auto channel = rt::default_channel_handler_worker_count (cpus, core_io_threads);
+            assert (budget <= expected_cap);
+            assert (completion >= 2);
+            assert (channel >= 2);
+            if (budget >= 4)
+                assert (completion + channel == budget);
+            else
+                assert (completion + channel == 4);
+        }
+    }
+}
+
+void dispatch_pending_respects_max_batch_parallelism ()
+{
+    constexpr std::size_t worker_count = 8;
+    constexpr std::size_t max_parallel = 2;
+    constexpr std::size_t item_count = 32;
+
+    rt::offload_executor_t executor (worker_count, worker_count, 0ms, "s2-batch-cap", max_parallel);
+    std::atomic_size_t in_flight{0};
+    std::atomic_size_t peak_in_flight{0};
+    std::atomic_size_t executed{0};
+
+    for (std::size_t i = 0; i < item_count; ++i) {
+        assert (executor.try_submit_internal ([&] {
+            const std::size_t current = in_flight.fetch_add (1, std::memory_order_acq_rel) + 1;
+            std::size_t prev = peak_in_flight.load (std::memory_order_relaxed);
+            while (
+              current > prev
+              && !peak_in_flight.compare_exchange_weak (prev, current, std::memory_order_relaxed)) {
+            }
+            std::this_thread::sleep_for (1ms);
+            in_flight.fetch_sub (1, std::memory_order_acq_rel);
+            executed.fetch_add (1, std::memory_order_relaxed);
+        }));
+    }
+    await ([&] { return executed.load () == item_count; });
+    executor.drain ();
+
+    assert (executed.load () == item_count);
+    assert (peak_in_flight.load (std::memory_order_relaxed) <= max_parallel);
+}
+
+void retained_work_does_not_starve_max_batch_parallelism ()
+{
+    rt::offload_executor_t executor (4, 4, 0ms, "s2-retained", 2);
+    auto retained_a = executor.retain_internal_work ();
+    auto retained_b = executor.retain_internal_work ();
+
+    std::atomic_size_t completed{0};
+    for (int i = 0; i < 4; ++i) {
+        assert (executor.try_submit_internal (
+          [&] { completed.fetch_add (1, std::memory_order_release); }));
+    }
+    await ([&] { return completed.load (std::memory_order_acquire) == 4; });
+
+    retained_b.reset ();
+    retained_a.reset ();
+    executor.drain ();
+}
 } // namespace
 
 int main ()
@@ -784,10 +1058,20 @@ int main ()
     concurrent_waits_and_claims_lose_no_wake ();
     a_drain_claims_the_items_behind_blocked_continuations ();
     deferred_wake_scope_wakes_on_exception_unwind ();
+    deferred_batch_never_starts_more_than_its_parallelism_limit ();
+#ifdef ZLINK_TEST_WRAP_NOTIFY_ONE
+    deferred_batch_wakes_at_most_max_batch_parallelism_workers ();
+#endif
+    production_pools_respect_s1_s2_s3_defaults ();
+    shared_budget_coordinates_multiple_pools_with_floor_two ();
     internal_submission_does_not_allocate_a_callable_wrapper ();
     cancellable_work_preserves_stop_and_exception_isolation ();
     application_drain_waits_for_work_capture_destruction ();
     receive_role_exception_terminates ();
     roles_precede_application_queue ();
     empty_role_list_preserves_retirement_and_internal_drain ();
+    retired_worker_join_does_not_block_mutex ();
+    default_worker_budget_respects_s1_invariant ();
+    dispatch_pending_respects_max_batch_parallelism ();
+    retained_work_does_not_starve_max_batch_parallelism ();
 }

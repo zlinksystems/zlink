@@ -153,8 +153,10 @@ void ensure_stream_dispatch_executor ()
     std::lock_guard lock (stream_dispatch_executor_mutex ());
     if (!stream_dispatch_executor_ref ()) {
         stream_dispatch_executor_ref () = std::make_shared<runtime::offload_executor_t> (
-          0, std::max<std::size_t> (1, ::zlink::framework::runtime::available_processor_count ()),
-          std::chrono::milliseconds (100), "zlink-stream-ex");
+          0, ::zlink::framework::runtime::default_channel_handler_worker_count (),
+          ::zlink::framework::runtime::default_worker_idle_timeout, "zlink-stream-ex",
+          ::zlink::framework::runtime::default_channel_handler_worker_count (),
+          ::zlink::framework::runtime::default_application_worker_budget ());
     }
 }
 
