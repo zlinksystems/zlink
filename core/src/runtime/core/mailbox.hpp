@@ -95,6 +95,9 @@ class mailbox_t ZLINK_FINAL : public i_mailbox
 #ifdef ZLINK_BUILD_TESTS
     uint32_t test_command_waiter_count ();
     static void test_fail_next_asio_post ();
+    static uint64_t test_asio_post_count ();
+    static void test_reset_asio_post_count ();
+    bool test_has_io_context ();
     void test_lock_sync () { _sync.lock (); }
     void test_unlock_sync () { _sync.unlock (); }
     uint64_t test_wait_for_command_signal_count () const

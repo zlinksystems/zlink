@@ -138,7 +138,7 @@ bool zlink::ctx_runtime_resources_t::start_io_threads_locked (
             errno = ENOMEM;
             return false;
         }
-        if (!io_thread->get_mailbox ()->valid ()) {
+        if (!io_thread->valid ()) {
             LIBZLINK_DELETE (io_thread);
             return false;
         }

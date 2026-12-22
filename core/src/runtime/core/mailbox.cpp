@@ -19,6 +19,7 @@ const uint32_t poller_notification_count =
 
 #ifdef ZLINK_BUILD_TESTS
 std::atomic<bool> fail_next_mailbox_asio_post (false);
+std::atomic<uint64_t> mailbox_asio_post_count (0);
 
 void throw_mailbox_asio_post_failure ()
 {
@@ -364,6 +365,22 @@ void zlink::mailbox_t::test_fail_next_asio_post ()
 {
     fail_next_mailbox_asio_post.store (true, std::memory_order_release);
 }
+
+uint64_t zlink::mailbox_t::test_asio_post_count ()
+{
+    return mailbox_asio_post_count.load (std::memory_order_acquire);
+}
+
+void zlink::mailbox_t::test_reset_asio_post_count ()
+{
+    mailbox_asio_post_count.store (0, std::memory_order_release);
+}
+
+bool zlink::mailbox_t::test_has_io_context ()
+{
+    scoped_lock_t lock (_sync);
+    return _io_context != NULL;
+}
 #endif
 
 void zlink::mailbox_t::drain_primary_signaler ()
@@ -418,6 +435,7 @@ void zlink::mailbox_t::schedule_if_needed_unlocked () noexcept
         if (fail_next_mailbox_asio_post.exchange (false,
                                                   std::memory_order_acq_rel))
             throw_mailbox_asio_post_failure ();
+        mailbox_asio_post_count.fetch_add (1, std::memory_order_relaxed);
 #endif
         boost::asio::post (*io_context, [handler, handler_arg] () { handler (handler_arg); });
     }

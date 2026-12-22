@@ -53,6 +53,7 @@ set(unittests
     unittest_flow_state_socket
     unittest_flow_state_monitor
     unittest_ctx_lifecycle
+    unittest_io_thread_fd_wake
     unittest_router_receive_queue
     unittest_receive_transaction
     unittest_ypipe

@@ -33,8 +33,15 @@ class io_thread_t ZLINK_FINAL : public object_t, public i_poll_events
     //  Ask underlying thread to stop.
     void stop ();
 
+    //  Returns true when the mailbox and wake registration are valid.
+    bool valid () const;
+
     //  Returns mailbox associated with this I/O thread.
     mailbox_t *get_mailbox ();
+
+#ifdef ZLINK_BUILD_TESTS
+    bool test_uses_fd_mailbox_wake () const;
+#endif
 
     //  i_poll_events implementation.
     void in_event ();
@@ -60,7 +67,12 @@ class io_thread_t ZLINK_FINAL : public object_t, public i_poll_events
     //  I/O multiplexing is performed using a poller object.
     poller_t *_poller;
 
+#if defined ZLINK_HAVE_LINUX
+    poller_t::handle_t _mailbox_handle;
+    bool _started;
+#else
     static void mailbox_handler (void *arg_);
+#endif
     void process_mailbox ();
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (io_thread_t)
