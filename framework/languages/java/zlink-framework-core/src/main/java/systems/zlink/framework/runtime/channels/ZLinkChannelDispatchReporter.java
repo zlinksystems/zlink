@@ -413,6 +413,7 @@ final class ZLinkChannelDispatchReporter {
                 : logicalParts;
     }
 
+    // Used by replyError(...) and headerless CHANNEL replies (header == null).
     private static Message encodeReplyMessage(
             ZLinkDispatchErrorSurface surface, List<Message> logicalParts) {
         if (surface == ZLinkDispatchErrorSurface.CHANNEL) {

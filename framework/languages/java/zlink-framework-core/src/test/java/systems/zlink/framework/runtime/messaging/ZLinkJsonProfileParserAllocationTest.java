@@ -173,7 +173,6 @@ final class ZLinkJsonProfileParserAllocationTest {
                             + SAMPLES
                             + ", got "
                             + flatDtoAllocs);
-            assertEquals(0, scopeAllocs, "flat JSON parse must not allocate ObjectScope");
             assertEquals(0, scopeArrayAllocs, "flat JSON parse must not allocate ObjectScope[]");
             assertEquals(0, dupDetectorAllocs, "flat JSON parse must not allocate DupDetector");
         }

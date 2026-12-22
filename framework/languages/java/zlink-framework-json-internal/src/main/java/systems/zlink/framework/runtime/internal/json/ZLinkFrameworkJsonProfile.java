@@ -282,58 +282,19 @@ public final class ZLinkFrameworkJsonProfile {
         }
     }
 
-    private static final class ProfileParser extends JsonParserDelegate implements FieldScope {
+    private static final class ProfileParser extends JsonParserDelegate {
         private int objectDepth;
-        // Root object (depth 0) scope is inlined so flat JSON objects allocate neither
-        // ObjectScope[] nor ObjectScope; DupDetector and extra mask words are created on demand.
-        private Map<String, Integer> rootPropertyIndexes;
-        private long rootSeen;
-        private long[] rootSeenWords;
-        private DupDetector rootFallback;
+        // Single root ObjectScope avoids ObjectScope[] allocation for flat JSON objects;
+        // DupDetector and extra mask words are created on demand inside ObjectScope.
+        private final ObjectScope rootScope = new ObjectScope();
         private ObjectScope[] nestedScopes;
 
         ProfileParser(JsonParser parser) {
             super(parser);
         }
 
-        @Override
-        public Map<String, Integer> propertyIndexes() {
-            return rootPropertyIndexes;
-        }
-
-        @Override
-        public void propertyIndexes(Map<String, Integer> propertyIndexes) {
-            rootPropertyIndexes = propertyIndexes;
-        }
-
-        @Override
-        public long seen() {
-            return rootSeen;
-        }
-
-        @Override
-        public void seen(long seen) {
-            rootSeen = seen;
-        }
-
-        @Override
-        public long[] seenWords() {
-            return rootSeenWords;
-        }
-
-        @Override
-        public void seenWords(long[] seenWords) {
-            rootSeenWords = seenWords;
-        }
-
-        @Override
-        public DupDetector fallback() {
-            return rootFallback;
-        }
-
-        @Override
-        public void fallback(DupDetector fallback) {
-            rootFallback = fallback;
+        private ObjectScope currentScope() {
+            return objectDepth == 1 ? rootScope : nestedScopes[objectDepth - 2];
         }
 
         @Override
@@ -341,7 +302,7 @@ public final class ZLinkFrameworkJsonProfile {
             JsonToken token = super.nextToken();
             if (token == JsonToken.START_OBJECT) {
                 if (objectDepth == 0) {
-                    resetScope(this);
+                    rootScope.reset();
                 } else {
                     int nestedIndex = objectDepth - 1;
                     if (nestedScopes == null) {
@@ -354,13 +315,12 @@ public final class ZLinkFrameworkJsonProfile {
                         scope = new ObjectScope();
                         nestedScopes[nestedIndex] = scope;
                     }
-                    resetScope(scope);
+                    scope.reset();
                 }
                 objectDepth++;
             } else if (token == JsonToken.FIELD_NAME && objectDepth != 0) {
                 String name = currentName();
-                FieldScope scope = objectDepth == 1 ? this : nestedScopes[objectDepth - 2];
-                if (isDuplicate(scope, name, this)) {
+                if (currentScope().isDuplicate(name, this)) {
                     throw new JsonParseException(this, "Duplicate field '" + name + "'");
                 }
             } else if (token == JsonToken.END_OBJECT && objectDepth != 0) {
@@ -395,61 +355,7 @@ public final class ZLinkFrameworkJsonProfile {
 
         void usePropertyMask(Map<String, Integer> propertyIndexes) {
             if (objectDepth == 0) return;
-            FieldScope scope = objectDepth == 1 ? this : nestedScopes[objectDepth - 2];
-            applyPropertyMask(scope, propertyIndexes);
-        }
-
-        private static void resetScope(FieldScope scope) {
-            scope.propertyIndexes(null);
-            scope.seen(0L);
-            long[] seenWords = scope.seenWords();
-            if (seenWords != null) Arrays.fill(seenWords, 0L);
-            DupDetector fallback = scope.fallback();
-            if (fallback != null) fallback.reset();
-        }
-
-        private static void applyPropertyMask(
-                FieldScope scope, Map<String, Integer> propertyIndexes) {
-            scope.propertyIndexes(propertyIndexes);
-            scope.seen(0L);
-            scope.seenWords(prepareSeenWords(scope.seenWords(), propertyIndexes.size()));
-        }
-
-        private static boolean isDuplicate(FieldScope scope, String name, JsonParser parser)
-                throws JsonParseException {
-            Map<String, Integer> propertyIndexes = scope.propertyIndexes();
-            Integer index = propertyIndexes == null ? null : propertyIndexes.get(name);
-            if (index == null) {
-                DupDetector fallback = scope.fallback();
-                if (fallback == null) {
-                    fallback = DupDetector.rootDetector(parser);
-                    scope.fallback(fallback);
-                }
-                return fallback.isDup(name);
-            }
-            if (index < Long.SIZE) {
-                long bit = 1L << index;
-                long seen = scope.seen();
-                boolean duplicate = (seen & bit) != 0;
-                scope.seen(seen | bit);
-                return duplicate;
-            }
-            long[] seenWords = scope.seenWords();
-            int word = index / Long.SIZE;
-            long bit = 1L << (index % Long.SIZE);
-            boolean duplicate = (seenWords[word] & bit) != 0;
-            seenWords[word] |= bit;
-            return duplicate;
-        }
-
-        private static long[] prepareSeenWords(long[] existing, int size) {
-            int words = (size + Long.SIZE - 1) / Long.SIZE;
-            if (words <= 1) return existing;
-            if (existing == null || existing.length < words) {
-                return new long[words];
-            }
-            Arrays.fill(existing, 0, words, 0L);
-            return existing;
+            currentScope().usePropertyMask(propertyIndexes);
         }
 
         @Override
@@ -466,70 +372,56 @@ public final class ZLinkFrameworkJsonProfile {
             return this;
         }
 
-        private static final class ObjectScope implements FieldScope {
+        private static final class ObjectScope {
             private DupDetector fallback;
             private Map<String, Integer> propertyIndexes;
             private long seen;
             private long[] seenWords;
 
-            @Override
-            public Map<String, Integer> propertyIndexes() {
-                return propertyIndexes;
+            void reset() {
+                propertyIndexes = null;
+                seen = 0L;
+                if (seenWords != null) Arrays.fill(seenWords, 0L);
+                if (fallback != null) fallback.reset();
             }
 
-            @Override
-            public void propertyIndexes(Map<String, Integer> propertyIndexes) {
+            void usePropertyMask(Map<String, Integer> propertyIndexes) {
                 this.propertyIndexes = propertyIndexes;
+                seen = 0L;
+                seenWords = prepareSeenWords(seenWords, propertyIndexes.size());
             }
 
-            @Override
-            public long seen() {
-                return seen;
+            boolean isDuplicate(String name, JsonParser parser) throws JsonParseException {
+                Integer index = propertyIndexes == null ? null : propertyIndexes.get(name);
+                if (index == null) {
+                    if (fallback == null) {
+                        fallback = DupDetector.rootDetector(parser);
+                    }
+                    return fallback.isDup(name);
+                }
+                if (index < Long.SIZE) {
+                    long bit = 1L << index;
+                    boolean duplicate = (seen & bit) != 0;
+                    seen |= bit;
+                    return duplicate;
+                }
+                int word = index / Long.SIZE;
+                long bit = 1L << (index % Long.SIZE);
+                boolean duplicate = (seenWords[word] & bit) != 0;
+                seenWords[word] |= bit;
+                return duplicate;
             }
 
-            @Override
-            public void seen(long seen) {
-                this.seen = seen;
-            }
-
-            @Override
-            public long[] seenWords() {
-                return seenWords;
-            }
-
-            @Override
-            public void seenWords(long[] seenWords) {
-                this.seenWords = seenWords;
-            }
-
-            @Override
-            public DupDetector fallback() {
-                return fallback;
-            }
-
-            @Override
-            public void fallback(DupDetector fallback) {
-                this.fallback = fallback;
+            private static long[] prepareSeenWords(long[] existing, int size) {
+                int words = (size + Long.SIZE - 1) / Long.SIZE;
+                if (words <= 1) return existing;
+                if (existing == null || existing.length < words) {
+                    return new long[words];
+                }
+                Arrays.fill(existing, 0, words, 0L);
+                return existing;
             }
         }
-    }
-
-    private interface FieldScope {
-        Map<String, Integer> propertyIndexes();
-
-        void propertyIndexes(Map<String, Integer> propertyIndexes);
-
-        long seen();
-
-        void seen(long seen);
-
-        long[] seenWords();
-
-        void seenWords(long[] seenWords);
-
-        DupDetector fallback();
-
-        void fallback(DupDetector fallback);
     }
 
     private static void rejectBomPrefix(int prefix) throws IOException {
