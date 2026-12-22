@@ -113,6 +113,9 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         ConcurrentQueue<T> pool, ref int count, int capacity, T entry)
         where T : class
     {
+        if (Volatile.Read(ref count) >= capacity)
+            return false;
+
         if (Interlocked.Increment(ref count) <= capacity)
         {
             pool.Enqueue(entry);

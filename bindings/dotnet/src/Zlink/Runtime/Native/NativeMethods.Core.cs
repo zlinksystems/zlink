@@ -188,12 +188,12 @@ internal static partial class NativeMethods
     // HOT PATH: these marked message helpers are bounded, non-allocating, and
     // cannot call managed code. Keep allocating init_size, close, and every
     // potentially blocking transport call on the normal GC transition path.
-    [LibraryImport(LibraryName)]
+    [LibraryImport(LibraryName, SetLastError = true)]
     [SuppressGCTransition]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     internal static partial int zlink_msg_init(ref ZlinkMsg msg);
 
-    [LibraryImport(LibraryName)]
+    [LibraryImport(LibraryName, SetLastError = true)]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     internal static partial int zlink_msg_init_size(ref ZlinkMsg msg,
         nuint size);
@@ -206,19 +206,20 @@ internal static partial class NativeMethods
         CallingConvention = CallingConvention.Cdecl)]
     internal static extern int zlink_msg_close(IntPtr msg);
 
-    [LibraryImport(LibraryName)]
+    [LibraryImport(LibraryName, SetLastError = true)]
     [SuppressGCTransition]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     internal static partial int zlink_msg_adopt(ref ZlinkMsg dest,
         ref ZlinkMsg src);
 
-    [LibraryImport(LibraryName)]
+    [LibraryImport(LibraryName, SetLastError = true)]
     [SuppressGCTransition]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     internal static partial int zlink_msg_move(ref ZlinkMsg dest,
         ref ZlinkMsg src);
 
-    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl,
+        SetLastError = true)]
     internal static extern int zlink_msg_copy(ref ZlinkMsg dest,
         ref ZlinkMsg src);
 
