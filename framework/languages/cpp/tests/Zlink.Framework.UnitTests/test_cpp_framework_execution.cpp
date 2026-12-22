@@ -601,6 +601,9 @@ int main (int argc, char **argv)
         || !verify_spot_serial_task_keeps_closure_address (true)) {
         return 131;
     }
+    if (!verify_io_worker_closure_lifetime () || !verify_publish_closure_lifetime ()) {
+        return 143;
+    }
     if (!verify_common_dispatch_limits ()) {
         return 55;
     }
