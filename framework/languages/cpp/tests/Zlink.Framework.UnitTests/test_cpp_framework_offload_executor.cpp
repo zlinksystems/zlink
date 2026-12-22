@@ -940,12 +940,17 @@ void retired_worker_join_does_not_block_mutex ()
     // The new worker is counted before the join, so its count is visible only through a free mutex.
     std::promise<void> counted;
     auto counted_future = counted.get_future ();
+    std::atomic_bool observing{true};
     std::thread observer ([&] {
-        while (executor.live_worker_count () != 2)
+        while (executor.live_worker_count () != 2) {
+            if (!observing.load (std::memory_order_acquire))
+                return;
             std::this_thread::yield ();
+        }
         counted.set_value ();
     });
     const bool mutex_was_free = counted_future.wait_for (5s) == std::future_status::ready;
+    observing.store (false, std::memory_order_release);
 
     release_join.set_value ();
     submitter.join ();
