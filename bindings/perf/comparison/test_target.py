@@ -11,7 +11,7 @@ import select
 import subprocess
 import tempfile
 
-from run_cell import LANGUAGES, TARGET_HANDLINGS, configured_target_handling
+from run_cell import LANGUAGES, SOURCE_HANDLING_LANGUAGES, TARGET_HANDLINGS, configured_target_handling
 
 ROOT = Path(__file__).resolve().parents[3]
 RUN_ID = "test"
@@ -110,13 +110,14 @@ def check_target(launcher, handling, env=None):
                 print(f"{case}: {outcome}", flush=True)
 
 
-def check_request_source(launcher, handling, env=None):
+def check_request_source(launcher, handling, source_handling, env=None):
     """A request stream advances at admission, so more requests than streams are in flight (perf README section 11.4)."""
     env = dict(os.environ if env is None else env)
     with start_target(launcher, env, handling, "request") as (target, ready):
         source = subprocess.run(
             [str(launcher), "request", "1024", str(SOURCE_STREAMS), str(SOURCE_PHASE_SECONDS),
-             str(SOURCE_PHASE_SECONDS), str(SOURCE_DRAIN_MS), ready["endpoint"], RUN_ID, CELL_ID],
+             str(SOURCE_PHASE_SECONDS), str(SOURCE_DRAIN_MS), ready["endpoint"], RUN_ID, CELL_ID,
+             *source_handling],
             input="START\n", text=True, capture_output=True, env=env, timeout=SOURCE_TIMEOUT_SECONDS)
         assert source.returncode == 0, source.stderr
         output, errors = target.communicate(timeout=TARGET_EXIT_TIMEOUT_SECONDS)
@@ -139,4 +140,5 @@ if __name__ == "__main__":
     for handling in ([[name] for name in TARGET_HANDLINGS] if takes_handling else [[]]):
         print(f"target handling: {handling[0] if handling else 'not an argument'}", flush=True)
         check_target(args.launcher.resolve(), handling)
-        check_request_source(args.launcher.resolve(), handling)
+        source_handling = handling if args.language in SOURCE_HANDLING_LANGUAGES else []
+        check_request_source(args.launcher.resolve(), handling, source_handling)

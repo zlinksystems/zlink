@@ -479,12 +479,17 @@ After the release is confirmed, the activation recovery work deletes that
 reservation's recovery root. The scope in which stored creation intent resumes
 follows [Object lifecycle §3](09-object-lifecycle.en.md#3-when-to-build-a-missing-object).
 
-**If the process terminates after the `Ready` commit but before restoring
-the queue head, the recovery root and cursor are used to restore the first
-record first.** The Serving gate that lets that owner receive application
-messages isn't opened until this restoration finishes — meaning the
-barrier defined by §4.1 step 11 above applies again in the same order after
-a restart.
+**If the process terminates after the `Ready` commit but before completion
+of the first message is recorded, the restarted host doesn't take over that
+message.** The authority is released under the conditions of
+[Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas),
+and the next Instance-intent message creates a new incarnation. If the
+restoration is interrupted within the same execution lifecycle while that
+authority's owner lease is valid, the
+recovery root and cursor are used to restore the first record first, and
+that owner's Serving gate isn't opened until this finishes (§4.1 step 11).
+A new message doesn't join the activation of an authority whose owner
+lease became invalid, even if that activation's handler is still running.
 
 ### 4.2 When Several Nodes Receive the First Message at Once
 
@@ -494,8 +499,10 @@ placement candidate nodes. Even if concurrently sent first messages arrive
 at different targets, only the target that obtains creation authority in
 the Store runs the factory. The other targets don't create a local Spot.
 
-**A target keeps only one local activation per Spot ID.** An Instance-intent operation that arrives
-at that target while an activation of the same Spot is in progress joins that activation instead of
+**A target keeps only one local activation with a valid owner lease per Spot ID.** An activation of an
+authority whose owner lease became invalid isn't counted here, and its handler finishing late doesn't change
+the new activation. An Instance-intent operation that arrives
+at that target while a valid activation of the same Spot is in progress joins that activation instead of
 trying `Reserve` again. Joined operations enter the queue in their arrival order at the target after
 the activation becomes `Ready`. An activation failure is handled by the existing completion contract
 of each joined operation, preserving its original identity, deadline, reply correlation, and reply

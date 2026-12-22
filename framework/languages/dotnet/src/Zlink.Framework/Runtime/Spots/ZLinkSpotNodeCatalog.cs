@@ -1229,9 +1229,10 @@ internal sealed class ZLinkSpotNodeCatalog(
     }
 
     /// <summary>
-    /// Opens the Spot whose Ready authority is committed. Nothing here can refuse it any more: a
-    /// lease that ended since the commit discards the Spot like any other one (§5.1), and false
-    /// is returned. An Instance Spot runs nothing before the message that activated it.
+    /// Opens the Spot whose Ready authority is committed. Nothing here can refuse it any more. If
+    /// the lease ended or the node closed since the commit, or the Spot cannot open, it is
+    /// discarded with its authority like any other one (§5.1). The first two return false. An
+    /// Instance Spot runs nothing before the message that activated it.
     /// </summary>
     internal async ValueTask<bool> PublishReservedAsync(
         PreparedReservedSpot prepared,
@@ -1260,45 +1261,61 @@ internal sealed class ZLinkSpotNodeCatalog(
             return true;
         var instanceType = prepared.InstanceStableType;
         var activation = prepared.Activation;
-        if (lifecycle is not null)
-            await lifecycle
-                .SpotLocations.TrackCommittedAsync(
-                    committed,
-                    ZLinkMeshName.FromBoundary(_spotChannelName.Value, nameof(_spotChannelName)),
-                    activation.RuntimeSpotId,
-                    stableType,
-                    instanceType is null ? ZLinkSpotKind.User : ZLinkSpotKind.Instance,
-                    node.RoutingId,
-                    node.MeshStatus().LifecycleGeneration,
-                    deactivate: _ => runtime.DiscardLocationExecutionAsync(activation)
-                )
-                .ConfigureAwait(false);
-        await _lane
-            .RunAsync(() =>
-            {
-                if (_spots.ContainsKey(activation.SpotId))
-                    throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.Unavailable,
-                        $"SPOT '{activation.SpotId}' became visible before publication."
-                    );
-                _preparedSpotTypes.Remove(activation.SpotId);
-                AddActivationLocked(activation);
-                if (instanceType is not null)
-                    _instanceSpotTypes.Add(activation.SpotId, instanceType);
-            })
-            .ConfigureAwait(false);
-        // A lease loss discards the Spots it can see. One that came before this Spot was added
-        // did not see it, and one that comes later will.
-        if (
-            lifecycle is not null
-            && await lifecycle
-                .HasOwnerLeaseEndedAsync(new(committed.OwnerId, committed.OwnerLeaseGeneration))
-                .ConfigureAwait(false)
-        )
+        var open = false;
+        try
         {
-            await runtime.DiscardLocationExecutionAsync(activation).ConfigureAwait(false);
-            return false;
+            if (lifecycle is not null)
+                await lifecycle
+                    .SpotLocations.TrackCommittedAsync(
+                        committed,
+                        ZLinkMeshName.FromBoundary(
+                            _spotChannelName.Value,
+                            nameof(_spotChannelName)
+                        ),
+                        activation.RuntimeSpotId,
+                        stableType,
+                        instanceType is null ? ZLinkSpotKind.User : ZLinkSpotKind.Instance,
+                        node.RoutingId,
+                        node.MeshStatus().LifecycleGeneration,
+                        deactivate: _ => runtime.DiscardLocationExecutionAsync(activation)
+                    )
+                    .ConfigureAwait(false);
+            // The node's stop and a lease loss both end the Spots they can see. One that came
+            // before this Spot was added did not see it, and one that comes later will.
+            open =
+                await _lane
+                    .RunAsync(() =>
+                    {
+                        _preparedSpotTypes.Remove(activation.SpotId);
+                        if (_closed)
+                            return false;
+                        if (_spots.ContainsKey(activation.SpotId))
+                            throw new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.Unavailable,
+                                $"SPOT '{activation.SpotId}' became visible before publication."
+                            );
+                        AddActivationLocked(activation);
+                        if (instanceType is not null)
+                            _instanceSpotTypes.Add(activation.SpotId, instanceType);
+                        return true;
+                    })
+                    .ConfigureAwait(false)
+                && (
+                    lifecycle is null
+                    || !await lifecycle
+                        .HasOwnerLeaseEndedAsync(
+                            new(committed.OwnerId, committed.OwnerLeaseGeneration)
+                        )
+                        .ConfigureAwait(false)
+                );
         }
+        finally
+        {
+            if (!open)
+                await runtime.DiscardLocationExecutionAsync(activation).ConfigureAwait(false);
+        }
+        if (!open)
+            return false;
         ZLinkRuntimeMetrics.RecordSpotCreated(
             registration.SpotNodeName,
             instanceType is null ? "user" : "instance"

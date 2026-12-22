@@ -3739,25 +3739,61 @@ internal sealed partial class ZLinkFrameworkRuntime
     }
 
     /// <summary>
-    /// Opens the Actor whose Ready authority this call has just committed. The owner lease is not
-    /// checked again: a lease that ended meanwhile closes this Actor like any other one.
+    /// Registers the authority that the Ready commit is about to give the prepared Actor. A lease
+    /// that ends from here on discards the Actor together with that authority (§5.1), whether its
+    /// commit has been answered or not.
+    /// </summary>
+    internal ValueTask TrackReservedActorAsync(
+        ZLinkActorRuntimeState state,
+        ZLinkAuthoritySnapshot ready,
+        ZLinkActorAuthorityPayload authority
+    ) =>
+        LocationLifecycle?.ActorOwnership.TrackCommittedActorAuthorityAsync(
+            state.RuntimeActorId,
+            ready,
+            authority,
+            _ => DeactivateActorOnOwnershipLossAsync(state)
+        )
+        ?? ValueTask.CompletedTask;
+
+    /// <summary>
+    /// Opens the Actor whose Ready authority is committed. An Actor that was discarded meanwhile
+    /// stays closed. A lease that ended in a Store outage discards only what it had kept (§5.1),
+    /// so an Actor of that lease is discarded here instead of being opened, as a Spot is.
     /// </summary>
     internal async ValueTask PublishReservedActorAsync(
         ZLinkActorRuntimeState state,
-        ZLinkAuthoritySnapshot committed,
-        ZLinkActorAuthorityPayload authority
+        ZLinkAuthoritySnapshot committed
     )
     {
         if (LocationLifecycle is { } locations)
+        {
             await locations
-                .ActorOwnership.TrackCommittedActorAuthorityAsync(
-                    state.RuntimeActorId,
-                    committed,
-                    authority,
-                    _ => DeactivateActorOnOwnershipLossAsync(state)
-                )
+                .ActorOwnership.UpdateTrackedSnapshotAsync(state.RuntimeActorId, committed)
                 .ConfigureAwait(false);
+            if (
+                await locations
+                    .HasOwnerLeaseEndedAsync(new(committed.OwnerId, committed.OwnerLeaseGeneration))
+                    .ConfigureAwait(false)
+            )
+            {
+                await DiscardLocationExecutionAsync(state).ConfigureAwait(false);
+                return;
+            }
+        }
         state.PublishReservedCreation();
+    }
+
+    /// <summary>Discards the prepared Actor whose Ready was not committed.</summary>
+    internal async ValueTask DiscardReservedActorAsync(
+        ZLinkActorRuntimeState state,
+        ZLinkAuthoritySnapshot ready
+    )
+    {
+        if (LocationLifecycle is { } locations)
+            await locations.ActorOwnership.ForgetTrackedAsync(state, ready).ConfigureAwait(false);
+        await DiscardReservedActorAsync(state.ActorId, ready.ObjectGeneration)
+            .ConfigureAwait(false);
     }
 
     /// <summary>

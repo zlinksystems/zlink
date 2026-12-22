@@ -165,10 +165,8 @@ public sealed class RouteCodecTests
     }
 
     [Fact]
-    public async Task RouteHandlerInvoker_Uses_Configured_Codec()
+    public async Task RouteHandlerInvoker_Runs_Filters_And_Returns_The_Handler_Reply()
     {
-        var codecs = new ZLinkCodecRegistryBuilder();
-        codecs.AddSerializer("application/route-test", new RouteProbeSerializer());
         var filterProbe = new RouteFilterProbe();
         var services = new ServiceCollection()
             .AddSingleton<RouteProbeHandler>()
@@ -184,12 +182,6 @@ public sealed class RouteCodecTests
             null,
             null,
             null
-        );
-        var parts = ZLinkEnvelopeCodec.EncodeParts(
-            header,
-            new RouteProbe("hello"),
-            typeof(RouteProbe),
-            codecs
         );
         var descriptor = new ZLinkRouteHandlerDescriptor(
             ZLinkMessageKind.Request,
@@ -209,19 +201,18 @@ public sealed class RouteCodecTests
             services.GetRequiredService<IServiceScopeFactory>(),
             registration
         );
-        var invoker = new ZLinkRouteHandlerInvoker(dispatcher, codecs);
+        var invoker = new ZLinkRouteHandlerInvoker(dispatcher, new ZLinkCodecRegistryBuilder());
 
         var reply = await invoker.InvokeRequestAsync(
             descriptor,
             "play",
             RoutingId.From("source-node"),
-            ZLinkEnvelopeCodec.DecodeHeader(parts),
-            parts,
+            header,
+            new RouteProbe("hello"),
             CancellationToken.None
         );
 
         Assert.Equal("hello", RouteProbeHandler.LastRequest?.Text);
-        Assert.Equal("application/route-test", ZLinkEnvelopeCodec.DecodeHeader(parts).ContentType);
         Assert.Equal(new RouteProbeReply("HELLO"), reply.Message);
         Assert.Equal(ZLinkHandlerDispatchKind.NodeDirectRequest, filterProbe.DispatchKind);
         Assert.Equal("play", filterProbe.MeshName);
@@ -416,28 +407,10 @@ public sealed class RouteCodecTests
 
     private sealed class RouteProbeSerializer : IZLinkMessageSerializer
     {
-        public ZLinkEncodedPayload Serialize(object value, Type type)
-        {
-            var text = value switch
-            {
-                RouteProbe probe => probe.Text,
-                RouteProbeReply reply => reply.Text,
-                _ => throw new NotSupportedException(type.FullName),
-            };
-            return ZLinkEncodedPayload.From(Encoding.UTF8.GetBytes("ROUTE:" + text));
-        }
+        public ZLinkEncodedPayload Serialize(object value, Type type) =>
+            ZLinkEncodedPayload.From(Encoding.UTF8.GetBytes("ROUTE:" + ((RouteProbe)value).Text));
 
-        public object? Deserialize(ZLinkEncodedPayload payload, Type type)
-        {
-            var text = Encoding.UTF8.GetString(payload.Bytes.Span);
-            var value = text.StartsWith("ROUTE:", StringComparison.Ordinal)
-                ? text["ROUTE:".Length..]
-                : text;
-            if (type == typeof(RouteProbe))
-                return new RouteProbe(value);
-            if (type == typeof(RouteProbeReply))
-                return new RouteProbeReply(value);
+        public object Deserialize(ZLinkEncodedPayload payload, Type type) =>
             throw new NotSupportedException(type.FullName);
-        }
     }
 }

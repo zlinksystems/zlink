@@ -5,6 +5,7 @@ using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
 
@@ -36,7 +37,7 @@ public sealed class CreationCommitSettlementTests
         Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
 
         await host.AssertServesAsync();
-        Assert.Equal(0, host.ActiveAdmissions);
+        await host.WaitForReleasedAdmissionAsync();
         await host.AssertFirstMessageHandledOnceAsync();
     }
 
@@ -57,7 +58,7 @@ public sealed class CreationCommitSettlementTests
         Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
 
         await host.AssertServesAsync();
-        Assert.Equal(0, host.ActiveAdmissions);
+        await host.WaitForReleasedAdmissionAsync();
         await host.AssertFirstMessageHandledOnceAsync();
     }
 
@@ -72,7 +73,7 @@ public sealed class CreationCommitSettlementTests
             throw new TimeoutException("The Store did not apply the commit.");
 
         await Assert.ThrowsAnyAsync<Exception>(() => host.GetOrCreateAsync());
-        Assert.Equal(0, host.ActiveAdmissions);
+        await host.WaitForReleasedAdmissionAsync();
         host.AssertFirstMessageNotHandled();
         Assert.Equal(0, host.StoredFirstMessages);
 
@@ -158,7 +159,7 @@ public sealed class CreationCommitSettlementTests
 
         await host.StopAsync().WaitAsync(TimeSpan.FromSeconds(20));
 
-        Assert.Equal(0, host.ActiveAdmissions);
+        await host.WaitForReleasedAdmissionAsync();
         host.AssertFirstMessageNotHandled();
     }
 
@@ -215,7 +216,7 @@ public sealed class CreationCommitSettlementTests
         await host.RenewAsync(host.RenewInterval);
 
         await host.AssertServesAsync();
-        Assert.Equal(0, host.ActiveAdmissions);
+        await host.WaitForReleasedAdmissionAsync();
         await host.AssertFirstMessageHandledOnceAsync();
     }
 
@@ -238,17 +239,21 @@ public sealed class CreationCommitSettlementTests
             return applied;
         };
 
-        var failure = await Record.ExceptionAsync(() => host.GetOrCreateAsync());
-        // Nobody handles the first message any more, so its sender has to hear about it.
         if (kind == Instance)
-            Assert.Equal(
-                ZLinkFrameworkErrorKind.ShuttingDown,
-                Assert.IsType<ZLinkFrameworkException>(failure).Kind
+        {
+            // Nobody handles the first message any more, so its sender has to hear about it.
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                host.GetOrCreateAsync()
             );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+        }
+        else
+            // §7: the Store recorded Created together with Ready.
+            Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
 
         await host.DrainDiscardedAsync();
         Assert.False(host.HasLocalObject);
-        Assert.Equal(0, host.ActiveAdmissions);
+        await host.WaitForReleasedAdmissionAsync();
         host.AssertFirstMessageNotHandled();
         await host.BeginReleaseWaitAsync();
         host.PassReleaseWait();
@@ -256,6 +261,235 @@ public sealed class CreationCommitSettlementTests
         await host.AssertServesAsync();
         await host.WaitForNoStoredFirstMessageAsync();
         host.AssertFirstMessageNotHandled();
+    }
+
+    /// <summary>
+    /// Location runtime §5.1: the host that discards an object also ends its authority, without a
+    /// new creation call.
+    /// </summary>
+    [Theory]
+    [InlineData(Actor)]
+    [InlineData(Spot)]
+    public async Task The_authority_of_an_object_whose_lease_ended_before_it_opened_is_cleaned_up(
+        string kind
+    )
+    {
+        var time = new ControllableTimeProvider(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
+        await using var host = await SettlementHost.StartAsync(kind, time);
+        host.Store.OnReadyCommit = async (apply, _) =>
+        {
+            var applied = await apply();
+            await host.LoseLeaseAndReclaimAsync();
+            return applied;
+        };
+        Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
+        await host.DrainDiscardedAsync();
+        Assert.True(await host.HasAuthorityAsync());
+
+        // The first cleanup starts the release wait of the lost lease, a later one may end it.
+        await host.RenewAsync(host.RenewInterval);
+        host.PassReleaseWait();
+        await host.RenewAsync(host.RenewInterval);
+
+        Assert.False(await host.HasAuthorityAsync());
+        Assert.False(await host.IsTrackedAsync());
+    }
+
+    /// <summary>
+    /// Location runtime §5.1: during a Store outage the host keeps only the objects that were
+    /// Ready before it. An object that was still being created belongs to the ended lease.
+    /// </summary>
+    [Theory]
+    [InlineData(Actor)]
+    [InlineData(Spot)]
+    [InlineData(Instance)]
+    public async Task An_object_whose_lease_ends_in_a_store_outage_after_the_commit_is_discarded(
+        string kind
+    )
+    {
+        var time = new ControllableTimeProvider(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
+        await using var host = await SettlementHost.StartAsync(kind, time);
+        host.Store.OnReadyCommit = async (apply, _) =>
+        {
+            var applied = await apply();
+            await host.StartStoreOutageAsync();
+            await host.LoseLeaseAndReclaimAsync();
+            return applied;
+        };
+
+        if (kind == Instance)
+            Assert.Equal(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                (
+                    await Assert.ThrowsAsync<ZLinkFrameworkException>(() => host.GetOrCreateAsync())
+                ).Kind
+            );
+        else
+            Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
+
+        await host.DrainDiscardedAsync();
+        Assert.False(host.HasLocalObject);
+        await host.WaitForReleasedAdmissionAsync();
+        host.AssertFirstMessageNotHandled();
+        await host.RenewAsync(host.RenewInterval);
+        host.PassReleaseWait();
+        await host.RenewAsync(host.RenewInterval);
+        Assert.False(await host.HasAuthorityAsync());
+        Assert.False(await host.IsTrackedAsync());
+
+        Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
+        await host.AssertServesAsync();
+        await host.WaitForNoStoredFirstMessageAsync();
+        host.AssertFirstMessageNotHandled();
+    }
+
+    /// <summary>
+    /// Location runtime §7.1: a reservation that the Store has made points at the stored first
+    /// message, also when its answer was lost.
+    /// </summary>
+    [Fact]
+    public async Task A_lost_reservation_response_keeps_the_first_message()
+    {
+        await using var host = await SettlementHost.StartAsync(Instance);
+        host.Store.OnReserve = async (apply, _) =>
+        {
+            await apply();
+            throw new TimeoutException("The Store response was lost.");
+        };
+
+        await host.GetOrCreateAsync();
+
+        await host.AssertServesAsync();
+        await host.AssertFirstMessageHandledOnceAsync();
+        await host.WaitForReleasedAdmissionAsync();
+    }
+
+    [Fact]
+    public async Task A_request_cancelled_during_its_reservation_leaves_the_id_free()
+    {
+        await using var host = await SettlementHost.StartAsync(Instance);
+        using var request = new CancellationTokenSource();
+        host.Store.OnReserve = async (apply, cancellation) =>
+        {
+            await apply();
+            request.Cancel();
+            cancellation.ThrowIfCancellationRequested();
+            throw new TimeoutException("The Store response was lost.");
+        };
+        await Assert.ThrowsAnyAsync<Exception>(() => host.GetOrCreateAsync(request.Token));
+
+        await host.WaitUntilCreatedAsync();
+
+        await host.AssertServesAsync();
+        host.AssertFirstMessageNotHandled();
+        Assert.Equal(0, host.StoredFirstMessages);
+    }
+
+    [Theory]
+    [InlineData(Spot)]
+    [InlineData(Instance)]
+    public async Task A_commit_that_arrives_after_the_node_closed_leaves_no_spot_behind(string kind)
+    {
+        await using var host = await SettlementHost.StartAsync(kind);
+        host.Store.OnReadyCommit = async (apply, _) =>
+        {
+            var applied = await apply();
+            // The host stop has already taken its list of Spots.
+            await host.CloseSpotsAsync();
+            return applied;
+        };
+
+        _ = await Record.ExceptionAsync(() => host.GetOrCreateAsync());
+
+        Assert.False(host.HasLocalObject);
+        await host.WaitForReleasedAdmissionAsync();
+        host.AssertFirstMessageNotHandled();
+    }
+
+    /// <summary>
+    /// Ready can be committed and its object can end again while the Store is asked. Only a result
+    /// that is still missing after the authority is gone says that nothing was committed.
+    /// </summary>
+    [Fact]
+    public async Task An_object_that_ended_between_the_two_reads_was_created()
+    {
+        var operation = new ZLinkCreationOperationId(RoutingId.From("source"), 1, 1, 2);
+        var store = new EndedCreationStore(operation);
+
+        var settled = await new ZLinkObjectReservation(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey("ended"),
+            "1",
+            1,
+            1,
+            "reservation",
+            new ZLinkMeshNodeDescriptorKey("mesh", RoutingId.From("node")),
+            1,
+            new ZLinkLocationOwnerToken("owner", 1)
+        ).SettleCommitAsync(store, operation, CancellationToken.None);
+
+        Assert.NotNull(settled.Terminal);
+        Assert.Null(settled.Committed);
+    }
+
+    [Fact]
+    public async Task A_failure_after_the_request_left_a_stopped_host_is_observed()
+    {
+        await using var host = await SettlementHost.StartAsync(Actor);
+        await host.StopAsync();
+        var unobserved = 0;
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
+        {
+            if (args.Exception.ToString().Contains("late discard failed", StringComparison.Ordinal))
+                Interlocked.Increment(ref unobserved);
+        }
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            await host.AbandonSettlementAsync(new InvalidOperationException("late discard failed"));
+            for (var pass = 0; pass < 3; pass++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+
+        Assert.Equal(0, Volatile.Read(ref unobserved));
+    }
+
+    /// <summary>Its Ready is committed and released again right after the first read.</summary>
+    private sealed class EndedCreationStore(ZLinkCreationOperationId created)
+        : ZLinkLocationStoreTestDouble
+    {
+        private int _terminalReads;
+
+        public override ValueTask<ZLinkCreationTerminalReadResult> ReadCreationTerminalAsync(
+            ZLinkCreationOperationId operation,
+            CancellationToken cancellationToken = default
+        ) =>
+            ValueTask.FromResult<ZLinkCreationTerminalReadResult>(
+                Interlocked.Increment(ref _terminalReads) == 1
+                    ? new ZLinkCreationTerminalReadResult.Missing(DateTimeOffset.UnixEpoch)
+                    : new ZLinkCreationTerminalReadResult.Found(
+                        new ZLinkCreationTerminalRecord(
+                            created,
+                            new byte[] { 1 },
+                            DateTimeOffset.UnixEpoch.AddMinutes(5),
+                            DateTimeOffset.UnixEpoch
+                        )
+                    )
+            );
+
+        public override ValueTask<ZLinkAuthorityReadResult> ReadAuthorityAsync(
+            ZLinkAuthorityKey key,
+            CancellationToken cancellationToken = default
+        ) =>
+            ValueTask.FromResult<ZLinkAuthorityReadResult>(
+                new ZLinkAuthorityReadResult.Missing(DateTimeOffset.UnixEpoch)
+            );
     }
 }
 
@@ -315,6 +549,57 @@ internal sealed class SettlementHost : IAsyncDisposable
         while (ActiveAdmissions != 0 && !deadline.IsCancellationRequested)
             await Task.Delay(20);
         Assert.Equal(0, ActiveAdmissions);
+    }
+
+    internal async Task<bool> HasAuthorityAsync() =>
+        await _host
+            .Runtime.Registration.Locations.ResolveStore()!
+            .ReadAuthorityAsync(
+                _kind == "actor"
+                    ? ZLinkActorAuthorityPayloadCodec.AuthorityKey(Id)
+                    : ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(Id)
+            ) is ZLinkAuthorityReadResult.Found;
+
+    internal async Task<bool> IsTrackedAsync()
+    {
+        var lifecycle = _host.Runtime.LocationLifecycle!;
+        return _kind == "actor"
+            ? await lifecycle.ActorOwnership.OwnsActorAsync(
+                ZLinkActorId.FromBoundary(Id, nameof(Id))
+            )
+            : await lifecycle.SpotLocations.GetTrackedGenerationAsync(
+                ZLinkSpotId.FromBoundary(Id, nameof(Id))
+            )
+                is not null;
+    }
+
+    internal Task CloseSpotsAsync() =>
+        _host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Catalog.DisposeAsync().AsTask();
+
+    /// <summary>Starts to settle a creation and leaves before its discard fails.</summary>
+    internal async Task AbandonSettlementAsync(Exception discardFailure)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var request = new CancellationTokenSource();
+        var wait = _host
+            .Runtime.SettleCreationAsync(
+                null!,
+                null!,
+                default,
+                async _ =>
+                {
+                    await release.Task;
+                    failed.SetResult();
+                    throw discardFailure;
+                }
+            )
+            .WaitAsync(request.Token);
+        request.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
+        release.SetResult();
+        await failed.Task;
+        await Task.Delay(50);
     }
 
     internal bool HasLocalObject =>
@@ -450,7 +735,12 @@ internal sealed class SettlementHost : IAsyncDisposable
         if (_kind == "actor")
             return await Record.ExceptionAsync(() => _host.GetEntrySpotIdAsync(Id));
         if (_kind == "spot")
-            return await _host.RequestAsync(Id) as Exception;
+            return await _host.RequestAsync(Id) switch
+            {
+                "handlerReply" => null,
+                Exception failure => failure,
+                var other => new InvalidOperationException(other?.ToString()),
+            };
         return await Record.ExceptionAsync(async () =>
             await _host
                 .Runtime.Services.GetRequiredService<IZLinkSpotClient>()
@@ -479,6 +769,29 @@ internal sealed class SettlementHost : IAsyncDisposable
         finally
         {
             _locations.OwnerLeaseRenewed -= OnRenewed;
+        }
+    }
+
+    /// <summary>One renewal fails, which opens the outage. The Store answers again after it.</summary>
+    internal async Task StartStoreOutageAsync()
+    {
+        Store.FailOwnerLease = true;
+        Assert.False(await _locations.RenewOwnerLeaseOnceAsync());
+        Store.FailOwnerLease = false;
+        Assert.NotNull(_locations.GetHealthSnapshot().StoreOutage);
+    }
+
+    /// <summary>
+    /// Repeats the creation until the host has settled the one before, whose request has left.
+    /// </summary>
+    internal async Task WaitUntilCreatedAsync()
+    {
+        using var deadline = new CancellationTokenSource(TestTimeouts.Hang);
+        while (await Record.ExceptionAsync(() => GetOrCreateAsync()) is { } failure)
+        {
+            if (deadline.IsCancellationRequested)
+                Assert.Fail($"The ID never became free: {failure}");
+            await Task.Delay(20);
         }
     }
 
@@ -526,12 +839,31 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
     );
 
     private ReadyCommit? _onReadyCommit;
+    private ReadyCommit? _onReserve;
+    private volatile bool _failOwnerLease;
     private int _terminalReadsToFail;
     private readonly SemaphoreSlim _failedTerminalReads = new(0);
 
     internal ReadyCommit? OnReadyCommit
     {
         set => Volatile.Write(ref _onReadyCommit, value);
+    }
+
+    /// <summary>Scripts the next write that reserves an ID.</summary>
+    internal ReadyCommit? OnReserve
+    {
+        set => Volatile.Write(ref _onReserve, value);
+    }
+
+    internal bool FailOwnerLease
+    {
+        set => _failOwnerLease = value;
+    }
+
+    private void ThrowIfOwnerLeaseFails(ZLinkStoreKey key)
+    {
+        if (_failOwnerLease && key.Value.StartsWith("owner-lease\0", StringComparison.Ordinal))
+            throw new TimeoutException("The Store is unavailable.");
     }
 
     internal void FailTerminalReads(int count) => Volatile.Write(ref _terminalReadsToFail, count);
@@ -559,6 +891,7 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
             _failedTerminalReads.Release();
             throw new TimeoutException("The Store read was lost.");
         }
+        ThrowIfOwnerLeaseFails(key);
         return await inner.ReadAsync(key, cancellationToken);
     }
 
@@ -567,21 +900,29 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
         CancellationToken cancellationToken = default
     )
     {
-        // Ready is the only write that keeps the authority and gives reserved capacity back.
+        foreach (var mutation in request.Mutations)
+            if (mutation is ZLinkStoreMutation.Put put)
+                ThrowIfOwnerLeaseFails(put.Key);
+        // Two writes keep the authority and change capacity. Reserve only takes capacity, and Ready
+        // gives the reserved part back.
+        var capacity = request.Mutations.OfType<ZLinkStoreMutation.Add>().ToArray();
         if (
-            request.Mutations.Any(static mutation =>
-                mutation is ZLinkStoreMutation.Add { Delta: < 0 }
-            )
+            capacity.Length != 0
             && request.Mutations.Any(static mutation =>
                 mutation is ZLinkStoreMutation.Put put
                 && put.Key.Value.StartsWith("authority\0", StringComparison.Ordinal)
             )
-            && Interlocked.Exchange(ref _onReadyCommit, null) is { } commit
         )
-            return await commit(
-                () => inner.WriteAsync(request, CancellationToken.None).AsTask(),
-                cancellationToken
-            );
+        {
+            var script = capacity.Any(static add => add.Delta < 0)
+                ? Interlocked.Exchange(ref _onReadyCommit, null)
+                : Interlocked.Exchange(ref _onReserve, null);
+            if (script is not null)
+                return await script(
+                    () => inner.WriteAsync(request, CancellationToken.None).AsTask(),
+                    cancellationToken
+                );
+        }
         return await inner.WriteAsync(request, cancellationToken);
     }
 

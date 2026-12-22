@@ -102,6 +102,39 @@ public sealed class SpotRouteDispatcherTests
         }
     }
 
+    [Fact]
+    public async Task SpotRequest_HandlerException_RepliesInternalFailure()
+    {
+        using var services = new ServiceCollection()
+            .AddSingleton(new DispatchProbe())
+            .BuildServiceProvider();
+        await using var handlerInstances = new ZLinkScopedHandlerInstanceOwner(services);
+        var dispatcher = CreateDispatcher(handlerInstances, new ZLinkDispatchOptionsModel());
+        ZLinkEnvelopeHeader? replyHeader = null;
+
+        await dispatcher.DispatchAsync(
+            new ZLinkBackendRouteReceived(
+                Encode(new FailingRequest(), kind: ZLinkMessageKind.Request),
+                sourceNodeRid: RoutingId.From("route-source"),
+                spotId: "target-spot",
+                requestSeq: 1UL,
+                reply: replyParts =>
+                {
+                    replyHeader = ZLinkEnvelopeCodec.DecodeHeader(replyParts);
+                    return SubmitResult.Ok;
+                }
+            ),
+            CancellationToken.None
+        );
+
+        Assert.NotNull(replyHeader);
+        Assert.Equal(ZLinkMessageKind.Error, replyHeader.Kind);
+        Assert.Equal("internal_failure", replyHeader.ErrorCode);
+        Assert.Equal("expected Spot handler failure", replyHeader.ErrorMessage);
+        Assert.Equal("request-correlation", replyHeader.CorrelationId);
+        Assert.Null(replyHeader.Metadata);
+    }
+
     private static ZLinkSpotRouteDispatcher CreateDispatcher(
         ZLinkScopedHandlerInstanceOwner handlerInstances,
         ZLinkDispatchOptionsModel options
@@ -111,6 +144,7 @@ public sealed class SpotRouteDispatcherTests
         var packets = new ZLinkSpotPacketRegistry();
         packets.Add(typeof(TestHandler));
         packets.Add(typeof(TestRequestHandler));
+        packets.Add(typeof(FailingRequestHandler));
         packets.Bind(spot);
         var codecs = new ZLinkCodecRegistryBuilder();
         var invoker = new ZLinkSpotHandlerInvoker(handlerInstances, spot, codecs, null);
@@ -182,6 +216,19 @@ public sealed class SpotRouteDispatcherTests
             probe.Values.Add(request.Value);
             return ValueTask.FromResult(new TestMessage(request.Value));
         }
+    }
+
+    private sealed record FailingRequest;
+
+    private sealed class FailingRequestHandler
+        : IZLinkSpotRequestHandler<TestSpot, FailingRequest, TestMessage>
+    {
+        public ValueTask<TestMessage> HandleAsync(
+            TestSpot spot,
+            IZLinkMessageContext context,
+            FailingRequest request,
+            CancellationToken cancellationToken
+        ) => throw new InvalidOperationException("expected Spot handler failure");
     }
 
     private sealed class DispatchProbe

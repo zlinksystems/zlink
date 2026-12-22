@@ -771,6 +771,8 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             ZLinkInstanceSpotAuthorityState.Creating,
             null
         );
+        // The stored message is not deleted when the answer is lost: a reservation that was made
+        // points at it (§7.1). One that nothing points at ends with its retention.
         ZLinkObjectReserveResult reserve;
         try
         {
@@ -807,8 +809,14 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         }
         catch
         {
-            await DeleteStoredMessageAsync(stored.Reference).ConfigureAwait(false);
-            throw;
+            // §10: the Store is read again instead of guessing. The reference is this call's own,
+            // so an authority that carries it is the reservation of this call.
+            if (
+                await FindReservationAsync(key, stored.Reference).ConfigureAwait(false)
+                is not { } made
+            )
+                throw;
+            reserve = new ZLinkObjectReserveResult.Reserved(made);
         }
         if (reserve is not ZLinkObjectReserveResult.Reserved { Reservation: var reservation })
         {
@@ -1027,17 +1035,46 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             );
     }
 
+    private async ValueTask<ZLinkObjectReservation?> FindReservationAsync(
+        ZLinkAuthorityKey key,
+        string storedReference
+    ) =>
+        await authorityStore.ReadAuthorityAsync(key, CancellationToken.None).ConfigureAwait(false)
+            is ZLinkAuthorityReadResult.Found
+            {
+                Snapshot: { ReservedCreation: { } pending } snapshot
+            }
+        && pending.RequestContentReference == storedReference
+            ? Reservation(key, snapshot, pending)
+            : null;
+
+    private static ZLinkObjectReservation Reservation(
+        ZLinkAuthorityKey key,
+        ZLinkAuthoritySnapshot snapshot,
+        ZLinkReservedObjectCreation pending
+    ) =>
+        new(
+            key,
+            snapshot.StoreVersion,
+            snapshot.ObjectGeneration,
+            snapshot.AuthorityOwnerGeneration,
+            pending.ReservationId,
+            snapshot.Allocation.Descriptor,
+            snapshot.Allocation.DescriptorLifecycleGeneration,
+            new ZLinkLocationOwnerToken(snapshot.OwnerId, snapshot.OwnerLeaseGeneration)
+        );
+
     private async ValueTask PublishAsync(
         PreparedReservedSpot prepared,
         string stableType,
         ZLinkAuthoritySnapshot ready
     )
     {
-        // Spot messaging §9: an expired owner refuses the message as ShuttingDown.
+        // Spot messaging §9: an expired or stopped owner refuses the message as ShuttingDown.
         if (!await catalog.PublishReservedAsync(prepared, stableType, ready).ConfigureAwait(false))
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.ShuttingDown,
-                $"The owner lease of Instance Spot '{prepared.Activation.SpotId}' ended before it opened."
+                $"The owner of Instance Spot '{prepared.Activation.SpotId}' ended before it opened."
             );
     }
 
@@ -1245,16 +1282,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                         State = ZLinkInstanceSpotAuthorityState.Ready,
                         ActivationRecovery = recovery,
                     };
-                    var reservation = new ZLinkObjectReservation(
-                        entry.Key,
-                        snapshot.StoreVersion,
-                        snapshot.ObjectGeneration,
-                        snapshot.AuthorityOwnerGeneration,
-                        pending.ReservationId,
-                        snapshot.Allocation.Descriptor,
-                        snapshot.Allocation.DescriptorLifecycleGeneration,
-                        new ZLinkLocationOwnerToken(snapshot.OwnerId, snapshot.OwnerLeaseGeneration)
-                    );
+                    var reservation = Reservation(entry.Key, snapshot, pending);
                     _ = owner();
                     var committed = await authorityStore
                         .CommitAsync(

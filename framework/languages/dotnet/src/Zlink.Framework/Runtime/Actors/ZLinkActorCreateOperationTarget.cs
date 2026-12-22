@@ -209,16 +209,26 @@ internal sealed class ZLinkActorOperationTarget(
                     .ConfigureAwait(false);
             }
 
+            var readyAuthority = authority with
+            {
+                State = ZLinkActorAuthorityState.Ready,
+                OwnerId = snapshot.OwnerId,
+                OwnerLeaseGeneration = checked((ulong)snapshot.OwnerLeaseGeneration),
+                MeshName = meshName,
+                NodeRid = node.RoutingId,
+                NodeGeneration = node.MeshStatus().LifecycleGeneration,
+            };
             var ready = new ReadyActor(
                 reserved!,
-                authority with
+                readyAuthority,
+                snapshot with
                 {
-                    State = ZLinkActorAuthorityState.Ready,
-                    OwnerId = snapshot.OwnerId,
-                    OwnerLeaseGeneration = checked((ulong)snapshot.OwnerLeaseGeneration),
-                    MeshName = meshName,
-                    NodeRid = node.RoutingId,
-                    NodeGeneration = node.MeshStatus().LifecycleGeneration,
+                    Payload = ZLinkActorAuthorityPayloadCodec.Encode(readyAuthority),
+                    Allocation = snapshot.Allocation with
+                    {
+                        State = ZLinkPlacementAllocationState.Active,
+                    },
+                    ReservedCreation = null,
                 },
                 published,
                 admission!
@@ -255,6 +265,9 @@ internal sealed class ZLinkActorOperationTarget(
         ExceptionDispatchInfo? failure = null;
         try
         {
+            await runtime
+                .TrackReservedActorAsync(ready.State, ready.Snapshot, ready.Authority)
+                .ConfigureAwait(false);
             terminal = new ActorCreateOperationTerminal(
                 RequestResult.Ok,
                 Pb.FrameworkErrorCode.Unspecified,
@@ -266,7 +279,7 @@ internal sealed class ZLinkActorOperationTarget(
                     .CompleteCreationAsync(
                         reservation,
                         new ZLinkObjectCreationCompletion.Created(
-                            ZLinkActorAuthorityPayloadCodec.Encode(ready.Authority),
+                            ready.Snapshot.Payload,
                             Publication(operation, operationId, terminal)
                         ),
                         cancellationToken
@@ -311,11 +324,8 @@ internal sealed class ZLinkActorOperationTarget(
             {
                 await (
                     authority is null
-                        ? runtime.DiscardReservedActorAsync(
-                            operation.ActorId,
-                            reservation.ObjectGeneration
-                        )
-                        : runtime.PublishReservedActorAsync(ready.State, authority, ready.Authority)
+                        ? runtime.DiscardReservedActorAsync(ready.State, ready.Snapshot)
+                        : runtime.PublishReservedActorAsync(ready.State, authority)
                 ).ConfigureAwait(false);
             }
             finally
@@ -583,6 +593,7 @@ internal sealed class ZLinkActorOperationTarget(
     private sealed record ReadyActor(
         ZLinkActorRuntimeState State,
         ZLinkActorAuthorityPayload Authority,
+        ZLinkAuthoritySnapshot Snapshot,
         ActorRef Actor,
         ZLinkActivationConcurrencyAdmission.Lease Admission
     );

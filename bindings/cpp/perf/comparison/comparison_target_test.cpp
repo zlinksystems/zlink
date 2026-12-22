@@ -340,11 +340,14 @@ void check_process (const std::string &runner, const std::string &handling, size
 void check_rejected_arguments (const std::string &runner) noexcept
 {
     for (const auto &[handling, reason] : std::map<std::string, std::string>{
-           {"", "handling for a target"}, {"unknown", "unknown target handling: unknown"}}) {
-        const auto [output, status] = process_t (runner, target_arguments (handling)).wait ();
-        require (status == 1 && output.find (reason) != std::string::npos
-                   && output.find ("endpoint") == std::string::npos,
-                 "target accepted the handling \"" + handling + "\": " + output);
+           {"", "and the handling"}, {"unknown", "unknown handling: unknown"}}) {
+        const auto source = "send 64 1 1 1 5000 tcp://127.0.0.1:1 run cell " + handling;
+        for (const auto &arguments : {target_arguments (handling), source}) {
+            const auto [output, status] = process_t (runner, arguments).wait ();
+            require (status == 1 && output.find (reason) != std::string::npos
+                       && output.find ("loadedCoreFile") == std::string::npos,
+                     "the runner accepted " + arguments + ": " + output);
+        }
     }
 }
 
