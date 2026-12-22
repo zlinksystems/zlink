@@ -22,6 +22,8 @@ import org.springframework.beans.factory.support.AutowireCandidateResolver;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.core.DefaultParameterNameDiscoverer;
 import org.springframework.core.MethodParameter;
+import org.springframework.core.annotation.MergedAnnotations;
+import org.springframework.util.ReflectionUtils;
 
 import systems.zlink.framework.ZLinkHandlerFilter;
 import systems.zlink.framework.actors.ZLinkActorFactory;
@@ -59,7 +61,6 @@ import systems.zlink.framework.streams.ZLinkTypedSessionPacketHandler;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
@@ -73,24 +74,14 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 
 final class ZLinkSpringHandlerFactory
         implements ZLinkHandlerActivator, ZLinkTypeAwareHandlerActivator {
     private static final String CLOSE_METHOD_NAME = "close";
     private static final String PRE_DESTROY_ANNOTATION_CLASS_NAME = "jakarta.annotation.PreDestroy";
     private static final String ACTIVATION_BEAN_NAME_SUFFIX = "#zlinkActivation";
-    private static final Set<String> MEMBER_INJECTION_ANNOTATION_CLASS_NAMES =
-            Set.of(
-                    "org.springframework.beans.factory.annotation.Autowired",
-                    "org.springframework.beans.factory.annotation.Value",
-                    "jakarta.inject.Inject",
-                    "javax.inject.Inject",
-                    "jakarta.annotation.Resource",
-                    "javax.annotation.Resource");
-    private static final String POST_CONSTRUCT_ANNOTATION_CLASS_NAME =
-            "jakarta.annotation.PostConstruct";
-    private static final Set<String> POST_CONSTRUCT_ANNOTATION_CLASS_NAMES =
-            Set.of(POST_CONSTRUCT_ANNOTATION_CLASS_NAME, "javax.annotation.PostConstruct");
+
     private static final String CONFIGURATION_PROPERTIES_ANNOTATION_CLASS_NAME =
             "org.springframework.boot.context.properties.ConfigurationProperties";
     private static final String INFRASTRUCTURE_ADVISOR_AUTO_PROXY_CREATOR_CLASS_NAME =
@@ -715,39 +706,23 @@ final class ZLinkSpringHandlerFactory
         if (InitializingBean.class.isAssignableFrom(type) || Aware.class.isAssignableFrom(type)) {
             return false;
         }
+        if (MergedAnnotations.from(type, MergedAnnotations.SearchStrategy.TYPE_HIERARCHY)
+                .isPresent(CONFIGURATION_PROPERTIES_ANNOTATION_CLASS_NAME)) {
+            return false;
+        }
         for (Class<?> current = type;
                 current != null && current != Object.class;
                 current = current.getSuperclass()) {
-            for (Annotation annotation : current.getDeclaredAnnotations()) {
-                if (CONFIGURATION_PROPERTIES_ANNOTATION_CLASS_NAME.equals(
-                        annotation.annotationType().getName())) {
-                    return false;
-                }
-            }
-            for (Field field : current.getDeclaredFields()) {
-                if (hasAnyAnnotation(
-                        field.getDeclaredAnnotations(), MEMBER_INJECTION_ANNOTATION_CLASS_NAMES)) {
-                    return false;
-                }
-            }
-            for (Method method : current.getDeclaredMethods()) {
-                Annotation[] annotations = method.getDeclaredAnnotations();
-                if (hasAnyAnnotation(annotations, MEMBER_INJECTION_ANNOTATION_CLASS_NAMES)
-                        || hasAnyAnnotation(annotations, POST_CONSTRUCT_ANNOTATION_CLASS_NAMES)) {
-                    return false;
-                }
+            // Post processors act on annotated members, and applications can add annotations to
+            // them that are not exposed. Any annotated member therefore leaves the handler to
+            // Spring. Like the post processors, this sees the default methods of interfaces.
+            Method[] methods = ReflectionUtils.getDeclaredMethods(current);
+            if (Stream.concat(Arrays.stream(current.getDeclaredFields()), Arrays.stream(methods))
+                    .anyMatch(member -> member.getDeclaredAnnotations().length > 0)) {
+                return false;
             }
         }
         return true;
-    }
-
-    private static boolean hasAnyAnnotation(Annotation[] annotations, Set<String> names) {
-        for (Annotation annotation : annotations) {
-            if (names.contains(annotation.annotationType().getName())) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private record HandlerMetadata(

@@ -158,6 +158,11 @@ final class ZLinkChannelDispatchRegistry {
                 onFailure);
     }
 
+    /**
+     * Offers the staged records and empties {@code batch}. Records that were not accepted, which
+     * includes every record of a channel without an {@code owner}, all go to {@code onRejected};
+     * its failures are thrown after the last one.
+     */
     int flushClientServerBatch(
             ZLinkApplicationExecutionScheduler.Owner owner,
             List<ZLinkApplicationExecutionScheduler.ChannelRecord> batch,
@@ -170,7 +175,7 @@ final class ZLinkChannelDispatchRegistry {
         int accepted = 0;
         Throwable rejectedFailure = null;
         try {
-            accepted = owner.offerClientServerBatch(batch);
+            accepted = owner == null ? 0 : owner.offerClientServerBatch(batch);
             if (accepted == 0) {
                 for (int i = 0; i < count; i++) {
                     try {
@@ -178,7 +183,7 @@ final class ZLinkChannelDispatchRegistry {
                     } catch (RuntimeException | Error failure) {
                         if (rejectedFailure == null) {
                             rejectedFailure = failure;
-                        } else {
+                        } else if (rejectedFailure != failure) {
                             rejectedFailure.addSuppressed(failure);
                         }
                     }

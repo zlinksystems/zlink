@@ -17,7 +17,7 @@ import {
 import { Measurement } from '../shared/measurement';
 import { PayloadPattern } from '../shared/payload';
 import { ObjectsReadiness } from '../server-support/server-application';
-import { runRequestStreams, until } from '../server-support/wait';
+import { runComparisonStreams, runRequestStreams, until } from '../server-support/wait';
 
 // §11.2: two Channel processes, manual RouteMesh or ClientServer, no Store/objects.
 // Source public request -> typed identity/full-byte validation is one operation.
@@ -113,41 +113,120 @@ export class ChannelEchoOnlyScenario {
   }
 
   run = (): Promise<void> => {
-    const { phase, resetSeq } = this.measurement;
+    const { config, measurement } = this;
+    const { phase, resetSeq } = measurement;
     for (const request of this.comparisonRequests) {
       request.phase = phase;
       request.resetSeq = resetSeq;
     }
+    const streams = config.workload.logicalStreams as number;
+    if (this.comparison) {
+      const channelName = config.channelName!;
+      const endTicks = measurement.endTicks;
+      const isSealed = () => measurement.isSealed;
+      const now = () => PerfClock.now();
+      const onError = (error: unknown) => measurement.recordDiagnostic(error);
+      if (config.mode === 'send') {
+        return runComparisonStreams({
+          kind: 'send',
+          streams,
+          endTicks,
+          isSealed,
+          now,
+          onError,
+          submit: (stream, issued) => {
+            const sequence = ++this.sequences[stream];
+            const request = this.comparisonRequests[stream];
+            const started = measurement.beginOperation('send', issued);
+            if (started === undefined) return undefined;
+            request.sequence = DecimalText.of(sequence);
+            request.correlationId = `${request.cellId}/${request.phase}/${stream}/${request.sequence}`;
+            request.sentTicks = DecimalText.of(started);
+            try {
+              return this.client.sendToChannel(channelName, request).submit();
+            } catch (error) {
+              measurement.completeOperation(started, error);
+              return undefined;
+            }
+          },
+          complete: (issued, error) => {
+            measurement.completeOperation(issued, error);
+          }
+        });
+      }
+      return runComparisonStreams({
+        kind: 'request',
+        streams,
+        endTicks,
+        isSealed,
+        now,
+        onError,
+        submit: (stream, issued) => {
+          const sequence = ++this.sequences[stream];
+          const request = this.comparisonRequests[stream];
+          const started = measurement.beginOperation('request', issued);
+          if (started === undefined) return undefined;
+          const seqText = DecimalText.of(sequence);
+          const correlationId = `${request.cellId}/${request.phase}/${stream}/${seqText}`;
+          request.sequence = seqText;
+          request.correlationId = correlationId;
+          request.sentTicks = DecimalText.of(started);
+          let pending;
+          try {
+            pending = this.client
+              .requestToChannel(channelName, request)
+              // §5.2: the deadline is the phase end plus drainTimeoutMs, from the lane-head tick.
+              .timeout(measurement.callTimeout(false, issued))
+              .submit<PerfEchoReply>();
+          } catch (error) {
+            measurement.completeOperation(started, error);
+            return undefined;
+          }
+          // Capture per-call identity before the stream reuses request for the next operation.
+          pending.then(
+            (reply) => {
+              try {
+                PayloadPattern.validateIdentity(request, reply, seqText, correlationId);
+                measurement.pattern.validate(reply.payload);
+                measurement.completeOperation(started);
+              } catch (error) {
+                measurement.completeOperation(started, error);
+              }
+            },
+            (error: unknown) => {
+              measurement.completeOperation(started, error);
+            }
+          );
+          return pending.admitted;
+        }
+      });
+    }
     return runRequestStreams(
-      this.config.workload.logicalStreams as number,
+      streams,
       () => this.measurement.canIssue,
       (stream) => this.loop(stream),
-      (error) => this.measurement.recordDiagnostic(error),
-      this.comparison
+      (error) => this.measurement.recordDiagnostic(error)
     );
   };
 
   private loop(stream: number) {
     const { config, measurement } = this;
     const sequence = ++this.sequences[stream];
-    const request = this.comparison
-      ? this.comparisonRequests[stream]
-      : measurement.request(stream, sequence);
+    const request = measurement.request(stream, sequence);
     const started = measurement.beginOperation(config.mode === 'send' ? 'send' : 'request');
     if (started === undefined) return Promise.resolve();
-    if (this.comparison) {
-      request.sequence = DecimalText.of(sequence);
-      request.correlationId = `${request.cellId}/${request.phase}/${stream}/${request.sequence}`;
-    }
     request.sentTicks = DecimalText.of(started);
     if (config.mode === 'send') return this.send(request, started);
+    // Capture per-call identity before returning so reply validation is independent of subsequent calls.
+    const expectedSequence = request.sequence;
+    const expectedCorrelationId = request.correlationId;
     const pending = this.client
       .requestToChannel(config.channelName!, request)
       .timeout(measurement.callTimeout())
       .submit<PerfEchoReply>();
     const completed = pending
       .then((reply) => {
-        PayloadPattern.validateIdentity(request, reply);
+        PayloadPattern.validateIdentity(request, reply, expectedSequence, expectedCorrelationId);
         measurement.pattern.validate(reply.payload);
         measurement.completeOperation(started);
       })
@@ -197,7 +276,7 @@ export class ChannelEchoHandler {
     try {
       measurement.validateRequest(request);
       const reply = PayloadPattern.reply(request, received);
-      measurement.recordReply(request);
+      measurement.recordReply(request, received);
       if (measurement.phase === 'setup')
         measurement.setupEvidence = [
           {

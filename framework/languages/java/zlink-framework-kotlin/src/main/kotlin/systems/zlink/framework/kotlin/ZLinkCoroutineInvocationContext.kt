@@ -9,15 +9,35 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationC
 
 internal object ZLinkCoroutineInvocationContext {
     fun capture(dispatcher: CoroutineDispatcher): CoroutineContext =
-        if (ZLinkSuspendInvocationContext.isEmpty() && ZLinkFlowContext.current() == null) {
-            dispatcher
-        } else {
-            dispatcher + InvocationContextElement()
-        }
+        dispatcher + InvocationContexts.capture()
 }
 
 // Private top-level declarations compile to package-private JVM classes, so this file adds
 // nothing to the public JVM surface beyond ZLinkCoroutineInvocationContext.capture.
+private object InvocationContexts {
+    private val EMPTY_STATE =
+        InvocationState(
+            ZLinkSuspendInvocationContext.Snapshot(null, null, null, null, null, null),
+            null,
+        )
+    private val EMPTY_ELEMENT = InvocationContextElement(EMPTY_STATE)
+
+    /**
+     * A thread without any state still yields an element: it installs that absence, so a thread
+     * that resumes the coroutine inside another turn cannot lend that turn to the handler.
+     */
+    fun capture(): InvocationContextElement {
+        val state = currentState()
+        return if (state === EMPTY_STATE) EMPTY_ELEMENT else InvocationContextElement(state)
+    }
+
+    fun currentState(): InvocationState {
+        val flow = ZLinkFlowContext.current()
+        return if (flow == null && ZLinkSuspendInvocationContext.isEmpty()) EMPTY_STATE
+        else InvocationState(ZLinkSuspendInvocationContext.snapshot(), flow)
+    }
+}
+
 private object InvocationContextKey : CoroutineContext.Key<InvocationContextElement>
 
 private class InvocationState(
@@ -31,16 +51,15 @@ private class InvocationState(
     }
 }
 
-/** One element carries every invocation thread-local across coroutine thread switches. */
-private class InvocationContextElement :
+/**
+ * One element carries every invocation thread-local across coroutine thread switches. It is
+ * immutable and the replaced state travels through the return value of [updateThreadContext], so
+ * coroutines may share an instance.
+ */
+private class InvocationContextElement(private val captured: InvocationState) :
     AbstractCoroutineContextElement(InvocationContextKey), ThreadContextElement<InvocationState> {
-    private val captured = current()
-
-    private fun current(): InvocationState =
-        InvocationState(ZLinkSuspendInvocationContext.snapshot(), ZLinkFlowContext.current())
-
     override fun updateThreadContext(context: CoroutineContext): InvocationState {
-        val previous = current()
+        val previous = InvocationContexts.currentState()
         captured.restore()
         return previous
     }

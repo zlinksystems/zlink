@@ -2,9 +2,12 @@
 package systems.zlink.perf.comparison
 
 import java.time.Duration
+import java.util.concurrent.CompletionStage
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.Dispatchers
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
@@ -18,8 +21,10 @@ import systems.zlink.contracts.core.Zlink
 import systems.zlink.contracts.eventing.PollEventFlags
 import systems.zlink.contracts.eventing.PollEvents
 import systems.zlink.contracts.messaging.Message
+import systems.zlink.contracts.messaging.RequestSubmission
 import systems.zlink.contracts.sockets.DealerSocket
 import systems.zlink.perf.comparison.Comparison.EchoReply
+import systems.zlink.perf.comparison.Comparison.StreamRequest
 
 private val POLL_WAIT = Duration.ofMillis(10)
 private const val CLOCK = "binding-kotlin-monotonic"
@@ -28,19 +33,29 @@ private data class Window(
     val completed: Long,
     val seconds: Double,
     val appliedHwm: Long,
+    val cpuSeconds: Double,
     val metrics: Map<String, Any>,
 )
 
+internal data class PendingOperation(
+    val admitted: CompletionStage<Void>,
+    val reply: CompletionStage<List<Message>>?,
+)
+
+internal data class WindowResult(val completed: Long, val peak: Int, val metrics: Map<String, Any>)
+
 fun main(args: Array<String>) {
+    val runIdIndex = if (args.size == 5) 2 else 7
     require(
-        (args.size == 4 || args.size == 9) &&
-            args[args.size - 2].isNotBlank() &&
-            args.last().isNotBlank()
+        (args.size == 5 || args.size == 9) &&
+            args[runIdIndex].isNotBlank() &&
+            args[runIdIndex + 1].isNotBlank()
     ) {
-        "expected target or source workload arguments with run and cell IDs"
+        "expected target workload arguments with run and cell IDs and a handling, " +
+            "or source workload arguments with run and cell IDs"
     }
     when (args.size) {
-        4 -> runRouterPeer(args[0], args[1].toInt(), args[2], args[3])
+        5 -> runRouterPeer(args[0], args[1].toInt(), args[2], args[3], args[4])
         else ->
             runBlocking {
                 runSource(
@@ -115,90 +130,60 @@ private suspend fun runSource(
                             }
 
                             suspend fun window(phase: String, span: Int): Window {
-                                streamRequests.forEach { Comparison.setPhase(it, phase) }
-                                val completed = AtomicLong()
-                                val issuer = if (mode == "send") Dispatchers.IO else dispatcher
                                 val start = System.nanoTime()
                                 val end = start + Duration.ofSeconds(span.toLong()).toNanos()
+                                val cpuSeconds = Comparison.cpuSecondsUntil(end)
                                 val appliedHwm =
                                     context.coreHwmBudgetSnapshot().totalAppliedHwmBytes()
-                                val depth = InflightWindow(start, end)
-                                withTimeout(span * 1000L + timeoutMs) {
-                                    coroutineScope {
-                                        repeat(streams) { stream ->
-                                            launch(issuer) {
-                                                while (System.nanoTime() < end) {
-                                                    val issued = System.nanoTime()
-                                                    val dto = streamRequests[stream]
-                                                    val serial =
-                                                        java.lang.Long.toUnsignedString(
-                                                            ++sequences[stream]
+                                val isRequest = mode == "request"
+                                val result =
+                                    withTimeout(span * 1000L + timeoutMs) {
+                                        runWindow(
+                                            cell,
+                                            phase,
+                                            start,
+                                            end,
+                                            timeout,
+                                            streamRequests,
+                                            sequences,
+                                            submitted,
+                                            { body, limit ->
+                                                Message.from(body).use { part ->
+                                                    if (isRequest) {
+                                                        val pending =
+                                                            submitRequest(socket, part, limit)
+                                                        PendingOperation(
+                                                            pending.admitted(),
+                                                            pending.reply(),
                                                         )
-                                                    submitted.incrementAndGet()
-                                                    synchronized(depth) { depth.change(1, issued) }
-                                                    val terminal =
-                                                        Message.from(
-                                                                Comparison.encodeOperation(
-                                                                    dto,
-                                                                    cell,
-                                                                    phase,
-                                                                    stream,
-                                                                    serial,
-                                                                    issued,
-                                                                )
-                                                            )
-                                                            .use { part ->
-                                                                if (mode == "request") {
-                                                                    request(socket, part, timeout) {
-                                                                        val echo =
-                                                                            Comparison.JSON
-                                                                                .readValue(
-                                                                                    it.data(),
-                                                                                    EchoReply::class
-                                                                                        .java,
-                                                                                )
-                                                                        Comparison.validateReply(
-                                                                            dto,
-                                                                            echo,
-                                                                        )
-                                                                        System.nanoTime()
-                                                                    }
-                                                                } else {
-                                                                    socket
-                                                                        .send()
-                                                                        .message(part)
-                                                                        .submit()
-                                                                        .admitted()
-                                                                        .thenApply {
-                                                                            System.nanoTime()
-                                                                        }
-                                                                        .await()
-                                                                }
-                                                            }
-                                                    if (terminal < end) completed.incrementAndGet()
-                                                    synchronized(depth) {
-                                                        depth.change(-1, terminal)
+                                                    } else {
+                                                        PendingOperation(
+                                                            socket
+                                                                .send()
+                                                                .message(part)
+                                                                .submit()
+                                                                .admitted(),
+                                                            null,
+                                                        )
                                                     }
-                                                    yield()
                                                 }
-                                            }
-                                        }
+                                            },
+                                        )
                                     }
-                                }
-                                peak = maxOf(peak, depth.peak())
+                                peak = maxOf(peak, result.peak)
                                 return Window(
-                                    completed.get(),
+                                    result.completed,
                                     (end - start) / 1e9,
                                     appliedHwm,
-                                    depth.metrics(),
+                                    cpuSeconds.await(),
+                                    result.metrics,
                                 )
                             }
 
                             barrier("!start $runId $streams")
                             window("warmup", warmup)
                             barrier("!reset ${submitted.get()}")
-                            val (completed, measuredSeconds, appliedHwm, metrics) =
-                                window("measured", duration)
+                            val measured = window("measured", duration)
                             barrier("!stop ${submitted.get()}")
                             Comparison.print(
                                 Comparison.sourceResult(
@@ -209,12 +194,13 @@ private suspend fun runSource(
                                     duration,
                                     timeoutMs,
                                     submitted.get(),
-                                    completed,
+                                    measured.completed,
                                     peak,
-                                    measuredSeconds,
+                                    measured.seconds,
                                     socket.options().sendHwm(),
-                                    appliedHwm,
-                                    metrics,
+                                    measured.appliedHwm,
+                                    measured.cpuSeconds,
+                                    measured.metrics,
                                 )
                             )
                         } finally {
@@ -227,13 +213,131 @@ private suspend fun runSource(
     }
 }
 
+internal suspend fun runWindow(
+    cell: String,
+    phase: String,
+    start: Long,
+    end: Long,
+    timeout: Duration,
+    streamRequests: Array<StreamRequest>,
+    sequences: LongArray,
+    submitted: AtomicLong,
+    submit: (ByteArray, Duration) -> PendingOperation,
+    clock: () -> Long = System::nanoTime,
+): WindowResult {
+    streamRequests.forEach { Comparison.setPhase(it, phase) }
+    val completed = AtomicLong()
+    val remaining = AtomicInteger(1)
+    val done = CompletableDeferred<Unit>()
+    val firstFailure = AtomicReference<Throwable?>(null)
+    val depth = InflightWindow(start, end)
+    fun recordFailure(error: Throwable) {
+        if (firstFailure.compareAndSet(null, error)) {
+            done.completeExceptionally(error)
+        }
+    }
+    coroutineScope {
+        repeat(streamRequests.size) { stream ->
+            launch {
+                while (clock() < end && firstFailure.get() == null) {
+                    val issued = clock()
+                    val dto = streamRequests[stream]
+                    val serial = java.lang.Long.toUnsignedString(++sequences[stream])
+                    val body = Comparison.encodeOperation(dto, cell, phase, stream, serial, issued)
+                    // Capture per-operation identity before admission can release the reused DTO.
+                    val expectedCorrelation = dto.correlationId
+                    val pending =
+                        try {
+                            submit(body, timeout)
+                        } catch (error: Throwable) {
+                            recordFailure(error)
+                            throw error
+                        }
+                    submitted.incrementAndGet()
+                    depth.begin(issued)
+                    val reply = pending.reply
+                    if (reply != null) {
+                        remaining.incrementAndGet()
+                        reply.whenComplete { parts, error ->
+                            var failure: Throwable? = error
+                            var terminal = 0L
+                            try {
+                                if (failure == null) {
+                                    try {
+                                        check(parts.size == 1) { "expected one reply part" }
+                                        val echo =
+                                            Comparison.JSON.readValue(
+                                                parts.single().data(),
+                                                EchoReply::class.java,
+                                            )
+                                        Comparison.validateReply(
+                                            dto,
+                                            serial,
+                                            expectedCorrelation,
+                                            echo,
+                                        )
+                                        terminal = clock()
+                                    } finally {
+                                        parts.forEach(Message::close)
+                                    }
+                                } else {
+                                    terminal = clock()
+                                }
+                            } catch (invalid: Throwable) {
+                                terminal = clock()
+                                failure = invalid
+                            } finally {
+                                depth.complete(issued, terminal)
+                                if (failure == null && terminal < end) {
+                                    completed.incrementAndGet()
+                                }
+                                if (failure != null) {
+                                    recordFailure(failure)
+                                }
+                                if (remaining.decrementAndGet() == 0) {
+                                    done.complete(Unit)
+                                }
+                            }
+                        }
+                        pending.admitted.handle { _, _ -> null }.await()
+                    } else {
+                        val terminal =
+                            try {
+                                pending.admitted.await()
+                                clock()
+                            } catch (error: Throwable) {
+                                depth.complete(issued, clock())
+                                recordFailure(error)
+                                throw error
+                            }
+                        depth.complete(issued, terminal)
+                        if (terminal < end) completed.incrementAndGet()
+                    }
+                    yield()
+                }
+            }
+        }
+    }
+    if (remaining.decrementAndGet() > 0) {
+        done.await()
+    }
+    firstFailure.get()?.let { throw it }
+    return WindowResult(completed.get(), depth.peak(), depth.metrics())
+}
+
+private fun submitRequest(
+    socket: DealerSocket,
+    message: Message,
+    timeout: Duration,
+): RequestSubmission = socket.request().message(message).timeout(timeout).submit()
+
 private suspend fun <T> request(
     socket: DealerSocket,
     message: Message,
     timeout: Duration,
     decode: (Message) -> T,
 ): T {
-    val pending = socket.request().message(message).timeout(timeout).submit()
+    val pending = submitRequest(socket, message, timeout)
     return pending
         .admitted()
         .thenCombine(pending.reply()) { _, parts ->

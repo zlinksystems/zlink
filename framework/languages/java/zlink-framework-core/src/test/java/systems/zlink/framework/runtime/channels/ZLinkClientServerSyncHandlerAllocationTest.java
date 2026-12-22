@@ -438,10 +438,12 @@ public final class ZLinkClientServerSyncHandlerAllocationTest {
                                         "x".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
                         .toCompletableFuture();
         assertTrue(stage.isCompletedExceptionally());
-        Throwable primary = stage.exceptionNow();
-        assertEquals(FailingCloseHandler.HANDLER_FAILURE, primary);
-        assertEquals(1, primary.getSuppressed().length);
-        assertEquals(FailingCloseHandler.CLOSE_FAILURE, primary.getSuppressed()[0]);
+        // A dependent stage adds the cleanup failure to the exception it receives, which for a send
+        // handler is the CompletionException around the handler failure.
+        Throwable delivered = stage.handle((ignored, failure) -> failure).join();
+        assertEquals(FailingCloseHandler.HANDLER_FAILURE, delivered.getCause());
+        assertEquals(
+                List.of(FailingCloseHandler.CLOSE_FAILURE), List.of(delivered.getSuppressed()));
     }
 
     @Test
@@ -610,7 +612,7 @@ public final class ZLinkClientServerSyncHandlerAllocationTest {
                                     "s",
                                     Optional.of(1L),
                                     parts -> {
-                                        syncReply.set(extractErrorCode(parts));
+                                        syncReply.set(extractError(parts));
                                         parts.forEach(Message::close);
                                     }),
                             p1));
@@ -628,7 +630,7 @@ public final class ZLinkClientServerSyncHandlerAllocationTest {
                                     "a",
                                     Optional.of(2L),
                                     parts -> {
-                                        asyncReply.set(extractErrorCode(parts));
+                                        asyncReply.set(extractError(parts));
                                         parts.forEach(Message::close);
                                     }),
                             p2));
@@ -651,14 +653,10 @@ public final class ZLinkClientServerSyncHandlerAllocationTest {
         }
     }
 
-    private static String extractErrorCode(List<Message> parts) {
-        var ranges =
-                ZLinkRecordCodec.decode(parts.getFirst().dataBuffer())
-                        .requireKind(ZLinkRecordCodec.CHANNEL);
-        var record = ZLinkChannelEnvelope.decodeRecord(ranges, false);
-        var payload = new byte[record.payload().remaining()];
-        record.payload().duplicate().get(payload);
-        return new String(payload, java.nio.charset.StandardCharsets.UTF_8);
+    private static String extractError(List<Message> parts) {
+        var header =
+                ZLinkChannelEnvelope.decodeRecord(ZLinkRecordCodec.messages(parts), false).header();
+        return header.errorCode() + "|" + header.errorMessage();
     }
 
     public static void main(String[] args) throws Exception {
