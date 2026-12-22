@@ -267,9 +267,11 @@ class pipe_t ZLINK_FINAL : public object_t,
     //  Pipe endpoint can store an opaque ID to be used by its clients.
     void set_router_socket_routing_id (const blob_t &router_socket_routing_id_);
     //  Copies the routing ID while holding the cold publication lock. Use this
-    //  only from foreign-thread control/error paths; socket-owner hot paths
-    //  retain the zero-overhead get_routing_id() view.
+    //  from foreign threads, peer-pipe lookups, and cross-lock/cold paths.
     void snapshot_routing_id (blob_t *routing_id_) const;
+    //  Lock-free view allowed ONLY on this pipe's owning socket serialized hot
+    //  path (or while holding the owner's route-lifecycle lock); all other
+    //  callers must use snapshot_routing_id().
     const blob_t &get_routing_id () const;
     // ROUTER publishes the application-facing source RID once per physical
     // pipe. Current-route publication follows it with an exact-route fence;

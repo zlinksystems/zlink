@@ -613,10 +613,13 @@ bool zlink::socket_base_t::test_pair_identity_for_peer (
                                : it->second.completion;
         if (!pipe)
             continue;
-        const blob_t &peer_identity =
-          pipe->get_transport_peer_identity ().size () != 0
-            ? pipe->get_transport_peer_identity ()
-            : pipe->get_routing_id ();
+        blob_t fallback_rid;
+        const blob_t *peer_identity_ptr = &pipe->get_transport_peer_identity ();
+        if (peer_identity_ptr->size () == 0) {
+            pipe->snapshot_routing_id (&fallback_rid);
+            peer_identity_ptr = &fallback_rid;
+        }
+        const blob_t &peer_identity = *peer_identity_ptr;
         if (peer_identity.size () != peer_routing_id_size_
             || (peer_routing_id_size_ != 0
                 && memcmp (peer_identity.data (), peer_routing_id_,

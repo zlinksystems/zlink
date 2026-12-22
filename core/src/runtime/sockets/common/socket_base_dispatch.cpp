@@ -347,7 +347,8 @@ void zlink::socket_base_t::resolve_socket_msg_source_rid (pipe_t *pipe_, zlink_r
     if (!pipe_)
         return;
 
-    const blob_t &pipe_routing_id = pipe_->get_routing_id ();
+    blob_t pipe_routing_id;
+    pipe_->snapshot_routing_id (&pipe_routing_id);
     if (pipe_routing_id.size () > 0) {
         copy_routing_id (out_, pipe_routing_id);
         return;
@@ -357,7 +358,9 @@ void zlink::socket_base_t::resolve_socket_msg_source_rid (pipe_t *pipe_, zlink_r
     if (!peer)
         return;
 
-    copy_routing_id (out_, peer->get_routing_id ());
+    blob_t peer_routing_id;
+    peer->snapshot_routing_id (&peer_routing_id);
+    copy_routing_id (out_, peer_routing_id);
 }
 
 void zlink::socket_base_t::store_last_recv_source_rid (pipe_t *pipe_)

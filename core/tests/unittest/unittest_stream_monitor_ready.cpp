@@ -68,6 +68,9 @@ void assert_disconnect (void *stream_,
     const zlink_socket_monitor_event_t disconnected = next_event (monitor_);
     TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_DISCONNECTED, disconnected.event);
     TEST_ASSERT_EQUAL_UINT64 (ready_.connection_id, disconnected.connection_id);
+    TEST_ASSERT_EQUAL_UINT (ready_.routing_id.size, disconnected.routing_id.size);
+    TEST_ASSERT_EQUAL_MEMORY (ready_.routing_id.data, disconnected.routing_id.data,
+                              ready_.routing_id.size);
     const zlink_socket_monitor_event_t snapshot = next_event (monitor_);
     TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_CONNECTION_READY, snapshot.event);
     TEST_ASSERT_EQUAL_UINT64 (0, snapshot.value);
@@ -113,12 +116,22 @@ void test_stream_inproc_single_ready ()
 {
     void *stream = open_stream ();
     void *peer = test_context_socket (ZLINK_SOCKET_PAIR);
+    const zlink_socket_monitor_open_options_t peer_options = {
+      ZLINK_EVENT_CONNECTION_READY, 0};
+    void *peer_monitor = zlink_socket_monitor_open (peer, &peer_options);
+    TEST_ASSERT_NOT_NULL (peer_monitor);
+
     const char *endpoint = "inproc://stream-monitor-ready";
     TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (stream, endpoint));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (peer, endpoint));
+    const zlink_socket_monitor_event_t peer_ready = next_event (peer_monitor);
+    TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_CONNECTION_READY, peer_ready.event);
+    TEST_ASSERT_EQUAL_UINT64 (1, peer_ready.value);
+
     TEST_ASSERT_EQUAL_INT (1, zlink_send (peer, &payload, sizeof (payload), 0));
     const zlink_socket_monitor_event_t ready = assert_single_ready (stream, monitor);
 
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_monitor_close (&peer_monitor));
     test_context_socket_close_zero_linger (peer);
     assert_disconnect (stream, monitor, ready);
 }

@@ -241,12 +241,14 @@ int zlink::socket_base_t::xterm_peer_rid (const zlink_routing_id_t *peer_rid_,
         if (!pipe)
             continue;
 
-        const blob_t &routing_id = pipe->get_routing_id ();
+        blob_t routing_id;
+        pipe->snapshot_routing_id (&routing_id);
         bool matches = routing_id.size () == peer_rid_->size && routing_id.size () > 0
                        && memcmp (routing_id.data (), peer_rid_->data, peer_rid_->size) == 0;
         pipe_t *const peer = pipe->retain_peer_snapshot ();
         if (!matches && peer) {
-            const blob_t &peer_routing_id = peer->get_routing_id ();
+            blob_t peer_routing_id;
+            peer->snapshot_routing_id (&peer_routing_id);
             matches = peer_routing_id.size () == peer_rid_->size && peer_routing_id.size () > 0
                       && memcmp (peer_routing_id.data (), peer_rid_->data, peer_rid_->size) == 0;
         }
@@ -2157,9 +2159,10 @@ zlink::socket_base_t::completion_pipe_for_peer (const zlink_routing_id_t *peer_r
         pipe_t *application = it->second.application;
         if (!application || !it->second.completion || !it->second.ready)
             continue;
-        const blob_t &rid = application->get_routing_id ().size () > 0
-                              ? application->get_routing_id ()
-                              : it->second.completion->get_routing_id ();
+        blob_t rid;
+        application->snapshot_routing_id (&rid);
+        if (rid.size () == 0)
+            it->second.completion->snapshot_routing_id (&rid);
         if (rid.size () == peer_rid_->size
             && memcmp (rid.data (), peer_rid_->data, rid.size ()) == 0
             && (!selected || it->first.second > selected_generation)) {
@@ -2246,10 +2249,10 @@ zlink::pipe_t *zlink::socket_base_t::retain_current_transport_pair_pipe (
                  != it->second.expected_lane_count)
             continue;
 
-        const blob_t &application_rid = application->get_routing_id ();
-        const blob_t &candidate_rid = candidate->get_routing_id ();
-        const blob_t &rid = application_rid.size () != 0 ? application_rid
-                                                         : candidate_rid;
+        blob_t rid;
+        application->snapshot_routing_id (&rid);
+        if (rid.size () == 0)
+            candidate->snapshot_routing_id (&rid);
         if (rid.size () != peer_rid_->size
             || memcmp (rid.data (), peer_rid_->data, rid.size ()) != 0)
             continue;
