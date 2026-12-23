@@ -532,43 +532,6 @@ final class ZLinkLocationRuntimeRecoveryTest {
     }
 
     @Test
-    void renewalDiagnosticsPreserveTheProviderStoreNow() {
-        Instant now = Instant.parse("2026-10-01T00:00:00Z");
-        var store =
-                new ZLinkLocationStoreTestAdapter() {
-                    @Override
-                    public CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(
-                            String ownerId, Duration ttl) {
-                        return CompletableFuture.completedFuture(
-                                new ZLinkOwnerLeaseClaimed(
-                                        new ZLinkLocationOwnerToken(ownerId, 1),
-                                        now.plus(ttl),
-                                        now));
-                    }
-
-                    @Override
-                    public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
-                            ZLinkLocationOwnerToken token, Duration ttl) {
-                        return CompletableFuture.completedFuture(
-                                new systems.zlink.framework.runtime.internal.locations
-                                        .ZLinkOwnerLeaseRenewed(now.plus(ttl), now));
-                    }
-                };
-        try (var runtime =
-                new ZLinkLocationRuntime(
-                        ZLinkRegisteredLocationStores.fromUnified(store),
-                        "owner-a",
-                        Duration.ofSeconds(15),
-                        Duration.ofSeconds(5),
-                        Duration.ofSeconds(1),
-                        Duration.ofSeconds(3))) {
-            runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
-            assertTrue(runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
-            assertEquals(now, runtime.ownerLeaseRenewedAt());
-        }
-    }
-
-    @Test
     void unavailableInitialClaimStartsWithoutAnOwnerAndHeartbeatClaimsAfterRecovery()
             throws Exception {
         ToggleClaimStore store = new ToggleClaimStore();

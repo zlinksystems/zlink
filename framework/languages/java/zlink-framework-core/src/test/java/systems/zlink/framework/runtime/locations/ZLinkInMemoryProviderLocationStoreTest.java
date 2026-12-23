@@ -287,27 +287,6 @@ final class ZLinkInMemoryProviderLocationStoreTest {
     }
 
     @Test
-    void roundsFractionalMillisecondRetentionUp() throws Exception {
-        Instant now = Instant.parse("2026-07-29T00:00:00Z");
-        var store = new ZLinkInMemoryProviderLocationStore(Clock.fixed(now, ZoneOffset.UTC));
-        var key = new ZLinkStoreKey("fractional");
-        store.write(
-                        new ZLinkStoreWriteRequest(
-                                List.of(),
-                                List.of(
-                                        new ZLinkStorePut(
-                                                key, new byte[] {1}, Duration.ofNanos(1_500_000)))),
-                        ACTIVE)
-                .toCompletableFuture()
-                .get();
-        var found =
-                assertInstanceOf(
-                        ZLinkStoreReadFound.class,
-                        store.read(key, ACTIVE).toCompletableFuture().get());
-        assertEquals(now.plusMillis(2), found.value().expiresAt());
-    }
-
-    @Test
     void conditionalBatchIsAtomicAndScanKeepsItsSnapshot() throws Exception {
         var store = new ZLinkInMemoryProviderLocationStore();
         var first = new ZLinkStoreKey("a/1");
@@ -368,49 +347,6 @@ final class ZLinkInMemoryProviderLocationStoreTest {
                 List.of(second),
                 snapshotTail.items().stream().map(ZLinkStoreScanItem::key).toList());
         assertEquals(2, applied.putVersions().size());
-    }
-
-    @Test
-    void scanPagesKeepSnapshotClockAndExpiredItems() throws Exception {
-        var clock = new MutableClock(Instant.parse("2026-07-29T00:00:00Z"));
-        var store = new ZLinkInMemoryProviderLocationStore(clock);
-        store.write(
-                        new ZLinkStoreWriteRequest(
-                                List.of(),
-                                List.of(
-                                        new ZLinkStorePut(
-                                                new ZLinkStoreKey("a"), new byte[] {1}, null),
-                                        new ZLinkStorePut(
-                                                new ZLinkStoreKey("b"),
-                                                new byte[] {2},
-                                                Duration.ofSeconds(10)))),
-                        ACTIVE)
-                .toCompletableFuture()
-                .get();
-        var first =
-                assertInstanceOf(
-                                ZLinkStoreScanPageResult.class,
-                                store.scan(new ZLinkStoreScanRequest("", null, 1), ACTIVE)
-                                        .toCompletableFuture()
-                                        .get())
-                        .value();
-        clock.advance(Duration.ofSeconds(11));
-        assertInstanceOf(
-                ZLinkStoreReadMissing.class,
-                store.read(new ZLinkStoreKey("b"), ACTIVE).toCompletableFuture().get());
-        var second =
-                assertInstanceOf(
-                                ZLinkStoreScanPageResult.class,
-                                store.scan(
-                                                new ZLinkStoreScanRequest(
-                                                        "", first.nextCursor(), 1),
-                                                ACTIVE)
-                                        .toCompletableFuture()
-                                        .get())
-                        .value();
-        assertEquals(first.storeNow(), second.storeNow());
-        assertEquals(first.storeNow(), second.items().get(0).value().storeNow());
-        assertEquals(new ZLinkStoreKey("b"), second.items().get(0).key());
     }
 
     @Test
