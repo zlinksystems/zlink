@@ -30,6 +30,10 @@ on:
         default: all
         type: choice
         options: [all, linux-x64, linux-arm64, macos-arm64, windows-x64]
+  # Once a day (03:00 KST) main builds what a release would, without publishing. The owner allowed this
+  # automatic run on 2026-12-24.
+  schedule:
+    - cron: '0 18 * * *'
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -88,7 +92,7 @@ jobs:
           else
             target="${REQUESTED_TARGET:-all}"
             version="${REQUESTED_VERSION}"
-            publish_registry="${REQUESTED_PUBLISH}"
+            publish_registry="${REQUESTED_PUBLISH:-false}"
             cpp_platform="${REQUESTED_CPP_PLATFORM:-all}"
           fi
           case "${target}" in cpp|java|node|all) ;; *) echo "Invalid target: ${target}" >&2; exit 1 ;; esac

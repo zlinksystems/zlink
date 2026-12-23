@@ -25,6 +25,10 @@ on:
         required: true
         default: false
         type: boolean
+  # Once a day (03:00 KST) main builds the framework packages a release would, without publishing.
+  # The owner allowed this automatic run on 2026-12-24.
+  schedule:
+    - cron: '0 18 * * *'
 
 # A tag push always publishes. Only the jobs that push to nuget.org may request its credential.
 permissions:
@@ -365,7 +369,7 @@ jobs:
 
   # Only builds, in every framework run; publish-framework-dotnet pushes what this job packed.
   build-framework-dotnet:
-    if: (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
+    if: github.event_name == 'schedule' || (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
     name: Build .NET framework packages
     runs-on: ubuntu-24.04
     outputs:
@@ -387,11 +391,14 @@ jobs:
           else
             version="${REQUESTED_VERSION}"
           fi
+          framework_version=$(sed -n 's/^ZLINK_FRAMEWORK_VERSION=//p' framework/languages/dotnet/VERSION)
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ]; then
+            version="${framework_version}"
+          fi
           if ! [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Invalid framework version: ${version:-<missing>}" >&2
             exit 1
           fi
-          framework_version=$(sed -n 's/^ZLINK_FRAMEWORK_VERSION=//p' framework/languages/dotnet/VERSION)
           if [ "${version}" != "${framework_version}" ]; then
             echo "Framework version mismatch: requested=${version}, framework/languages/dotnet/VERSION=${framework_version}" >&2
             exit 1
@@ -673,5 +680,5 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           TARGET: ${{ github.event_name != 'push' && inputs.target || startsWith(github.ref_name, 'dotnet/v') && 'binding' || 'framework' }}
-          PUBLISHING: ${{ github.event_name == 'push' || inputs.publish_registry }}
+          PUBLISHING: ${{ github.event_name == 'push' || inputs.publish_registry || false }}
         run: python3 scripts/ci/release-result.py release-dotnet
