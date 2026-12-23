@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
 
-import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -46,6 +45,7 @@ import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -82,7 +82,7 @@ final class ZLinkObjectCreationDeadlineTest {
         assertSame(accepted, await(callback));
     }
 
-    @RepeatedTest(20)
+    @RepeatTest(20)
     void lateSuccessfulCreationDoesNotChangeCallerDeadlineResult() throws Exception {
         var clock = new AtomicLong();
         var timeout = Duration.ofSeconds(30);
@@ -183,7 +183,7 @@ final class ZLinkObjectCreationDeadlineTest {
         }
     }
 
-    @RepeatedTest(20)
+    @RepeatTest(20)
     void expiredCallerDeadlineBeforeReservationReplyDoesNotHandoff() throws Exception {
         var timeout = Duration.ofMillis(200);
         var store = new DelayedCommitStore(true);

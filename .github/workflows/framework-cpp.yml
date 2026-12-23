@@ -6,7 +6,9 @@ name: Framework C++ Verify
 on:
 # Verification moved to local unit tests before merge; CI runs on request
 # (user decision 2026-09-17). Uncomment the blocks below to restore the
-# automatic triggers.
+# automatic triggers. Before restoring pull_request, keep pull requests from forks off the
+# self-hosted runners: they share compiler outputs on disk with every branch, so code from
+# outside must neither run there nor write to that folder.
 #  push:
 #    branches:
 #      - main
@@ -128,7 +130,7 @@ env:
   # A compile whose sccache server stops answering mid-build compiles locally
   # instead of failing the gate (#3810: the server can stop after the setup check).
   SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
-  # The self-hosted build PC has 20 cores shared by concurrent jobs. Each job's
+  # An upper limit for a self-hosted machine, which other jobs share. Each job's
   # first step turns this into BUILD_PARALLEL for the runner it got.
   BUILD_PARALLEL_SELF_HOSTED: ${{ vars.ZLINK_CPP_BUILD_PARALLEL || '2' }}
 
@@ -136,17 +138,18 @@ jobs:
   framework-cpp:
     name: Framework C++ unit and contract tests
     if: ${{ !inputs.windows_only || inputs.queue_checks_only }}
-    # A repository variable holding a JSON label list (for example
-    # ["self-hosted","linux","x64"]) moves this job to a self-hosted runner;
-    # without it the job stays on the GitHub-hosted image. Manual runs and main cache warming never run untrusted fork code.
-    runs-on: ${{ inputs.single_worker && 'ubuntu-24.04' || inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || vars.ZLINK_CPP_LINUX_RUNNER && fromJSON(vars.ZLINK_CPP_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    # The runner with this label takes one job at a time and keeps compiler outputs on its disk. The nightly run
+    # (single_worker) and other repositories use the GitHub-hosted image, and skip_tests has its own variable. The measurement runner has the same label
+    # and is kept stopped by a hold file. Manual runs and main cache warming never run untrusted fork code.
+    runs-on: ${{ inputs.single_worker && 'ubuntu-24.04' || inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || github.repository == 'zlinksystems/zlink' && fromJSON('["self-hosted","linux","x64","zlink-ws"]') || 'ubuntu-24.04' }}
     steps:
-      # GitHub-hosted runners have 4 cores and 16 GB. The largest Framework test
-      # translation units take up to about 5.6 GB each, so the self-hosted value
-      # runs a hosted runner out of memory and GitHub loses the runner (#5177).
+      # GitHub-hosted runners have 4 cores and 16 GB. Four compiles at a time were no
+      # faster there than two, and the self-hosted value once ran a hosted runner out
+      # of memory, so GitHub lost the runner (#5177).
       # A self-hosted machine also runs other work; its earlyoom killed cc1plus
-      # when the job's -j did not fit the memory left (ws2, 12-11). Cap the
-      # self-hosted value at one compile per 3 GiB available when the job starts.
+      # when the job's -j did not fit the memory left. The largest translation unit
+      # takes about 3.3 GiB. Cap the self-hosted value at one compile per 3 GiB
+      # available when the job starts.
       - name: Choose build parallelism for this runner
         shell: bash
         run: |
@@ -296,6 +299,17 @@ jobs:
           port="$((4300 + $(printf %s "${RUNNER_NAME}" | cksum | cut -d' ' -f1) % 1000))"
           echo "SCCACHE_SERVER_PORT=${port}" >> "${GITHUB_ENV}"
 
+      # A self-hosted machine keeps every run's compiler outputs on its own disk, outside
+      # the checkout that actions/checkout cleans. Branch runs and failed runs keep theirs
+      # too, and the machine's runners share them. Hosted runners use the GitHub cache below.
+      - name: Keep compiler outputs on this machine's disk
+        if: ${{ !inputs.skip_tests && runner.environment == 'self-hosted' }}
+        run: |
+          set -euo pipefail
+          dir="${HOME}/.cache/zlink/ci-sccache"
+          mkdir -p "${dir}"
+          { echo "SCCACHE_DIR=${dir}"; echo "SCCACHE_CACHE_SIZE=10G"; } | tee -a "${GITHUB_ENV}"
+
       # The cache key hashes absolute paths. A version bump moves the checkout packages'
       # install/<package>/<version> roots, and every translation unit that includes their
       # headers then misses even when the headers are unchanged (#6699, sccache 0.19:
@@ -324,7 +338,7 @@ jobs:
         run: bash scripts/ci/setup-sccache.sh
 
       - name: Cache Framework C++ compiler outputs
-        if: ${{ !inputs.skip_tests }}
+        if: ${{ !inputs.skip_tests && runner.environment == 'github-hosted' }}
         uses: ./.github/actions/main-cache
         with:
           path: ${{ env.SCCACHE_DIR }}
@@ -493,7 +507,7 @@ jobs:
     name: win-x64 / Framework C++ unit and contract tests
     # Windows runs on schedule, manual and release runs; PR verification checks (queue_checks_only) use Linux only.
     if: ${{ !inputs.skip_tests && !inputs.single_worker && !inputs.queue_checks_only }}
-    # Same rule as the Linux job, with its own variable.
+    # A repository variable (a JSON label list) can name a self-hosted runner.
     runs-on: ${{ vars.ZLINK_CPP_WINDOWS_RUNNER && fromJSON(vars.ZLINK_CPP_WINDOWS_RUNNER) || 'windows-2022' }}
     env:
       VCPKG_INSTALLED_DIR: ${{ github.workspace }}\.cache\framework-cpp\vcpkg-installed
@@ -723,7 +737,7 @@ jobs:
           ctest `
             --test-dir $env:FRAMEWORK_CPP_BUILD_DIR `
             -C Release `
-            --output-on-failure `
+            --output-on-failure --no-tests=error `
             @selection
           if ($LASTEXITCODE -ne 0) {
             throw "Framework C++ tests failed with exit code $LASTEXITCODE"
@@ -740,7 +754,7 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-  # Every main run saves its compiler outputs under a key of its own and a restore reads only the
+  # A main job on a GitHub-hosted runner saves its compiler outputs under a key of its own and a restore reads only the
   # newest, so the older ones just use up the repository cache limit. This deletes them after both
   # jobs have saved. The vcpkg keys are not listed: they change only with the manifest or the
   # runner image, and an older one is restored again while two image versions are in use.

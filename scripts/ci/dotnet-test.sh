@@ -14,9 +14,10 @@ parts="${5:-1}"
 results="${RUNNER_TEMP:-/tmp}/zlink-test-results/$(basename "${project%.csproj}")-${configuration}-${framework}"
 rm -rf "$results"; mkdir -p "$results"
 
-runsettings_args=()
+# A filter that matches no test otherwise exits 0, so a renamed trait would empty a step unnoticed.
+runsettings_args=(-- RunConfiguration.TreatNoTestsAsError=true)
 if [[ "${ZLINK_SINGLE_WORKER:-false}" == "true" ]]; then
-  runsettings_args=(-- RunConfiguration.MaxCpuCount=1 xUnit.ParallelizeTestCollections=false)
+  runsettings_args+=(RunConfiguration.MaxCpuCount=1 xUnit.ParallelizeTestCollections=false)
 fi
 
 run_tests() {
@@ -28,7 +29,7 @@ run_tests() {
     --logger "trx;LogFileName=test.trx" --results-directory "$results" \
     --blame-hang --blame-hang-timeout 10m --blame-hang-dump-type full \
     ${filter_args[@]+"${filter_args[@]}"} \
-    ${runsettings_args[@]+"${runsettings_args[@]}"}
+    "${runsettings_args[@]}"
 }
 
 if [[ "$parts" -le 1 || "${ZLINK_SINGLE_WORKER:-false}" == "true" ]]; then
