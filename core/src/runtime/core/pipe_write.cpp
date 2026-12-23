@@ -58,6 +58,30 @@ using zlink::pipe_detail::head_reclassify_idle;
 using zlink::pipe_detail::head_reclassify_queued;
 using zlink::pipe_detail::pipe_debug_log;
 
+inline void zlink::pipe_t::commit_outbound_message_unlocked (uint64_t bytes_written_,
+                                                             uint64_t message_bytes_,
+                                                             bool counts_message_)
+{
+    const uint64_t msgs_written = _msgs_written.load (std::memory_order_acquire);
+    publish_outbound_ledger_unlocked (
+      counts_message_ ? msgs_written + 1 : msgs_written,
+      UINT64_MAX - bytes_written_ < message_bytes_ ? UINT64_MAX : bytes_written_ + message_bytes_);
+    _out_complete_record_pending = true;
+}
+
+inline void zlink::pipe_t::observe_write_commit (bool more_)
+{
+#ifdef ZLINK_BUILD_TESTS
+    const pipe_write_commit_test_hook_fn commit_hook =
+      pipe_write_commit_test_hook.load (std::memory_order_acquire);
+    if (commit_hook)
+        commit_hook (this, more_,
+                     pipe_write_commit_test_hook_userdata.load (std::memory_order_acquire));
+#else
+    LIBZLINK_UNUSED (more_);
+#endif
+}
+
 zlink::pipe_message_admission_t zlink::pipe_t::admit_owner_message_start ()
 {
     pipe_message_admission_t admission;
@@ -910,8 +934,6 @@ bool zlink::pipe_t::try_write_complete_record_and_flush (
     if (!parts_ || part_count_ < 2)
         return false;
 
-    const uint64_t max_message_bytes =
-      _max_message_bytes.load (std::memory_order_acquire);
     if (unlikely (!write_state_ready_unlocked (NULL))
         || _registry_accounting || _conflate || !_out_pipe
         || _out_incomplete_bytes != 0
@@ -932,32 +954,47 @@ bool zlink::pipe_t::try_write_complete_record_and_flush (
             return false;
 
         const uint64_t frame_bytes = frame_accounted_bytes (&part);
-        const uint64_t part_payload = static_cast<uint64_t> (part.size ());
-        if (frame_bytes == UINT64_MAX
-            || UINT64_MAX - record_bytes < frame_bytes
-            || UINT64_MAX - payload_bytes < part_payload)
+        if (frame_bytes == UINT64_MAX || UINT64_MAX - record_bytes < frame_bytes)
             return false;
         record_bytes += frame_bytes;
-        payload_bytes += part_payload;
+        // A frame charge includes its payload, so the check above also bounds
+        // this sum.
+        payload_bytes += static_cast<uint64_t> (part.size ());
     }
 
-    // This subset deliberately excludes the empty-pipe oversize exception.
-    // The generic path owns incremental HWM refusal, waiter publication, and
-    // retry/rollback whenever the whole record is not already admissible.
-    if ((max_message_bytes != 0 && payload_bytes > max_message_bytes)
-        || !can_commit_bytes_with_peer_snapshot_unlocked (
-          record_bytes, payload_bytes, false, &max_message_bytes))
+    // This is the record's only admission decision. It deliberately excludes
+    // the empty-pipe oversize exception: the generic path owns incremental HWM
+    // refusal, waiter publication, and retry/rollback whenever the whole
+    // record is not already admissible. A multipart record always samples the
+    // reader's published credit, so pending snapshots of this pipe stay as
+    // recent as its last record.
+    refresh_peer_credit_snapshot_unlocked ();
+    if (!can_commit_bytes_unlocked (record_bytes, payload_bytes, false))
         return false;
 
-    for (size_t i = 0; i != part_count_; ++i) {
-        const bool written =
-          write_message_unlocked (&parts_[i], pipe_write_unchecked, NULL,
-                                  &max_message_bytes);
-        zlink_assert (written);
-        LIBZLINK_UNUSED (written);
-    }
+    write_admitted_record_unlocked (parts_, part_count_, record_bytes);
     flush_unlocked ();
     return true;
+}
+
+void zlink::pipe_t::write_admitted_record_unlocked (const msg_t *parts_,
+                                                    size_t part_count_,
+                                                    uint64_t record_bytes_)
+{
+    // The caller admitted the whole record in this owner turn. Nothing below
+    // can refuse a part, so there is no prefix to roll back, and a later HWM
+    // or maximum-size change applies from the next record.
+    zlink_assert (_out_incomplete_bytes == 0 && part_count_ != 0);
+
+    const size_t final_index = part_count_ - 1;
+    for (size_t i = 0; i != final_index; ++i) {
+        _out_pipe->write (parts_[i], true);
+        observe_write_commit (true);
+    }
+    _out_pipe->write (parts_[final_index], false);
+    commit_outbound_message_unlocked (_bytes_written.load (std::memory_order_acquire),
+                                      record_bytes_, true);
+    observe_write_commit (false);
 }
 
 bool zlink::pipe_t::write_no_recursive_hwm_check (
@@ -1055,18 +1092,8 @@ bool zlink::pipe_t::write_single_message_and_flush_no_recursive_hwm_check (
         if (hwm > 0 && in_flight == 0 && frame_bytes > hwm) {
             record_oversize_message_admission (frame_bytes);
         }
-        const uint64_t msgs_written =
-          _msgs_written.load (std::memory_order_acquire);
-        const uint64_t new_bytes_written =
-          UINT64_MAX - bytes_written < frame_bytes
-            ? UINT64_MAX
-            : bytes_written + frame_bytes;
-        uint64_t new_msgs_written = msgs_written;
-        if (!msg_->is_routing_id () && !msg_->is_credential ())
-            ++new_msgs_written;
-        publish_outbound_ledger_unlocked (new_msgs_written,
-                                          new_bytes_written);
-        _out_complete_record_pending = true;
+        commit_outbound_message_unlocked (bytes_written, frame_bytes,
+                                          !msg_->is_routing_id () && !msg_->is_credential ());
         if (admission_out_)
             *admission_out_ = pipe_message_admission_ready;
         flush_unlocked ();
@@ -1220,15 +1247,11 @@ void zlink::pipe_t::set_max_message_bytes (uint64_t max_message_bytes_)
 
 bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
                                             pipe_write_mode_t write_mode_,
-                                            pipe_message_admission_t *admission_out_,
-                                            const uint64_t *max_message_bytes_snapshot_)
+                                            pipe_message_admission_t *admission_out_)
 {
     if (admission_out_)
         *admission_out_ = pipe_message_admission_invalid;
-    const uint64_t max_message_bytes = max_message_bytes_snapshot_
-                                         ? *max_message_bytes_snapshot_
-                                         : _max_message_bytes.load (
-                                             std::memory_order_acquire);
+    const uint64_t max_message_bytes = _max_message_bytes.load (std::memory_order_acquire);
     const uint64_t hwm = _out_planned_hwm->load (std::memory_order_acquire);
     const uint64_t incomplete_before = _out_incomplete_bytes;
     const uint64_t payload_before = _out_incomplete_payload_bytes;
@@ -1342,23 +1365,15 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
                     || in_flight + message_bytes > hwm))) {
             record_oversize_message_admission (message_bytes);
         }
-        uint64_t new_msgs_written =
-          _msgs_written.load (std::memory_order_acquire);
-        const uint64_t retained_bytes =
-          _bytes_written.load (std::memory_order_acquire);
-        const uint64_t new_bytes_written =
-          UINT64_MAX - retained_bytes < message_bytes
-            ? UINT64_MAX : retained_bytes + message_bytes;
-        if (!msg_->is_routing_id () && !msg_->is_credential ())
-            ++new_msgs_written;
         _out_incomplete_bytes = 0;
         _out_incomplete_payload_bytes = 0;
         _out_multipart_started_empty = false;
         if (incomplete_before != 0)
             publish_outbound_provisional_unlocked ();
-        publish_outbound_ledger_unlocked (new_msgs_written,
-                                          new_bytes_written);
-        _out_complete_record_pending = true;
+        // Publishing a conflated frame can lower the total read above.
+        commit_outbound_message_unlocked (_bytes_written.load (std::memory_order_acquire),
+                                          message_bytes,
+                                          !msg_->is_routing_id () && !msg_->is_credential ());
         //  The message the owner started is now committed, so the next one
         //  faces the remote flow state again.
         _out_owner_message_started = false;
@@ -1368,14 +1383,7 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
     }
     if (admission_out_)
         *admission_out_ = pipe_message_admission_ready;
-#ifdef ZLINK_BUILD_TESTS
-    const pipe_write_commit_test_hook_fn commit_hook =
-      pipe_write_commit_test_hook.load (std::memory_order_acquire);
-    if (commit_hook)
-        commit_hook (
-          this, more,
-          pipe_write_commit_test_hook_userdata.load (std::memory_order_acquire));
-#endif
+    observe_write_commit (more);
     return true;
 }
 

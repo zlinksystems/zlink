@@ -12,6 +12,14 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+### Fixed
+
+- A ROUTER or DEALER receive that already holds the first part of a complete record now returns the whole record even when its connection ends during the call (#56).
+
+### Changed
+
+- Multipart records are admitted, accounted, and read once per record instead of once per part (#56).
+
 ## [1.33.0]
 
 ### Fixed
