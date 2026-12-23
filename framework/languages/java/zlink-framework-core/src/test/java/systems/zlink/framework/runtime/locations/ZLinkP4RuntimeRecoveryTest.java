@@ -740,46 +740,6 @@ final class ZLinkP4RuntimeRecoveryTest {
         }
     }
 
-    @org.junit.jupiter.api.Test
-    void outageRecoveryResumesTheSameExecutionOnlyAfterDescriptorAndPreserveConfirmation() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var applied = new java.util.concurrent.atomic.AtomicInteger();
-                var execution = f.bind("preserved", disposed, applied);
-                String key = ZLinkAuthorityKeyCodec.spot("preserved");
-                var original = f.f.read(key);
-                f.outage();
-                f.at(35, 0);
-                f.publication = new CompletableFuture<>();
-                var cas = new CompletableFuture<ZLinkAuthorityWriteResult>();
-                f.heldWrites.put(key, cas);
-                var recovery = f.runtime.renewOwnerLeaseOnce();
-                var stored = f.awaitSubmitted(key);
-                assertTrue(execution.paused());
-                assertEquals(
-                        systems.zlink.framework.errors.ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                        assertThrows(ZLinkFrameworkException.class, () -> execution.check(true))
-                                .kind());
-                assertEquals(0, applied.get());
-                f.publication.complete(null);
-                assertTrue(execution.paused());
-                assertEquals(0, applied.get());
-                cas.complete(stored);
-                assertTrue(await(recovery));
-                assertEquals(1, applied.get());
-                assertEquals(0, disposed.get());
-                assertFalse(execution.paused());
-                execution.check(true);
-                var current = f.f.read(key);
-                assertTrue(original.sameIncarnation(current));
-                assertEquals(
-                        f.runtime.currentOwnerToken().leaseGeneration(),
-                        current.ownerLeaseGeneration());
-            }
-        }
-    }
-
     @RepeatedTest(100)
     void sameToken() {
         for (boolean p : new boolean[] {false, true}) sameToken(p);
@@ -841,6 +801,7 @@ final class ZLinkP4RuntimeRecoveryTest {
             var a = f.bind("a", disposed, appliedA);
             var b = f.bind("b", disposed, appliedB);
             String key = ZLinkAuthorityKeyCodec.spot("a");
+            var original = f.f.read(key);
             f.heldWrites.put(key, new CompletableFuture<>());
             f.outage();
             f.at(35, 0);
@@ -848,19 +809,30 @@ final class ZLinkP4RuntimeRecoveryTest {
             var renewal = f.runtime.renewOwnerLeaseOnce();
             f.awaitWrites(2);
             assertEquals(2, f.writes);
-            assertThrows(ZLinkFrameworkException.class, () -> a.check(true));
+            assertTrue(a.paused());
+            assertEquals(
+                    systems.zlink.framework.errors.ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                    assertThrows(ZLinkFrameworkException.class, () -> a.check(true)).kind());
             assertThrows(ZLinkFrameworkException.class, () -> b.check(true));
             assertEquals(0, appliedB.get(), "CAS without descriptor confirmation cannot reopen");
             f.publication.complete(null);
             f.awaitCondition("b to resume", () -> appliedB.get() == 1 && !b.paused());
             b.check(true);
+            assertTrue(a.paused());
             assertThrows(ZLinkFrameworkException.class, () -> a.check(true));
+            assertEquals(0, appliedA.get(), "an unconfirmed CAS cannot reopen");
             f.heldWrites.get(key).complete(f.awaitSubmitted(key));
             assertTrue(await(renewal));
+            assertFalse(a.paused());
             a.check(true);
             assertEquals(1, appliedA.get());
             assertEquals(1, appliedB.get());
             assertEquals(0, disposed.get());
+            var current = f.f.read(key);
+            assertTrue(original.sameIncarnation(current));
+            assertEquals(
+                    f.runtime.currentOwnerToken().leaseGeneration(),
+                    current.ownerLeaseGeneration());
         }
     }
 
