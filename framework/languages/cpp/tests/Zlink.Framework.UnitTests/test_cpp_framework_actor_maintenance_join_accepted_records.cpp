@@ -3,7 +3,7 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_native_fixture.hpp"
-#include "../support/actor_maintenance_join_host_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -50,7 +50,8 @@ TEST (NativeIntake, OrdinarySpotDoesNotMaterializeRelocationRecord)
     const auto registration =
       fw::detail::mesh_node_runtime_t::registrations (host.app.advanced ().zlink ()).front ();
     auto node = fw::detail::spot_node_runtime_t (registration->spot_state).native_node ();
-    const auto counts = fw::runtime::host::public_host_runtime_test_access_t::spot_records (*node);
+    const auto counts =
+      fw::runtime::host::public_host_runtime_test_access_t::accepted_records (*node);
     EXPECT_EQ (counts[0], 0u) << "frozen record before seal";
     EXPECT_EQ (counts[1], 0u) << "summary before seal";
     EXPECT_EQ (counts[2], 0u) << "raw pending registrations before seal";
@@ -65,7 +66,7 @@ TEST (NativeIntake, OrdinarySpotDoesNotMaterializeRelocationRecord)
     EXPECT_EQ (barrier.value ().value, 3);
     EXPECT_EQ (observation->handled, (std::vector<int>{1, 2, 3}));
     const auto completed =
-      fw::runtime::host::public_host_runtime_test_access_t::spot_records (*node);
+      fw::runtime::host::public_host_runtime_test_access_t::accepted_records (*node);
     EXPECT_EQ (completed[2], 0u) << "raw pending registrations on ordinary terminal";
 }
 

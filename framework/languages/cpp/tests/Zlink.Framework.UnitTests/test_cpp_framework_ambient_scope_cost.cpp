@@ -133,7 +133,7 @@ void verify_previous_value_cost ()
 }
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     // Asynchronous completions require a live owner (#1867); it exists before any
     // allocation is measured.

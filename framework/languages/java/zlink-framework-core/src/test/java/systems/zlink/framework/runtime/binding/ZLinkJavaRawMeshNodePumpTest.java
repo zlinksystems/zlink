@@ -137,7 +137,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                 var port = new ZLinkJavaRawServicePort(context);
                 var peerPort = new ZLinkJavaRawServicePort(context);
                 var router = port.openRouter(localRid);
-                var peer = peerPort.openRouter(peerRid)) {
+                var peer = peerPort.openRouter(peerRid, true)) {
             String endpoint = "inproc://crossed-hello-" + UUID.randomUUID();
             peer.bind(endpoint);
             router.connect(endpoint);
@@ -1023,7 +1023,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                                         admitted)
                                 .toCompletableFuture();
             }
-            sourcePort.waitForReadable(source, Duration.ofMillis(100));
+            if (!admitted.isDone()) sourcePort.waitForReadable(source, Duration.ofMillis(100));
             CompletableFuture.anyOf(admitted, result).get(5, TimeUnit.SECONDS);
             assertTrue(admitted.isDone(), "native request must be admitted");
             return result;
@@ -1136,7 +1136,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
 
         void assertReply(CompletableFuture<List<byte[]>> result, long correlation)
                 throws Exception {
-            sourcePort.waitForReadable(source, Duration.ofMillis(100));
+            if (!result.isDone()) sourcePort.waitForReadable(source, Duration.ofMillis(100));
             var frames = result.get(5, TimeUnit.SECONDS);
             assertEquals(1, frames.size());
             var ranges = ZLinkServiceM6AWireCodec.serviceBytes(frames);
@@ -1226,7 +1226,8 @@ final class ZLinkJavaRawMeshNodePumpTest {
             assertEquals(3, fixture.claims.get());
             assertEquals(1, publications.get());
             for (var request : requests) {
-                fixture.sourcePort.waitForReadable(fixture.source, Duration.ofMillis(100));
+                if (!request.isDone())
+                    fixture.sourcePort.waitForReadable(fixture.source, Duration.ofMillis(100));
                 try {
                     request.get(2, TimeUnit.SECONDS);
                 } catch (ExecutionException terminal) {
@@ -1315,7 +1316,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                 var port = new ZLinkJavaRawServicePort(context);
                 var peerPort = new ZLinkJavaRawServicePort(context);
                 var router = port.openRouter(localRid, true);
-                var peer = peerPort.openRouter(peerRid);
+                var peer = peerPort.openRouter(peerRid, true);
                 var node =
                         new ZLinkJavaRawMeshNode(
                                 "rotation",
@@ -1392,7 +1393,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                 var port = new ZLinkJavaRawServicePort(context);
                 var peerPort = new ZLinkJavaRawServicePort(context);
                 var router = port.openRouter(localRid, true);
-                var peer = peerPort.openRouter(peerRid);
+                var peer = peerPort.openRouter(peerRid, true);
                 var worker = Executors.newVirtualThreadPerTaskExecutor()) {
             String endpoint = "inproc://management-turn-" + UUID.randomUUID();
             peer.bind(endpoint);

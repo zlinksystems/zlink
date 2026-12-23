@@ -236,8 +236,8 @@ jobs:
   # (`uses: ./...`)도 checkout이 있어야 참조할 수 있으므로 쓰지 않고 전부 inline이다.
   #
   # #655를 신고한 네 언어 worker(framework-{cpp,dotnet,node,java}/655-standalone-zips)는
-  # 모두 병합됐다. 현재 남은 `continue-on-error: true`의 사유는 Windows
-  # Redis(Memurai) 설치·실행이 아직 실제 Actions에서 검증되지 않은 하나뿐이다.
+  # 모두 병합됐다. README에 해당 platform 블록이 없는 절은 단계를 두지 않는다 —
+  # `run_readme_step.sh`는 블록이 없으면 실패한다.
   # ---------------------------------------------------------------------------
 
   engine-server-linux:
@@ -402,10 +402,6 @@ jobs:
         working-directory: examples/zlink-dotnet-examples/quickstart
         run: dotnet build
 
-      - name: Tutorial install (README's own 내려받기와 설치/linux block)
-        working-directory: examples/zlink-dotnet-examples/tutorial
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" linux
-
       - name: Tutorial build (README's own 빌드/linux block)
         working-directory: examples/zlink-dotnet-examples/tutorial
         run: bash ../../run_readme_step.sh README.ko.md 빌드 linux
@@ -447,10 +443,6 @@ jobs:
       - name: Samples root solution build (Samples.sln)
         working-directory: examples/zlink-dotnet-examples/samples
         run: dotnet build Samples.sln
-
-      - name: Sample install (README's own 내려받기와 설치/linux block)
-        working-directory: examples/zlink-dotnet-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" linux
 
       - name: Sample build (README's own 빌드/linux block)
         working-directory: examples/zlink-dotnet-examples/samples
@@ -494,11 +486,6 @@ jobs:
         with:
           python-version: '3.x'
 
-      - name: Tutorial install (README's own 내려받기와 설치/windows block)
-        working-directory: examples/zlink-dotnet-examples/tutorial
-        shell: bash
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" windows
-
       - name: Tutorial build (README's own 빌드/windows block)
         working-directory: examples/zlink-dotnet-examples/tutorial
         shell: bash
@@ -515,17 +502,13 @@ jobs:
       # a real Redis on 6379 and neither has an "external endpoint" override
       # (framework/** is out of this PR's scope, so we cannot add one here).
       # Memurai is a Windows-native, Redis-protocol-compatible server that
-      # satisfies that without touching the framework. UNVERIFIED end-to-end
-      # in a real Actions run yet — hence continue-on-error below. If this
-      # step itself fails, the two steps that depend on it are skipped rather
-      # than reported as a red framework/sample defect.
+      # satisfies that without touching the framework. If its install fails, the
+      # job fails: skipping the steps that need it would report a pass for a
+      # tutorial that never ran.
       - name: Install a Windows-native Redis-compatible server (Memurai)
-        id: memurai
-        continue-on-error: true
         run: choco install memurai-developer -y --no-progress
 
       - name: Wait for the Redis-compatible server on 6379
-        if: steps.memurai.outcome == 'success'
         shell: pwsh
         run: |
           $svc = Get-Service -Name Memurai -ErrorAction SilentlyContinue
@@ -538,13 +521,11 @@ jobs:
           Write-Host "127.0.0.1:6379 accepts connections"
 
       - name: Tutorial run (README's own 실행/windows block)
-        if: steps.memurai.outcome == 'success'
         working-directory: examples/zlink-dotnet-examples/tutorial
         shell: pwsh
         run: bash ../../run_readme_step.sh README.ko.md 실행 windows
 
       - name: Tutorial verify (README's own 검증/windows block)
-        if: steps.memurai.outcome == 'success'
         working-directory: examples/zlink-dotnet-examples/tutorial
         shell: bash
         run: bash ../../run_readme_step.sh README.ko.md 검증 windows
@@ -563,21 +544,14 @@ jobs:
         working-directory: examples/zlink-dotnet-examples/tutorial
         shell: bash
         run: bash ../../run_readme_step.sh README.ko.md 종료 windows
-      - name: Sample install (README's own 내려받기와 설치/windows block)
-        if: steps.memurai.outcome == 'success'
-        working-directory: examples/zlink-dotnet-examples/samples
-        shell: bash
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" windows
-
       - name: Sample build (README's own 빌드/windows block)
-        if: steps.memurai.outcome == 'success'
         working-directory: examples/zlink-dotnet-examples/samples
         shell: bash
         run: bash ../../run_readme_step.sh README.ko.md 빌드 windows
 
       # Sample runners create their own Redis as a Linux Docker container; GitHub-hosted
       # windows-2022 runners run Windows containers only (see the Memurai note above), so the
-      # Windows sample cells are verified locally, not here. Install and build still run.
+      # Windows sample cells are verified locally, not here. The build still runs.
       - name: Sample run (README's own 실행/windows block)
         if: false
         working-directory: examples/zlink-dotnet-examples/samples
@@ -586,7 +560,7 @@ jobs:
 
       # Sample runners create their own Redis as a Linux Docker container; GitHub-hosted
       # windows-2022 runners run Windows containers only (see the Memurai note above), so the
-      # Windows sample cells are verified locally, not here. Install and build still run.
+      # Windows sample cells are verified locally, not here. The build still runs.
       - name: Sample verify (README's own 검증/windows block)
         if: false
         working-directory: examples/zlink-dotnet-examples/samples
@@ -657,17 +631,9 @@ jobs:
         working-directory: examples/zlink-node-examples/samples
         run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" linux
 
-      - name: Sample build (README's own 빌드/linux block)
-        working-directory: examples/zlink-node-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md 빌드 linux
-
       - name: Sample run (README's own 실행/linux block)
         working-directory: examples/zlink-node-examples/samples
         run: bash ../../run_readme_step.sh README.ko.md 실행 linux
-
-      - name: Sample verify (README's own 검증/linux block)
-        working-directory: examples/zlink-node-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md 검증 linux
 
   godot-linux:
     name: Godot / ubuntu-24.04 (no checkout)
@@ -845,10 +811,6 @@ jobs:
         working-directory: examples/zlink-${{ matrix.lang }}-examples/quickstart
         run: bash ../../run_readme_step.sh README.ko.md 빌드 linux
 
-      - name: Tutorial install (README's own 내려받기와 설치/linux block)
-        working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" linux
-
       - name: Tutorial build (README's own 빌드/linux block)
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
         run: bash ../../run_readme_step.sh README.ko.md 빌드 linux
@@ -887,10 +849,6 @@ jobs:
               zlink-redis-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-[0-9]*) docker rm -f "${redis_name}" 2>/dev/null || true ;;
             esac
           fi
-      - name: Sample install (README's own 내려받기와 설치/linux block)
-        working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" linux
-
       - name: Sample build (README's own 빌드/linux block)
         working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
         run: bash ../../run_readme_step.sh README.ko.md 빌드 linux
@@ -904,10 +862,6 @@ jobs:
           ZLINK_SAMPLE_KEEP_RUN_DIR: '1'
           TMPDIR: ${{ github.workspace }}/sample-run
         run: bash ../../run_readme_step.sh README.ko.md 실행 linux
-
-      - name: Sample verify (README's own 검증/linux block)
-        working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md 검증 linux
 
       - name: Upload sample run directory on failure
         if: failure()
@@ -953,25 +907,17 @@ jobs:
         with:
           python-version: '3.x'
 
-      - name: Tutorial install (README's own 내려받기와 설치/windows block)
-        working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
-        shell: bash
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" windows
-
       - name: Tutorial build (README's own 빌드/windows block)
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
         shell: bash
         run: bash ../../run_readme_step.sh README.ko.md 빌드 windows
 
       # See the dotnet/windows-2022 job for why Docker Redis is unavailable
-      # here and why Memurai substitutes for it. Same caveat: unverified.
+      # here and why Memurai substitutes for it.
       - name: Install a Windows-native Redis-compatible server (Memurai)
-        id: memurai
-        continue-on-error: true
         run: choco install memurai-developer -y --no-progress
 
       - name: Wait for the Redis-compatible server on 6379
-        if: steps.memurai.outcome == 'success'
         shell: pwsh
         run: |
           $svc = Get-Service -Name Memurai -ErrorAction SilentlyContinue
@@ -984,13 +930,11 @@ jobs:
           Write-Host "127.0.0.1:6379 accepts connections"
 
       - name: Tutorial run (README's own 실행/windows block)
-        if: steps.memurai.outcome == 'success'
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
         shell: bash
         run: bash ../../run_readme_step.sh README.ko.md 실행 windows
 
       - name: Tutorial verify (README's own 검증/windows block)
-        if: steps.memurai.outcome == 'success'
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
         shell: bash
         run: bash ../../run_readme_step.sh README.ko.md 검증 windows
@@ -1009,26 +953,18 @@ jobs:
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
         shell: bash
         run: bash ../../run_readme_step.sh README.ko.md 종료 windows
-      - name: Sample install (README's own 내려받기와 설치/windows block)
-        if: steps.memurai.outcome == 'success'
-        working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
-        shell: bash
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" windows
-
       - name: Sample build (README's own 빌드/windows block)
-        if: steps.memurai.outcome == 'success'
         working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
         shell: bash
         run: bash ../../run_readme_step.sh README.ko.md 빌드 windows
 
       - name: Prepare sample run artifact directory
-        if: steps.memurai.outcome == 'success'
         shell: pwsh
         run: New-Item -ItemType Directory -Force -Path sample-run | Out-Null
 
       # Sample runners create their own Redis as a Linux Docker container; GitHub-hosted
       # windows-2022 runners run Windows containers only (see the Memurai note above), so the
-      # Windows sample cells are verified locally, not here. Install and build still run.
+      # Windows sample cells are verified locally, not here. The build still runs.
       - name: Sample run (README's own 실행/windows block)
         if: false
         working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
@@ -1038,15 +974,6 @@ jobs:
           TEMP: ${{ github.workspace }}\sample-run
           TMP: ${{ github.workspace }}\sample-run
         run: bash ../../run_readme_step.sh README.ko.md 실행 windows
-
-      # Sample runners create their own Redis as a Linux Docker container; GitHub-hosted
-      # windows-2022 runners run Windows containers only (see the Memurai note above), so the
-      # Windows sample cells are verified locally, not here. Install and build still run.
-      - name: Sample verify (README's own 검증/windows block)
-        if: false
-        working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
-        shell: bash
-        run: bash ../../run_readme_step.sh README.ko.md 검증 windows
 
       - name: Upload sample run directory on failure
         if: failure()
@@ -1085,10 +1012,6 @@ jobs:
           sudo apt-get install -y g++-13 cmake ninja-build git pkg-config curl
           echo "CC=gcc-13" >> "$GITHUB_ENV"
           echo "CXX=g++-13" >> "$GITHUB_ENV"
-      - name: Tutorial install (README's own 내려받기와 설치/linux block)
-        working-directory: examples/zlink-cpp-examples/tutorial
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" linux
-
       - name: Tutorial build (README's own 빌드/linux block)
         id: bootstrap
         working-directory: examples/zlink-cpp-examples/tutorial
@@ -1146,10 +1069,6 @@ jobs:
         if: always()
         working-directory: examples/zlink-cpp-examples/quickstart
         run: bash ../../run_readme_step.sh README.ko.md 종료 linux
-      - name: Sample install (README's own 내려받기와 설치/linux block)
-        working-directory: examples/zlink-cpp-examples/samples
-        run: bash ../../run_readme_step.sh README.ko.md "내려받기와 설치" linux
-
       - name: Sample build (README's own 빌드/linux block)
         working-directory: examples/zlink-cpp-examples/samples
         run: bash ../../run_readme_step.sh README.ko.md 빌드 linux

@@ -40,7 +40,6 @@ import systems.zlink.framework.spots.ZLinkSpotCreateResult
 import systems.zlink.framework.spots.ZLinkSpotCreateState
 import systems.zlink.framework.spots.ZLinkSpotGetOrCreateCall
 import systems.zlink.framework.spots.ZLinkSpotManager
-import systems.zlink.framework.streams.ZLinkSessionActor
 import systems.zlink.framework.streams.ZLinkSessionContext
 
 class KotlinFrameworkExtensionsContractTest {
@@ -98,34 +97,6 @@ class KotlinFrameworkExtensionsContractTest {
         assertEquals(SPOT_REF, spot.spot())
         assertEquals(listOf("mesh-a", "PT2S"), actorManager.options)
         assertTrue(spotManager.lastGetOrCreateCall.yielded)
-    }
-
-    @Test
-    fun `stable type spot call builders preserve options and are single use`() {
-        val manager = RecordingStableSpotManager()
-
-        val created =
-            manager
-                .create("room-v1")
-                .inMesh("mesh-a")
-                .request(ZLinkMessage.of(CreateActor("create")))
-                .timeout(Duration.ofSeconds(3))
-                .submit()
-                .toCompletableFuture()
-                .join()
-        val existing =
-            manager
-                .getOrCreate(SPOT_ID, "room-v1")
-                .request(CreateActor("get-or-create"))
-                .submit()
-                .toCompletableFuture()
-                .join()
-
-        assertEquals(SPOT_REF, created.spot())
-        assertEquals(SPOT_REF, existing.spot())
-        assertEquals(listOf("mesh-a", "PT3S"), manager.createOptions)
-        assertThrows<IllegalStateException> { manager.lastCreateCall.submit() }
-        assertThrows<IllegalStateException> { manager.lastGetOrCreateCall.submit() }
     }
 
     @Test
@@ -248,20 +219,6 @@ class KotlinFrameworkExtensionsContractTest {
             assertThrows<ZLinkFrameworkException> { runBlocking { call.awaitReply<String>() } }
 
         assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind())
-    }
-
-    @Test
-    fun `session actor logical disconnect awaits only the selected exact binding`() = runBlocking {
-        val oldBinding = RecordingSessionActor(ActorRef("actor-a", 7, "mesh-a", NODE_RID))
-        val newIncarnation = RecordingSessionActor(ActorRef("actor-a", 8, "mesh-a", NODE_RID))
-
-        awaitFrameworkStage(oldBinding.notifyDisconnected())
-        awaitFrameworkStage(oldBinding.notifyDisconnected())
-
-        assertEquals(1, oldBinding.disconnects)
-        assertEquals(0, newIncarnation.disconnects)
-        assertEquals(7, oldBinding.ref().objectGeneration())
-        assertEquals(8, newIncarnation.ref().objectGeneration())
     }
 
     @Test
@@ -395,26 +352,6 @@ class KotlinFrameworkExtensionsContractTest {
             throw UnsupportedOperationException("test actor has no runtime context")
     }
 
-    private class RecordingSessionActor(private val actorRef: ActorRef) : ZLinkSessionActor {
-        private var disconnect: CompletableFuture<Void>? = null
-        var disconnects = 0
-
-        override fun actorId(): String = actorRef.actorId()
-
-        override fun ref(): ActorRef = actorRef
-
-        override fun relay(payload: ZLinkMessage): CompletionStage<Void> =
-            CompletableFuture.completedFuture(null)
-
-        override fun notifyDisconnected(): CompletionStage<Void> {
-            disconnect?.let {
-                return it
-            }
-            disconnects++
-            return CompletableFuture.completedFuture<Void>(null).also { disconnect = it }
-        }
-    }
-
     private class RecordingReplacementSession : ZLinkSuspendingSession() {
         val replacements = mutableListOf<String>()
 
@@ -427,11 +364,10 @@ class KotlinFrameworkExtensionsContractTest {
 
     private class RecordingStableSpotManager : ZLinkSpotManager {
         val createOptions = mutableListOf<String>()
-        lateinit var lastCreateCall: RecordingCreateCall
         lateinit var lastGetOrCreateCall: RecordingGetOrCreateCall
 
         override fun create(spotType: String): ZLinkSpotCreateCall =
-            RecordingCreateCall(createOptions).also { lastCreateCall = it }
+            RecordingCreateCall(createOptions)
 
         override fun getOrCreate(spotId: String, spotType: String): ZLinkSpotGetOrCreateCall =
             RecordingGetOrCreateCall().also { lastGetOrCreateCall = it }

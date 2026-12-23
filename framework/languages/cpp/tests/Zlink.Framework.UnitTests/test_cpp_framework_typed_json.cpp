@@ -2,6 +2,7 @@
 #include <zlink/json.hpp>
 #include <zlink/framework.hpp>
 #include <zlink/framework/codecs/json_stream_connector.hpp>
+#include "../support/cpp_source_root.hpp"
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -80,7 +81,7 @@ template <> struct zlink::json::dto_traits<golden_dto>
 void verify_goldens ()
 {
     namespace p = zlink::detail::json_profile;
-    std::ifstream input (ZLINK_TYPED_JSON_GOLDEN_PATH);
+    std::ifstream input (zlink::framework::test::wire_golden ("framework-json-v1.json"));
     assert (input);
     const auto fixture = nlohmann::json::parse (input);
     for (const auto &item : fixture.at ("valid")) {
@@ -100,7 +101,8 @@ void verify_goldens ()
 void verify_required_presence ()
 {
     namespace p = zlink::detail::json_profile;
-    std::ifstream input (ZLINK_REQUIRED_PRESENCE_GOLDEN_PATH);
+    std::ifstream input (
+      zlink::framework::test::wire_golden ("framework-json-required-presence.txt"));
     assert (input);
     std::string line;
     while (std::getline (input, line)) {
@@ -371,7 +373,8 @@ void verify_byte_sequence_wire ()
     fw::serializer_registry_t registry;
     const auto serializer = registry.get<bytes_dto> ();
     assert (serializer.content_type () == "application/json");
-    std::ifstream goldens (ZLINK_TYPED_JSON_BYTES_GOLDEN_PATH);
+    std::ifstream goldens (zlink::framework::test::cpp_source_root ()
+                           / "tests/Zlink.Framework.UnitTests/typed_json_bytes_golden.jsonl");
     assert (goldens);
     for (const auto size : {0, 1, 2, 3, 127, 128, 1024, 4096}) {
         bytes_dto input;
@@ -524,7 +527,8 @@ template <> struct zlink::json::dto_traits<encode_nullable_dto>
 void verify_payload_contract ()
 {
     namespace p = zlink::detail::json_profile;
-    std::ifstream input (ZLINK_PAYLOAD_CONTRACT_PATH);
+    std::ifstream input (zlink::framework::test::repository_root ()
+                         / "framework/test/fixtures/typed-json-payload.tsv");
     assert (input);
     std::string line;
     int failures = 0;
@@ -727,7 +731,7 @@ void verify_string_encoding_parity ()
     }
 }
 
-int main ()
+int main (int, char **)
 {
     verify_string_encoding_parity ();
     verify_deep_nesting ();
@@ -790,4 +794,5 @@ int main ()
     assert (!p::try_encode (d));
     verify_sax_boundaries ();
     verify_float_bytes ();
+    return 0;
 }

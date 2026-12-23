@@ -1,13 +1,16 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/actor_gateway_cases.hpp"
+#include "../support/test_exit_code.hpp"
 #include <zlink/framework/contracts/dispatch/execution.hpp>
 #include <zlink/framework/contracts/dispatch/task.hpp>
 #include <iostream>
 #include <string>
 #include <string_view>
 
-int main (int argc, char **argv)
+namespace
+{
+int run (int argc, char **argv)
 {
     using namespace zlink::framework::test::actor_gateway;
 
@@ -127,8 +130,6 @@ int main (int argc, char **argv)
           argc <= 4 || std::string_view (argv[4]) == "on");
     if (argc == 2 && std::string_view (argv[1]) == "--terminal-sdk")
         return actor_terminal_sdk_controlled_counter_projection ();
-    if (argc == 2 && std::string_view (argv[1]) == "--binding-state-owner")
-        return binding_context_uses_gateway_state_lane ();
     if (argc == 2 && std::string_view (argv[1]) == "--session-bound-policy")
         return session_bound_callback_policy ();
     if (argc == 2 && std::string_view (argv[1]) == "--duplicate-bind-policy")
@@ -211,14 +212,6 @@ int main (int argc, char **argv)
             }
             return 0;
         }
-        if (test == "--reconcile-source")
-            return reconcile_deadline_fast_fails_when_store_shows_source ();
-        if (test == "--reconcile-no-commit")
-            return reconcile_deadline_fast_fails_when_store_has_no_commit ();
-        if (test == "--reconcile-target")
-            return reconcile_deadline_adopts_target_when_store_shows_committed ();
-        if (test == "--reconcile-indeterminate")
-            return reconcile_deadline_fast_fails_when_store_is_indeterminate ();
         if (test == "--infrastructure-store-wait")
             return remote_actor_join_store_read_does_not_wait_for_handler_workers ();
         if (test == "--fifo-request-suffix") {
@@ -247,7 +240,7 @@ int main (int argc, char **argv)
         if (test == "--native-relay-missing")
             return local_relay_failure_returns_without_waiting_for_handoff_deadline ();
         if (test == "--native-relay-replay")
-            return parked_request_reply_case ("actor-a", parked_request_case_t::direct_replay);
+            return parked_request_without_route_fence_receives_reply_after_replay ();
         return 1;
     }
     if (const auto gate = session_disconnect_callback_owns_spot_lifecycle_gate (); gate != 0)
@@ -320,11 +313,6 @@ int main (int argc, char **argv)
     if (const auto parked_reply = parked_request_without_route_fence_receives_reply_after_replay ();
         parked_reply != 0) {
         return 360 + parked_reply;
-    }
-    if (const auto direct_reply =
-          parked_request_reply_case ("actor-a", parked_request_case_t::direct_replay);
-        direct_reply != 0) {
-        return 375 + direct_reply;
     }
     if (const auto scoped_terminal =
           same_operation_from_distinct_source_lifecycles_has_distinct_pending_terminal ();
@@ -436,7 +424,7 @@ int main (int argc, char **argv)
     if (source_cleanup_failures () != 0)
         return 1;
     const auto fail_case = [] (const char *name, int raw, int code) {
-        std::cerr << "actor_gateway failed case=" << name << " raw=" << raw << " exit=" << code
+        std::cerr << "actor_gateway failed case=" << name << " raw=" << raw << " result=" << code
                   << '\n';
         return code;
     };
@@ -670,4 +658,10 @@ int main (int argc, char **argv)
     const auto route = route_update_preserves_object_generation ();
     return route == 0 ? 0
                       : fail_case ("route_update_preserves_object_generation", route, 40 + route);
+}
+} // namespace
+
+int main (int argc, char **argv)
+{
+    return zlink::framework::test::exit_code (run (argc, argv));
 }

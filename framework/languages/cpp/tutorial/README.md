@@ -237,9 +237,8 @@ Get-Content client.pid, server.pid | ForEach-Object {
   if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
 }
 Get-Job | Stop-Job -ErrorAction SilentlyContinue
-docker rm -f zlink-tutorial-redis 2>$null | Out-Null
 # Same as `|| true` in the Linux block: a failed removal does not fail shutdown.
-$global:LASTEXITCODE = 0
+docker rm -f zlink-tutorial-redis *>$null || $null
 ```
 
 ## Running from an IDE

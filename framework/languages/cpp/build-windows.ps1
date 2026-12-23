@@ -132,7 +132,6 @@ $ConfigureArguments = @(
     "-Dzlink_DIR=$CoreCMakeDir",
     "-DCMAKE_CXX_FLAGS=/EHsc /utf-8 /bigobj /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_WIN32_WINNT=0x0A00",
     "-DCMAKE_CXX_FLAGS_RELEASE=/Od /Ob1 /DNDEBUG",
-    "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /OPT:NOREF /OPT:NOICF",
     "-DZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT=$LocalPackageRoot",
     "-DZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX=$CorePrefix",
     "-DZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION=$CoreVersion",
@@ -143,6 +142,11 @@ $ConfigureArguments = @(
     "-DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=ON",
     "-DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=$InstallEnabled"
 ) + $ImportedConfigurationMaps
+if ($IncludeTests) {
+    # Without /DEBUG the linker folds equal functions and drops unused ones by default. For each of
+    # the 200 test programs, which nobody ships, that took half of the link.
+    $ConfigureArguments += "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /OPT:NOREF /OPT:NOICF"
+}
 Invoke-ZlinkCMake -FailureMessage "C++ Framework configure failed" -Arguments $ConfigureArguments
 
 if ($Target.Count -gt 0) {

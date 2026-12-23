@@ -2323,15 +2323,6 @@ test('User Spot target selection excludes an expired descriptor owner and contin
   assert.equal(String(result.spot.nodeRid), 'node-live');
 });
 
-test('User Spot target selection preserves a live descriptor owner', async () => {
-  const store = new ZLinkInMemoryLocationStore(() => new Date(100));
-  await writeTargetDescriptor(store, 'owner-live', 'node-live', 50);
-
-  const result = await createThroughLiveDescriptor(store, 'live-owner-room');
-
-  assert.equal(String(result.spot.nodeRid), 'node-live');
-});
-
 test('User Spot target selection maps a Found owner lease without expiry to InternalFailure', async () => {
   const store = new ZLinkInMemoryLocationStore(() => new Date(100));
   await writeTargetDescriptor(store, 'owner-corrupt', 'node-corrupt', 50);

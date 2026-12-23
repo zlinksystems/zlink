@@ -1,19 +1,19 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
+#include "../support/cpp_source_root.hpp"
 #include "../support/read_text_file.hpp"
 #include "../support/target_contract_gate.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <regex>
 #include <string>
+#include <utility>
 #include <vector>
-
-#ifndef ZLINK_FRAMEWORK_CPP_SOURCE_DIR
-#error "ZLINK_FRAMEWORK_CPP_SOURCE_DIR must be defined"
-#endif
 
 namespace
 {
@@ -151,16 +151,82 @@ std::vector<std::string> ungated_message_flow_calls (const std::filesystem::path
     return found;
 }
 
+// The product names each friend type that opens private state to tests, so two
+// test sources that define the same name break the one definition rule as soon
+// as one executable links both. The linker keeps either one without a warning.
+using test_access_definitions_t = std::map<std::string, std::vector<std::string>>;
+
+void collect_test_access_definitions (const std::string &text,
+                                      const std::string &path,
+                                      test_access_definitions_t &definitions)
+{
+    static const std::string suffix = "_test_access_t";
+    // A friend or forward declaration ends in ';' and matches neither pattern.
+    static const std::regex head (R"([ \t]*(?:struct|class)\s+(?:\w+::)*(\w+))");
+    static const std::regex body (R"(\s*(?:final\b\s*)?(?:\{|:[^:]))");
+    for (auto found = text.find (suffix); found != std::string::npos;
+         found = text.find (suffix, found + suffix.size ())) {
+        const auto name_end = found + suffix.size ();
+        const auto newline = text.rfind ('\n', found);
+        const auto line_start = newline == std::string::npos ? 0 : newline + 1;
+        const auto declaration = text.substr (line_start, name_end - line_start);
+        std::smatch name;
+        if (!std::regex_match (declaration, name, head)
+            || !std::regex_search (text.begin () + static_cast<std::ptrdiff_t> (name_end),
+                                   text.end (), body, std::regex_constants::match_continuous))
+            continue;
+        const auto line =
+          1 + std::count (text.begin (), text.begin () + static_cast<std::ptrdiff_t> (found), '\n');
+        definitions[name[1].str ()].push_back (path + ":" + std::to_string (line));
+    }
+}
+
+std::vector<std::string>
+repeated_test_access_definitions (const test_access_definitions_t &definitions)
+{
+    std::vector<std::string> repeated;
+    for (const auto &[name, sites] : definitions) {
+        if (sites.size () < 2)
+            continue;
+        auto message = name + " is defined " + std::to_string (sites.size ()) + " times:";
+        for (const auto &site : sites)
+            message += "\n  " + site;
+        repeated.push_back (std::move (message));
+    }
+    return repeated;
+}
+
+test_access_definitions_t test_access_definitions (const std::filesystem::path &root)
+{
+    test_access_definitions_t definitions;
+    for (auto entry = std::filesystem::recursive_directory_iterator (root);
+         entry != std::filesystem::recursive_directory_iterator (); ++entry) {
+        if (entry->is_directory ()) {
+            // Build trees and tool caches directly below the root hold no sources of ours.
+            const auto name = entry->path ().filename ().string ();
+            if (entry.depth () == 0 && (name.starts_with ("build") || name.starts_with (".")))
+                entry.disable_recursion_pending ();
+            continue;
+        }
+        const auto ext = entry->path ().extension ();
+        if (!entry->is_regular_file () || (ext != ".hpp" && ext != ".h" && ext != ".cpp"))
+            continue;
+        collect_test_access_definitions (read_text_file (entry->path ()), entry->path ().string (),
+                                         definitions);
+    }
+    return definitions;
+}
+
 using zlink::framework::tests::gate_t;
 
 } // namespace
 
 int main ()
 {
-    const std::filesystem::path root = ZLINK_FRAMEWORK_CPP_SOURCE_DIR;
+    const std::filesystem::path root = zlink::framework::test::cpp_source_root ();
     const auto include_root = root / "framework/include";
 
-    for (const auto &required : {include_root, root / "framework/src"}) {
+    for (const auto &required : {include_root, root / "framework/src", root / "tests"}) {
         if (!std::filesystem::exists (required)) {
             std::cerr << "source scan root is missing: " << required << '\n';
             return 1;
@@ -182,6 +248,30 @@ int main ()
                                                                "awaited-operand.cpp");
     gate.require (awaited_operand == std::vector<std::string>{"awaited-operand.cpp:2"},
                   "GCC-COAWAIT-01", "co_await inside a continued operand must be reported");
+
+    test_access_definitions_t access_sample;
+    collect_test_access_definitions ("struct sample_test_access_t;\n"
+                                     "    friend struct sample_test_access_t;\n"
+                                     "// struct sample_test_access_t {\n"
+                                     "sample_test_access_t::open (value);\n"
+                                     "struct sample_test_access_t\n{\n};\n",
+                                     "first.cpp", access_sample);
+    gate.require (access_sample
+                      == test_access_definitions_t{{"sample_test_access_t", {"first.cpp:5"}}}
+                    && repeated_test_access_definitions (access_sample).empty (),
+                  "CPP-TEST-ACCESS-01", "one definition among declarations must be accepted");
+    collect_test_access_definitions ("class sample_test_access_t final : base_t {};\n",
+                                     "second.hpp", access_sample);
+    gate.require (repeated_test_access_definitions (access_sample)
+                    == std::vector<std::string>{"sample_test_access_t is defined 2 times:"
+                                                "\n  first.cpp:5\n  second.hpp:1"},
+                  "CPP-TEST-ACCESS-01", "a second definition must be reported with both sites");
+
+    const auto access_definitions = test_access_definitions (root);
+    gate.require (!access_definitions.empty (), "CPP-TEST-ACCESS-01",
+                  "no test access definition found below " + root.string ());
+    for (const auto &repeated : repeated_test_access_definitions (access_definitions))
+        gate.require (false, "CPP-TEST-ACCESS-01", repeated);
 
     /* CPP-OBS-004 — spec 26 §5: the live call-site gate precedes the
      * per-message event builder, including callbacks and shared RouteMesh calls. */

@@ -1357,7 +1357,8 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
     {
         await using var fixture = await RuntimeFixture.StartAsync(
             ZLinkMeshNodeObjectRole.Server,
-            routingIdPrefix: "aa-runtime"
+            routingIdPrefix: "aa-runtime",
+            pollingInterval: TimeSpan.FromMilliseconds(20)
         );
         var remoteRid = RoutingId.From("zz-required-server");
 

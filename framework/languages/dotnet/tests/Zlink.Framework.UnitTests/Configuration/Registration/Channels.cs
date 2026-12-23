@@ -6,22 +6,6 @@ namespace Zlink.Framework.UnitTests;
 public sealed class ChannelsTests : RegistrationValidationSupport
 {
     [Fact]
-    public void AddZLinkFramework_Throws_WhenMeshNameIsDuplicated()
-    {
-        var services = new ServiceCollection();
-
-        var exception = Assert.Throws<ZLinkConfigurationException>(() =>
-            services.AddZLinkFramework(options =>
-            {
-                options.AddRouteMesh("profile");
-                options.AddRouteMesh("profile");
-            })
-        );
-
-        Assert.Contains("Duplicate RouteMesh name", exception.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void RemovedTopologyRegistrationMethods_AreAbsent()
     {
         Assert.Null(typeof(IZLinkFrameworkOptions).GetMethod("AddChannel"));

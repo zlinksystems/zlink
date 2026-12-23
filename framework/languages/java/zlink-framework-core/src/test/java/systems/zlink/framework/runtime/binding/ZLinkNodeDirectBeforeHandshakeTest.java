@@ -54,7 +54,7 @@ final class ZLinkNodeDirectBeforeHandshakeTest {
             throws Exception {
         String mesh = "descriptor-wait";
         var targetRid = RoutingId.from("descriptor-wait-target");
-        var timeout = Duration.ofSeconds(5);
+        var timeout = connectBeforeDeadline ? Duration.ofSeconds(5) : Duration.ofMillis(500);
         var targetOptions = new DefaultZLinkFrameworkOptions();
         targetOptions.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         targetOptions
@@ -108,10 +108,7 @@ final class ZLinkNodeDirectBeforeHandshakeTest {
                 var failure =
                         assertThrows(
                                 ExecutionException.class,
-                                () ->
-                                        completion.get(
-                                                timeout.multipliedBy(2).toMillis(),
-                                                TimeUnit.MILLISECONDS));
+                                () -> completion.get(10, TimeUnit.SECONDS));
                 assertEquals(
                         ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                         assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());

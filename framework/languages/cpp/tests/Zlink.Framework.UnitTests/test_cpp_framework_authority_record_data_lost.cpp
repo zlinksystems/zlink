@@ -7,6 +7,7 @@
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "../support/scope_exit.hpp"
+#include "../support/provider_location_repository_test_access.hpp"
 #include <chrono>
 #include <algorithm>
 #include <condition_variable>
@@ -17,20 +18,7 @@
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/diagnostics/process_telemetry_delivery.hpp"
 
-namespace zlink::framework::runtime
-{
-struct provider_location_repository_test_access_t
-{
-    static authority_snapshot_t read (const store_key_t &key, const store_found_t &row)
-    {
-        in_memory_location_store_t store;
-        provider_location_repository_t repository (store);
-        return repository.decode_authority_row (key, row).second;
-    }
-};
-} // namespace zlink::framework::runtime
-
-int main ()
+int main (int, char **)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::runtime;
@@ -61,7 +49,9 @@ int main ()
         const auto bytes = std::as_bytes (std::span (text));
         const store_found_t row{{{bytes.begin (), bytes.end ()}, {"version"}, {}, {}}};
         const store_key_t key{std::string ("authority") + '\0' + "spot" + '\0' + "spot"};
-        return provider_location_repository_test_access_t::read (key, row);
+        in_memory_location_store_t store;
+        provider_location_repository_t repository (store);
+        return provider_location_repository_test_access_t::decode_authority (repository, key, row);
     };
     if (read (valid).payload != payload)
         return 2;

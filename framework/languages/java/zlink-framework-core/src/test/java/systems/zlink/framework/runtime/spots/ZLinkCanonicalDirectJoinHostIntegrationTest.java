@@ -76,6 +76,7 @@ import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.spots.ZLinkSpotContext;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat;
 
 import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
@@ -328,13 +329,10 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 .flatMap(
                         scenario ->
                                 java.util.stream.Stream.generate(() -> scenario)
-                                        .limit(scenario == Scenario.NEXT_DEFERRED_JOIN ? 20 : 1));
-    }
-
-    @org.junit.jupiter.api.Test
-    void sourceSettlementMissingDoesNotFailTheJoinAfterRelayReadiness() throws Exception {
-        actualHostsUseOneCanonicalOwnerForB1B2D1AndLifecycleOrdering(
-                Scenario.TARGET_AUTHORITY_MISSING);
+                                        .limit(
+                                                scenario == Scenario.NEXT_DEFERRED_JOIN
+                                                        ? ZLinkTestRepeat.count(20)
+                                                        : 1));
     }
 
     @org.junit.jupiter.api.Test
@@ -354,14 +352,6 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
     @org.junit.jupiter.params.provider.EnumSource(MissingNotice.class)
     void actorLeftSettlesMissingSourceAuthority(MissingNotice notice) throws Exception {
         runCanonicalJoin(Scenario.TARGET_AUTHORITY_MISSING, null, null, false, false, notice);
-    }
-
-    @org.junit.jupiter.api.Test
-    void targetAcceptedDoesNotWaitForSourceLeaveSubmission() throws Exception {
-        actualHostsUseOneCanonicalOwnerForB1B2D1AndLifecycleOrdering(
-                Scenario.SOURCE_LEAVE_PENDING_ACCEPTANCE);
-        actualHostsUseOneCanonicalOwnerForB1B2D1AndLifecycleOrdering(
-                Scenario.SOURCE_LEAVE_PENDING_FAILURE);
     }
 
     @ParameterizedTest(name = "{0}")

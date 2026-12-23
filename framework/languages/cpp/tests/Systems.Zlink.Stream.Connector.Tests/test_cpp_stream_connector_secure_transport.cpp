@@ -45,6 +45,7 @@
 #include <thread>
 #include <type_traits>
 #include <vector>
+#include "../support/cpp_source_root.hpp"
 #include "../support/stream_connector_cases.hpp"
 
 #include "../support/stream_connector_wire_frames.hpp"
@@ -126,8 +127,8 @@ int verify_websocket_and_tls_transport (
     joining_thread_t tls_server_thread ([&tls_acceptor, &tls_send_seen] {
         openssl_thread_cleanup_t openssl_cleanup;
         boost::asio::ssl::context tls_context (boost::asio::ssl::context::tls_server);
-        tls_context.use_certificate_chain_file (ZLINK_STREAM_CONNECTOR_TEST_CERT);
-        tls_context.use_private_key_file (ZLINK_STREAM_CONNECTOR_TEST_KEY,
+        tls_context.use_certificate_chain_file (zlink::framework::test::tls_certificate_file ());
+        tls_context.use_private_key_file (zlink::framework::test::tls_private_key_file (),
                                           boost::asio::ssl::context::pem);
         boost::asio::ip::tcp::socket socket (tls_acceptor.get_executor ());
         tls_acceptor.accept (socket);
@@ -182,8 +183,8 @@ int verify_websocket_and_tls_transport (
     joining_thread_t wss_server_thread ([&wss_acceptor, &wss_send_seen] {
         openssl_thread_cleanup_t openssl_cleanup;
         boost::asio::ssl::context tls_context (boost::asio::ssl::context::tls_server);
-        tls_context.use_certificate_chain_file (ZLINK_STREAM_CONNECTOR_TEST_CERT);
-        tls_context.use_private_key_file (ZLINK_STREAM_CONNECTOR_TEST_KEY,
+        tls_context.use_certificate_chain_file (zlink::framework::test::tls_certificate_file ());
+        tls_context.use_private_key_file (zlink::framework::test::tls_private_key_file (),
                                           boost::asio::ssl::context::pem);
         boost::asio::ip::tcp::socket socket (wss_acceptor.get_executor ());
         wss_acceptor.accept (socket);

@@ -69,6 +69,15 @@ jobs:
       - name: Warm build with the probes
         if: ${{ !cancelled() }}
         run: python .github/win-timing/measure.py stage "캐시로 + 재는 장치" --tool msbuild --dir framework-cpp-windows-build 
+      - name: Build after an edit (product)
+        if: ${{ !cancelled() }}
+        run: python .github/win-timing/measure.py stage "product를 고친 뒤, 새 폴더에서" --tool msbuild --dir framework-cpp-windows-build --no-probe --count --edit product --number 1
+      - name: Build after an edit (test)
+        if: ${{ !cancelled() }}
+        run: python .github/win-timing/measure.py stage "test를 고친 뒤, 새 폴더에서" --tool msbuild --dir framework-cpp-windows-build --no-probe --count --edit test --number 2
+      - name: Build after an edit (header)
+        if: ${{ !cancelled() }}
+        run: python .github/win-timing/measure.py stage "header를 고친 뒤, 새 폴더에서" --tool msbuild --dir framework-cpp-windows-build --no-probe --count --edit header --number 3
       - name: Collected table
         if: ${{ !cancelled() }}
         run: python .github/win-timing/measure.py summary
@@ -76,7 +85,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v6
         with:
-          name: build-time-ob1
+          name: build-time-merged
           path: ${{ runner.temp }}/build-time/**
           retention-days: 14
           if-no-files-found: warn

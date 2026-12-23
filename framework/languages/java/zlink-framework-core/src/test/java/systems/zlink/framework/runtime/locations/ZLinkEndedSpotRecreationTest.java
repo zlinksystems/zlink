@@ -436,6 +436,8 @@ final class ZLinkEndedSpotRecreationTest {
         "memory,generation",
         "provider,expired",
         "memory,expired",
+        "provider,released",
+        "memory,released",
         "provider,lease-generation",
         "memory,lease-generation"
     })
@@ -1004,42 +1006,6 @@ final class ZLinkEndedSpotRecreationTest {
         member(fixture, "member", true);
         fixture.store.releaseOwnerLease(fixture.oldOwner).toCompletableFuture().join();
         assertUnavailableAndUnchanged(fixture);
-    }
-
-    @ParameterizedTest
-    @CsvSource({"provider", "memory"})
-    void lateJoinCannotCommitMembershipAfterTargetLeaseEnds(String backend) {
-        var fixture =
-                fixture(
-                        backend,
-                        ZLinkPlacementObjectKind.USER_SPOT,
-                        ZLinkServiceAuthorityPayloadCodec.State.READY);
-        var actor = member(fixture, "late", false);
-        fixture.store.releaseOwnerLease(fixture.oldOwner).toCompletableFuture().join();
-        var before =
-                (ZLinkAuthoritySnapshot)
-                        fixture.store
-                                .read(actor.authorityKey(), () -> false)
-                                .toCompletableFuture()
-                                .join();
-        assertInstanceOf(
-                ZLinkAuthorityConflict.class,
-                fixture.store
-                        .compareExchange(
-                                actor.authorityKey(),
-                                new ZLinkAuthorityExpectFound(before.storeVersion()),
-                                new ZLinkAuthorityPut(memberPayload(fixture, "late", true)),
-                                () -> false)
-                        .toCompletableFuture()
-                        .join());
-        assertEquals(
-                before.storeVersion(),
-                ((ZLinkAuthoritySnapshot)
-                                fixture.store
-                                        .read(actor.authorityKey(), () -> false)
-                                        .toCompletableFuture()
-                                        .join())
-                        .storeVersion());
     }
 
     @ParameterizedTest

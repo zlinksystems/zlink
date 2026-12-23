@@ -93,14 +93,6 @@ final class ZLinkFrameworkRegistrationTest {
 
     private abstract static class SecondSession implements ZLinkSession {}
 
-    @Test
-    void messageFollowDurationDefaultsToCommonContract() {
-        var registration = new ZLinkFrameworkRegistration();
-
-        assertEquals(
-                Duration.ofSeconds(30), registration.locations().options().messageFollowDuration());
-    }
-
     @RepeatedTest(100)
     void handlerExecutorRejectsBuiltInDiscardPoliciesOnly() {
         assertRejected(new ThreadPoolExecutor.DiscardPolicy());

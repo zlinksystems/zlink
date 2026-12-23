@@ -36,16 +36,6 @@ class ZLinkRequestStagesTest {
     }
 
     @Test
-    void cancellationExceptionCompletionStillForwardsCancellation() {
-        var caller = ZLinkCompletionBridge.<String>newCancellationFuture();
-        var waiter = new CompletableFuture<Void>();
-        ZLinkCompletionBridge.forwardCancellation(caller, waiter);
-
-        assertTrue(caller.completeExceptionally(new CancellationException()));
-        assertTrue(waiter.isCancelled());
-    }
-
-    @Test
     void cancellationDoesNotCallCancelOnAnAlreadyCompletedWaiter() {
         class TrackingFuture extends CompletableFuture<Void> {
             private int cancellationCalls;

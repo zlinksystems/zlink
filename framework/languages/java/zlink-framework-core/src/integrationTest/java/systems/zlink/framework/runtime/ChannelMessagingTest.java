@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -15,7 +14,6 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.contracts.messaging.Received;
 import systems.zlink.framework.ZLinkHandlerDispatchKind;
 import systems.zlink.framework.ZLinkHandlerFilter;
 import systems.zlink.framework.ZLinkHandlerFilterContext;
@@ -60,6 +58,7 @@ import systems.zlink.framework.spots.SpotHandle;
 import systems.zlink.framework.spots.SpotHandleResolver;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -74,8 +73,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -90,10 +87,10 @@ import java.util.logging.SimpleFormatter;
 final class ChannelMessagingTest {
     private static final long ASYNC_TIMEOUT_SECONDS = 2;
     private static final Duration RAW_REPLY_TIMEOUT = Duration.ofSeconds(2);
+    private static final Duration RAW_REPLY_POLL = Duration.ofMillis(10);
     private static final AtomicReference<CountDownLatch> FANOUT_LATCH = new AtomicReference<>();
     private static final AtomicReference<String> FANOUT_MESSAGE = new AtomicReference<>();
     private static final AtomicReference<String> FANOUT_TOPIC = new AtomicReference<>();
-    private static final AtomicReference<String> FANOUT_CHANNEL = new AtomicReference<>();
     private static final CopyOnWriteArrayList<String> FANOUT_SEQUENCE_ONE =
             new CopyOnWriteArrayList<>();
     private static final CopyOnWriteArrayList<String> FANOUT_SEQUENCE_TWO =
@@ -219,7 +216,7 @@ final class ChannelMessagingTest {
                 RuntimeTestSupport.startFramework(options, new ZLinkJavaBackendAdapterFactory())) {
             String endpoint =
                     server.listenerStatus(ZLinkListenerKind.CLIENT_SERVER, "profile").endpoint();
-            for (int round = 0; round < 20; round++) {
+            for (int round = 0; round < ZLinkTestRepeat.count(20); round++) {
                 HeldHandler.RECEIVED.set(new CountDownLatch(1));
                 DefaultZLinkFrameworkOptions clientOptions = new DefaultZLinkFrameworkOptions();
                 clientOptions.addClientServerChannel("profile").client().connect(endpoint);
@@ -369,40 +366,6 @@ final class ChannelMessagingTest {
             FILTER_CHANNEL.set(null);
             FILTER_MESH.set(null);
             FILTER_KIND.set(null);
-        }
-    }
-
-    @Test
-    @DisplayName("CH-006 manual client-server send one-way records server evidence")
-    void manualClientServer_sendDispatchesToHandler() throws InterruptedException {
-        String endpoint = "inproc://zlink-java-notify-" + UUID.randomUUID();
-        CountDownLatch latch = new CountDownLatch(1);
-        SEND_LATCH.set(latch);
-        SEND_MESSAGE.set(null);
-        SEND_PACKET.set(null);
-        SEND_CHANNEL.set(null);
-
-        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        {
-            var channel = options.addClientServerChannel("profile").server().listen();
-            options.addClientServerChannel("profile").client();
-            channel.addSendHandler(ProfileChangedHandler.class, ProfileChanged.class);
-        }
-        ;
-
-        try (ZLinkFrameworkRuntime runtime =
-                RuntimeTestSupport.startFramework(options, new ZLinkJavaBackendAdapterFactory())) {
-            sendUntilDelivered(runtime);
-
-            assertTrue(latch.await(1, TimeUnit.SECONDS), "client/server send was not delivered");
-            assertEquals("changed", SEND_MESSAGE.get());
-            assertEquals("ProfileChanged", SEND_PACKET.get());
-            assertEquals("profile", SEND_CHANNEL.get());
-        } finally {
-            SEND_LATCH.set(null);
-            SEND_MESSAGE.set(null);
-            SEND_PACKET.set(null);
-            SEND_CHANNEL.set(null);
         }
     }
 
@@ -917,77 +880,6 @@ final class ChannelMessagingTest {
     }
 
     @Test
-    void rawReplyWaitConsumesDataBeforeReply() throws Exception {
-        var adapter =
-                new ZLinkJavaBackendAdapterFactory()
-                        .createChannelAdapter(new ZLinkBackendAdapterOptions(RAW_REPLY_TIMEOUT));
-        try (var context = adapter.createContext();
-                var router = adapter.createRouterSocket(context);
-                var dealer = adapter.createDealerSocket(context);
-                var worker = Executors.newSingleThreadExecutor();
-                Message request = Message.from(new byte[] {1})) {
-            String endpoint = "inproc://raw-data-before-reply-" + UUID.randomUUID();
-            router.bind(endpoint);
-            dealer.connect(endpoint);
-            CompletableFuture<Void> server =
-                    CompletableFuture.runAsync(
-                            () -> {
-                                try (var received = new Received();
-                                        Message control = Message.from("control");
-                                        Message reply = Message.from("reply")) {
-                                    do {
-                                        router.waitForReadable(RAW_REPLY_TIMEOUT);
-                                    } while (!router.recv(
-                                            received, ZLinkBackendRecvMode.DONT_WAIT));
-                                    var admitted =
-                                            router.send(
-                                                            received.getRoutingId().orElseThrow(),
-                                                            List.of(control))
-                                                    .toCompletableFuture();
-                                    while (!admitted.isDone()) {
-                                        router.waitForReadable(RAW_REPLY_TIMEOUT);
-                                    }
-                                    admitted.join();
-                                    received.reply().message(reply).submit();
-                                }
-                            },
-                            worker);
-            try {
-                try (var reply = awaitRawReply(dealer, List.of(request))) {
-                    assertEquals("reply", reply.parts().getFirst().toUtf8String());
-                }
-                server.join();
-            } finally {
-                context.shutdown();
-            }
-        }
-    }
-
-    @Test
-    void rawReplyWaitPreservesBindingTimeout() throws Exception {
-        var adapter =
-                new ZLinkJavaBackendAdapterFactory()
-                        .createChannelAdapter(new ZLinkBackendAdapterOptions(RAW_REPLY_TIMEOUT));
-        try (var context = adapter.createContext();
-                var router = adapter.createRouterSocket(context);
-                var dealer = adapter.createDealerSocket(context);
-                Message request = Message.from(new byte[] {1})) {
-            String endpoint = "inproc://raw-reply-timeout-" + UUID.randomUUID();
-            router.bind(endpoint);
-            dealer.connect(endpoint);
-
-            // The peer never replies. The binding owns the request terminal.
-            ExecutionException failure =
-                    assertThrows(
-                            ExecutionException.class,
-                            () -> awaitRawReply(dealer, List.of(request)));
-            assertEquals(
-                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
-        }
-    }
-
-    @Test
     @DisplayName("CDC-001 JSON codec round-trips nested arrays and nullable fields")
     void jsonCodec_roundTripsNestedArraysAndNullableFields() {
         String endpoint = "inproc://zlink-java-codec-" + UUID.randomUUID();
@@ -1289,8 +1181,11 @@ final class ChannelMessagingTest {
         channel.addRequestHandler(HeldHandler.class, HeldRequest.class, String.class);
         channel.addSendHandler(ProfileChangedHandler.class, ProfileChanged.class);
 
+        // The handler is released first: the runtime waits for it, so a failed check would hang.
         try (ZLinkFrameworkRuntime runtime =
-                RuntimeTestSupport.startFramework(options, new ZLinkJavaBackendAdapterFactory())) {
+                        RuntimeTestSupport.startFramework(
+                                options, new ZLinkJavaBackendAdapterFactory());
+                AutoCloseable release = HeldHandler::release) {
             CompletableFuture<String> request =
                     runtime.client()
                             .requestToChannel("profile", new HeldRequest("pending"))
@@ -1304,12 +1199,13 @@ final class ChannelMessagingTest {
 
             assertTrue(sendLatch.await(ASYNC_TIMEOUT_SECONDS, TimeUnit.SECONDS));
             assertEquals("following-send", SEND_MESSAGE.get());
+            assertEquals("ProfileChanged", SEND_PACKET.get());
+            assertEquals("profile", SEND_CHANNEL.get());
             assertFalse(request.isDone());
 
             HeldHandler.release();
             assertEquals("released", request.get(ASYNC_TIMEOUT_SECONDS, TimeUnit.SECONDS));
         } finally {
-            HeldHandler.release();
             SEND_LATCH.set(null);
             SEND_MESSAGE.set(null);
             SEND_PACKET.set(null);
@@ -1323,7 +1219,6 @@ final class ChannelMessagingTest {
         FANOUT_LATCH.set(latch);
         FANOUT_MESSAGE.set(null);
         FANOUT_TOPIC.set(null);
-        FANOUT_CHANNEL.set(null);
 
         DefaultZLinkFrameworkOptions publisherOptions = new DefaultZLinkFrameworkOptions();
         {
@@ -1431,55 +1326,6 @@ final class ChannelMessagingTest {
             FANOUT_SEQUENCE_ONE.clear();
             FANOUT_SEQUENCE_TWO.clear();
             FANOUT_SEQUENCE_THREE.clear();
-        }
-    }
-
-    @Test
-    @DisplayName("PUB-001 partial manual fanout publish dispatches across hosts")
-    void publisherAndSubscriber_workAcrossHosts() throws InterruptedException {
-        CountDownLatch latch = new CountDownLatch(1);
-        FANOUT_LATCH.set(latch);
-        FANOUT_MESSAGE.set(null);
-        FANOUT_TOPIC.set(null);
-
-        DefaultZLinkFrameworkOptions publisherOptions = new DefaultZLinkFrameworkOptions();
-        {
-            var channel =
-                    publisherOptions
-                            .addFanoutChannel("events")
-                            .enablePublisher("tcp://127.0.0.1:0");
-        }
-        ;
-
-        try (ZLinkFrameworkRuntime publisher =
-                RuntimeTestSupport.startFramework(
-                        publisherOptions, new ZLinkJavaBackendAdapterFactory())) {
-            String endpoint =
-                    publisher.listenerStatus(ZLinkListenerKind.FANOUT, "events").endpoint();
-            DefaultZLinkFrameworkOptions subscriberOptions = new DefaultZLinkFrameworkOptions();
-            {
-                var channel = subscriberOptions.addFanoutChannel("events");
-                channel.connect(endpoint);
-                channel.addPublishHandler(
-                        ScoreChangedHandler.class, ScoreChanged.class, "ScoreChanged");
-            }
-            ;
-
-            try (ZLinkFrameworkRuntime subscriber =
-                    RuntimeTestSupport.startFramework(
-                            subscriberOptions, new ZLinkJavaBackendAdapterFactory())) {
-                publishUntilDelivered(publisher);
-
-                assertTrue(latch.await(1, TimeUnit.SECONDS), "fanout publish was not delivered");
-                assertEquals("home:1", FANOUT_MESSAGE.get());
-                assertEquals("score", FANOUT_TOPIC.get());
-                assertEquals("events", FANOUT_CHANNEL.get());
-            }
-        } finally {
-            FANOUT_LATCH.set(null);
-            FANOUT_MESSAGE.set(null);
-            FANOUT_TOPIC.set(null);
-            FANOUT_CHANNEL.set(null);
         }
     }
 
@@ -2047,14 +1893,6 @@ final class ChannelMessagingTest {
         missingPublishLogged.get(0, TimeUnit.MILLISECONDS);
     }
 
-    private static void sendUntilDelivered(ZLinkFrameworkRuntime runtime) {
-        long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
-        while (System.nanoTime() < deadline && SEND_LATCH.get().getCount() > 0) {
-            runtime.client().sendToChannel("profile", new ProfileChanged("changed")).submit();
-            Thread.onSpinWait();
-        }
-    }
-
     private static String awaitRouteReply(ZLinkFrameworkRuntime source, RoutingId targetRid) {
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         RuntimeException lastFailure = null;
@@ -2171,7 +2009,8 @@ final class ChannelMessagingTest {
         CompletableFuture<ZLinkBackendReceived> pending =
                 dealer.request(parts, RAW_REPLY_TIMEOUT, null).toCompletableFuture();
         while (!pending.isDone()) {
-            if (dealer.waitForReadable(RAW_REPLY_TIMEOUT)) {
+            // The reply ends on another thread, which does not wake this wait.
+            if (dealer.waitForReadable(RAW_REPLY_POLL)) {
                 try (var control = dealer.recv(ZLinkBackendRecvMode.DONT_WAIT)) {
                     // This raw fixture has no application DATA consumer.
                 }
@@ -2584,18 +2423,6 @@ final class ChannelMessagingTest {
             SEND_MESSAGE.set(message.value());
             SEND_PACKET.set("ProfileChanged");
             SEND_LATCH.get().countDown();
-            return CompletableFuture.completedFuture(null);
-        }
-    }
-
-    public static final class ScoreChangedHandler implements ZLinkFanoutHandler<ScoreChanged> {
-        @Override
-        public CompletionStage<Void> handle(
-                ScoreChanged message, ZLinkPublishMessageContext context) {
-            FANOUT_MESSAGE.set(message.value());
-            FANOUT_TOPIC.set(context.topic());
-            FANOUT_CHANNEL.set(context.channelName().orElse(""));
-            FANOUT_LATCH.get().countDown();
             return CompletableFuture.completedFuture(null);
         }
     }

@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/cpp_source_root.hpp"
 #include "../support/reply_failure_fixture.hpp"
 #include "service-wire-v1.pb.h"
 
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "../support/m6b_cases.hpp"
-#include "../support/m6b_host_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/m6b_task.hpp"
 #include "../support/m6b_mesh_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
@@ -610,7 +611,8 @@ void verify_relocation_failure_code_classification_is_distinct ()
               static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST))
             != host::classify_relocation_failure_code (
               static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED)));
-    std::ifstream mapping_input (ZLINK_ERROR_MAPPING_CONFORMANCE_PATH);
+    std::ifstream mapping_input (
+      zlink::framework::test::runtime_fixture ("conformance/framework-error-mapping-v1.json"));
     const auto fixture = nlohmann::json::parse (mapping_input);
     const std::map<std::string, framework_error_kind_t> kinds{
       {"NotFound", framework_error_kind_t::not_found},

@@ -510,7 +510,7 @@ TEST_P (StoreOutageRetention, CacheIntervalRefusesNewStoreWork)
     }
 }
 
-TEST_P (StoreOutageRetention, AdmissionGuardCountsEveryMemoryStoreEntry)
+TEST_F (StoreOutageRetention, AdmissionGuardCountsEveryMemoryStoreEntry)
 {
     memory.forbid_io = true;
     EXPECT_FALSE (memory.list_mesh_nodes ("guard").result ());
@@ -742,7 +742,7 @@ TEST_P (StoreOutageRetention, OutagePolicyReportsOwnershipLostAtCutoff)
     }
 }
 
-TEST_P (StoreOutageRetention, StoreCallGuardRejectsReadsAndWrites)
+TEST_F (StoreOutageRetention, StoreCallGuardRejectsReadsAndWrites)
 {
     provider.forbid_io = memory.forbid_io = true;
     EXPECT_FALSE (provider.read ({"guard"}).result ());

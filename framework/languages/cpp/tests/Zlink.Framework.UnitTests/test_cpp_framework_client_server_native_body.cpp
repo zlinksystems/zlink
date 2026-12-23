@@ -11,7 +11,7 @@
 
 using namespace zlink::framework;
 
-int main ()
+int main (int, char **)
 {
     // Compile-time coverage ensures the backend accepts native parts directly.
     using parts_t = std::vector<zlink::message_t>;
@@ -52,4 +52,5 @@ int main ()
     const auto fallback = protocol::decode_record (large, protocol::record_kind_t::channel);
     auto moved = protocol::take_record_payload (std::move (large.front ()), fallback);
     assert (typed.deserialize (detail::encoded_payload_from_raw (moved)) == value);
+    return 0;
 }

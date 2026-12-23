@@ -13,6 +13,7 @@
 #include "../support/host_readiness.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/manual_internal_scheduler.hpp"
+#include "cpp_source_root.hpp"
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 #include <zlink/json.hpp>
@@ -41,10 +42,6 @@
 #include "spot_close_preparation_fixture.hpp"
 
 namespace wire_pb = ::zlink::framework::service::v1;
-
-#ifndef ZLINK_SPOT_CLOSE_CONFORMANCE_PATH
-#error "Spot Close conformance fixture path is required"
-#endif
 
 namespace zlink::framework::test::spot_close
 {
@@ -841,9 +838,13 @@ class scenario_client_t final : public zf::hosted_service_t
         }
         if (act == "shutdownOnClosing") {
             current ().shutdown_runtime = &services.get_required<zf::framework_runtime_t> ();
+            const bool blocks = current ().on_closing_blocks;
             auto shutdown = _app->shutdown (500ms);
             stopping = true;
-            auto terminal = shutdown.result_for (3s);
+            // A blocked callback must hold shutdown open after the deadline cancels it.
+            if (blocks)
+                (void) wait_until ([&] { return current ().cleanup_seen_in_callback.load (); });
+            auto terminal = shutdown.result_for (blocks ? 300ms : 3s);
             actual["completedBeforeRelease"] = terminal.has_value ();
             {
                 std::lock_guard lock (current ().mutex);
@@ -1537,7 +1538,8 @@ class scenario_client_t final : public zf::hosted_service_t
 const nlohmann::json &spot_close_fixture ()
 {
     static const auto fixture = [] {
-        std::ifstream input (ZLINK_SPOT_CLOSE_CONFORMANCE_PATH);
+        std::ifstream input (
+          zlink::framework::test::runtime_fixture ("conformance/spot-close-v1.json"));
         if (!input)
             throw std::runtime_error ("Spot Close conformance fixture could not be opened");
         return nlohmann::json::parse (input);

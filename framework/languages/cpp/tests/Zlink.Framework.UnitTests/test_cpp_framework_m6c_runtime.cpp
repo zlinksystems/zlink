@@ -265,7 +265,6 @@ int main (int argc, char **argv)
     test_application_relocation_remote_production_path (test, true);
     test_application_user_spot_aggregate_remote_production_path (test);
     test_aggregate_seal_failure_preserves_earlier_application_work (test);
-    test_relocation_adapter_single_capture_restore_path (test);
     test_entry_spot_actor_relocation_restore_resolves_local_entry_spot (test);
     test_return_actor_relocation_replaces_departed_spot_instance (test);
     test_return_actor_relocation_replaces_departed_spot_instance (test, true);

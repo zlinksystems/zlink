@@ -27,12 +27,8 @@ Tests are classified along two axes:
 - category: `unittest`, `integration`, `e2e`, `regression`
 - execution mode: `parallel-safe`, `serial`
 
-Current policy is intentionally conservative:
-
-- `unittest` => `parallel-safe`
-- `integration` => `serial`
-- `e2e` => `serial`
-- `regression` => `serial`
+Every category is `parallel-safe` by default. When a test is `serial` or needs a `RESOURCE_LOCK` is decided by
+[Execution Mode Policy](TEST_REFACTOR_POLICY_SPEC.md#execution-mode-policy).
 
 Important:
 
@@ -42,8 +38,8 @@ Important:
 - heavy scale, matrix, long-sequence, and historical flake coverage should
   move to `regression`, not stay in the default `integration` lane
 
-`RESOURCE_LOCK` only coordinates tests inside one `ctest` process. Do not run
-multiple `ctest` commands concurrently for serial lanes.
+`RUN_SERIAL` and `RESOURCE_LOCK` only coordinate tests inside one `ctest` process. Do not run
+several `ctest` commands for Core on one machine at the same time.
 
 ## Commands
 
@@ -64,9 +60,9 @@ Lane execution:
 
 ```bash
 ctest --test-dir core/build --output-on-failure -L unittest -j"$(nproc)"
-ctest --test-dir core/build --output-on-failure -L integration -j1
-ctest --test-dir core/build --output-on-failure -L e2e -j1
-ctest --test-dir core/build --output-on-failure -L regression -j1
+ctest --test-dir core/build --output-on-failure -L integration -j"$(nproc)"
+ctest --test-dir core/build --output-on-failure -L e2e -j"$(nproc)"
+ctest --test-dir core/build --output-on-failure -L regression -j"$(nproc)"
 ```
 
 Sequential lane runner:
@@ -88,13 +84,6 @@ Thread-safe contract stress runner:
 - `10`은 thread-safe stress의 기본/최소 반복 횟수다.
 - 더 높은 신뢰도나 flake 재현이 필요하면 `--count`를 더 크게 줄 수 있다.
 
-Thread-safe contract perf runner:
-
-```bash
-./core/tests/run_thread_safe_contract_perf.sh
-./core/tests/run_thread_safe_contract_perf.sh --min-ratio 0.85
-```
-
 Thread-safe contract TSan runner:
 
 ```bash
@@ -104,9 +93,10 @@ Thread-safe contract TSan runner:
 
 Default runner behavior:
 
-- `unittest` in parallel
-- `integration` serially
-- `e2e` only when `--include-e2e` is specified
+- runs one lane after another, and the tests of a lane in parallel
+- `unittest` and `integration` always
+- `e2e` only when `--include-e2e` is specified; the build must be configured with
+  `-DZLINK_CORE_BUILD_BINDING_INTEGRATION_TESTS=ON`, or the lane has no test and fails
 - `regression` only when `--include-regression` is specified
 
 Default time budget:
@@ -131,9 +121,8 @@ Recommended per-test budget:
   unless it must remain in the default integration path.
 - Every pattern must retain its minimum coverage set:
   `basic`, `invalid`, `teardown`, and `status-or-topology`.
-- Start new tests in the safest lane first. Only promote to `parallel-safe`
-  after confirming the test does not depend on live socket timing, discovery
-  state, global env mutation, or teardown ordering.
+- Write new tests to run in parallel: let the OS choose ports, and make file and IPC names unique to the
+  process.
 - Do not add retry logic or sleep-based retry loops. Use deterministic events
   and hard timeouts.
 
@@ -141,9 +130,6 @@ Recommended per-test budget:
 
 - Some scenario-style e2e tests still live outside `core/tests/` because they
   are tied to benchmark/source-stack fixtures under `bindings/c/bench/`.
-- `test_thread_safe_scaling_contract` is a split-case wrapper executable only.
-  Its top-level CTest entry is intentionally not registered; use the
-  `test_thread_safe_scaling_raw` cases instead.
 - heavy process benchmark coverage should not stay in the default lane unless
   it is the single representative smoke for that pattern.
 - `run_thread_safe_contract_stress.sh` repeats the selected thread-safe
@@ -155,8 +141,6 @@ Recommended per-test budget:
   a single-test repro when the stress gate fails.
 - The stress lane currently covers raw monitor contract regressions that are
   registered in CTest.
-- `run_thread_safe_contract_perf.sh` executes the raw 1/4/16/64 handle
-  scaling contract cases with a configurable acceptance ratio.
 - `run_thread_safe_contract_tsan.sh` configures a dedicated TSan build and
   runs the same raw monitor thread-safe regression lane against that build
   tree.

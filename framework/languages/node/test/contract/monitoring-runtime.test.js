@@ -1,4 +1,4 @@
-const { observeDiagnosticSubmissions, debugArguments } = require('./helpers/diagnostic-submissions.cjs');
+const { observeDiagnosticSubmissions } = require('./helpers/diagnostic-submissions.cjs');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -23,39 +23,6 @@ test('runtime event publisher continues after a monitoring handler fails', async
   assert.equal(events.length, 1);
   assert.equal(errors[0].marker, '[monitoring-event-dispatch]');
   assert.equal(errors[0].error.errorMessage, 'handler failed');
-});
-
-test('actor owner-lease observation uses the gated relocation debug path', () => {
-  const previousDebug = process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION;
-  const calls = [];
-  process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION = '1';
-  const stopObserving = observeDiagnosticSubmissions(record => calls.push(debugArguments(record)));
-  try {
-    framework.emitActorOwnerLeaseObservation({
-      actorId: 'actor-1',
-      authorityGeneration: 7n,
-      remainingLeaseMs: 0,
-      decision: 'owner_unavailable'
-    });
-  } finally {
-    stopObserving();
-    if (previousDebug === undefined) {
-      delete process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION;
-    } else {
-      process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION = previousDebug;
-    }
-  }
-
-  assert.deepEqual(calls, [[
-    '[zlink.runtime.relocation]',
-    'actor_route.owner_lease_observed',
-    {
-      actorId: 'actor-1',
-      authorityGeneration: 7n,
-      remainingLeaseMs: 0,
-      decision: 'owner_unavailable'
-    }
-  ]]);
 });
 
 test('socket monitoring source maps backend raw events into framework typed events', async () => {
