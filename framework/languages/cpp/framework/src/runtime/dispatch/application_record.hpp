@@ -165,6 +165,9 @@ struct reply_token_t
     std::function<bool (const result_t<actor_join_operation_result_t> &,
                         const std::vector<zlink::message_t> &)>
       local_actor_join;
+    // Takes the local Join operation before its commit. After true, only local_actor_join
+    // ends the operation; its deadline and a host stop no longer do.
+    std::function<bool ()> claim_local_actor_join;
 };
 
 // Claim callbacks carry their concrete ownership value inline. Stateful ingress

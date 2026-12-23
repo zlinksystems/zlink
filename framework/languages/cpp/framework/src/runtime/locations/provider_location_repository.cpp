@@ -2385,7 +2385,7 @@ provider_location_repository_t::apply_write_async (const store_write_request_t &
     auto result = co_await await_result (_store.write_as (request, operation, cancellation));
     // A renewed token has identical bytes. A read cannot prove that this scan extended its deadline.
     if (!result && std::string_view (operation) != "lease_renew") {
-        if (auto applied = co_await reconcile_write_async (request, deadline, cancellation))
+        if (auto applied = co_await reconcile_write_async (request, cancellation))
             co_return store_write_result_t{std::move (*applied)};
         if (result.error () != nullptr && detail::is_transient_error (result.error ()->kind ())) {
             if (std::chrono::steady_clock::now () >= deadline)
@@ -2393,7 +2393,7 @@ provider_location_repository_t::apply_write_async (const store_write_request_t &
                                              "Store cleanup deadline expired");
             result = co_await await_result (_store.write_as (request, operation, cancellation));
             if (!result)
-                if (auto applied = co_await reconcile_write_async (request, deadline, cancellation))
+                if (auto applied = co_await reconcile_write_async (request, cancellation))
                     co_return store_write_result_t{std::move (*applied)};
         }
     }
@@ -2418,11 +2418,11 @@ provider_location_repository_t::apply_write_async (const store_write_request_t &
 }
 
 task_t<std ::optional<store_write_applied_t>>
-provider_location_repository_t::reconcile_write_async (
-  const store_write_request_t &request,
-  std::chrono::steady_clock::time_point deadline,
-  location_store_cancellation_t cancellation)
+provider_location_repository_t::reconcile_write_async (const store_write_request_t &request,
+                                                       location_store_cancellation_t cancellation)
 {
+    // The write was already sent, so its outcome is read even past the operation deadline.
+    // The provider call limit and cancellation end these reads.
     if (std::all_of (
           request.mutations.begin (), request.mutations.end (),
           [] (const auto &mutation) { return std::holds_alternative<store_add_t> (mutation); }))
@@ -2432,9 +2432,6 @@ provider_location_repository_t::reconcile_write_async (
         if (std::holds_alternative<store_add_t> (mutation))
             continue;
         const auto key = std::visit ([] (const auto &value) { return value.key; }, mutation);
-        if (std::chrono::steady_clock::now () >= deadline)
-            throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
-                                         "Store cleanup deadline expired");
         auto observed = co_await await_result (_store.read (key, cancellation));
         if (!observed)
             co_return std::nullopt;

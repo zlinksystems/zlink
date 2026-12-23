@@ -23,11 +23,13 @@ struct public_host_runtime_test_access_t
                                pending_operation_t operation,
                                const std::vector<zlink::message_t> &parts)
     {
-        return host.complete_local_actor_join (
-          std::move (operation), "count-actor", {},
-          result_t<actor_join_operation_result_t>::failure (framework_error_kind_t::unavailable,
-                                                            "counted join failure"),
-          parts);
+        return host._transport->complete_local_operation_async (operation.id, [&] {
+            return public_host_runtime_t::settle_local_actor_join (
+              host.shared_from_this (), operation, "count-actor", {},
+              result_t<actor_join_operation_result_t>::failure (framework_error_kind_t::unavailable,
+                                                                "counted join failure"),
+              parts);
+        });
     }
 };
 }

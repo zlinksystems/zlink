@@ -1095,11 +1095,12 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                             const std::vector<zlink::message_t> &parts,
                             pending_operation_t &operation,
                             std::chrono::milliseconds timeout);
-    bool complete_local_actor_join (pending_operation_t operation,
-                                    std::string actor_type,
-                                    stateful::membership_token_t membership,
-                                    const result_t<actor_join_operation_result_t> &result,
-                                    const std::vector<zlink::message_t> &parts);
+    static task_t<void> settle_local_actor_join (std::shared_ptr<public_host_runtime_t> host,
+                                                 pending_operation_t operation,
+                                                 std::string actor_type,
+                                                 stateful::membership_token_t membership,
+                                                 result_t<actor_join_operation_result_t> result,
+                                                 std::vector<zlink::message_t> parts);
     task_t<zlink::submit_result_t> enqueue_local_actor_message (
       const actor_ref_t &target,
       record_kind_t kind,

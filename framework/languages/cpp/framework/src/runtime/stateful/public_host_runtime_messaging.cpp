@@ -1166,14 +1166,36 @@ public_host_runtime_t::begin_local_actor_join (const actor_ref_t &actor,
             record.operation_deadline = operation_deadline;
             record.source_node_rid = status ().routing_id ();
             record.actor_control = actor_control_t{lifecycle_kind_t::joined, actor};
+            struct join_terminal_t
+            {
+                bool claimed = false;
+                task_completion_source_t<void> settled;
+            };
+            const auto terminal = std::make_shared<join_terminal_t> ();
+            record.reply_token.claim_local_actor_join = [weak, id = operation.id, terminal] {
+                if (const auto host = weak.lock (); host && !terminal->claimed)
+                    terminal->claimed = host->_transport->complete_local_operation_async (
+                      id, [terminal] { return terminal->settled.task (); });
+                return terminal->claimed;
+            };
             record.reply_token.local_actor_join =
-              [weak, operation, actor_type,
-               membership] (const result_t<actor_join_operation_result_t> &result,
-                            const std::vector<zlink::message_t> &reply) {
+              [weak, operation, actor_type, membership, terminal,
+               claim = record.reply_token.claim_local_actor_join] (
+                const result_t<actor_join_operation_result_t> &result,
+                const std::vector<zlink::message_t> &reply) {
+                  if (!claim ())
+                      return false;
                   const auto host = weak.lock ();
-                  return host
-                         && host->complete_local_actor_join (operation, actor_type, membership,
-                                                             result, reply);
+                  if (!host)
+                      return terminal->settled.complete (result_t<void>::failure (
+                        framework_error_kind_t::shutting_down, "Actor Join host has stopped"));
+                  auto settling = settle_local_actor_join (host, operation, actor_type, membership,
+                                                           result, reply);
+                  detail::observe_task_terminal (settling,
+                                                 [terminal] (const result_t<void> &settled) {
+                                                     terminal->settled.complete (settled);
+                                                 });
+                  return true;
               };
             dispatch = _local_dispatch_completion_lane.run_task (
               [&, owner = std::move (owner), record = std::move (record), waiter] () mutable {
@@ -1201,83 +1223,59 @@ public_host_runtime_t::begin_local_actor_join (const actor_ref_t &actor,
     std::rethrow_exception (failure);
 }
 
-bool public_host_runtime_t::complete_local_actor_join (
-  pending_operation_t operation,
-  std::string actor_type,
-  stateful::membership_token_t membership,
-  const result_t<actor_join_operation_result_t> &result,
-  const std::vector<zlink::message_t> &parts)
+task_t<void>
+public_host_runtime_t::settle_local_actor_join (std::shared_ptr<public_host_runtime_t> host,
+                                                pending_operation_t operation,
+                                                std::string actor_type,
+                                                stateful::membership_token_t membership,
+                                                result_t<actor_join_operation_result_t> result,
+                                                std::vector<zlink::message_t> parts)
 {
-    struct complete_actor_join_t
-    {
-        static task_t<void> run (std::shared_ptr<public_host_runtime_t> host,
-                                 std::decay_t<decltype (operation)> operation,
-                                 std::decay_t<decltype (std::move (actor_type))> actor_type,
-                                 std::decay_t<decltype (membership)> membership,
-                                 std::decay_t<decltype (result)> result,
-                                 std::decay_t<decltype (parts)> parts)
-        {
-            auto *self = host.get ();
-            receive_record_t completion;
-            completion.kind = record_kind_t::completion;
-            completion.domain = ready_domain_t::infrastructure;
-            completion.operation_id = operation.id;
-            completion.operation_kind = operation_kind_t::actor_join;
-            completion.source_node_rid =
-              zlink::routing_id_t::from (self->_options.mesh.descriptor.node_routing_id);
+    auto *self = host.get ();
+    receive_record_t completion;
+    completion.kind = record_kind_t::completion;
+    completion.domain = ready_domain_t::infrastructure;
+    completion.operation_id = operation.id;
+    completion.operation_kind = operation_kind_t::actor_join;
+    completion.source_node_rid =
+      zlink::routing_id_t::from (self->_options.mesh.descriptor.node_routing_id);
 
-            if (!result) {
-                (void) co_await self->_objects.abort_membership_move_async (membership);
-                completion.join_completion = detail::propagate_failure<actor_join_completion_t> (
-                  result, "Local Actor join failed");
-            } else if (result.value ().terminal_result
-                       != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
-                (void) co_await self->_objects.abort_membership_move_async (membership);
-                completion.terminal_result = result.value ().terminal_result;
-                completion.failure_errno = result.value ().failure_code;
-            } else if (result.value ().join_result == protocol::actor_join_result_t::accepted) {
-                auto [error, current] =
-                  co_await self->_objects.commit_membership_move_async (membership);
-                if (error != stateful::stateful_error_t::none) {
-                    //  Spec 32-framework-error-model:119-120 — a Framework execution
-                    //  failure after the application ACCEPTED the join is not an
-                    //  application rejection; carry a classified terminal
-                    //  (internalError) instead of synthesizing typed Rejected.
-                    const auto failure =
-                      messaging::request_failure_mapper_t{}.target_failure_reply (
-                        framework_error_kind_t::internal_failure);
-                    completion.terminal_result = failure->terminal_result;
-                    completion.failure_errno = failure->failure_code;
-                } else {
-                    const auto actor = self->framework_actor_ref (current, actor_type);
-                    co_await self->_spot_actor_index_lane.run_task ([&] {
-                        const auto found = self->_actors.find (current.key);
-                        if (found != self->_actors.end ())
-                            found->second.second = current;
-                    });
-                    completion.join_completion = result_t<actor_join_completion_t>::success (
-                      {join_admission_t::accepted, actor});
-                }
-            } else {
-                (void) co_await self->_objects.abort_membership_move_async (membership);
-                completion.join_completion = result_t<actor_join_completion_t>::success (
-                  {join_admission_t::rejected,
-                   self->framework_actor_ref (membership.actor, actor_type)});
-            }
-
-            *operation.local_result =
-              operation_completion_t{std::move (completion), std::move (parts)};
+    if (!result) {
+        (void) co_await self->_objects.abort_membership_move_async (membership);
+        completion.join_completion =
+          detail::propagate_failure<actor_join_completion_t> (result, "Local Actor join failed");
+    } else if (result.value ().terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
+        (void) co_await self->_objects.abort_membership_move_async (membership);
+        completion.terminal_result = result.value ().terminal_result;
+        completion.failure_errno = result.value ().failure_code;
+    } else if (result.value ().join_result == protocol::actor_join_result_t::accepted) {
+        auto [error, current] = co_await self->_objects.commit_membership_move_async (membership);
+        if (error != stateful::stateful_error_t::none) {
+            //  Spec 32-framework-error-model:119-120 — a Framework execution
+            //  failure after the application ACCEPTED the join is not an
+            //  application rejection; carry a classified terminal
+            //  (internalError) instead of synthesizing typed Rejected.
+            const auto failure = messaging::request_failure_mapper_t{}.target_failure_reply (
+              framework_error_kind_t::internal_failure);
+            completion.terminal_result = failure->terminal_result;
+            completion.failure_errno = failure->failure_code;
+        } else {
+            const auto actor = self->framework_actor_ref (current, actor_type);
+            co_await self->_spot_actor_index_lane.run_task ([&] {
+                const auto found = self->_actors.find (current.key);
+                if (found != self->_actors.end ())
+                    found->second.second = current;
+            });
+            completion.join_completion =
+              result_t<actor_join_completion_t>::success ({join_admission_t::accepted, actor});
         }
-    };
-    const bool completed = _transport->complete_local_operation_async (
-      operation.id,
-      [host = shared_from_this (), operation, actor_type = std::move (actor_type), membership,
-       result = result, parts = parts] () mutable -> task_t<void> {
-          return complete_actor_join_t::run (std::move (host), std::move (operation),
-                                             std::move (actor_type), std::move (membership),
-                                             std::move (result), std::move (parts));
-      });
-    return completed;
+    } else {
+        (void) co_await self->_objects.abort_membership_move_async (membership);
+        completion.join_completion = result_t<actor_join_completion_t>::success (
+          {join_admission_t::rejected, self->framework_actor_ref (membership.actor, actor_type)});
+    }
+
+    *operation.local_result = operation_completion_t{std::move (completion), std::move (parts)};
 }
 
 std::function<task_t<void> ()> public_host_runtime_t::local_request_wait_cleanup (
