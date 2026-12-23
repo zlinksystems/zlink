@@ -60,12 +60,15 @@ fw::task_t<void> relay_session_t::on_packet (fw::stream_t &stream,
     observations->changed.notify_all ();
 }
 
-view_client_t::view_client_t (std::string endpoint)
+view_client_t::view_client_t (std::string endpoint,
+                              std::optional<std::chrono::milliseconds> heartbeat_timeout)
 {
     zlink::stream_connector::connector_options_t options;
     options.endpoint = std::move (endpoint);
     options.dispatch_mode = zlink::stream_connector::dispatch_mode_t::immediate;
     options.reconnect.enabled = false;
+    if (heartbeat_timeout)
+        options.heartbeat.timeout = *heartbeat_timeout;
     _connector = zlink::stream_connector::connector_factory_t::create (options);
     _closed_subscription = _connector.on_disconnected ([this] (auto) {
         {

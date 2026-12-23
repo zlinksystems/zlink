@@ -31,9 +31,13 @@ using terminal_t = fw::runtime::foundation::operation_terminal_t;
 using seal_result_t = fw::runtime::host::session_relocation_seal_result_t;
 
 constexpr auto wait_limit = 10s;
-// Longer than the CTest limit, so a heartbeat cannot be what closes a connection here.
+// Longer than the CTest limit on both ends, so a heartbeat cannot close a connection here.
 constexpr auto heartbeat_limit = 120s;
 constexpr int recorded_value = 41;
+// Each push names itself.
+constexpr int push_while_closed = 71;
+constexpr int push_after_rebind = 72;
+constexpr int last_push = 73;
 
 std::shared_ptr<fw::runtime::host::public_host_runtime_t> native_node (host_t &host)
 {
@@ -43,8 +47,9 @@ std::shared_ptr<fw::runtime::host::public_host_runtime_t> native_node (host_t &h
 }
 } // namespace
 
-// ST-E1C. No relocation runs: the Actor owner sends the seal of one and withholds its route
-// update, so it stands for both the source and the target.
+// ST-E1C, the Session side of the variant whose route update is withheld. No relocation runs: the
+// Actor owner sends the seal of one, so it stands for both the source and the target. The variant
+// that delivers the update in time and the result of the relocation itself are not covered here.
 TEST (SessionSealTimeout, st_e1c_reconnect_rebinds_the_same_actor)
 {
     auto evidence = std::make_shared<observations_t> ();
@@ -80,8 +85,14 @@ TEST (SessionSealTimeout, st_e1c_reconnect_rebinds_the_same_actor)
     ASSERT_TRUE (owner_node && session_node);
     auto &sessions = session_node->sessions ();
 
+    auto &actors = services.get_required<fw::actor_client_t> ();
+    const auto push = [&] (int value) {
+        return static_cast<bool> (
+          actors.send (fw::actor_id_t (actor_id), view_request_t{value}).async ().result ());
+    };
+
     // 1. The first packet creates the Actor and binds it.
-    view_client_t first (endpoint);
+    view_client_t first (endpoint, heartbeat_limit);
     ASSERT_TRUE (first.connect ());
     first.record (recorded_value);
     ASSERT_EQ (first.probe (recorded_probe, wait_limit), std::optional<int>{recorded_value});
@@ -135,9 +146,15 @@ TEST (SessionSealTimeout, st_e1c_reconnect_rebinds_the_same_actor)
     ASSERT_EQ (sealed->sealed.seal_result, protocol::pb::SESSION_SEAL_RESULT_SEALED);
     ASSERT_TRUE (first.wait_closed (wait_limit));
     EXPECT_FALSE (sessions.current_binding (actor_id));
+    // The Actor handles the push before the request, so its push has met the closed binding.
+    ASSERT_TRUE (push (push_while_closed));
+    const auto handled = actors.request (fw::actor_id_t (actor_id), probe_t{recorded_probe})
+                           .async<probe_t> ()
+                           .result_for (wait_limit);
+    ASSERT_TRUE (handled && *handled);
 
     // 3. A new connection binds the Actor that outlived the closed one.
-    view_client_t second (endpoint);
+    view_client_t second (endpoint, heartbeat_limit);
     ASSERT_TRUE (second.connect ());
     EXPECT_EQ (second.probe (recorded_probe, wait_limit), std::optional<int>{recorded_value});
     const auto rebound = sessions.current_binding (actor_id);
@@ -174,18 +191,18 @@ TEST (SessionSealTimeout, st_e1c_reconnect_rebinds_the_same_actor)
           lock, wait_limit, [&] { return !late_updates->events.empty (); }));
     }
     EXPECT_TRUE (sessions.current_binding (actor_id) == rebound);
+    EXPECT_TRUE (sessions.bindings (bound->connection).empty ());
     EXPECT_FALSE (second.closed ());
 
     // 5. The new connection carries a request and an Actor push.
     EXPECT_EQ (second.probe (recorded_probe, wait_limit), std::optional<int>{recorded_value});
-    ASSERT_TRUE (services.get_required<fw::actor_client_t> ()
-                   .send (fw::actor_id_t (actor_id), view_request_t{})
-                   .async ()
-                   .result ());
-    EXPECT_EQ (second.wait_view (0, wait_limit), std::optional<int>{1});
-    // A repeated push would reach the client before the reply to a later request.
-    EXPECT_EQ (second.probe (recorded_probe, wait_limit), std::optional<int>{recorded_value});
-    EXPECT_EQ (second.received_views (), 1u);
+    ASSERT_TRUE (push (push_after_rebind));
+    ASSERT_TRUE (push (last_push));
+    // Pushes arrive in order, so a repeated or a late one would take a place before the last.
+    EXPECT_EQ (second.wait_view (0, wait_limit), std::optional<int>{push_after_rebind});
+    EXPECT_EQ (second.wait_view (1, wait_limit), std::optional<int>{last_push});
+    EXPECT_EQ (second.received_views (), 2u);
+    EXPECT_EQ (first.received_views (), 0u);
     EXPECT_FALSE (second.closed ());
 }
 } // namespace zlink::framework::test::actor_maintenance_join

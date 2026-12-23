@@ -77,7 +77,9 @@ extern template void configure_session<relay_session_t> (host_t &,
 class view_client_t
 {
   public:
-    explicit view_client_t (std::string endpoint);
+    explicit view_client_t (
+      std::string endpoint,
+      std::optional<std::chrono::milliseconds> heartbeat_timeout = std::nullopt);
     ~view_client_t ();
     bool connect ();
     bool closed ();

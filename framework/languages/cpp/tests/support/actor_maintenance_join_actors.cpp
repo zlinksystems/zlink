@@ -143,9 +143,12 @@ entry_t::close_session (actor_t &actor, fw::message_context_t &, const close_ses
     co_return probe_t{request.value};
 }
 
-fw::task_t<void> entry_t::view (actor_t &actor, fw::message_context_t &, const view_request_t &)
+fw::task_t<void>
+entry_t::view (actor_t &actor, fw::message_context_t &, const view_request_t &request)
 {
-    co_await actor.context ().bound_session ().send (view_t{actor.instance}).async ();
+    // A request can name its View, so a test can tell one push from another.
+    const auto view = view_t{request.value != 0 ? request.value : actor.instance};
+    co_await actor.context ().bound_session ().send (view).async ();
 }
 
 probe_t entry_t::probe (actor_t &actor, fw::message_context_t &, const probe_t &request)
