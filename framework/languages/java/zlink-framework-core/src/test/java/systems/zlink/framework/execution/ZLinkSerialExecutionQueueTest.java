@@ -2659,6 +2659,38 @@ final class ZLinkSerialExecutionQueueTest {
     }
 
     @Test
+    void queueStaysRelocatingAfterItsEntriesLeftUntilTheRelocationIsAborted() throws Exception {
+        ZLinkSerialExecutionQueue queue = new ZLinkSerialExecutionQueue();
+        assertTrue(queue.steady());
+        assertFalse(ZLinkSpotCloseCallAccess.relocating(queue));
+        queue.trySealRelocation().toCompletableFuture().join().orElseThrow();
+        var commit =
+                systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit
+                        .retain(
+                                queue,
+                                ZLinkSpotCloseCallAccess.relocationPreparationSeal(queue)
+                                        .toCompletableFuture()
+                                        .join()
+                                        .orElseThrow())
+                        .toCompletableFuture()
+                        .join()
+                        .orElseThrow();
+        assertTrue(ZLinkSpotCloseCallAccess.relocating(queue));
+        var cut = commit.cut().toCompletableFuture().join();
+        assertTrue(commit.tryEstablishDurableCut(cut).toCompletableFuture().join());
+        assertTrue(commit.tryFinishCapture(cut).toCompletableFuture().join());
+        assertTrue(ZLinkSpotCloseCallAccess.relocating(queue), "the target has not committed");
+        assertFalse(queue.steady());
+
+        assertTrue(commit.abort().toCompletableFuture().get(3, TimeUnit.SECONDS));
+        assertFalse(ZLinkSpotCloseCallAccess.relocating(queue));
+        assertTrue(queue.steady());
+        queue.enqueue(() -> CompletableFuture.completedFuture(null), null)
+                .toCompletableFuture()
+                .get(3, TimeUnit.SECONDS);
+    }
+
+    @Test
     void relocationHoldReleasesRecordsAndMakesPostReleaseProgress() throws Exception {
         ZLinkSerialExecutionQueue queue = new ZLinkSerialExecutionQueue();
         ZLinkSerialExecutionQueue.RelocationSeal seal =
