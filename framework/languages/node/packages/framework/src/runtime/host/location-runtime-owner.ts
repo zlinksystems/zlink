@@ -1,4 +1,5 @@
 import type { StoreProviderLifetime } from '../locations/store-provider-lifetime';
+import type { ZLinkAuthoritySnapshot } from '../../contracts/Locations/Authority';
 import type { ZLinkLocationStore } from '../../contracts/Locations/Stores';
 import type { ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import type { RoutingId } from '../../contracts';
@@ -32,7 +33,8 @@ export interface ZLinkLocationRuntimeOwnerOptions {
   readonly shutdownSignal: () => AbortSignal | undefined;
   readonly observeActorAuthorityVersion?: (actorId: string, storeVersion: string) => void;
   readonly observeSpotAuthorityVersion?: (spotId: RoutingId, storeVersion: string) => void;
-  readonly deleteReleasedMessage?: ConstructorParameters<typeof ZLinkLocationLifecycle>[8];
+  readonly publishSpotRoute?: (spotId: RoutingId, authority: ZLinkAuthoritySnapshot) => void;
+  readonly deleteReleasedMessage?: ConstructorParameters<typeof ZLinkLocationLifecycle>[9];
 }
 
 export interface ZLinkLocationRuntimeStopSnapshot {
@@ -141,6 +143,7 @@ export class ZLinkLocationRuntimeOwner {
       (spotId) => this.spotRouteInvalidator?.(spotId),
       this.options.observeActorAuthorityVersion,
       this.options.observeSpotAuthorityVersion,
+      this.options.publishSpotRoute,
       this.options.deleteReleasedMessage
     );
     return runtime;
