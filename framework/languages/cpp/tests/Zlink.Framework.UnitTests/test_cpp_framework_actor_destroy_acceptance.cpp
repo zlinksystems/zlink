@@ -27,7 +27,7 @@
 #include <utility>
 
 // Spec 04-actor-model §6.5 and §6.8: a destroy called from a turn of the Actor or of its Entry
-// Spot returns at acceptance, and its remaining steps follow that turn.
+// Spot, or on the Entry Spot context, returns at acceptance. Its remaining steps follow the turn.
 namespace zlink::framework::test::actor_destroy_acceptance
 {
 namespace
@@ -450,7 +450,7 @@ class ActorDestroyAcceptance : public testing::Test
         return spots->relay_actor_packet (
           actor,
           services->get_required<fw::detail::actor_gateway_runtime_t> ().actor_context (actor),
-          fw::stream_message_kind_t::request, rt::protocol::session_disconnected_packet_name,
+          fw::detail::stream_message_kind_t::request, rt::protocol::session_disconnected_packet_name,
           disconnect_body, *services, services->get_required<fw::serializer_registry_t> (), {},
           nullptr, rt::handler_entry_t (std::move (started)));
     }
@@ -774,6 +774,20 @@ TEST_F (ActorDestroyAcceptance, CallOutsideATurnWaitsForTheTerminal)
     const auto ended = destroying.result_for (signal_limit);
     ASSERT_TRUE (ended && *ended && ended->value ());
     EXPECT_TRUE (authority->removed.is_set ());
+}
+
+TEST_F (ActorDestroyAcceptance, ContextCallOutsideATurnReturnsAtAcceptance)
+{
+    authority->hold_removal = true;
+    const auto destroying = destroy (api_t::context);
+    const auto accepted = destroying.result_for (signal_limit);
+    ASSERT_TRUE (accepted.has_value ()) << "The destroy call did not return at its acceptance";
+    ASSERT_TRUE (*accepted);
+    // There is no turn to follow, so the remaining steps start at once.
+    EXPECT_TRUE (authority->removal_reached.reached ());
+    EXPECT_FALSE (authority->removed.is_set ());
+    authority->removal_release.set ();
+    expect_destroyed ();
 }
 
 // A turn that runs deferred work still owns its queue, so it waits for acceptance only.

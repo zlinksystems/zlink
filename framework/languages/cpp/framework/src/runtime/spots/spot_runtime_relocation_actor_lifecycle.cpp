@@ -390,7 +390,8 @@ spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
     struct selection_t
     {
         std::shared_ptr<operation_t> operation;
-        bool acceptance_only = false;
+        // The call runs in a turn of the Actor or of its Entry Spot.
+        bool in_turn = false;
         // Set only when this call starts the destroy.
         std::shared_ptr<spot_serial_executor_t> executor;
         spot_serial_executor_t::actor_executor_ptr_t mailbox;
@@ -427,10 +428,10 @@ spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
         auto operation =
           std::make_shared<operation_t> (actor.object_generation (), executor->spot_queue (),
                                          mailbox ? mailbox->queue () : nullptr);
-        const bool acceptance_only = operation->join (turn);
+        const bool in_turn = operation->join (turn);
         state->destroying_actors.insert_or_assign (key, operation);
         return result_t<selection_t>::success (
-          {std::move (operation), acceptance_only, std::move (executor), std::move (mailbox)});
+          {std::move (operation), in_turn, std::move (executor), std::move (mailbox)});
     });
     if (!selected)
         co_return detail::propagate_failure<actor_destroy_wait_t> (selected,
@@ -464,7 +465,7 @@ spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
             if (!posted)
                 rejected ();
         };
-        if (selection.acceptance_only)
+        if (selection.in_turn)
             proceed = [turn, remaining = std::move (proceed)] {
                 runtime::serial_execution_queue_t::run_after_turn (turn, remaining);
             };
@@ -482,8 +483,9 @@ spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
               operation->terminal.complete (failure);
           });
     }
+    // Only an Entry Spot context names its Spot, and its call returns at acceptance from anywhere.
     co_return result_t<actor_destroy_wait_t>::success (
-      {selection.operation, selection.acceptance_only});
+      {selection.operation, selection.in_turn || entry_spot.has_value ()});
 }
 
 task_t<result_t<bool>> spot_node_runtime_t::destroy_actor (actor_ref_t actor,

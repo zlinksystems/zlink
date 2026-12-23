@@ -239,10 +239,9 @@ class spot_node_builder_state_t
         {
         }
 
-        /* Spec 04-actor-model 6.8: the steps after Closing need the Actor's
-         * turn and can need the Entry Spot gate, so a call from a turn of
-         * either queue waits for acceptance only. Records such a turn and
-         * returns whether this one is. Lane only. */
+        /* Spec 04-actor-model 6.8: a call from a turn of either queue returns
+         * at acceptance, and the steps that it starts follow that turn. Records
+         * such a turn and returns whether this one is. Lane only. */
         bool join (const std::shared_ptr<serial_turn_t> &turn);
         bool joined_by (const std::shared_ptr<serial_turn_t> &turn) const;
 
