@@ -362,7 +362,7 @@ performs resolve and activation in the following order.
 
 1. Queries the global Spot ID's current authority.
 2. If Ready authority with a valid owner lease exists, sends to the current owner using the stored
-   kind and stable type.
+   kind and stable type. A caller-specified type that differs from the stored type is `TypeMismatch`.
 3. If authority is Missing and there is no Instance intent, ends with the
    result in the §9 table.
 4. If authority is Missing, or Ready with an invalid owner lease, and there is Instance intent,
@@ -375,11 +375,11 @@ performs resolve and activation in the following order.
    source doesn't decide release eligibility. Starting at this step, only descriptors with a valid owner lease
    are used to compute candidates —
    [Location runtime §4.1](../05-location-relocation/01-location-runtime.en.md#41-validating-a-target-descriptors-owner-lease)
-   defines the criteria. If `InMesh` is omitted and there are 0 candidates,
+   defines the criteria. If authority is Missing, `InMesh` is omitted, and there are 0 candidates,
    `NotConfigured`; with two or more, `InvalidOperation`.
 5. If authority is Missing and stable type is specified, only uses serving nodes with that
    capability as candidates. If no node provides that type, `NotFound`.
-6. If stable type is omitted, computes the distinct Instance types
+6. If authority is Missing and stable type is omitted, computes the distinct Instance types
    registered in the selected Mesh's serving descriptor. If exactly one,
    auto-selects it; with 0, `NotFound`; with two or more, `InvalidOperation`
    for omitting the required type.

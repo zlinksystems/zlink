@@ -265,7 +265,7 @@ Stable type을 제공하는 node가 없거나 모든 capacity가 소진되면 ca
 
 **검증 질문:** Type 미제공과 capacity 소진이 각각 계약된 terminal로 끝나는가.
 
-- 시작 조건: Type 미제공 topology와 capacity 0 topology를 별도 실행으로 준비한다.
+- 시작 조건: Type 미제공 topology와 capacity 0 topology를 별도 실행으로 준비한다. Spot ID는 public 조회에서 Missing이다.
 - 절차: 각 topology에서 같은 형태의 cold request와 send를 호출한다.
 - 검증: Request와 send가 각 조건에 맞는 terminal을 반환하고 factory·handler evidence는 없다.
 - 계약 근거: [Framework error model](../spec/server/00-foundation/07-framework-error-model.ko.md)
