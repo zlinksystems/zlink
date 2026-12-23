@@ -119,8 +119,8 @@ await spotClient
 | Modifier | Default | Meaning |
 | --- | --- | --- |
 | `.Metadata(...)` | none | key-value passed to the handler |
-| `.InstanceSpot()` | none (resolves User Spot only) | cold-activates if Missing. The type may be omitted only when exactly one Instance Spot type is registered |
-| `.InstanceSpot(instanceSpotType)` | — | must specify the type when multiple types are registered |
+| `.InstanceSpot()` | none (resolves User Spot only) | cold-activates if Missing. If an existing authority already exists, it uses the stored type regardless of the number of registered types |
+| `.InstanceSpot(instanceSpotType)` | — | if Missing and multiple types are registered, must specify the type |
 | `.InMesh(meshName)` | may be omitted if the Object Client·Server role has exactly one Mesh | the Mesh to first create a Missing Instance Spot in. Using it without the Instance marker completes with `InvalidOperation` |
 | `.Async(ct)` | required terminal | waits only until source-local admission |
 
