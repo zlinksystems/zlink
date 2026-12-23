@@ -140,7 +140,7 @@ internal sealed class ZLinkActorInboundPipeline(
     /// Owns one arrival batch from its FIFO admission to the terminal of its last frame. The
     /// payloads, the inbound lease and the job permit are returned there, once.
     /// </summary>
-    private sealed class AcceptedFrames(
+    internal sealed class AcceptedFrames(
         ZLinkActorInboundPipeline pipeline,
         ZLinkSpotActorFrameBatch batch,
         ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation
@@ -158,26 +158,30 @@ internal sealed class ZLinkActorInboundPipeline(
                 EndWithoutTurn(frame);
                 return;
             }
-            var started = false;
+            frame.Accepted = this;
+            var inTurn = false;
             try
             {
                 using var queued = ZLinkApplicationJobQueueInvocation.Enter(_permit);
                 state.AdmitFrame(
+                    frame,
                     _ =>
                     {
-                        started = true;
-                        return DispatchAsync(frame, ZLinkActorTurnClaim.Actor);
+                        inTurn = frame.TryClaim();
+                        return inTurn
+                            ? DispatchAsync(frame, ZLinkActorTurnClaim.Actor)
+                            : ValueTask.CompletedTask;
                     },
                     failure =>
                     {
-                        if (!started)
+                        if (inTurn)
                         {
-                            EndWithoutTurn(frame);
-                            return;
+                            if (failure is not null)
+                                Report(failure);
+                            Complete(frame);
                         }
-                        if (failure is not null)
-                            Report(failure);
-                        Complete(frame);
+                        else if (frame.TryClaim())
+                            EndWithoutTurn(frame);
                     }
                 );
             }
@@ -185,47 +189,53 @@ internal sealed class ZLinkActorInboundPipeline(
                 when (exception is ZLinkFrameworkException or ObjectDisposedException)
             {
                 // The Actor accepts no more turns; the frame still needs its own terminal.
-                EndWithoutTurn(frame);
+                if (frame.TryClaim())
+                    EndWithoutTurn(frame);
             }
         }
 
+        internal void PrepareCapture(ZLinkSpotActorFrame frame) =>
+            EnsureRelocationReplyRoute(_runtime, frame);
+
+        /// <summary>Ends a frame that left the FIFO with the seal.</summary>
+        internal void EndMoved(ZLinkSpotActorFrame frame, bool captured)
+        {
+            if (captured)
+                Complete(frame);
+            else
+                EndWithoutTurn(frame);
+        }
+
         // The pipeline ends a frame that has no turn with a stale or moving reply, a capture by
-        // the handoff, or ShuttingDown.
+        // the handoff, or ShuttingDown. It starts here, so frames that lose their turns together
+        // are captured or forwarded in the order they lose them.
         private void EndWithoutTurn(ZLinkSpotActorFrame frame)
         {
-            // A stopping runtime starts detached work only for an operation it already accepted.
             using var accepted = ZLinkFrameworkRuntime.EnterAcceptedOperation(operation);
-            if (
-                !_runtime.TryRunDetached(
-                    "actor-inbound-terminal",
-                    async _ =>
-                    {
-                        try
-                        {
-                            await DispatchAsync(frame, ZLinkActorTurnClaim.None)
-                                .ConfigureAwait(false);
-                        }
-                        catch (Exception exception)
-                        {
-                            Report(exception);
-                        }
-                        finally
-                        {
-                            Complete(frame);
-                        }
-                    }
-                )
-            )
-                Complete(frame);
+            var ending = EndAsync();
+            if (!ending.IsCompleted)
+                _ = _runtime.TryRunDetached("actor-inbound-terminal", _ => new ValueTask(ending));
+
+            async Task EndAsync()
+            {
+                try
+                {
+                    await DispatchAsync(frame, ZLinkActorTurnClaim.None).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    Report(exception);
+                }
+                finally
+                {
+                    Complete(frame);
+                }
+            }
         }
 
         private async ValueTask DispatchAsync(ZLinkSpotActorFrame frame, ZLinkActorTurnClaim claim)
         {
-            // A forced stop fences the accepted operations before it cancels the running handlers.
-            if (
-                _runtime.ShutdownToken.IsCancellationRequested
-                || operation?.State?.IsOperationFenced == true
-            )
+            if (_runtime.ShutdownToken.IsCancellationRequested)
             {
                 await pipeline
                     .RejectFrameAsync(frame, CreateShuttingDownError(), CancellationToken.None)

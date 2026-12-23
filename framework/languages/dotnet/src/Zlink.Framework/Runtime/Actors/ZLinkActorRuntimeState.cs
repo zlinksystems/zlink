@@ -1942,9 +1942,10 @@ internal sealed class ZLinkActorRuntimeState(
         );
     }
 
-    // The operation makes its own checks inside the frame's turn, so a sealed Actor captures the
-    // queued frames in the order it accepted them.
+    // The operation makes its own checks inside the frame's turn: a sealed Actor captures the
+    // frame there instead of refusing the turn.
     internal void AdmitFrame(
+        ZLinkSpotActorFrame frame,
         Func<CancellationToken, ValueTask> operation,
         Action<Exception?> release
     )
@@ -1959,9 +1960,11 @@ internal sealed class ZLinkActorRuntimeState(
                     return operation(ct);
                 },
                 release,
-                CancellationToken.None
+                CancellationToken.None,
+                frame
             )
         );
+        Handoff.MoveIfSealed(frame);
     }
 
     // The caller already owns this Actor's FIFO turn.

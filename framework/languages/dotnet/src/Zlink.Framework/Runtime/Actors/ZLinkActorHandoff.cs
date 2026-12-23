@@ -52,6 +52,10 @@ internal sealed record ZLinkActorHandoffFrame(
 {
     internal Func<ValueTask<bool>>? Withdraw { get; set; }
     internal Task<bool>? TargetAdmission { get; init; }
+
+    // Zero for a frame another owner accepted; it precedes everything this owner accepted.
+    internal long AcceptOrder { get; init; }
+    public long ArrivalIndex { get; set; } = ArrivalIndex;
     public long CanonicalEncodedLength { get; set; } = CanonicalEncodedLength;
 }
 
@@ -107,6 +111,7 @@ internal static class ZLinkActorHandoffFrames
         )
         {
             TargetAdmission = frame.TargetAdmission,
+            AcceptOrder = frame.AcceptOrder,
         };
     }
 

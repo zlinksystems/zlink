@@ -271,6 +271,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                         out _
                     );
             }
+            else
+                _applicationQueue.PublishWaiting();
             _readyItem ??= new ZLinkSerialWorkItem(this);
             Volatile.Write(ref _sharedOwner, owner);
             return true;

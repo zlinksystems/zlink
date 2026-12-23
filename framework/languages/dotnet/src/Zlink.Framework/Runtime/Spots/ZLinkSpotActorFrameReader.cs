@@ -53,6 +53,18 @@ internal sealed class ZLinkSpotActorFrame(
     internal long? HandoffArrivalIndex { get; } = handoffArrivalIndex;
 
     internal ZLinkActorRuntimeState? AcceptedState { get; set; }
+
+    // The Actor's acceptance number. The handoff lane assigns it where the frame arrives.
+    internal long AcceptOrder { get; set; }
+
+    internal ZLinkActorInboundPipeline.AcceptedFrames? Accepted { get; set; }
+
+    // A queued frame has one end: its FIFO turn, the handoff that moves it, or the pipeline when
+    // no turn comes. Whoever claims it first also returns its payload, lease and permit.
+    internal bool TryClaim() => Interlocked.Exchange(ref _claimed, 1) == 0;
+
+    private int _claimed;
+
     internal Task<bool>? TargetAdmission { get; set; }
 
     internal void BindSessionIngress(ZLinkActorBoundSession binding, ulong sequence)

@@ -112,7 +112,8 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
     internal ValueTask AdmitDispatchAsync(
         Func<CancellationToken, ValueTask> operation,
         Action<Exception?> release,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkSpotActorFrame? frame = null
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -125,6 +126,7 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
                 item =>
                 {
                     _acceptedTurns++;
+                    item.AcceptedState = frame;
                     item.AddTerminalRelease(failure =>
                     {
                         try
@@ -144,6 +146,18 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
                 }
             );
         });
+    }
+
+    internal IReadOnlyList<ZLinkSpotActorFrame> WaitingFrames()
+    {
+        var frames = new List<ZLinkSpotActorFrame>();
+        _ = _queue.HasPendingAcceptedState(state =>
+        {
+            if (state is ZLinkSpotActorFrame frame)
+                frames.Add(frame);
+            return false;
+        });
+        return frames;
     }
 
     // The running record keeps its FIFO claim but not the gate it shares with a joined Spot.

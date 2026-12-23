@@ -13,8 +13,8 @@ using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
-// The pushes cross the mesh to an Actor that a cross-node Join moved into a User Spot. They and
-// the STREAM request of its bound session share one acceptance order (Actor model "FIFO").
+// Two real hosts. Every message of an Actor keeps its acceptance order across ingresses, senders
+// and a cross-node Join (Actor model "FIFO").
 public sealed class ActorQueueRemoteOrderTests
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(15);
@@ -24,10 +24,13 @@ public sealed class ActorQueueRemoteOrderTests
     private const int Pushes = 20;
 
     [Theory]
-    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
-    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
-    public async Task StreamRequestRunsAfterEveryEarlierPushFromAnotherNode(
-        ZLinkUserSpotExecutionMode mode
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor, false)]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide, false)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor, true)]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide, true)]
+    public async Task StreamRequestRunsAfterEveryEarlierPush(
+        ZLinkUserSpotExecutionMode mode,
+        bool pushedByTheActorsOwnHost
     )
     {
         var store = new ZLinkInMemoryProviderLocationStore();
@@ -50,11 +53,15 @@ public sealed class ActorQueueRemoteOrderTests
                 .InMesh(MeshName)
                 .Request(ZLinkMessage.Empty)
                 .Async();
-            var pushes = source.GetRequiredService<IZLinkActorClient>();
-            await pushes
+            probe.ReleaseJoin.TrySetResult();
+            await source
+                .GetRequiredService<IZLinkActorClient>()
                 .RequestToActor(actorId, new ActorHandoffDrainTests.Join(room.Spot.SpotId))
                 .Async<ActorHandoffDrainTests.Ack>();
             await probe.Joined.Task.WaitAsync(Wait);
+            var pushes = (
+                pushedByTheActorsOwnHost ? target : source
+            ).GetRequiredService<IZLinkActorClient>();
 
             await using var client = ZlinkStreamConnectorFactory.Create(
                 new()
@@ -73,20 +80,18 @@ public sealed class ActorQueueRemoteOrderTests
             await client.Connect.Async();
             await client.Request(new Bind(actorId)).Async<Done>();
 
-            var framework = target.GetRequiredService<IZLinkFrameworkRuntime>();
-            await pushes.SendToActor(actorId, new Push(0)).Async();
-            await probe.Entered.Task.WaitAsync(Wait);
-            ulong Queued() => framework.Status.Capacity.ApplicationJobQueue.QueuedApplicationJobs;
-            var queued = Queued();
-            for (var value = 1; value <= Pushes; value++)
-                await pushes.SendToActor(actorId, new Push(value)).Async();
-            await EventuallyAsync(Queued, queued + Pushes);
-
-            var request = client.Request(new Ask()).Async<Done>().AsTask();
             var mailbox = target
                 .GetRequiredService<ZLinkFrameworkRuntime>()
                 .GetOrCreateActorState(actorId)
                 ._dispatchMailbox;
+            await pushes.SendToActor(actorId, new Push(0)).Async();
+            await probe.Entered.Task.WaitAsync(Wait);
+            for (var value = 1; value <= Pushes; value++)
+                await pushes.SendToActor(actorId, new Push(value)).Async();
+            // A push is accepted when it reaches the Actor queue, behind the running one.
+            await EventuallyAsync(() => mailbox._queue.ApplicationPendingCount, Pushes + 1);
+
+            var request = client.Request(new Ask()).Async<Done>().AsTask();
             await EventuallyAsync(() => mailbox.PendingRequestCount, 1);
             probe.Release.TrySetResult();
 
@@ -97,6 +102,63 @@ public sealed class ActorQueueRemoteOrderTests
         finally
         {
             probe.Release.TrySetResult();
+        }
+    }
+
+    // Actor Join: the work that waits behind the handler that defers the Join moves with the Actor.
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    public async Task PushesQueuedBehindACrossNodeJoinAllRunOnceInOrder(
+        ZLinkUserSpotExecutionMode mode
+    )
+    {
+        const int later = 5;
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        var probe = new Probe();
+        await using var source = await StartAsync(store, roots, probe, room: null);
+        var actorId = $"ordered-{Guid.NewGuid():N}";
+        _ = await source
+            .GetRequiredService<IZLinkActorManager>()
+            .GetOrCreate(actorId, ActorType)
+            .InMesh(MeshName)
+            .Request(ZLinkMessage.Empty)
+            .Async();
+        await using var target = await StartAsync(store, roots, probe, mode);
+        try
+        {
+            var room = await target
+                .GetRequiredService<IZLinkSpotManager>()
+                .GetOrCreate($"room-{Guid.NewGuid():N}", RoomType)
+                .InMesh(MeshName)
+                .Request(ZLinkMessage.Empty)
+                .Async();
+            var client = source.GetRequiredService<IZLinkActorClient>();
+            var join = client
+                .RequestToActor(actorId, new ActorHandoffDrainTests.Join(room.Spot.SpotId))
+                .Async<ActorHandoffDrainTests.Ack>()
+                .AsTask();
+            await probe.JoinEntered.Task.WaitAsync(Wait);
+            var framework = source.GetRequiredService<IZLinkFrameworkRuntime>();
+            ulong Queued() => framework.Status.Capacity.ApplicationJobQueue.QueuedApplicationJobs;
+            var queued = Queued();
+            for (var value = 1; value <= Pushes; value++)
+                await client.SendToActor(actorId, new Push(value)).Async();
+            await EventuallyAsync(Queued, queued + Pushes);
+
+            probe.ReleaseJoin.TrySetResult();
+            await join.WaitAsync(Wait);
+            for (var value = Pushes + 1; value <= Pushes + later; value++)
+                await client.SendToActor(actorId, new Push(value)).Async();
+
+            await EventuallyAsync(() => probe.Order.Count, Pushes + later);
+            Assert.Equal(Enumerable.Range(1, Pushes + later), probe.Order);
+            await EventuallyAsync(Queued, 0UL);
+        }
+        finally
+        {
+            probe.ReleaseJoin.TrySetResult();
         }
     }
 
@@ -129,7 +191,7 @@ public sealed class ActorQueueRemoteOrderTests
                 .Listen("tcp://127.0.0.1:0")
                 .Objects()
                 .Server()
-                .AddEntrySpot<ActorHandoffDrainTests.Entry>()
+                .AddEntrySpot<Entry>()
                 .AddActorFactory<ActorHandoffDrainTests.Actor, ActorHandoffDrainTests.Factory>(
                     ActorType,
                     factory => factory.PreserveStateWith<ActorHandoffDrainTests.Adapter>()
@@ -172,6 +234,10 @@ public sealed class ActorQueueRemoteOrderTests
 
     internal sealed class Probe
     {
+        internal TaskCompletionSource JoinEntered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource ReleaseJoin { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Joined { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Entered { get; } =
@@ -221,6 +287,73 @@ public sealed class ActorQueueRemoteOrderTests
                 ct
             );
             await Context.Client.Reply(new Done()).Async();
+        }
+    }
+
+    internal sealed class Entry(IZLinkEntrySpotContext context)
+        : IZLinkEntrySpot<ActorHandoffDrainTests.Actor>
+    {
+        public IZLinkEntrySpotContext Context => context;
+
+        public void Configure()
+        {
+            Context.Handlers.AddActorPacket<JoinHandler, ActorHandoffDrainTests.Actor>();
+            Context.Handlers.AddActorPacket<EntryPushHandler, ActorHandoffDrainTests.Actor>();
+        }
+
+        public ValueTask<ZLinkActorCreateResponse> OnCreateActorAsync(
+            ActorHandoffDrainTests.Actor actor,
+            ZLinkMessage request,
+            CancellationToken ct
+        ) => ValueTask.FromResult(ZLinkActorCreateResponse.Accept());
+
+        public ValueTask OnJoinedActorAsync(
+            ActorHandoffDrainTests.Actor actor,
+            CancellationToken ct
+        ) => ValueTask.CompletedTask;
+
+        public ValueTask OnLeaveActorAsync(
+            ActorHandoffDrainTests.Actor actor,
+            CancellationToken ct
+        ) => ValueTask.CompletedTask;
+    }
+
+    internal sealed class JoinHandler(Probe probe)
+        : IZLinkEntrySpotActorRequestHandler<
+            Entry,
+            ActorHandoffDrainTests.Actor,
+            ActorHandoffDrainTests.Join,
+            ActorHandoffDrainTests.Ack
+        >
+    {
+        public async ValueTask<ActorHandoffDrainTests.Ack> HandleAsync(
+            Entry entry,
+            ActorHandoffDrainTests.Actor actor,
+            IZLinkMessageContext context,
+            ActorHandoffDrainTests.Join request,
+            CancellationToken ct
+        )
+        {
+            probe.JoinEntered.TrySetResult();
+            await probe.ReleaseJoin.Task.WaitAsync(ct);
+            actor.Context.JoinSpot(request.SpotId, request).Defer();
+            return new ActorHandoffDrainTests.Ack();
+        }
+    }
+
+    internal sealed class EntryPushHandler(Probe probe)
+        : IZLinkEntrySpotActorSendHandler<Entry, ActorHandoffDrainTests.Actor, Push>
+    {
+        public ValueTask HandleAsync(
+            Entry entry,
+            ActorHandoffDrainTests.Actor actor,
+            IZLinkMessageContext context,
+            Push message,
+            CancellationToken ct
+        )
+        {
+            probe.Order.Enqueue(message.Value);
+            return ValueTask.CompletedTask;
         }
     }
 

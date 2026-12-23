@@ -73,7 +73,7 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData(null)]
     [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
     [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
-    public async Task ActorQueue_SealCapturesQueuedPushesInAcceptanceOrder_AndEachRunsOnce(
+    public async Task ActorQueue_SealKeepsQueuedPushesAheadOfLaterArrivals_AndEachRunsOnce(
         ZLinkUserSpotExecutionMode? mode
     )
     {
@@ -83,19 +83,19 @@ public sealed partial class EntrySpotActorDispatchTests
             await actor.PushAsync(value);
 
         actor.State.Handoff.BeginCapture();
+        await actor.PushAsync("late");
         actor.Release();
 
-        await EventuallyAsync(() =>
-            actor.State.Handoff.SnapshotFrames().Count == QueuedPushes.Length
-        );
-        Assert.Equal(QueuedPushes, CapturedValues(actor.State));
+        string[] accepted = [.. QueuedPushes, "late"];
+        await EventuallyAsync(() => actor.State.Handoff.SnapshotFrames().Count == accepted.Length);
+        Assert.Equal(accepted, CapturedValues(actor.State));
         await actor.RanAsync([]);
 
         await actor
             .Runtime.RestoreStandaloneActorRelocationSourceAsync(actor.State, "entry")
             .AsTask()
             .WaitAsync(ActorQueueWait);
-        await actor.RanAsync(QueuedPushes);
+        await actor.RanAsync(accepted);
     }
 
     [Theory]
@@ -105,6 +105,7 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData("closed-before-arrival")]
     [InlineData("closed-while-queued")]
     [InlineData("ownership-lost-while-queued")]
+    [InlineData("moved-by-seal")]
     [InlineData("runtime-stopped")]
     public async Task ActorQueue_ReturnsPayloadLeaseAndPermitOnce(string terminal)
     {
@@ -138,11 +139,14 @@ public sealed partial class EntrySpotActorDispatchTests
             closed = actor.State.InvalidateRuntimeGenerationAfterDispatchesAsync().AsTask();
         if (terminal == "ownership-lost-while-queued")
             actor.State.FenceRuntimeGeneration(ZLinkObjectExecutionStatus.OwnershipLost);
-        if (terminal == "runtime-stopped")
+        if (terminal == "moved-by-seal")
+            actor.State.Handoff.BeginCapture();
+        else if (terminal == "runtime-stopped")
             closed = actor.Runtime.ForceStopAsync(CancellationToken.None).AsTask();
         else
             actor.Release();
 
+        // A moved push returns everything while the handler ahead of it still runs.
         await EventuallyAsync(() =>
             payload.Disposed != 0
             && bodies.All(MessageTestAssertions.IsDisposed)
@@ -150,6 +154,7 @@ public sealed partial class EntrySpotActorDispatchTests
         );
         if (closed is not null)
             await closed.WaitAsync(ActorQueueWait);
+        actor.Release();
         if (terminal != "runtime-stopped")
             await EventuallyAsync(() =>
                 actor.Runtime.SnapshotOperationAdmissions().ActiveCount == idleOperations
@@ -206,28 +211,36 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData(null)]
     [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
     [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
-    public async Task ActorQueue_ForcedStopEndsEveryQueuedPushWithShuttingDown(
+    public async Task ActorQueue_ForcedStopRunsNoQueuedPush_AndReturnsEachOnce(
         ZLinkUserSpotExecutionMode? mode
     )
     {
+        using var jobs = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 8, 8)
+        );
         await using var actor = await StartActorQueueAsync(mode);
         await actor.HoldAsync();
-        foreach (var value in QueuedPushes)
-            await actor.PushAsync([value], request: true);
+        var payloads = QueuedPushes.Select(static _ => new CountingOwner()).ToArray();
+        for (var index = 0; index < payloads.Length; index++)
+            await actor.PushAsync(
+                [QueuedPushes[index]],
+                new ZLinkApplicationJobQueueRecordOwner(
+                    payloads[index],
+                    await AcquireQueuedPermitAsync(jobs)
+                ),
+                request: true
+            );
 
         await actor
             .Runtime.ForceStopAsync(CancellationToken.None)
             .AsTask()
             .WaitAsync(TimeSpan.FromSeconds(30));
 
-        // A forced stop does not wait for the work it ends.
-        await EventuallyAsync(() => actor.Node.NoBindReplies.Count == QueuedPushes.Length);
-        Assert.Equal(
-            Enumerable.Repeat("shutting_down", QueuedPushes.Length),
-            actor.Node.NoBindReplies.Select(reply =>
-                DecodeReplyFrame<ZLinkStreamWireError>(Assert.Single(reply.Parts)).Payload.Code
-            )
+        await EventuallyAsync(() =>
+            payloads.All(static payload => payload.Disposed != 0)
+            && jobs.GetStatus().PermitsInUse == 0
         );
+        Assert.All(payloads, static payload => Assert.Equal(1, payload.Disposed));
         Assert.DoesNotContain(actor.Probe.Events, value => value.StartsWith("actor-a:p"));
     }
 
@@ -371,7 +384,27 @@ public sealed partial class EntrySpotActorDispatchTests
             ZLinkBackendActorRef? target = null
         )
         {
-            var parts = values
+            var parts = PushParts(values, request, target);
+            bodies?.AddRange(parts.Where(part => !part.More).Select(part => part.Message));
+            return _ingress
+                .RaiseDispatch(
+                    new ZLinkBackendSpotDispatchInfo(
+                        ZLinkApplicationJobOrigin.Remote,
+                        ZLinkBackendSpotDispatchEvent.ActorReadable,
+                        ActorParts: parts,
+                        ActorPayloadOwner: owner
+                    )
+                )
+                .AsTask()
+                .WaitAsync(ActorQueueWait);
+        }
+
+        internal ZLinkBackendActorPart[] PushParts(
+            string[] values,
+            bool request = false,
+            ZLinkBackendActorRef? target = null
+        ) =>
+            values
                 .SelectMany(value =>
                     CreateActorRequestParts(
                         target ?? _actorRef,
@@ -394,19 +427,6 @@ public sealed partial class EntrySpotActorDispatchTests
                         }
                 )
                 .ToArray();
-            bodies?.AddRange(parts.Where(part => !part.More).Select(part => part.Message));
-            return _ingress
-                .RaiseDispatch(
-                    new ZLinkBackendSpotDispatchInfo(
-                        ZLinkApplicationJobOrigin.Remote,
-                        ZLinkBackendSpotDispatchEvent.ActorReadable,
-                        ActorParts: parts,
-                        ActorPayloadOwner: owner
-                    )
-                )
-                .AsTask()
-                .WaitAsync(ActorQueueWait);
-        }
 
         internal Task RelayAsync(string packet, string value, bool request)
         {

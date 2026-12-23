@@ -1527,6 +1527,9 @@ internal static class ZLinkApplicationJobQueueInvocation
         {
             var previous = Interlocked.Exchange(ref Lease, null);
             previous?.Dispose();
+            // The owner of an ended scope left the queue; its record needs no permit to go.
+            if (Volatile.Read(ref _disposed) != 0)
+                throw new OperationCanceledException(cancellationToken);
             var acquired = await Owner
                 .AcquireAsync(cancellationToken, Origin)
                 .ConfigureAwait(false);
