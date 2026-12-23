@@ -535,8 +535,7 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                 admission.ErrorKind(),
                 "Actor lifecycle admission is sealed."
             );
-        await lane.WaitCancellableAsync(item, joinStarted: true, cancellationToken)
-            .ConfigureAwait(false);
+        await lane.WaitCancellableAsync(item, cancellationToken).ConfigureAwait(false);
         return result;
     }
 
@@ -2004,27 +2003,32 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     {
         try
         {
-            ZLinkSerialWorkItem item;
             try
             {
-                item = lane.Post(
-                    async ct =>
-                    {
-                        try
+                // Caller cancellation stops only the wait, unless a pause holds the work. The
+                // admitted callback and a yielded continuation retain the application claim until
+                // their actual terminal completion, so relocation cannot capture overlapping
+                // state.
+                return new ValueTask(
+                    lane.RunForCallerAsync(
+                        async ct =>
                         {
-                            if (!TrySkipClosingApplication(null))
-                                await operation(ct).ConfigureAwait(false);
-                        }
-                        finally
-                        {
-                            await claim.ReleaseAsync().ConfigureAwait(false);
-                        }
-                    },
-                    transferred,
-                    cancellationToken,
-                    ready,
-                    executionState,
-                    claim
+                            try
+                            {
+                                if (!TrySkipClosingApplication(null))
+                                    await operation(ct).ConfigureAwait(false);
+                            }
+                            finally
+                            {
+                                await claim.ReleaseAsync().ConfigureAwait(false);
+                            }
+                        },
+                        transferred,
+                        cancellationToken,
+                        ready,
+                        executionState,
+                        claim
+                    )
                 );
             }
             catch
@@ -2032,14 +2036,6 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                 claim.Release();
                 throw;
             }
-
-            // Caller cancellation stops only the wait. The admitted callback and a
-            // yielded continuation retain the application claim until their actual
-            // terminal completion, so relocation cannot capture overlapping state.
-            // Work taken during a pause also ends if its callback has not started.
-            if (item.CanCancelBeforeStart)
-                return lane.WaitCancellableAsync(item, joinStarted: false, cancellationToken);
-            return new ValueTask(item.Completion.WaitAsync(cancellationToken));
         }
         catch (Exception error)
         {

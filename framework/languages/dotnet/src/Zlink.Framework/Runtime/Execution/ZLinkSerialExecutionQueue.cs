@@ -216,11 +216,10 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
 
     /// <summary>
     /// Waits for posted work that its caller can cancel before the callback starts. A started
-    /// callback decides its own result, which <paramref name="joinStarted"/> keeps waiting for.
+    /// callback decides its own result, which this keeps waiting for.
     /// </summary>
     internal async ValueTask WaitCancellableAsync(
         ZLinkSerialWorkItem item,
-        bool joinStarted,
         CancellationToken cancellationToken
     )
     {
@@ -235,25 +234,14 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                 (this, item)
             )
         )
-            try
-            {
-                await (
-                    joinStarted ? item.Completion : item.Completion.WaitAsync(cancellationToken)
-                ).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                // The wait can observe the same cancellation before the callback above ran.
-                CancelWithoutJoining(item, cancellationToken);
-                throw;
-            }
+            await item.Completion.ConfigureAwait(false);
     }
 
     // Returning a Spot's execution claim can wait for a relocation to open, which includes a Store
     // write. The thread that cancels fixes the result here but does not wait for that return.
     private void CancelWithoutJoining(ZLinkSerialWorkItem item, CancellationToken cancellation)
     {
-        if (item.TryCancelBeforeStart(cancellation))
+        if (item.TryCancelBeforeStart(cancellation, GetExecutionToken(item)))
             ThreadPool.UnsafeQueueUserWorkItem(
                 static entry => _ = entry.Queue.WithdrawAsync(entry.Item),
                 (Queue: this, Item: item),
@@ -264,7 +252,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     // The result is fixed here once. The withdrawal then returns the item's reservations.
     internal void CancelBeforeStart(ZLinkSerialWorkItem item, CancellationToken cancellation)
     {
-        if (item.TryCancelBeforeStart(cancellation))
+        if (item.TryCancelBeforeStart(cancellation, GetExecutionToken(item)))
             _ = WithdrawAsync(item);
     }
 
@@ -496,7 +484,12 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     ) => ValueTask.FromResult(Post(callback, transferred, cancellationToken, ready));
 
     // Admission is synchronous: the item is accepted, or this throws the admission failure.
-    internal ZLinkSerialWorkItem Post(
+    /// <summary>
+    /// Posts application work and returns its caller's wait. Cancellation always ends the wait. It
+    /// ends the work as well while a pause holds it, because a pause does not extend an
+    /// operation's cancellation (Location runtime spec §5).
+    /// </summary>
+    internal Task RunForCallerAsync(
         Func<CancellationToken, ValueTask> callback,
         bool transferred,
         CancellationToken cancellationToken,
@@ -507,17 +500,59 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        var cancellation = cancellationToken.CanBeCanceled
+            ? new HeldWorkCancellation(this, terminalRelease)
+            : null;
         var admission = TryPostApplicationWithAdmission(
             callback,
             transferred,
             out var item,
             ready,
             executionState,
-            terminalRelease
+            cancellation ?? terminalRelease,
+            cancellation is null ? null : static posted => posted.AllowCancelWhileHeld()
         );
         if (admission != ZLinkSerialPostAdmission.Accepted)
             throw CreateAdmissionException(AdmissionOperationName, admission);
-        return item;
+        var wait = item.Completion.WaitAsync(cancellationToken);
+        // The latest registration runs first, so held work has ended before the caller's wait does.
+        cancellation?.Observe(item, cancellationToken);
+        return wait;
+    }
+
+    // Tells the queue about the caller's cancellation until the work ends. It does not touch the
+    // caller's wait: the work's completion means the end of the work only.
+    private sealed class HeldWorkCancellation(
+        ZLinkSerialExecutionQueue queue,
+        IZLinkSerialTerminalRelease? inner
+    ) : IZLinkSerialTerminalRelease
+    {
+        private ZLinkSerialWorkItem? _item;
+        private CancellationTokenRegistration _registration;
+
+        internal void Observe(ZLinkSerialWorkItem item, CancellationToken cancellationToken)
+        {
+            _item = item;
+            _registration = cancellationToken.UnsafeRegister(
+                static (state, cancellation) => ((HeldWorkCancellation)state!).Cancel(cancellation),
+                this
+            );
+            // The work can end before the registration is stored. The fence pairs with the one
+            // that marks the work's terminal release, so one side sees the other and unregisters.
+            Interlocked.MemoryBarrier();
+            if (item.IsTerminalReleased)
+                _registration.Unregister();
+        }
+
+        // Runs inside the caller's Cancel, so a gate that reopens after it cannot start the work.
+        private void Cancel(CancellationToken cancellation) =>
+            queue.CancelWithoutJoining(_item!, cancellation);
+
+        public void Release()
+        {
+            _registration.Unregister();
+            inner?.Release();
+        }
     }
 
     public bool TryPost(

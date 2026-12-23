@@ -886,13 +886,14 @@ public sealed class HeldWorkResumeTests
                 .WaitAsync(Limit);
         try
         {
-            ZLinkSerialWorkItem item;
+            Task waiting;
             if (lifecycle)
+            {
                 Assert.Equal(
                     ZLinkSerialPostAdmission.Accepted,
                     queue.TryPostNextWithAdmission(
                         Run,
-                        out item,
+                        out var item,
                         posted =>
                         {
                             posted.ExecutionAllowed = () => status;
@@ -900,15 +901,11 @@ public sealed class HeldWorkResumeTests
                         }
                     )
                 );
+                waiting = queue.WaitCancellableAsync(item, cancel.Token).AsTask();
+            }
             else
                 using (ZLinkFrameworkRuntime.EnterAcceptedOperation(NewOperation()))
-                    Assert.Equal(
-                        ZLinkSerialPostAdmission.Accepted,
-                        queue.TryPostApplicationWithAdmission(Run, out item)
-                    );
-            var waiting = queue
-                .WaitCancellableAsync(item, joinStarted: lifecycle, cancel.Token)
-                .AsTask();
+                    waiting = queue.RunForCallerAsync(Run, transferred: false, cancel.Token);
             await Flush();
             Assert.False(waiting.IsCompleted);
 
@@ -933,6 +930,509 @@ public sealed class HeldWorkResumeTests
             queue.NotifyReadiness();
         }
     }
+
+    public enum QueuedAt
+    {
+        SpotLine,
+        PerActorMember,
+        SpotWideMember,
+        EntryActor,
+    }
+
+    private static Task<RecoveryHost> StartAsync(QueuedAt at) =>
+        StartAsync(
+            at switch
+            {
+                QueuedAt.SpotWideMember => Placement.SpotWide,
+                QueuedAt.EntryActor => Placement.Unjoined,
+                _ => Placement.PerActor,
+            }
+        );
+
+    // The queue took the work while the gate was open, and its caller gives up during the pause.
+    [Theory]
+    [InlineData(QueuedAt.SpotLine)]
+    [InlineData(QueuedAt.PerActorMember)]
+    [InlineData(QueuedAt.SpotWideMember)]
+    [InlineData(QueuedAt.EntryActor)]
+    public async Task WorkQueuedBeforeThePauseEndsWhenItsCallerCancelsDuringIt(QueuedAt at)
+    {
+        await using var host = await StartAsync(at);
+        using var cancel = new CancellationTokenSource();
+        var (work, occupant, release) = await QueueBehindARunningTurnAsync(host, at, cancel.Token);
+        try
+        {
+            await host.PauseAsync();
+            cancel.Cancel();
+
+            // The turn before it still runs, so the cancellation alone ended the work.
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => work.WaitAsync(Limit));
+            Assert.False(occupant.IsCompleted);
+            release.TrySetResult();
+            // A SpotWide turn that yielded resumes only after the pause.
+            if (at != QueuedAt.SpotWideMember)
+            {
+                await occupant.WaitAsync(Limit);
+                await AssertNothingIsQueuedAsync(host);
+            }
+
+            await host.ConfirmAllAsync();
+            await occupant.WaitAsync(Limit);
+            await AssertNothingIsQueuedAsync(host);
+            await host.FlushMailboxAsync();
+            await FlushAsync(host.Spot);
+            Assert.Equal(0, host.Calls);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    // Submit and completion spec §9: a queue that is not paused runs the work it took. The Actor
+    // mailbox always withdrew a waiting turn whose caller cancelled.
+    [Theory]
+    [InlineData(QueuedAt.SpotLine, 1)]
+    [InlineData(QueuedAt.PerActorMember, 1)]
+    [InlineData(QueuedAt.SpotWideMember, 1)]
+    [InlineData(QueuedAt.EntryActor, 0)]
+    public async Task CancelWhileTheGateIsOpenEndsOnlyTheWait(QueuedAt at, int expectedCalls)
+    {
+        await using var host = await StartAsync(at);
+        using var cancel = new CancellationTokenSource();
+        var (work, occupant, release) = await QueueBehindARunningTurnAsync(host, at, cancel.Token);
+        try
+        {
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => work.WaitAsync(Limit));
+            Assert.False(occupant.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await occupant.WaitAsync(Limit);
+        await AssertNothingIsQueuedAsync(host);
+        Assert.Equal(expectedCalls, host.Calls);
+    }
+
+    /// <summary>Queues work behind a turn that runs until the returned signal.</summary>
+    private static async Task<(
+        Task Work,
+        Task Occupant,
+        TaskCompletionSource Release
+    )> QueueBehindARunningTurnAsync(
+        RecoveryHost host,
+        QueuedAt at,
+        CancellationToken cancellationToken
+    )
+    {
+        var release = NewSignal();
+        ValueTask Call()
+        {
+            host.Called();
+            return ValueTask.CompletedTask;
+        }
+        if (at is QueuedAt.PerActorMember or QueuedAt.SpotWideMember)
+        {
+            var lane = await host.OccupyActorLaneAsync(release.Task);
+            var member = host
+                .Spot._serial.ExecuteActorAsync(
+                    host.Actor.ActorId,
+                    (_, _, _) => Call(),
+                    new MemberRecord(host.Actor),
+                    cancellationToken
+                )
+                .AsTask();
+            host.AwaitQueuedBehind(lane);
+            return (member, lane.Completion, release);
+        }
+
+        var entered = NewSignal();
+        ValueTask Occupy()
+        {
+            entered.TrySetResult();
+            return new ValueTask(release.Task);
+        }
+        Task occupant;
+        Task work;
+        Func<int> queued;
+        if (at == QueuedAt.EntryActor)
+        {
+            occupant = host
+                .Actor.ExecuteDispatchAsync(_ => Occupy(), CancellationToken.None)
+                .AsTask();
+            await entered.Task.WaitAsync(Limit);
+            work = host.Actor.ExecuteDispatchAsync(_ => Call(), cancellationToken).AsTask();
+            queued = () => host.Actor._dispatchMailbox._queue.ApplicationPendingCount;
+        }
+        else
+        {
+            var serial = host.Spot._serial;
+            occupant = serial.ExecuteAsync((_, _) => Occupy(), CancellationToken.None).AsTask();
+            await entered.Task.WaitAsync(Limit);
+            work = serial.ExecuteAsync((_, _) => Call(), cancellationToken).AsTask();
+            queued = () => serial.PendingApplicationCount;
+        }
+        Assert.True(SpinWait.SpinUntil(() => queued() == 2, Limit));
+        return (work, occupant, release);
+    }
+
+    // The queue returns the reservation and the Spot's execution claim after the caller's result.
+    private static async Task AssertNothingIsQueuedAsync(RecoveryHost host)
+    {
+        Assert.True(
+            SpinWait.SpinUntil(
+                () =>
+                    host.Spot._serial.PendingApplicationCount == 0
+                    && !host.Spot._serial.HasPendingApplicationWork
+                    && host.Actor._dispatchMailbox._queue.ApplicationPendingCount == 0,
+                Limit
+            )
+        );
+        await host.FlushMailboxAsync();
+    }
+
+    // The gate reopens between the two steps of the side that comes second: the cancellation has
+    // read the pause, or the consumer has read the open gate.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task CancelThatMeetsTheStartOfReopenedWorkEndsItOnce(bool shared, bool startFirst)
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        using var cancel = new CancellationTokenSource();
+        using var started = new ManualResetEventSlim();
+        var finish = NewSignal();
+        var paused = false;
+        var calls = 0;
+        ZLinkSerialWorkItem? item = null;
+        Func<ZLinkObjectExecutionStatus>? nextRead = null;
+        ZLinkObjectExecutionStatus Status() =>
+            Interlocked.Exchange(ref nextRead, null) is { } read ? read()
+            : Volatile.Read(ref paused) ? ZLinkObjectExecutionStatus.Paused
+            : ZLinkObjectExecutionStatus.Allowed;
+        await using var queue = NewQueue(errors, shared, Status);
+        void Reopen()
+        {
+            Volatile.Write(ref paused, false);
+            queue.NotifyReadiness();
+        }
+        try
+        {
+            var work = await HoldQueuedWorkAsync(
+                queue,
+                _ =>
+                {
+                    Interlocked.Increment(ref calls);
+                    item = ZLinkSerialTurn.Current!.Item;
+                    started.Set();
+                    return new ValueTask(finish.Task);
+                },
+                () => Volatile.Write(ref paused, true),
+                cancel.Token
+            );
+
+            if (startFirst)
+            {
+                // The held queue is idle, so the cancellation makes this read.
+                nextRead = () =>
+                {
+                    Reopen();
+                    Assert.True(started.Wait(Limit));
+                    return ZLinkObjectExecutionStatus.Paused;
+                };
+                cancel.Cancel();
+            }
+            else
+            {
+                // The consumer makes the read that follows its claim, right before the start.
+                queue.ConsumerSelected = () =>
+                {
+                    queue.ConsumerSelected = null;
+                    nextRead = () =>
+                    {
+                        nextRead = () => ZLinkObjectExecutionStatus.Paused;
+                        cancel.Cancel();
+                        return ZLinkObjectExecutionStatus.Allowed;
+                    };
+                };
+                Reopen();
+            }
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => work.WaitAsync(Limit));
+            Assert.Equal(startFirst, started.IsSet);
+            // The caller stopped waiting, but the work ends only with its callback.
+            if (startFirst)
+                Assert.False(item!.Completion.IsCompleted);
+            finish.TrySetResult();
+            if (startFirst)
+                await item!.Completion.WaitAsync(Limit);
+            Assert.True(SpinWait.SpinUntil(() => queue.ApplicationPendingCount == 0, Limit));
+            await FlushAsync(queue);
+            Assert.Equal(startFirst ? 1 : 0, Volatile.Read(ref calls));
+        }
+        finally
+        {
+            finish.TrySetResult();
+            Reopen();
+        }
+    }
+
+    // Both start together, so either may win. The parameter only swaps their threads.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task CancelTogetherWithReopenEndsQueuedWorkOnce(
+        bool shared,
+        bool cancelOnThisThread
+    )
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        for (var round = 0; round < 200; round++)
+        {
+            var paused = false;
+            await using var queue = NewQueue(
+                errors,
+                shared,
+                () =>
+                    Volatile.Read(ref paused)
+                        ? ZLinkObjectExecutionStatus.Paused
+                        : ZLinkObjectExecutionStatus.Allowed
+            );
+            using var cancel = new CancellationTokenSource();
+            var calls = 0;
+            ZLinkSerialWorkItem? started = null;
+            var work = await HoldQueuedWorkAsync(
+                queue,
+                _ =>
+                {
+                    Interlocked.Increment(ref calls);
+                    started = ZLinkSerialTurn.Current!.Item;
+                    return ValueTask.CompletedTask;
+                },
+                () => Volatile.Write(ref paused, true),
+                cancel.Token
+            );
+            void Reopen()
+            {
+                Volatile.Write(ref paused, false);
+                queue.NotifyReadiness();
+            }
+            using var start = new Barrier(2);
+            var other = Task.Run(() =>
+            {
+                start.SignalAndWait();
+                if (cancelOnThisThread)
+                    Reopen();
+                else
+                    cancel.Cancel();
+            });
+            start.SignalAndWait();
+            if (cancelOnThisThread)
+                cancel.Cancel();
+            else
+                Reopen();
+            await other;
+
+            var completed = await Record.ExceptionAsync(() => work.WaitAsync(Limit));
+            Assert.True(completed is null or OperationCanceledException, completed?.ToString());
+            Assert.True(SpinWait.SpinUntil(() => queue.ApplicationPendingCount == 0, Limit));
+            await FlushAsync(queue);
+            if (started is { } item)
+            {
+                // The start won. A late cancellation can still have ended the caller's wait.
+                Assert.Equal(1, Volatile.Read(ref calls));
+                await item.Completion.WaitAsync(Limit);
+            }
+            else
+            {
+                Assert.IsAssignableFrom<OperationCanceledException>(completed);
+                Assert.Equal(0, Volatile.Read(ref calls));
+            }
+        }
+    }
+
+    // Every member and Spot message takes this path. A token that cannot be cancelled adds
+    // nothing to Task.WaitAsync, and any other token adds one object and its registration.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CallerCancellationAddsOneRegisteredObjectPerWork(bool cancellable)
+    {
+        const int calls = 200;
+        using var errors = new ZLinkRuntimeErrorSink();
+        using var cancel = new CancellationTokenSource();
+        var token = cancellable ? cancel.Token : CancellationToken.None;
+        await using var queue = NewQueue(
+            errors,
+            shared: false,
+            () => ZLinkObjectExecutionStatus.Allowed
+        );
+        var entered = NewSignal();
+        var release = NewSignal();
+        // Work stays queued behind this turn, so every wait below really waits.
+        var running = queue.RunForCallerAsync(
+            _ =>
+            {
+                entered.TrySetResult();
+                return new ValueTask(release.Task);
+            },
+            transferred: false,
+            CancellationToken.None
+        );
+        try
+        {
+            await entered.Task.WaitAsync(Limit);
+            Func<CancellationToken, ValueTask> callback = static _ => ValueTask.CompletedTask;
+            var allowed = PerCallAllocation.MinWindow(
+                () =>
+                {
+                    queue.TryPostApplicationWithAdmission(callback, false, out var item);
+                    _ = item.Completion.WaitAsync(token);
+                    if (cancellable)
+                        _ = new RegisteredObject(queue, item, token);
+                },
+                calls
+            );
+            var actual = PerCallAllocation.MinWindow(
+                () => _ = queue.RunForCallerAsync(callback, transferred: false, token),
+                calls
+            );
+            Assert.True(actual <= allowed, $"{actual} > {allowed} bytes for {calls} calls");
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        await running.WaitAsync(Limit);
+    }
+
+    // Three references and one registration, like the object under test.
+    private sealed class RegisteredObject
+    {
+        internal object Queue { get; }
+        internal object Item { get; }
+        internal object? Inner { get; }
+        internal CancellationTokenRegistration Registration { get; }
+
+        internal RegisteredObject(object queue, object item, CancellationToken token)
+        {
+            Queue = queue;
+            Item = item;
+            Registration = token.UnsafeRegister(static _ => { }, this);
+        }
+    }
+
+    // A placement hands over when its running callback has ended. The lane's callback yields, so
+    // the gate is free and only that callback can still hold the hand-over.
+    [Fact]
+    public async Task PlacementReleaseWaitsForACallbackWhoseCallerCancelled()
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        using var cancel = new CancellationTokenSource();
+        await using var parent = NewQueue(
+            errors,
+            shared: true,
+            () => ZLinkObjectExecutionStatus.Allowed
+        );
+        await using var lane = new ZLinkSerialExecutionQueue(
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None),
+            errors,
+            CancellationToken.None,
+            ZLinkExecutionLanePolicy.Default,
+            sharedOwner: parent
+        );
+        var suspended = NewSignal();
+        var finish = NewSignal();
+        var ended = false;
+        ZLinkSerialWorkItem? item = null;
+        try
+        {
+            var work = lane.RunForCallerAsync(
+                async _ =>
+                {
+                    var turn = ZLinkSerialTurn.Current!;
+                    item = turn.Item;
+                    var io = turn.YieldFrameworkCallAsync(
+                        _ => new ValueTask(finish.Task),
+                        CancellationToken.None
+                    );
+                    suspended.TrySetResult();
+                    await io;
+                    Volatile.Write(ref ended, true);
+                },
+                transferred: false,
+                cancel.Token
+            );
+            await suspended.Task.WaitAsync(Limit);
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => work.WaitAsync(Limit));
+
+            var endedAtRelease = ReleaseAsync();
+            // The release reads the running work on the gate before this turn runs there.
+            Assert.True(await lane.RunOnSharedGateAsync(() => true).AsTask().WaitAsync(Limit));
+            Assert.False(item!.Completion.IsCompleted);
+            Assert.False(endedAtRelease.IsCompleted);
+
+            finish.TrySetResult();
+            Assert.True(await endedAtRelease.WaitAsync(Limit));
+        }
+        finally
+        {
+            finish.TrySetResult();
+        }
+
+        async Task<bool> ReleaseAsync()
+        {
+            await lane.ReleaseExecutionPlacementAsync();
+            return Volatile.Read(ref ended);
+        }
+    }
+
+    /// <summary>
+    /// Queues work behind a running turn, pauses the gate and ends that turn, so the pause holds
+    /// work that the queue took while the gate was open.
+    /// </summary>
+    private static async Task<Task> HoldQueuedWorkAsync(
+        ZLinkSerialExecutionQueue queue,
+        Func<CancellationToken, ValueTask> callback,
+        Action pause,
+        CancellationToken cancellationToken
+    )
+    {
+        var entered = NewSignal();
+        var release = NewSignal();
+        var running = queue.RunForCallerAsync(
+            _ =>
+            {
+                entered.TrySetResult();
+                return new ValueTask(release.Task);
+            },
+            transferred: false,
+            CancellationToken.None
+        );
+        await entered.Task.WaitAsync(Limit);
+        var work = queue.RunForCallerAsync(callback, transferred: false, cancellationToken);
+        pause();
+        release.TrySetResult();
+        await running.WaitAsync(Limit);
+        await FlushAsync(queue);
+        Assert.False(work.IsCompleted);
+        Assert.Equal(1, queue.ApplicationPendingCount);
+        return work;
+    }
+
+    private static Task FlushAsync(ZLinkSerialExecutionQueue queue) =>
+        queue
+            .RunLifecycleAsync(static _ => ValueTask.CompletedTask, CancellationToken.None)
+            .AsTask()
+            .WaitAsync(Limit);
 
     private static async Task<Task> HoldLifecycleCallbackAsync(
         RecoveryHost host,

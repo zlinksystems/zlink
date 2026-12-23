@@ -120,6 +120,55 @@ public sealed class UserSpotExecutionSchedulerTests
     }
 
     [Fact]
+    public async Task SpotWide_Handler_CanYieldAfterItsCallerStoppedWaiting()
+    {
+        using var errorSink = new ZLinkRuntimeErrorSink();
+        await using var executor = CreateExecutor(errorSink, ZLinkUserSpotExecutionMode.SpotWide);
+        using var cancellation = new CancellationTokenSource();
+        var started = NewSignal();
+        var cancelled = NewSignal();
+        var yielded = NewSignal();
+        try
+        {
+            var waiting = executor
+                .ExecuteAsync(
+                    async (_, _) =>
+                    {
+                        started.TrySetResult();
+                        await cancelled.Task;
+                        try
+                        {
+                            await ZLinkApplicationExecutionContext
+                                .RequireYieldTurn("handler")
+                                .YieldFrameworkCallAsync(
+                                    async _ => await Task.Yield(),
+                                    CancellationToken.None
+                                );
+                            yielded.TrySetResult();
+                        }
+                        catch (Exception failure)
+                        {
+                            yielded.TrySetException(failure);
+                        }
+                    },
+                    cancellation.Token
+                )
+                .AsTask();
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                waiting.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+        }
+        finally
+        {
+            cancelled.TrySetResult();
+        }
+
+        await yielded.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task SpotWide_LifecycleCallback_Yield_ReleasesGateAndRetainsLifecycleOwner()
     {
         using var errorSink = new ZLinkRuntimeErrorSink();

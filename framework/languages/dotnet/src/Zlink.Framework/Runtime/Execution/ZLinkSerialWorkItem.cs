@@ -68,12 +68,15 @@ internal sealed class ZLinkSerialWorkItem
     private object? _terminalRelease;
     private int _terminalReleased;
 
-    // Decides once between the callback's start and its caller's cancellation. Zero for work
-    // whose cancellation only ends the caller's wait.
+    // Decides once between the callback's start and its caller's cancellation. Work that no
+    // cancellation can end stays in the first state; the other work leaves its state by one
+    // exchange, which either the start or the cancellation wins.
     private int _start;
+    private const int NotCancellable = 0;
     private const int CancellableStart = 1;
-    private const int Started = 2;
-    private const int CancelledBeforeStart = 3;
+    private const int CancellableWhileHeld = 2;
+    private const int Started = 3;
+    private const int CancelledBeforeStart = 4;
 
     public ZLinkSerialWorkItem(
         Func<CancellationToken, ValueTask> callback,
@@ -158,29 +161,50 @@ internal sealed class ZLinkSerialWorkItem
         return !ZLinkObjectExecution.RefusesNewOperation(status, _operation);
     }
 
-    // Called before the item is published to a consumer.
+    // These two are called before the item is published to a consumer.
     internal void AllowCancelBeforeStart() => _start = CancellableStart;
 
-    internal bool CanCancelBeforeStart => Volatile.Read(ref _start) != 0;
+    /// <summary>
+    /// Lets a cancellation end this work only while a pause holds it. A queue that is not paused
+    /// still runs work its caller gave up (submit and completion §9).
+    /// </summary>
+    internal void AllowCancelWhileHeld()
+    {
+        if (_start == NotCancellable)
+            _start = CancellableWhileHeld;
+    }
 
     /// <summary>
     /// Ends work whose callback has not started. From here it reads as permanently ended, so no
     /// queue starts it or lets it hold later work.
     /// </summary>
-    internal bool TryCancelBeforeStart(CancellationToken cancellation)
+    internal bool TryCancelBeforeStart(
+        CancellationToken cancellation,
+        CancellationToken executionToken
+    )
     {
+        var state = Volatile.Read(ref _start);
+        var cancellable =
+            state == CancellableStart
+            || state == CancellableWhileHeld
+                && ZLinkObjectExecution.IsHeld(ExecutionStatus, executionToken);
         if (
-            Interlocked.CompareExchange(ref _start, CancelledBeforeStart, CancellableStart)
-            != CancellableStart
+            !cancellable
+            || Interlocked.CompareExchange(ref _start, CancelledBeforeStart, state) != state
         )
             return false;
         _completion!.TrySetCanceled(cancellation);
         return true;
     }
 
-    private bool TryStart() =>
-        !CanCancelBeforeStart
-        || Interlocked.CompareExchange(ref _start, Started, CancellableStart) == CancellableStart;
+    // Only the consumer calls this, once, after it read the gate as open.
+    private bool TryStart()
+    {
+        var state = Volatile.Read(ref _start);
+        return state == NotCancellable
+            || state != CancelledBeforeStart
+                && Interlocked.CompareExchange(ref _start, Started, state) == state;
+    }
 
     internal bool IsTerminalReleased => Volatile.Read(ref _terminalReleased) != 0;
     internal Func<bool>? Ready { get; }
@@ -289,7 +313,7 @@ internal sealed class ZLinkSerialWorkItem
         var executionStatus = Resume is null ? ExecutionStatus : ZLinkObjectExecutionStatus.Allowed;
         if (ZLinkObjectExecution.IsHeld(executionStatus, cancellationToken))
             return ZLinkSerialWorkItemResult.Paused;
-        if (executionStatus == ZLinkObjectExecutionStatus.Allowed && !TryStart())
+        if (Resume is null && executionStatus == ZLinkObjectExecutionStatus.Allowed && !TryStart())
             executionStatus = ZLinkObjectExecutionStatus.Stopped;
         if (executionStatus != ZLinkObjectExecutionStatus.Allowed)
         {
