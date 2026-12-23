@@ -15,7 +15,9 @@ public final class ReceivedTesting {
 
     public static boolean isClosed(Received received) {
         try {
-            received.parts();
+            // Checks only that it is open. parts() also reads the list that a close on another
+            // thread is taking away.
+            received.replyToken();
             return false;
         } catch (IllegalStateException closed) {
             return true;
