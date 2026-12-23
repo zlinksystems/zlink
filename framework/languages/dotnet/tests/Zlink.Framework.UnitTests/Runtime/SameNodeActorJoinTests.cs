@@ -132,7 +132,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 new ZLinkEntrySpotActorInboundEndpoint(runtime),
                 "entry"
             );
-            using var incoming = ZLinkActorHandoffIngress.CaptureMovingFrames(
+            using var incoming = ZLinkActorHandoffIngress.ReadFrames(
                 ZLinkApplicationJobOrigin.Remote,
                 runtime,
                 CreateActorRequestParts(actorRef, "join", target.Spot.SpotId, 91, 1)

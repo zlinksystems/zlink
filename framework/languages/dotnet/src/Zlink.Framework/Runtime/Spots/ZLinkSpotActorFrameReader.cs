@@ -54,13 +54,13 @@ internal sealed class ZLinkSpotActorFrame(
 
     internal ZLinkActorRuntimeState? AcceptedState { get; set; }
 
-    // The Actor's acceptance number. The handoff lane assigns it where the frame arrives.
-    internal long AcceptOrder { get; set; }
-
     internal ZLinkActorInboundPipeline.AcceptedFrames? Accepted { get; set; }
 
-    // A queued frame has one end: its FIFO turn, the handoff that moves it, or the pipeline when
-    // no turn comes. Whoever claims it first also returns its payload, lease and permit.
+    // Written only in a handoff turn.
+    internal ZLinkActorFrameOwner Owner { get; set; }
+
+    // Whoever claims the frame returns its payload, lease and permit: the FIFO turn once it runs,
+    // the seal for a frame no turn holds, or the terminal of a FIFO that gives no turn.
     internal bool TryClaim() => Interlocked.Exchange(ref _claimed, 1) == 0;
 
     private int _claimed;
@@ -129,6 +129,15 @@ internal sealed class ZLinkSpotActorFrame(
     }
 }
 
+/// <summary>Who decides how an accepted frame ends.</summary>
+internal enum ZLinkActorFrameOwner
+{
+    /// <summary>It waits, or its turn has not reached the handler. A seal moves it.</summary>
+    Queue,
+    Turn,
+    Handoff,
+}
+
 internal sealed class ZLinkSpotActorFrameBatch(
     IReadOnlyList<ZLinkSpotActorFrame> frames,
     Action? completion = null,
@@ -175,61 +184,6 @@ internal sealed class ZLinkSpotActorFrameBatch(
             payloadOwner,
             applicationJobAdmission
         );
-
-    internal (ZLinkSpotActorFrameBatch? Matching, ZLinkSpotActorFrameBatch? Remaining) Partition(
-        Func<ZLinkSpotActorFrame, bool> predicate
-    )
-    {
-        var matchCount = 0;
-        for (var index = 0; index < frames.Count; index++)
-            if (predicate(frames[index]))
-                matchCount++;
-
-        if (matchCount == frames.Count)
-            return (this, null);
-        if (matchCount == 0)
-            return (null, this);
-
-        var matching = new List<ZLinkSpotActorFrame>(matchCount);
-        var remaining = new List<ZLinkSpotActorFrame>(frames.Count - matchCount);
-        for (var index = 0; index < frames.Count; index++)
-        {
-            var frame = frames[index];
-            if (predicate(frame))
-                matching.Add(frame);
-            else
-                remaining.Add(frame);
-        }
-
-        var inheritedAdmission = ApplicationJobAdmission;
-        var pendingPartitions = 2;
-        void ReleaseSharedOwner()
-        {
-            if (Interlocked.Decrement(ref pendingPartitions) != 0)
-                return;
-            try
-            {
-                completion?.Invoke();
-            }
-            finally
-            {
-                payloadOwner?.Dispose();
-            }
-        }
-
-        return (
-            new ZLinkSpotActorFrameBatch(
-                matching,
-                ReleaseSharedOwner,
-                applicationJobAdmission: inheritedAdmission
-            ),
-            new ZLinkSpotActorFrameBatch(
-                remaining,
-                ReleaseSharedOwner,
-                applicationJobAdmission: inheritedAdmission
-            )
-        );
-    }
 
     public void Dispose()
     {
