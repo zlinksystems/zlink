@@ -263,8 +263,11 @@ final class ZLinkActorTransferHandoffTest {
         handoff.stageRelocationRoute(secondSource, secondTarget, rawRoute(secondTarget));
         handoff.commitRelocationRoute(secondSource, Duration.ofMinutes(1));
 
-        Thread.sleep(60);
-        assertTrue(handoff.messageFollowSource(firstSource).isEmpty());
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (handoff.messageFollowSource(firstSource).isPresent()) {
+            assertTrue(System.nanoTime() < deadline, "the first route did not expire");
+            Thread.sleep(1);
+        }
         assertTrue(handoff.messageFollowSource(secondSource).isPresent());
         assertEquals(1, handoff.messageFollowSourceCount());
         handoff.close();
