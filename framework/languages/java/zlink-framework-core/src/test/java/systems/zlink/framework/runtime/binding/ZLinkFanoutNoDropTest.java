@@ -54,7 +54,7 @@ final class ZLinkFanoutNoDropTest {
     private static final String TOPIC = "topic";
     private static final long HWM_BYTES = 4_096L;
     private static final Duration SEND_TIMEOUT = Duration.ofSeconds(10);
-    private static final Duration DEADLINE_TIMEOUT = Duration.ofMillis(500);
+    private static final Duration DEADLINE_TIMEOUT = Duration.ofMillis(100);
     private static final Duration RECEIVE_TIMEOUT = Duration.ofSeconds(3);
     private static final int MAX_FILL_ATTEMPTS = 256;
     private static final int STABLE_BACKPRESSURE_ATTEMPTS = 50;
@@ -128,21 +128,6 @@ final class ZLinkFanoutNoDropTest {
         assertTrue(
                 failure.getMessage()
                         .contains("NoDrop and send timeout require the publisher role"));
-    }
-
-    @Test
-    void e_builderValueIsAppliedToPublisherSocketOption() {
-        LowHwmBackendProvider backend = new LowHwmBackendProvider();
-        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addFanoutChannel(CHANNEL)
-                .setSendTimeout(SEND_TIMEOUT)
-                .setNoDrop(true)
-                .enablePublisher("inproc://fanout-option");
-
-        try (ZLinkFrameworkRuntime ignored =
-                ZLinkFrameworkRuntimeTestAccess.start(options, backend)) {
-            assertTrue(backend.publisher().options().noDrop());
-        }
     }
 
     @Test

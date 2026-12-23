@@ -49,10 +49,13 @@ class ZLinkClientServerServerLifecycleTest {
             assertTrue(router.tcpLivenessConfigured.get());
             assertEquals(320, router.peerWeight());
 
-            runtime.clientServerChannel("orders").configureServerSocket().weight(0);
+            var socket = runtime.clientServerChannel("orders").configureServerSocket();
+            socket.weight(0);
+            assertEquals(0, socket.weight());
             assertEquals(0, router.peerWeight());
 
-            runtime.clientServerChannel("orders").configureServerSocket().weight(10_000);
+            socket.weight(10_000);
+            assertEquals(10_000, socket.weight());
             assertEquals(10_000, router.peerWeight());
         }
     }
