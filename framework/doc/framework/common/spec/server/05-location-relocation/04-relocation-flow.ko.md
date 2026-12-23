@@ -282,9 +282,9 @@ authority를 옮기는 unit이 옮긴다. Actor만 옮기는 unit은 구독을 �
 3. Source는 relay를 직렬화하는 지점에서 boundary를 정할 때 구독도 닫는다. 그때까지 수락한 publish가 cutover의 record 수와
    checksum에 들어간다. 아직 수락하지 못한 local 제출은 거기서 끝낸다. 그 뒤에는 publish를 이 Spot에 일치시키지 않고
    Message Follow로 전달하지도 않는다.
-4. Target은 복원하는 동안 구독을 열지 않고, 이 이동의 cutover를 처음 검증한 때 연다. Dispatch를 열기 전에 수락한 publish는
-   temporary queue에 넣고 [§4.6](#46-target은-기존-작업부터-점진적으로-queue를-연다)의 순서로 실행한다. Staging을 폐기하면
-   구독을 닫고 받아 둔 publish를 버린다.
+4. Target은 복원하는 동안 구독을 열지 않고, 이 이동의 cutover를 처음 검증한 때 연다. 수락한 publish는 다른 message와 같이
+   [§4.6](#46-target은-기존-작업부터-점진적으로-queue를-연다)의 route 전환 전에는 temporary queue에, 전환 뒤에는 Spot
+   queue의 backlog 뒤에 넣는다. Staging을 폐기하면 구독을 닫고 받아 둔 publish를 버린다.
 
 Source `Preserve`가 이기면 source는 구독을 다시 열고 1과 2의 publish를 원래 수락 순서로 실행한다. 구독이 닫힌 동안 도착한
 publish는 실행되지 않는다. 같은 publish가 source가 구독을 닫기 전과 target이 연 뒤에 각각 일치하면 두 번 실행될 수 있고, 어느

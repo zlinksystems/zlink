@@ -319,9 +319,10 @@ change it.
    accepted by then are the ones in the cutover's record count and checksum. A local submission not accepted by then ends
    there. After that the source matches no publish to this Spot and forwards none through Message Follow.
 4. The target doesn't open the subscription during restore; it opens the subscription when it first verifies this move's
-   cutover. A publish accepted before it opens dispatch enters the temporary queue and runs in the order of
-   [§4.6](#46-target-opens-the-queue-progressively-starting-with-existing-work). When it discards the staging, it closes the
-   subscription and discards the publishes it holds.
+   cutover. Like any other message, a publish accepted before the route switch of
+   [§4.6](#46-target-opens-the-queue-progressively-starting-with-existing-work) enters the temporary queue, and one accepted
+   after it enters the Spot queue behind the backlog. When the target discards the staging, it closes the subscription and
+   discards the publishes it holds.
 
 If the source `Preserve` wins, the source opens the subscription again and runs the publishes of 1 and 2 in their original
 acceptance order. A publish that arrives while the subscription is closed doesn't run. A publish that matches both before
