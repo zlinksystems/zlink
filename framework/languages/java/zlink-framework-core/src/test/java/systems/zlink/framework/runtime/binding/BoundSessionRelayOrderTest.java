@@ -4,20 +4,31 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
+import systems.zlink.framework.locations.ZLinkLocationPage;
+import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRecvMode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatchEvent;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
+import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReadResult;
 import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess;
+import systems.zlink.framework.testing.ZLinkDescriptorLeaseTestFixture;
+import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
@@ -29,6 +40,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 
 final class BoundSessionRelayOrderTest {
     @ParameterizedTest
@@ -45,8 +59,116 @@ final class BoundSessionRelayOrderTest {
             }
             fixture.drain(schedule.equals("executor"));
             assertEquals(List.of("1", "2"), fixture.delivered);
-            assertTrue(fixture.node.orderedActorRelayTails.isEmpty());
+            assertTrue(fixture.node.actorIngressOrder.isEmpty());
             assertTrue(fixture.tails.stream().allMatch(CompletableFuture::isDone));
+        }
+    }
+
+    /**
+     * A push carries no Session sequence, so its arrival order is the only order it has (spec
+     * 00-foundation/04-interaction-model §4). The Store answers the read of the second push first.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void pushesKeepArrivalOrderWhileTheirSourceOwnerIsRead(boolean cachedBefore) throws Exception {
+        assertArrivalOrder(cachedBefore, Fixture::push);
+    }
+
+    /** The same rule for the messages of one Spot: one origin, one destination. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void spotMessagesKeepArrivalOrderWhileTheirSourceOwnerIsRead(boolean cachedBefore)
+            throws Exception {
+        assertArrivalOrder(cachedBefore, Fixture::sendToSpot);
+    }
+
+    /**
+     * Replacing the binding ends the relays of the previous one (spec
+     * 04-session/02-session-actor-binding §6). A push belongs to no binding, so it still runs and
+     * stays ahead of the push that arrives after the replacement.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void waitingPushSurvivesTheBindingReplacementThatEndsTheRelayBehindIt(boolean pushAfter)
+            throws Exception {
+        try (var fixture = new Fixture(true)) {
+            fixture.push(1);
+            fixture.send(2, 1);
+            fixture.bind(2);
+            if (pushAfter) {
+                fixture.push(3);
+                fixture.resolutions.get(2).complete(fixture.authority());
+                fixture.drain(false);
+            }
+            fixture.resolutions.get(0).complete(fixture.authority());
+            fixture.drain(false);
+            assertEquals(pushAfter ? List.of("1", "3") : List.of("1"), fixture.delivered);
+        }
+    }
+
+    /** Whatever ends the read of the first message, the second one gets its turn. */
+    @ParameterizedTest
+    @CsvSource({
+        "false, failed", "false, cancelled", "false, unknown",
+        "true, failed", "true, cancelled", "true, unknown"
+    })
+    void messageThatLosesItsSourceOwnerReleasesTheNextMessage(boolean toSpot, String end)
+            throws Exception {
+        try (var fixture = new Fixture(true)) {
+            BiConsumer<Fixture, Long> send = toSpot ? Fixture::sendToSpot : Fixture::push;
+            send.accept(fixture, 1L);
+            send.accept(fixture, 2L);
+            fixture.resolutions.get(1).complete(fixture.authority());
+            var first = fixture.resolutions.get(0);
+            switch (end) {
+                case "failed" -> first.completeExceptionally(new IllegalStateException("read"));
+                case "cancelled" -> first.cancel(false);
+                default -> first.complete(Optional.empty());
+            }
+            fixture.drain(false);
+            assertEquals(List.of("2"), fixture.delivered);
+            var order = toSpot ? fixture.node.spotIngressOrder : fixture.node.actorIngressOrder;
+            assertTrue(order.isEmpty());
+        }
+    }
+
+    @Test
+    void waitingPushDoesNotHoldAnotherActor() throws Exception {
+        try (var fixture = new Fixture(true)) {
+            fixture.push(1);
+            fixture.pushToOtherActor(2);
+            fixture.resolutions.get(1).complete(fixture.authority());
+            fixture.drain(false);
+            assertEquals(List.of("2"), fixture.delivered);
+            fixture.resolutions.get(0).complete(fixture.authority());
+            fixture.drain(false);
+            assertEquals(List.of("2", "1"), fixture.delivered);
+        }
+    }
+
+    private static void assertArrivalOrder(boolean cachedBefore, BiConsumer<Fixture, Long> send)
+            throws Exception {
+        var clock = new AtomicLong(1);
+        var store = new SourceOwnerStore();
+        try (var fixture = new Fixture(false)) {
+            fixture.node.setPeerAuthorityResolver(
+                    ZLinkLocationRuntimeTestAccess.peerAuthorityResolver(
+                            store, SourceOwnerStore.POLLING_INTERVAL, clock::get));
+            if (cachedBefore) {
+                send.accept(fixture, 3L);
+                fixture.drain(false);
+                assertEquals(List.of("3"), fixture.delivered);
+                fixture.delivered.clear();
+                clock.addAndGet(SourceOwnerStore.POLLING_INTERVAL.toNanos());
+            }
+            var firstRead = store.holdNextRead();
+            send.accept(fixture, 1L);
+            assertNull(store.nextRead, "the first message must read its source owner");
+            send.accept(fixture, 2L);
+            fixture.drain(false);
+            firstRead.complete(null);
+            fixture.drain(false);
+            assertEquals(List.of("1", "2"), fixture.delivered);
         }
     }
 
@@ -59,7 +181,7 @@ final class BoundSessionRelayOrderTest {
             fixture.send(1, 1);
             fixture.drain(false);
             assertEquals(List.of("1", "2"), fixture.delivered);
-            assertTrue(fixture.node.orderedActorRelayTails.isEmpty());
+            assertTrue(fixture.node.actorIngressOrder.isEmpty());
         }
     }
 
@@ -74,7 +196,7 @@ final class BoundSessionRelayOrderTest {
                     .completeExceptionally(new IllegalStateException("authority failed"));
             fixture.drain(false);
             assertEquals(List.of("2"), fixture.delivered);
-            assertTrue(fixture.node.orderedActorRelayTails.isEmpty());
+            assertTrue(fixture.node.actorIngressOrder.isEmpty());
             assertTrue(fixture.tails.stream().allMatch(CompletableFuture::isDone));
         }
     }
@@ -110,13 +232,13 @@ final class BoundSessionRelayOrderTest {
             assertTrue(fixture.resolutions.stream().noneMatch(CompletableFuture::isDone));
             assertTrue(
                     fixture.tails.stream().allMatch(CompletableFuture::isCompletedExceptionally));
-            assertTrue(fixture.node.orderedActorRelayTails.isEmpty());
+            assertTrue(fixture.node.actorIngressOrder.isEmpty());
             fixture.drain(true);
             assertTrue(fixture.delivered.isEmpty());
             fixture.resolutions.forEach(resolution -> resolution.complete(fixture.authority()));
             fixture.drain(false);
             assertTrue(fixture.delivered.isEmpty());
-            assertTrue(fixture.node.orderedActorRelayTails.isEmpty());
+            assertTrue(fixture.node.actorIngressOrder.isEmpty());
         }
     }
 
@@ -129,7 +251,7 @@ final class BoundSessionRelayOrderTest {
             fixture.send(1, 2);
             fixture.drain(true);
             assertEquals(List.of("1"), fixture.delivered);
-            assertTrue(fixture.node.orderedActorRelayTails.isEmpty());
+            assertTrue(fixture.node.actorIngressOrder.isEmpty());
         }
     }
 
@@ -156,7 +278,7 @@ final class BoundSessionRelayOrderTest {
                     .join();
             assertTrue(
                     fixture.tails.stream().allMatch(CompletableFuture::isCompletedExceptionally));
-            assertTrue(fixture.node.orderedActorRelayTails.isEmpty());
+            assertTrue(fixture.node.actorIngressOrder.isEmpty());
             fixture.drain(false);
             assertTrue(fixture.delivered.isEmpty());
         }
@@ -167,14 +289,14 @@ final class BoundSessionRelayOrderTest {
         try (var fixture = new Fixture(false)) {
             fixture.rejectDispatch = true;
             fixture.send(1, 1);
-            assertTrue(fixture.node.orderedActorRelayTails.isEmpty());
+            assertTrue(fixture.node.actorIngressOrder.isEmpty());
             assertFalse(fixture.tails.isEmpty());
             assertTrue(fixture.tails.stream().allMatch(CompletableFuture::isDone));
             fixture.rejectDispatch = false;
             fixture.send(2, 1);
             fixture.drain(false);
             assertEquals(List.of("2"), fixture.delivered);
-            assertTrue(fixture.node.orderedActorRelayTails.isEmpty());
+            assertTrue(fixture.node.actorIngressOrder.isEmpty());
         }
     }
 
@@ -189,7 +311,7 @@ final class BoundSessionRelayOrderTest {
             assertEquals(4096, fixture.tails.size());
             assertTrue(
                     fixture.tails.stream().allMatch(CompletableFuture::isCompletedExceptionally));
-            assertTrue(fixture.node.orderedActorRelayTails.isEmpty());
+            assertTrue(fixture.node.actorIngressOrder.isEmpty());
             fixture.drain(true);
             assertTrue(fixture.delivered.isEmpty());
         }
@@ -212,6 +334,7 @@ final class BoundSessionRelayOrderTest {
         final ZLinkJavaRawSpotNode spots;
         final ZLinkBackendActorRef actor;
         final ZLinkServiceM6BWireCodec.ActorRouteFence route;
+        final ZLinkServiceM6BWireCodec.ActorRouteFence otherRoute;
 
         Fixture(boolean deferAuthority) throws Exception {
             var local = descriptor(target);
@@ -243,16 +366,27 @@ final class BoundSessionRelayOrderTest {
             }
             spots.rememberActorAuthority(actor, 1, 1, spots.localNodeGeneration());
             route = new ZLinkServiceM6BWireCodec.ActorRouteFence(actor, 1, 1, 1);
+            ZLinkBackendActorRef other;
+            try (var create = Message.from("create")) {
+                other = spots.createActor("other", create);
+            }
+            spots.rememberActorAuthority(other, 1, 1, spots.localNodeGeneration());
+            otherRoute = new ZLinkServiceM6BWireCodec.ActorRouteFence(other, 1, 1, 1);
             bind(1);
-            spots.entrySpot()
-                    .onDispatchEvent(
-                            info -> {
-                                if (info.event() == ZLinkBackendSpotDispatchEvent.ACTOR_READABLE) {
-                                    delivered.add(
-                                            info.actorMessages().get(1).message().toUtf8String());
-                                    info.actorMessages().forEach(ZLinkBackendActorReceived::close);
-                                }
-                            });
+            var entry = spots.entrySpot();
+            spots.rememberSpotAuthority(target, entry.spotId(), entry.lifecycleGeneration(), 1, 1);
+            entry.onDispatchEvent(
+                    info -> {
+                        if (info.event() == ZLinkBackendSpotDispatchEvent.ROUTED_READABLE) {
+                            try (var received = entry.recvRoute(ZLinkBackendRecvMode.DONT_WAIT)) {
+                                delivered.add(received.parts().getLast().toUtf8String());
+                            }
+                        }
+                        if (info.event() == ZLinkBackendSpotDispatchEvent.ACTOR_READABLE) {
+                            delivered.add(info.actorMessages().get(1).message().toUtf8String());
+                            info.actorMessages().forEach(ZLinkBackendActorReceived::close);
+                        }
+                    });
         }
 
         void bind(long generation) {
@@ -270,29 +404,52 @@ final class BoundSessionRelayOrderTest {
         }
 
         void send(long sequence, long generation) {
+            receive(
+                    sequence,
+                    route,
+                    new ZLinkServiceM6BWireCodec.BoundSessionTail(session, generation, sequence));
+        }
+
+        void push(long operation) {
+            receive(operation, route, null);
+        }
+
+        void pushToOtherActor(long operation) {
+            receive(operation, otherRoute, null);
+        }
+
+        private void receive(
+                long operation,
+                ZLinkServiceM6BWireCodec.ActorRouteFence destination,
+                ZLinkServiceM6BWireCodec.BoundSessionTail boundSession) {
             var header =
                     new ZLinkServiceM6BWireCodec.ActorMessage(
-                            false,
-                            null,
-                            1,
-                            sequence,
-                            0,
-                            null,
-                            route,
-                            new ZLinkServiceM6BWireCodec.BoundSessionTail(
-                                    session, generation, sequence));
+                            false, null, 1, operation, 0, null, destination, boundSession);
+            receive(
+                    ZLinkRouteMeshApplicationWire.actor(header, MetadataFrame.getDefaultInstance()),
+                    operation);
+        }
+
+        void sendToSpot(long operation) {
+            var entry = spots.entrySpot();
+            var fence =
+                    new ZLinkServiceM6BWireCodec.SpotRouteFence(
+                            entry.spotId(), entry.lifecycleGeneration(), target, 1, 1, 1);
+            var header =
+                    new ZLinkServiceM6BWireCodec.SpotMessage(
+                            false, null, 1, operation, 0, "source-spot", fence);
+            receive(ZLinkRouteMeshApplicationWire.spot(header), operation);
+        }
+
+        private void receive(ServiceRecord record, long operation) {
             List<Message> frames;
             try (var packet = Message.from("MoveRequest");
-                    var body = Message.from(Long.toString(sequence))) {
-                frames =
-                        ZLinkRouteMeshApplicationWire.messages(
-                                ZLinkRouteMeshApplicationWire.actor(
-                                        header, MetadataFrame.getDefaultInstance()),
-                                List.of(packet, body));
+                    var body = Message.from(Long.toString(operation))) {
+                frames = ZLinkRouteMeshApplicationWire.messages(record, List.of(packet, body));
             }
             var received = new Received(source, frames.toArray(Message[]::new));
             node.dispatch(new ZLinkJavaRawServicePort.Inbound(source, null, received));
-            tails.addAll(node.orderedActorRelayTails.values());
+            tails.addAll(node.actorIngressOrder.tails());
         }
 
         Optional<ZLinkInternalMeshNode.PeerAuthorityFence> authority() {
@@ -301,7 +458,7 @@ final class BoundSessionRelayOrderTest {
 
         void execute(Runnable task) {
             if (rejectDispatch) {
-                tails.addAll(node.orderedActorRelayTails.values());
+                tails.addAll(node.actorIngressOrder.tails());
                 throw new java.util.concurrent.RejectedExecutionException("controlled rejection");
             }
             tasks.addLast(task);
@@ -319,6 +476,43 @@ final class BoundSessionRelayOrderTest {
             node.close();
             drain(false);
             context.close();
+        }
+    }
+
+    /** Knows both nodes; one descriptor read can be held while the later ones answer. */
+    private static final class SourceOwnerStore extends ZLinkLocationStoreTestAdapter {
+        static final Duration POLLING_INTERVAL = Duration.ofSeconds(1);
+        private CompletableFuture<Void> nextRead;
+
+        CompletableFuture<Void> holdNextRead() {
+            return nextRead = new CompletableFuture<>();
+        }
+
+        @Override
+        public CompletionStage<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> listMeshNodes(
+                String meshName, ZLinkPageRequest page) {
+            var found =
+                    new ZLinkLocationPage<>(
+                            List.of(
+                                    ZLinkDescriptorLeaseTestFixture.descriptor(
+                                            "relay-source", "inproc://relay-source", "owner"),
+                                    ZLinkDescriptorLeaseTestFixture.descriptor(
+                                            "relay-target", "inproc://relay-target", "owner")),
+                            null);
+            var held = nextRead;
+            nextRead = null;
+            return held == null
+                    ? CompletableFuture.completedFuture(found)
+                    : held.thenApply(ignored -> found);
+        }
+
+        @Override
+        public CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(String ownerId) {
+            return CompletableFuture.completedFuture(
+                    new ZLinkOwnerLeaseFound(
+                            new ZLinkLocationOwnerToken(ownerId, 1),
+                            ZLinkDescriptorLeaseTestFixture.STORE_NOW.plusSeconds(30),
+                            ZLinkDescriptorLeaseTestFixture.STORE_NOW));
         }
     }
 
