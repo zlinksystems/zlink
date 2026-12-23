@@ -11,7 +11,6 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendObject;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendPublisherSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotRouteBridge;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscriberSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
@@ -124,10 +123,16 @@ final class ZLinkChannelSocketRegistry {
         }
     }
 
-    void setClientServerSendTimeout(Duration timeout) {
+    /**
+     * Lowers the reply wait; it never raises one that is already shorter. One thread at a time
+     * compares and writes, so a late drain step cannot restore a wait the forced stop ended. This
+     * is not a lane turn: the forced stop must not wait for a carrier.
+     */
+    synchronized void setClientServerSendTimeout(Duration timeout) {
         Duration normalized = timeout == null || timeout.isNegative() ? Duration.ZERO : timeout;
-        List<ZLinkBackendRouterSocket> routers = inStateLane(() -> List.copyOf(servers.values()));
-        for (ZLinkBackendRouterSocket router : routers) {
+        for (ZLinkClientServerServerState server : clientServerServers.values()) {
+            ZLinkBackendRouterSocket router = server.router();
+            if (router == null) continue;
             Duration current = router.sendTimeout();
             if (normalized.isZero() || current.isNegative() || current.compareTo(normalized) > 0) {
                 router.setSendTimeout(normalized);
@@ -783,20 +788,6 @@ final class ZLinkChannelSocketRegistry {
                                 || registration.kind() == ChannelKind.ROUTE_MESH)
                 ? registration.name()
                 : null;
-    }
-
-    Map<String, ZLinkBackendSocket> monitoringSocketSources() {
-        return inStateLane(
-                () -> {
-                    Map<String, ZLinkBackendSocket> sources = new HashMap<>();
-                    clientServerClients.forEach(
-                            (name, client) -> sources.put(name, client.dealer()));
-                    sources.putAll(servers);
-                    sources.putAll(publishers);
-                    sources.putAll(subscribers);
-                    routeRouters.forEach((name, record) -> sources.put(name, record.socket()));
-                    return Map.copyOf(sources);
-                });
     }
 
     List<ZLinkChannelRuntime.AutoConnectSurface> autoConnectSurfaces() {

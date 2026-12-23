@@ -61,7 +61,7 @@ final class ZLinkFrameworkShutdown {
                             error ->
                                     CompletableFuture.failedFuture(
                                             new Failure(stage, unwrap(error))));
-        } catch (RuntimeException error) {
+        } catch (RuntimeException | Error error) {
             return CompletableFuture.failedFuture(new Failure(stage, error));
         }
     }

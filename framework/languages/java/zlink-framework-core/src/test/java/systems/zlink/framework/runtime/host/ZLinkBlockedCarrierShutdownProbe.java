@@ -1,0 +1,133 @@
+package systems.zlink.framework.runtime.host;
+
+import systems.zlink.framework.ZLinkMessageContext;
+import systems.zlink.framework.channels.ZLinkRequestHandler;
+import systems.zlink.framework.configuration.ZLinkFrameworkOptions;
+import systems.zlink.framework.monitoring.ZLinkListenerKind;
+import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
+import systems.zlink.framework.runtime.channels.ZLinkChannelRuntimeTestAccess;
+import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.testsupport.ZLinkBlockedCarriers;
+import systems.zlink.framework.testsupport.ZLinkHostServing;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Child JVM of {@link ZLinkBlockedCarrierShutdownTest}. In a host with {@code request}, an accepted
+ * handler that never completes holds the drain, so only the deadline can end it. Its stage is
+ * pending without a thread and it never replies; unrelated virtual threads hold the carriers.
+ */
+public final class ZLinkBlockedCarrierShutdownProbe {
+    static final Duration DEADLINE = Duration.ofSeconds(1);
+    private static final Duration LEASE_RENEW_INTERVAL = Duration.ofSeconds(1);
+
+    public record Ping(String value) {}
+
+    public record Pong(String value) {}
+
+    public static final class NeverCompletingHandler implements ZLinkRequestHandler<Ping, Pong> {
+        static final CountDownLatch ENTERED = new CountDownLatch(1);
+
+        @Override
+        public CompletionStage<Pong> handle(Ping request, ZLinkMessageContext context) {
+            ENTERED.countDown();
+            return new CompletableFuture<>();
+        }
+    }
+
+    public static void main(String[] args) {
+        var features = List.of(args);
+        ZLinkBlockedCarriers.runAndExit(
+                () -> {
+                    run(features);
+                    return null;
+                });
+    }
+
+    private static void run(List<String> features) throws Exception {
+        boolean store = features.contains("store");
+        boolean held = features.contains("blocked");
+        var options = new DefaultZLinkFrameworkOptions();
+        if (store) {
+            options.addLocationStore(new ZLinkInMemoryLocationStore());
+            options.configureLocations().setOwnerLeaseRenewInterval(LEASE_RENEW_INTERVAL);
+        }
+        addHeldChannel(options);
+        var backend = new ZLinkClientServerDrainOrderTest.SpyBackendProvider();
+        var server =
+                ZLinkFrameworkRuntime.startHost(
+                        options,
+                        backend,
+                        type ->
+                                type == NeverCompletingHandler.class
+                                        ? new NeverCompletingHandler()
+                                        : null,
+                        null);
+        ZLinkHostServing.await(server);
+        if (features.contains("request")) holdRequest(server);
+        if (held) ZLinkBlockedCarriers.hold();
+        // A lease renewal queues its turn on the location lane. Without a carrier the lane stays
+        // claimed, so every caller that enters it waits.
+        if (store && held) Thread.sleep(LEASE_RENEW_INTERVAL.toMillis() * 2);
+
+        // The deadline maintenance of an outgoing operation posts such a turn.
+        if (features.contains("operation-turn"))
+            ZLinkChannelRuntimeTestAccess.operationLane(server.channels())
+                    .tryPost(() -> CompletableFuture.completedFuture(null));
+
+        var router = backend.lastRouter.get();
+        ZLinkBlockedCarriers.reportStop(
+                options.registration(),
+                DEADLINE,
+                held,
+                () -> router.replyWait.isZero(),
+                () -> features.contains("direct") ? closeDirectly(server) : shutDownTwice(server));
+        ZLinkBlockedCarriers.report("STATE", server.status().state());
+    }
+
+    private static CompletionStage<ZLinkFrameworkTerminationResult> closeDirectly(
+            ZLinkFrameworkRuntime server) {
+        return server.closeAsync(DEADLINE)
+                .handle((closed, failure) -> server.status().terminationResult().orElseThrow());
+    }
+
+    private static CompletionStage<ZLinkFrameworkTerminationResult> shutDownTwice(
+            ZLinkFrameworkRuntime server) {
+        var first = server.shutdown(DEADLINE);
+        return first.thenCombine(
+                server.shutdown(Duration.ofSeconds(30)),
+                (result, repeated) -> {
+                    ZLinkBlockedCarriers.report("REPEATED_RESULT_SAME", result.equals(repeated));
+                    return result;
+                });
+    }
+
+    static void addHeldChannel(ZLinkFrameworkOptions options) {
+        options.addClientServerChannel("held")
+                .server()
+                .setBindHost("127.0.0.1")
+                .addRequestHandler(NeverCompletingHandler.class, Ping.class, Pong.class)
+                .listen();
+    }
+
+    static void holdRequest(ZLinkFrameworkRuntime server) throws Exception {
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addClientServerChannel("held")
+                .client()
+                .connect(server.listenerStatus(ZLinkListenerKind.CLIENT_SERVER, "held").endpoint());
+        ZLinkFrameworkRuntime.startHost(
+                        options, new ZLinkJavaBackendAdapterFactory(), type -> null, null)
+                .client()
+                .requestToChannel("held", new Ping("hold"))
+                .timeout(Duration.ofSeconds(60))
+                .submit(Pong.class);
+        if (!NeverCompletingHandler.ENTERED.await(10, TimeUnit.SECONDS))
+            throw new AssertionError("handler was not entered");
+    }
+}
