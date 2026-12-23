@@ -81,6 +81,11 @@ class public_relocation_store_adapter_t final : public relocation_store_port_t
         }).value ();
     }
 
+    task_t<void> start_removal (std::string reference) override
+    {
+        (void) co_await _store->delete_relocation (std::move (reference));
+    }
+
   private:
     static zlink::framework::relocation_repository_t &
     required (const std::shared_ptr<zlink::framework::relocation_repository_t> &store)

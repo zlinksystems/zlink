@@ -159,7 +159,11 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
 }
 } // namespace
 
-static void verify_ended_instance_intent (bool provider, bool disabled)
+// Location runtime §6.1: a new Instance intent releases an ended Ready record whatever the
+// relocation policy of the type is; an ordinary message and Find do not.
+// With `same_full_node`, the owner of the record restarts under its fixed RID and that record holds
+// the only slot of the type.
+static void verify_ended_instance_intent (bool provider, bool disabled, bool same_full_node = false)
 {
     using namespace std::chrono_literals;
     namespace fw = zlink::framework;
@@ -187,7 +191,6 @@ static void verify_ended_instance_intent (bool provider, bool disabled)
     old.lease_generation = owner.lease_generation;
     old.object_role = fw::object_role_t::server;
     old.state = fw::framework_runtime_state_t::serving;
-    // The old owner's advertised policy must not authorize the new target.
     old.object_capabilities.push_back (
       {fw::placement_object_kind_t::instance_spot, "traced-player",
        disabled ? fw::maintenance_policy_kind_t::recreate : fw::maintenance_policy_kind_t::disabled,
@@ -226,6 +229,9 @@ static void verify_ended_instance_intent (bool provider, bool disabled)
         .value ()));
     const auto before = std::get<fw::authority_snapshot_t> (
       store->read_authority (rt::spot_authority_key ("ended-room")).result ().value ());
+    if (same_full_node)
+        ASSERT_EQ (fw::location_write_status_t::stored,
+                   store->remove_mesh_node ({old.mesh_name, old.rid}, owner).result ().value ());
     ASSERT_TRUE (std::holds_alternative<fw::owner_lease_released_t> (
       store->release_owner_lease (owner).result ().value ()));
     auto app = fw::app_t::create ();
@@ -239,7 +245,8 @@ static void verify_ended_instance_intent (bool provider, bool disabled)
     options.configure_locations ().polling_interval = 10ms;
     auto mesh = options.add_route_mesh ("ended-instance");
     mesh.set_object_role (fw::object_role_t::server)
-      .set_routing_id (zlink::routing_id_t::from ("new-instance-target"))
+      .set_routing_id (
+        zlink::routing_id_t::from (same_full_node ? "old-instance-target" : "new-instance-target"))
       .listen ("tcp://127.0.0.1:0");
     std::atomic_int factories{0};
     mesh.add_instance_spot_factory<traced_instance_spot_t> (
@@ -248,7 +255,9 @@ static void verify_ended_instance_intent (bool provider, bool disabled)
           ++factories;
           return std::make_shared<traced_instance_spot_t> (std::move (context));
       },
-      [disabled] (auto &factory) {
+      [disabled, same_full_node] (auto &factory) {
+          if (same_full_node)
+              factory.set_stable_type_limit (1);
           if (disabled)
               factory.disable_relocation ();
           else
@@ -303,6 +312,19 @@ static void verify_ended_instance_intent (bool provider, bool disabled)
       store->read_authority (rt::spot_authority_key ("ended-room")).result ().value ());
     EXPECT_EQ (before.store_version, during_wait.store_version);
     EXPECT_EQ (0, factories);
+    const auto expect_no_slot_for_another_id = [&] {
+        const auto refused = client.request_to_spot ("another-room", traced_request_t{5})
+                               .instance_spot ("traced-player")
+                               .timeout (3s)
+                               .async<traced_reply_t> ()
+                               .result ();
+        EXPECT_FALSE (refused);
+        EXPECT_EQ (fw::framework_error_kind_t::unavailable, refused.error_kind ());
+        EXPECT_TRUE (std::holds_alternative<fw::authority_missing_t> (
+          store->read_authority (rt::spot_authority_key ("another-room")).result ().value ()));
+    };
+    if (same_full_node)
+        expect_no_slot_for_another_id ();
     clock.advance (15s);
     const auto result = client.request_to_spot ("ended-room", traced_request_t{3})
                           .instance_spot ()
@@ -312,43 +334,42 @@ static void verify_ended_instance_intent (bool provider, bool disabled)
                           .result ();
     const auto after = std::get<fw::authority_snapshot_t> (
       store->read_authority (rt::spot_authority_key ("ended-room")).result ().value ());
-    if (disabled) {
-        ASSERT_TRUE (result) << (result.error () ? result.error ()->what () : "");
-        EXPECT_EQ (4, result.value ().value);
-        EXPECT_GT (after.object_generation, before.object_generation);
-        EXPECT_EQ (1, factories);
-        const auto joined = client.request_to_spot ("ended-room", traced_request_t{4})
-                              .instance_spot ()
-                              .timeout (3s)
-                              .async<traced_reply_t> ()
-                              .result ();
-        ASSERT_TRUE (joined);
-        EXPECT_EQ (5, joined.value ().value);
-        EXPECT_EQ (1, factories);
-        EXPECT_EQ (
-          after.object_generation,
-          std::get<fw::authority_snapshot_t> (
-            store->read_authority (rt::spot_authority_key ("ended-room")).result ().value ())
-            .object_generation);
-    } else {
-        EXPECT_FALSE (result);
-        EXPECT_EQ (fw::framework_error_kind_t::unavailable, result.error_kind ());
-        EXPECT_EQ (before.store_version, after.store_version);
-        EXPECT_EQ (before.payload, after.payload);
-        EXPECT_EQ (0, factories);
-    }
+    ASSERT_TRUE (result) << (result.error () ? result.error ()->what () : "");
+    EXPECT_EQ (4, result.value ().value);
+    EXPECT_GT (after.object_generation, before.object_generation);
+    EXPECT_EQ (1, factories);
+    const auto joined = client.request_to_spot ("ended-room", traced_request_t{4})
+                          .instance_spot ()
+                          .timeout (3s)
+                          .async<traced_reply_t> ()
+                          .result ();
+    ASSERT_TRUE (joined);
+    EXPECT_EQ (5, joined.value ().value);
+    if (same_full_node)
+        expect_no_slot_for_another_id ();
+    EXPECT_EQ (1, factories);
+    EXPECT_EQ (after.object_generation,
+               std::get<fw::authority_snapshot_t> (
+                 store->read_authority (rt::spot_authority_key ("ended-room")).result ().value ())
+                 .object_generation);
 }
 
-TEST (ZLinkFrameworkInstanceSpotActivation, EndedReadyProviderUsesTargetPolicy)
+TEST (ZLinkFrameworkInstanceSpotActivation, EndedReadyProviderIsRecreatedUnderEveryPolicy)
 {
     verify_ended_instance_intent (true, true);
     verify_ended_instance_intent (true, false);
 }
 
-TEST (ZLinkFrameworkInstanceSpotActivation, EndedReadyInMemoryUsesTargetPolicy)
+TEST (ZLinkFrameworkInstanceSpotActivation, EndedReadyInMemoryIsRecreatedUnderEveryPolicy)
 {
     verify_ended_instance_intent (false, true);
     verify_ended_instance_intent (false, false);
+}
+
+TEST (ZLinkFrameworkInstanceSpotActivation, AFullNodeThatComesBackRecreatesItsEndedSpot)
+{
+    verify_ended_instance_intent (true, true, true);
+    verify_ended_instance_intent (false, true, true);
 }
 
 TEST (ZLinkFrameworkInstanceSpotActivation, StoredActivationMismatchPreservesAuthority)

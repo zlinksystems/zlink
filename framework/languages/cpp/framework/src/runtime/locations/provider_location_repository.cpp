@@ -1204,6 +1204,8 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
     if (!capacity.reserve (creation_target, request.capacity_bundle, target->descriptor))
         co_return object_reserve_result_t{object_placement_capacity_exhausted_t{}};
     capacity.append_to (write_request);
+    if (request.before_reservation_write)
+        request.before_reservation_write ();
     auto written = co_await write_async (std::move (write_request));
     const auto *applied = std::get_if<store_write_applied_t> (&written);
     if (!applied) {
@@ -1270,33 +1272,11 @@ provider_location_repository_t::try_reclaim_reserved_authority_async (
     const auto descriptor_key = key_mesh (
       current.allocation.target.mesh_name,
       zlink::routing_id_t::from (std::string (current.allocation.target.node_rid.value ())));
-    std::optional<store_condition_t> descriptor_condition;
-    std::optional<store_condition_t> target_descriptor_condition;
     std::vector<authority_entry_t> members;
     if (active) {
         if (current.aggregate || (actor && actor->has_relocation_state))
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Object authority requires relocation recovery");
-        if (!discarded && !closing_actor) {
-            const auto target_key = key_mesh (
-              request->target.mesh_name,
-              zlink::routing_id_t::from (std::string (request->target.node_rid.value ())));
-            const auto read = co_await _store.read (target_key);
-            const auto *found = std::get_if<store_found_t> (&read);
-            std::optional<mesh_node_descriptor_t> target_descriptor;
-            if (found) {
-                const auto record =
-                  parse_canonical_record (found->value.bytes, "MeshNode descriptor");
-                target_descriptor =
-                  decode_mesh_descriptor (record.at (location_record_fields::descriptor));
-                auto &condition = target_key.value == descriptor_key.value
-                                    ? descriptor_condition
-                                    : target_descriptor_condition;
-                condition = version_condition (target_key, found->value.version);
-            }
-            require_disabled_creation_policy (*request,
-                                              target_descriptor ? &*target_descriptor : nullptr);
-        }
         if (!discarded && !closing_actor
             && current.allocation.object_kind == placement_object_kind_t::actor
             && (!actor || actor->state != actor_authority_state_t::ready
@@ -1349,7 +1329,7 @@ provider_location_repository_t::try_reclaim_reserved_authority_async (
                    && current.allocation.object_kind == placement_object_kind_t::instance_spot) {
             const auto spot = decode_instance_spot_authority_payload (current.payload);
             if (!spot || spot->state != instance_spot_authority_state_t::ready
-                || spot->activation_recovery || spot->spot_id != request->key.global_id
+                || spot->spot_id != request->key.global_id
                 || spot->stable_type != request->intent.stable_type)
                 throw framework_exception_t (framework_error_kind_t::unavailable,
                                              "Instance Spot is not steady Ready");
@@ -1362,19 +1342,17 @@ provider_location_repository_t::try_reclaim_reserved_authority_async (
         if (!matches_store_version (observed, stored_authority.value.version))
             co_return stale_authority_reclaim_result_t::conflict;
     }
-    if (!descriptor_condition) {
-        const auto descriptor_read = co_await _store.read (descriptor_key);
-        descriptor_condition = missing_condition (descriptor_key);
-        if (const auto *found = std::get_if<store_found_t> (&descriptor_read)) {
-            const auto record = parse_canonical_record (found->value.bytes, "MeshNode descriptor");
-            const auto descriptor =
-              decode_mesh_descriptor (record.at (location_record_fields::descriptor));
-            if (owner_live
-                && descriptor.lifecycle_generation
-                     == current.allocation.target.node_lifecycle_generation)
-                co_return stale_authority_reclaim_result_t::owner_live;
-            descriptor_condition = version_condition (descriptor_key, found->value.version);
-        }
+    const auto descriptor_read = co_await _store.read (descriptor_key);
+    auto descriptor_condition = missing_condition (descriptor_key);
+    if (const auto *found = std::get_if<store_found_t> (&descriptor_read)) {
+        const auto record = parse_canonical_record (found->value.bytes, "MeshNode descriptor");
+        const auto descriptor =
+          decode_mesh_descriptor (record.at (location_record_fields::descriptor));
+        if (owner_live
+            && descriptor.lifecycle_generation
+                 == current.allocation.target.node_lifecycle_generation)
+            co_return stale_authority_reclaim_result_t::owner_live;
+        descriptor_condition = version_condition (descriptor_key, found->value.version);
     }
 
     if (!active && !current.pending_creation)
@@ -1382,11 +1360,9 @@ provider_location_repository_t::try_reclaim_reserved_authority_async (
 
     store_write_request_t write_request{
       {version_condition (authority_key, stored_authority.value.version),
-       std::move (stale_owner_condition), std::move (*descriptor_condition)},
+       std::move (stale_owner_condition), std::move (descriptor_condition)},
       {store_delete_t{authority_key}}};
     add_creation_request_delete (write_request, current);
-    if (target_descriptor_condition)
-        write_request.conditions.push_back (std::move (*target_descriptor_condition));
     // §6.1: each ended-owner member is released in the same batch, fenced by its
     // authority version and the observed (invalid) state of its own owner lease.
     const auto *spot_owner = std::get_if<store_found_t> (&owner);

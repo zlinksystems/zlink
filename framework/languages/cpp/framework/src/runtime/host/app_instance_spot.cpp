@@ -320,14 +320,20 @@ void configure_app_instance_spot (
                   return capacity.object_kind == placement_object_kind_t::instance_spot
                          && capacity.stable_type == stable_type;
               });
-            const auto &spots = candidate.capacity.spots;
-            const auto spots_full =
-              spots.limit > 0
-              && spots.active + spots.reserved >= static_cast<std::uint64_t> (spots.limit);
-            const auto type_full = typed != candidate.capacity.spot_types.end ()
-                                   && typed->usage.limit > 0
-                                   && typed->usage.active + typed->usage.reserved
-                                        >= static_cast<std::uint64_t> (typed->usage.limit);
+            // Location runtime §6.1: the target releases the ended record of this ID before it
+            // reserves, so the slot that record holds on this candidate is counted as free.
+            const std::uint64_t releasing = cached_route && !cached_route->stable_type.empty ()
+                                                && cached_route->node_rid == candidate.rid
+                                              ? 1
+                                              : 0;
+            const auto full = [releasing] (const auto &usage) {
+                return usage.limit > 0
+                       && usage.active + usage.reserved
+                            >= static_cast<std::uint64_t> (usage.limit) + releasing;
+            };
+            const auto spots_full = full (candidate.capacity.spots);
+            const auto type_full =
+              typed != candidate.capacity.spot_types.end () && full (typed->usage);
             if (capable && !spots_full && !type_full)
                 candidates.push_back (&candidate);
         }

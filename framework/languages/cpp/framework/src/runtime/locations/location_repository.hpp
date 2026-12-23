@@ -374,6 +374,9 @@ struct object_reserve_request_t
     placement_capacity_bundle_t capacity_bundle;
     std::chrono::system_clock::time_point operation_deadline{};
     std::vector<std::byte> creation_request;
+    // Called right before the reservation is written. A reservation that failed without this call
+    // was certainly not made; after it the Store has to be read again (location runtime §10).
+    std::function<void ()> before_reservation_write{};
 
     // The only place that maps an object kind to where its request bytes live.
     pending_object_creation_t describe_creation (const std::string &reservation_id) const
@@ -403,19 +406,6 @@ inline const object_capability_t *find_object_capability (const mesh_node_descri
           return capability.object_kind == kind && capability.stable_type == stable_type;
       });
     return found == descriptor.object_capabilities.end () ? nullptr : &*found;
-}
-
-inline void require_disabled_creation_policy (const object_reserve_request_t &request,
-                                              const mesh_node_descriptor_t *target)
-{
-    if (target && target->lifecycle_generation == request.target.node_lifecycle_generation) {
-        const auto *capability =
-          find_object_capability (*target, request.key.kind, request.intent.stable_type);
-        if (capability && capability->policy == maintenance_policy_kind_t::disabled)
-            return;
-    }
-    throw framework_exception_t (framework_error_kind_t::unavailable,
-                                 "Object owner lease is unavailable");
 }
 
 struct object_reservation_fence_t

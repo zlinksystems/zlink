@@ -68,6 +68,12 @@ class relocation_store_port_t
                                      std::chrono::steady_clock::time_point operation_deadline) = 0;
     virtual std::optional<std::vector<std::uint8_t>> get (const std::string &reference) = 0;
     virtual void remove (const std::string &reference) = 0;
+    // Nothing waits for this removal: a payload that stays is deleted when its retention ends.
+    virtual task_t<void> start_removal (std::string reference)
+    {
+        remove (reference);
+        co_return;
+    }
 };
 
 struct durable_session_journal_record_t

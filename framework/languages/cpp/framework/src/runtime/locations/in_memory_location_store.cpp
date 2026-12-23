@@ -1498,14 +1498,6 @@ bool in_memory_location_repository_t::release_ended_reservation_on_lane (
         if (snapshot.aggregate || (actor && actor->has_relocation_state))
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Object authority requires relocation recovery");
-        if (!discarded && !closing_actor) {
-            const auto &creation_target = request->target;
-            const auto descriptor = _mesh_nodes.find (mesh_node_key (
-              creation_target.mesh_name, std::string (creation_target.node_rid.value ())));
-            // The descriptor read and authority deletion share this lane turn.
-            require_disabled_creation_policy (
-              *request, descriptor != _mesh_nodes.end () ? &descriptor->second : nullptr);
-        }
         if (!discarded && !closing_actor
             && snapshot.allocation.object_kind == placement_object_kind_t::actor
             && (!actor || actor->state != actor_authority_state_t::ready
@@ -1523,7 +1515,7 @@ bool in_memory_location_repository_t::release_ended_reservation_on_lane (
                    && snapshot.allocation.object_kind == placement_object_kind_t::instance_spot) {
             const auto spot = decode_instance_spot_authority_payload (snapshot.payload);
             if (!spot || spot->state != instance_spot_authority_state_t::ready
-                || spot->activation_recovery || spot->spot_id != request->key.global_id
+                || spot->spot_id != request->key.global_id
                 || spot->stable_type != request->intent.stable_type)
                 throw framework_exception_t (framework_error_kind_t::unavailable,
                                              "Instance Spot is not steady Ready");
@@ -1581,7 +1573,6 @@ std::vector<std::string> in_memory_location_repository_t::ended_spot_members_on_
     };
     std::set<std::string> batch_keys{"authority:" + spot_key, "owner:" + spot.owner.owner_id,
                                      "descriptor:" + node (spot.allocation.target),
-                                     "descriptor:" + node (request.target),
                                      "capacity:" + node (spot.allocation.target)};
     std::vector<std::string> members;
     bool wait_elapsed = true;

@@ -45,6 +45,42 @@ using ::zlink::framework::detail::mesh_trace_enabled;
 namespace
 {
 constexpr std::chrono::hours instance_activation_recovery_retention{24};
+
+std::string stored_activation_reference (const authority_snapshot_t &authority)
+{
+    if (authority.pending_creation)
+        return authority.pending_creation->request_content_reference;
+    const auto spot = decode_instance_spot_authority_payload (authority.payload);
+    return spot && spot->activation_recovery ? spot->activation_recovery->reference : std::string{};
+}
+
+// Location runtime §10: each activation stores its message under a new reference, so a reservation
+// that carries the reference is the one whose answer was lost.
+std::optional<object_reserved_t> find_reservation (const authority_read_result_t &read,
+                                                   const std::string &reference)
+{
+    const auto *current = std::get_if<authority_snapshot_t> (&read);
+    if (!current || !current->pending_creation
+        || current->pending_creation->request_content_reference != reference)
+        return std::nullopt;
+    return object_reserved_t{{current->pending_creation->reservation_id, current->store_version,
+                              current->object_generation, current->authority_owner_generation,
+                              current->allocation.target, current->allocation.capacity_bundle},
+                             *current};
+}
+
+// Location runtime §7.1: Ready keeps the stored message until it is handled. The message goes only
+// when the Store confirms that the reservation ended.
+task_t<void> abort_activation (std::shared_ptr<location_repository_t> store,
+                               object_abort_request_t reservation,
+                               std::shared_ptr<stateful::relocation_store_port_t> messages,
+                               std::string reference)
+{
+    const auto aborted = co_await store->abort (std::move (reservation));
+    if (std::holds_alternative<object_aborted_t> (aborted)
+        || std::holds_alternative<object_already_aborted_t> (aborted))
+        (void) messages->start_removal (std::move (reference));
+}
 }
 
 task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
@@ -476,10 +512,13 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                     (void) co_await join_existing (current, std::move (current_ready));
                     co_return;
                 }
+                // Location runtime §6.1: the record of an ended token is released, and nobody
+                // handles the message that it stored.
                 const auto reference =
-                  snapshot->pending_creation ? snapshot->pending_creation->request_content_reference
-                  : ready && ready->activation_recovery ? ready->activation_recovery->reference
-                                                        : std::string{};
+                  snapshot->owner.owner_id == instance_owner->owner_id
+                      && snapshot->owner.lease_generation == instance_owner->lease_generation
+                    ? stored_activation_reference (*snapshot)
+                    : std::string{};
                 if (!reference.empty ()) {
                     const auto bytes =
                       co_await run_blocking_step<std::optional<std::vector<std::uint8_t>>> (
@@ -507,9 +546,11 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                 release.target = activation_creation_target ();
                 const auto released = co_await store->release_ended_reservation (
                   authority_key, snapshot->store_version, {}, std::move (release));
-                if (released)
+                if (released) {
+                    if (auto message = stored_activation_reference (*snapshot); !message.empty ())
+                        (void) instance_relocations->start_removal (std::move (message));
                     current = authority_missing_t{};
-                else
+                } else
                     current = co_await store->read_authority (authority_key);
                 current_ready = decode_current_authority (current);
             }
@@ -591,17 +632,27 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     reserve.capacity_bundle = {0, 1,
                                spot_type_capacity_delta_t{placement_object_kind_t::instance_spot,
                                                           request.target.stable_type, 1}};
-    object_reserve_result_t reserved;
-    try {
-        reserved = co_await store->reserve (reserve);
+    const auto reservation_sent = std::make_shared<bool> (false);
+    reserve.before_reservation_write = [reservation_sent] { *reservation_sent = true; };
+    auto reserve_result = co_await await_result (store->reserve (reserve));
+    if (!reserve_result) {
+        if (!*reservation_sent) {
+            (void) instance_relocations->start_removal (recovery_root.reference);
+            reserve_result.value ();
+        }
+        auto made = find_reservation (co_await store->read_authority (authority_key),
+                                      recovery_root.reference);
+        if (!made)
+            reserve_result.value ();
+        reserve_result = result_t<object_reserve_result_t>::success (std::move (*made));
     }
-    catch (...) {
-        instance_relocations->remove (recovery_root.reference);
-        throw;
-    }
+    auto reserved = std::move (reserve_result).value ();
+    if (const auto *conflict = std::get_if<object_reserve_conflict_t> (&reserved))
+        if (auto made = find_reservation (conflict->current, recovery_root.reference))
+            reserved = std::move (*made);
     const auto *reservation = std::get_if<object_reserved_t> (&reserved);
     if (!reservation) {
-        instance_relocations->remove (recovery_root.reference);
+        (void) instance_relocations->start_removal (recovery_root.reference);
         if (std::holds_alternative<object_type_mismatch_t> (reserved)) {
             reject_activation (instance_spot_activation_result_t{
               static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
@@ -630,8 +681,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     }
     if (!prepared) {
         co_await activation_terminal->finish (false);
-        (void) co_await store->abort ({reserve.key, reservation->fence});
-        instance_relocations->remove (recovery_root.reference);
+        co_await abort_activation (store, {reserve.key, reservation->fence}, instance_relocations,
+                                   recovery_root.reference);
         if (preparation_error)
             std::rethrow_exception (preparation_error);
         reply_terminal (
@@ -661,8 +712,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
       reserve.operation_deadline));
     if (!commit_result) {
         co_await activation_terminal->finish (false);
-        (void) co_await store->abort ({reserve.key, reservation->fence});
-        instance_relocations->remove (recovery_root.reference);
+        co_await abort_activation (store, {reserve.key, reservation->fence}, instance_relocations,
+                                   recovery_root.reference);
         commit_result.value ();
     }
     const auto &committed = commit_result.value ();
@@ -770,7 +821,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             if (std::holds_alternative<authority_stored_t> (cleared)) {
                 if (confirm)
                     co_await confirm (std::get<authority_stored_t> (cleared).snapshot);
-                instance_relocations->remove (recovery_root.reference);
+                (void) instance_relocations->start_removal (recovery_root.reference);
             } else {
                 fail_preparation ();
                 result.terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR;

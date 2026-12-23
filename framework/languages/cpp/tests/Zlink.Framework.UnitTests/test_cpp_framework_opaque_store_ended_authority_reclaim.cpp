@@ -68,7 +68,8 @@ class ActiveActorReclaimTest : public ::testing::TestWithParam<std::tuple<bool, 
 {
 };
 
-TEST_P (ActiveActorReclaimTest, RecreatesOnlyEndedDisabledActor)
+// Location runtime §6.1: the relocation policy of the type does not decide a release.
+TEST_P (ActiveActorReclaimTest, RecreatesAnEndedActorUnderEveryPolicy)
 {
     reclaim_scan_store_t opaque;
     provider_location_repository_t provider (opaque);
@@ -110,6 +111,10 @@ TEST_P (ActiveActorReclaimTest, RecreatesOnlyEndedDisabledActor)
            false, 0});
         if (owner.owner_id == new_owner.owner_id && scenario == "unspecified")
             descriptor.object_capabilities.front ().policy = maintenance_policy_kind_t::unspecified;
+        if (owner.owner_id == new_owner.owner_id && scenario == "preserve") {
+            descriptor.object_capabilities.front ().policy = maintenance_policy_kind_t::snapshot;
+            descriptor.object_capabilities.front ().has_snapshot_adapter = true;
+        }
         descriptor.capacity.actors.limit = 1;
         EXPECT_EQ (repository.update_mesh_node (descriptor, location_write_intent_t::new_claim)
                      .result ()
@@ -129,7 +134,7 @@ TEST_P (ActiveActorReclaimTest, RecreatesOnlyEndedDisabledActor)
             .result ()
             .value ());
     const auto old_descriptor = publish ("reclaim-source", old_owner);
-    auto target_descriptor = publish ("reclaim-target", new_owner);
+    publish ("reclaim-target", new_owner);
     repository.configure_reclaim_margin (5s);
     object_reserve_request_t request;
     request.key = {placement_object_kind_t::actor, "reclaim-actor"};
@@ -227,16 +232,11 @@ TEST_P (ActiveActorReclaimTest, RecreatesOnlyEndedDisabledActor)
     if (scenario != "live" && scenario != "liveDescriptorGone")
         repository.release_owner_lease (old_owner).result ().value ();
     request.target = {"reclaim-mesh", node_rid_t::from_string ("reclaim-target"), 1, new_owner};
-    if (scenario == "targetPolicyChanged") {
+    if (scenario == "withoutTarget") {
+        // Location runtime §6.1: the release neither names nor reads a creation target.
         const auto authority_key = actor_authority_key (request.key.global_id);
         const auto &snapshot = std::get<authority_snapshot_t> (committed);
-        const auto waiting =
-          repository.release_ended_reservation (authority_key, snapshot.store_version, {}, request)
-            .result ();
-        ASSERT_FALSE (waiting);
-        ASSERT_EQ (waiting.error_kind (), framework_error_kind_t::unavailable);
-        ASSERT_EQ (location_reclaim_test_access_t::observations (repository), 1u);
-        clock.advance (15s);
+        request.target = {};
         const auto active_source_slots = [&] {
             const auto nodes =
               repository.list_mesh_nodes (old_descriptor.mesh_name).result ().value ().items;
@@ -246,36 +246,22 @@ TEST_P (ActiveActorReclaimTest, RecreatesOnlyEndedDisabledActor)
             EXPECT_NE (source, nodes.end ());
             return source == nodes.end () ? 0u : source->capacity.actors.active;
         };
+        const auto waiting =
+          repository.release_ended_reservation (authority_key, snapshot.store_version, {}, request)
+            .result ();
+        ASSERT_FALSE (waiting);
+        ASSERT_EQ (waiting.error_kind (), framework_error_kind_t::unavailable);
+        ASSERT_EQ (location_reclaim_test_access_t::observations (repository), 1u);
         ASSERT_EQ (active_source_slots (), 1u);
-        auto change_policy = [&] () -> task_t<void> {
-            const mesh_node_descriptor_key_t key{target_descriptor.mesh_name,
-                                                 target_descriptor.rid};
-            const auto removed = co_await repository.remove_mesh_node (key, new_owner);
-            EXPECT_EQ (removed, location_write_status_t::stored);
-            ++target_descriptor.lifecycle_generation;
-            target_descriptor.object_capabilities.front ().policy =
-              maintenance_policy_kind_t::recreate;
-            const auto updated = co_await repository.update_mesh_node (
-              target_descriptor, location_write_intent_t::new_claim);
-            EXPECT_EQ (updated.status, location_write_status_t::stored);
-        };
-        if (std::get<0> (GetParam ()))
-            opaque.before_write = change_policy;
-        else
-            change_policy ().result ().value ();
+        clock.advance (15s);
         const auto released =
           repository.release_ended_reservation (authority_key, snapshot.store_version, {}, request)
             .result ();
-        if (released)
-            EXPECT_FALSE (released.value ());
-        else
-            EXPECT_EQ (released.error_kind (), framework_error_kind_t::unavailable);
-        const auto retained = repository.read_authority (authority_key).result ().value ();
-        const auto *current = std::get_if<authority_snapshot_t> (&retained);
-        ASSERT_NE (current, nullptr);
-        EXPECT_EQ (current->store_version, snapshot.store_version);
-        EXPECT_EQ (current->payload, snapshot.payload);
-        EXPECT_EQ (active_source_slots (), 1u);
+        ASSERT_TRUE (released);
+        EXPECT_TRUE (released.value ());
+        EXPECT_TRUE (std::holds_alternative<authority_missing_t> (
+          repository.read_authority (authority_key).result ().value ()));
+        EXPECT_EQ (active_source_slots (), 0u);
         return;
     }
     if (scenario == "concurrentReclaimDelete") {
@@ -397,8 +383,7 @@ TEST_P (ActiveActorReclaimTest, RecreatesOnlyEndedDisabledActor)
     }
     if (scenario == "typeMismatch")
         request.intent.stable_type = "different";
-    if (scenario == "recreate" || scenario == "relocation" || scenario == "relocationRecreate"
-        || scenario == "notReady" || scenario == "unspecified") {
+    if (scenario == "relocation" || scenario == "relocationRecreate" || scenario == "notReady") {
         const auto waiting = repository.reserve (request).result ();
         ASSERT_FALSE (waiting);
         EXPECT_EQ (waiting.error_kind (), framework_error_kind_t::unavailable);
@@ -442,7 +427,8 @@ TEST_P (ActiveActorReclaimTest, RecreatesOnlyEndedDisabledActor)
                    before.object_generation);
         return;
     }
-    if (scenario == "expired" || scenario == "race") {
+    if (scenario == "expired" || scenario == "race" || scenario == "recreate"
+        || scenario == "preserve" || scenario == "unspecified") {
         const auto waiting = repository.reserve (request).result ();
         ASSERT_FALSE (waiting);
         EXPECT_EQ (waiting.error_kind (), framework_error_kind_t::unavailable);
@@ -491,8 +477,7 @@ TEST_P (ActiveActorReclaimTest, RecreatesOnlyEndedDisabledActor)
           1);
         return;
     }
-    if (scenario == "recreate" || scenario == "relocation" || scenario == "relocationRecreate"
-        || scenario == "notReady" || scenario == "unspecified") {
+    if (scenario == "relocation" || scenario == "relocationRecreate" || scenario == "notReady") {
         const auto before = std::get<authority_snapshot_t> (
           repository.read_authority (actor_authority_key (request.key.global_id))
             .result ()
@@ -532,18 +517,15 @@ INSTANTIATE_TEST_SUITE_P (RepositoryImplementations,
                                                                  "live",
                                                                  "liveDescriptorGone",
                                                                  "recreate",
+                                                                 "preserve",
+                                                                 "unspecified",
+                                                                 "withoutTarget",
                                                                  "typeMismatch",
                                                                  "race",
                                                                  "relocation",
                                                                  "relocationRecreate",
                                                                  "notReady",
                                                                  "delete")));
-
-INSTANTIATE_TEST_SUITE_P (TargetDescriptorFence,
-                          ActiveActorReclaimTest,
-                          ::testing::Combine (::testing::Bool (),
-                                              ::testing::Values ("targetPolicyChanged",
-                                                                 "unspecified")));
 
 INSTANTIATE_TEST_SUITE_P (ProviderReadOrder,
                           ActiveActorReclaimTest,
@@ -558,7 +540,9 @@ class EndedSpotReclaimTest
 {
 };
 
-TEST_P (EndedSpotReclaimTest, NewIncarnationRequiresEndedOwnerAndDisabledRegistration)
+// Location runtime §6.1: an ended Ready Spot is released whatever its relocation policy is, also
+// while the recovery pointer of its first message remains or no node registers the type.
+TEST_P (EndedSpotReclaimTest, NewIncarnationRequiresAnEndedOwner)
 {
     reclaim_scan_store_t opaque;
     provider_location_repository_t provider (opaque);
@@ -599,11 +583,12 @@ TEST_P (EndedSpotReclaimTest, NewIncarnationRequiresEndedOwnerAndDisabledRegistr
                                                    maintenance_policy_kind_t::disabled, false, 0});
         const bool target = owner.owner_id == new_owner.owner_id;
         if (!target || scenario != "unregistered")
-            descriptor.object_capabilities.push_back ({kind, "room",
-                                                       target && scenario == "recreate"
-                                                         ? maintenance_policy_kind_t::recreate
-                                                         : maintenance_policy_kind_t::disabled,
-                                                       false, 0});
+            descriptor.object_capabilities.push_back (
+              {kind, "room",
+               target && scenario == "recreate"   ? maintenance_policy_kind_t::recreate
+               : target && scenario == "preserve" ? maintenance_policy_kind_t::snapshot
+                                                  : maintenance_policy_kind_t::disabled,
+               target && scenario == "preserve", 0});
         descriptor.capacity.actors.limit = 2;
         descriptor.capacity.spots.limit = 1;
         descriptor.capacity.spot_types.push_back ({kind, "room", {1, 0, 0}});
@@ -803,9 +788,7 @@ TEST_P (EndedSpotReclaimTest, NewIncarnationRequiresEndedOwnerAndDisabledRegistr
         const auto waiting = repository.reserve (request).result ();
         ASSERT_FALSE (waiting);
         EXPECT_EQ (waiting.error_kind (), framework_error_kind_t::unavailable);
-        if (scenario == "closing" || scenario == "aggregate" || scenario == "recreate"
-            || scenario == "unregistered"
-            || (scenario == "recovery" && kind == placement_object_kind_t::instance_spot))
+        if (scenario == "closing" || scenario == "aggregate")
             EXPECT_EQ (location_reclaim_test_access_t::observations (repository), 0u);
         clock.advance (15s);
     }
@@ -843,9 +826,7 @@ TEST_P (EndedSpotReclaimTest, NewIncarnationRequiresEndedOwnerAndDisabledRegistr
                             .result ();
         ASSERT_TRUE (live);
         EXPECT_FALSE (live.value ());
-    } else if (scenario == "aggregate" || scenario == "recreate" || scenario == "unregistered"
-               || scenario == "closing"
-               || (scenario == "recovery" && kind == placement_object_kind_t::instance_spot)) {
+    } else if (scenario == "aggregate" || scenario == "closing") {
         const auto denied = repository
                               .release_ended_reservation (spot_authority_key ("ended-spot"),
                                                           before.store_version, {}, request)
@@ -871,8 +852,23 @@ TEST_P (EndedSpotReclaimTest, NewIncarnationRequiresEndedOwnerAndDisabledRegistr
         EXPECT_EQ (static_cast<int> (one_won) + static_cast<int> (two_won), 1);
         return one_won ? one : two;
     }();
+    if (scenario == "unregistered") {
+        // The release does not need a node that can take the new Spot.
+        ASSERT_TRUE (result);
+        const auto *conflict = std::get_if<object_reserve_conflict_t> (&result.value ());
+        ASSERT_NE (conflict, nullptr);
+        EXPECT_TRUE (std::holds_alternative<authority_missing_t> (conflict->current));
+        EXPECT_TRUE (std::holds_alternative<authority_missing_t> (
+          repository.read_authority (spot_authority_key ("ended-spot")).result ().value ()));
+        for (const auto &node :
+             repository.list_mesh_nodes ("ended-spot-mesh").result ().value ().items) {
+            EXPECT_EQ (node.capacity.spots.active, 0u);
+            EXPECT_EQ (node.capacity.spots.reserved, 0u);
+        }
+        return;
+    }
     if (scenario == "expired" || scenario == "snapshotExpired" || scenario == "race"
-        || (scenario == "recovery" && kind == placement_object_kind_t::user_spot)) {
+        || scenario == "recreate" || scenario == "preserve" || scenario == "recovery") {
         ASSERT_TRUE (result);
         const auto *winner = std::get_if<object_reserved_t> (&result.value ());
         ASSERT_NE (winner, nullptr);
@@ -916,8 +912,9 @@ INSTANTIATE_TEST_SUITE_P (
       for (const bool provider : {false, true}) {
           for (const auto kind :
                {placement_object_kind_t::user_spot, placement_object_kind_t::instance_spot})
-              for (const auto scenario : {"expired", "live", "recreate", "unregistered", "closing",
-                                          "recovery", "race", "typeMismatch", "kindMismatch"})
+              for (const auto scenario :
+                   {"expired", "live", "recreate", "preserve", "unregistered", "closing",
+                    "recovery", "race", "typeMismatch", "kindMismatch"})
                   inputs.emplace_back (provider, kind, scenario);
           for (const auto scenario : {"member", "lateJoin", "initialLateJoin", "aggregate"})
               inputs.emplace_back (provider, placement_object_kind_t::user_spot, scenario);
@@ -952,9 +949,9 @@ TEST_P (EndedSpotMemberReleaseTest, ReleasesOnlyEndedOwnerMembers)
       scenario == "memberOnlyAggregatePrepared" || scenario == "memberOnlyAggregateReplaced";
     const bool aggregate_race = scenario == "memberAggregatePrepared" || member_only_race;
     const bool separate_aggregate_spot = scenario == "aggregate" || member_only_race;
-    // Four authority, owner and descriptor keys, three active counters and
+    // Three authority, owner and descriptor keys, three active counters and
     // one isolation revision. Each additional member contributes one authority.
-    const auto shared_keys = use_provider ? 8u : 5u;
+    const auto shared_keys = use_provider ? 7u : 4u;
     const auto fitting_members = location_store_limits::write_keys - shared_keys;
     const std::size_t members_wanted = scenario == "batchFits"    ? fitting_members
                                        : scenario == "batchBound" ? fitting_members + 1u
