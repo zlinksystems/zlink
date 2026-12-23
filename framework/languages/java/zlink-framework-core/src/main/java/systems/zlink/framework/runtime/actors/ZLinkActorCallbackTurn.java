@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.actors;
 
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkHandlerTurn;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 
 import java.util.concurrent.CompletableFuture;
@@ -14,7 +15,7 @@ import java.util.function.Supplier;
  * 01-execution/02-handler-turn-and-execution-gate §2).
  */
 final class ZLinkActorCallbackTurn {
-    private final ZLinkHandlerTurn turn = ZLinkSerialExecutionQueue.currentHandlerTurn();
+    private final ZLinkHandlerTurn turn = ZLinkSpotCloseCallAccess.currentHandlerTurn();
     private final CompletableFuture<Void> due = new CompletableFuture<>();
     private final CompletionStage<Void> resumed;
 
@@ -27,7 +28,7 @@ final class ZLinkActorCallbackTurn {
     }
 
     CompletionStage<Void> run(Supplier<CompletionStage<Void>> callback) {
-        if (ZLinkSerialExecutionQueue.currentHandlerTurn() == turn) return callback.get();
+        if (ZLinkSpotCloseCallAccess.currentHandlerTurn() == turn) return callback.get();
         // A turn that can no longer resume still delivers its callback.
         CompletionStage<Void> result =
                 resumed.handle((ignored, failure) -> null).thenCompose(ignored -> callback.get());

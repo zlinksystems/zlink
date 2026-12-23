@@ -839,7 +839,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                             ZLinkFrameworkErrorKind.NOT_FOUND,
                             "Actor Mesh was not found: " + selectedMesh));
         }
-        ZLinkHandlerTurn turn = ZLinkSerialExecutionQueue.currentHandlerTurn();
+        ZLinkHandlerTurn turn = ZLinkSpotCloseCallAccess.currentHandlerTurn();
         CompletionStage<Void> destroying =
                 turn == null ? null : dispatches.acceptanceAskedBy(actorId, turn);
         if (destroying == null) {

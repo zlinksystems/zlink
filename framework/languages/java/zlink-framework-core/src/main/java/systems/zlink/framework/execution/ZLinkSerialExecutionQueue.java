@@ -177,6 +177,10 @@ public final class ZLinkSerialExecutionQueue {
                         queue.acceptActorDestroyAdmission(attempt);
                     }
 
+                    public ZLinkHandlerTurn currentHandlerTurn() {
+                        return ZLinkSerialExecutionQueue.currentHandlerTurn();
+                    }
+
                     public CompletionStage<Void> enqueueApplication(
                             ZLinkSerialExecutionQueue queue,
                             Supplier<CompletionStage<Void>> operation,
@@ -3116,10 +3120,22 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     /**
+     * Returns a stage that completes when the turn running on the current serial queue ends by any
+     * path. A turn that yielded ends with its last continuation.
+     */
+    public static CompletionStage<Void> currentTurnCompletion() {
+        ZLinkHandlerTurn turn = currentHandlerTurn();
+        if (turn == null) {
+            throw new IllegalStateException("operation requires a serial handler turn");
+        }
+        return turn.ended();
+    }
+
+    /**
      * Returns the handler turn that the calling code runs in, or null when it runs in no turn. Code
      * that outlives its turn runs in no turn.
      */
-    public static ZLinkHandlerTurn currentHandlerTurn() {
+    static ZLinkHandlerTurn currentHandlerTurn() {
         SerialTurn turn = currentTurn();
         return turn == null || turn.entry == null ? null : turn.entry.turnOrigin();
     }

@@ -24,13 +24,13 @@ import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
 import systems.zlink.framework.actors.ZLinkActorManager;
 import systems.zlink.framework.actors.ZLinkSessionBindingIdentity;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.actors.ZLinkSessionDisconnected;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkHandlerTurn;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityDelete;
@@ -434,7 +434,7 @@ final class ZLinkActorDestroyTurnContractTest {
             turn.run(
                     host,
                     () -> {
-                        ZLinkSerialExecutionQueue.currentHandlerTurn()
+                        ZLinkSpotCloseCallAccess.currentHandlerTurn()
                                 .ended()
                                 .thenAccept(ended::complete);
                         var destroy =
@@ -557,7 +557,7 @@ final class ZLinkActorDestroyTurnContractTest {
             turn.run(
                     host,
                     () -> {
-                        ZLinkSerialExecutionQueue.currentHandlerTurn()
+                        ZLinkSpotCloseCallAccess.currentHandlerTurn()
                                 .ended()
                                 .thenAccept(ended::complete);
                         left.complete(ZLinkSuspendInvocationContext.snapshot());
@@ -600,13 +600,13 @@ final class ZLinkActorDestroyTurnContractTest {
                     host,
                     () -> {
                         var results = host.store.holdResults();
-                        calledIn.complete(ZLinkSerialExecutionQueue.currentHandlerTurn());
+                        calledIn.complete(ZLinkSpotCloseCallAccess.currentHandlerTurn());
                         var attached =
                                 call.submit(host)
                                         .thenAccept(
                                                 value ->
                                                         attachedRanIn.complete(
-                                                                ZLinkSerialExecutionQueue
+                                                                ZLinkSpotCloseCallAccess
                                                                         .currentHandlerTurn()));
                         pending.complete(results);
                         return attached;
