@@ -786,8 +786,9 @@ jobs:
           if ('${{ inputs.windows_test_regex }}' -ne '') {
             $selections = @(, @('-R', '${{ inputs.windows_test_regex }}', '--repeat', "until-fail:${{ inputs.windows_test_repeat }}"))
           } elseif ('${{ inputs.full }}' -eq 'true') {
-            # Every other test, except those that need Redis and the samples, which need Docker.
-            $selections += , @('-LE', '^(unit|contract)$', '-E', '(_redis$|^sample_)')
+            # Every other test, except those that need Redis, and the samples and the Godot and Axmol
+            # end-to-end tests, which start it with Docker.
+            $selections += , @('-LE', '^(unit|contract)$', '-E', '(_redis$|^sample_|^test_(godot|axmol)_stream_connector$)')
           }
           # Every set runs even when an earlier one fails, so one failure does not hide the rest.
           $failed = $false
