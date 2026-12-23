@@ -50,13 +50,14 @@ final class ZLinkStreamSessionShutdownTest {
 
     @Test
     void deadlineStopsHostWhileConnectedCallbackIsPending() throws Exception {
+        var deadline = Duration.ofMillis(500);
         try (var fixture = new Fixture(false)) {
             fixture.pauseConnectorReceive();
             var lateSend = fixture.session.client().send(new ProbePacket("late"));
-            var shutdown = fixture.host.shutdown(DEADLINE).toCompletableFuture();
+            var shutdown = fixture.host.shutdown(deadline).toCompletableFuture();
             ZLinkFrameworkTerminationResult result;
             try {
-                result = shutdown.get(DEADLINE.toMillis() + 500, TimeUnit.MILLISECONDS);
+                result = shutdown.get(deadline.toMillis() + 500, TimeUnit.MILLISECONDS);
             } catch (TimeoutException failure) {
                 throw new AssertionError("Shutdown still pending after the host deadline", failure);
             }

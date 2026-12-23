@@ -7,6 +7,7 @@
 #include <zlink/http_client.hpp>
 #include <zlink/Contracts/Core/context.hpp>
 
+#include "../support/cpp_source_root.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
@@ -2640,8 +2641,8 @@ int main (int test_argc, char **test_argv)
         options.http ()
           .listen (https_endpoint)
           .configure_tls ([] (zlink::framework::http_tls_options_builder_t &tls) {
-              tls.certificate_file (ZLINK_FRAMEWORK_HTTP_TEST_CERT)
-                .private_key_file (ZLINK_FRAMEWORK_HTTP_TEST_KEY);
+              tls.certificate_file (zlink::framework::test::tls_certificate_file ())
+                .private_key_file (zlink::framework::test::tls_private_key_file ());
           })
           .map_readiness ("/ready")
           .map_get<create_game_http_handler_t> ("/games/{id}")
@@ -2662,8 +2663,8 @@ int main (int test_argc, char **test_argv)
     const auto https_client_base_url =
       endpoint_with_port (ZLINK_FRAMEWORK_HTTP_TEST_HTTPS_CLIENT_BASE_URL,
                           port_from_endpoint (secure_status->bound_url));
-    auto secure_client = make_app_host_test_client (https_client_base_url,
-                                                    std::string (ZLINK_FRAMEWORK_HTTP_TEST_CERT));
+    auto secure_client = make_app_host_test_client (
+      https_client_base_url, zlink::framework::test::tls_certificate_file ());
     trace.phase = "secure app readiness contract";
     const bool unhealthy_available = wait_for_raw_status (secure_client, "/ready", 503);
     const auto unhealthy_response = secure_client.get ("/ready").submit_raw ();

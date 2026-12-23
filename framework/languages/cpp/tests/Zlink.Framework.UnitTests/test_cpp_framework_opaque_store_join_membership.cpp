@@ -11,6 +11,7 @@
 #include "runtime/execution/infrastructure_wait_guard.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "../support/actor_authority_fixture.hpp"
+#include "../support/cpp_source_root.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -310,7 +311,8 @@ TEST_P (JoinMembershipFailure, StorePreservesCommitFailureKind)
         std::this_thread::sleep_for (2ms);
     }
     if (scenario == 12) {
-        std::ifstream fixture (ZLINK_AUTHORITY_RELOCATION_STATE_GOLDEN_PATH);
+        std::ifstream fixture (
+          zlink::framework::test::wire_golden ("authority-relocation-state-v1.json"));
         const auto golden = nlohmann::json::parse (fixture);
         const auto slot =
           tests::from_hex (golden.at ("valid").at (0).at ("hex").get<std::string> ());

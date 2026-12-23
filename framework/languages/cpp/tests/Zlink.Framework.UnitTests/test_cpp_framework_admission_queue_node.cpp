@@ -2,6 +2,7 @@
 #include "runtime/streams/admission_queue_node.hpp"
 #include "runtime/streams/admission_queue_state.hpp"
 #include "runtime/streams/stream_host_ingress.hpp"
+#include "../support/cpp_source_root.hpp"
 
 #include <zlink/framework.hpp>
 
@@ -198,7 +199,8 @@ int main ()
     const auto shutdown = std::shared_ptr<void> (
       nullptr, [] (void *) { fw::detail::shutdown_stream_dispatch_executor (); });
     try {
-        const auto fixture = json_t::parse (std::ifstream (ZLINK_ADMISSION_QUEUE_PATH));
+        const auto fixture = json_t::parse (std::ifstream (
+          zlink::framework::test::runtime_fixture ("conformance/login-admission-queue-v1.json")));
         const auto &scenarios = fixture.at ("nodeScenarios");
         require (scenarios.size () == 10, "Expected ten node scenarios");
         for (const auto &scenario : scenarios) {

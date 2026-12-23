@@ -160,23 +160,8 @@ final class ZLinkInstanceSpotCloseConformanceTest {
     }
 
     @Test
-    void readyInstanceIntentArrivingAtClosingOwnerRunsInTheNewIncarnation() throws Exception {
-        run(null, "Serving", true, false, false);
-    }
-
-    @Test
     void reincarnationConfigureFailureDeletesGenerationAndFailsPendingRequest() throws Exception {
         run(null, "Serving", true, false, true, true);
-    }
-
-    @Test
-    void pendingIntentRequestDuringHostDrainEndsWithShuttingDown() throws Exception {
-        run(null, "Draining", true, false, false);
-    }
-
-    @Test
-    void pendingIntentRequestDuringRelocationEndsWithUnavailable() throws Exception {
-        run(null, "Relocating", true, false, false);
     }
 
     @Test

@@ -11,34 +11,40 @@ const lockModule = path.join(workspaceRoot, 'scripts', 'node-test-gate-lock.js')
 
 test('runtime gate leaves actual browser E2E to the dedicated browser gate', async () => {
   const source = fs.readFileSync(path.join(workspaceRoot, 'scripts', 'run_node_runtime_gate.js'), 'utf8');
-  const testInvocations = [];
-  vm.runInNewContext(source, {
-    __dirname: path.join(workspaceRoot, 'scripts'),
-    require(name) {
-      if (name === './node-test-gate-lock') return { acquireNodeTestGateLock: () => () => {} };
-      if (name === './node-test-file-runner') return {
-        async runTestFileWithDeadline(args, { deadlineMs }) {
-          testInvocations.push({ args, deadlineMs });
-          return { status: 0, stdout: '# Subtest: fixture\nok 1 - fixture\n1..1\n# tests 1\n' };
-        }
-      };
-      if (name === 'node:child_process') return {
-        spawnSync() {
-          return { status: 0 };
-        }
-      };
-      return require(name);
-    },
-    process: {
-      env: {}, versions: process.versions, platform: process.platform, execPath: process.execPath,
-      stdout: { write() {} }, stderr: { write() {} },
-      exit(code) { throw new Error(`Unexpected gate exit ${code}`); }
-    },
-    console: { log() {}, error() {} }
-  });
-  // The mocked runner settles at once; one macrotask lets the gate's file loop finish.
-  await new Promise((resolve) => setImmediate(resolve));
-  const testFiles = testInvocations.map(({ args }) => args.at(-1));
+  const runGate = async (platform, args = []) => {
+    const env = {};
+    const testInvocations = [];
+    const output = [];
+    vm.runInNewContext(source, {
+      __dirname: path.join(workspaceRoot, 'scripts'),
+      require(name) {
+        if (name === './node-test-gate-lock') return { acquireNodeTestGateLock: () => () => {} };
+        if (name === './node-test-file-runner') return {
+          async runTestFileWithDeadline(args, { deadlineMs }) {
+            testInvocations.push({ args, deadlineMs });
+            return { status: 0, stdout: '# Subtest: fixture\nok 1 - fixture\n1..1\n# tests 1\n' };
+          }
+        };
+        if (name === 'node:child_process') return {
+          spawnSync() {
+            return { status: 0 };
+          }
+        };
+        return require(name);
+      },
+      process: {
+        env, argv: [process.execPath, 'gate', ...args],
+        versions: process.versions, platform, execPath: process.execPath,
+        stdout: { write() {} }, stderr: { write() {} },
+        exit(code) { throw new Error(`Unexpected gate exit ${code}`); }
+      },
+      console: { log(line) { output.push(line); }, error() {} }
+    });
+    // The mocked runner settles at once; one macrotask lets the gate's file loop finish.
+    await new Promise((resolve) => setImmediate(resolve));
+    return { env, testInvocations, output, testFiles: testInvocations.map(({ args }) => args.at(-1)) };
+  };
+  const { testInvocations, testFiles } = await runGate('linux');
   assert(testFiles.includes(__filename));
   // The files that run alone come last; a renamed file must not leave that list unnoticed.
   const aloneFiles = [...source.matchAll(/^ {2}\['(test\/[^']+)', '/gm)].map(([, file]) => file);
@@ -48,6 +54,15 @@ test('runtime gate leaves actual browser E2E to the dedicated browser gate', asy
   );
   assert(!testFiles.some((file) => file.startsWith(path.join(workspaceRoot, 'test', 'browser') + path.sep)));
   assert(!testFiles.some((file) => /^(sample-|tictactoe-|node-sample-client-bundle)/.test(path.basename(file))));
+  // Only Linux runs the source-only files in an ordinary run; a full run leaves none out anywhere.
+  const ordinary = await runGate('win32');
+  const leftOut = testFiles.filter((file) => !ordinary.testFiles.includes(file));
+  assert(leftOut.includes(path.join(__dirname, 'private-member-access.test.js')));
+  assert(!leftOut.includes(__filename));
+  assert(ordinary.output.some((line) => line.endsWith(`, ${leftOut.length} source-only file(s)`)));
+  const full = await runGate('win32', ['--full']);
+  assert.deepEqual(full.testFiles, testFiles);
+  assert.equal(full.env.ZLINK_TEST_FULL, '1', 'the test files inherit the full run');
   // inspectTap() below only understands TAP. TAP is Node 22's default reporter
   // (what CI runs) but not every Node's -- a developer on a newer Node whose
   // default reporter differs would see every file misreported as failed with
@@ -67,6 +82,7 @@ test('runtime gate leaves actual browser E2E to the dedicated browser gate', asy
     'node scripts/run_node_test_gate.js test/browser/*.test.js'
   );
   assert(!manifest.workspaces.some((entry) => entry.startsWith('samples/')));
+  assert.match(manifest.scripts['verify:p0'], / --full$/);
 });
 
 test('standalone samples stay outside workspaces and carry package-mode build inputs', () => {

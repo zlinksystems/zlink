@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/protocol/instance_spot_service_record.hpp"
+#include "../support/cpp_source_root.hpp"
 
 #include <charconv>
 #include <fstream>
@@ -56,7 +57,7 @@ void reject (const wire_message::ServiceRecord &record,
 
 void check_follow_golden ()
 {
-    std::ifstream stream (ZLINK_SERVICE_WIRE_GOLDEN_DIR "/stateful-message-v2.json");
+    std::ifstream stream (zlink::framework::test::wire_golden ("stateful-message-v2.json"));
     const auto fixture = nlohmann::json::parse (stream);
     for (const auto &item : fixture.at ("canonical")) {
         if (item.at ("name") != "instanceSpotFollowWithoutSourceSpot")

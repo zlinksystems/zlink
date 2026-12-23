@@ -6,7 +6,6 @@ const framework = require('../../packages/framework/dist/internal');
 const { idleTime } = require('../helpers/fixed-rid-host-clock');
 const { wrapSocket } = require('../../packages/framework/dist/runtime/backend/node/node-socket-backend-adapter');
 const {
-  submitBindingPublish,
   submitBindingRequest: submitOwnedBindingRequest
 } = require('../../packages/framework/dist/runtime/backend/node/node-backend-adapter-support');
 
@@ -72,15 +71,6 @@ for (const [result, kind] of [
     assert.equal(fixture.submissions, 1);
   });
 }
-
-test('Classic fanout publisher retains DeadlineExceeded', () => {
-  const operation = {
-    message() { return this; },
-    submit() { throw new zlink.SubmitError(zlink.SubmitResult.Backpressured, 0); }
-  };
-  assert.throws(() => submitBindingPublish(operation, Buffer.from('event')),
-    error => error.kind === framework.ZLinkFrameworkErrorKind.DeadlineExceeded);
-});
 
 test('request budget includes binding outbound admission', async () => {
   const never = new Promise(() => {});

@@ -4,6 +4,7 @@
 #include <zlink/http_client.hpp>
 
 #include "runtime_context_hooks_environment.hpp"
+#include "../../tests/support/cpp_source_root.hpp"
 
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/ip/v6_only.hpp>
@@ -728,10 +729,11 @@ class loopback_https_server_t
         _acceptor.set_option (asio::ip::v6_only (false));
         _acceptor.bind (tcp::endpoint (tcp::v6 (), 0));
         _acceptor.listen ();
-        _context.use_certificate_chain_file (ZLINK_HTTP_CLIENT_TEST_CERT);
-        _context.use_private_key_file (ZLINK_HTTP_CLIENT_TEST_KEY, asio::ssl::context::pem);
+        _context.use_certificate_chain_file (zlink::framework::test::tls_certificate_file ());
+        _context.use_private_key_file (zlink::framework::test::tls_private_key_file (),
+                                       asio::ssl::context::pem);
         if (require_client_certificate) {
-            _context.load_verify_file (ZLINK_HTTP_CLIENT_TEST_CERT);
+            _context.load_verify_file (zlink::framework::test::tls_certificate_file ());
             _context.set_verify_mode (asio::ssl::verify_peer
                                       | asio::ssl::verify_fail_if_no_peer_cert);
         }
@@ -2132,17 +2134,19 @@ TEST (ZLinkHttpClient, PresentsClientCertificateForMutualTls)
 
     const auto with_certificate =
       zlink::http_client::client_t::create (server.base_url ())
-        .trust_certificate_file (ZLINK_HTTP_CLIENT_TEST_CERT)
-        .client_certificate_file (ZLINK_HTTP_CLIENT_TEST_CERT, ZLINK_HTTP_CLIENT_TEST_KEY)
+        .trust_certificate_file (zlink::framework::test::tls_certificate_file ())
+        .client_certificate_file (zlink::framework::test::tls_certificate_file (),
+                                  zlink::framework::test::tls_private_key_file ())
         .get ("/games")
         .submit_raw ();
     ASSERT_TRUE (with_certificate) << with_certificate.error ()->what ();
     EXPECT_EQ (with_certificate.value ().status, 200);
 
-    const auto without_certificate = zlink::http_client::client_t::create (server.base_url ())
-                                       .trust_certificate_file (ZLINK_HTTP_CLIENT_TEST_CERT)
-                                       .get ("/games")
-                                       .submit_raw ();
+    const auto without_certificate =
+      zlink::http_client::client_t::create (server.base_url ())
+        .trust_certificate_file (zlink::framework::test::tls_certificate_file ())
+        .get ("/games")
+        .submit_raw ();
     EXPECT_FALSE (without_certificate);
 }
 #endif
@@ -2153,7 +2157,7 @@ TEST (ZLinkHttpClient, TunnelsHttpsThroughProxyConnect)
     loopback_https_server_t server;
     loopback_proxy_t proxy;
     auto client = zlink::http_client::client_t::create (server.base_url ())
-                    .trust_certificate_file (ZLINK_HTTP_CLIENT_TEST_CERT)
+                    .trust_certificate_file (zlink::framework::test::tls_certificate_file ())
                     .proxy (proxy.url ())
                     .build ();
 
@@ -2168,7 +2172,7 @@ TEST (ZLinkHttpClient, MapsProxyConnectFailureToUnavailable)
     loopback_https_server_t server;
     loopback_proxy_t proxy (std::string ("Basic cHJveHk6c2VjcmV0"));
     auto client = zlink::http_client::client_t::create (server.base_url ())
-                    .trust_certificate_file (ZLINK_HTTP_CLIENT_TEST_CERT)
+                    .trust_certificate_file (zlink::framework::test::tls_certificate_file ())
                     .proxy (proxy.url ())
                     .build ();
 
@@ -2185,7 +2189,7 @@ TEST (ZLinkHttpClient, SupportsHttpsWithExplicitTrust)
 {
     loopback_https_server_t server;
     auto client = make_json_client (server.base_url (), std::chrono::milliseconds (500),
-                                    std::string (ZLINK_HTTP_CLIENT_TEST_CERT));
+                                    zlink::framework::test::tls_certificate_file ());
 
     auto result = client.post ("/games")
                     .body (create_game_request_t{.name = "secure"})
@@ -2211,7 +2215,7 @@ TEST (ZLinkHttpClient, RejectsHttpsHostnameMismatch)
 {
     loopback_https_server_t server;
     auto client = make_json_client (server.mismatched_base_url (), std::chrono::milliseconds (500),
-                                    std::string (ZLINK_HTTP_CLIENT_TEST_CERT));
+                                    zlink::framework::test::tls_certificate_file ());
 
     auto result = client.get ("/games").submit<create_game_reply_t> ();
 

@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "runtime/streams/admission_ticket.hpp"
+#include "../support/cpp_source_root.hpp"
 
 using namespace zlink::framework::runtime::admission_queue;
 using nlohmann::json;
@@ -64,7 +65,8 @@ static void run (const json &vectors)
 int main ()
 {
     try {
-        const auto fixture = nlohmann::json::parse (std::ifstream (ZLINK_ADMISSION_QUEUE_PATH));
+        const auto fixture = nlohmann::json::parse (std::ifstream (
+          zlink::framework::test::runtime_fixture ("conformance/login-admission-queue-v1.json")));
         run (fixture.at ("ticketVectors"));
     }
     catch (const std::exception &error) {

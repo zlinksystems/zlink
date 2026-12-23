@@ -2,6 +2,7 @@
 
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
+#include "../support/cpp_source_root.hpp"
 #include "../support/opaque_store_creation_fixture.hpp"
 
 #include <gtest/gtest.h>
@@ -24,7 +25,8 @@ const store_key_t floor_key{"zlink:v12:generation-floor"};
 
 json_t fixture ()
 {
-    std::ifstream input (ZLINK_LOCATION_CONTENTION_FIXTURE_PATH);
+    std::ifstream input (
+      zlink::framework::test::runtime_fixture ("conformance/location-contention-v1.json"));
     return json_t::parse (input);
 }
 

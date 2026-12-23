@@ -53,6 +53,26 @@ const skippedTestFiles = new Set(
 //  `npm run test:samples` / `verify:samples` cover them explicitly.
 const includeSamples = process.env.ZLINK_NODE_RUNTIME_GATE_INCLUDE_SAMPLES === '1';
 const sampleTestPattern = /^(sample-|tictactoe-|node-sample-client-bundle)/;
+//  These files only read source, declaration and document text, so every platform gives the
+//  same answer. Linux always runs them; the other platforms run them with ZLINK_TEST_FULL=1.
+const sourceOnlyTestFiles = new Set([
+  'packages/stream-connector/test/cocos-loose-transform.test.cjs',
+  'test/contract/backend-public-api-only.test.js',
+  'test/contract/cross-language-browser-cleanup.test.js',
+  'test/contract/cross-language-smoke-wrapper.test.js',
+  'test/contract/documentation-regression.test.js',
+  'test/contract/e2e-config-file-only-gate.test.js',
+  'test/contract/e2e-node-m6-followup-gate.test.js',
+  'test/contract/private-member-access.test.js',
+  'test/contract/release-gate.test.js',
+  'test/contract/runtime-layering-conformance.test.js',
+  'test/contract/send-public-surface.test.js',
+  'test/contract/stream-test-helper-adoption.test.js',
+  'test/contract/terminator-inventory.test.js'
+]);
+//  The release gates pass --full. The variable also reaches the test files, which inherit it.
+if (process.argv.includes('--full')) process.env.ZLINK_TEST_FULL = '1';
+const includeSourceOnly = process.platform === 'linux' || process.env.ZLINK_TEST_FULL === '1';
 const skipped = [];
 const failedTestFiles = [];
 let expectedTestCount = 0;
@@ -85,11 +105,20 @@ runTestFiles().catch((error) => {
 async function runTestFiles() {
   const parallel = [];
   const alone = [];
+  let samplesLeftOut = 0;
+  let sourceOnlyLeftOut = 0;
   for (const testFile of listTestFiles(nodeRoot)) {
     const relative = relativePath(nodeRoot, testFile);
     // Actual browser E2E belongs to `test:browser`, whose CI jobs install Chromium.
     if (relative.startsWith('test/browser/')) continue;
-    if (!includeSamples && sampleTestPattern.test(path.basename(testFile))) continue;
+    if (!includeSamples && sampleTestPattern.test(path.basename(testFile))) {
+      samplesLeftOut += 1;
+      continue;
+    }
+    if (!includeSourceOnly && sourceOnlyTestFiles.has(relative)) {
+      sourceOnlyLeftOut += 1;
+      continue;
+    }
     if (skippedTestFiles.has(relative) || skippedTestFiles.has(path.basename(testFile))) {
       console.log(`-- ${relative} # SKIP explicitly requested; skipped tests are not a pass`);
       skipped.push(relative);
@@ -124,6 +153,9 @@ async function runTestFiles() {
   }
 
   releaseGateLock();
+  console.log(
+    `-- left out: ${samplesLeftOut} sample file(s), ${sourceOnlyLeftOut} source-only file(s)`
+  );
   if (skipped.length > 0) {
     console.error(`Framework CI skipped ${skipped.length} test file(s): ${skipped.join(', ')}`);
     process.exit(2);

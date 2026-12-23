@@ -62,7 +62,7 @@ final class ZLinkRedisLifecycleCompletionTest {
                 var releaseDependent = new CountDownLatch(1);
                 try {
                     // Hold the Redis response until the application has registered its dependent.
-                    assertEquals("OK", control.sync().clientPause(5_000));
+                    assertEquals("OK", control.sync().clientPause(1_000));
                     var dependent =
                             actors.find("missing")
                                     .thenAccept(

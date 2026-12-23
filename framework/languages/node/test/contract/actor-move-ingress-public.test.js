@@ -2,6 +2,7 @@
 require('reflect-metadata');
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { repeatCount } = require('../helpers/repeat-count');
 const { Injectable, Module, Scope } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
@@ -10,6 +11,9 @@ const {
   ReceiveKind
 } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
 const telemetry = require('./helpers/telemetry-log-capture');
+
+// From the second move on, the Actor enters a Spot that it has already left.
+const sameTickMoves = repeatCount(199) + 1;
 
 function deferred() {
   let resolve;
@@ -254,7 +258,7 @@ async function completeMove(f, target, actorId) {
 }
 
 test(
-  'same-tick User to Entry executes each original request once at the current membership (200 moves)',
+  `same-tick User to Entry executes each original request once at the current membership (${sameTickMoves} moves)`,
   { timeout: 60000 },
   async () => {
     const f = await fixture();
@@ -264,7 +268,7 @@ test(
         surface: 'entry',
         actorId: 'player'
       });
-      for (let iteration = 0; iteration < 200; iteration++) {
+      for (let iteration = 0; iteration < sameTickMoves; iteration++) {
         await completeMove(f, f.roomId);
         assert.equal((await f.ping('stable-user')).surface, 'user');
         const token = `entry-${iteration}`;
@@ -462,7 +466,8 @@ async function exerciseMoveWhileClosingSource(t, targetSurface, reuseActor = fal
       }
       return accepted;
     });
-    const iterations = reuseActor ? 41 : 40;
+    // The reused Actor needs one more move: only the second one leaves a closed Spot behind.
+    const iterations = repeatCount(40) + (reuseActor ? 1 : 0);
     for (let iteration = 0; iteration < iterations; iteration++) {
       await t.test(`move ${iteration + 1}`, async () => {
         actorId = reuseActor ? 'player' : `player-${iteration}`;

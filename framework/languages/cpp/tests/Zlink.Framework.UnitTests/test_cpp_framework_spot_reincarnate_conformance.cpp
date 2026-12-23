@@ -11,6 +11,7 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include <gtest/gtest.h>
+#include "../support/cpp_source_root.hpp"
 #include "../support/telemetry_observation.hpp"
 #include <nlohmann/json.hpp>
 #include <zlink/json.hpp>
@@ -30,10 +31,6 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-
-#ifndef ZLINK_SPOT_CLOSE_CONFORMANCE_PATH
-#error "Spot Close conformance fixture path is required"
-#endif
 
 namespace
 {
@@ -1169,7 +1166,8 @@ class exercise_t final : public zf::hosted_service_t
 const nlohmann::json &close_fixture ()
 {
     static const auto fixture = [] {
-        std::ifstream stream (ZLINK_SPOT_CLOSE_CONFORMANCE_PATH);
+        std::ifstream stream (
+          zlink::framework::test::runtime_fixture ("conformance/spot-close-v1.json"));
         if (!stream)
             throw std::runtime_error ("Close fixture could not be opened");
         return nlohmann::json::parse (stream);

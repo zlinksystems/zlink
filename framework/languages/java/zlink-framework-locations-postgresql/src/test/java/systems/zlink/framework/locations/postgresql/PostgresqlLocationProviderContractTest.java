@@ -1,12 +1,25 @@
 package systems.zlink.framework.locations.postgresql;
 
+import org.junit.jupiter.api.Test;
+
 import systems.zlink.framework.locations.contract.LocationProviderContract;
 import systems.zlink.framework.locations.contract.WriteResponseHold;
 import systems.zlink.framework.locations.contract.WriteResponseProxy;
 
+import java.time.Duration;
 import java.time.Instant;
 
 class PostgresqlLocationProviderContractTest extends LocationProviderContract {
+    private Duration operationTimeout = Duration.ofSeconds(5);
+
+    // The Store reports the held response as lost when its operation timeout ends.
+    @Test
+    @Override
+    protected void unknownCommitReconstruction() throws Exception {
+        operationTimeout = Duration.ofSeconds(1);
+        super.unknownCommitReconstruction();
+    }
+
     @Override
     protected Fixture openLocation() throws Exception {
         var database = new PostgresqlTestDatabase();
@@ -20,7 +33,9 @@ class PostgresqlLocationProviderContractTest extends LocationProviderContract {
         }
         ZLinkPostgresqlLocationStore store;
         try {
-            store = new ZLinkPostgresqlLocationStore(database.proxiedOptions(proxy));
+            store =
+                    new ZLinkPostgresqlLocationStore(
+                            database.proxiedOptions(proxy).setOperationTimeout(operationTimeout));
         } catch (Exception | Error failure) {
             try (database;
                     proxy) {

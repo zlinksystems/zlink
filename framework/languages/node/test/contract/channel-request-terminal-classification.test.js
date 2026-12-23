@@ -440,6 +440,9 @@ test('EMSGSIZE detection is scoped to ClientServer while generic submit classifi
   const {
     requestFailureResult
   } = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
+  const {
+    submitStreamRaw
+  } = require('../../packages/framework/dist/runtime/streams/managed-stream');
 
   assert.equal(isMessageSizeExceededSubmitFailure(SubmitResult.InvalidArgument, EMSGSIZE), true);
   assert.equal(isMessageSizeExceededSubmitFailure(SubmitResult.InvalidArgument, EINVAL), false);
@@ -457,6 +460,22 @@ test('EMSGSIZE detection is scoped to ClientServer while generic submit classifi
   assert.equal(requestFailureResult(oversizedCause).terminalResult, RequestResult.InvalidArgument);
   assert.throws(
     () => classifySubmitResult(SubmitResult.InvalidArgument, 'STREAM submit', 'submit', oversizedCause),
+    (error) =>
+      error instanceof framework.ZLinkFrameworkException &&
+      error.kind === framework.ZLinkFrameworkErrorKind.InvalidOperation
+  );
+
+  await assert.rejects(
+    () =>
+      submitStreamRaw(
+        {
+          async submit() {
+            throw oversizedCause;
+          }
+        },
+        'session-1',
+        {}
+      ),
     (error) =>
       error instanceof framework.ZLinkFrameworkException &&
       error.kind === framework.ZLinkFrameworkErrorKind.InvalidOperation
