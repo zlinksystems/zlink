@@ -476,8 +476,9 @@ message before further writes wait. Even when `ZLINK_OPT_MAXMSGSIZE` is
 unlimited, the exception applies only to one complete message whose total
 accounted size is known at admission: a single-part or total-known message. An
 multipart record arrives in one call, so no public assembly buffer can grow as the caller submits
-separate parts. As Core admits the record's frames to the pipe, it applies byte HWM one frame at a
-time so frames cannot accumulate without a bound. Core adds neither known-total metadata nor a
+separate parts. When the whole record fits the byte HWM, Core can admit it to the pipe at once;
+otherwise it applies the HWM one frame at a time
+([Auto HWM](../systems/06-auto-hwm.en.md#message-processing-sequence)). Either way frames cannot accumulate without a bound. Core adds neither known-total metadata nor a
 whole-transaction reservation for this exception.
 
 Admission charges one frame at a time. An ordinary frame is charged its

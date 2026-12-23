@@ -7,10 +7,6 @@ import type {
 
 export type ZLinkEndedOwnerReleaseIntent = Pick<ZLinkObjectReserveRequest, 'key'> & {
   readonly intent: Pick<ZLinkObjectReserveRequest['intent'], 'stableType'>;
-  readonly target: Pick<
-    ZLinkObjectReserveRequest['target'],
-    'meshName' | 'nodeRid' | 'nodeLifecycleGeneration'
-  >;
 };
 export type * from '../../contracts/Locations/Authority';
 export type {
@@ -39,6 +35,7 @@ import type { AuthorityAggregateMarker, AuthorityRelocation } from './authority-
 export type { AuthorityRelocation } from './authority-relocation-record';
 
 export type ZLinkAuthoritySnapshot = AuthorityContract.ZLinkAuthoritySnapshot & {
+  /** Present only while the aggregate that holds this record is Preparing or Prepared. */
   readonly aggregateMarker?: Pick<AuthorityAggregateMarker, 'aggregateId' | 'aggregateGeneration'>;
   readonly relocation?: AuthorityRelocation;
 };

@@ -3717,11 +3717,7 @@ test('location lifecycle durably closes an exact Ready Instance before deleting 
           storeVersion: { value: `authority-v${authorityVersion}` },
           payload: mutation.payload
         };
-        return {
-          kind: 'stored',
-          storeVersion: current.storeVersion,
-          storeNow: new Date(0)
-        };
+        return { ...current, kind: 'stored' };
       }
       authorityVersion++;
       current = { kind: 'missing', storeNow: new Date(0) };

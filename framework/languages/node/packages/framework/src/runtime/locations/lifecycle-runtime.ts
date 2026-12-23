@@ -11,6 +11,7 @@ import {
   type ZLinkSpotLocationKey
 } from './internal-location-contracts';
 import { routingIdsEqual } from '../routing-id';
+import { sameCapacity } from './placement-capacity';
 import type { ZLinkLocationOwnerToken } from '../../contracts/Locations/Writes';
 
 export interface ZLinkOwnershipLostEvent {
@@ -44,6 +45,21 @@ export function sameAuthorityIncarnation(
   );
 }
 
+/** Every authority value the owner token recovery confirms (location runtime §5.1). */
+export function sameAuthorityContent(
+  current: import('./internal-location-contracts').ZLinkAuthoritySnapshot,
+  recorded: import('./internal-location-contracts').ZLinkAuthoritySnapshot
+): boolean {
+  return (
+    sameAuthorityIncarnation(current, recorded) &&
+    current.ownerLeaseGeneration === recorded.ownerLeaseGeneration &&
+    current.allocation.objectKind === recorded.allocation.objectKind &&
+    current.allocation.stableType === recorded.allocation.stableType &&
+    sameCapacity(current.allocation.capacity, recorded.allocation.capacity) &&
+    Buffer.compare(current.payload, recorded.payload) === 0
+  );
+}
+
 export interface ZLinkDiscardedAuthorityStore {
   cleanupDiscardedAuthority?(
     key: import('./internal-location-contracts').ZLinkAuthorityKey,
@@ -52,6 +68,12 @@ export interface ZLinkDiscardedAuthorityStore {
     signal?: AbortSignal
   ): Promise<boolean>;
 }
+
+/**
+ * `unconfirmed` leaves the decision to the next renewal; `relocating` leaves the object to a
+ * relocation that has not settled (relocation flow §9).
+ */
+export type ZLinkRecoveryOutcome = 'recovered' | 'lost' | 'unconfirmed' | 'relocating';
 
 export interface ZLinkExecutionRecovery {
   readonly key: import('./internal-location-contracts').ZLinkAuthorityKey;
@@ -66,7 +88,7 @@ export interface ZLinkExecutionRecovery {
     owner: ZLinkLocationOwnerToken,
     canSubmit: () => boolean,
     signal?: AbortSignal
-  ): Promise<boolean>;
+  ): Promise<ZLinkRecoveryOutcome>;
 }
 
 export interface IZLinkLocationLifecycleRuntime {

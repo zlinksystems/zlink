@@ -109,15 +109,13 @@ async function fixture(
             hasSnapshotAdapter: false,
             limit: 0
           },
-          ...(policy === null
-            ? []
-            : [{
-                objectKind: 'instance_spot',
-                stableType: 'room',
-                policy,
-                hasSnapshotAdapter: policy === 'snapshot',
-                limit: 1
-              }])
+          {
+            objectKind: 'instance_spot',
+            stableType: 'room',
+            policy,
+            hasSnapshotAdapter: policy === 'snapshot',
+            limit: 1
+          }
         ],
         state: framework.ZLinkFrameworkRuntimeState.Serving,
         securityIdentity: 'test',
@@ -374,37 +372,29 @@ async function fixture(
 
 for (const provider of [false, true]) {
   const label = provider ? 'provider' : 'in-memory';
-  test(`${label}: ended Ready release rejects a changed factory target descriptor`, async () => {
+  test(`${label}: ended Ready release does not depend on a placement target`, async () => {
     const f = await fixture(provider);
     try {
       f.removeFactoryTargetDuringRelease();
-      const release = f.store.releaseEndedReservation(
-        f.key,
-        f.before.storeVersion.value,
-        undefined,
-        {
+      assert.equal(
+        await f.store.releaseEndedReservation(f.key, f.before.storeVersion.value, undefined, {
           key: { kind: 'instance_spot', globalId: 'ended-room' },
-          intent: { stableType: 'room' },
-          target: { meshName: 'mesh', nodeRid: 'node-b', nodeLifecycleGeneration: 1n }
-        }
+          intent: { stableType: 'room' }
+        }),
+        true
       );
-      if (provider) {
-        await assert.rejects(release, { kind: framework.ZLinkFrameworkErrorKind.Unavailable });
-        assert.equal(f.releaseWrite.kind, 'conflict');
-      } else {
-        assert.equal(await release, false);
-      }
-      const current = await f.store.readAuthority(f.key);
-      assert.equal(current.kind, 'snapshot');
-      assert.deepEqual(current.storeVersion, f.before.storeVersion);
-      assert.equal((await f.store.listMeshNodes('mesh')).items.length, 1);
-      assert.equal((await f.store.listMeshNodes('mesh')).items[0].populationCapacity.spots.active, 1);
+      if (provider) assert.equal(f.releaseWrite.kind, 'applied');
+      assert.equal((await f.store.readAuthority(f.key)).kind, 'missing');
+      const nodes = (await f.store.listMeshNodes('mesh')).items;
+      assert.equal(nodes.length, 1);
+      assert.equal(nodes[0].populationCapacity.spots.active, 0);
     } finally {
       f.close();
     }
   });
 
-  test(`${label}: Actor GetOrCreate uses the remote factory target after owner expiry`, async () => {
+  for (const hasTarget of [true, false])
+  test(`${label}: Actor GetOrCreate releases an ended Actor (placement target=${hasTarget})`, async () => {
     const f = await fixture(provider);
     try {
       const { ZLinkActorPlacementCoordinator } = require(
@@ -452,7 +442,36 @@ for (const provider of [false, true]) {
         remoteCreate
       });
       const before = await old.create('player-1', 'player', false, 'mesh', Buffer.alloc(0), 1000);
+      const actorKey = encodeAuthorityKey('actor', 'player-1');
+      const ready = await f.store.readAuthority(actorKey);
       f.expireActorOwner();
+      if (!hasTarget) {
+        const client = new ZLinkActorPlacementCoordinator({
+          store: f.store,
+          leaseTracker,
+          target: async () => undefined,
+          remoteCreate
+        });
+        const create = (type) => client.create('player-1', type, false, 'mesh', Buffer.alloc(0), 1000);
+        await assert.rejects(create('player'), {
+          kind: framework.ZLinkFrameworkErrorKind.Unavailable
+        });
+        f.clock.monotonicMs += 3;
+        await assert.rejects(create('other-player'), {
+          kind: framework.ZLinkFrameworkErrorKind.TypeMismatch
+        });
+        const { storeNow: _, ...retained } = await f.store.readAuthority(actorKey);
+        const { storeNow: __, ...original } = ready;
+        assert.deepEqual(retained, original);
+        await assert.rejects(create('player'), {
+          kind: framework.ZLinkFrameworkErrorKind.Unavailable
+        });
+        assert.equal((await f.store.readAuthority(actorKey)).kind, 'missing');
+        const node = (await f.store.listMeshNodes('mesh')).items.find(({ rid }) => rid === 'node-a');
+        assert.equal(node.populationCapacity.actors.active, 0);
+        assert.deepEqual(calls, ['node-a']);
+        return;
+      }
       let selections = 0;
       const client = new ZLinkActorPlacementCoordinator({
         store: f.store,
@@ -475,7 +494,8 @@ for (const provider of [false, true]) {
       assert.equal(after.actor.nodeRid, 'node-b');
       assert.ok(after.actor.objectGeneration > before.actor.objectGeneration);
       assert.deepEqual(calls, ['node-a', 'node-b']);
-      assert.equal(selections, 2);
+      // Location runtime §6.1: the record is released before a target is chosen.
+      assert.equal(selections, 1);
     } finally {
       f.close();
     }
@@ -647,22 +667,23 @@ for (const provider of [false, true]) {
       f.close();
     }
   });
-  test(`${label}: source placement registration does not override target policy`, async () => {
-    const f = await fixture(provider, 'recreate');
-    try {
-      const before = await f.store.readAuthority(f.key);
-      class Notice {}
-      await assert.rejects(
-        f.transport.sendToSpotAddress('ended-room', new Notice(), { instanceSpot: true }),
-        (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
-      );
-      assert.deepEqual(f.selected, [{ name: 'mesh', type: 'room' }]);
-      assert.equal(f.factories, 0);
-      assert.deepEqual(await f.store.readAuthority(f.key), before);
-    } finally {
-      f.close();
-    }
-  });
+  for (const policy of ['recreate', 'snapshot'])
+    test(`${label}: an ended Instance Spot is created again under policy ${policy}`, async () => {
+      const f = await fixture(provider, policy);
+      try {
+        class Notice {}
+        const result = await f.transport.sendToSpotAddress('ended-room', new Notice(), {
+          instanceSpot: true
+        });
+        assert.equal(result.status, ZLinkSubmitStatus.Submitted);
+        assert.deepEqual(f.selected, [{ name: 'mesh', type: 'room' }]);
+        assert.equal(f.factories, 1);
+        const after = await f.store.readAuthority(f.key);
+        assert.ok(after.objectGeneration > f.before.objectGeneration);
+      } finally {
+        f.close();
+      }
+    });
   test(`${label}: expired Ready without an eligible source target stays Unavailable`, async () => {
     const f = await fixture(provider, 'disabled', []);
     try {
@@ -704,22 +725,6 @@ for (const provider of [false, true]) {
       f.close();
     }
   });
-  for (const policy of ['recreate', 'snapshot', null]) {
-    test(`${label}: target policy ${policy} refuses without factory or Store mutation`, async () => {
-      const f = await fixture(provider, policy);
-      try {
-        const before = await f.store.readAuthority(f.key);
-        await assert.rejects(
-          f.activate(),
-          (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
-        );
-        assert.deepEqual(await f.store.readAuthority(f.key), before);
-        assert.equal(f.factories, 0);
-      } finally {
-        f.close();
-      }
-    });
-  }
   test(`${label}: explicit type mismatch preserves expired authority`, async () => {
     const f = await fixture(provider);
     try {

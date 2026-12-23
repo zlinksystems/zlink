@@ -145,6 +145,7 @@ import {
 } from '../foundation/service-runtime-contracts';
 import {
   instanceRouteFromAuthority,
+  sessionOwnerFenceMatches,
   type ServiceRelocationRequest,
   type ServiceRelocationRequestAdmission,
   type ServiceSpotMessageFollowSeal,
@@ -224,6 +225,7 @@ import type {
   ZLinkLocationOwnerToken
 } from '../locations/internal-location-contracts';
 import { ZLINK_PROVIDER_MAX_PAGE_SIZE } from '../../contracts/Locations/Stores';
+import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
 import type { ZLinkTrackedInstanceAuthority } from '../locations/spot-location-claims';
 import { decodeRoutingId, encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
 import type { DefaultZLinkSpotManager } from '../spots';
@@ -305,6 +307,8 @@ interface ZLinkHostRelocationOptions {
   readonly shutdownSignal?: () => AbortSignal | undefined;
   readonly locationStore: () => ZLinkLocationStore | undefined;
   readonly currentOwner: () => ZLinkLocationOwnerToken | undefined;
+  /** The lease before the current one that a Session fence may still carry. */
+  readonly previousOwnerLeaseGeneration?: () => bigint | undefined;
   readonly shutdownRequested?: () => AbortSignal;
   readonly shutdownDeadline?: () => AbortSignal | undefined;
   readonly requestPeerReconcile?: (meshName: string, peerRid: string) => Promise<void>;
@@ -331,7 +335,10 @@ interface ZLinkHostRelocationOptions {
     clear?(): void | Promise<void>;
   };
   readonly trackInstanceSpot?: (input: ZLinkTrackedInstanceAuthority) => void;
-  readonly observeSpotAuthorityVersion?: (spotId: RoutingId, storeVersion: string) => void;
+  readonly confirmAuthority?: ZLinkLocationLifecycle['confirmAuthority'];
+  readonly forgetSpotAuthority?: ZLinkLocationLifecycle['forgetSpotAuthority'];
+  readonly writeAuthority?: ZLinkLocationLifecycle['writeAuthority'];
+  readonly readBackAuthority?: ZLinkLocationLifecycle['readBackAuthority'];
   readonly observeActorAuthorityVersion?: (actorId: string, storeVersion: string) => void;
   readonly runtimeEventPublisher?: ZLinkRuntimeEventPublisher;
   readonly metrics?: ZLinkRuntimeMetrics;
@@ -1804,12 +1811,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         'Session owner has no live MeshNode descriptor.'
       );
     }
-    if (
-      !routingIdsEqual(status.routingId, session.sessionOwnerNodeRid) ||
-      status.lifecycleGeneration !== session.sessionOwnerNodeGeneration ||
-      owner.ownerId !== session.sessionOwnerId ||
-      owner.leaseGeneration !== session.sessionOwnerLeaseGeneration
-    ) {
+    const local = {
+      nodeRid: status.routingId,
+      nodeGeneration: status.lifecycleGeneration,
+      ownerId: owner.ownerId,
+      leaseGeneration: owner.leaseGeneration,
+      previousLeaseGeneration: this.options.previousOwnerLeaseGeneration?.()
+    };
+    if (!sessionOwnerFenceMatches(local, session)) {
       throw new ServiceWireProtocolError(
         'Session relocation command does not match the local Session owner fence.'
       );
@@ -2765,7 +2774,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           });
         }
         if (digest === undefined) throw new Error('Relocation source inventory was not sealed.');
-        const result = await store.compareExchangeAuthority(key, current.storeVersion, {
+        const result = await this.writeOwnedAuthority(key, current.storeVersion, {
           kind: 'put',
           generationTransition: 'preserve',
           payload: current.payload,
@@ -2814,7 +2823,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           current.ownerLeaseGeneration !== stage.offer.prepare.target.ownerLeaseGeneration
         )
           throw new Error('Relocation target progress fence changed.');
-        const result = await this.requireLocationStore().compareExchangeAuthority(
+        const result = await this.writeOwnedAuthority(
           key,
           current.storeVersion,
           {
@@ -3535,31 +3544,27 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             envelope.participants.length
           );
         const publication = this.codec.read(payload);
-        const preserved = await store
-          .compareExchangeAuthority(
-            { value: primaryKey(envelope) } as ZLinkAuthorityKey,
-            observed.current.storeVersion,
-            {
-              kind: 'put',
-              generationTransition: 'preserve',
-              ...(abortStandalone && { relocation: { ...relocation, phase: 'aborted' as const } }),
-              payload:
-                publication === undefined
-                  ? payload
-                  : this.codec.clear(payload, publication.reference)
-            },
-            activeStopDeadline()
-          )
-          .catch((error: unknown) => {
-            if (!isIndeterminateLocationStoreFailure(error)) throw error;
-            return undefined;
-          });
+        const preserved = await this.writeOwnedAuthority(
+          { value: primaryKey(envelope) } as ZLinkAuthorityKey,
+          observed.current.storeVersion,
+          {
+            kind: 'put',
+            generationTransition: 'preserve',
+            ...(abortStandalone && { relocation: { ...relocation, phase: 'aborted' as const } }),
+            payload:
+              publication === undefined ? payload : this.codec.clear(payload, publication.reference)
+          },
+          activeStopDeadline()
+        ).catch((error: unknown) => {
+          if (!isIndeterminateLocationStoreFailure(error)) throw error;
+          return undefined;
+        });
         activeStopDeadline();
         if (preserved?.kind === 'stored') {
           const key = decodeAuthorityKey({ value: primaryKey(envelope) } as ZLinkAuthorityKey);
           if (preserved.allocation.objectKind !== 'actor') {
             const node = this.requireMeshNode(preserved.allocation.descriptor.meshName);
-            publishRelocatedSpotRoutes(node, key.globalId, preserved);
+            publishOwnedSpotRoutes(node, key.globalId, preserved);
           }
           return 'source';
         }
@@ -3685,6 +3690,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
   }
 
+  /** Writes an authority this host owns and records the stored result for lease recovery. */
+  private async writeOwnedAuthority(
+    ...write: Parameters<ZLinkLocationStore['compareExchangeAuthority']>
+  ): ReturnType<ZLinkLocationStore['compareExchangeAuthority']> {
+    return await (this.options.writeAuthority?.(...write) ??
+      this.requireLocationStore().compareExchangeAuthority(...write));
+  }
+
   private async releaseParticipantAuthority(
     participant: Pick<ServiceRelocationEnvelope['participants'][number], 'key' | 'objectKind'>,
     current: ZLinkAuthoritySnapshot,
@@ -3694,7 +3707,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const key = { value: participant.key } as ZLinkAuthorityKey;
     if (phase !== undefined) {
       if (current.relocation === undefined || current.relocation.phase === phase) return current;
-      const progress = await this.requireLocationStore().compareExchangeAuthority(
+      const progress = await this.writeOwnedAuthority(
         key,
         current.storeVersion,
         {
@@ -3712,39 +3725,40 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     if (publication === undefined && current.relocation === undefined) return current;
     const store = this.requireLocationStore();
     const relocationId = current.relocation?.relocationId;
-    const cleared = await store
-      .compareExchangeAuthority(
-        key,
-        current.storeVersion,
-        {
-          kind: 'put',
-          generationTransition: 'preserve',
-          relocation: null,
-          payload:
-            publication === undefined
-              ? current.payload
-              : this.codec.clear(current.payload, publication.reference)
-        },
-        signal
-      )
-      .then(
-        (result) => {
-          if (result.kind !== 'stored') {
-            throw new Error(`Participant '${participant.key}' recovery pointer release failed.`);
-          }
-          return { ...result, kind: 'snapshot' as const };
-        },
-        async (error: unknown) => {
-          if (!isIndeterminateLocationStoreFailure(error, signal)) throw error;
-          const observed = await requireAuthority(store, key, signal);
-          if (
-            observed.relocation?.relocationId === relocationId &&
-            this.codec.read(observed.payload)?.reference === publication?.reference
-          )
-            throw error;
-          return observed;
+    const cleared = await this.writeOwnedAuthority(
+      key,
+      current.storeVersion,
+      {
+        kind: 'put',
+        generationTransition: 'preserve',
+        relocation: null,
+        payload:
+          publication === undefined
+            ? current.payload
+            : this.codec.clear(current.payload, publication.reference)
+      },
+      signal
+    ).then(
+      (result) => {
+        if (result.kind !== 'stored') {
+          throw new Error(`Participant '${participant.key}' recovery pointer release failed.`);
         }
-      );
+        return { ...result, kind: 'snapshot' as const };
+      },
+      async (error: unknown) => {
+        if (!isIndeterminateLocationStoreFailure(error, signal)) throw error;
+        // The release may be stored although its reply was lost.
+        const readAuthority: ZLinkLocationStore['readAuthority'] = (...read) =>
+          this.options.readBackAuthority?.(...read) ?? store.readAuthority(...read);
+        const observed = await requireAuthority({ readAuthority }, key, signal);
+        if (
+          observed.relocation?.relocationId === relocationId &&
+          this.codec.read(observed.payload)?.reference === publication?.reference
+        )
+          throw error;
+        return observed;
+      }
+    );
     if (participant.objectKind === 'actor') {
       this.options.observeActorAuthorityVersion?.(
         decodeAuthorityKey(key).globalId,
@@ -6143,7 +6157,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   }
 }
 
-function publishRelocatedSpotRoutes(
+/** Installs the route this node serves for a Spot it owns, from the authority of that Spot. */
+export function publishOwnedSpotRoutes(
   node: ZLinkBackendMeshNode | undefined,
   spotId: string,
   authority: Pick<
@@ -6487,23 +6502,13 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
         authority.objectGeneration,
         authority.authorityOwnerGeneration
       );
+      // Tracking starts first, so that publication binds the execution to its record.
       if (hidden.participant.objectKind === 'user_spot') {
-        this.options.observeSpotAuthorityVersion?.(
-          hidden.activation.spotId,
-          authority.storeVersion.value
+        this.options.confirmAuthority?.(
+          { value: hidden.authorityKey } as ZLinkAuthorityKey,
+          authority
         );
-      }
-      await this.requireSpotManager().publishRelocationSpot(
-        hidden.activation,
-        applicationSignaled || hidden.replayPackets.length !== 0
-          ? async () => {
-              if (applicationSignaled) await hidden.activation.notifyRelocatedBoundary();
-              this.admitSpotReplay(hidden);
-            }
-          : undefined
-      );
-      publishRelocatedSpotRoutes(node, String(hidden.activation.spotId), authority);
-      if (hidden.participant.objectKind === 'instance_spot') {
+      } else {
         this.options.trackInstanceSpot?.({
           meshName: this.meshName,
           spotId: hidden.activation.spotId,
@@ -6515,9 +6520,26 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
           ownerId: authority.ownerId,
           ownerLeaseGeneration: authority.ownerLeaseGeneration,
           storeVersion: authority.storeVersion.value,
+          authority,
           deactivate: () => this.requireSpotManager().abortRelocationSpot(hidden.activation!)
         });
       }
+      try {
+        await this.requireSpotManager().publishRelocationSpot(
+          hidden.activation,
+          applicationSignaled || hidden.replayPackets.length !== 0
+            ? async () => {
+                if (applicationSignaled) await hidden.activation.notifyRelocatedBoundary();
+                this.admitSpotReplay(hidden);
+              }
+            : undefined
+        );
+      } catch (error) {
+        // The committed authority leaves with this owner; no local execution uses its record.
+        this.options.forgetSpotAuthority?.(this.meshName, hidden.activation.spotId);
+        throw error;
+      }
+      publishOwnedSpotRoutes(node, String(hidden.activation.spotId), authority);
     }
     hidden.initialized = true;
   }

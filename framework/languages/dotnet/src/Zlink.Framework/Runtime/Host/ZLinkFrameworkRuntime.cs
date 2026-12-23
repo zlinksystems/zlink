@@ -810,15 +810,16 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     private void ResumeLocationExecution(object execution)
     {
         // Wake the queues that held work while the gate was paused. A member Actor's gate
-        // also depends on its parent Spot, so the Spot's members are woken with it.
+        // also depends on its parent Spot, so the Spot's members are woken with it, wherever
+        // their work waits.
         if (execution is ZLinkActorRuntimeState actor)
-            actor._dispatchMailbox.NotifyReadiness();
+            actor.NotifyExecutionStatusChanged();
         else if (execution is ZLinkSpotActivation spot)
         {
             spot._serial.SchedulePendingApplications();
             foreach (var member in _actorSessionManager.SnapshotStates())
                 if (ReferenceEquals(member.Activation, spot))
-                    member._dispatchMailbox.NotifyReadiness();
+                    member.NotifyExecutionStatusChanged();
         }
     }
 
@@ -1517,6 +1518,68 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             : IsStarted ? _state
             : null;
         return state is not null && state.TaskRunner.TryRunDetached(name, callback, tag);
+    }
+
+    /// <summary>
+    /// Follows a Ready commit of unknown outcome until the Store settles it, then concludes the
+    /// prepared object once, with null when the host stops before it knows. This belongs to the
+    /// host. A request that no longer waits does not end it.
+    /// </summary>
+    internal Task<ZLinkCreationSettlement> SettleCreationAsync(
+        IZLinkLocationRepository store,
+        ZLinkObjectReservation reservation,
+        ZLinkCreationOperationId operation,
+        Func<ZLinkCreationSettlement?, ValueTask> conclude
+    )
+    {
+        var outcome = new TaskCompletionSource<ZLinkCreationSettlement>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        if (!TryRunDetached("creation-settlement", SettleAsync))
+            _ = SettleStoppedAsync();
+        return outcome.Task;
+
+        // The task runner is gone, and with it the one that would report a failure.
+        async Task SettleStoppedAsync()
+        {
+            try
+            {
+                await SettleAsync(new CancellationToken(canceled: true)).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception failure)
+            {
+                ErrorSink.ReportRuntimeTaskException("creation-settlement", failure);
+            }
+        }
+
+        async ValueTask SettleAsync(CancellationToken stopping)
+        {
+            try
+            {
+                ZLinkCreationSettlement settled;
+                try
+                {
+                    settled = await reservation
+                        .SettleCommitAsync(store, operation, stopping)
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    await conclude(null).ConfigureAwait(false);
+                    throw;
+                }
+                await conclude(settled).ConfigureAwait(false);
+                outcome.TrySetResult(settled);
+            }
+            catch (Exception failure)
+            {
+                outcome.TrySetException(failure);
+                // The request may have left already; the task runner reports the failure.
+                _ = outcome.Task.Exception;
+                throw;
+            }
+        }
     }
 
     internal ValueTask<ZLinkFrameworkComponentState> GetStartedStateForRoutingAsync(

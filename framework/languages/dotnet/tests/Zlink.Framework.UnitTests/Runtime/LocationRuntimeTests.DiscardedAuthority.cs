@@ -1352,7 +1352,8 @@ public sealed partial class LocationRuntimeTests
             IZLinkLocationRepository store,
             ControllableTimeProvider time,
             bool spots = true,
-            bool trace = false
+            bool trace = false,
+            bool relocateActors = false
         )
         {
             var services = new ServiceCollection().AddSingleton(new OutageExecutionProbe());
@@ -1380,7 +1381,10 @@ public sealed partial class LocationRuntimeTests
                 server.AddEntrySpot<OutageExecutionEntry>();
                 server.AddActorFactory<OutageExecutionActor, OutageExecutionActorFactory>(
                     "outage-actor",
-                    factory => factory.DisableRelocation()
+                    factory =>
+                        _ = relocateActors
+                            ? factory.RecreateOnRelocation()
+                            : factory.DisableRelocation()
                 );
             });
             services.AddSingleton<IZLinkLocationRepository>(store);

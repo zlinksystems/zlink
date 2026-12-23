@@ -14,6 +14,7 @@ import { currentApplicationJobOrigin } from '../application-jobs/application-job
 import { listAllMeshNodeDescriptors } from '../locations/location-store-pages';
 import { ZLinkDescriptorPublicationUnconfirmedError } from '../locations/descriptor-publication';
 import { ZLinkOwnerLeaseReleaseDelayPendingError } from '../locations/owner-lease-release-delay';
+import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
 import { ZLinkMeshNodeDescriptorConflictException } from '../spots/spot-node-runtime-manager';
 import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
 import { randomUUID } from 'node:crypto';
@@ -57,7 +58,6 @@ import {
   DEFAULT_ACTIVATION_CONCURRENCY_LIMIT,
   DEFAULT_HOST_CONTROL_TIMEOUT_MS
 } from '../../contracts/Configuration/InternalDefaults';
-import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
 import {
   ZLinkDispatchErrorSurface,
   ZLinkDispatchMessageKind,
@@ -219,7 +219,10 @@ import { ZLinkBoundSessionRelay, type ZLinkBoundSessionRelayOptions } from './bo
 import { ZLinkChannelRuntimeOptionsFactory } from './channel-runtime-options-factory';
 import { ZLinkEntryActorRuntimeService } from './entry-actor-runtime';
 import { HostCapacityStatusProjection } from './host-capacity-status';
-import { ZLinkInstanceActivationAuthority } from './instance-activation-authority';
+import {
+  ZLinkInstanceActivationAuthority,
+  deleteReleasedMessage
+} from './instance-activation-authority';
 import { ZLinkLocationRuntimeOwner } from './location-runtime-owner';
 import { MeshRouterResolver } from './mesh-router-resolver';
 import {
@@ -231,6 +234,7 @@ import {
 import { DefaultZLinkRouteMeshRuntimeOptions } from './route-mesh-runtime-options';
 import { rollbackRuntimeStart, stopRuntimeParts } from './runtime-shutdown';
 import {
+  publishOwnedSpotRoutes,
   ZLinkHostServiceRelocationRuntime,
   ZLinkRelocationStateIncompatibleError
 } from './service-relocation-host-runtime';
@@ -355,6 +359,8 @@ export class ZLinkFrameworkRuntimeHost
   };
   private telemetryLease = openTelemetryLease();
   private readonly diagnosticLease = () => this.telemetryLease;
+  private readonly writeAuthority: ZLinkLocationLifecycle['writeAuthority'] = (...write) =>
+    this.locationOwner.currentLifecycle?.writeAuthority(...write);
   private dispatchErrorReporters = new WeakMap<
     ZLinkDispatchErrorSink,
     ZLinkDispatchErrorReporter
@@ -508,7 +514,7 @@ export class ZLinkFrameworkRuntimeHost
       meshNode: (meshName) => this.spotNodeRuntime?.meshNode(meshName),
       completions: (meshName) => this.spotNodeRuntime?.meshCompletionTable(meshName),
       codecs: { serializers: options.registration.messageSerializers },
-      defaultRequestTimeoutMs: options.registration.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+      defaultRequestTimeoutMs: options.registration.requestTimeoutMs,
       dispatchErrors: this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink)
     });
     this.locationOwner = new ZLinkLocationRuntimeOwner({
@@ -523,7 +529,17 @@ export class ZLinkFrameworkRuntimeHost
       observeActorAuthorityVersion: (actorId, storeVersion) =>
         this.actorClientLocationResolver?.observeActorAuthorityVersion(actorId, storeVersion),
       observeSpotAuthorityVersion: (spotId, storeVersion) =>
-        this.cachedLocationSpotRouteResolver?.observeAuthorityVersion?.(spotId, storeVersion)
+        this.cachedLocationSpotRouteResolver?.observeAuthorityVersion?.(spotId, storeVersion),
+      publishSpotRoute: (spotId, authority) =>
+        publishOwnedSpotRoutes(
+          this.spotNodeRuntime?.meshNode(authority.allocation.descriptor.meshName),
+          String(spotId),
+          authority
+        ),
+      deleteReleasedMessage: (key, released) => {
+        const store = this.locationOwner.currentStores?.locationStore;
+        if (store !== undefined) deleteReleasedMessage(store, this.relocationStore, key, released);
+      }
     });
     this.streamBindingRuntime = new ZLinkStreamBindingRuntime({
       diagnosticLease: this.diagnosticLease,
@@ -909,6 +925,8 @@ export class ZLinkFrameworkRuntimeHost
       locationStore: () => this.locationOwner.currentStores?.locationStore,
       shutdownSignal: () => this.executionState?.abortController.signal,
       currentOwner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
+      previousOwnerLeaseGeneration: () =>
+        this.locationOwner.currentRuntime?.previousOwnerLeaseGeneration,
       liveDescriptors: (meshName, signal) =>
         this.locationOwner.currentRuntime?.listLiveMeshNodes(meshName, signal) ??
         Promise.resolve([]),
@@ -931,8 +949,13 @@ export class ZLinkFrameworkRuntimeHost
         clear: () => this.boundSessionRelay.boundSessions.clearServiceWireSessionRelocations()
       },
       trackInstanceSpot: (input) => this.locationOwner.currentLifecycle?.trackInstanceSpot(input),
-      observeSpotAuthorityVersion: (spotId, storeVersion) =>
-        this.cachedLocationSpotRouteResolver?.observeAuthorityVersion?.(spotId, storeVersion),
+      confirmAuthority: (key, authority) =>
+        this.locationOwner.currentLifecycle?.confirmAuthority(key, authority),
+      forgetSpotAuthority: (meshName, spotId) =>
+        this.locationOwner.currentLifecycle?.forgetSpotAuthority(meshName, spotId),
+      writeAuthority: this.writeAuthority,
+      readBackAuthority: (...read) =>
+        this.locationOwner.currentLifecycle?.readBackAuthority(...read),
       observeActorAuthorityVersion: (actorId, storeVersion) =>
         this.actorClientLocationResolver?.observeActorAuthorityVersion(actorId, storeVersion),
       runtimeEventPublisher: this.runtimeEventPublisher,
@@ -2178,7 +2201,8 @@ export class ZLinkFrameworkRuntimeHost
           meshName,
           owner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
           metrics: this.metrics,
-          onReady: (target, route) => {
+          writeAuthority: this.writeAuthority,
+          onReady: (target, route, authority) => {
             activationNode.registerInstanceIntent(target.stableType, route);
             const activation = spotManager?.activations.activationForClose(
               meshName,
@@ -2195,6 +2219,7 @@ export class ZLinkFrameworkRuntimeHost
               ownerId: route.ownerId,
               ownerLeaseGeneration: route.leaseGeneration,
               storeVersion: route.storeVersion,
+              authority,
               executionOwner: activation === undefined ? undefined : new WeakRef(activation.spot),
               deactivate: async () => {
                 await spotManager?.close(meshName, target.targetSpotId as never);
@@ -2517,7 +2542,7 @@ export class ZLinkFrameworkRuntimeHost
       remoteDestroy: async (actor, signal) =>
         (await this.actorPlacement?.destroy(
           actor,
-          this.options.registration.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+          this.options.registration.requestTimeoutMs,
           async (meshName, fence) => {
             const node = this.spotNodeRuntime?.meshNode(meshName);
             if (node === undefined) {
@@ -2779,6 +2804,7 @@ export class ZLinkFrameworkRuntimeHost
           signal,
           record.target.expectedStoreVersion
         ),
+      writeAuthority: this.writeAuthority,
       publishReadyRoute: (meshName, route, authority) => {
         this.locationOwner.currentLifecycle?.confirmAuthority(
           encodeAuthorityKey('user_spot', String(route.spot.spotId)),
@@ -3131,7 +3157,7 @@ export class ZLinkFrameworkRuntimeHost
         }
         return node.requestUserSpotClose(targetNodeRid, request, timeoutMs);
       },
-      defaultTimeoutMs: this.options.registration.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+      defaultTimeoutMs: this.options.registration.requestTimeoutMs,
       messageSerializers: this.options.registration.messageSerializers
     });
   }

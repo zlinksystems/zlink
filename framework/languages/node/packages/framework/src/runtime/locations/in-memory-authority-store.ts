@@ -5,6 +5,7 @@ import {
   capacityKey,
   emptyCapacityRecord,
   projectCapacity,
+  sameCapacity,
   type CapacityRecord
 } from './placement-capacity';
 import { isDeepStrictEqual } from 'node:util';
@@ -64,7 +65,6 @@ import type {
   ZLinkPlacementAllocation
 } from './internal-location-contracts';
 import { encodeAuthorityKey } from './authority-key-codec';
-import { requireDisabledCreationPolicy } from './ended-authority-creation-policy';
 import { ZLinkOwnerLeaseReleaseDelay } from './owner-lease-release-delay';
 import { creationTerminalPreimage } from './opaque-record-key';
 import {
@@ -309,7 +309,7 @@ export class ZLinkInMemoryAuthorityStore {
     mutation: Extract<ZLinkAuthorityMutation, { kind: 'newOwner' }>
   ): ZLinkAuthorityCompareExchangeResult {
     const current = this.read(key.value);
-    if (this.hasPreparedAggregate(key.value)) return { kind: 'conflict', current };
+    if (this.preparedAggregate(key.value) !== undefined) return { kind: 'conflict', current };
     const change = standaloneActorOwnerChange(key, row.snapshot, mutation);
     if (change === undefined || !this.validation.isOwnerLive(change.owner)) {
       return { kind: 'conflict', current };
@@ -379,7 +379,7 @@ export class ZLinkInMemoryAuthorityStore {
       kind: 'page',
       items: selected.map(([key, row]) => ({
         key: authorityKey(key),
-        snapshot: this.snapshot(row.snapshot)
+        snapshot: this.observed(key, row.snapshot)
       })),
       nextCursor:
         nextOffset < rows.length ? scanCursor(this.scanRevision, nextOffset, prefix) : undefined
@@ -430,15 +430,15 @@ export class ZLinkInMemoryAuthorityStore {
     return this.userSpotMembershipFailure(spotId, objectGeneration) === undefined;
   }
 
-  private hasPreparedAggregate(key: string): boolean {
-    for (const { state, request } of this.aggregates.values()) {
+  private preparedAggregate(key: string): AggregateRecord | undefined {
+    for (const aggregate of this.aggregates.values()) {
       if (
-        state === 'prepared' &&
-        request.participants.some(({ authorityKey }) => authorityKey.value === key)
+        aggregate.state === 'prepared' &&
+        aggregate.request.participants.some(({ authorityKey }) => authorityKey.value === key)
       )
-        return true;
+        return aggregate;
     }
-    return false;
+    return undefined;
   }
 
   private userSpotMembershipFailure(
@@ -448,7 +448,7 @@ export class ZLinkInMemoryAuthorityStore {
     const key = encodeAuthorityKey('user_spot', spotId).value;
     const row = this.rows.get(key);
     if (row === undefined) return ZLinkFrameworkErrorKind.NotFound;
-    return !this.hasPreparedAggregate(key) &&
+    return this.preparedAggregate(key) === undefined &&
       row.snapshot.allocation.objectKind === 'user_spot' &&
       row.snapshot.allocation.state === 'active' &&
       row.snapshot.objectGeneration === objectGeneration &&
@@ -488,20 +488,9 @@ export class ZLinkInMemoryAuthorityStore {
     )
       return false;
     let members: string[] = [];
-    let factoryKey: ZLinkMeshNodeDescriptorKey | undefined;
-    let factoryDescriptor: ZLinkMeshNodeDescriptor | undefined;
     if (current.snapshot.allocation.state === 'active') {
-      let unavailable = false;
-      for (const aggregate of this.aggregates.values()) {
-        if (
-          aggregate.state === 'prepared' &&
-          aggregate.request.participants.some(
-            (participant) => participant.authorityKey.value === key.value
-          )
-        )
-          unavailable = true;
-      }
-      unavailable ||=
+      let unavailable =
+        this.preparedAggregate(key.value) !== undefined ||
         current.snapshot.relocation !== undefined ||
         relocationAuthorityCodec.read(current.snapshot.payload) !== undefined;
       const owner = {
@@ -517,8 +506,7 @@ export class ZLinkInMemoryAuthorityStore {
           spot === undefined ||
           spot.kind !== creation?.key.kind ||
           spot.stableType !== creation.intent.stableType ||
-          spot.spotId !== creation.key.globalId ||
-          spot.activationRecovery !== undefined;
+          spot.spotId !== creation.key.globalId;
       }
       const releaseCandidate =
         !unavailable &&
@@ -536,18 +524,9 @@ export class ZLinkInMemoryAuthorityStore {
           ZLinkFrameworkErrorKind.Unavailable,
           'Object owner lease is unavailable.'
         );
-      if (creation !== undefined && !actorClosing) {
-        factoryKey = { meshName: creation.target.meshName, rid: creation.target.nodeRid };
-        factoryDescriptor = this.validation.readMeshNode?.(factoryKey);
-        requireDisabledCreationPolicy(
-          current.snapshot.allocation,
-          creation.target.nodeLifecycleGeneration,
-          factoryDescriptor
-        );
-      }
       const releaseAllowed = actorClosing || this.ownerLeaseReleaseDelay.allowsAuthority(owner);
       if (discarded === undefined && spot?.kind === 'user_spot') {
-        members = this.endedSpotMembers(key.value, current.snapshot, spot.spotId, factoryKey);
+        members = this.endedSpotMembers(key.value, current.snapshot, spot.spotId);
       }
       if (discarded !== undefined && !releaseAllowed) return false;
       if (!releaseAllowed)
@@ -568,12 +547,6 @@ export class ZLinkInMemoryAuthorityStore {
       )
         return false;
     }
-    // Descriptor writes replace the row object, which is the in-memory version fence.
-    if (
-      factoryKey !== undefined &&
-      this.validation.readMeshNode?.(factoryKey) !== factoryDescriptor
-    )
-      return false;
     this.adjustCapacity(
       current.snapshot.allocation.state === 'active' ? 'active' : 'pending',
       current.snapshot.allocation,
@@ -598,21 +571,14 @@ export class ZLinkInMemoryAuthorityStore {
    * with an invalid owner lease. The release must fit one provider batch; its key set mirrors
    * the provider repository batch (authorities, owner leases, descriptor and capacity records).
    */
-  private endedSpotMembers(
-    spotKey: string,
-    spot: StoredSnapshot,
-    spotId: string,
-    factoryKey?: ZLinkMeshNodeDescriptorKey
-  ): string[] {
-    const descriptorKey = (descriptor: ZLinkMeshNodeDescriptorKey) =>
-      `${descriptor.meshName}\0${String(descriptor.rid)}`;
+  private endedSpotMembers(spotKey: string, spot: StoredSnapshot, spotId: string): string[] {
+    const { meshName: spotMeshName, rid: spotRid } = spot.allocation.descriptor;
     const batchKeys = new Set<string>([
       `authority:${spotKey}`,
       `owner:${spot.ownerId}`,
-      `descriptor:${descriptorKey(spot.allocation.descriptor)}`,
-      capacityKey(spot.allocation.descriptor.meshName, String(spot.allocation.descriptor.rid)).value
+      `descriptor:${spotMeshName}\0${String(spotRid)}`,
+      capacityKey(spotMeshName, String(spotRid)).value
     ]);
-    if (factoryKey !== undefined) batchKeys.add(`descriptor:${descriptorKey(factoryKey)}`);
     const members: string[] = [];
     let memberReleasePending = false;
     let unavailableMember = false;
@@ -629,7 +595,7 @@ export class ZLinkInMemoryAuthorityStore {
         continue;
       if (
         row.snapshot.allocation.state !== 'active' ||
-        this.hasPreparedAggregate(memberKey) ||
+        this.preparedAggregate(memberKey) !== undefined ||
         row.snapshot.relocation !== undefined ||
         relocationAuthorityCodec.read(row.snapshot.payload) !== undefined ||
         actor.state !== 'ready'
@@ -706,7 +672,7 @@ export class ZLinkInMemoryAuthorityStore {
         current.snapshot.allocation.objectKind !== request.key.kind ||
         current.snapshot.allocation.stableType !== request.intent.stableType
       ) {
-        return { kind: 'typeMismatch', current: this.snapshot(current.snapshot) };
+        return { kind: 'typeMismatch', current: this.observed(key, current.snapshot) };
       }
       if (
         !this.tryReleaseEndedReservation(
@@ -716,7 +682,7 @@ export class ZLinkInMemoryAuthorityStore {
         )
       )
         return current.snapshot.allocation.state === 'active'
-          ? { kind: 'alreadyExists', current: this.snapshot(current.snapshot) }
+          ? { kind: 'alreadyExists', current: this.observed(key, current.snapshot) }
           : { kind: 'conflict', current: this.read(key) };
     }
     if (
@@ -734,6 +700,7 @@ export class ZLinkInMemoryAuthorityStore {
     ) {
       return { kind: 'generationExhausted' };
     }
+    request.onReserving?.();
     const snapshot = { ...candidate, storeVersion: version(++this.storeVersion) };
     this.objectGeneration = candidate.objectGeneration;
     this.ownerGeneration = candidate.authorityOwnerGeneration;
@@ -1255,7 +1222,21 @@ export class ZLinkInMemoryAuthorityStore {
     const row = this.rows.get(key);
     return row === undefined
       ? { kind: 'missing', storeNow: this.now() }
-      : this.snapshot(row.snapshot);
+      : this.observed(key, row.snapshot);
+  }
+
+  /** A row read by a caller, with the marker of the aggregate that still holds it. */
+  private observed(key: string, row: StoredSnapshot): ZLinkAuthoritySnapshot {
+    const fence = this.preparedAggregate(key)?.fence;
+    return {
+      ...this.snapshot(row),
+      ...(fence !== undefined && {
+        aggregateMarker: {
+          aggregateId: fence.aggregateId.value,
+          aggregateGeneration: fence.aggregateGeneration
+        }
+      })
+    };
   }
 
   private snapshot(snapshot: StoredSnapshot): ZLinkAuthoritySnapshot {
@@ -1598,16 +1579,6 @@ function cloneCapacity(value: ZLinkCapacityVector): ZLinkCapacityVector {
     spots: value.spots,
     ...(value.spotType === undefined ? {} : { spotType: { ...value.spotType } })
   };
-}
-
-function sameCapacity(left: ZLinkCapacityVector, right: ZLinkCapacityVector): boolean {
-  return (
-    left.actors === right.actors &&
-    left.spots === right.spots &&
-    left.spotType?.objectKind === right.spotType?.objectKind &&
-    left.spotType?.stableType === right.spotType?.stableType &&
-    left.spotType?.count === right.spotType?.count
-  );
 }
 
 function creationKey(key: ZLinkObjectReserveRequest['key']): string {

@@ -2550,6 +2550,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     public void attachActorRuntime(ZLinkActorRuntime actorRuntime) {
         actorRuntime.setActorDispatchTargetResolver(this::actorDispatchTargetFor);
+        actorRuntime.setCurrentDispatchTarget(this::currentActorDispatchTarget);
         actorRuntime.setActorTimerDisposer(this::closeActorTimers);
         actorRuntime.setActorJoinAuthorityStore(
                 frameworkRegistration.locations().storeInstance() == null
@@ -5502,26 +5503,27 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return actorSessions
                 .localActorAsync(actorId)
                 .thenApply(
-                        actor -> {
-                            if (actor.isEmpty()) {
+                        found -> {
+                            if (found.isEmpty()) {
                                 return new ZLinkActorDispatchTarget.ActivationSnapshot(null, null);
                             }
-                            Object surface = localActorSpotSurface(actor.orElseThrow());
-                            if (surface instanceof ZLinkSpot<?> spot
-                                    && spot.context() instanceof DefaultSpotContext context) {
-                                return new ZLinkActorDispatchTarget.ActivationSnapshot(
-                                        context.actorDispatchTarget(),
-                                        actor.orElseThrow().context());
-                            }
-                            if (surface instanceof ZLinkEntrySpot<?> entry
-                                    && entry.context() instanceof DefaultEntrySpotContext context) {
-                                return new ZLinkActorDispatchTarget.ActivationSnapshot(
-                                        context.actorDispatchTarget(),
-                                        actor.orElseThrow().context());
-                            }
+                            ZLinkActor actor = found.orElseThrow();
                             return new ZLinkActorDispatchTarget.ActivationSnapshot(
-                                    null, actor.orElseThrow().context());
+                                    currentActorDispatchTarget(actor), actor.context());
                         });
+    }
+
+    private ZLinkActorDispatchTarget currentActorDispatchTarget(ZLinkActor actor) {
+        Object surface = localActorSpotSurface(actor);
+        if (surface instanceof ZLinkSpot<?> spot
+                && spot.context() instanceof DefaultSpotContext context) {
+            return context.actorDispatchTarget();
+        }
+        if (surface instanceof ZLinkEntrySpot<?> entry
+                && entry.context() instanceof DefaultEntrySpotContext context) {
+            return context.actorDispatchTarget();
+        }
+        return null;
     }
 
     byte[] freezeActorTimerRelocationEnvelope(String actorId) {
@@ -6039,6 +6041,20 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             snapshot.storeVersion()));
     }
 
+    /** Keeps the recovery record of a tracked object current after this host's own write. */
+    CompletionStage<Void> recordAuthorityWrite(
+            String key, Supplier<ZLinkAuthoritySnapshot> written) {
+        return userSpotLocationRuntime == null
+                ? CompletableFuture.completedFuture(null)
+                : userSpotLocationRuntime.recordAuthorityWrite(key, written);
+    }
+
+    private CompletionStage<Void> recordInstanceClosing(
+            ZLinkInstanceSpotActivation activation, String key, ZLinkAuthoritySnapshot closing) {
+        activation.markSealedStoreVersion(closing.storeVersion());
+        return recordAuthorityWrite(key, () -> closing);
+    }
+
     @Override
     void ensureOwnerAdmissionOpen() {
         if (userSpotLocationRuntime != null) {
@@ -6420,8 +6436,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             if (authority.state()
                                     == systems.zlink.framework.runtime.locations
                                             .ZLinkServiceAuthorityPayloadCodec.State.CLOSING) {
-                                activation.markSealedStoreVersion(snapshot.storeVersion());
-                                return CompletableFuture.completedFuture(true);
+                                return recordInstanceClosing(activation, key, snapshot)
+                                        .thenApply(ignored -> true);
                             }
                             if (authority.state()
                                     != systems.zlink.framework.runtime.locations
@@ -6448,7 +6464,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             new systems.zlink.framework.runtime.internal.locations
                                                     .ZLinkAuthorityPut(closing),
                                             () -> false)
-                                    .thenApply(
+                                    .thenCompose(
                                             result -> {
                                                 if (result
                                                         instanceof
@@ -6456,11 +6472,13 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                         .locations
                                                                         .ZLinkAuthorityStored
                                                                 stored) {
-                                                    activation.markSealedStoreVersion(
-                                                            stored.storeVersion());
-                                                    return true;
+                                                    return recordInstanceClosing(
+                                                                    activation,
+                                                                    key,
+                                                                    stored.snapshot(key))
+                                                            .thenApply(ignored -> true);
                                                 }
-                                                return false;
+                                                return CompletableFuture.completedFuture(false);
                                             })
                                     .exceptionallyCompose(
                                             failure ->
@@ -6495,11 +6513,18 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                                 committed
                                                                                                         .payload(),
                                                                                                 closing)) {
-                                                                            activation
-                                                                                    .markSealedStoreVersion(
-                                                                                            committed
-                                                                                                    .storeVersion());
-                                                                            markCommitted.run();
+                                                                            return recordInstanceClosing(
+                                                                                            activation,
+                                                                                            key,
+                                                                                            committed)
+                                                                                    .thenCompose(
+                                                                                            ignored -> {
+                                                                                                markCommitted
+                                                                                                        .run();
+                                                                                                return CompletableFuture
+                                                                                                        .failedFuture(
+                                                                                                                failure);
+                                                                                            });
                                                                         }
                                                                         return CompletableFuture
                                                                                 .failedFuture(
@@ -7202,12 +7227,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 ZLinkSuspendInvocationContext.enterEntrySpotDispatch(entryContext)) {
             return operation.get();
         }
-    }
-
-    @Override
-    CompletionStage<Void> runActorTimerDispatch(
-            String actorId, Supplier<CompletionStage<Void>> operation) {
-        return actorSessions.runtime().runActorDispatchTurn(actorId, operation);
     }
 
     @Override

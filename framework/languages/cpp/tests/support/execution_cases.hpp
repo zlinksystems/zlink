@@ -84,6 +84,7 @@ bool verify_spot_wide_actor_ready_lane_tracks_lifecycle ();
 bool verify_spot_wide_handoff_allows_spot_control ();
 bool verify_spot_wide_terminal_retains_gate_lifetime ();
 bool verify_spot_serial_task_async_retains_work_until_terminal ();
+bool verify_spot_serial_task_keeps_closure_address (bool queued);
 bool verify_spot_serial_task_async_shutdown_settlement ();
 bool verify_seal_cut_takes_gate_and_publications ();
 bool verify_cancelled_barrier_settles_running_phase (bool shared,
