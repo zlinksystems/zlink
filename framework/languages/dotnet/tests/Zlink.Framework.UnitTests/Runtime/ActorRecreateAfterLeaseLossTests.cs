@@ -1,0 +1,410 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Xunit;
+using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Contracts.Actors;
+using Zlink.Framework.Contracts.Configuration;
+using Zlink.Framework.Contracts.Dispatch;
+using Zlink.Framework.Contracts.Errors;
+using Zlink.Framework.Contracts.Handlers;
+using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.Contracts.Spots;
+using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Configuration;
+using Zlink.Framework.Runtime.Host;
+using Zlink.Framework.Runtime.Locations;
+
+namespace Zlink.Framework.UnitTests.ActorRecreateAfterLeaseLoss;
+
+/// <summary>
+/// Location runtime §6.1 lets a creation release the authority of an expired owner once the
+/// release wait has elapsed. The new Actor must serve requests whether this process cleaned up
+/// its own discarded Actor before that creation or not.
+/// </summary>
+public sealed class ActorRecreateAfterLeaseLossTests
+{
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Actor_recreated_after_lease_loss_serves_requests(bool cleanupFirst)
+    {
+        await using var host = await RecreateHost.StartAsync();
+        await host.LoseLeaseAndReclaimAsync();
+        await host.BeginReleaseWaitAsync();
+        await host.PassReleaseWaitAsync(cleanupFirst);
+
+        var created = Assert.IsType<ZLinkActorCreateResult.Created>(await host.GetOrCreateAsync());
+
+        Assert.Equal(2UL, created.Actor.ObjectGeneration);
+        Assert.Equal(2, host.Factory.Created);
+        Assert.Equal(new RecreateReply(2, 1), await host.RequestAsync());
+        // The next heartbeat may still clean up the discarded Actor.
+        await host.RenewAsync();
+        Assert.Equal(new RecreateReply(2, 2), await host.RequestAsync());
+    }
+
+    [Fact]
+    public async Task Actor_recreated_after_lease_loss_can_be_destroyed_and_created_again()
+    {
+        await using var host = await RecreateHost.StartAsync();
+        await host.LoseLeaseAndReclaimAsync();
+        await host.BeginReleaseWaitAsync();
+        await host.PassReleaseWaitAsync(cleanupFirst: false);
+        var recreated = Assert.IsType<ZLinkActorCreateResult.Created>(
+            await host.GetOrCreateAsync()
+        );
+
+        Assert.True(await host.Actors.DestroyAsync(recreated.Actor));
+
+        var created = Assert.IsType<ZLinkActorCreateResult.Created>(await host.GetOrCreateAsync());
+        Assert.Equal(3UL, created.Actor.ObjectGeneration);
+        Assert.Equal(new RecreateReply(3, 1), await host.RequestAsync());
+    }
+
+    /// <summary>
+    /// Location runtime §7: the Store records Ready and Created together, so whatever happens to
+    /// the owner lease after that write cannot keep the created Actor closed.
+    /// </summary>
+    [Fact]
+    public async Task Actor_created_while_admission_closes_serves_requests_after_the_renewal()
+    {
+        await using var host = await RecreateHost.StartAsync(createActor: false);
+        host.Store.AfterCreationCommit = () =>
+        {
+            host.CloseAdmission();
+            return Task.CompletedTask;
+        };
+
+        var created = Assert.IsType<ZLinkActorCreateResult.Created>(await host.GetOrCreateAsync());
+        Assert.Equal(1UL, created.Actor.ObjectGeneration);
+        Assert.False(host.IsAdmissionOpen);
+        await host.RenewAsync();
+
+        Assert.True(host.IsAdmissionOpen);
+        Assert.Equal(new RecreateReply(1, 1), await host.RequestAsync());
+    }
+
+    [Fact]
+    public async Task Actor_created_while_its_owner_token_changes_can_be_recreated()
+    {
+        await using var host = await RecreateHost.StartAsync(createActor: false);
+        host.Store.AfterCreationCommit = host.LoseLeaseAndReclaimAsync;
+
+        Assert.IsType<ZLinkActorCreateResult.Created>(await host.GetOrCreateAsync());
+        // The lease that owned this Actor ended, so it belongs to the discarded ones.
+        var discarded = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await host.RequestAsync()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, discarded.Kind);
+        Assert.False(host.HasLocalActor);
+        await host.BeginReleaseWaitAsync();
+        await host.PassReleaseWaitAsync(cleanupFirst: false);
+
+        var created = Assert.IsType<ZLinkActorCreateResult.Created>(await host.GetOrCreateAsync());
+        Assert.Equal(2UL, created.Actor.ObjectGeneration);
+        Assert.Equal(new RecreateReply(2, 1), await host.RequestAsync());
+    }
+
+    /// <summary>
+    /// The lease ends while the application decides, and the same ID is created again before that
+    /// decision arrives. Rejecting the ended Actor must not remove the later one.
+    /// </summary>
+    [Fact]
+    public async Task Rejecting_an_ended_creation_keeps_the_actor_created_after_it()
+    {
+        await using var host = await RecreateHost.StartAsync(createActor: false);
+        var later = new TaskCompletionSource<ZLinkActorCreateResult>();
+        host.Factory.OnCreate = async () =>
+        {
+            try
+            {
+                await host.LoseLeaseAndReclaimAsync();
+                // §6.1: a reservation of an ended lease is released without a wait.
+                later.SetResult(await host.GetOrCreateAsync());
+            }
+            catch (Exception failure)
+            {
+                later.SetException(failure);
+            }
+            return false;
+        };
+
+        _ = await Record.ExceptionAsync(async () => await host.GetOrCreateAsync());
+
+        var created = Assert.IsType<ZLinkActorCreateResult.Created>(await later.Task);
+        Assert.Equal(2UL, created.Actor.ObjectGeneration);
+        Assert.Equal(new RecreateReply(2, 1), await host.RequestAsync());
+    }
+
+    [Fact]
+    public async Task Actor_created_with_a_lost_store_response_serves_requests()
+    {
+        await using var host = await RecreateHost.StartAsync(createActor: false);
+        host.Store.AfterCreationCommit = () =>
+            Task.FromException(new TimeoutException("The Store response was lost."));
+
+        Assert.IsType<ZLinkActorCreateResult.Created>(await host.GetOrCreateAsync());
+
+        Assert.Equal(new RecreateReply(1, 1), await host.RequestAsync());
+    }
+}
+
+internal sealed class RecreateHost : IAsyncDisposable
+{
+    internal const string ActorId = "recreated-actor";
+    private const string Mesh = "recreate";
+    private readonly IHost _app;
+    private readonly ControllableTimeProvider _time;
+    private readonly ZLinkLocationRuntime _locations;
+    private readonly ZLinkLocationOptions _options;
+
+    private RecreateHost(
+        IHost app,
+        ControllableTimeProvider time,
+        ZLinkLocationOptions options,
+        CreationCommitStore store
+    )
+    {
+        _app = app;
+        Store = store;
+        _time = time;
+        _options = options;
+        _locations = app.Services.GetRequiredService<ZLinkLocationRuntime>();
+        Factory = app.Services.GetRequiredService<RecreateProbe>();
+        Actors = app.Services.GetRequiredService<IZLinkActorManager>();
+    }
+
+    internal RecreateProbe Factory { get; }
+
+    internal IZLinkActorManager Actors { get; }
+
+    internal CreationCommitStore Store { get; }
+
+    internal bool HasLocalActor =>
+        _app.Services.GetRequiredService<ZLinkFrameworkRuntime>()
+            .TryGetActorState(ActorId, out var state) && state.Actor is not null;
+
+    internal bool IsAdmissionOpen => _locations.IsOwnerAdmissionOpen;
+
+    internal static async Task<RecreateHost> StartAsync(bool createActor = true)
+    {
+        // Creation deadlines read the system clock, so the controlled clock must stay behind it.
+        var time = new ControllableTimeProvider(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
+        var store = new CreationCommitStore(new ZLinkInMemoryProviderLocationStore(time));
+        ZLinkLocationOptions options = null!;
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton<RecreateProbe>();
+        builder.Services.AddZLinkFramework(o =>
+        {
+            o.DisableImplicitHandlerAutoRegistration();
+            o.AddLocationStore(store);
+            o.UseTestTimeProvider(time);
+            options = o.ConfigureLocations();
+            var objects = o.AddRouteMesh(Mesh).Listen("tcp://127.0.0.1:0").Objects().Server();
+            objects.AddEntrySpot<RecreateEntry>();
+            objects.AddActorFactory<RecreateActor, RecreateActorFactory>(
+                "actor",
+                factory => factory.DisableRelocation()
+            );
+        });
+        var app = builder.Build();
+        await app.StartAsync();
+        var host = new RecreateHost(app, time, options, store);
+        if (!createActor)
+            return host;
+        Assert.IsType<ZLinkActorCreateResult.Created>(await host.GetOrCreateAsync());
+        Assert.Equal(new RecreateReply(1, 1), await host.RequestAsync());
+        return host;
+    }
+
+    /// <summary>
+    /// The lease expires, the renewal that finds out discards the Actor, and the same process
+    /// claims again.
+    /// </summary>
+    internal async Task LoseLeaseAndReclaimAsync()
+    {
+        var lost = _locations.OwnerToken;
+        var renewed = NextRenewalAsync();
+        _time.Advance(
+            _options.OwnerLeaseTtl
+                + _options.OwnerLeaseFencingMargin
+                + _options.OwnerLeaseRenewInterval
+        );
+        await renewed;
+        Assert.NotEqual(lost, _locations.OwnerToken);
+        await _locations.DrainDiscardedLocalExecutionsAsync(CancellationToken.None);
+    }
+
+    /// <summary>Starts the release wait of the lost token (§6.1, t0).</summary>
+    internal async Task BeginReleaseWaitAsync()
+    {
+        var waiting = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await GetOrCreateAsync()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
+    }
+
+    /// <summary>
+    /// Only the monotonic clock moves, so the heartbeat that owns the cleanup cannot run. With
+    /// <paramref name="cleanupFirst"/> that heartbeat runs, and finishes, before this returns.
+    /// </summary>
+    internal async Task PassReleaseWaitAsync(bool cleanupFirst)
+    {
+        var margin = _options.OwnerLeaseFencingMargin;
+        _time.AdvanceMonotonicWithoutTimers(margin + margin + margin);
+        if (cleanupFirst)
+            await RenewAsync();
+    }
+
+    /// <summary>
+    /// The admission deadline passes while the lease is still valid in the Store.
+    /// </summary>
+    internal void CloseAdmission()
+    {
+        _time.AdvanceMonotonicWithoutTimers(_options.OwnerLeaseTtl);
+        Assert.False(IsAdmissionOpen);
+    }
+
+    /// <summary>Runs one heartbeat, including its cleanup of discarded Actors.</summary>
+    internal async Task RenewAsync()
+    {
+        var renewed = NextRenewalAsync();
+        _time.Advance(_options.OwnerLeaseRenewInterval);
+        await renewed;
+    }
+
+    internal ValueTask<ZLinkActorCreateResult> GetOrCreateAsync() =>
+        Actors.GetOrCreate(ActorId, "actor").InMesh(Mesh).Async();
+
+    internal ValueTask<RecreateReply> RequestAsync() =>
+        _app
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(ActorId, new RecreateRequest())
+            .Async<RecreateReply>();
+
+    // The runtime raises this after the cleanup of that renewal has completed.
+    private Task NextRenewalAsync()
+    {
+        var renewed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnRenewed(ZLinkOwnerLeaseRenewal _)
+        {
+            _locations.OwnerLeaseRenewed -= OnRenewed;
+            renewed.TrySetResult();
+        }
+        _locations.OwnerLeaseRenewed += OnRenewed;
+        return renewed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await _app.StopAsync(deadline.Token);
+        _app.Dispose();
+    }
+}
+
+/// <summary>Runs a step after the Store applied a creation and before the runtime learns it.</summary>
+internal sealed class CreationCommitStore(IZLinkLocationStore inner) : IZLinkLocationStore
+{
+    private Func<Task>? _afterCreationCommit;
+
+    internal Func<Task>? AfterCreationCommit
+    {
+        set => Volatile.Write(ref _afterCreationCommit, value);
+    }
+
+    public ValueTask<ZLinkStoreReadResult> ReadAsync(
+        ZLinkStoreKey key,
+        CancellationToken cancellationToken = default
+    ) => inner.ReadAsync(key, cancellationToken);
+
+    public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
+        ZLinkStoreWriteRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var result = await inner.WriteAsync(request, cancellationToken);
+        if (
+            result is ZLinkStoreWriteResult.Applied
+            && request
+                .Mutations.OfType<ZLinkStoreMutation.Put>()
+                .Any(put => put.Key.Value.Contains("creation-terminal\0", StringComparison.Ordinal))
+            && Interlocked.Exchange(ref _afterCreationCommit, null) is { } step
+        )
+            await step();
+        return result;
+    }
+
+    public ValueTask<ZLinkStoreScanResult> ScanAsync(
+        ZLinkStoreScanRequest request,
+        CancellationToken cancellationToken = default
+    ) => inner.ScanAsync(request, cancellationToken);
+}
+
+public sealed record RecreateRequest;
+
+public sealed record RecreateReply(int Instance, int Count);
+
+public sealed class RecreateProbe
+{
+    public int Created;
+
+    /// <summary>Decides the next creation only.</summary>
+    internal Func<Task<bool>>? OnCreate;
+}
+
+public sealed class RecreateActor(IZLinkActorContext context, int instance) : IZLinkActor
+{
+    public IZLinkActorContext Context { get; } = context;
+    public int Instance { get; } = instance;
+    public int Count;
+}
+
+public sealed class RecreateActorFactory(RecreateProbe probe) : IZLinkActorFactory<RecreateActor>
+{
+    public ValueTask<RecreateActor> CreateAsync(
+        IZLinkActorContext context,
+        CancellationToken ct = default
+    ) => ValueTask.FromResult(new RecreateActor(context, Interlocked.Increment(ref probe.Created)));
+}
+
+public sealed class RecreateEntry(IZLinkEntrySpotContext context, RecreateProbe probe)
+    : IZLinkEntrySpot<RecreateActor>
+{
+    public IZLinkEntrySpotContext Context { get; } = context;
+
+    public async ValueTask<ZLinkActorCreateResponse> OnCreateActorAsync(
+        RecreateActor actor,
+        ZLinkMessage createRequest,
+        CancellationToken ct
+    ) =>
+        Interlocked.Exchange(ref probe.OnCreate, null) is not { } decide || await decide()
+            ? ZLinkActorCreateResponse.Accept()
+            : ZLinkActorCreateResponse.Reject();
+
+    public void Configure() =>
+        Context.Handlers.AddActorPacket<RecreateRequestHandler, RecreateActor>();
+
+    public ValueTask OnJoinedActorAsync(RecreateActor actor, CancellationToken ct) =>
+        ValueTask.CompletedTask;
+
+    public ValueTask OnLeaveActorAsync(RecreateActor actor, CancellationToken ct) =>
+        ValueTask.CompletedTask;
+}
+
+public sealed class RecreateRequestHandler
+    : IZLinkEntrySpotActorRequestHandler<
+        RecreateEntry,
+        RecreateActor,
+        RecreateRequest,
+        RecreateReply
+    >
+{
+    public ValueTask<RecreateReply> HandleAsync(
+        RecreateEntry spot,
+        RecreateActor actor,
+        IZLinkMessageContext context,
+        RecreateRequest request,
+        CancellationToken ct
+    ) => ValueTask.FromResult(new RecreateReply(actor.Instance, ++actor.Count));
+}
