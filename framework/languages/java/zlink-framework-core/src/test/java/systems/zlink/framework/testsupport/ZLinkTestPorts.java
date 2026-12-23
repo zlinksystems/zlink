@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: Apache-2.0 */
 package systems.zlink.framework.testsupport;
 
 import java.io.IOException;
