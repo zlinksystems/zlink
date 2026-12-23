@@ -17925,7 +17925,16 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             }
             try
             {
-                var decoded = decodeReply(reply);
+                TReply decoded;
+                // The real node also closes the reply before it ends the request.
+                try
+                {
+                    decoded = decodeReply(reply);
+                }
+                finally
+                {
+                    ZLinkMessageParts.DisposeAll(reply);
+                }
                 if (operation is not null)
                     (operationOwner ?? RequestOperations).CompleteManagedOperation(
                         operation,
@@ -17945,10 +17954,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     return default!;
                 }
                 throw mapFailure(failure);
-            }
-            finally
-            {
-                ZLinkMessageParts.DisposeAll(reply);
             }
         }
 
