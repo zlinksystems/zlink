@@ -121,9 +121,9 @@ internal static class ZLinkActorMessageFollowDispatcher
         }
 
         if (route == ZLinkActorFrameRoute.MessageFollow)
-        {
-            runtime.LogActorHandoff($"message_follow_relay actor={frameActor.ActorId}");
-        }
+            ZLinkFrameworkDebugLog.SpotDiscovery(
+                $"message_follow_relay actor={frameActor.ActorId}"
+            );
 
         return route == ZLinkActorFrameRoute.MessageFollow;
     }

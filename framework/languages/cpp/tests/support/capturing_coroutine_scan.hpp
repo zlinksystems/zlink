@@ -11,7 +11,9 @@
 namespace zlink::framework::tests
 {
 // A source gate, not a C++ lifetime proof: inspect closure reads following an
-// explicit suspension. Await operands are evaluated before that suspension.
+// explicit suspension. Await operands are evaluated before that suspension, but
+// the target of an assignment is evaluated after its awaited right operand, and
+// a callable captured by value is read when the call follows its awaited argument.
 struct coroutine_scan_counts_t
 {
     std::size_t files = 0;
@@ -57,6 +59,7 @@ capturing_coroutine_reads (std::string source, coroutine_scan_counts_t *counts =
         tokens.push_back ({it->str (), static_cast<std::size_t> (it->position ())});
     const auto count = tokens.size ();
     std::vector<std::size_t> close (count, count);
+    std::vector<std::size_t> open (count, count);
     std::vector<std::size_t> stack;
     for (std::size_t i = 0; i < count; ++i) {
         const auto &t = tokens[i].text;
@@ -64,6 +67,7 @@ capturing_coroutine_reads (std::string source, coroutine_scan_counts_t *counts =
             stack.push_back (i);
         else if ((t == "]" || t == ")" || t == "}") && !stack.empty ()) {
             close[stack.back ()] = i;
+            open[i] = stack.back ();
             stack.pop_back ();
         }
     }
@@ -298,6 +302,34 @@ capturing_coroutine_reads (std::string source, coroutine_scan_counts_t *counts =
             }
             if (t == "co_await" || t == "co_yield") {
                 if (!suspended) {
+                    bool assigned = false;
+                    for (auto j = i - 1; j > body; --j) {
+                        const auto &part = tokens[j].text;
+                        const auto &previous = tokens[j - 1].text;
+                        if (part == ";" || part == "{" || part == "}")
+                            break;
+                        if (part == ")" && open[j] != count) {
+                            j = open[j];
+                            continue;
+                        }
+                        bool read = assigned && capture_read (j);
+                        if (part == "(") {
+                            auto callee = j - 1;
+                            while (callee > body + 2 && tokens[callee - 1].text == ".")
+                                callee -= 2;
+                            const auto &name = tokens[callee].text;
+                            read = callee > body && name != "this" && name[0] != '_'
+                                   && capture_read (callee) && !references.count (name)
+                                   && (captures.count (name) || tokens[lambda + 1].text == "=");
+                        }
+                        if (read) {
+                            found.push_back (tokens[j].offset);
+                            break;
+                        }
+                        assigned = assigned
+                                   || (part == "=" && tokens[j + 1].text != "=" && previous != "="
+                                       && previous != "!" && previous != "<" && previous != ">");
+                    }
                     // Skip the unary/postfix await operand, not the whole
                     // statement: `co_await f() + captured` reads after resume.
                     auto operand = i + 1;
