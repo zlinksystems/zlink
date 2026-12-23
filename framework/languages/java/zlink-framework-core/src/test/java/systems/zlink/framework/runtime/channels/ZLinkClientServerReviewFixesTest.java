@@ -234,8 +234,8 @@ final class ZLinkClientServerReviewFixesTest {
             assertTrue(latePart.refCount() > 0);
             deferredReply.complete(List.of(latePart));
 
-            // The runtime closes the reply on its own thread. refCount() asks the native message and
-            // fails when that close is halfway; size() does not touch it.
+            // The runtime closes the reply on its own thread. refCount() asks the native message
+            // and fails when that close is halfway; size() does not touch it.
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
             while (latePart.size() > 0 && System.nanoTime() < deadline) {
                 Thread.sleep(5);
