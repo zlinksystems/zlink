@@ -2,8 +2,11 @@ package systems.zlink.framework.runtime.internal.locations;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationAttemptTest.FENCE;
 import static systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationAttemptTest.MEMBER;
@@ -12,11 +15,21 @@ import static systems.zlink.framework.runtime.internal.locations.ZLinkAggregateR
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
+import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationAttemptTest.Fixture;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 
 final class ZLinkAggregateRelocationStoreContractTest {
     @Test
@@ -123,6 +136,69 @@ final class ZLinkAggregateRelocationStoreContractTest {
                         .join());
         assertEquals(member.relocation(), fixture.read(MEMBER).relocation());
         assertEquals(member.storeVersion(), fixture.read(MEMBER).storeVersion());
+    }
+
+    @Test
+    void memberRelocationEndsWithItsAbortedAggregateEvenBeforeTheMarkerIsRemoved() {
+        var scans = new InterruptedScanStore();
+        var store = new ZLinkProviderLocationRepository(scans);
+        var fixture = new Fixture(store);
+        var source = fixture.read(MEMBER);
+        fixture.prepare(1, fixture.captured, fixture.target).join();
+        assertTrue(fixture.read(MEMBER).relocationUndecided(() -> false), "open aggregate");
+
+        // The root is aborted first; the scan that removes the markers does not run.
+        scans.interrupted = true;
+        assertThrows(
+                CompletionException.class,
+                () -> store.abortAggregate(FENCE, OPEN).toCompletableFuture().join());
+        scans.interrupted = false;
+        var marked = fixture.read(MEMBER);
+        assertAbortedMember(source, marked);
+
+        assertEquals(
+                ZLinkAggregateAbortResult.ABORTED,
+                store.abortAggregate(FENCE, OPEN).toCompletableFuture().join());
+        var cleared = fixture.read(MEMBER);
+        assertNotEquals(marked.storeVersion(), cleared.storeVersion(), "the marker was left");
+        assertAbortedMember(source, cleared);
+    }
+
+    private static void assertAbortedMember(
+            ZLinkAuthoritySnapshot source, ZLinkAuthoritySnapshot member) {
+        assertAll(
+                () -> assertTrue(member.relocation().prepared()),
+                () -> assertTrue(source.sameContent(member)),
+                () -> assertFalse(member.relocationUndecided(() -> false)),
+                () -> assertTrue(member.relocationUndecided(() -> true), "own relocation"));
+    }
+
+    private static final class InterruptedScanStore implements ZLinkLocationStore {
+        private final ZLinkLocationStore inner = new ZLinkInMemoryProviderLocationStore();
+        volatile boolean interrupted;
+
+        @Override
+        public CompletionStage<ZLinkStoreReadResult> read(
+                ZLinkStoreKey key,
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            return inner.read(key, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreWriteResult> write(
+                ZLinkStoreWriteRequest request,
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            return inner.write(request, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreScanResult> scan(
+                ZLinkStoreScanRequest request,
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            return interrupted
+                    ? CompletableFuture.failedFuture(new IllegalStateException("scan interrupted"))
+                    : inner.scan(request, cancellation);
+        }
     }
 
     private static ZLinkLocationRepository provider() {

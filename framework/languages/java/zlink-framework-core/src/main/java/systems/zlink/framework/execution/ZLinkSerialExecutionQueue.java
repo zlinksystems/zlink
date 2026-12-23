@@ -157,6 +157,10 @@ public final class ZLinkSerialExecutionQueue {
                         queue.requireExecution(application);
                     }
 
+                    public boolean relocationSealed(ZLinkSerialExecutionQueue queue) {
+                        return queue.relocation != null;
+                    }
+
                     public boolean sealActorDestroyAdmission(
                             ZLinkSerialExecutionQueue queue, Object attempt) {
                         return queue.trySealClosingAdmission(attempt);

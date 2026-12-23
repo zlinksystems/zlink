@@ -415,6 +415,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                     ZLinkSpotCloseCallAccess.ExecutionPolicy,
                     ZLinkExecutionAvailability {
         private final BooleanSupplier steady;
+        private final BooleanSupplier relocating;
         private final Supplier<CompletionStage<Void>> cleanup;
         // A non-null attempt fences this incarnation permanently, including between failed
         // attempts.
@@ -431,11 +432,13 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         private Execution(
                 Supplier<String> authorityKey,
                 BooleanSupplier steady,
+                BooleanSupplier relocating,
                 Function<ZLinkAuthoritySnapshot, CompletionStage<Void>> apply,
                 Supplier<String> parent,
                 Supplier<CompletionStage<Void>> cleanup) {
             this.authorityKey = authorityKey;
             this.steady = steady;
+            this.relocating = relocating;
             this.apply = apply;
             this.parent = parent;
             this.cleanup = cleanup;
@@ -443,6 +446,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
         public CompletionStage<Void> ready() {
             String registeredKey = authorityKey.get();
+            ZLinkAuthoritySnapshot before = confirmed;
             return stateLane
                     .runAsync(
                             () -> {
@@ -468,6 +472,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                     stateLane.runAsync(
                                             () -> {
                                                 if (!discarded()
+                                                        && confirmed == before
                                                         && read
                                                                 instanceof
                                                                 ZLinkAuthoritySnapshot snapshot)
@@ -648,40 +653,56 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             Function<ZLinkAuthoritySnapshot, CompletionStage<Void>> apply,
             Supplier<String> parent,
             Supplier<CompletionStage<Void>> cleanup) {
+        return executionAsync(authorityKey, steady, () -> false, apply, parent, cleanup);
+    }
+
+    /** {@code relocating} reports a relocation of this object that still runs on this host. */
+    public Execution executionAsync(
+            Supplier<String> authorityKey,
+            BooleanSupplier steady,
+            BooleanSupplier relocating,
+            Function<ZLinkAuthoritySnapshot, CompletionStage<Void>> apply,
+            Supplier<String> parent,
+            Supplier<CompletionStage<Void>> cleanup) {
         return new Execution(
                 Objects.requireNonNull(authorityKey),
                 Objects.requireNonNull(steady),
+                Objects.requireNonNull(relocating),
                 Objects.requireNonNull(apply),
                 Objects.requireNonNull(parent),
                 Objects.requireNonNull(cleanup));
     }
 
-    public CompletionStage<Void> confirmAuthority(String key, ZLinkAuthorityStored stored) {
+    /**
+     * Records the authority that a confirmed write of this host left in the Store. Recovery
+     * compares the Store with this record (Location runtime §5.1), so every writer calls this for a
+     * tracked object, also during an outage, and waits for it before its next write to the same
+     * object. The StoreVersion is opaque and cannot order two writes; the generations reject
+     * another incarnation or an earlier owner. The payload is decoded only for a tracked object.
+     */
+    public CompletionStage<Void> recordAuthorityWrite(
+            String key, Supplier<ZLinkAuthoritySnapshot> write) {
         return stateLane.runAsync(
                 () -> {
                     Execution execution = executions.get(key);
-                    if (execution != null
-                            && !execution.discarded()
-                            && (outage == null || !outage.records.containsKey(execution)))
-                        execution.confirmed =
-                                snapshot(
-                                        stored,
-                                        ZLinkAuthoritySnapshot.DecodedAuthority.read(
-                                                stored.payload(),
-                                                stored.allocation().objectKind(),
-                                                key));
+                    if (execution == null || execution.discarded()) return null;
+                    ZLinkAuthoritySnapshot written = write.get();
+                    ZLinkAuthoritySnapshot recorded = execution.confirmed;
+                    if (recorded == null
+                            || recorded.objectGeneration() == written.objectGeneration()
+                                    && recorded.authorityOwnerGeneration()
+                                            <= written.authorityOwnerGeneration())
+                        execution.confirmed = written;
                     return null;
                 });
     }
 
     private static final class Preservation {
         final Execution execution;
-        final ZLinkAuthoritySnapshot authority;
         final CompletableFuture<Void> resumed = new CompletableFuture<>();
 
         Preservation(Execution execution) {
             this.execution = execution;
-            authority = execution.confirmed;
         }
     }
 
@@ -1581,49 +1602,24 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             CompletableFuture<Void> completion) {
         var descriptors =
                 new HashMap<String, CompletionStage<Map<RoutingId, ZLinkMeshNodeDescriptor>>>();
-        if (sameToken) {
-            for (Preservation record : pending) {
-                if (record.authority == null) continue;
-                String mesh = record.authority.allocation().descriptor().meshName();
-                descriptors.computeIfAbsent(
-                        mesh,
-                        ignored ->
-                                withinDeadline(
-                                                () ->
-                                                        ZLinkStoreLocationResolvers.listMeshNodes(
-                                                                locationStore(), mesh),
-                                                saturatingAdd(
-                                                        monotonicNow.getAsLong(),
-                                                        ownerLeaseRenewTimeout.toNanos()))
-                                        .thenApply(
-                                                nodes -> {
-                                                    var byRid =
-                                                            new HashMap<
-                                                                    RoutingId,
-                                                                    ZLinkMeshNodeDescriptor>();
-                                                    for (var node : nodes)
-                                                        byRid.put(node.rid(), node);
-                                                    return byRid;
-                                                }));
-            }
-        }
         var attempts = new ArrayList<CompletableFuture<Void>>();
         for (Preservation record : pending) {
             CompletionStage<Void> descriptor = publication;
             CompletionStage<Void> submitted = CompletableFuture.completedFuture(null);
-            if (!sameToken && record.authority != null) {
+            var preserved = record.execution.confirmed;
+            if (!sameToken && preserved != null) {
                 DescriptorPublication own =
-                        episode.descriptors.get(record.authority.allocation().descriptor());
+                        episode.descriptors.get(preserved.allocation().descriptor());
                 if (own != null) {
                     descriptor = own.confirmed();
                     submitted = own.submitted();
                 }
             }
-            if (sameToken && record.authority != null) {
-                var preserved = record.authority;
+            if (sameToken && preserved != null) {
+                String mesh = preserved.allocation().descriptor().meshName();
                 descriptor =
                         descriptors
-                                .get(preserved.allocation().descriptor().meshName())
+                                .computeIfAbsent(mesh, this::readRecoveredDescriptors)
                                 .thenAccept(
                                         nodes -> {
                                             var node =
@@ -1684,6 +1680,19 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         (ignored, failure) -> {
                             if (failure == null) completion.complete(null);
                             else completion.completeExceptionally(unwrap(failure));
+                        });
+    }
+
+    private CompletionStage<Map<RoutingId, ZLinkMeshNodeDescriptor>> readRecoveredDescriptors(
+            String mesh) {
+        return withinDeadline(
+                        () -> ZLinkStoreLocationResolvers.listMeshNodes(locationStore(), mesh),
+                        saturatingAdd(monotonicNow.getAsLong(), ownerLeaseRenewTimeout.toNanos()))
+                .thenApply(
+                        nodes -> {
+                            var byRid = new HashMap<RoutingId, ZLinkMeshNodeDescriptor>();
+                            for (var node : nodes) byRid.put(node.rid(), node);
+                            return byRid;
                         });
     }
 
@@ -1766,6 +1775,18 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             ZLinkAuthoritySnapshot snapshot,
             Throwable failure,
             CompletableFuture<Void> completion) {
+        // §5.1: an object that began to close or relocate during the outage follows its own
+        // lifecycle, like one that had begun before it. Recovery neither discards nor confirms it.
+        boolean unchangedReady = failure == null && snapshot != null && snapshot.steadyReady();
+        if (owner.equals(episode.token)
+                && !unchangedReady
+                && !record.execution.steady.getAsBoolean())
+            return () ->
+                    finishRecoveredRecord(episode, record, null, owner)
+                            .whenComplete(
+                                    (done, terminal) ->
+                                            completeExecution(
+                                                    record.execution, completion, terminal));
         if (failure != null && !unconfirmedRecovery(failure)) record.execution.discardCore();
         Supplier<CompletionStage<Void>> continuation =
                 () -> cleanupDiscardedExecution(record.execution, owner);
@@ -1855,8 +1876,6 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                     && !cutoffReached(episode)
                                                     && !record.execution.discarded()
                                                     && !record.resumed.isCompletedExceptionally()) {
-                                                if (snapshot != null)
-                                                    record.execution.confirmed = snapshot;
                                                 episode.records.remove(record.execution, record);
                                                 if (!executionOpen && ownerAdmissionRevoked) {
                                                     setExecutionOpenCore(
@@ -1890,38 +1909,104 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private CompletionStage<ZLinkAuthoritySnapshot> recoverAuthority(
             StoreOutage episode, Preservation record, ZLinkLocationOwnerToken owner) {
         if (record.execution.key == null) return CompletableFuture.completedFuture(null);
-        ZLinkAuthoritySnapshot preserved = record.authority;
-        if (preserved == null)
-            return CompletableFuture.failedFuture(
-                    new RecoveryRejectedException("No confirmed authority before the outage"));
-        ZLinkAuthorityPut put = ZLinkAuthorityPut.preserve(preserved, owner);
         long deadline = saturatingAdd(monotonicNow.getAsLong(), ownerLeaseRenewTimeout.toNanos());
         return CompletableFuture.completedFuture(null)
                 .thenCompose(
                         ignored ->
-                                withinDeadline(
+                                owner.equals(episode.token)
+                                        ? confirmRetained(
+                                                record.execution,
+                                                owner,
+                                                null,
+                                                record.execution.confirmed,
+                                                deadline)
+                                        : preserveRetained(episode, record, owner, deadline))
+                .exceptionallyCompose(
+                        failure -> {
+                            Throwable error = unwrap(failure);
+                            return CompletableFuture.failedFuture(
+                                    error instanceof RecoveryRejectedException
+                                            ? error
+                                            : new RecoveryUnconfirmedException(error));
+                        });
+    }
+
+    /**
+     * Confirms, under the same token, that the Store still holds the content this host recorded.
+     * The Store can apply an own write before its result is recorded. A difference is therefore
+     * final only when reading the Store and then the record once more shows neither changed.
+     */
+    private CompletionStage<ZLinkAuthoritySnapshot> confirmRetained(
+            Execution execution,
+            ZLinkLocationOwnerToken owner,
+            ZLinkAuthorityReadResult previous,
+            ZLinkAuthoritySnapshot before,
+            long deadline) {
+        return withinDeadline(() -> locationStore().read(execution.key, () -> false), deadline)
+                .thenCompose(
+                        read ->
+                                stateLane.runAsync(
                                         () ->
-                                                locationStore()
-                                                        .read(record.execution.key, () -> false),
-                                        deadline))
+                                                compareRetainedCore(
+                                                        execution, owner, previous, before, read,
+                                                        deadline)))
+                .thenCompose(Supplier::get);
+    }
+
+    private Supplier<CompletionStage<ZLinkAuthoritySnapshot>> compareRetainedCore(
+            Execution execution,
+            ZLinkLocationOwnerToken owner,
+            ZLinkAuthorityReadResult previous,
+            ZLinkAuthoritySnapshot before,
+            ZLinkAuthorityReadResult read,
+            long deadline) {
+        // The relocation flow settles a running relocation; recovery neither opens nor discards it.
+        if (read instanceof ZLinkAuthoritySnapshot stored
+                && stored.relocationUndecided(execution.relocating))
+            throw new RecoveryUnconfirmedException(
+                    new IllegalStateException("Relocation is undecided"));
+        ZLinkAuthoritySnapshot recorded = execution.confirmed;
+        if (recorded != null
+                && read instanceof ZLinkAuthoritySnapshot current
+                && current.ownerLeaseGeneration() == owner.leaseGeneration()
+                && recorded.sameContent(current)) {
+            // A write recorded while the Store was being read is at least as new as the read.
+            if (recorded == before) execution.confirmed = current;
+            return () -> CompletableFuture.completedFuture(current);
+        }
+        if (recorded == before && sameStoreVersion(previous, read))
+            throw new RecoveryRejectedException("Preserved authority changed");
+        return () -> confirmRetained(execution, owner, read, recorded, deadline);
+    }
+
+    private static boolean sameStoreVersion(
+            ZLinkAuthorityReadResult previous, ZLinkAuthorityReadResult read) {
+        if (previous instanceof ZLinkAuthoritySnapshot before)
+            return read instanceof ZLinkAuthoritySnapshot current
+                    && before.storeVersion().equals(current.storeVersion());
+        return previous != null && !(read instanceof ZLinkAuthoritySnapshot);
+    }
+
+    /** Replaces an expired token on the exact authority version that this host recorded. */
+    private CompletionStage<ZLinkAuthoritySnapshot> preserveRetained(
+            StoreOutage episode,
+            Preservation record,
+            ZLinkLocationOwnerToken owner,
+            long deadline) {
+        return withinDeadline(
+                        () -> locationStore().read(record.execution.key, () -> false), deadline)
                 .thenCompose(
                         read -> {
-                            if (!(read instanceof ZLinkAuthoritySnapshot current)
+                            ZLinkAuthoritySnapshot preserved = record.execution.confirmed;
+                            if (preserved == null
+                                    || !(read instanceof ZLinkAuthoritySnapshot current)
                                     || !preserved.sameIncarnation(current)
                                     || !preserved.allocation().equals(current.allocation())
                                     || !current.steadyReady())
                                 return CompletableFuture.failedFuture(
                                         new RecoveryRejectedException(
                                                 "Preserved authority changed"));
-                            if (owner.equals(episode.token)) {
-                                if (!preserved.storeVersion().equals(current.storeVersion())
-                                        || current.ownerLeaseGeneration()
-                                                != owner.leaseGeneration())
-                                    return CompletableFuture.failedFuture(
-                                            new RecoveryRejectedException(
-                                                    "Preserved authority fence changed"));
-                                return CompletableFuture.completedFuture(current);
-                            }
+                            ZLinkAuthorityPut put = ZLinkAuthorityPut.preserve(preserved, owner);
                             // §10: exact intended bytes confirm a previous indeterminate Preserve.
                             if (matchesRecovery(preserved, current, owner, put))
                                 return CompletableFuture.completedFuture(current);
@@ -1963,10 +2048,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                                     instanceof
                                                                     ZLinkAuthorityStored stored
                                                             ? CompletableFuture.completedFuture(
-                                                                    snapshot(
-                                                                            stored,
-                                                                            preserved
-                                                                                    .decodedAuthority()))
+                                                                    stored.snapshot(
+                                                                            record.execution.key))
                                                             : CompletableFuture
                                                                     .<ZLinkAuthoritySnapshot>
                                                                             failedFuture(
@@ -2012,14 +2095,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                             })
                                     .thenCompose(Function.identity());
                         })
-                .exceptionallyCompose(
-                        failure -> {
-                            Throwable error = unwrap(failure);
-                            return CompletableFuture.failedFuture(
-                                    error instanceof RecoveryRejectedException
-                                            ? error
-                                            : new RecoveryUnconfirmedException(error));
-                        });
+                .thenCompose(
+                        written ->
+                                recordAuthorityWrite(record.execution.key, () -> written)
+                                        .thenApply(ignored -> written));
     }
 
     private static boolean matchesRecovery(
@@ -2148,23 +2227,6 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         return error instanceof TimeoutException
                 || error instanceof CancellationException
                 || error instanceof RecoveryUnconfirmedException;
-    }
-
-    private static ZLinkAuthoritySnapshot snapshot(
-            ZLinkAuthorityStored stored, ZLinkAuthoritySnapshot.DecodedAuthority decoded) {
-        return new ZLinkAuthoritySnapshot(
-                stored.storeVersion(),
-                stored.payload(),
-                stored.objectGeneration(),
-                stored.authorityOwnerGeneration(),
-                stored.ownerId(),
-                stored.ownerLeaseGeneration(),
-                stored.allocation(),
-                Optional.empty(),
-                stored.storeNow(),
-                null,
-                0,
-                decoded);
     }
 
     private static final class RecoveryUnconfirmedException extends RuntimeException {

@@ -257,6 +257,31 @@ final class ZLinkP4RuntimeRecoveryTest {
             return read(key);
         }
 
+        byte[] closing(String id) {
+            return new ZLinkServiceAuthorityPayloadCodec()
+                    .encodeUser(
+                            ZLinkServiceAuthorityPayloadCodec.State.CLOSING,
+                            "room",
+                            id,
+                            owner.ownerId(),
+                            owner.leaseGeneration(),
+                            node.meshName(),
+                            node.rid(),
+                            1);
+        }
+
+        /** Writes past the runtime, so the runtime does not record it. */
+        void rewrite(String key, byte[] payload) {
+            assertInstanceOf(
+                    ZLinkAuthorityStored.class,
+                    await(
+                            repository.compareExchange(
+                                    key,
+                                    new ZLinkAuthorityExpectFound(read(key).storeVersion()),
+                                    new ZLinkAuthorityPut(payload),
+                                    () -> false)));
+        }
+
         ZLinkAuthorityWriteResult preserve(String key, ZLinkAuthoritySnapshot before) {
             return await(
                     repository.compareExchange(
@@ -938,14 +963,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                         await(f.f.repository.removeMeshNode(f.f.node, f.f.owner));
                         f.f.publish(2);
                     } else {
-                        var key = ZLinkAuthorityKeyCodec.spot("a");
-                        var original = f.f.read(key);
-                        await(
-                                f.f.repository.compareExchange(
-                                        key,
-                                        new ZLinkAuthorityExpectFound(original.storeVersion()),
-                                        new ZLinkAuthorityPut(original.payload()),
-                                        () -> false));
+                        f.f.rewrite(ZLinkAuthorityKeyCodec.spot("a"), f.f.closing("a"));
                     }
                     f.outage();
                     await(f.runtime.renewOwnerLeaseOnce());
@@ -954,6 +972,256 @@ final class ZLinkP4RuntimeRecoveryTest {
                     assertEquals(1, disposed.get());
                     assertEquals(0, applied.get());
                 }
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void sameTokenAcceptsANewVersionOfTheSameContentAndRemembersIt() {
+        for (boolean provider : new boolean[] {false, true}) {
+            try (var f = new RuntimeFixture(provider)) {
+                var disposed = new java.util.concurrent.atomic.AtomicInteger();
+                var applied = new java.util.concurrent.atomic.AtomicInteger();
+                var execution = f.bind("a", disposed, applied);
+                var key = ZLinkAuthorityKeyCodec.spot("a");
+                f.f.rewrite(key, f.f.read(key).payload());
+                f.outage();
+                assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
+                assertEquals(1, applied.get());
+                execution.check(true);
+                // The next token replacement compares the version that this recovery read.
+                f.outage();
+                f.at(35, 1000);
+                assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
+                assertEquals(2, applied.get());
+                assertEquals(0, disposed.get());
+                execution.check(true);
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void sameTokenReadsAgainWhenAnOwnWriteReachedTheStoreBeforeItsRecord() {
+        for (boolean provider : new boolean[] {false, true}) {
+            try (var f = new RuntimeFixture(provider)) {
+                var disposed = new java.util.concurrent.atomic.AtomicInteger();
+                var applied = new java.util.concurrent.atomic.AtomicInteger();
+                f.bind("a", disposed, applied);
+                var key = ZLinkAuthorityKeyCodec.spot("a");
+                f.f.rewrite(key, f.f.closing("a"));
+                var written = f.f.read(key);
+                f.outage();
+                var first = new CompletableFuture<ZLinkAuthorityReadResult>();
+                var second = new CompletableFuture<ZLinkAuthorityReadResult>();
+                f.heldReads.put(key, first);
+                int reads = f.reads;
+                var recovery = f.runtime.renewOwnerLeaseOnce();
+                f.awaitReads(reads + 1);
+                f.heldReads.put(key, second);
+                first.complete(written);
+                f.awaitReads(reads + 2);
+                // The Store already holds the write; its writer records it only now.
+                await(f.runtime.recordAuthorityWrite(key, () -> written));
+                second.complete(written);
+                assertTrue(await(recovery));
+                assertEquals(reads + 2, f.reads);
+                assertEquals(0, disposed.get());
+                assertEquals(1, applied.get());
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void sameTokenDoesNotReopenWhileARelocationIsUndecided() {
+        for (boolean provider : new boolean[] {false, true}) {
+            for (boolean captured : new boolean[] {false, true}) {
+                try (var f = new RuntimeFixture(provider)) {
+                    var disposed = new java.util.concurrent.atomic.AtomicInteger();
+                    var applied = new java.util.concurrent.atomic.AtomicInteger();
+                    var execution = f.bind("a", disposed, applied);
+                    var key = ZLinkAuthorityKeyCodec.spot("a");
+                    var ready = f.f.read(key);
+                    var coordinator = new ZLinkAggregateRelocationCoordinator(f.f.repository);
+                    var participant =
+                            new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                                    key,
+                                    ready.objectGeneration(),
+                                    ready.authorityOwnerGeneration());
+                    var fence = new ZLinkAggregateFence(UUID.randomUUID(), 1);
+                    await(
+                            coordinator.prepareSource(
+                                    List.of(participant),
+                                    key,
+                                    fence,
+                                    1,
+                                    ZLinkAuthoritySnapshot::payload,
+                                    () -> false));
+                    if (captured)
+                        await(
+                                coordinator.captureSource(
+                                        List.of(participant), key, fence, 1, () -> false));
+                    f.outage();
+                    await(f.runtime.renewOwnerLeaseOnce());
+                    assertEquals(0, applied.get());
+                    assertEquals(0, disposed.get());
+                    assertThrows(ZLinkFrameworkException.class, () -> execution.check(true));
+
+                    // An aborted marker reads as no marker (§3.4), so the source reopens.
+                    await(
+                            coordinator.abortSourceProgress(
+                                    participant,
+                                    fence.aggregateId(),
+                                    ready.ownerId(),
+                                    ready.ownerLeaseGeneration(),
+                                    () -> false));
+                    assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
+                    assertEquals(1, applied.get());
+                    assertEquals(0, disposed.get());
+                    execution.check(true);
+                }
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void sameTokenJudgesAPreparedMemberByItsAggregateAndItsOwnRelocation() {
+        for (boolean provider : new boolean[] {false, true}) {
+            for (String running : new String[] {"aggregate", "own relocation", "nothing"}) {
+                try (var f = new RuntimeFixture(provider)) {
+                    var disposed = new java.util.concurrent.atomic.AtomicInteger();
+                    var applied = new java.util.concurrent.atomic.AtomicInteger();
+                    var relocating =
+                            new java.util.concurrent.atomic.AtomicBoolean(
+                                    running.equals("own relocation"));
+                    var key = ZLinkAuthorityKeyCodec.actor("member");
+                    var ready = f.f.actor("member", "room", f.f.spot("room").objectGeneration());
+                    var execution =
+                            f.runtime.executionAsync(
+                                    () -> key,
+                                    () -> true,
+                                    relocating::get,
+                                    snapshot -> {
+                                        applied.incrementAndGet();
+                                        return CompletableFuture.completedFuture(null);
+                                    },
+                                    () -> null,
+                                    () -> {
+                                        disposed.incrementAndGet();
+                                        return CompletableFuture.completedFuture(null);
+                                    });
+                    await(execution.ready());
+                    var relocation = prepared(f.f, key, ready);
+                    f.heldReads.put(
+                            key,
+                            CompletableFuture.completedFuture(
+                                    marked(
+                                            ready,
+                                            relocation,
+                                            running.equals("aggregate") ? 1 : 0)));
+                    f.outage();
+                    await(f.runtime.renewOwnerLeaseOnce());
+                    assertEquals(0, disposed.get(), running);
+                    if (running.equals("nothing")) {
+                        assertEquals(1, applied.get());
+                        execution.check(true);
+                        continue;
+                    }
+                    assertEquals(0, applied.get(), running);
+                    assertThrows(ZLinkFrameworkException.class, () -> execution.check(true));
+
+                    // The abort ends: no open aggregate and no own relocation, Prepared remains.
+                    relocating.set(false);
+                    f.heldReads.put(
+                            key, CompletableFuture.completedFuture(marked(ready, relocation, 0)));
+                    assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
+                    assertEquals(1, applied.get(), running);
+                    assertEquals(0, disposed.get(), running);
+                    execution.check(true);
+                }
+            }
+        }
+    }
+
+    private static ZLinkAuthorityRelocation prepared(
+            Fixture f, String key, ZLinkAuthoritySnapshot ready) {
+        var preparing =
+                await(
+                        new ZLinkAggregateRelocationCoordinator(f.repository)
+                                .prepareSource(
+                                        List.of(
+                                                new ZLinkAggregateRelocationCoordinator
+                                                        .ExpectedParticipant(
+                                                        key,
+                                                        ready.objectGeneration(),
+                                                        ready.authorityOwnerGeneration())),
+                                        key,
+                                        new ZLinkAggregateFence(UUID.randomUUID(), 1),
+                                        1,
+                                        ZLinkAuthoritySnapshot::payload,
+                                        () -> false));
+        var json = preparing.relocation().json();
+        var target = (com.fasterxml.jackson.databind.node.ObjectNode) json.get("source").deepCopy();
+        target.put("attemptGeneration", "1");
+        json.set("target", target);
+        json.put("phase", "prepared");
+        return new ZLinkAuthorityRelocation(json);
+    }
+
+    /** What a read reports for a row that carries {@code relocation}. */
+    private static ZLinkAuthorityReadResult marked(
+            ZLinkAuthoritySnapshot ready,
+            ZLinkAuthorityRelocation relocation,
+            long aggregateGeneration) {
+        return new ZLinkAuthoritySnapshot(
+                ready.storeVersion() + "-marked",
+                ready.payload(),
+                ready.objectGeneration(),
+                ready.authorityOwnerGeneration(),
+                ready.ownerId(),
+                ready.ownerLeaseGeneration(),
+                ready.allocation(),
+                Optional.empty(),
+                ready.storeNow(),
+                relocation,
+                aggregateGeneration,
+                ready.decodedAuthority());
+    }
+
+    @org.junit.jupiter.api.Test
+    void anOwnWriteIsRecordedOnlyForTheSameIncarnationAndOwner() {
+        for (boolean provider : new boolean[] {false, true}) {
+            try (var f = new RuntimeFixture(provider)) {
+                var disposed = new java.util.concurrent.atomic.AtomicInteger();
+                var applied = new java.util.concurrent.atomic.AtomicInteger();
+                f.bind("a", disposed, applied);
+                var key = ZLinkAuthorityKeyCodec.spot("a");
+                var ready = f.f.read(key);
+                for (long[] generations :
+                        new long[][] {
+                            {ready.objectGeneration() + 1, ready.authorityOwnerGeneration()},
+                            {ready.objectGeneration(), ready.authorityOwnerGeneration() - 1}
+                        })
+                    await(
+                            f.runtime.recordAuthorityWrite(
+                                    key,
+                                    () ->
+                                            new ZLinkAuthoritySnapshot(
+                                                    "other",
+                                                    ready.payload(),
+                                                    generations[0],
+                                                    generations[1],
+                                                    ready.ownerId(),
+                                                    ready.ownerLeaseGeneration(),
+                                                    ready.allocation(),
+                                                    Optional.empty(),
+                                                    ready.storeNow(),
+                                                    null,
+                                                    0,
+                                                    ready.decodedAuthority())));
+                f.outage();
+                assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
+                assertEquals(1, applied.get());
+                assertEquals(0, disposed.get());
             }
         }
     }
