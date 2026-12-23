@@ -87,7 +87,6 @@ export interface ZLinkFanoutConnectionCallbacks {
 interface ClientServerEndpointPeerState {
   routingId?: string;
   weight: number;
-  ready: boolean;
   connectionId?: bigint;
   closedConnectionId?: bigint;
   hasObservedWeight: boolean;
@@ -421,6 +420,9 @@ export class ZLinkChannelSocketRegistry {
     };
     this.clientServerIdentities.set(channelName, identity);
     router.setRoutingId(identity.serverRid);
+    // A Client that switches endpoints reconnects with the same RID before this ROUTER
+    // has closed the old pipe. Rejecting that pipe would end the requests already sent on it.
+    router.handover = true;
     const publicWeight = channel.server.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
     this.clientServerPublicWeights.set(channelName, publicWeight);
     router.peerWeight = this.isClientServerServerAcceptingWork(channelName) ? publicWeight : 0;
@@ -828,7 +830,6 @@ export class ZLinkChannelSocketRegistry {
       if (peer === undefined) {
         peer = {
           weight: ZLINK_DEFAULT_PUBLIC_WEIGHT,
-          ready: true,
           hasObservedWeight: false
         };
         clientChannel.peersByEndpoint.set(endpoint, peer);
@@ -849,7 +850,6 @@ export class ZLinkChannelSocketRegistry {
         const prev = clientChannel.peersByRid.get(peer.routingId);
         if (prev?.endpoint === endpoint) clientChannel.peersByRid.delete(peer.routingId);
       }
-      peer.ready = true;
       if (event.connectionId !== undefined) {
         peer.connectionId = event.connectionId;
       }
@@ -874,7 +874,6 @@ export class ZLinkChannelSocketRegistry {
         peer = {
           routingId,
           weight,
-          ready: false,
           connectionId: event.connectionId,
           hasObservedWeight: true
         };
@@ -925,7 +924,6 @@ export class ZLinkChannelSocketRegistry {
           if (event.connectionId !== undefined) {
             peer.connectionId = event.connectionId;
           }
-          peer.ready = false;
           peer.hasObservedWeight = false;
           peer.weight = ZLINK_DEFAULT_PUBLIC_WEIGHT;
           this.notifyClientServerTopology(clientChannel.channelName);
@@ -1046,6 +1044,11 @@ export class ZLinkChannelSocketRegistry {
         // whose RID has never been observed; never place an endpoint in nodeRid.
         if (rid === undefined || rid.length === 0) continue;
 
+        // Spec 05-transport-liveness.ko.md §5: ready means Core finished connecting this
+        // endpoint. Core keeps that answer per connect registration; monitor events only
+        // supply the RID and weight, because a late event can belong to a removed endpoint.
+        const attemptState = attemptStates.get(endpoint);
+        const connected = attemptState === CONNECTION_ATTEMPT_STATE_CONNECTED;
         let state: ClientServerTargetProjection['state'];
         if (
           autoDesc !== undefined &&
@@ -1054,21 +1057,17 @@ export class ZLinkChannelSocketRegistry {
             autoDesc.state === ZLinkFrameworkRuntimeState.Relocated)
         ) {
           state = 'retiring';
-        } else if (peer?.ready === true) {
+        } else if (connected) {
           state = 'serving';
         } else {
-          const attemptState = attemptStates.get(endpoint);
           state =
-            attemptState === CONNECTION_ATTEMPT_STATE_CONNECTING ||
-            attemptState === CONNECTION_ATTEMPT_STATE_CONNECTED
-              ? 'preparing'
-              : 'disconnected';
+            attemptState === CONNECTION_ATTEMPT_STATE_CONNECTING ? 'preparing' : 'disconnected';
         }
 
         const weight =
           peer?.hasObservedWeight === true
             ? peer.weight
-            : peer?.ready === true
+            : connected
               ? ZLINK_DEFAULT_PUBLIC_WEIGHT
               : (autoDesc?.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT);
 

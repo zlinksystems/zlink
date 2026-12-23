@@ -700,6 +700,8 @@ export interface ZLinkBackendRouterSocket extends ZLinkBackendConnectableSocket 
   setReceiveFlowState(state: ReceiveFlowState): void;
   /** Enables the native probe handshake for manually configured routes. */
   setProbe(enabled: boolean): void;
+  /** A reconnect with the same peer RID replaces the pipe it left behind. */
+  handover: boolean;
   peerWeight: number;
   sendHighWaterMark: number;
   receiveHighWaterMark: number;

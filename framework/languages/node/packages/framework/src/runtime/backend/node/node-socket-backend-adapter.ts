@@ -81,6 +81,7 @@ export function wrapSocket<T extends { close(): void }>(
   const socket = nativeInstance as T & {
     options?: {
       probe?: boolean;
+      handover?: boolean;
       peerWeight?: number;
       sendHwm?: number;
       recvHwm?: number;
@@ -282,6 +283,12 @@ export function wrapSocket<T extends { close(): void }>(
     },
     set tcpMaxrt(value: number) {
       requireSocketOptions(socket).tcpMaxrt = value;
+    },
+    get handover(): boolean {
+      return requireSocketOptions(socket).handover ?? false;
+    },
+    set handover(value: boolean) {
+      requireSocketOptions(socket).handover = value;
     },
     get peerWeight(): number {
       return socket.options?.peerWeight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
