@@ -3454,6 +3454,7 @@ public sealed partial class LocationRuntimeTests
     {
         internal Func<ValueTask>? AfterMembershipCommit;
         internal Func<ValueTask>? BeforeAuthorityRead;
+        internal Func<ValueTask>? AfterAuthorityRead;
         internal int DiscardedCleanupCalls;
 
         public override ValueTask<bool> CleanupDiscardedAuthorityAsync(
@@ -3544,7 +3545,10 @@ public sealed partial class LocationRuntimeTests
         {
             if (BeforeAuthorityRead is { } before)
                 await before();
-            return await inner.ReadAuthorityAsync(key, cancellationToken);
+            var result = await inner.ReadAuthorityAsync(key, cancellationToken);
+            if (AfterAuthorityRead is { } after)
+                await after();
+            return result;
         }
 
         public override async ValueTask<ZLinkAuthorityCompareExchangeResult> CompareExchangeAuthorityAsync(

@@ -1400,7 +1400,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             var actorLocations = RequireActorRelocationLocationLifecycle(
                 LocationLifecycle,
                 request.ActorId
-            ).ActorOwnership;
+            );
             if (
                 !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(
                     publishedFound.Snapshot.Payload.Span,
@@ -1671,7 +1671,7 @@ internal sealed partial class ZLinkFrameworkRuntime
 
             async ValueTask ReleasePublishedAsyncCore()
             {
-                var released = await new ZLinkRelocationPublicationCoordinator(
+                await new ZLinkRelocationPublicationCoordinator(
                     ErrorSink,
                     authorityStore,
                     relocationStore
@@ -1679,24 +1679,16 @@ internal sealed partial class ZLinkFrameworkRuntime
                     .ReleasePublishedAsync(
                         ZLinkActorAuthorityPayloadCodec.AuthorityKey(request.ActorId),
                         publishedReference,
+                        actorLocations,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
-                if (released is { } releasedSnapshot)
-                    await actorLocations
-                        .UpdateTrackedSnapshotAsync(request.ActorId, releasedSnapshot)
-                        .ConfigureAwait(false);
             }
 
-            async ValueTask NormalizeSteadyAsync()
-            {
-                var steady = await replayCoordinator!
+            async ValueTask NormalizeSteadyAsync() =>
+                await replayCoordinator!
                     .NormalizeSteadyAsync(replayIdentity!, replayOwner, cancellationToken)
                     .ConfigureAwait(false);
-                await actorLocations
-                    .UpdateTrackedSnapshotAsync(request.ActorId, steady)
-                    .ConfigureAwait(false);
-            }
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"handoff_completion actor={request.ActorId} id={request.HandoffId} frames={request.Frames.Count}"
             );
@@ -1737,6 +1729,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkActorRuntimeState actorState,
         string meshName,
         string handoffId,
+        ZLinkAuthoritySnapshot authority,
         CancellationToken cancellationToken
     )
     {
@@ -1754,8 +1747,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                     actorState.ActorId,
                     actorType,
                     nativeActor.ToNative(meshName),
-                    _ => DeactivateActorOnOwnershipLossAsync(actorState),
-                    cancellationToken
+                    authority,
+                    _ => DeactivateActorOnOwnershipLossAsync(actorState)
                 )
                 .ConfigureAwait(false);
         await FinishRelocationSessionRouteAsync(actorState, handoffId, cancellationToken)
@@ -3974,6 +3967,11 @@ internal sealed partial class ZLinkFrameworkRuntime
         _actorSessionManager.DeactivateActorOnOwnershipLossAsync(state);
 
     internal ZLinkLocationLifecycle? LocationLifecycle => _locationLifecycle;
+
+    internal ValueTask RecordAuthorityWriteAsync(
+        ZLinkAuthorityKey key,
+        ZLinkAuthoritySnapshot stored
+    ) => LocationLifecycle?.RecordAuthorityWriteAsync(key, stored) ?? ValueTask.CompletedTask;
 
     internal ZLinkSessionBindingEntry[] BindSessionActor(
         string actorId,

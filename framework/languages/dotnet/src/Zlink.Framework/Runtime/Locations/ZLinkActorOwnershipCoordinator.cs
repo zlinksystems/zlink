@@ -275,10 +275,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         Func<CancellationToken, ValueTask>? deactivate
     )
     {
-        if (
-            await IsAdoptedAsync(actorId, actorType, actorRef, snapshot.AuthorityOwnerGeneration)
-                .ConfigureAwait(false)
-        )
+        if (await IsAdoptedAsync(actorId, actorType, actorRef, snapshot).ConfigureAwait(false))
             return;
 
         if (
@@ -335,7 +332,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         ZLinkActorId actorId,
         string actorType,
         ActorRef actorRef,
-        ulong authorityOwnerGeneration
+        ZLinkAuthoritySnapshot snapshot
     ) =>
         _lane.RunAsync(() =>
         {
@@ -343,13 +340,15 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                 TrackedIncarnationOnLane(
                     actorId,
                     actorRef.ObjectGeneration,
-                    authorityOwnerGeneration
+                    snapshot.AuthorityOwnerGeneration
                 )
                 is not { } tracked
             )
                 return false;
+            // The caller goes on to serve the Actor, so a record of a later stay refuses it.
             if (
-                tracked.Payload.NodeRid != actorRef.NodeRid
+                !tracked.Snapshot.HasSameOwnership(snapshot)
+                || tracked.Payload.NodeRid != actorRef.NodeRid
                 || !string.Equals(tracked.Payload.StableType, actorType, StringComparison.Ordinal)
             )
                 throw AlreadyTracked(actorId);
@@ -891,7 +890,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         {
             if (
                 TrackOnLane(actorId, snapshot, payload, deactivate) is not { } tracked
-                || tracked.Snapshot.AuthorityOwnerGeneration != snapshot.AuthorityOwnerGeneration
+                || !tracked.Snapshot.HasSameOwnership(snapshot)
             )
                 return;
             tracked.Snapshot = snapshot;
@@ -1987,17 +1986,6 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         return ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(payload.Span, out phase);
     }
 
-    internal ValueTask CaptureRecoveryAuthoritiesAsync(ZLinkStoreOutageEpisode episode) =>
-        _lane.RunAsync(() =>
-        {
-            foreach (var actor in episode.Executions.OfType<ZLinkActorRuntimeState>())
-                if (
-                    _actors.TryGetValue(actor.RuntimeActorId, out var tracked)
-                    && actor.NativeActorRef?.Generation == tracked.Snapshot.ObjectGeneration
-                )
-                    tracked.PreservedSnapshot = tracked.Snapshot;
-        });
-
     internal ValueTask<ZLinkAuthoritySnapshot?> ReadPreservedAuthorityAsync(
         ZLinkActorRuntimeState actor
     )
@@ -2006,7 +1994,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         return _lane.RunAsync(() =>
             _actors.TryGetValue(actor.RuntimeActorId, out var tracked)
             && generation == tracked.Snapshot.ObjectGeneration
-                ? tracked.PreservedSnapshot ?? tracked.Snapshot
+                ? tracked.Snapshot
                 : null
         );
     }
@@ -2025,6 +2013,90 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                 _actors.Remove(actor.RuntimeActorId);
         });
 
+    /// <summary>
+    /// Writes an Actor authority and records the stored snapshot as one step of the Actor's write
+    /// gate. Relocation normalization runs after dispatch opens, so a membership write of the same
+    /// row can otherwise be recorded between that write and its record.
+    /// </summary>
+    internal ValueTask<ZLinkAuthorityCompareExchangeResult> CompareExchangeAuthorityAsync(
+        IZLinkLocationRepository store,
+        ZLinkAuthorityKey key,
+        string expectedStoreVersion,
+        ZLinkAuthorityMutation mutation,
+        CancellationToken cancellationToken
+    ) =>
+        RecordInWriteGateAsync(
+            key,
+            () =>
+                store.CompareExchangeAuthorityAsync(
+                    key,
+                    expectedStoreVersion,
+                    mutation,
+                    cancellationToken
+                ),
+            static result => (result as ZLinkAuthorityCompareExchangeResult.Stored)?.Snapshot,
+            cancellationToken
+        );
+
+    /// <summary>
+    /// Reads back a write whose reply was lost, under the same gate, so the recorded snapshot is
+    /// the latest write of this host.
+    /// </summary>
+    internal ValueTask<ZLinkAuthorityReadResult> ReadBackAuthorityAsync(
+        IZLinkLocationRepository store,
+        ZLinkAuthorityKey key,
+        CancellationToken cancellationToken
+    ) =>
+        RecordInWriteGateAsync(
+            key,
+            () => store.ReadAuthorityAsync(key, cancellationToken),
+            static result => (result as ZLinkAuthorityReadResult.Found)?.Snapshot,
+            cancellationToken
+        );
+
+    private async ValueTask<TResult> RecordInWriteGateAsync<TResult>(
+        ZLinkAuthorityKey key,
+        Func<ValueTask<TResult>> operation,
+        Func<TResult, ZLinkAuthoritySnapshot?> recorded,
+        CancellationToken cancellationToken
+    )
+    {
+        var actorId = ZLinkActorId.FromBoundary(
+            ZLinkAuthorityKeyCodec.DecodeActor(key),
+            nameof(key)
+        );
+        var tracked = await _lane
+            .RunAsync(() =>
+            {
+                if (_actors.TryGetValue(actorId, out var current))
+                    _activeWrites++;
+                return current;
+            })
+            .ConfigureAwait(false);
+        // Without a record nothing comes back to the lane.
+        if (tracked is null)
+            return await operation().ConfigureAwait(false);
+        try
+        {
+            await tracked.WriteGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var result = await operation().ConfigureAwait(false);
+                if (recorded(result) is { } snapshot)
+                    await UpdateTrackedSnapshotAsync(actorId, snapshot).ConfigureAwait(false);
+                return result;
+            }
+            finally
+            {
+                tracked.WriteGate.Release();
+            }
+        }
+        finally
+        {
+            await EndWriteAsync().ConfigureAwait(false);
+        }
+    }
+
     internal ValueTask UpdateTrackedSnapshotAsync(
         ZLinkActorId actorId,
         ZLinkAuthoritySnapshot snapshot
@@ -2033,8 +2105,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         {
             if (
                 _actors.TryGetValue(actorId, out var tracked)
-                && tracked.Snapshot.ObjectGeneration == snapshot.ObjectGeneration
-                && tracked.Snapshot.AuthorityOwnerGeneration <= snapshot.AuthorityOwnerGeneration
+                && tracked.Snapshot.HasSameOwnership(snapshot)
             )
             {
                 tracked.Snapshot = snapshot;
@@ -2084,7 +2155,6 @@ internal sealed class ZLinkActorOwnershipCoordinator(
     )
     {
         public ZLinkAuthoritySnapshot Snapshot { get; set; } = snapshot;
-        public ZLinkAuthoritySnapshot? PreservedSnapshot { get; set; }
 
         public ZLinkActorAuthorityPayload Payload { get; set; } = payload;
 
