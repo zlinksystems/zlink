@@ -197,6 +197,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   private leaseOperationStartedAtMs = 0;
   private ownerToken?: ZLinkLocationOwnerToken;
   private lastOwnerToken?: ZLinkLocationOwnerToken;
+  private previousLeaseGeneration?: bigint;
   private ownerLeaseDeadlineMs?: number;
   private lastSuccessfulLease?: {
     readonly startedAtMs: number;
@@ -486,6 +487,14 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
 
   get currentOwnerToken(): ZLinkLocationOwnerToken | undefined {
     return this.ownerToken;
+  }
+
+  /**
+   * The lease generation this host held right before its current token, while the current lease is
+   * valid. A Session owner still accepts it from the Actor owner (Session-Actor binding §5).
+   */
+  get previousOwnerLeaseGeneration(): bigint | undefined {
+    return this.ownerLeaseUsable ? this.previousLeaseGeneration : undefined;
   }
 
   /** Location runtime §5: a descriptor publication ends within the renew timeout. */
@@ -1101,6 +1110,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
         this.lastOwnerToken = claim.token;
         return false;
       }
+      this.previousLeaseGeneration = this.lastOwnerToken?.leaseGeneration;
       // While the previous token is retained, the replacement lease can only publish.
       if (this.ownerLeaseRecoveryPublication === undefined) {
         this.lastOwnerToken = undefined;

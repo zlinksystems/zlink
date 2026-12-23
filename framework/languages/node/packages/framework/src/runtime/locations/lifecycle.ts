@@ -65,6 +65,7 @@ export class ZLinkLocationLifecycle {
     invalidateSpotRoute?: (spotId: RoutingId) => void,
     observeActorAuthorityVersion?: (actorId: string, storeVersion: string) => void,
     observeSpotAuthorityVersion?: (spotId: RoutingId, storeVersion: string) => void,
+    publishSpotRoute?: (spotId: RoutingId, authority: ZLinkAuthoritySnapshot) => void,
     private readonly deleteReleasedMessage?: (
       key: ZLinkAuthorityKey,
       released: ZLinkAuthoritySnapshot
@@ -81,7 +82,8 @@ export class ZLinkLocationLifecycle {
       runtime,
       authorityStore,
       invalidateSpotRoute,
-      observeSpotAuthorityVersion
+      observeSpotAuthorityVersion,
+      publishSpotRoute
     );
     this.actorSessionRoutes = new ZLinkActorSessionRouteClaims(runtime);
     this.runtime.addOwnershipLostHandler(this.ownershipLostHandler);

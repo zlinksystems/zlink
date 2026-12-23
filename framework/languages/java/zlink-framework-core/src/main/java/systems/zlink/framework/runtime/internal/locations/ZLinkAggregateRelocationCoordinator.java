@@ -24,6 +24,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -41,6 +42,8 @@ public final class ZLinkAggregateRelocationCoordinator {
 
     final ZLinkLocationRepository authorityStore;
     private final Predicate<ZLinkLocationOwnerToken> ownerLeaseValid;
+    private final BiFunction<String, Supplier<ZLinkAuthoritySnapshot>, CompletionStage<Void>>
+            recordWrite;
 
     public ZLinkAggregateRelocationCoordinator(ZLinkLocationRepository authorityStore) {
         this(authorityStore, ignored -> false);
@@ -49,8 +52,26 @@ public final class ZLinkAggregateRelocationCoordinator {
     public ZLinkAggregateRelocationCoordinator(
             ZLinkLocationRepository authorityStore,
             Predicate<ZLinkLocationOwnerToken> ownerLeaseValid) {
+        this(
+                authorityStore,
+                ownerLeaseValid,
+                (key, written) -> CompletableFuture.completedFuture(null));
+    }
+
+    public ZLinkAggregateRelocationCoordinator(
+            ZLinkLocationRepository authorityStore,
+            Predicate<ZLinkLocationOwnerToken> ownerLeaseValid,
+            BiFunction<String, Supplier<ZLinkAuthoritySnapshot>, CompletionStage<Void>>
+                    recordWrite) {
         this.authorityStore = Objects.requireNonNull(authorityStore, "authorityStore");
         this.ownerLeaseValid = Objects.requireNonNull(ownerLeaseValid, "ownerLeaseValid");
+        this.recordWrite = Objects.requireNonNull(recordWrite, "recordWrite");
+    }
+
+    /** Passes a confirmed relocation write to the owner of the recovery record. */
+    public CompletionStage<Void> recordAuthorityWrite(
+            String key, Supplier<ZLinkAuthoritySnapshot> written) {
+        return recordWrite.apply(key, written);
     }
 
     public boolean isTargetLeaseValid(ZLinkLocationOwnerToken owner) {
@@ -224,8 +245,10 @@ public final class ZLinkAggregateRelocationCoordinator {
                         cancellation)
                 .thenCompose(
                         result -> {
-                            if (result instanceof ZLinkAuthorityStored) {
-                                return CompletableFuture.completedFuture(null);
+                            if (result instanceof ZLinkAuthorityStored stored) {
+                                return recordAuthorityWrite(
+                                        participant.authorityKey(),
+                                        () -> stored.snapshot(participant.authorityKey()));
                             }
                             return authorityStore
                                     .read(participant.authorityKey(), cancellation)
@@ -236,8 +259,9 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                             snapshot,
                                                                             participant,
                                                                             targetOwner)
-                                                            ? CompletableFuture.completedFuture(
-                                                                    null)
+                                                            ? recordAuthorityWrite(
+                                                                    participant.authorityKey(),
+                                                                    () -> snapshot)
                                                             : failed(
                                                                     new RelocationDataLostException(
                                                                             "steady authority"
@@ -1025,7 +1049,11 @@ public final class ZLinkAggregateRelocationCoordinator {
                                     relocation,
                                     snapshot.aggregateGeneration(),
                                     snapshot.decodedAuthority());
-                        });
+                        })
+                .thenCompose(
+                        written ->
+                                recordAuthorityWrite(key, () -> written)
+                                        .thenApply(ignored -> written));
     }
 
     public CompletionStage<Void> advancePublished(

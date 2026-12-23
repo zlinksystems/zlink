@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.internal.locations;
 
 import java.time.Instant;
 import java.util.Objects;
+import java.util.Optional;
 
 public record ZLinkAuthorityStored(
         String storeVersion,
@@ -19,6 +20,24 @@ public record ZLinkAuthorityStored(
         Objects.requireNonNull(ownerId, "ownerId");
         Objects.requireNonNull(allocation, "allocation");
         Objects.requireNonNull(storeNow, "storeNow");
+    }
+
+    /** The authority that this confirmed write left in the Store under {@code key}. */
+    public ZLinkAuthoritySnapshot snapshot(String key) {
+        return new ZLinkAuthoritySnapshot(
+                storeVersion,
+                payload,
+                objectGeneration,
+                authorityOwnerGeneration,
+                ownerId,
+                ownerLeaseGeneration,
+                allocation,
+                Optional.empty(),
+                storeNow,
+                null,
+                0,
+                ZLinkAuthoritySnapshot.DecodedAuthority.read(
+                        payload, allocation.objectKind(), key));
     }
 
     @Override

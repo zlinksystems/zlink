@@ -78,6 +78,7 @@ import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
+import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
@@ -274,6 +275,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     final ZLinkActorDispatchSerials dispatches;
     private volatile Function<String, CompletionStage<ZLinkActorDispatchTarget.ActivationSnapshot>>
             actorDispatchTargetResolver = actorRegistry::standaloneDispatchTarget;
+    private volatile Function<ZLinkActor, ZLinkActorDispatchTarget> currentDispatchTarget =
+            ignored -> null;
     final ZLinkActorTransferHandoff handoff = new ZLinkActorTransferHandoff();
     private final Map<String, CompletableFuture<Void>> actorCreationTails = new HashMap<>();
     private Consumer<String> actorTimerDisposer = ignored -> {};
@@ -783,6 +786,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                     resolver) {
         actorDispatchTargetResolver =
                 resolver == null ? actorRegistry::standaloneDispatchTarget : resolver;
+    }
+
+    /** Names the target of an Actor without waiting; null leaves it to the resolver. */
+    public void setCurrentDispatchTarget(Function<ZLinkActor, ZLinkActorDispatchTarget> current) {
+        currentDispatchTarget = Objects.requireNonNull(current, "current");
     }
 
     public void setCountChanged(Runnable callback) {
@@ -4133,37 +4141,68 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 return CompletableFuture.failedFuture(ex);
             }
         }
-        var ownership =
-                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
-                        .transferToQueuedJob();
-        CompletionStage<Void> submitted;
+        return enterActorQueue(target, actorId, enqueue);
+    }
+
+    /**
+     * Puts application work in the Actor queue in arrival order. The queue of a settled Actor is
+     * known, so its work enters on the calling thread; otherwise it takes its place in the Actor's
+     * arrival line.
+     */
+    private CompletionStage<Void> enterActorQueue(
+            ZLinkActorDispatchTarget target,
+            String actorId,
+            Function<ZLinkActorDispatchTarget.QueuedTurn, CompletionStage<Void>> enqueue) {
+        DefaultActorContext context = actorRegistry.currentContext(actorId);
+        if (context == null) return CompletableFuture.failedFuture(unmanagedActor(actorId));
         try {
-            submitted =
-                    prepareManagedActorDispatch(actorId, target)
-                            .thenCompose(
-                                    turn -> {
-                                        try (var ignored =
-                                                systems.zlink.framework.runtime.internal.dispatch
-                                                        .ZLinkApplicationJobContext.enterQueued(
-                                                        ownership)) {
-                                            return enqueue.apply(turn);
-                                        }
-                                    });
+            if (context.arrivals.isEmpty()) {
+                var current =
+                        target != null || context.actor() == null
+                                ? target
+                                : currentDispatchTarget.apply(context.actor());
+                var turn = dispatches.currentTurn(actorId, current, context);
+                if (turn != null) return observeQueued(enqueue.apply(turn));
+            }
         } catch (RuntimeException | Error failure) {
-            submitted = CompletableFuture.failedFuture(failure);
+            return CompletableFuture.failedFuture(failure);
         }
-        CompletableFuture<Void> closed =
-                systems.zlink.framework.runtime.internal.ZLinkCompletionBridge
-                        .newCancellationFuture();
-        systems.zlink.framework.runtime.internal.ZLinkCompletionBridge.forwardCancellation(
-                closed, submitted);
-        submitted.whenComplete(
+        ZLinkBackendActorRef sent = context.actorRef();
+        return context.arrivals.add(
+                () ->
+                        prepareManagedActorDispatch(actorId, target)
+                                .thenApply(turn -> requireSameActor(turn, sent)),
+                enqueue);
+    }
+
+    /** The caller observes accepted work but cannot take it back out of the Actor queue. */
+    private static CompletionStage<Void> observeQueued(CompletionStage<Void> queued) {
+        var observed = new CompletableFuture<Void>();
+        queued.whenComplete(
                 (done, failure) -> {
-                    if (ownership != null) ownership.close();
-                    if (failure == null) closed.complete(done);
-                    else closed.completeExceptionally(failure);
+                    if (failure == null) observed.complete(done);
+                    else observed.completeExceptionally(failure);
                 });
-        return closed;
+        return observed;
+    }
+
+    /**
+     * A lookup by id can find the next Actor with that id. Waiting work follows its own Actor, also
+     * when it left and came back, but never runs on another one.
+     */
+    private ZLinkActorDispatchTarget.QueuedTurn requireSameActor(
+            ZLinkActorDispatchTarget.QueuedTurn turn, ZLinkBackendActorRef sent) {
+        DefaultActorContext context = actorRegistry.currentContext(turn.actorId());
+        ZLinkBackendActorRef current = context == null ? null : context.actorRef();
+        if (sent != null && (current == null || current.generation() != sent.generation())) {
+            throw ZLinkFrameworkErrorOrigin.framework(
+                    ZLinkFrameworkErrorKind.NOT_FOUND, "Actor is not registered");
+        }
+        return turn;
+    }
+
+    private static ZLinkConfigurationException unmanagedActor(String actorId) {
+        return new ZLinkConfigurationException("actor is not managed by this runtime: " + actorId);
     }
 
     public CompletionStage<ZLinkActorDispatchTarget.QueuedTurn> prepareTransferredActorDispatch(
@@ -4199,10 +4238,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 .thenCompose(
                         managed -> {
                             if (!managed)
-                                return CompletableFuture.failedFuture(
-                                        new ZLinkConfigurationException(
-                                                "actor is not managed by this runtime: "
-                                                        + actorId));
+                                return CompletableFuture.failedFuture(unmanagedActor(actorId));
                             return target == null
                                     ? dispatches.prepareAsync(actorId)
                                     : dispatches.prepareAsync(actorId, target);
@@ -4259,13 +4295,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return dispatches.retainCommitAsync(actorId, seal);
     }
 
-    public <T> CompletionStage<T> runActorDispatchTurn(
-            String actorId, Supplier<CompletionStage<T>> operation) {
-        return dispatches
-                .prepareAsync(actorId)
-                .thenCompose(turn -> dispatches.runTurn(turn, operation));
-    }
-
     private <T> CompletionStage<T> enqueueActorLifecycleTurn(
             String actorId, Supplier<CompletionStage<T>> operation) {
         Objects.requireNonNull(actorId, "actorId");
@@ -4318,9 +4347,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             ZLinkActorDispatchTarget target,
             String actorId,
             Supplier<CompletionStage<Void>> operation) {
-        return dispatches
-                .prepareAsync(actorId, target)
-                .thenCompose(turn -> dispatches.enqueue(turn, operation));
+        return enterActorQueue(target, actorId, turn -> dispatches.enqueue(turn, operation));
     }
 
     CompletionStage<Void> enqueueActorJoinCompletion(
@@ -4896,9 +4923,10 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     final class ActorRegistry {
-        private final Map<String, ActorEntry> byId = new HashMap<>();
+        // Written on the lane. Admission also reads it from other threads.
+        private final Map<String, ActorEntry> byId = new ConcurrentHashMap<>();
         private final Map<ZLinkActor, ActorEntry> byActor = new IdentityHashMap<>();
-        private final ZLinkStateLane stateLane = new ZLinkStateLane();
+        final ZLinkStateLane stateLane = new ZLinkStateLane();
 
         private <T> T inStateLane(Supplier<T> work) {
             return stateLane.awaitResult(work);
@@ -4919,6 +4947,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                 return previous == null;
                             });
             if (added) signalCountChanged();
+        }
+
+        DefaultActorContext currentContext(String actorId) {
+            ActorEntry entry = byId.get(actorId);
+            return entry == null ? null : entry.context();
         }
 
         CompletionStage<Boolean> containsAsync(String actorId) {
@@ -5129,9 +5162,12 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
     final class DefaultActorContext implements ZLinkActorContext {
         private final ZLinkActorContextState state;
+        private final ZLinkActorArrivalLine arrivals = new ZLinkActorArrivalLine();
         final systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Execution execution;
         private final systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner
                 handlerInstances;
+        // The queue of the current activation; it reports a relocation until that settles.
+        private volatile ZLinkSerialExecutionQueue relocationLane;
 
         DefaultActorContext(ZLinkBackendActorRef actorRef) {
             String configuredEntrySpotId = sourceEntrySpotId.get();
@@ -5150,6 +5186,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                     locations.executionAsync(
                             actorRef.actorId(),
                             state::steady,
+                            this::relocating,
                             snapshot ->
                                     dispatches
                                             .relocationLaneAsync(state.actorId())
@@ -5176,6 +5213,15 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                             ? null
                                             : ZLinkAuthorityKeyCodec.spot(state.spotId()),
                             () -> discardExecution(this));
+        }
+
+        void relocationLane(ZLinkSerialExecutionQueue lane) {
+            relocationLane = lane;
+        }
+
+        private boolean relocating() {
+            var lane = relocationLane;
+            return lane != null && ZLinkSpotCloseCallAccess.relocating(lane);
         }
 
         ZLinkActor actor() {

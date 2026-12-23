@@ -425,6 +425,7 @@ async function cleanupFixture(
     undefined,
     undefined,
     undefined,
+    undefined,
     (key, released) =>
       deleteReleasedMessage(
         store,
@@ -775,7 +776,7 @@ for (const provider of [false, true])
     );
     await s.store.releaseOwnerLease(s.originalOwner);
     assert.equal(await s.renew(false, 500), true);
-    // The release wait starts when a cleanup first sees the ended token.
+    // The first cleanup starts the release wait.
     await s.runtime.reclaimOwnerAuthorities();
     s.setNow(799);
     await s.runtime.reclaimOwnerAuthorities();

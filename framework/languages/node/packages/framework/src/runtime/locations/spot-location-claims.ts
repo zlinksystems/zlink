@@ -36,7 +36,14 @@ export class ZLinkSpotLocationClaims {
     private readonly runtime: IZLinkLocationLifecycleRuntime,
     private readonly authorityStore?: ZLinkAuthorityStore,
     private readonly invalidateSpotRoute?: (spotId: RoutingId) => void,
-    private readonly observeSpotAuthorityVersion?: (spotId: RoutingId, storeVersion: string) => void
+    private readonly observeSpotAuthorityVersion?: (
+      spotId: RoutingId,
+      storeVersion: string
+    ) => void,
+    private readonly publishSpotRoute?: (
+      spotId: RoutingId,
+      authority: ZLinkAuthoritySnapshot
+    ) => void
   ) {
     if (authorityStore !== undefined)
       this.writes = new OwnAuthorityWrites(authorityStore, (key, stored) =>
@@ -234,8 +241,13 @@ export class ZLinkSpotLocationClaims {
       authority?.objectGeneration === stored.objectGeneration &&
       authority.authorityOwnerGeneration === stored.authorityOwnerGeneration &&
       authority.ownerId === stored.ownerId
-    )
+    ) {
+      const leaseReplaced = authority.ownerLeaseGeneration !== stored.ownerLeaseGeneration;
       this.confirmAuthority(meshName, spotId, stored);
+      // The route this node installed is fenced by the lease. It follows a token replacement in
+      // the same turn as the record, so it is current before the recovery reopens the gate.
+      if (leaseReplaced) this.publishSpotRoute?.(spotId, stored);
+    }
   }
 
   confirmAuthority(meshName: string, spotId: RoutingId, authority: ZLinkAuthoritySnapshot): void {

@@ -20,6 +20,17 @@ internal sealed partial class ZLinkActorSessionManager
         )
             return;
 
+        await RollbackTransferredActorAsync(state, cancellationToken, startTeardownReconciliation)
+            .ConfigureAwait(false);
+    }
+
+    internal async ValueTask RollbackTransferredActorAsync(
+        ZLinkActorRuntimeState state,
+        CancellationToken cancellationToken,
+        bool startTeardownReconciliation
+    )
+    {
+        var actorId = state.ActorId;
         var actorRef = state.NativeActorRef;
         if (actorRef is not { } nativeActor)
             throw new InvalidOperationException(
@@ -288,6 +299,7 @@ internal sealed partial class ZLinkActorSessionManager
                         await lifecycle
                             .ActorOwnership.ReleaseActorAsync(
                                 state.RuntimeActorId,
+                                nativeActor.Generation,
                                 cancellationToken
                             )
                             .ConfigureAwait(false);
@@ -478,6 +490,7 @@ internal sealed partial class ZLinkActorSessionManager
     /// </summary>
     public async ValueTask ReleaseActorLocationAfterMoveAsync(
         ZLinkActorRuntimeState state,
+        ulong objectGeneration,
         CancellationToken cancellationToken = default
     )
     {
@@ -485,7 +498,11 @@ internal sealed partial class ZLinkActorSessionManager
             return;
 
         await lifecycle
-            .ActorOwnership.ReleaseActorAsync(state.RuntimeActorId, cancellationToken)
+            .ActorOwnership.ReleaseActorAsync(
+                state.RuntimeActorId,
+                objectGeneration,
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 

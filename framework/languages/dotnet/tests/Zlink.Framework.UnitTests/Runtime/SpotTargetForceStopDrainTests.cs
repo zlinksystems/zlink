@@ -123,13 +123,13 @@ namespace Zlink.Framework.UnitTests.Runtime
                     .AsTask();
                 shutdown = termination;
                 await deadlineArmed.WaitAsync(ObservationLimit);
-                // Spec 05 §14 hands a Store call that is still pending at expiry to its lifetime
-                // owner and ends as TeardownFailed. This test checks the cooperative path, so it
-                // expires the deadline at an instant with no pending Store call.
-                await ExpireShutdownDeadlineWhenStoreIsIdleAsync(
-                    targetClock,
+                await StopDeadlineExpiry.ExpireWhenStoreIsIdleAsync(
                     target.Runtime.Registration.Locations,
-                    shutdownTimeout
+                    () =>
+                        targetClock.AdvanceMonotonicAndFireTimerAsync(
+                            shutdownTimeout,
+                            shutdownTimeout
+                        )
                 );
                 ZLinkFrameworkTerminationResult stopped;
                 try
@@ -245,30 +245,6 @@ namespace Zlink.Framework.UnitTests.Runtime
                     output.WriteLine($"Spot relocation cleanup failed: {error}");
                 }
             }
-        }
-
-        private static async Task ExpireShutdownDeadlineWhenStoreIsIdleAsync(
-            ControllableTimeProvider clock,
-            ZLinkLocationRegistration registration,
-            TimeSpan timeout
-        )
-        {
-            var watch = Stopwatch.StartNew();
-            while (watch.Elapsed < ObservationLimit)
-            {
-                // The idle check and the expiry are one step under every lifetime gate: a Store
-                // call submitted meanwhile waits and is refused after the expiry.
-                var expired = registration.RunIfStoreIdle(() =>
-                    clock.AdvanceMonotonicAndFireTimerAsync(timeout, timeout)
-                );
-                if (expired is not null)
-                {
-                    await expired.WaitAsync(ObservationLimit);
-                    return;
-                }
-                await Task.Delay(1);
-            }
-            throw new TimeoutException("The Store calls did not become idle before the expiry.");
         }
 
         private static ZLinkServiceWireCodec.FrozenRecord CreateAcceptedFrozenRecord(

@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <future>
 #include <mutex>
+#include <source_location>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -65,22 +66,48 @@ struct offload_executor_test_access_t
             if (worker->assignment)
                 worker->ready.notify_one ();
     }
+    // Puts a thread that ends with `release` in place of the retired worker's own thread, so the
+    // join of that worker blocks. Blocking the worker's own exit instead would need a thread_local
+    // destructor, and Windows starts no other thread while one of those runs.
+    static void hold_retired_worker_join (offload_executor_t &executor,
+                                          std::shared_future<void> release)
+    {
+        std::thread finished ([release] { release.wait (); });
+        {
+            std::lock_guard lock (executor._mutex);
+            assert (executor._workers.size () == executor._live_workers + 1);
+            executor._workers.back ()->thread.swap (finished);
+        }
+        finished.join ();
+    }
 };
 }
 
 namespace
 {
-template <typename Predicate> void await (Predicate predicate)
+// Names the waiting line: every case shares these helpers and one process.
+void require_in_time (bool in_time, const std::source_location &caller)
+{
+    if (in_time)
+        return;
+    std::fprintf (stderr, "await timed out at line %u in %s\n",
+                  static_cast<unsigned> (caller.line ()), caller.function_name ());
+    std::fflush (stderr);
+    assert (in_time);
+}
+template <typename Predicate>
+void await (Predicate predicate, std::source_location caller = std::source_location::current ())
 {
     const auto deadline = std::chrono::steady_clock::now () + 5s;
     while (!predicate ()) {
-        assert (std::chrono::steady_clock::now () < deadline);
+        require_in_time (std::chrono::steady_clock::now () < deadline, caller);
         std::this_thread::yield ();
     }
 }
-template <typename T> void await (std::future<T> &future)
+template <typename T>
+void await (std::future<T> &future, std::source_location caller = std::source_location::current ())
 {
-    assert (future.wait_for (5s) == std::future_status::ready);
+    require_in_time (future.wait_for (5s) == std::future_status::ready, caller);
     future.get ();
 }
 struct test_role_t final : rt::offload_executor_t::role_t
@@ -882,89 +909,56 @@ void receive_role_exception_terminates ()
 #endif
 }
 
-struct retired_thread_dtor_state_t
-{
-    std::atomic_bool armed{false};
-    std::atomic_bool entered_once{false};
-    std::promise<void> dtor_entered;
-    std::shared_future<void> release_dtor;
-};
-
-struct retired_thread_dtor_guard_t
-{
-    retired_thread_dtor_state_t *state = nullptr;
-    ~retired_thread_dtor_guard_t ()
-    {
-        if (state && state->armed.load (std::memory_order_acquire)
-            && !state->entered_once.exchange (true, std::memory_order_acq_rel)) {
-            state->dtor_entered.set_value ();
-            state->release_dtor.wait ();
-        }
-    }
-};
-
 void retired_worker_join_does_not_block_mutex ()
 {
     rt::offload_executor_t executor (1, 2, 20ms);
-    std::promise<void> release_dtor_promise;
-    retired_thread_dtor_state_t dtor_state;
-    dtor_state.release_dtor = release_dtor_promise.get_future ().share ();
-    auto dtor_entered = dtor_state.dtor_entered.get_future ();
-    dtor_state.armed.store (true, std::memory_order_release);
-
-    std::atomic_int entered_both{0};
-    std::promise<void> both_entered;
-    auto both_entered_future = both_entered.get_future ();
-    std::promise<void> release_both;
-    auto release_both_future = release_both.get_future ().share ();
-
-    for (int i = 0; i < 2; ++i) {
-        assert (executor.try_submit ([&] {
-            thread_local retired_thread_dtor_guard_t guard;
-            guard.state = &dtor_state;
-            if (entered_both.fetch_add (1, std::memory_order_acq_rel) == 1)
-                both_entered.set_value ();
-            release_both_future.wait ();
+    std::atomic_int entered{0};
+    std::promise<void> release_idle;
+    auto release_idle_future = release_idle.get_future ().share ();
+    std::promise<void> release_busy;
+    auto release_busy_future = release_busy.get_future ().share ();
+    for (const auto &release : {release_idle_future, release_busy_future}) {
+        assert (executor.try_submit ([&entered, release] {
+            entered.fetch_add (1, std::memory_order_acq_rel);
+            release.wait ();
         }));
     }
-    await (both_entered_future);
+    await ([&] { return entered.load (std::memory_order_acquire) == 2; });
     assert (executor.live_worker_count () == 2);
-    release_both.set_value ();
-
-    await (dtor_entered);
+    release_idle.set_value ();
     await ([&] { return executor.live_worker_count () == 1; });
 
-    std::promise<void> blocker_entered;
-    auto blocker_entered_future = blocker_entered.get_future ();
-    std::promise<void> release_blocker;
-    auto release_blocker_future = release_blocker.get_future ().share ();
-    assert (executor.try_submit ([&] {
-        blocker_entered.set_value ();
-        release_blocker_future.wait ();
-    }));
-    await (blocker_entered_future);
+    std::promise<void> release_join;
+    rt::offload_executor_test_access_t::hold_retired_worker_join (
+      executor, release_join.get_future ().share ());
 
-    std::atomic_bool t1_started{false};
-    std::thread t1 ([&] {
-        t1_started.store (true, std::memory_order_release);
-        assert (executor.try_submit ([] {}));
+    // The other worker has been busy all along, so this submission starts a worker and joins the
+    // retired one.
+    std::thread submitter (
+      [&] { assert (executor.try_submit ([&] { release_busy_future.wait (); })); });
+
+    // The new worker is counted before the join, so its count is visible only through a free mutex.
+    std::promise<void> counted;
+    auto counted_future = counted.get_future ();
+    std::atomic_bool observing{true};
+    std::thread observer ([&] {
+        while (executor.live_worker_count () != 2) {
+            if (!observing.load (std::memory_order_acquire))
+                return;
+            std::this_thread::yield ();
+        }
+        counted.set_value ();
     });
-    await ([&] { return t1_started.load (std::memory_order_acquire); });
-    std::this_thread::sleep_for (20ms);
+    const bool mutex_was_free = counted_future.wait_for (5s) == std::future_status::ready;
+    observing.store (false, std::memory_order_release);
 
-    std::promise<std::size_t> t2_done;
-    auto t2_future = t2_done.get_future ();
-    std::thread t2 ([&] { t2_done.set_value (executor.live_worker_count ()); });
-    const bool t2_returned = t2_future.wait_for (500ms) == std::future_status::ready;
-
-    dtor_state.armed.store (false, std::memory_order_release);
-    release_dtor_promise.set_value ();
-    release_blocker.set_value ();
-    t2.join ();
-    t1.join ();
+    release_join.set_value ();
+    submitter.join ();
+    observer.join ();
+    release_busy.set_value ();
     executor.drain ();
 
-    assert (t2_returned && "live_worker_count() blocked while retired worker join() waited");
+    assert (mutex_was_free && "live_worker_count() blocked while retired worker join() waited");
 }
 
 void default_worker_budget_respects_s1_invariant ()

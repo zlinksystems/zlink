@@ -25,6 +25,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
@@ -41,7 +42,9 @@ final class ZLinkActorDispatchSerials {
             targetResolver;
     // Retain accepted Actor turns until retirement, including turns that still
     // belong to the source Spot after membership moves to another Spot.
-    private final Map<String, QueuedTurn> actorTargets = new HashMap<>();
+    // Written on the lane. Admission also reads it from other threads, so preparation stores a turn
+    // only after initializeOnRegistry has put its lifecycle barrier in the queue.
+    private final Map<String, QueuedTurn> actorTargets = new ConcurrentHashMap<>();
     final ZLinkStateLane stateLane;
     private final Map<String, TeardownSetup> teardowns = new HashMap<>();
     // A deferred Join barrier is queued on the Actor's dispatch target at
@@ -136,14 +139,16 @@ final class ZLinkActorDispatchSerials {
                                     .thenCompose(snapshot -> resolveTurnAsync(actorId, snapshot))
                                     .thenCompose(
                                             resolved ->
-                                                    onRegistry(
-                                                            () ->
-                                                                    actorTargets.computeIfAbsent(
-                                                                            actorId,
-                                                                            ignored ->
-                                                                                    initializeOnRegistry(
-                                                                                            resolved))));
+                                                    onRegistry(() -> trackOnRegistry(resolved)));
                         });
+    }
+
+    private QueuedTurn trackOnRegistry(QueuedTurn resolved) {
+        QueuedTurn tracked = actorTargets.get(resolved.actorId());
+        if (tracked != null) return tracked;
+        QueuedTurn turn = initializeOnRegistry(resolved);
+        actorTargets.put(turn.actorId(), turn);
+        return turn;
     }
 
     private <T> CompletionStage<T> onRegistry(Supplier<T> work) {
@@ -189,18 +194,21 @@ final class ZLinkActorDispatchSerials {
                                                                                         resolved))));
     }
 
+    /** The turn of this Actor on this target, or null when it has to be looked up. */
+    QueuedTurn currentTurn(String actorId, ZLinkActorDispatchTarget target, Object incarnation) {
+        QueuedTurn turn = actorTargets.get(actorId);
+        return turn != null && turn.target() == target && turn.incarnation() == incarnation
+                ? turn
+                : null;
+    }
+
     private QueuedTurn prepareOnRegistry(
             String actorId,
             ZLinkActorDispatchTarget.ActivationSnapshot snapshot,
             QueuedTurn resolved) {
-        QueuedTurn previous = actorTargets.get(actorId);
-        if (previous != null
-                && ((previous.target() == snapshot.target()
-                                && previous.incarnation() == snapshot.incarnation())
-                        || teardowns.containsKey(actorId))) {
-            return previous;
-        }
-        if (resolved == null) return null;
+        QueuedTurn current = currentTurn(actorId, snapshot.target(), snapshot.incarnation());
+        if (current == null && teardowns.containsKey(actorId)) current = actorTargets.get(actorId);
+        if (current != null || resolved == null) return current;
         QueuedTurn turn = initializeOnRegistry(resolved);
         actorTargets.put(actorId, turn);
         return turn;
@@ -216,6 +224,7 @@ final class ZLinkActorDispatchSerials {
                                     ? spot
                                     : null,
                             context));
+            context.relocationLane(turn.activation().relocationLane());
         }
         CompletionStage<Void> barrier = lifecycleBarriers.get(turn.actorId());
         if (barrier == null

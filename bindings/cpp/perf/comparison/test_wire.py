@@ -18,11 +18,12 @@ CELL = Path(__file__).resolve().parents[3] / "perf/comparison/run_cell.py"
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--runner", type=Path, required=True)
+    parser.add_argument("--target-handling", choices=TARGET_HANDLINGS, required=True)
     args = parser.parse_args()
-    for handling in TARGET_HANDLINGS:
-        check_target(args.runner.resolve(), [handling])
-        check_request_source(args.runner.resolve(), [handling], [handling])
-        check_cells(args.runner, handling)
+    handling = args.target_handling
+    check_target(args.runner.resolve(), [handling])
+    check_request_source(args.runner.resolve(), [handling], [handling])
+    check_cells(args.runner, handling)
 
 
 def check_cells(runner, handling):

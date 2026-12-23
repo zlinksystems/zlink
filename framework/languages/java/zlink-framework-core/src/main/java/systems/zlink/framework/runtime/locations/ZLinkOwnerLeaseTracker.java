@@ -62,6 +62,7 @@ final class ZLinkOwnerLeaseTracker {
         ObservedLease current = observed.get(ownerId);
         long now = nanoTime.getAsLong();
         if (current != null
+                && !current.replacedBy(expectedGeneration)
                 && Duration.ofNanos(now - current.fetchedAtNanos).compareTo(pollingInterval) < 0) {
             return CompletableFuture.completedFuture(
                     current.admit(ownerId, expectedGeneration, now, projection));
@@ -110,6 +111,11 @@ final class ZLinkOwnerLeaseTracker {
 
     private record ObservedLease(
             ZLinkLocationOwnerToken token, Duration storeRemaining, long fetchedAtNanos) {
+        /** The caller read a newer lease of this owner, so this observation cannot deny it. */
+        private boolean replacedBy(long expectedGeneration) {
+            return expectedGeneration > token.leaseGeneration();
+        }
+
         private boolean matches(String ownerId, long expectedGeneration) {
             return token.ownerId().equals(ownerId)
                     && (expectedGeneration == 0L || token.leaseGeneration() == expectedGeneration);
