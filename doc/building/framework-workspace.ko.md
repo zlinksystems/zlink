@@ -61,7 +61,7 @@ framework는 bindings를 **배포된 package**로 참조합니다. bindings 소�
 | C++ | 설치된 `zlink_cpp` CMake package(`find_package(zlink_cpp <version> EXACT)`) | `-DZLINK_FRAMEWORK_CPP_USE_BINDINGS_SOURCE=ON` |
 
 배포 전 버전의 bindings package는 [local package 가이드](../../scripts/local-package/README.ko.md)로
-만들고 `ZLINK_LOCAL_PACKAGE_ROOT`로 가리킵니다.
+만들고 `ZLINK_LOCAL_PACKAGE_ROOT`로 가리킵니다. Java·Kotlin 샘플의 사용자 모드도 이 변수가 있으면 그 아래 `maven`을 공개 registry보다 먼저 읽습니다.
 
 ## 4. C++ preset과 의존성 준비
 
