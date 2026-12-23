@@ -547,6 +547,23 @@ struct client_server_location_runtime_test_access_t
 #endif
     }
 
+    static void set_before_drain_submit_hook (client_server_location_runtime_t &runtime,
+                                              std::function<void ()> hook)
+    {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        runtime._before_drain_submit_for_tests = std::move (hook);
+#else
+        (void) runtime;
+        (void) hook;
+#endif
+    }
+
+    static std::shared_ptr<application_job_queue_t>
+    application_jobs (const client_server_location_runtime_t &runtime)
+    {
+        return runtime._application_jobs;
+    }
+
     static std::shared_ptr<raw_client_server_server_t>
     server_owner (client_server_location_runtime_t &runtime, const std::string &channel)
     {
@@ -575,9 +592,10 @@ struct client_server_location_runtime_test_access_t
                                std::shared_ptr<raw_client_server_server_t> owner,
                                std::string channel)
     {
+        (void) channel;
         return runtime::handler_coroutine_executor ().submit<void> (
-          [&runtime, owner = std::move (owner), channel = std::move (channel)] () mutable {
-              return runtime.drain_server_owner (std::move (owner), std::move (channel));
+          [&runtime, owner = std::move (owner)] () mutable {
+              return runtime.drain_server_owner (std::move (owner));
           });
     }
 };

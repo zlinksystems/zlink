@@ -578,7 +578,6 @@ class service_mailbox_t
   public:
     using utc_clock_t = std::function<std::chrono::system_clock::time_point ()>;
     service_mailbox_t () = default;
-    explicit service_mailbox_t (std::string channel_owner);
     explicit service_mailbox_t (utc_clock_t utc_clock) :
         _utc_clock (utc_clock ? std::move (utc_clock)
                               : utc_clock_t{[] { return std::chrono::system_clock::now (); }})

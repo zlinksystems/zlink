@@ -379,7 +379,7 @@ TEST (ClientServerSingleDealer, FencingDeadlineSetsRouterWeightZeroAndRestoresOn
         const auto pump_dl = std::chrono::steady_clock::now () + 2s;
         while (pumped < 2 && std::chrono::steady_clock::now () < pump_dl) {
             const auto r =
-              fserver.pump_one (nullptr, nullptr, nullptr, &dispatch_opts).result ().value ();
+              fserver.pump_one ({}, nullptr, nullptr, &dispatch_opts).result ().value ();
             if (r != cs::client_server_pump_result_t::no_data)
                 ++pumped;
             else
@@ -472,9 +472,8 @@ TEST (ClientServerSingleDealer, MalformedHeaderRequestReceivesNoReplyAndRecordsE
                         return true;
                     }
                 } else {
-                    const auto res = server.pump_one (nullptr, nullptr, nullptr, &dispatch_options)
-                                       .result ()
-                                       .value ();
+                    const auto res =
+                      server.pump_one ({}, nullptr, nullptr, &dispatch_options).result ().value ();
                     if (res != cs::client_server_pump_result_t::no_data) {
                         EXPECT_EQ (cs::client_server_pump_result_t::protocol_error, res);
                         return true;
@@ -827,7 +826,7 @@ TEST (ClientServerSingleDealer, InvalidInboundKindRepliesProtocolErrorAndRecords
                 }
             } else {
                 const auto r =
-                  server.pump_one (nullptr, nullptr, nullptr, &dispatch_opts).result ().value ();
+                  server.pump_one ({}, nullptr, nullptr, &dispatch_opts).result ().value ();
                 if (r != cs::client_server_pump_result_t::no_data) {
                     EXPECT_EQ (cs::client_server_pump_result_t::protocol_error, r);
                     pumped = true;
@@ -1099,21 +1098,16 @@ TEST (ClientServerSingleDealer, ShutdownWaitDoesNotReturnEarlyBetweenMailboxClai
         });
     });
 
-    // Enqueue one synthetic record directly into the server mailbox without going through
-    // bind_application_dispatch's outer wrapper, then call drain_server_owner directly.
-    owner->mailbox ().bind_application_dispatch ({}, {});
-    fw::runtime::mesh::service_mailbox_record_t record;
-    record.owner = "p5-race";
-    record.domain = fw::runtime::mesh::service_mailbox_domain_t::application;
-    record.envelope_header.kind = messaging::message_kind_t::command;
-    record.envelope_header.channel_name = "p5-race";
-    record.envelope_header.message_name = cs_oneway_t::packet_name;
-    record.envelope_header.content_type = "application/json";
-    std::vector<zlink::message_t> parts;
-    parts.push_back (zlink::message_t::from (""));
-    parts.push_back (zlink::message_t::from (R"({"seq":1})"));
-    record.replace_parts (std::move (parts));
-    ASSERT_TRUE (owner->mailbox ().try_enqueue (std::move (record)));
+    // Enqueue one synthetic record directly into the server queue without triggering
+    // the automatic drain callback, then call drain_server_owner directly.
+    owner->queue ().bind_dispatch ({});
+    cs::client_server_record_t record{};
+    record.header.kind = messaging::message_kind_t::command;
+    record.header.channel_name = "p5-race";
+    record.header.message_name = cs_oneway_t::packet_name;
+    record.header.content_type = "application/json";
+    record.received.parts ().push_back (zlink::message_t::from (R"({"seq":1})"));
+    ASSERT_TRUE (owner->queue ().try_enqueue (record));
 
     auto drain_task =
       cs::client_server_location_runtime_test_access_t::drain (cs_runtime, owner, "p5-race");
@@ -1196,7 +1190,7 @@ TEST (ClientServerSingleDealer,
                 }
             } else {
                 const auto r =
-                  server.pump_one (nullptr, nullptr, nullptr, &dispatch_opts).result ().value ();
+                  server.pump_one ({}, nullptr, nullptr, &dispatch_opts).result ().value ();
                 if (r != cs::client_server_pump_result_t::no_data) {
                     ASSERT_EQ (cs::client_server_pump_result_t::application, r);
                     accepted_pre = true;
@@ -1250,9 +1244,8 @@ TEST (ClientServerSingleDealer,
                         return accepted;
                     }
                 } else {
-                    const auto r = server.pump_one (nullptr, nullptr, nullptr, &dispatch_opts)
-                                     .result ()
-                                     .value ();
+                    const auto r =
+                      server.pump_one ({}, nullptr, nullptr, &dispatch_opts).result ().value ();
                     if (r != cs::client_server_pump_result_t::no_data)
                         return r == cs::client_server_pump_result_t::application;
                 }
@@ -1301,25 +1294,17 @@ TEST (ClientServerSingleDealer,
               .message (wire_reply)
               .submit ();
         } else {
-            EXPECT_EQ (1u, server.mailbox ().pending_messages (
-                             fw::runtime::mesh::service_mailbox_domain_t::application));
-            const std::string owner = "f5-drain";
-            ASSERT_TRUE (server.mailbox ().begin_application_drain (owner));
-            std::optional<fw::runtime::mesh::service_mailbox_record_t> record;
-            auto claim = server.mailbox ().try_claim_owner (
-              fw::runtime::mesh::service_mailbox_domain_t::application, owner, 8, 1024 * 1024,
-              [&] (const auto &c) { record.emplace (std::move (*c->records.front ())); });
-            ASSERT_NE (nullptr, claim);
-            ASSERT_TRUE (record.has_value ());
-            EXPECT_EQ ("f5-pre-1", record->envelope_header.correlation_id);
+            EXPECT_EQ (1u, server.queue ().pending_count ());
+            auto claimed = server.queue ().try_pop (true);
+            ASSERT_TRUE (claimed.has_value ());
+            EXPECT_EQ ("f5-pre-1", claimed->record.header.correlation_id);
             ASSERT_TRUE (server
-                           .reply (*record,
+                           .reply (claimed->record,
                                    zlink::message_t::from (R"({"seq":1,"server":"store-ok"})"),
                                    "application/json")
                            .result ()
                            .value ());
-            server.mailbox ().release (*claim);
-            server.mailbox ().end_application_drain (owner);
+            claimed.reset ();
         }
 
         const auto pre_reply = pre_pending.result ();
@@ -1331,15 +1316,15 @@ TEST (ClientServerSingleDealer,
         EXPECT_EQ (messaging::message_kind_t::response, pre_header.value ().kind);
         EXPECT_EQ ("f5-pre-1", std::string_view (pre_header.value ().correlation_id));
 
-        // 5. After host closes the application queue (mailbox.close()), a newly arriving request
+        // 5. After host closes the application queue (queue.close()), a newly arriving request
         //    ends with ShuttingDown (Spec 03 §6 final sentence).
         if (!manual_path) {
-            server.mailbox ().close ();
+            server.queue ().close ();
             const auto deadline = std::chrono::steady_clock::now () + 2s;
             bool pumped_sealed = false;
             while (!pumped_sealed && std::chrono::steady_clock::now () < deadline) {
                 const auto r =
-                  server.pump_one (nullptr, nullptr, nullptr, &dispatch_opts).result ().value ();
+                  server.pump_one ({}, nullptr, nullptr, &dispatch_opts).result ().value ();
                 if (r != cs::client_server_pump_result_t::no_data) {
                     EXPECT_EQ (cs::client_server_pump_result_t::backpressured, r);
                     pumped_sealed = true;

@@ -303,6 +303,14 @@ class application_job_queue_t
             part._remaining = 0;
             return permit_t (std::move (part._owner));
         }
+        // Joins permits of the same queue to this budget.
+        void add (permit_batch_t &&other) noexcept
+        {
+            if (!*this)
+                *this = std::move (other);
+            else
+                _remaining += std::exchange (other._remaining, 0);
+        }
         void release_without_handler () noexcept
         {
             const auto count = std::exchange (_remaining, 0);
@@ -491,7 +499,12 @@ class application_job_queue_t
             if (_supply.wait_for (wait) != std::future_status::ready)
                 return std::nullopt;
             _waiter = {};
-            return _supply.get ();
+            auto supply = _supply.get ();
+            // A waiter is granted what the first return freed. The budget of the rotation that
+            // starts now is what is free now, unless another source has been waiting.
+            if (supply)
+                supply->add (queue.try_reserve_supply_batch (requested - supply->size ()));
+            return supply;
         }
 
       private:

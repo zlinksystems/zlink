@@ -9,6 +9,7 @@
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/handlers/handler_registry_runtime.hpp"
+#include "runtime/protocol/record_envelope.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -278,11 +279,14 @@ void resolve_inbound_context_in_place (inbound_message_context_t &resolved,
                                        std::string_view packet_name)
 {
     if (!resolved.message.channel_name && !channel_name.empty ()) {
-        resolved.message.channel_name = std::string (channel_name);
+        resolved.message.channel_name.emplace (channel_name);
     }
     if (resolved.message.packet_name.empty ()) {
-        resolved.message.packet_name =
-          packet_name.empty () ? descriptor.packet_name : std::string (packet_name);
+        if (packet_name.empty ()) {
+            resolved.message.packet_name = descriptor.packet_name;
+        } else {
+            resolved.message.packet_name.assign (packet_name);
+        }
     }
     if (resolved.topic.empty ()) {
         resolved.topic = descriptor.topic;
@@ -523,7 +527,8 @@ handler_registry_t::invoke_async (std::string_view channel_name,
     try {
         return runtime::handler_coroutine_executor ().submit<zlink::message_t> (
           [this, channel_name = std::string (channel_name), topic = std::string (topic),
-           packet_name = std::string (packet_name), &services, &serializers, message,
+           packet_name = std::string (packet_name), &services, &serializers,
+           message = message.copy (),
            inbound] () mutable -> boost::asio::awaitable<result_t<zlink::message_t>> {
               co_return co_await runtime::await_task_result (invoke_on_handler_executor (
                 std::move (channel_name), std::move (topic), std::move (packet_name), services,
@@ -612,15 +617,25 @@ task_t<zlink::message_t> await_handler_outcome (
         emit (*descriptor, *outcome->error ());
     co_return std::move (*outcome);
 }
+
+void detach_inbound_payload (zlink::message_t &message, detail::inbound_message_context_t &inbound)
+{
+    if (!inbound.payload)
+        return;
+    (void) detail::inbound_payload_bytes (message, inbound.payload);
+    const auto payload = *std::exchange (inbound.payload, std::nullopt);
+    message = runtime::protocol::retained_message_t::take (std::move (message))
+                ->slice (payload.offset, payload.size);
+}
 } // namespace
 
 task_t<zlink::message_t>
-handler_registry_t::invoke_on_handler_executor (std::string channel_name,
-                                                std::string topic,
-                                                std::string packet_name,
+handler_registry_t::invoke_on_handler_executor (std::string_view channel_name,
+                                                std::string_view topic,
+                                                std::string_view packet_name,
                                                 service_provider_t &services,
                                                 serializer_registry_t &serializers,
-                                                zlink::message_t message,
+                                                zlink::message_t &&message,
                                                 detail::inbound_message_context_t inbound) const
 {
     const auto *entry =
@@ -630,7 +645,9 @@ handler_registry_t::invoke_on_handler_executor (std::string channel_name,
           framework_error_kind_t::not_found, "handler is not registered"));
     detail::resolve_inbound_context_in_place (inbound, entry->descriptor, channel_name,
                                               packet_name);
-    if (!_state->filters->empty ()) {
+    if (has_filters ()) {
+        // A filter may outlive this call, so it takes the payload instead of the wire record.
+        detach_inbound_payload (message, inbound);
         auto filtered = std::make_shared<filtered_invocation_t> (services, std::move (message),
                                                                  std::move (inbound));
         auto pending = invoke_filters_async (
@@ -683,6 +700,11 @@ handler_registry_t::invoke_on_handler_executor (std::string channel_name,
     if (!*outcome && outcome->error () != nullptr)
         emit_failure (entry->descriptor, *outcome->error ());
     return task_t<zlink::message_t> (std::move (*outcome));
+}
+
+bool handler_registry_t::has_filters () const noexcept
+{
+    return !_state->filters->empty ();
 }
 
 void handler_registry_t::bind_codecs (serializer_registry_t &serializers)

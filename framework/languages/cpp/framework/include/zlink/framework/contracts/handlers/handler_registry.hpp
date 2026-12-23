@@ -105,8 +105,7 @@ class handler_registry_t
                     const detail::inbound_message_context_t &inbound) -> task_t<zlink::message_t> {
               try {
                   auto &owner = detail::create_dispatch_instance<TOwner> (services);
-                  auto request = codecs->deserialize (serializers, message,
-                                                      inbound.message.content_type.value_or (""));
+                  auto request = codecs->deserialize (serializers, message, inbound);
                   auto reply = (owner.*method) (request);
                   return task_t<zlink::message_t> (result_t<zlink::message_t>::success (
                     detail::encoded_payload_to_raw (codecs->serialize (serializers, reply))));
@@ -138,8 +137,7 @@ class handler_registry_t
               const auto plan = codecs;
               try {
                   auto &owner = detail::create_dispatch_instance<TOwner> (services);
-                  auto request = plan->deserialize (serializers, message,
-                                                    inbound.message.content_type.value_or (""));
+                  auto request = plan->deserialize (serializers, message, inbound);
                   auto reply = co_await (owner.*method) (request);
                   co_return result_t<zlink::message_t>::success (
                     detail::encoded_payload_to_raw (plan->serialize (serializers, reply)));
@@ -175,8 +173,7 @@ class handler_registry_t
                     const detail::inbound_message_context_t &inbound) -> task_t<zlink::message_t> {
               try {
                   auto &owner = detail::create_dispatch_instance<TOwner> (services);
-                  auto request = codecs->deserialize (serializers, message,
-                                                      inbound.message.content_type.value_or (""));
+                  auto request = codecs->deserialize (serializers, message, inbound);
                   auto reply = (owner.*method) (request, inbound.message);
                   return task_t<zlink::message_t> (result_t<zlink::message_t>::success (
                     detail::encoded_payload_to_raw (codecs->serialize (serializers, reply))));
@@ -214,8 +211,7 @@ class handler_registry_t
               const auto plan = codecs;
               try {
                   auto &owner = detail::create_dispatch_instance<TOwner> (services);
-                  auto request = plan->deserialize (serializers, message,
-                                                    inbound.message.content_type.value_or (""));
+                  auto request = plan->deserialize (serializers, message, inbound);
                   // The caller's inbound may end while the handler is suspended, so this frame
                   // owns the context, as add_context_task_member_handler does.
                   auto reply = co_await (owner.*method) (
@@ -393,6 +389,8 @@ class handler_registry_t
 
     using terminal_invoker_t = std::function<task_t<zlink::message_t> ()>;
 
+    bool has_filters () const noexcept;
+
     task_t<zlink::message_t> invoke_filters_async (handler_dispatch_kind_t dispatch_kind,
                                                    service_provider_t &services,
                                                    serializer_registry_t &serializers,
@@ -409,12 +407,12 @@ class handler_registry_t
                   const detail::inbound_message_context_t &inbound = {}) const;
 
     task_t<zlink::message_t>
-    invoke_on_handler_executor (std::string channel_name,
-                                std::string topic,
-                                std::string packet_name,
+    invoke_on_handler_executor (std::string_view channel_name,
+                                std::string_view topic,
+                                std::string_view packet_name,
                                 service_provider_t &services,
                                 serializer_registry_t &serializers,
-                                zlink::message_t message,
+                                zlink::message_t &&message,
                                 detail::inbound_message_context_t inbound) const;
 
     template <typename TOwner, typename TPayload>
@@ -435,8 +433,7 @@ class handler_registry_t
                     const detail::inbound_message_context_t &inbound) -> task_t<zlink::message_t> {
               try {
                   auto &owner = detail::create_dispatch_instance<TOwner> (services);
-                  auto payload = codecs->deserialize (serializers, message,
-                                                      inbound.message.content_type.value_or (""));
+                  auto payload = codecs->deserialize (serializers, message, inbound);
                   (owner.*method) (payload);
                   return task_t<zlink::message_t> (
                     result_t<zlink::message_t>::success (zlink::message_t{}));
@@ -467,8 +464,7 @@ class handler_registry_t
                     const detail::inbound_message_context_t &inbound) -> task_t<zlink::message_t> {
               try {
                   auto &owner = detail::create_dispatch_instance<TOwner> (services);
-                  auto payload = codecs->deserialize (serializers, message,
-                                                      inbound.message.content_type.value_or (""));
+                  auto payload = codecs->deserialize (serializers, message, inbound);
                   co_await (owner.*method) (payload);
                   co_return result_t<zlink::message_t>::success (zlink::message_t{});
               }
@@ -516,8 +512,7 @@ class handler_registry_t
                     const detail::inbound_message_context_t &inbound) -> task_t<zlink::message_t> {
               try {
                   auto &owner = detail::create_dispatch_instance<TOwner> (services);
-                  auto payload = codecs->deserialize (serializers, message,
-                                                      inbound.message.content_type.value_or (""));
+                  auto payload = codecs->deserialize (serializers, message, inbound);
                   (owner.*method) (payload, project_context<TContext> (inbound));
                   return task_t<zlink::message_t> (
                     result_t<zlink::message_t>::success (zlink::message_t{}));
@@ -555,8 +550,7 @@ class handler_registry_t
                     const detail::inbound_message_context_t &inbound) -> task_t<zlink::message_t> {
               try {
                   auto &owner = detail::create_dispatch_instance<TOwner> (services);
-                  auto payload = codecs->deserialize (serializers, message,
-                                                      inbound.message.content_type.value_or (""));
+                  auto payload = codecs->deserialize (serializers, message, inbound);
                   co_await (owner.*method) (payload, project_context<TContext> (inbound));
                   co_return result_t<zlink::message_t>::success (zlink::message_t{});
               }

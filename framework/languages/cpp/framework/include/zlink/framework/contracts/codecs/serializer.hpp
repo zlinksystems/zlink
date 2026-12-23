@@ -11,6 +11,7 @@
 #include <zlink/Contracts/Messaging/message.hpp>
 #include <zlink/framework/contracts/detail/message_name.hpp>
 #include <zlink/framework/contracts/errors/error.hpp>
+#include <zlink/framework/contracts/messaging/message_context.hpp>
 #include <zlink/framework/codecs/json.hpp>
 
 #include <google/protobuf/message_lite.h>
@@ -588,15 +589,14 @@ struct serializer_registry_access_t
         return registry.template get<T> ().deserialize (payload);
     }
     template <typename T>
-    static T deserialize_default_json_payload (const zlink::message_t &message,
+    static T deserialize_default_json_payload (const encoded_payload_t &payload,
                                                std::string_view content_type)
     {
         if (!content_type.empty () && content_type != zlink::detail::json_profile::content_type)
             throw framework_exception_t (
               framework_error_kind_t::protocol_error,
               "inbound content type does not match the typed handler codec");
-        return serializer_registry_t::template decode_default_json<T> (
-          encoded_payload_from_raw (message));
+        return serializer_registry_t::template decode_default_json<T> (payload);
     }
     template <typename T> static encoded_payload_t serialize_default_json_payload (const T &value)
     {
@@ -606,13 +606,27 @@ struct serializer_registry_access_t
 
 template <typename TPayload>
 TPayload deserialize_typed_payload (const serializer_t<TPayload> &serializer,
-                                    const zlink::message_t &message,
+                                    const encoded_payload_t &payload,
                                     std::string_view content_type)
 {
     if (!content_type.empty () && content_type != serializer.content_type ())
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "inbound content type does not match the typed handler codec");
-    return serializer.deserialize (encoded_payload_from_raw (message));
+    return serializer.deserialize (payload);
+}
+
+// The only place that applies the payload slice of an inbound message.
+inline std::span<const std::byte>
+inbound_payload_bytes (const zlink::message_t &message,
+                       const std::optional<payload_slice_t> &payload)
+{
+    const auto bytes = message.bytes ();
+    if (!payload)
+        return bytes;
+    if (payload->offset > bytes.size () || payload->size > bytes.size () - payload->offset)
+        throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                     "inbound payload lies outside its message");
+    return bytes.subspan (payload->offset, payload->size);
 }
 
 // A handler's immutable construction plan retains descriptors from its registry.
@@ -643,17 +657,32 @@ template <typename TRequest, typename TReply = void> struct handler_codec_plan_t
     }
     TRequest deserialize (serializer_registry_t &serializers,
                           const zlink::message_t &message,
+                          const inbound_message_context_t &inbound) const
+    {
+        const auto &type = inbound.message.content_type;
+        return decode (serializers,
+                       encoded_payload_from_raw (inbound_payload_bytes (message, inbound.payload)),
+                       type ? std::string_view (*type) : std::string_view{});
+    }
+    TRequest deserialize (serializer_registry_t &serializers,
+                          const zlink::message_t &message,
                           std::string_view wire_type) const
+    {
+        return decode (serializers, encoded_payload_from_raw (message), wire_type);
+    }
+    TRequest decode (serializer_registry_t &serializers,
+                     const encoded_payload_t &payload,
+                     std::string_view wire_type) const
     {
         if constexpr (serializer_registry_access_t::template is_default_json_type_v<TRequest>) {
             if (request_direct_json) {
                 return serializer_registry_access_t::deserialize_default_json_payload<TRequest> (
-                  message, wire_type);
+                  payload, wire_type);
             }
         }
         return request
-                 ? deserialize_typed_payload (*request, message, wire_type)
-                 : deserialize_typed_payload (serializers.get<TRequest> (), message, wire_type);
+                 ? deserialize_typed_payload (*request, payload, wire_type)
+                 : deserialize_typed_payload (serializers.get<TRequest> (), payload, wire_type);
     }
     template <typename TValue>
     encoded_payload_t serialize (serializer_registry_t &serializers, const TValue &value) const
@@ -672,7 +701,8 @@ TPayload deserialize_typed_payload (serializer_registry_t &serializers,
                                     const zlink::message_t &message,
                                     std::string_view content_type)
 {
-    return deserialize_typed_payload (serializers.get<TPayload> (), message, content_type);
+    return deserialize_typed_payload (serializers.get<TPayload> (),
+                                      encoded_payload_from_raw (message), content_type);
 }
 
 } // namespace detail

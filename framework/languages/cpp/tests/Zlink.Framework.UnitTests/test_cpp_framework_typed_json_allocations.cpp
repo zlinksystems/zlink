@@ -170,8 +170,8 @@ void verify_mixed_decode_allocations ()
     std::optional<mixed_allocation_dto_t> decoded;
     const auto allocations = count_allocations (
       [&] { decoded = try_decode<mixed_allocation_dto_t> (wire.begin (), wire.end ()); });
-    // One allocation each for the frame stack and item storage, plus four owned strings.
-    constexpr std::size_t expected_allocations = 6;
+    // One allocation for the item storage, plus four owned strings. The frame stack is inline.
+    constexpr std::size_t expected_allocations = 5;
     std::cout << "mixed_items=" << item_count << " decode_new=" << allocations
               << " expected_new=" << expected_allocations << std::endl;
     assert (decoded && decoded->items.size () == item_count && encode (*decoded) == wire);
@@ -243,7 +243,7 @@ int main (int argc, char **argv)
     assert (reference_encoded == encoded && reference_decoded);
     assert (enc == 1);
     assert (enc == reference_enc);
-    assert (dec == 3);
+    assert (dec == 2);
     assert (dec == reference_dec);
     std::vector<std::uint8_t> payload;
     const auto payload_allocations = zlink::framework::tests::count_allocations ([&] {

@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "runtime/protocol/record_envelope.hpp"
 #include "channel-header-v1.pb.h"
-#include "mailbox_claim_fixture.hpp"
 #include "same_owner_claim_controls.hpp"
 #include "../support/network_probe_fixture.hpp"
 #include <zlink/json.hpp>
@@ -45,6 +44,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <zlink/message/api.h>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
@@ -62,11 +62,35 @@ struct client_server_location_runtime_test_access_t
     // Deleted verify_selection_republication per 03-client-server-channel.ko.md §3.1, §4:
     // ClientServer uses one DEALER socket per ChannelName and delegates selection to Core.
 
+    static void register_server (client_server_location_runtime_t &runtime,
+                                 std::string key,
+                                 std::shared_ptr<raw_client_server_server_t> server)
+    {
+        const auto owner_token = runtime._locations->current_owner_token_task ().result ().value ();
+        assert (owner_token.has_value ());
+        auto descriptor =
+          client_server_location_runtime_t::to_descriptor (server->descriptor (), *owner_token);
+        const auto written =
+          runtime._store->update_client_server (descriptor, location_write_intent_t::new_claim)
+            .result ()
+            .value ();
+        assert (written.status == location_write_status_t::stored);
+        runtime._lane
+          .run_checked ([&runtime, key = std::move (key), server = std::move (server),
+                         descriptor = std::move (descriptor)] () mutable {
+              auto entry = std::make_unique<client_server_location_runtime_t::server_entry_t> ();
+              entry->owner = std::move (server);
+              entry->published_descriptor = std::move (descriptor);
+              runtime._servers.insert_or_assign (std::move (key), std::move (entry));
+          })
+          .get ();
+    }
+
     static task_t<void> drain (client_server_location_runtime_t &runtime,
                                std::shared_ptr<raw_client_server_server_t> server)
     {
         return handler_coroutine_executor ().submit<void> (
-          [&runtime, server] { return runtime.drain_server_owner (server, "overlap"); });
+          [&runtime, server] { return runtime.drain_server_owner (server); });
     }
 
     static client_server_channel_snapshot_t
@@ -293,7 +317,11 @@ struct same_owner_probe_handler_t
 
     int handle (const same_owner_probe_request_t &request)
     {
-        auto current = state;
+        std::shared_ptr<same_owner_probe_state_t> current;
+        {
+            std::lock_guard lock (state_mutex);
+            current = state;
+        }
         if (request.id == 1) {
             std::unique_lock lock (current->mutex);
             current->first_entered = true;
@@ -307,6 +335,14 @@ struct same_owner_probe_handler_t
         return request.id;
     }
 
+    static void set_state (std::shared_ptr<same_owner_probe_state_t> next)
+    {
+        std::lock_guard lock (state_mutex);
+        state = std::move (next);
+    }
+
+  private:
+    inline static std::mutex state_mutex;
     inline static std::shared_ptr<same_owner_probe_state_t> state;
 };
 
@@ -384,7 +420,7 @@ bool run_same_owner_probe_case (zlink::framework::channel_client_t &channels,
                                 std::string second_channel)
 {
     auto state = std::make_shared<same_owner_probe_state_t> ();
-    same_owner_probe_handler_t::state = state;
+    same_owner_probe_handler_t::set_state (state);
     auto first =
       channels.request_to_channel (std::move (first_channel), same_owner_probe_request_t{1})
         .async<int> ();
@@ -535,7 +571,7 @@ bool verify_gated_owner_control ()
     int second_started_while_first_blocked = 0;
     for (int i = 0; i < 20; ++i) {
         auto state = std::make_shared<same_owner_probe_state_t> ();
-        same_owner_probe_handler_t::state = state;
+        same_owner_probe_handler_t::set_state (state);
         const auto actor_id_text = "same-owner-gated-" + std::to_string (i);
         const auto created = actors
                                .get_or_create (zlink::framework::actor_id_t (actor_id_text),
@@ -841,7 +877,7 @@ struct overlap_batch_t
         options.runtime_failures =
           std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ();
         server = std::make_shared<client_server::raw_client_server_server_t> (options, context);
-        server->mailbox ().bind_application_dispatch ({}, [] (const std::string &) {});
+        server->queue ().bind_dispatch ({});
         server->start ();
         source.options ().linger (0ms);
         source.set_routing_id (zlink::routing_id_t::from ("overlap-peer"));
@@ -854,26 +890,20 @@ struct overlap_batch_t
 
     void receive (std::size_t count)
     {
-        std::vector<client_server::received_application_record_t> received;
+        std::vector<client_server::client_server_record_t> received;
         const auto deadline = std::chrono::steady_clock::now () + 5s;
         while (received.size () < count && std::chrono::steady_clock::now () < deadline) {
             auto permit = jobs->try_reserve_supply ();
             assert (permit);
             (void) server->drain_monitor_events ();
-            (void) server
-              ->pump_one (std::make_shared<jobs_t::permit_t> (std::move (*permit)), nullptr,
-                          &received)
-              .result ()
-              .value ();
+            (void) server->pump_one (std::move (*permit), nullptr, &received).result ().value ();
             if (received.size () < count)
                 std::this_thread::sleep_for (1ms);
         }
         assert (received.size () == count);
         assert (server->enqueue_application_records (received).result ().value ()
                 == client_server::client_server_pump_result_t::application);
-        assert (server->mailbox ().pending_messages (
-                  zlink::framework::runtime::mesh::service_mailbox_domain_t::application)
-                == count);
+        assert (server->queue ().pending_count () == count);
     }
 
     ~overlap_batch_t () { server->close (); }
@@ -978,6 +1008,8 @@ void verify_client_server_terminal_overlap_matrix (int selected = -1)
                         };
                         auto &implementation =
                           dynamic_cast<client_server::client_server_location_runtime_t &> (runtime);
+                        client_server::client_server_location_runtime_test_access_t::
+                          register_server (implementation, "overlap:batch", batch.server);
                         const auto drain = [&] (std::size_t count) {
                             batch.receive (count);
                             auto turn =
@@ -985,10 +1017,7 @@ void verify_client_server_terminal_overlap_matrix (int selected = -1)
                                 implementation, batch.server);
                             const auto drained = turn.result_for (5s);
                             assert (drained && *drained);
-                            assert (batch.server->mailbox ().pending_messages (
-                                      zlink::framework::runtime::mesh::service_mailbox_domain_t::
-                                        application)
-                                    == 0);
+                            assert (batch.server->queue ().pending_count () == 0);
                         };
                         submit (first_request, 1, fail_first, first);
                         if (next_turn) {
@@ -1536,17 +1565,15 @@ void verify_invalid_metadata_is_a_protocol_error ()
                                       .to_string ());
     (void) source.send ().message (channel_record (valid, zlink::message_t::from ("{}"))).async ();
     pump (client_server::client_server_pump_result_t::application);
-    using zlink::framework::runtime::mesh::service_mailbox_domain_t;
-    const auto claim = zlink::framework::test::claim_mailbox (
-      server.mailbox (), service_mailbox_domain_t::application, 1, 1024 * 1024);
-    assert (claim && claim->records.size () == 1);
-    assert (server.mailbox ().release (*claim));
+    auto claimed = server.queue ().try_pop (true);
+    assert (claimed.has_value ());
+    claimed.reset ();
     for (const auto &bad : invalid_metadata_headers ()) {
         (void) source.send ()
           .message (channel_record (bad, zlink::message_t::from ("{}")))
           .async ();
         pump (client_server::client_server_pump_result_t::protocol_error);
-        assert (server.mailbox ().pending_messages (service_mailbox_domain_t::application) == 0);
+        assert (server.queue ().pending_count () == 0);
     }
     server.close ();
 }
@@ -1577,27 +1604,26 @@ void verify_empty_server_receive_turn_has_no_progress ()
     auto permit = jobs->try_reserve_supply ();
     assert (permit);
     assert (
-      !client_server::pump_server_transport (
-         server, jobs, std::make_shared<application_job_queue_t::permit_t> (std::move (*permit)))
-         .result ()
-         .value ());
+      !client_server::pump_server_transport (server, jobs, std::move (*permit)).result ().value ());
     assert (jobs->snapshot ().permits_in_use == 0);
     server->close ();
 }
 std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
                                          std::size_t budget_messages,
                                          std::size_t queued_records,
-                                         bool seal_after_receive = false)
+                                         bool seal_after_receive = false,
+                                         std::optional<std::size_t> record_size = std::nullopt)
 {
+    // A short name leaves room for records that Core keeps inside the message object.
+    const std::string channel_name = record_size ? "r" : "receive-turn";
     using zlink::framework::runtime::application_job_queue_configuration_t;
     using zlink::framework::runtime::application_job_queue_t;
     using zlink::framework::runtime::receive_batch_budget_t;
-    using zlink::framework::runtime::mesh::service_mailbox_domain_t;
     static std::atomic_int instance{0};
     const auto endpoint = "inproc://client-server-receive-turn-"
                           + std::to_string (instance.fetch_add (1, std::memory_order_relaxed));
     protocol::client_server_server_admission_t descriptor{
-      "receive-turn",
+      channel_name,
       bytes ("receive-turn-server"),
       1,
       1,
@@ -1623,17 +1649,22 @@ std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
     connect_dealer_and_wait_ready (source, server->endpoint ());
     zlink::framework::runtime::messaging::envelope_header_t receive_header;
     receive_header.kind = zlink::framework::runtime::messaging::message_kind_t::command;
-    receive_header.channel_name = "receive-turn";
-    receive_header.message_name = "receive-turn.send";
-    receive_header.content_type = "application/json";
-    const auto header = std::string (zlink::framework::runtime::messaging::envelope_codec_t{}
-                                       .encode_header (receive_header)
-                                       .to_string ());
+    receive_header.channel_name = channel_name;
+    receive_header.message_name = record_size ? "s" : "receive-turn.send";
+    receive_header.content_type = record_size ? "a/b" : "application/json";
     for (std::size_t index = 0; index < queued_records; ++index) {
+        receive_header.correlation_id = std::to_string (index);
+        const auto header = std::string (zlink::framework::runtime::messaging::envelope_codec_t{}
+                                           .encode_header (receive_header)
+                                           .to_string ());
+        auto text = std::to_string (index);
+        const auto shortest = protocol::record_prefix_size + header.size () + text.size ();
+        if (record_size) {
+            assert (shortest <= *record_size);
+            text.append (*record_size - shortest, '.');
+        }
         const auto submitted =
-          source.send ()
-            .message (channel_record (header, zlink::message_t::from (std::to_string (index))))
-            .async ();
+          source.send ().message (channel_record (header, zlink::message_t::from (text))).async ();
         assert (submitted.result == ZLINK_SUBMIT_OK);
     }
     const auto readable_deadline = std::chrono::steady_clock::now () + 5s;
@@ -1655,25 +1686,21 @@ std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
     auto first = jobs->try_reserve_supply ();
     assert (first);
     if (seal_after_receive) {
-        // A received record is still a reservation; only mailbox admission makes it a queued
+        // A received record is still a reservation; only queue admission makes it a queued
         // job. A seal between receive and admission rejects it without counting it accepted.
-        std::vector<client_server::received_application_record_t> received;
+        std::vector<client_server::client_server_record_t> received;
         const auto result =
-          server
-            ->pump_one (std::make_shared<application_job_queue_t::permit_t> (std::move (*first)),
-                        nullptr, &received)
-            .result ()
-            .value ();
+          server->pump_one (std::move (*first), nullptr, &received).result ().value ();
         assert (result == client_server::client_server_pump_result_t::application);
         assert (received.size () == 1);
         assert (jobs->snapshot ().queued_application_jobs == 0);
         assert (jobs->snapshot ().permits_in_use == 1);
-        server->mailbox ().close ();
+        server->queue ().close ();
         assert (server->enqueue_application_records (received).result ().value ()
                 == client_server::client_server_pump_result_t::backpressured);
         assert (jobs->snapshot ().queued_application_jobs == 0);
         assert (jobs->snapshot ().permits_in_use == 0);
-        assert (server->mailbox ().pending_messages (service_mailbox_domain_t::application) == 0);
+        assert (server->queue ().pending_count () == 0);
         server->close ();
         return 0;
     }
@@ -1681,31 +1708,32 @@ std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
     budget.max_messages = budget_messages;
     budget.max_elapsed = std::chrono::hours (1);
     const auto progressed =
-      client_server::pump_server_transport (
-        server, jobs, std::make_shared<application_job_queue_t::permit_t> (std::move (*first)),
-        budget)
+      client_server::pump_server_transport (server, jobs, std::move (*first), budget)
         .result ()
         .value ();
     assert (progressed);
-    const auto records =
-      server->mailbox ().pending_messages (service_mailbox_domain_t::application);
+    const auto records = server->queue ().pending_count ();
     assert (jobs->snapshot ().queued_application_jobs == records);
     assert (jobs->snapshot ().permits_in_use == records);
     for (std::size_t index = 0; index < records; ++index) {
-        auto claim = zlink::framework::test::claim_mailbox (
-          server->mailbox (), service_mailbox_domain_t::application, 1, 1024 * 1024);
-        assert (claim && claim->records.size () == 1);
-        auto &record = *claim->records.front ();
-        const auto &payload = record.parts ()[1];
-        assert (payload.to_string () == std::to_string (index));
-        auto application_permit =
-          record.application_permit
-            ? std::move (*record.application_permit)
-            : zlink::framework::runtime::application_job_queue_t::permit_t{};
-        zlink::framework::runtime::handler_entry_t before_application_handler (
-          record.before_application_handler, std::move (application_permit));
-        before_application_handler ();
-        assert (server->mailbox ().release (*claim));
+        auto claimed = server->queue ().try_pop (index == 0);
+        assert (claimed.has_value ());
+        const auto wire = claimed->record.received.first_part ().bytes ();
+        const auto slice =
+          wire.subspan (claimed->record.payload->offset, claimed->record.payload->size);
+        const std::string_view payload (reinterpret_cast<const char *> (slice.data ()),
+                                        slice.size ());
+        const auto number = std::to_string (index);
+        assert (payload.substr (0, number.size ()) == number);
+        assert (record_size ? wire.size () == *record_size : payload == number);
+        // The record has moved from the socket through the batch and the queue to this worker.
+        const auto &received_header = claimed->record.header;
+        assert (received_header.correlation_id == number);
+        assert (received_header.channel_name == channel_name);
+        assert (received_header.message_name == receive_header.message_name);
+        assert (received_header.content_type == receive_header.content_type);
+        claimed->record.permit.release_for_handler_entry ();
+        claimed.reset ();
     }
     assert (jobs->snapshot ().permits_in_use == 0);
     server->close ();
@@ -1720,6 +1748,11 @@ void verify_server_receive_turn_reads_queued_records ()
     assert (server_receive_turn_records (64, 3, 8) == 3);
     // Neither stops it: the turn reads every queued record.
     assert (server_receive_turn_records (64, 64, 8) == 8);
+    // Core keeps a record of up to 29 bytes inside the message object, where its bytes move with
+    // it, and allocates a longer one. The server owns the header text up to the size of the object.
+    for (const std::size_t size :
+         {std::size_t{29}, std::size_t{30}, sizeof (zlink_msg_t), sizeof (zlink_msg_t) + 1})
+        assert (server_receive_turn_records (64, 64, 8, false, size) == 8);
 }
 
 // The runtime worker is the one waiter on its shared transport poller. A transport port that
@@ -1821,11 +1854,9 @@ void verify_client_server_closed_reply_finishes_without_server_lane ()
                      .timeout (5s)
                      .async ();
     pump (client_server::client_server_pump_result_t::application);
-    using zlink::framework::runtime::mesh::service_mailbox_domain_t;
-    const auto claim = zlink::framework::test::claim_mailbox (
-      server.mailbox (), service_mailbox_domain_t::application, 1, 1024 * 1024);
-    assert (claim && claim->records.size () == 1);
-    const auto &request = (*claim->records.front ());
+    auto claimed = server.queue ().try_pop (true);
+    assert (claimed.has_value ());
+    const auto &request = claimed->record;
     server.close ();
 
     const protocol::application_payload_t payload{"closed.reply", "application/json", bytes ("{}")};
@@ -1837,7 +1868,7 @@ void verify_client_server_closed_reply_finishes_without_server_lane ()
     auto failure = server.reply (request, error);
     assert (failure.await_ready ());
     assert (!failure.result ().value ());
-    assert (server.mailbox ().release (*claim));
+    claimed.reset ();
 }
 
 void verify_sealed_client_server_rejects_request ()
@@ -1876,7 +1907,7 @@ void verify_sealed_client_server_rejects_request ()
         assert (result == expected);
     };
 
-    server.mailbox ().close ();
+    server.queue ().close ();
     zlink::framework::runtime::messaging::envelope_header_t sealed_header;
     sealed_header.kind = zlink::framework::runtime::messaging::message_kind_t::request;
     sealed_header.channel_name = "sealed-request";
@@ -1903,9 +1934,7 @@ void verify_sealed_client_server_rejects_request ()
                  == zlink::framework::runtime::messaging::message_kind_t::error);
     assert (reply_header.value ().error_code == "shutting_down");
     assert (reply_body (response.value ()) == "null");
-    assert (server.mailbox ().pending_messages (
-              zlink::framework::runtime::mesh::service_mailbox_domain_t::application)
-            == 0);
+    assert (server.queue ().pending_count () == 0);
     server.close ();
 }
 

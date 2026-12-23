@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <functional>
 #include <map>
 #include <optional>
@@ -118,6 +119,13 @@ message_metadata_t application_metadata_snapshot (const Entries &entries)
     return message_metadata_t (std::move (application_metadata));
 }
 
+/// Where the payload lies in a message that still holds its whole wire record.
+struct payload_slice_t
+{
+    std::size_t offset = 0;
+    std::size_t size = 0;
+};
+
 /// Runtime-private carrier for one inbound message. Dispatch fills it once from the wire envelope
 /// and each typed invoker projects the exact public context its handler declared, so no public
 /// context type has to be downcast.
@@ -127,6 +135,8 @@ struct inbound_message_context_t
     std::string topic;
     std::optional<std::string> source;
     std::function<void ()> before_application_handler;
+    /// Set while the message holds more than the payload. Unset: the whole message is the payload.
+    std::optional<payload_slice_t> payload;
 
     publish_message_context_t as_publish_context () const
     {

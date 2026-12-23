@@ -414,10 +414,17 @@ void drain_completion_workers ()
         worker.get ();
 }
 
+enum class channel_path_t
+{
+    server_message,
+    client_server,
+    client_server_without_filters
+};
+
 // Channel dispatch reports its outcome through the completion callback that writes the reply. The
 // callback runs nested in the frame that finished the pipeline, so a permit that frame still holds
 // is visible as a queued job.
-void check_channel_permit (channel_end_t end, bool request)
+void check_channel_permit (channel_path_t path, channel_end_t end, bool request)
 {
     // An abandoned next() still reaches the handler, after the outcome of its filter.
     const bool calls_handler = end == channel_end_t::filter_abandons_next
@@ -457,25 +464,29 @@ void check_channel_permit (channel_end_t end, bool request)
     handlers.on_send<channel_permit_handler_t, int> ("manual", "", &channel_permit_handler_t::send,
                                                      {.packet_name = "event"});
     task_completion_source_t<void> resume;
-    handlers.add_filter ([&] (service_provider_t &, serializer_registry_t &,
-                              const handler_filter_context_t &,
-                              handler_next_t next) -> task_t<void> {
-        if (end == channel_end_t::filter_abandons_next) {
-            static_cast<void> (next ());
-            co_return;
-        }
-        co_await next ();
-    });
-    handlers.add_filter ([&] (service_provider_t &, serializer_registry_t &,
-                              const handler_filter_context_t &,
-                              handler_next_t next) -> task_t<void> {
-        if (suspends || end == channel_end_t::filter_abandons_next)
-            co_await resume.task ();
-        if (end == channel_end_t::async_filter_failure || end == channel_end_t::sync_filter_failure)
-            throw std::runtime_error ("filter failure before handler entry");
-        if (end != channel_end_t::filter_without_next)
+    const bool filtered = path != channel_path_t::client_server_without_filters;
+    if (filtered)
+        handlers.add_filter ([&] (service_provider_t &, serializer_registry_t &,
+                                  const handler_filter_context_t &,
+                                  handler_next_t next) -> task_t<void> {
+            if (end == channel_end_t::filter_abandons_next) {
+                static_cast<void> (next ());
+                co_return;
+            }
             co_await next ();
-    });
+        });
+    if (filtered)
+        handlers.add_filter ([&] (service_provider_t &, serializer_registry_t &,
+                                  const handler_filter_context_t &,
+                                  handler_next_t next) -> task_t<void> {
+            if (suspends || end == channel_end_t::filter_abandons_next)
+                co_await resume.task ();
+            if (end == channel_end_t::async_filter_failure
+                || end == channel_end_t::sync_filter_failure)
+                throw std::runtime_error ("filter failure before handler entry");
+            if (end != channel_end_t::filter_without_next)
+                co_await next ();
+        });
 
     runtime::messaging::envelope_header_t header;
     header.kind = request ? runtime::messaging::message_kind_t::request
@@ -501,15 +512,8 @@ void check_channel_permit (channel_end_t end, bool request)
     // Awaits registered under an infrastructure wait resume on the completing stack. The outcome is
     // therefore always published inside the filter pipeline's final suspension, whatever the timing.
     const bool previous = detail::exchange_infrastructure_wait (true);
-    auto pending = dispatcher.dispatch_server_message_in_handler (
-      "manual", std::move (parts), provider, serializers, handlers,
-      [job = std::move (permit), entry_calls] {
-          ++*entry_calls;
-          job->release_for_handler_entry ();
-      },
-      {}, nullptr,
-      [&] (const result_t<runtime::messaging::message_parts_t> &result,
-           const runtime::messaging::message_parts_t &) {
+    std::function<void (const result_t<runtime::messaging::message_parts_t> &)> publish =
+      [&] (const result_t<runtime::messaging::message_parts_t> &result) {
           ++completions;
           queued_at_completion = jobs->snapshot ().queued_application_jobs;
           if (result && result.value ().size () != 0) {
@@ -521,9 +525,35 @@ void check_channel_permit (channel_end_t end, bool request)
                   reply_kind = reply.value ().kind;
           }
           published.set_value ();
-      });
+      };
+    std::optional<task_t<runtime::messaging::message_parts_t>> pending;
+    if (path == channel_path_t::server_message)
+        pending.emplace (dispatcher.dispatch_server_message_in_handler (
+          "manual", std::move (parts), provider, serializers, handlers,
+          [job = std::exchange (permit, {}), entry_calls] {
+              ++*entry_calls;
+              job->release_for_handler_entry ();
+          },
+          {}, nullptr,
+          [&] (const result_t<runtime::messaging::message_parts_t> &result,
+               const runtime::messaging::envelope_header_t *) { publish (result); }));
+    else {
+        dispatcher.dispatch_client_server_message_in_handler (
+          "manual", std::move (header), zlink::message_t::from ("17"), provider, serializers,
+          handlers, std::move (*permit), {}, std::nullopt, std::nullopt, std::nullopt, nullptr,
+          {&publish,
+           [] (void *context, std::optional<zlink::routing_id_t> &&,
+               std::optional<zlink::reply_token_t> &&,
+               const result_t<runtime::messaging::message_parts_t> &result,
+               const runtime::messaging::envelope_header_t &) {
+               (*static_cast<decltype (publish) *> (context)) (result);
+           }},
+          std::chrono::system_clock::now ());
+        permit.reset ();
+    }
     detail::exchange_infrastructure_wait (previous);
-    EXPECT_EQ (!suspends, pending.await_ready ());
+    if (pending)
+        EXPECT_EQ (!suspends, pending->await_ready ());
     EXPECT_EQ (suspends ? 0 : 1, completions);
     if (suspends)
         EXPECT_EQ (2u, jobs->snapshot ().queued_application_jobs)
@@ -533,7 +563,8 @@ void check_channel_permit (channel_end_t end, bool request)
     if (calls_handler)
         state->entered.get_future ().get ();
     drain_completion_workers ();
-    EXPECT_TRUE (pending.await_ready ());
+    if (pending)
+        EXPECT_TRUE (pending->await_ready ());
     EXPECT_EQ (1, completions);
     EXPECT_EQ (1u, queued_at_completion) << "the outcome was published before the permit returned";
     if (request) {
@@ -545,7 +576,8 @@ void check_channel_permit (channel_end_t end, bool request)
     EXPECT_EQ (calls_handler ? 1 : 0, state->handler_calls);
     // An abandoned next() enters after the outcome has already returned the permit.
     const bool enters_with_permit = calls_handler && end != channel_end_t::filter_abandons_next;
-    EXPECT_EQ (enters_with_permit ? 1 : 0, entry_calls->load ());
+    if (path == channel_path_t::server_message)
+        EXPECT_EQ (enters_with_permit ? 1 : 0, entry_calls->load ());
     if (calls_handler)
         EXPECT_EQ (1u, state->queued_at_entry);
     // Every frame and callback that carried the permit is gone; only the other job remains.
@@ -556,14 +588,15 @@ void check_channel_permit (channel_end_t end, bool request)
     EXPECT_EQ (0u, jobs->snapshot ().permits_in_use);
 }
 
-class ChannelEntryPermit : public ::testing::TestWithParam<std::tuple<channel_end_t, bool>>
+class ChannelEntryPermit
+    : public ::testing::TestWithParam<std::tuple<channel_path_t, channel_end_t, bool>>
 {
 };
 
 TEST_P (ChannelEntryPermit, ReturnsOnceBeforeOutcomeIsPublished)
 {
-    const auto [end, request] = GetParam ();
-    check_channel_permit (end, request);
+    const auto [path, end, request] = GetParam ();
+    check_channel_permit (path, end, request);
 }
 
 std::string
@@ -572,20 +605,48 @@ channel_permit_case_name (const ::testing::TestParamInfo<ChannelEntryPermit::Par
     constexpr const char *names[] = {"AsyncFilterFailure", "SyncFilterFailure", "FilterWithoutNext",
                                      "FilterAbandonsNext", "BodyMissing",       "HandlerMissing",
                                      "HandlerFailure",     "HandlerSuccess"};
-    return std::string (names[static_cast<std::size_t> (std::get<0> (info.param))])
-           + (std::get<1> (info.param) ? "Request" : "Send");
+    constexpr const char *paths[] = {"", "ClientServer", "ClientServerNoFilter"};
+    return std::string (paths[static_cast<std::size_t> (std::get<0> (info.param))])
+           + names[static_cast<std::size_t> (std::get<1> (info.param))]
+           + (std::get<2> (info.param) ? "Request" : "Send");
 }
 
 INSTANTIATE_TEST_SUITE_P (
   Outcomes,
   ChannelEntryPermit,
-  ::testing::Combine (::testing::Values (channel_end_t::async_filter_failure,
+  ::testing::Combine (::testing::Values (channel_path_t::server_message),
+                      ::testing::Values (channel_end_t::async_filter_failure,
                                          channel_end_t::sync_filter_failure,
                                          channel_end_t::filter_without_next,
                                          channel_end_t::filter_abandons_next,
                                          channel_end_t::body_missing,
                                          channel_end_t::handler_missing,
                                          channel_end_t::handler_failure_after_async_filter,
+                                         channel_end_t::handler_success),
+                      ::testing::Bool ()),
+  channel_permit_case_name);
+
+// The ClientServer server hands over a record whose body ingress has already located.
+INSTANTIATE_TEST_SUITE_P (
+  ClientServer,
+  ChannelEntryPermit,
+  ::testing::Combine (::testing::Values (channel_path_t::client_server),
+                      ::testing::Values (channel_end_t::async_filter_failure,
+                                         channel_end_t::sync_filter_failure,
+                                         channel_end_t::filter_without_next,
+                                         channel_end_t::filter_abandons_next,
+                                         channel_end_t::handler_missing,
+                                         channel_end_t::handler_failure_after_async_filter,
+                                         channel_end_t::handler_success),
+                      ::testing::Bool ()),
+  channel_permit_case_name);
+
+// Without a filter the permit stays on the dispatch stack until the handler enters.
+INSTANTIATE_TEST_SUITE_P (
+  ClientServerNoFilter,
+  ChannelEntryPermit,
+  ::testing::Combine (::testing::Values (channel_path_t::client_server_without_filters),
+                      ::testing::Values (channel_end_t::handler_missing,
                                          channel_end_t::handler_success),
                       ::testing::Bool ()),
   channel_permit_case_name);

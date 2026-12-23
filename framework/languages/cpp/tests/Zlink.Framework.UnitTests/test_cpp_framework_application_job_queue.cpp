@@ -2046,6 +2046,150 @@ TEST (ApplicationJobQueue, SupplyRequestBatchReturnsPartialReservationAndOnePend
     EXPECT_EQ (0u, queue.snapshot ().capacity_waiters);
 }
 
+// The first returned permit wakes the waiting source. Permits that return before its rotation
+// starts belong to that rotation (08-messaging-hot-path §4.1 I1).
+TEST (ApplicationJobQueue, WaitedRotationAlsoTakesPermitsReturnedBeforeItStarts)
+{
+    using namespace std::chrono_literals;
+    auto configuration = limit_one_configuration ();
+    configuration.effective_max_queued_application_jobs = 8;
+    queue_t queue (configuration);
+    auto held = queue.try_reserve_supply_batch (8);
+    ASSERT_EQ (8u, held.size ());
+    queue_t::supply_request_t request;
+    unsigned notifications = 0;
+    const auto take = [&] (std::uint32_t requested) {
+        return request.take_batch (
+          queue, 0ms, [&] { ++notifications; }, queue_t::origin_t::remote, requested);
+    };
+    ASSERT_FALSE (take (6));
+    for (int returned = 0; returned < 4; ++returned)
+        held.take ().release_for_handler_entry ();
+    EXPECT_EQ (1u, notifications);
+    auto rotation = take (6);
+    ASSERT_TRUE (rotation && *rotation);
+    EXPECT_EQ (4u, (**rotation).size ()) << "the rotation left free permits unused";
+    EXPECT_EQ (8u, queue.snapshot ().permits_in_use);
+
+    // A rotation never exceeds its own limit.
+    rotation.reset ();
+    held.release_without_handler ();
+    held = queue.try_reserve_supply_batch (8);
+    ASSERT_EQ (8u, held.size ());
+    ASSERT_FALSE (take (3));
+    held.release_without_handler ();
+    rotation = take (3);
+    ASSERT_TRUE (rotation && *rotation);
+    EXPECT_EQ (3u, (**rotation).size ());
+    EXPECT_EQ (3u, queue.snapshot ().permits_in_use);
+    rotation.reset ();
+    EXPECT_EQ (0u, queue.snapshot ().permits_in_use);
+}
+
+// Oldest source first (04-application-job-queue-and-backpressure §3): while another source waits,
+// the source that was just granted takes nothing more.
+TEST (ApplicationJobQueue, RotationTakesNothingMoreWhileAnotherSourceWaits)
+{
+    using namespace std::chrono_literals;
+    auto configuration = limit_one_configuration ();
+    configuration.effective_max_queued_application_jobs = 4;
+    queue_t queue (configuration);
+    auto held = queue.try_reserve_supply_batch (4);
+    queue_t::supply_request_t first;
+    queue_t::supply_request_t second;
+    const auto take = [&] (queue_t::supply_request_t &source) {
+        return source.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 3);
+    };
+    ASSERT_FALSE (take (first));
+    ASSERT_FALSE (take (second));
+    held.take ().release_for_handler_entry ();
+    auto rotation = take (first);
+    ASSERT_TRUE (rotation && *rotation);
+    EXPECT_EQ (1u, (**rotation).size ());
+    EXPECT_EQ (1u, queue.snapshot ().capacity_waiters);
+    EXPECT_FALSE (take (second));
+
+    // What returns next goes to the second source, although the first asks again before it.
+    auto used = (**rotation).take ();
+    ASSERT_FALSE (take (first));
+    held.take ().release_for_handler_entry ();
+    EXPECT_FALSE (take (first)) << "the first source took the turn of the second";
+    rotation = take (second);
+    ASSERT_TRUE (rotation && *rotation);
+    EXPECT_EQ (1u, (**rotation).size ());
+    EXPECT_EQ (4u, queue.snapshot ().permits_in_use);
+}
+
+// Shutdown returns every permit of a filled rotation once and gives nothing more.
+TEST (ApplicationJobQueue, StopReturnsTheFilledRotationExactlyOnce)
+{
+    using namespace std::chrono_literals;
+    auto configuration = limit_one_configuration ();
+    configuration.effective_max_queued_application_jobs = 4;
+    queue_t queue (configuration);
+    const auto wait_and_free = [&] (queue_t::supply_request_t &request, std::uint32_t first) {
+        auto held = queue.try_reserve_supply_batch (4);
+        EXPECT_EQ (4u, held.size ());
+        EXPECT_FALSE (request.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 4));
+        for (std::uint32_t returned = 0; returned < first; ++returned)
+            held.take ().release_for_handler_entry ();
+        return held;
+    };
+    queue_t::supply_request_t before_stop;
+    auto held = wait_and_free (before_stop, 3);
+    auto rotation = before_stop.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 4);
+    ASSERT_TRUE (rotation && *rotation);
+    EXPECT_EQ (3u, (**rotation).size ());
+    held.release_without_handler ();
+    rotation.reset ();
+    EXPECT_EQ (0u, queue.snapshot ().permits_in_use);
+
+    // Granted before the stop, started after it: only the grant itself is there, and it returns.
+    queue_t::supply_request_t across_stop;
+    held = wait_and_free (across_stop, 3);
+    queue.stop ();
+    rotation = across_stop.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 4);
+    ASSERT_TRUE (rotation && *rotation);
+    EXPECT_EQ (1u, (**rotation).size ());
+    EXPECT_EQ (2u, queue.snapshot ().permits_in_use);
+    rotation.reset ();
+    held.release_without_handler ();
+    EXPECT_EQ (0u, queue.snapshot ().permits_in_use);
+    auto stopped = across_stop.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 4);
+    ASSERT_TRUE (stopped);
+    EXPECT_FALSE (*stopped);
+}
+
+// Permits taken when a rotation starts count toward PAUSED like any other (§6).
+TEST (ApplicationJobQueue, FilledRotationPausesAndResumesReceiveFlow)
+{
+    using namespace std::chrono_literals;
+    using pressure_t = zlink::framework::application_job_queue_pressure_state_t;
+    queue_t queue (pressure_configuration (10));
+    std::vector<pressure_t> applied;
+    auto registration = queue.register_receive_flow_socket ([&] (auto state) {
+        applied.push_back (state);
+        return zlink::framework::runtime::receive_flow_state_apply_result_t::applied;
+    });
+    auto held = queue.try_reserve_supply_batch (10);
+    ASSERT_EQ ((std::vector<pressure_t>{pressure_t::running, pressure_t::paused}), applied);
+    queue_t::supply_request_t request;
+    ASSERT_FALSE (request.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 10));
+    // One return wakes the source, seven more take the host below the resume threshold.
+    for (int returned = 0; returned < 8; ++returned)
+        held.take ().release_for_handler_entry ();
+    ASSERT_EQ (3u, applied.size ());
+    EXPECT_EQ (pressure_t::running, applied.back ());
+    auto rotation = request.take_batch (queue, 0ms, {}, queue_t::origin_t::remote, 10);
+    ASSERT_TRUE (rotation && *rotation);
+    EXPECT_EQ (8u, (**rotation).size ());
+    ASSERT_EQ (4u, applied.size ());
+    EXPECT_EQ (pressure_t::paused, applied.back ());
+    rotation.reset ();
+    ASSERT_EQ (5u, applied.size ());
+    EXPECT_EQ (pressure_t::running, applied.back ());
+}
+
 TEST (ApplicationJobQueue, ImmediateBatchSupplyDoesNotNotifyWaitingIngress)
 {
     using queue_t = zlink::framework::runtime::application_job_queue_t;

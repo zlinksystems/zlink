@@ -255,6 +255,7 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/fanout/raw_fanout_owner.cpp
   framework/src/runtime/fanout/fanout_subscription.cpp
   framework/src/runtime/fanout/fanout_location_runtime.cpp
+  framework/src/runtime/client_server/client_server_dispatch_queue.cpp
   framework/src/runtime/client_server/raw_client_server_owner.cpp
   framework/src/runtime/client_server/server_owner_registry.cpp
   framework/src/runtime/client_server/client_server_location_runtime.cpp
@@ -2779,7 +2780,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   foreach(_cs_sd_target IN ITEMS
       test_cpp_framework_client_server_single_dealer_transport
       test_cpp_framework_client_server_single_dealer_server
-      test_cpp_framework_client_server_single_dealer_topology)
+      test_cpp_framework_client_server_single_dealer_topology
+      test_cpp_framework_client_server_server_queue)
     add_zlink_framework_test(
       ${_cs_sd_target}
       tests/Zlink.Framework.UnitTests/${_cs_sd_target}.cpp
@@ -2794,6 +2796,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   endforeach()
   target_sources(test_cpp_framework_client_server_single_dealer_transport PRIVATE
     tests/support/allocation_counter.cpp)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The queue test looks at the permits at the moment a reply leaves for Core.
+    target_link_options(test_cpp_framework_client_server_server_queue PRIVATE
+      "LINKER:--wrap=zlink_reply")
+  endif()
   add_executable(test_cpp_framework_client_server_manual_snapshot
     tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_manual_snapshot.cpp)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_client_server_manual_snapshot)
@@ -3261,6 +3268,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_DI_scope
     tests/Zlink.Framework.UnitTests/test_cpp_framework_di.cpp
     "framework-unit;framework-regression;DI;scope")
+  add_zlink_framework_test(
+    test_cpp_framework_dispatch_instance
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_dispatch_instance.cpp
+    "framework-unit;framework-regression;DI;scope")
+  target_use_zlink_gtest_main(test_cpp_framework_dispatch_instance)
+  target_include_directories(test_cpp_framework_dispatch_instance PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   add_zlink_framework_test(
     test_cpp_framework_prestart_call
     tests/Zlink.Framework.UnitTests/test_cpp_framework_prestart_call.cpp

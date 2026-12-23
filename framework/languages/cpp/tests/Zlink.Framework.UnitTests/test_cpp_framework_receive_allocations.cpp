@@ -29,7 +29,7 @@ struct client_server_location_runtime_test_access_t
     static auto drain (client_server_location_runtime_t &runtime,
                        std::shared_ptr<raw_client_server_server_t> server)
     {
-        return runtime.drain_server_owner (std::move (server), "receive");
+        return runtime.drain_server_owner (std::move (server));
     }
 };
 } // namespace zlink::framework::runtime::client_server
@@ -368,7 +368,7 @@ TEST (ReceiveAllocations, AutomaticClientServerSendRecordHasFixedAllocationCount
                                                     .advertised_endpoint = "tcp://127.0.0.1:*"}};
     options.runtime_failures = std::make_shared<fw::runtime::runtime_failure_collector_t> ();
     auto server = std::make_shared<cs::raw_client_server_server_t> (options, context);
-    server->mailbox ().bind_application_dispatch ({}, [] (const std::string &) {});
+    server->queue ().bind_dispatch ({});
     boost::asio::io_context executor;
     receive_handler_t::calls = 0;
     const auto dispatch = [&] {
@@ -389,15 +389,13 @@ TEST (ReceiveAllocations, AutomaticClientServerSendRecordHasFixedAllocationCount
         return completed && succeeded;
     };
     const auto enqueue = [&] {
-        std::vector<zlink::message_t> parts;
-        parts.push_back (zlink::message_t::from ("header"));
-        parts.push_back (zlink::message_t::from ("{}"));
-        auto record = mesh::service_mailbox_record_t::from_parts (
-          "receive", mesh::service_mailbox_domain_t::application, std::move (parts));
-        record.envelope_header.kind = fw::runtime::messaging::message_kind_t::command;
-        record.envelope_header.message_name = "receive.send";
-        record.envelope_header.content_type = "application/json";
-        return server->mailbox ().try_enqueue (std::move (record));
+        cs::client_server_record_t record{};
+        record.received.parts ().push_back (zlink::message_t::from ("{}"));
+        record.header.kind = fw::runtime::messaging::message_kind_t::command;
+        record.header.channel_name = "receive";
+        record.header.message_name = "receive.send";
+        record.header.content_type = "application/json";
+        return server->queue ().try_enqueue (record);
     };
     // Measures one received record through FIFO claim, handler, terminal and release.
     // Enqueue, socket ingress and provider setup are excluded; the drain runs on this thread.
@@ -432,26 +430,27 @@ TEST (ReceiveAllocations, AutomaticClientServerSendRecordHasFixedAllocationCount
             // Claim slot metadata lives in one slot array instead of three parallel arrays.
             // A handler that completes inline needs no coroutine frame, shared result state or
             // type-erased terminal in invoke_on_handler_executor (#56).
-            EXPECT_EQ (actual.count, 15u);
+            // ClientServer uses its own client_server_dispatch_queue_t and 4-field record
+            // instead of RouteMesh service_mailbox_t claims, enters the handler without an adapter
+            // coroutine, and reuses the scope storage and its inline handler slot (15 -> 3).
+            EXPECT_EQ (actual.count, 3u);
 #endif
             EXPECT_EQ (receive_handler_t::calls, ++expected_calls);
-            EXPECT_EQ (
-              server->mailbox ().pending_messages (mesh::service_mailbox_domain_t::application),
-              0u);
+            EXPECT_EQ (server->queue ().pending_count (), 0u);
         }
         if (records == 1) {
             single = created;
-            // dispatch_server_record -> dispatch_send_on_handler_executor: two coroutine
-            // states, no other task state. invoke_on_handler_executor returns inline.
-            EXPECT_EQ (single.shared_states, 2u);
-            EXPECT_EQ (single.coroutine_states, 2u);
+            // dispatch_server_record is the only coroutine state and there is no other task state.
+            // invoke_on_handler_executor returns inline.
+            EXPECT_EQ (single.shared_states, 1u);
+            EXPECT_EQ (single.coroutine_states, 1u);
         }
         EXPECT_EQ (created.payload_copies, 0u);
         std::printf ("receive creations: records=%u shared=%zu coroutine=%zu copies=%zu\n", records,
                      created.shared_states, created.coroutine_states, created.payload_copies);
         // A repeated record follows the same claim/handler/terminal/release path.
-        EXPECT_EQ (created.shared_states, single.shared_states + 2u * (records - 1));
-        EXPECT_EQ (created.coroutine_states, single.coroutine_states + 2u * (records - 1));
+        EXPECT_EQ (created.shared_states, single.shared_states + (records - 1));
+        EXPECT_EQ (created.coroutine_states, single.coroutine_states + (records - 1));
     }
     server->close ();
 }

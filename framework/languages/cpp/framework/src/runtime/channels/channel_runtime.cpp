@@ -157,7 +157,7 @@ route_client_state_t::route_client_state_t (std::shared_ptr<channel_runtime_stat
 
 
 const channel_capability_snapshot_t *server_capability (const channel_runtime_state_t &state,
-                                                        const std::string &channel_name)
+                                                        std::string_view channel_name)
 {
     const auto found = state.channels.find (channel_name);
     if (found == state.channels.end ()) {
@@ -192,7 +192,7 @@ bool is_enabled (const channel_capability_snapshot_t *capability)
 }
 
 std::optional<result_t<zlink::message_t>>
-request_capability_failure (const channel_runtime_state_t &state, const std::string &channel_name)
+request_capability_failure (const channel_runtime_state_t &state, std::string_view channel_name)
 {
     if (is_enabled (server_capability (state, channel_name))) {
         return std::nullopt;
@@ -476,41 +476,25 @@ channel_runtime_t::dispatch_request_async (std::string channel_name,
 }
 
 task_t<zlink::message_t>
-channel_runtime_t::dispatch_request_in_handler (std::string channel_name,
-                                                std::string topic,
-                                                std::string packet_name,
+channel_runtime_t::dispatch_request_in_handler (std::string_view channel_name,
+                                                std::string_view topic,
+                                                std::string_view packet_name,
                                                 service_provider_t &services,
                                                 serializer_registry_t &serializers,
                                                 const handler_registry_t &handlers,
-                                                zlink::message_t message,
+                                                zlink::message_t &&message,
                                                 detail::inbound_message_context_t inbound) const
 {
     if (auto failure = request_capability_failure (*_state, channel_name))
         return task_t<zlink::message_t> (std::move (*failure));
-    return handlers.invoke_on_handler_executor (std::move (channel_name), std::move (topic),
-                                                std::move (packet_name), services, serializers,
-                                                std::move (message), std::move (inbound));
+    return handlers.invoke_on_handler_executor (channel_name, topic, packet_name, services,
+                                                serializers, std::move (message),
+                                                std::move (inbound));
 }
 
-task_t<result_t<zlink::message_t>> channel_runtime_t::dispatch_request_on_handler_executor (
-  std::string channel_name,
-  std::string topic,
-  std::string packet_name,
-  service_provider_t &services,
-  serializer_registry_t &serializers,
-  const handler_registry_t &handlers,
-  zlink::message_t message,
-  detail::inbound_message_context_t inbound) const
+bool channel_runtime_t::has_handler_filters (const handler_registry_t &handlers) const noexcept
 {
-    try {
-        auto reply = co_await dispatch_request_in_handler (
-          std::move (channel_name), std::move (topic), std::move (packet_name), services,
-          serializers, handlers, std::move (message), std::move (inbound));
-        co_return result_t<zlink::message_t>::success (std::move (reply));
-    }
-    catch (const framework_exception_t &error) {
-        co_return detail::result_access_t::failure<zlink::message_t> (error);
-    }
+    return handlers.has_filters ();
 }
 
 result_t<void>
@@ -549,18 +533,18 @@ channel_runtime_t::dispatch_send_async (std::string channel_name,
 }
 
 task_t<zlink::message_t>
-channel_runtime_t::dispatch_send_in_handler (std::string channel_name,
-                                             std::string topic,
-                                             std::string packet_name,
+channel_runtime_t::dispatch_send_in_handler (std::string_view channel_name,
+                                             std::string_view topic,
+                                             std::string_view packet_name,
                                              service_provider_t &services,
                                              serializer_registry_t &serializers,
                                              const handler_registry_t &handlers,
-                                             zlink::message_t message,
+                                             zlink::message_t &&message,
                                              detail::inbound_message_context_t inbound) const
 {
-    return handlers.invoke_on_handler_executor (std::move (channel_name), std::move (topic),
-                                                std::move (packet_name), services, serializers,
-                                                std::move (message), std::move (inbound));
+    return handlers.invoke_on_handler_executor (channel_name, topic, packet_name, services,
+                                                serializers, std::move (message),
+                                                std::move (inbound));
 }
 
 task_t<void> channel_runtime_t::dispatch_send_on_handler_executor (

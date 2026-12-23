@@ -181,18 +181,15 @@ void verify_client_server_independent_raw_path ()
         send_pump = server.pump_one ().result ().value ();
     }
     assert (send_pump == client_server::client_server_pump_result_t::application);
-    auto send_claim = zlink::framework::test::claim_mailbox (
-      server.mailbox (), mesh::service_mailbox_domain_t::application, 1, 1024);
-    assert (send_claim && send_claim->records.size () == 1);
+    auto send_claim = server.queue ().try_pop (true);
+    assert (send_claim.has_value ());
     {
-        const auto send_header = runtime::messaging::envelope_codec_t{}.decode_header (
-          send_claim->records.front ()->parts ().front ().copy (), false);
-        assert (send_header);
-        assert (send_header.value ().channel_name == expected_server.channel_name);
-        assert (send_header.value ().kind == runtime::messaging::message_kind_t::command);
-        assert (send_header.value ().message_name == "ClientServerSend");
+        const auto &send_header = send_claim->record.header;
+        assert (send_header.channel_name == expected_server.channel_name);
+        assert (send_header.kind == runtime::messaging::message_kind_t::command);
+        assert (send_header.message_name == "ClientServerSend");
     }
-    assert (server.mailbox ().release (*send_claim));
+    send_claim.reset ();
 
     /* request() reads its borrowed payload after the first suspension, so the
      * payload must outlive the returned task. */
@@ -206,16 +203,15 @@ void verify_client_server_independent_raw_path ()
         request_pump = server.pump_one ().result ().value ();
     }
     assert (request_pump == client_server::client_server_pump_result_t::application);
-    auto request_claim = zlink::framework::test::claim_mailbox (
-      server.mailbox (), mesh::service_mailbox_domain_t::application, 1, 1024);
-    assert (request_claim && request_claim->records.size () == 1);
-    assert (request_claim->records.front ()->reply_token ());
-    assert (server
-              .reply ((*request_claim->records.front ()),
-                      {"ClientServerReply", "application/json", bytes ("reply")})
-              .result ()
-              .value ());
-    assert (server.mailbox ().release (*request_claim));
+    auto request_claim = server.queue ().try_pop (true);
+    assert (request_claim.has_value ());
+    assert (request_claim->record.received.reply_token ());
+    assert (
+      server
+        .reply (request_claim->record, {"ClientServerReply", "application/json", bytes ("reply")})
+        .result ()
+        .value ());
+    request_claim.reset ();
     while (!request_task.await_ready () && std::chrono::steady_clock::now () < deadline) {
         const auto pump = client.pump_one ().result ().value ();
         assert (pump != client_server::client_server_pump_result_t::protocol_error);
@@ -240,17 +236,15 @@ void verify_client_server_independent_raw_path ()
         request_pump = server.pump_one ().result ().value ();
     }
     assert (request_pump == client_server::client_server_pump_result_t::application);
-    request_claim = zlink::framework::test::claim_mailbox (
-      server.mailbox (), mesh::service_mailbox_domain_t::application, 1, 1024);
-    assert (request_claim && request_claim->records.size () == 1);
+    request_claim = server.queue ().try_pop (true);
+    assert (request_claim.has_value ());
     assert (server
-              .reply ((*request_claim->records.front ()),
-                      zlink::framework::framework_exception_t (
-                        zlink::framework::framework_error_kind_t::rejected,
-                        "ClientServer request was rejected."))
+              .reply (request_claim->record, zlink::framework::framework_exception_t (
+                                               zlink::framework::framework_error_kind_t::rejected,
+                                               "ClientServer request was rejected."))
               .result ()
               .value ());
-    assert (server.mailbox ().release (*request_claim));
+    request_claim.reset ();
     while (!rejected_task.await_ready () && std::chrono::steady_clock::now () < deadline) {
         const auto pump = client.pump_one ().result ().value ();
         assert (pump != client_server::client_server_pump_result_t::protocol_error);
@@ -269,24 +263,21 @@ void verify_client_server_independent_raw_path ()
                                                         large_payload};
     auto large_task = client.request (large_request, 3s);
     const auto large_deadline = std::chrono::steady_clock::now () + 5s;
-    auto large_claim = zlink::framework::test::claim_mailbox (
-      server.mailbox (), mesh::service_mailbox_domain_t::application, 1, 2u * 1024u * 1024u);
+    auto large_claim = server.queue ().try_pop (true);
     while (!large_claim && std::chrono::steady_clock::now () < large_deadline) {
         const auto pump = server.pump_one ().result ().value ();
         assert (pump != client_server::client_server_pump_result_t::protocol_error);
-        large_claim = zlink::framework::test::claim_mailbox (
-          server.mailbox (), mesh::service_mailbox_domain_t::application, 1, 2u * 1024u * 1024u);
+        large_claim = server.queue ().try_pop (true);
         if (!large_claim)
             std::this_thread::sleep_for (1ms);
     }
-    assert (large_claim && large_claim->records.size () == 1);
+    assert (large_claim.has_value ());
     const auto large_reply = bytes ("large payload accepted");
-    assert (server
-              .reply ((*large_claim->records.front ()),
-                      {"LargePayloadReply", "application/json", large_reply})
-              .result ()
-              .value ());
-    assert (server.mailbox ().release (*large_claim));
+    assert (
+      server.reply (large_claim->record, {"LargePayloadReply", "application/json", large_reply})
+        .result ()
+        .value ());
+    large_claim.reset ();
     while (!large_task.await_ready () && std::chrono::steady_clock::now () < large_deadline) {
         const auto pump = client.pump_one ().result ().value ();
         assert (pump != client_server::client_server_pump_result_t::protocol_error);
