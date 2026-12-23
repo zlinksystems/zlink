@@ -181,8 +181,10 @@ fw::task_t<fw::actor_create_response_t> entry_t::on_create_actor (actor_t &, con
       : fw::actor_create_response_t::accept ();
 }
 
-fw::task_t<void> entry_t::on_actor_joined (actor_t &)
+fw::task_t<void> entry_t::on_actor_joined (actor_t &actor)
 {
+    if (observations->joined_view)
+        co_await observations->joined_view (actor.context ().actor_id ());
     std::lock_guard lock (observations->mutex);
     ++observations->entry_joined;
     co_return;
@@ -268,7 +270,12 @@ fw::task_t<void> room_t::ready (const ready_t &)
 void room_t::move (actor_t &actor, fw::message_context_t &, const move_t &request)
 {
     if (request.target == entry_target) {
-        actor.context ().join_entry_spot ().defer ();
+        auto join = actor.context ().join_entry_spot ();
+        if (observations->join_timeout)
+            join.timeout (*observations->join_timeout);
+        join.defer ();
+        if (observations->after_move_deferred)
+            observations->after_move_deferred ();
         return;
     }
     if (!observations->joined_sender || request.target != current_spot) {

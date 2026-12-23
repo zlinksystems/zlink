@@ -6,7 +6,9 @@
 
 #include <future>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
+#include <string>
 
 namespace zlink::framework::runtime
 {
@@ -27,6 +29,20 @@ struct stateful_object_runtime_test_access_t
     static bool pending_work (stateful_object_runtime_t &objects)
     {
         return runtime::state_lane_test_access_t::pending_work (objects._lane);
+    }
+
+    // The Store version this host last confirmed for the object.
+    static std::optional<std::string> confirmed_version (stateful_object_runtime_t &objects,
+                                                         const object_ref_t &object)
+    {
+        return objects._lane
+          .run ([&] () -> std::optional<std::string> {
+              for (const auto &[_, record] : objects._objects)
+                  if (record.reference == object && record.location_fence)
+                      return record.location_fence->store_version;
+              return std::nullopt;
+          })
+          .get ();
     }
 
     static std::promise<void> hold_lane (stateful_object_runtime_t &objects)

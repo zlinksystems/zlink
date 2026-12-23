@@ -562,14 +562,17 @@ class actor_join_call_t
           [deferred = std::move (_deferred), async_deferred = std::move (_async_deferred),
            deadline] () mutable -> task_t<void> {
               const auto now = std::chrono::steady_clock::now ();
+              const auto remaining =
+                now < deadline
+                  ? std::chrono::duration_cast<std::chrono::milliseconds> (deadline - now)
+                  : std::chrono::milliseconds::zero ();
+              // The Join operation ends an expired deadline with its completion callback.
+              if (async_deferred)
+                  return async_deferred (remaining);
               if (now >= deadline)
                   throw framework_exception_t (
                     framework_error_kind_t::deadline_exceeded,
                     "Deferred Actor join deadline elapsed before activation");
-              const auto remaining =
-                std::chrono::duration_cast<std::chrono::milliseconds> (deadline - now);
-              if (async_deferred)
-                  return async_deferred (remaining);
               deferred (remaining);
               return task_t<void> (result_t<void>::success ());
           },

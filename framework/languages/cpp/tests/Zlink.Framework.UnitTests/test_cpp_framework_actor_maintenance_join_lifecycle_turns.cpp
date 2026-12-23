@@ -15,6 +15,7 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -203,6 +204,51 @@ TEST (ActorMaintenanceJoin, AsyncReplyRetainsOneTerminalWhilePreparationIsPendin
     ASSERT_TRUE (operations.complete_async (operation, prepare));
     EXPECT_FALSE (operations.complete_async (operation, prepare));
     EXPECT_FALSE (operations.cancel (operation));
+    preparation.complete (fw::result_t<void>::success ());
+    EXPECT_EQ (terminal.get (), foundation::operation_terminal_t::completed);
+}
+
+TEST (ActorMaintenanceJoin, TakenOperationDoesNotHoldRegistryShutdown)
+{
+    namespace foundation = fw::runtime::foundation;
+    std::promise<foundation::operation_terminal_t> completed;
+    auto terminal = completed.get_future ();
+    fw::task_completion_source_t<void> preparation;
+    foundation::operation_registry_t operations;
+    const foundation::call_id_t operation{1, 1};
+    ASSERT_TRUE (operations.register_operation (
+      operation, foundation::operation_registry_t::clock_t::now () + wait_budget,
+      [&] (foundation::operation_terminal_t result,
+           ::zlink::framework::result_t<zlink::message_t>) { completed.set_value (result); }));
+    ASSERT_TRUE (operations.complete_async (operation, [&] { return preparation.task (); }));
+    auto stopping = std::async (std::launch::async, [&] { return operations.shutdown (); });
+    EXPECT_EQ (stopping.wait_for (wait_budget), std::future_status::ready)
+      << "registry shutdown waited for the preparation";
+    preparation.complete (fw::result_t<void>::success ());
+    EXPECT_EQ (stopping.get (), 0u);
+    EXPECT_EQ (terminal.get (), foundation::operation_terminal_t::completed);
+}
+
+TEST (ActorMaintenanceJoin, TakenOperationOutlivesTheWaitOwnerOfItsCaller)
+{
+    namespace foundation = fw::runtime::foundation;
+    std::promise<foundation::operation_terminal_t> completed;
+    auto terminal = completed.get_future ();
+    fw::task_completion_source_t<void> preparation;
+    foundation::operation_registry_t operations;
+    const foundation::call_id_t operation{1, 1};
+    ASSERT_TRUE (operations.register_operation (
+      operation, foundation::operation_registry_t::clock_t::now () + wait_budget,
+      [&] (foundation::operation_terminal_t result,
+           ::zlink::framework::result_t<zlink::message_t>) { completed.set_value (result); }));
+    std::stop_source caller;
+    {
+        auto context = fw::detail::capture_ambient_context ();
+        context.wait_owner = caller.get_token ();
+        const auto ambient = fw::detail::enter_ambient_context (context, false);
+        ASSERT_TRUE (operations.complete_async (operation, [&] { return preparation.task (); }));
+    }
+    caller.request_stop ();
     preparation.complete (fw::result_t<void>::success ());
     EXPECT_EQ (terminal.get (), foundation::operation_terminal_t::completed);
 }

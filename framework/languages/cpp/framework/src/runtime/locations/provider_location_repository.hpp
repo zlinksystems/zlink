@@ -422,7 +422,6 @@ class provider_location_repository_t final : public location_repository_t
                                                     location_store_cancellation_t cancellation);
     task_t<std::optional<store_write_applied_t>>
     reconcile_write_async (const store_write_request_t &request,
-                           std::chrono::steady_clock::time_point deadline,
                            location_store_cancellation_t cancellation = {});
 
     static store_condition_t missing_condition (store_key_t key);
