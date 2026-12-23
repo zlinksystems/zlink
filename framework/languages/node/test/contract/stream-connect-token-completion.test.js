@@ -111,10 +111,60 @@ for (const ending of [
         assert.deepEqual(retry.errors, []);
         assert.ok(retry.context.actors.find('retry'));
         assert.deepEqual(results, ['accepted', 'accepted']);
+        await first.context.client.send({}).packetName('Push').unreliable(1).submit();
+        assert.deepEqual(first.pushedChannels, []);
       } finally {
         resume.resolve();
         await done;
       }
     }
   );
+}
+
+// UDP carries the unreliable fields in the Core prefix; TLS and WSS carry them in a kind 6 header.
+for (const [localAddr, unreliable] of [
+  ['udp://local', { channel: 7, bindingGeneration: 0 }],
+  ['tls://local', { channel: 7, bindingGeneration: 0, fromUnreliableKind: true }]
+]) {
+  for (const enabled of [true, false]) {
+    test(
+      `${localAddr}: unreliable messages before bind are ${enabled ? 'dropped' : 'delivered without verification'}`,
+      { skip: enabled ? nativeSkip : false },
+      async (t) => {
+        const { connect, drops } = fixture(t, { enabled });
+        const token = enabled ? issue() : undefined;
+        const received = [];
+        const push = (context, channel) =>
+          context.client.send({}).packetName('Push').unreliable(channel).submit();
+        const peer = connect(
+          async (context, { packetName }) => {
+            received.push(packetName);
+            if (packetName !== 'Join') return;
+            await push(context, 1);
+            if (enabled) assert.ok(context.connectTokens.tryVerify(token, clientId));
+            await context.actors.bind(actor('unreliable'));
+            await push(context, 2);
+          },
+          { localAddr }
+        );
+        await peer.dispatch({ name: 'Early', request: false, unreliable });
+        await peer.dispatch({ name: 'Reliable', request: false });
+        await peer.dispatch();
+        await peer.dispatch({ name: 'Late', request: false, unreliable });
+        assert.deepEqual(peer.errors, []);
+        assert.deepEqual(
+          received,
+          enabled ? ['Reliable', 'Join', 'Late'] : ['Early', 'Reliable', 'Join', 'Late']
+        );
+        assert.deepEqual(peer.pushedChannels, enabled ? [2] : [1, 2]);
+        assert.deepEqual(drops, enabled ? ['stale_binding', 'stale_binding'] : []);
+
+        // The connection stays authenticated after its Actor is unbound.
+        await peer.context.cleanupBindings();
+        assert.equal(peer.context.actors.find('unreliable'), undefined);
+        await push(peer.context, 3);
+        assert.equal(peer.pushedChannels.at(-1), 3);
+      }
+    );
+  }
 }

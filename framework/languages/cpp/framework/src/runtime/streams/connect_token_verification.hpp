@@ -7,6 +7,7 @@
 #include <opentelemetry/metrics/sync_instruments.h>
 
 #include <array>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <span>
@@ -94,6 +95,15 @@ class session_connect_tokens_t
     std::optional<reservation_t> authorize_bind () const;
     void bound (const reservation_t &reservation);
 
+    // True until the verified token binds an Actor. Unreliable messages are dropped in both
+    // directions until then. A later unbind does not undo it: the token belongs to the
+    // connection, and only a failed authentication takes it back.
+    bool awaiting_bind () const noexcept
+    {
+        const auto phase = _phase.load (std::memory_order_acquire);
+        return phase == phase_t::unverified || phase == phase_t::reserved;
+    }
+
   private:
     friend class connect_token_authentication_t;
     struct release_on_close_t
@@ -114,7 +124,8 @@ class session_connect_tokens_t
         bound,
         authenticated
     };
-    phase_t _phase = phase_t::unverified;
+    // Written under the consumption record mutex; awaiting_bind reads it without that lock.
+    std::atomic<phase_t> _phase{phase_t::unverified};
     std::stop_callback<release_on_close_t> _on_close;
 };
 

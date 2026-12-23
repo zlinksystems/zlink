@@ -26,6 +26,7 @@ import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkSessionDispatchContext;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamError;
+import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
@@ -38,6 +39,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -153,6 +156,16 @@ final class ConnectTokenFixture {
             String peer,
             CompletionStage<Void> bind,
             ZLinkMessageFlowTracer flow) {
+        return context(verification, peer, bind, flow, new ArrayList<>());
+    }
+
+    /** Records the channel of every unreliable send that reaches the socket. */
+    static ZLinkStreamSessionContextState context(
+            ZLinkStreamConnectTokenVerification verification,
+            String peer,
+            CompletionStage<Void> bind,
+            ZLinkMessageFlowTracer flow,
+            List<Integer> unreliableChannels) {
         RoutingId routingId = RoutingId.from(peer);
         var serializer = new ZLinkJsonMessageSerializer();
         var stream =
@@ -170,6 +183,10 @@ final class ConnectTokenFixture {
                                                             .invokeDefault(proxy, method, args);
                                             case "sendAsync", "replyAsync" ->
                                                     CompletableFuture.completedFuture(null);
+                                            case "sendUnreliableAsync" -> {
+                                                unreliableChannels.add((Integer) args[3]);
+                                                yield CompletableFuture.completedFuture(null);
+                                            }
                                             case "publishBoundActor" -> null;
                                             case "boundActorBindingGeneration" -> 1L;
                                             case "requestBoundActor" ->
@@ -200,6 +217,21 @@ final class ConnectTokenFixture {
             Supplier<CompletionStage<Void>> handler) {
         return context.dispatchStage(
                 LOGIN, ZLinkMessage.empty(), new Session(context, handler), authentication);
+    }
+
+    /** Delivers an unreliable packet as both the Core prefix and a kind 6 header do. */
+    static CompletionStage<Void> receiveUnreliable(
+            ZLinkStreamSessionContextState context, Supplier<CompletionStage<Void>> handler) {
+        var header =
+                new ZLinkStreamHeader(
+                        ZLinkStreamMessageKind.SEND,
+                        ZLinkStreamCodec.JSON,
+                        EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
+                        Optional.empty(),
+                        "State",
+                        Map.of());
+        return context.dispatchStage(
+                header, ZLinkMessage::empty, new Session(context, handler), false, 0);
     }
 
     record Session(ZLinkSessionContext context, Supplier<CompletionStage<Void>> handler)

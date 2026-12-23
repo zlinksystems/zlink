@@ -68,6 +68,8 @@ class fixture_t
                            session_t &session,
                            bool authentication = true,
                            std::shared_ptr<void> admission_lease = {});
+    // Sends one unreliable message from the session and tells whether it was written.
+    bool unreliable_written (stream_t &stream);
 
     detail::actor_gateway_runtime_t gateway;
 
@@ -142,6 +144,7 @@ void sealed_identity ();
 void completion ();
 void configuration ();
 void wire (bool tls);
+void unreliable_before_bind (bool verify);
 void shared_record ();
 void shared_record_committed (bool quic = false);
 #ifdef ZLINK_FRAMEWORK_STREAM_QUIC_TESTS

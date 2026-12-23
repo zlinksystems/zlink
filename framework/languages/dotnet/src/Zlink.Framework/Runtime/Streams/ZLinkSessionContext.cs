@@ -156,6 +156,9 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         ZLinkStreamUnreliableMetadata? unreliable = null
     )
     {
+        if (unreliable is not null && _connectTokens.AwaitingBind)
+            return null;
+
         IZLinkSessionActor? actor = null;
         if (header.ActorSlot is { } slot)
         {

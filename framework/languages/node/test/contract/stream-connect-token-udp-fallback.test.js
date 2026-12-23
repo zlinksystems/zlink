@@ -281,7 +281,8 @@ for (const [first, second] of [
     `a token committed through ${first} is spent through ${second}`,
     { timeout: 5000 },
     async (t) => {
-      const { connect, token, validations, receivedPackets, snapshots } = createFixture(t);
+      const { connect, token, validations, receivedPackets, snapshots, unreliableDrops } =
+        createFixture(t);
       const original = await connect(first);
       const fallback = await connect(second);
       await original.snapshot();
@@ -291,8 +292,13 @@ for (const [first, second] of [
         [original.routingId, first === 'udp' ? udpInfo : undefined],
         [fallback.routingId, second === 'udp' ? udpInfo : undefined]
       ]);
-      assert.deepEqual(snapshots, [original.routingId, fallback.routingId]);
+      // UDP sends the snapshot unreliably, so it is dropped until the connection authenticates.
+      const reliable = first === 'udp' ? fallback : original;
+      assert.deepEqual(snapshots, [reliable.routingId]);
+      assert.deepEqual(unreliableDrops, ['stale_binding']);
       assert.equal(await original.authenticate(), true);
+      await original.snapshot();
+      assert.deepEqual(snapshots, [reliable.routingId, original.routingId]);
       assert.equal(await fallback.authenticate(), false);
       const altered = Buffer.from(token);
       altered[1085] ^= 1;

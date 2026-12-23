@@ -4220,7 +4220,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
         TIER contract
         TIMEOUT 30)
     endforeach()
-    foreach(transport IN ITEMS tls websocket shared_record shared_record_committed)
+    foreach(transport IN ITEMS tls websocket unreliable_before_bind unreliable_without_verification
+            shared_record shared_record_committed)
       zlink_framework_cpp_add_test(
         NAME test_cpp_framework_stream_connect_tokens_${transport}
         COMMAND test_cpp_framework_stream_connect_tokens ${transport}

@@ -10,6 +10,7 @@
 #define BOOST_DLL_USE_STD_FS
 #include <boost/dll/shared_library.hpp>
 
+#include <algorithm>
 #include <cstdlib>
 #include <ctime>
 #include <iostream>
@@ -288,6 +289,22 @@ task_t<void> fixture_t::dispatch (stream_t &stream,
         std::move (admission_lease), {}, {}, authentication)
       .value ();
     return completion->task ();
+}
+
+bool fixture_t::unreliable_written (stream_t &stream)
+{
+    const auto written = [&] {
+        return std::ranges::count_if (_runtime.written_headers (stream), [] (const auto &header) {
+            return header.unreliable.has_value ();
+        });
+    };
+    const auto before = written ();
+    stream.write_packet (message_t::from (std::string ("state")))
+      .unreliable (0)
+      .async ()
+      .result ()
+      .value ();
+    return written () != before;
 }
 
 } // namespace zlink::framework::test::stream_connect_tokens

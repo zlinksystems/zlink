@@ -48,12 +48,17 @@ function issue({
 
 function fixture(t, { enabled = true, startedAt = Date.now() } = {}) {
   const results = [];
+  const drops = [];
   const metrics = {
     count(name, value, attributes) {
       if (name === 'zlink.stream.connect_token.validations') {
         assert.equal(value, 1);
         assert.deepEqual(Object.keys(attributes), ['result']);
         results.push(attributes.result);
+      }
+      if (name === 'zlink.stream.unreliable.dropped') {
+        assert.equal(value, 1);
+        drops.push(attributes.reason);
       }
     },
     change() {}
@@ -66,15 +71,20 @@ function fixture(t, { enabled = true, startedAt = Date.now() } = {}) {
   );
   const bindingRuntime = new framework.ZLinkStreamBindingRuntime();
 
-  function connect(handler, { bindActor = async () => {} } = {}) {
+  function connect(handler, { bindActor = async () => {}, localAddr = 'tcp://local' } = {}) {
     const errors = [];
     const replies = [];
+    const pushedChannels = [];
     const runtime = new framework.ZLinkStreamSessionRuntime(
       {
         socket: {
           bindActor,
           async unbindActor() {},
           disconnectPeer() {},
+          sendUnreliable(_routingId, channel) {
+            pushedChannels.push(channel);
+            return true;
+          },
           async submit(_routingId, payload) {
             const frame = framework.decodeStreamFrame(payload.toBytes());
             const header = framework.decodeStreamHeader(frame.header);
@@ -83,6 +93,7 @@ function fixture(t, { enabled = true, startedAt = Date.now() } = {}) {
           }
         },
         bindingRuntime,
+        metrics,
         tokenVerification,
         authenticationAdmission,
         sessionFactory: (context) => ({
@@ -93,14 +104,15 @@ function fixture(t, { enabled = true, startedAt = Date.now() } = {}) {
       },
       `token-session-${nextSessionId++}`
     );
-    runtime.enqueueConnected('tcp://local', 'tcp://peer');
+    runtime.enqueueConnected(localAddr, 'peer');
     t.after(() => runtime.dispose());
     return {
       runtime,
       context: runtime.context,
       replies,
+      pushedChannels,
       errors,
-      dispatch({ name = 'Join', request = true, release } = {}) {
+      dispatch({ name = 'Join', request = true, release, unreliable } = {}) {
         const done = deferred();
         runtime.enqueuePacket(
           Message.from(Buffer.from('{}')),
@@ -116,13 +128,15 @@ function fixture(t, { enabled = true, startedAt = Date.now() } = {}) {
           },
           { close: done.resolve },
           undefined,
-          release
+          release,
+          undefined,
+          unreliable
         );
         return done.promise;
       }
     };
   }
-  return { connect, results };
+  return { connect, results, drops };
 }
 let nextSessionId = 0;
 

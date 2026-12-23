@@ -558,6 +558,12 @@ task_t<void> dispatch_packet_session_callback (
     completion.succeeded = true;
 }
 
+// Decides for both directions whether the session may exchange unreliable messages yet.
+bool awaiting_connect_token_bind (const stream_state_t &state) noexcept
+{
+    return state.connect_tokens && state.connect_tokens->awaiting_bind ();
+}
+
 task_t<void> dispatch_packet_session (
   packet_stream_session_t *session,
   stream_t stream,
@@ -576,7 +582,8 @@ task_t<void> dispatch_packet_session (
       actor_slot && actors
         ? detail::session_actor_manager_access_t::find_slot (*actors, *actor_slot, generation)
         : std::nullopt;
-    if (generation && (actor_slot ? !actor : *generation != 0)) {
+    if (generation
+        && (awaiting_connect_token_bind (state) || (actor_slot ? !actor : *generation != 0))) {
         if (state.count_stale_unreliable)
             state.count_stale_unreliable ();
         flow_tracer.trace (message_flow_outcome_t::dropped, [&] {
@@ -1074,6 +1081,11 @@ stream_runtime_t::stream_submitter (std::shared_ptr<stream_state_t> state,
 {
     return [state = std::move (state), admission_reply = std::move (admission_reply)] (
              const stream_header_t &header, const zlink::message_t &payload) {
+        if (header.unreliable && awaiting_connect_token_bind (*state)) {
+            if (state->count_stale_unreliable)
+                state->count_stale_unreliable ();
+            return task_t<void> (result_t<void>::success ());
+        }
         return submit_stream_write (stream_t (state), header, payload, admission_reply, nullptr);
     };
 }

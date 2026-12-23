@@ -33,6 +33,7 @@ const {
 const CERTS = resolve(__dirname, '../../../../../core/tests/certs/gen');
 setGlobalDispatcher(new Agent({ connect: { ca: readFileSync(resolve(CERTS, 'ca.crt')) } }));
 const METRIC = 'zlink.stream.connect_token.validations';
+const DROPPED = 'zlink.stream.unreliable.dropped';
 const quicClient = process.env.ZLINK_STREAM_QUIC_TEST_CLIENT;
 
 async function availableTlsEndpoint() {
@@ -52,16 +53,63 @@ const reader = new PeriodicExportingMetricReader({
 });
 if (!nativeSkip) metrics.setGlobalMeterProvider(new MeterProvider({ readers: [reader] }));
 
-async function validationCounts() {
+async function metricCounts(name, attribute) {
   await reader.forceFlush();
   const counts = {};
   for (const batch of exporter.getMetrics())
     for (const scope of batch.scopeMetrics)
       for (const metric of scope.metrics)
-        if (metric.descriptor.name === METRIC)
-          for (const point of metric.dataPoints) counts[point.attributes.result] = point.value;
+        if (metric.descriptor.name === name)
+          for (const point of metric.dataPoints) counts[point.attributes[attribute]] = point.value;
   exporter.reset();
   return counts;
+}
+
+const validationCounts = () => metricCounts(METRIC, 'result');
+
+async function assertUnreliableWaitsForBind(endpoint, states) {
+  const client = connector.zlinkStreamConnectorFactory.create({
+    endpoint,
+    dispatchMode: connector.ZlinkStreamDispatchMode.Immediate
+  });
+  const sendState = (value) =>
+    client.send({ value }).packetName('State').unreliable(1).submit();
+  const request = (name, body = {}) => client.request(body).packetName(name).submit();
+  let drops = 0;
+  const countDrops = async () => {
+    drops += (await metricCounts(DROPPED, 'reason')).stale_binding ?? 0;
+    return drops;
+  };
+  const until = async (condition, label) => {
+    const deadline = Date.now() + 10_000;
+    while (!(await condition())) {
+      assert.ok(Date.now() < deadline, label);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  try {
+    await client.connect();
+    await sendState('early');
+    // A reliable send can overtake the unreliable queue, so the server judges this one first.
+    await until(async () => (await countDrops()) + states.length > 0, 'early state not received');
+    assert.equal(await request('EarlyPush'), 'pushed');
+    assert.equal(
+      await request('Login', {
+        token: Buffer.from(issue()).toString('base64'),
+        clientId: clientId.toString()
+      }),
+      'accepted'
+    );
+    assert.equal(await request('LatePush'), 'pushed');
+    await sendState('late');
+    await until(() => client.receivedCount('LatePush') > 0, 'push after bind not received');
+    await until(() => states.includes('late'), 'state after bind not received');
+    assert.equal(client.receivedCount('EarlyPush'), 0);
+    assert.deepEqual(states, ['late']);
+    assert.equal(await countDrops(), 2);
+  } finally {
+    await client.close();
+  }
 }
 
 function tlsLogin(endpoint, request) {
@@ -144,6 +192,7 @@ for (const scheme of quicClient?.trim() ? ['tls', 'wss', 'udp'] : ['tls', 'wss']
     async (t) => {
       if (nativeSkip) return t.skip(nativeSkip);
       let actorRef;
+      const states = [];
       class Player {
         constructor(context) {
           this.context = context;
@@ -168,6 +217,14 @@ for (const scheme of quicClient?.trim() ? ['tls', 'wss', 'udp'] : ['tls', 'wss']
             context,
             async onDispatch(dispatch, payload) {
               if (dispatch.packetName === 'Barrier') return context.client.reply('ready').submit();
+              if (dispatch.packetName === 'State') {
+                states.push(payload.decode().value);
+                return;
+              }
+              if (dispatch.packetName.endsWith('Push')) {
+                await context.client.send({}).packetName(dispatch.packetName).unreliable(2).submit();
+                return context.client.reply('pushed').submit();
+              }
               const login = payload.decode();
               const claims = context.connectTokens.tryVerify(
                 Buffer.from(login.token, 'base64'),
@@ -219,12 +276,12 @@ for (const scheme of quicClient?.trim() ? ['tls', 'wss', 'udp'] : ['tls', 'wss']
         .get(nestjs.ZLINK_FRAMEWORK_RUNTIME)
         .getListenerStatus('stream', 'gateway').endpoint;
       assert.equal(new URL(endpoint).protocol, `${scheme}:`);
-      await app
-        .get(nestjs.ZLINK_ACTOR_MANAGER)
-        .getOrCreate(`token-${scheme}`, 'player')
-        .inMesh('game')
-        .submit();
-      actorRef = await app.get(nestjs.ZLINK_ACTOR_MANAGER).find(`token-${scheme}`);
+      const createActor = async (actorId) => {
+        const actors = app.get(nestjs.ZLINK_ACTOR_MANAGER);
+        await actors.getOrCreate(actorId, 'player').inMesh('game').submit();
+        return await actors.find(actorId);
+      };
+      actorRef = await createActor(`token-${scheme}`);
 
       const valid = issue();
       assert.equal(await login(endpoint, valid, clientId), 'accepted');
@@ -249,5 +306,10 @@ for (const scheme of quicClient?.trim() ? ['tls', 'wss', 'udp'] : ['tls', 'wss']
         wrong_client: 1,
         wrong_server: 1
       });
+      // The Node connector speaks WSS, not TLS.
+      if (scheme === 'wss') {
+        actorRef = await createActor(`token-${scheme}-unreliable`);
+        await assertUnreliableWaitsForBind(endpoint, states);
+      }
     }
   );

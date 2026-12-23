@@ -5,6 +5,7 @@ import type {
 } from '../../contracts';
 import type { Message } from '../../contracts/Common/Message';
 import { ZLinkFrameworkInternalErrorKind } from '../framework-errors-internal';
+import type { SessionConnectTokens } from './connect-token-verification';
 import type { ZLinkStreamFrameMessageFactory } from './stream-frame-factory';
 import type { ZLinkManagedStream } from './managed-stream';
 import { type ZLinkSubmitResult, requireOneWayCompletion } from '../messaging/submission-result';
@@ -34,6 +35,7 @@ export interface ZLinkSessionCallContext {
     submitRaw(payload: Message): Promise<ZLinkSubmitResult>;
     submitUnreliableFrame: ZLinkManagedStream['submitUnreliableFrame'];
   };
+  readonly tokenLifecycle: Pick<SessionConnectTokens, 'dropUnreliable'>;
   readonly dispatchHeader: ZLinkStreamFrameHeader | undefined;
   createJsonSendFrame: ZLinkStreamFrameMessageFactory['createJsonSendFrame'];
   createJsonFrameMessage(
@@ -165,6 +167,7 @@ export class DefaultZLinkSessionSendCall implements ZLinkSessionSendCall {
         this.selectedMetadata,
         this.message
       );
+      if (this.context.tokenLifecycle.dropUnreliable()) return;
       result = await this.context.stream.submitUnreliableFrame(frame, this.unreliableChannel);
     } else {
       const message = this.context.createJsonFrameMessage(

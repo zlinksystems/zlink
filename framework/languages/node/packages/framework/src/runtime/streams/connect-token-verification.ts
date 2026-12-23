@@ -130,6 +130,10 @@ export class ConnectTokenVerification {
       attributes: { result, node_name: this.nodeName }
     });
   }
+
+  recordUnreliableDrop(): void {
+    this.metrics?.count(METRIC_NAMES.StreamUnreliableDrops, 1, { reason: 'stale_binding' });
+  }
 }
 
 export class SessionConnectTokens implements ZLinkConnectTokens {
@@ -140,6 +144,23 @@ export class SessionConnectTokens implements ZLinkConnectTokens {
     private readonly verification: ConnectTokenVerification | undefined,
     private readonly isClosed: () => boolean
   ) {}
+
+  /**
+   * Decides for both directions whether an unreliable message is dropped, and counts the drop.
+   * It is until the verified token binds an Actor. A later unbind does not undo it: the token
+   * belongs to the connection, and only a failed authentication takes it back.
+   */
+  dropUnreliable(): boolean {
+    if (
+      this.verification === undefined ||
+      this.authenticated ||
+      this.authentication?.outcome === 'bound'
+    ) {
+      return false;
+    }
+    this.verification.recordUnreliableDrop();
+    return true;
+  }
 
   tryVerify(token: Uint8Array, clientId: bigint): ZLinkConnectTokenClaims | undefined {
     const authentication = this.authentication;

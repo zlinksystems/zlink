@@ -873,6 +873,7 @@ export class ZLinkStreamSessionRuntime {
           return;
         }
       }
+      if (unreliable !== undefined && this.context.tokenLifecycle.dropUnreliable()) return;
       if (
         unreliable !== undefined &&
         this.context.udpBindingGenerationForSlot(decodedHeader.actorSlot) !==

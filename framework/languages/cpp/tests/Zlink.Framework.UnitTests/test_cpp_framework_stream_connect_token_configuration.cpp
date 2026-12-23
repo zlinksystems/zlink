@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "stream_connect_token_fixture.hpp"
 
+#include "host_lifecycle_wait.hpp"
 #include "metric_test_reader.hpp"
 #include "runtime_failure_fixture.hpp"
 #include <zlink/framework.hpp>
@@ -8,6 +9,8 @@
 #include <future>
 #include <iostream>
 #include <map>
+#include <mutex>
+#include <set>
 
 namespace zlink::framework::test::stream_connect_tokens
 {
@@ -39,7 +42,135 @@ verify_token (stream_t &active, const session_message_context_t &, const message
     co_await active.reply_packet (message_t::from (std::string ("ok"))).async ();
 }
 
+constexpr char push_packet[] = "UnreliablePush";
+using packet_names_t = std::multiset<std::string>;
+
+class packet_log_t
+{
+  public:
+    void add (std::string name)
+    {
+        const std::lock_guard lock (_mutex);
+        _names.insert (std::move (name));
+    }
+    packet_names_t names () const
+    {
+        const std::lock_guard lock (_mutex);
+        return _names;
+    }
+
+  private:
+    mutable std::mutex _mutex;
+    packet_names_t _names;
+};
+
+struct unreliable_probe_t
+{
+    bool verify = false;
+    packet_log_t received;
+    std::uint8_t next_channel = 0;
+};
+
+// Every request first answers with an unreliable push that carries the request's packet name.
+task_t<void> handle_unreliable_probe (stream_t &active,
+                                      const session_message_context_t &context,
+                                      const message_t &message,
+                                      unreliable_probe_t &probe)
+{
+    const auto name = context.packet_name;
+    probe.received.add (name);
+    if (!context.can_reply)
+        co_return;
+    co_await active.write_packet (message_t::from (name))
+      .packet_name (push_packet)
+      .unreliable (probe.next_channel++)
+      .async ();
+    if (name == auth_packet && probe.verify)
+        co_await authenticate_and_bind (active, message.decode<std::vector<std::uint8_t>> ());
+    else
+        co_await active.reply_packet (message_t::from (std::string ("ok"))).async ();
+}
+
+int unreliable_drops (metric_test::provider_t &metrics)
+{
+    int drops = 0;
+    for (const auto &point : metrics.collect_fields ("zlink.stream.unreliable.dropped"))
+        drops += std::stoi (point.at ("value"));
+    return drops;
+}
+
 } // namespace
+
+void unreliable_before_bind (bool verify)
+{
+    dispatch_executor_t executor;
+    metric_test::provider_t metrics;
+    unreliable_probe_t probe;
+    probe.verify = verify;
+    packet_log_t pushed;
+    auto verification = options ();
+    verification.enabled = verify;
+    host_fixture_t fixture (std::move (verification), true, true);
+    fixture.host.bind_monitoring (runtime_failure_monitoring ());
+    fixture.session.handle = [&probe] (stream_t &active, const session_message_context_t &context,
+                                       const message_t &message) {
+        return handle_unreliable_probe (active, context, message, probe);
+    };
+    fixture.start ();
+
+    connector::connector_options_t client_options;
+    client_options.endpoint = fixture.endpoint ();
+    client_options.skip_server_certificate_validation = true;
+    client_options.reconnect.enabled = false;
+    client_options.dispatch_mode = connector::dispatch_mode_t::immediate;
+    auto client = connect (std::move (client_options));
+    auto subscription = client.on<std::string> (
+      push_packet, [&pushed] (const auto &message) { pushed.add (message.payload); });
+    const auto send_unreliable = [&client] (const char *name) {
+        client
+          .send (connector::packet_t{
+            .name = name, .codec = connector::codec_t::json, .payload = {'{', '}'}})
+          .unreliable (1)
+          .submit ();
+    };
+    const auto request = [&client] (const char *name) {
+        const auto reply = request_json (client, name, "{}");
+        require (reply && reply.value () == "ok", std::string ("reliable request served: ") + name);
+    };
+
+    send_unreliable ("Early");
+    require (host_lifecycle::wait_until (
+               [&] {
+                   return verify ? unreliable_drops (metrics) == 1
+                                 : probe.received.names ().contains ("Early");
+               },
+               3s),
+             "unreliable packet sent before bind reached its end");
+    request (other_packet);
+    const auto login = authenticate (client, auth_packet, issue ());
+    require (login && login.value () == "ok", "authentication request served");
+    send_unreliable ("Late");
+    require (host_lifecycle::wait_until (
+               [&] { return probe.received.names ().contains ("Late"); }, 3s),
+             "unreliable packet sent after bind reached the handler");
+    request ("Final");
+
+    packet_names_t expected_packets{other_packet, auth_packet, "Late", "Final"};
+    packet_names_t expected_pushes{"Final"};
+    if (!verify) {
+        expected_packets.insert ("Early");
+        expected_pushes.insert (other_packet);
+        expected_pushes.insert (auth_packet);
+    }
+    require (host_lifecycle::wait_until ([&] { return pushed.names () == expected_pushes; }, 3s),
+             "client received the expected unreliable pushes");
+    require (probe.received.names () == expected_packets,
+             "handler received the expected unreliable packets");
+    require (unreliable_drops (metrics) == (verify ? 3 : 0),
+             "metric counted one receive drop and two send drops before bind");
+    client.close ();
+    fixture.host.stop ();
+}
 
 void wire (bool tls)
 {

@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
+using System.Diagnostics.Metrics;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Systems.Zlink;
@@ -121,6 +123,193 @@ public sealed class BoundSessionCloseOrderTests
         }
         finally
         {
+            await app.StopAsync();
+        }
+    }
+
+    public static IEnumerable<object[]> ByteStreamTransports()
+    {
+        yield return ["tcp"];
+        if (Systems.Zlink.Zlink.Has("tls"))
+            yield return ["tls"];
+    }
+
+    // The byte stream delivers frames in order, so each reliable reply proves what happened to the
+    // unreliable packet written before its request.
+    [Theory]
+    [MemberData(nameof(ByteStreamTransports))]
+    [Trait("native", "true")]
+    public async Task ConnectTokenDropsUnreliableMessagesUntilActorBind(string transport)
+    {
+        var key = "test-only UDP issuer fixture key"u8.ToArray();
+        const ulong protocol = 0x11223344556677;
+        const string spot = "127.0.0.1:4000";
+        var certs = Path.Combine(
+            Zlink.Framework.Tests.Common.FrameworkTestEnvironment.GetRepoRoot(),
+            "bindings",
+            "dotnet",
+            "tests",
+            "certs"
+        );
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            var objects = options
+                .AddRouteMesh("token-unreliable")
+                .Listen("tcp://127.0.0.1:0")
+                .Objects()
+                .Server();
+            objects.AddEntrySpot<DEntry>();
+            objects.AddActorFactory<DActor, DFactory>(
+                "actor",
+                factory => factory.DisableRelocation()
+            );
+            var stream = options.AddStreamNode("token-unreliable-clients");
+            stream.AuthenticationPacketName = nameof(DTokenLogin);
+            stream.ConnectTokenVerification = new(true, key, null, protocol, spot);
+            stream
+                .Bind($"{transport}://127.0.0.1:0")
+                .EnableActorDispatch()
+                .AddSession<DUnreliableTokenSession>();
+            if (transport == "tls")
+                stream.SetTlsServer(
+                    Path.Combine(certs, "server.crt"),
+                    Path.Combine(certs, "server.key")
+                );
+        });
+        var drops = 0;
+        using var metrics = new MeterListener();
+        metrics.InstrumentPublished = (instrument, listener) =>
+        {
+            if (instrument.Name == "zlink.stream.unreliable.dropped")
+                listener.EnableMeasurementEvents(instrument);
+        };
+        metrics.SetMeasurementEventCallback<long>(
+            (_, count, _, _) => Interlocked.Add(ref drops, checked((int)count))
+        );
+        metrics.Start();
+        using var app = builder.Build();
+        await app.StartAsync();
+        IZlinkStreamConnection? connection = null;
+        try
+        {
+            var created = Assert.IsType<ZLinkActorCreateResult.Created>(
+                await app
+                    .Services.GetRequiredService<IZLinkActorManager>()
+                    .Create("unreliable-" + transport, "actor")
+                    .InMesh("token-unreliable")
+                    .Async()
+            );
+            DUnreliableTokenSession.Actor = created.Actor;
+            DUnreliableTokenSession.Received.Clear();
+            var token = ZLinkUdpConnectTokenIssuer.Issue(
+                new ZLinkUdpConnectTokenKeys(key),
+                protocol,
+                42,
+                spot,
+                "match"u8,
+                60
+            );
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            connection = await ZlinkStreamTransportFactory.ConnectAsync(
+                new ZlinkStreamConnectorOptions
+                {
+                    Endpoint = new Uri(
+                        app.Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                            .GetListenerStatus(ZLinkListenerKind.Stream, "token-unreliable-clients")
+                            .Endpoint
+                    ),
+                    SkipServerCertificateValidation = true,
+                },
+                deadline.Token
+            );
+            var pushes = new List<int>();
+
+            await WriteUnreliableAsync("Early");
+            await RequestAsync("Barrier", 1, new Pong());
+            Assert.Equal(new[] { "Barrier" }, DUnreliableTokenSession.Received.ToArray());
+            Assert.Equal(1, Volatile.Read(ref drops));
+
+            // The login handler pushes 1 before it binds and 2 after.
+            await RequestAsync(nameof(DTokenLogin), 2, new DTokenLogin(token, 42));
+            Assert.Equal(2, Volatile.Read(ref drops));
+
+            await WriteUnreliableAsync("Late");
+            await RequestAsync("Barrier", 3, new Pong());
+            Assert.Equal(
+                new[] { "Barrier", nameof(DTokenLogin), "Late", "Barrier" },
+                DUnreliableTokenSession.Received.ToArray()
+            );
+            while (pushes.Count == 0)
+                await ReadAsync();
+            Assert.Equal([2], pushes);
+            Assert.Equal(2, Volatile.Read(ref drops));
+
+            async Task WriteAsync(ZlinkStreamHeader header, byte[] payload) =>
+                await connection!.WriteAsync(
+                    ZLinkStreamFrameCodec.Encode(
+                        ZLinkStreamProtocolDefaults.EncodeHeader(header).Span,
+                        payload
+                    ),
+                    deadline.Token
+                );
+
+            Task WriteUnreliableAsync(string name) =>
+                WriteAsync(
+                    new ZlinkStreamHeader(
+                        ZlinkStreamMessageKind.Unreliable,
+                        ZlinkStreamCodec.Json,
+                        ZlinkStreamHeaderFlags.None,
+                        null,
+                        name,
+                        ZlinkStreamMetadata.Empty,
+                        Channel: 7,
+                        BindingGeneration: 0
+                    ),
+                    "{}"u8.ToArray()
+                );
+
+            async Task RequestAsync<T>(string name, ulong sequence, T body)
+            {
+                await WriteAsync(
+                    new ZlinkStreamHeader(
+                        ZlinkStreamMessageKind.Request,
+                        ZlinkStreamCodec.Json,
+                        ZlinkStreamHeaderFlags.HasRequestSeq,
+                        new ZlinkStreamRequestSeq(sequence),
+                        name,
+                        ZlinkStreamMetadata.Empty
+                    ),
+                    ZLinkFrameworkJsonPayloadCodec.Serialize(body)
+                );
+                ZlinkStreamMessageKind kind;
+                do
+                    kind = await ReadAsync();
+                while (kind is ZlinkStreamMessageKind.Control or ZlinkStreamMessageKind.Unreliable);
+                Assert.Equal(ZlinkStreamMessageKind.Response, kind);
+            }
+
+            async Task<ZlinkStreamMessageKind> ReadAsync()
+            {
+                var frame = await connection!.ReadFrameAsync(deadline.Token);
+                var kind = ZLinkStreamProtocolDefaults.DecodeHeader(frame.Header).Kind;
+                if (kind == ZlinkStreamMessageKind.Unreliable)
+                    pushes.Add(
+                        JsonDocument
+                            .Parse(frame.Payload)
+                            .RootElement.EnumerateObject()
+                            .Single()
+                            .Value.GetInt32()
+                    );
+                return kind;
+            }
+        }
+        finally
+        {
+            if (connection is not null)
+                await connection.CloseAsync(CancellationToken.None);
             await app.StopAsync();
         }
     }
@@ -588,6 +777,45 @@ public sealed class DTokenSession(IZLinkSessionContext context) : IZLinkSession
         await Context.Actors.BindAsync(Actor, ct);
         Interlocked.Increment(ref BindCount);
         await Context.Client.Reply(new Pong()).Async();
+    }
+}
+
+public sealed record DUnreliablePush(int Value);
+
+public sealed class DUnreliableTokenSession(IZLinkSessionContext context) : IZLinkSession
+{
+    internal static ActorRef Actor;
+    internal static readonly System.Collections.Concurrent.ConcurrentQueue<string> Received = new();
+    public IZLinkSessionContext Context { get; } = context;
+
+    public ValueTask OnConnectedAsync(CancellationToken ct) => ValueTask.CompletedTask;
+
+    public ValueTask OnDisconnectedAsync(CancellationToken ct) => ValueTask.CompletedTask;
+
+    public ValueTask OnErrorAsync(ZLinkStreamError error, CancellationToken ct) =>
+        ValueTask.CompletedTask;
+
+    public async ValueTask OnDispatchAsync(
+        ZLinkSessionDispatchContext dispatch,
+        ZLinkMessage message,
+        CancellationToken ct
+    )
+    {
+        Received.Enqueue(dispatch.PacketName);
+        if (dispatch.PacketName == nameof(DTokenLogin))
+        {
+            var login = message.Decode<DTokenLogin>();
+            await Context.Client.Send(new DUnreliablePush(1)).Unreliable(1).Async();
+            if (!Context.ConnectTokens.TryVerify(login.Token, login.ClientId, out _))
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Rejected,
+                    "Authentication failed."
+                );
+            await Context.Actors.BindAsync(Actor, ct);
+            await Context.Client.Send(new DUnreliablePush(2)).Unreliable(2).Async();
+        }
+        if (dispatch.CanReply)
+            await Context.Client.Reply(new Pong()).Async();
     }
 }
 

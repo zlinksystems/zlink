@@ -92,6 +92,8 @@ void test_release (fixture_t &fixture, terminal_t terminal, std::string_view des
     fixture.gateway.on_bound_session ({});
     require (static_cast<bool> (result) == (terminal == terminal_t::rejected),
              "authentication handler terminal result observed");
+    require (!fixture.unreliable_written (stream),
+             "unreliable send dropped after authentication failed");
     fixture.dispatch (retry, next).result ().value ();
     require (accepted, description);
 }
@@ -128,7 +130,13 @@ void completion ()
         co_await active.actors ().bind_or_get (actor).async ();
     };
 
+    require (!fixture.unreliable_written (stream), "unreliable send dropped before bind");
     fixture.dispatch (stream, session).result ().value ();
+    require (fixture.unreliable_written (stream), "unreliable send written after bind");
+    fixture.gateway.unbind_session_stream (std::string (actor.actor_id ().value ()),
+                                           stream.session_id ());
+    require (fixture.unreliable_written (stream),
+             "unbind keeps the connection authenticated for unreliable sends");
     session.handle = [&] (stream_t &active, const session_message_context_t &,
                           const message_t &) -> task_t<void> {
         require (!active.connect_tokens ().try_verify (token, client_id),

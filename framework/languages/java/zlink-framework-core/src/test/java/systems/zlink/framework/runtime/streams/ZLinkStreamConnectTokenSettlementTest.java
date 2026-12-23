@@ -10,18 +10,23 @@ import static systems.zlink.framework.runtime.streams.ConnectTokenFixture.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 final class ZLinkStreamConnectTokenSettlementTest {
     private enum Terminal {
@@ -87,6 +92,68 @@ final class ZLinkStreamConnectTokenSettlementTest {
         assertFalse(verifyOnAnotherSession(verification, "spent", token));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void unreliableMessagesAreDroppedUntilTheTokenBindsAnActor(boolean verify) throws Throwable {
+        byte[] current = key((byte) 1);
+        byte[] token = issue(current, CLIENT, SPOT, Instant.now());
+        var flow = flow();
+        var sent = new ArrayList<Integer>();
+        var context =
+                context(
+                        verify ? verification(current, null, Clock.systemUTC(), flow) : null,
+                        "peer",
+                        CompletableFuture.completedFuture(null),
+                        flow,
+                        sent);
+        var received = new ArrayList<String>();
+        try (var metrics = ZLinkRuntimeMetricProbe.install()) {
+            await(receiveUnreliable(context, recording(received, "early")));
+            await(context.client().send("state").unreliable(1).submit());
+            await(dispatch(context, false, recording(received, "reliable")));
+            assertEquals(verify ? List.of("reliable") : List.of("early", "reliable"), received);
+            assertEquals(verify ? List.of() : List.of(1), sent);
+            assertEquals(verify ? 2 : 0, metrics.count("zlink.stream.unreliable.dropped"));
+
+            await(
+                    dispatch(
+                            context,
+                            true,
+                            () -> {
+                                assertEquals(
+                                        verify,
+                                        context.connectTokens()
+                                                .tryVerify(token, CLIENT)
+                                                .isPresent());
+                                return context.actors()
+                                        .bind(ACTOR)
+                                        .thenCompose(
+                                                actor ->
+                                                        context.client()
+                                                                .send("state")
+                                                                .unreliable(2)
+                                                                .submit());
+                            }));
+            received.clear();
+            await(receiveUnreliable(context, recording(received, "late")));
+            await(context.client().send("state").unreliable(3).submit());
+            assertEquals(List.of("late"), received);
+            assertEquals(verify ? List.of(2, 3) : List.of(1, 2, 3), sent);
+            assertEquals(verify ? 2 : 0, metrics.count("zlink.stream.unreliable.dropped"));
+        }
+    }
+
+    private static Supplier<CompletionStage<Void>> recording(List<String> received, String name) {
+        return () -> {
+            received.add(name);
+            return CompletableFuture.completedFuture(null);
+        };
+    }
+
+    private static void await(CompletionStage<Void> stage) throws Exception {
+        stage.toCompletableFuture().get(5, TimeUnit.SECONDS);
+    }
+
     @Test
     void concurrentSessionsReserveTheSameTokenOnce() throws Throwable {
         byte[] current = key((byte) 1);
@@ -141,7 +208,8 @@ final class ZLinkStreamConnectTokenSettlementTest {
         var flow = flow();
         var verification = verification(current, null, Clock.systemUTC(), flow);
         var bind = new CompletableFuture<Void>();
-        var first = context(verification, "first", bind, flow);
+        var sent = new ArrayList<Integer>();
+        var first = context(verification, "first", bind, flow, sent);
         var admission =
                 new ZLinkStreamAuthenticationAdmission(
                         new ZLinkStreamAuthenticationAdmission.Settings("Login", 1, 500, null));
@@ -211,6 +279,8 @@ final class ZLinkStreamConnectTokenSettlementTest {
             default -> {}
         }
         dispatch.toCompletableFuture().get(5, TimeUnit.SECONDS);
+        await(first.client().send("state").unreliable(1).submit());
+        assertEquals(List.of(), sent);
         assertTrue(verifyOnAnotherSession(verification, "retry", token));
     }
 

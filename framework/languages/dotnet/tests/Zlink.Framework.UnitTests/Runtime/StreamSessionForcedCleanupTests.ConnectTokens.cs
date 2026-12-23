@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink;
 using Systems.Zlink.Stream.Connector.Contracts;
@@ -118,6 +119,126 @@ public sealed partial class StreamSessionForcedCleanupTests
         Assert.Equal(0, verification.Registry.Count);
     }
 
+    // Every packet goes through the session's serial queue, so the Barrier request arriving proves
+    // that an unreliable packet queued before it was dropped rather than late.
+    [Theory]
+    [InlineData("udp://127.0.0.1:4000", true)]
+    [InlineData("udp://127.0.0.1:4000", false)]
+    [InlineData("tls://127.0.0.1:4000", true)]
+    [InlineData("tls://127.0.0.1:4000", false)]
+    [Trait("native", "true")]
+    public async Task ConnectTokenDropsUnreliableMessagesBeforeBind(string localAddr, bool verify)
+    {
+        var key = "test-only UDP issuer fixture key"u8.ToArray();
+        const ulong protocol = 0x11223344556677;
+        const string spot = "127.0.0.1:4000";
+        var token = ZLinkUdpConnectTokenIssuer.Issue(
+            new ZLinkUdpConnectTokenKeys(key),
+            protocol,
+            42,
+            spot,
+            "match"u8,
+            60
+        );
+        var datagram = localAddr.StartsWith("udp:", StringComparison.Ordinal);
+        var registration = new ZLinkFrameworkRegistration();
+        var observed = new UdpReceiveObservation();
+        ZLinkFrameworkRuntime runtime = null!;
+        await using var provider = new ServiceCollection()
+            .AddSingleton(registration)
+            .AddSingleton(observed)
+            .AddSingleton(_ => runtime)
+            .BuildServiceProvider();
+        runtime = CreateRuntime(provider, registration);
+        var wire = new FakeUdpStream
+        {
+            ExpectedKind = datagram
+                ? ZlinkStreamMessageKind.Send
+                : ZlinkStreamMessageKind.Unreliable,
+        };
+        var drops = 0;
+        using var metrics = new MeterListener();
+        metrics.InstrumentPublished = (instrument, listener) =>
+        {
+            if (instrument.Name == "zlink.stream.unreliable.dropped")
+                listener.EnableMeasurementEvents(instrument);
+        };
+        metrics.SetMeasurementEventCallback<long>(
+            (_, count, _, _) => Interlocked.Add(ref drops, checked((int)count))
+        );
+        metrics.Start();
+        await using var session = await ZLinkStreamSessionRuntime.CreateAsync(
+            provider,
+            new TestStreamSocket { Udp = wire },
+            RoutingId.From("connect-token-unreliable"),
+            typeof(ConnectTokenUnreliableSession),
+            static _ => { },
+            "test",
+            TimeProvider.System,
+            connectTokenVerification: verify
+                ? new ZLinkConnectTokenVerificationRuntime(
+                    new ZLinkConnectTokenVerificationOptions(true, key, null, protocol, spot),
+                    new ZLinkUdpConnectTokenRegistry(spot, DateTimeOffset.UtcNow.AddSeconds(-1))
+                )
+                : null
+        );
+        Assert.Equal(
+            ZLinkSerialPostAdmission.Accepted,
+            session.EnqueueConnected(localAddr, "remote")
+        );
+
+        Enqueue("Early", unreliable: true);
+        Enqueue("Hello");
+        Enqueue("Login");
+        Enqueue("Late", unreliable: true);
+        Enqueue("Barrier");
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var received = new List<string>();
+        do
+            received.Add((await observed.Packets.Reader.ReadAsync(deadline.Token)).PacketName);
+        while (received[^1] != "Barrier");
+        string[] expected = verify
+            ? ["Hello", "Login", "Late", "Barrier"]
+            : ["Early", "Hello", "Login", "Late", "Barrier"];
+        Assert.Equal(expected, received);
+        // The handler sends update 1 before it binds and update 2 after.
+        int[] sent = verify ? [2] : [1, 2];
+        Assert.Equal(sent, wire.Submissions.Select(static submission => submission.Update));
+        Assert.Equal(verify ? 2 : 0, Volatile.Read(ref drops));
+
+        void Enqueue(string name, bool unreliable = false)
+        {
+            var login = name == "Login";
+            var header = new ZlinkStreamHeader(
+                login ? ZlinkStreamMessageKind.Request : ZlinkStreamMessageKind.Send,
+                ZlinkStreamCodec.Json,
+                login ? ZlinkStreamHeaderFlags.HasRequestSeq : ZlinkStreamHeaderFlags.None,
+                login ? new ZlinkStreamRequestSeq(1) : null,
+                name,
+                ZlinkStreamMetadata.Empty
+            );
+            session.EnqueuePacket(
+                Message.From(ZLinkStreamProtocolDefaults.EncodeHeader(header).Span),
+                Message.From(
+                    ZLinkStreamPacketPayloadCodec.EncodeJson(
+                        new ConnectTokenRequest(token, 42),
+                        typeof(ConnectTokenRequest)
+                    )
+                ),
+                decoded: header,
+                authentication: login
+                    ? new ZLinkAuthenticationAdmission(
+                        new ZLinkAuthenticationAdmissionOptions("Login", 1, TimeSpan.Zero)
+                    ).TryAcquire(0)
+                    : null,
+                unreliable: unreliable
+                    ? new ZLinkStreamUnreliableMetadata(7, 0, FromUnreliableKind: !datagram)
+                    : null
+            );
+        }
+    }
+
     private static void AssertGenericAuthenticationError(byte[] frame)
     {
         Assert.True(ZLinkStreamFrameCodec.TryDecode(frame, out var headerBytes, out var body));
@@ -194,6 +315,45 @@ public sealed partial class StreamSessionForcedCleanupTests
                     await state.Resume.Task.WaitAsync(cancellationToken);
                     break;
             }
+        }
+    }
+
+    private sealed class ConnectTokenUnreliableSession(
+        IZLinkSessionContext context,
+        UdpReceiveObservation observation
+    ) : IZLinkSession
+    {
+        public IZLinkSessionContext Context { get; } = context;
+
+        public ValueTask OnConnectedAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnDisconnectedAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnErrorAsync(
+            ZLinkStreamError error,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+
+        public async ValueTask OnDispatchAsync(
+            ZLinkSessionDispatchContext dispatch,
+            ZLinkMessage payload,
+            CancellationToken cancellationToken
+        )
+        {
+            if (dispatch.PacketName == "Login")
+            {
+                var request = payload.Decode<ConnectTokenRequest>();
+                await Context.Client.Send(new UdpUpdate(1)).Unreliable(3).Async();
+                if (Context.ConnectTokens.TryVerify(request.Token, request.ClientId, out _))
+                    ((ZLinkSessionContext)Context).TokenLifecycle.Bound();
+                await Context.Client.Send(new UdpUpdate(2)).Unreliable(4).Async();
+            }
+            await observation.Packets.Writer.WriteAsync(
+                (dispatch.Actor?.ActorId, dispatch.PacketName),
+                cancellationToken
+            );
         }
     }
 }

@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.streams;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import static systems.zlink.framework.runtime.streams.ConnectTokenFixture.SPOT;
@@ -10,6 +11,7 @@ import static systems.zlink.framework.runtime.streams.ConnectTokenFixture.option
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.framework.actors.ActorRef;
@@ -45,8 +47,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -62,7 +66,15 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
 
     private static volatile ActorRef bound;
 
+    private static final String DROPPED = "zlink.stream.unreliable.dropped";
+
     private record Login(String token, long clientId) {}
+
+    private record State(int value) {}
+
+    private record EarlyPush(int value) {}
+
+    private record LatePush(int value) {}
 
     // The QUIC case needs the C++ QUIC client, so it exists only in the suite that provides it
     // (udp-linux framework_quic). framework-java treats a skipped test as a failure.
@@ -165,6 +177,86 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
         }
     }
 
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"tls", "wss"})
+    void unreliableMessagesAreDroppedUntilTheTokenBindsAnActor(String scheme) throws Throwable {
+        String nativeDirectory = System.getenv("ZLINK_UDP_NATIVE_DIR");
+        assumeTrue(
+                nativeDirectory != null && !nativeDirectory.isBlank(),
+                "Set ZLINK_UDP_NATIVE_DIR to the directory with the Core UDP issuer");
+        Zlink.version();
+        byte[] current = key((byte) 1);
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addRouteMesh("game")
+                .listen("tcp://127.0.0.1:0")
+                .objects()
+                .server()
+                .addEntrySpot(Entry.class)
+                .addActorFactory(
+                        "player", Player.class, PlayerFactory.class, f -> f.disableRelocation());
+        options.addStreamNode("gateway")
+                .bind(scheme + "://127.0.0.1:0")
+                .enableActorDispatch()
+                .setTlsServer(
+                        CERTS.resolve("server.crt").toString(),
+                        CERTS.resolve("server.key").toString())
+                .authenticationPacketName("Login")
+                .connectTokenVerification(options(current, null, SPOT))
+                .registerSession(UnreliableTokenSession.class);
+
+        try (var metrics = ZLinkRuntimeMetricProbe.install();
+                var runtime =
+                        ZLinkFrameworkRuntimeTestAccess.startHost(
+                                options, new ZLinkJavaBackendAdapterFactory())) {
+            URI endpoint =
+                    URI.create(
+                            runtime.listenerStatus(ZLinkListenerKind.STREAM, "gateway").endpoint());
+            bound =
+                    ((ZLinkActorCreateResult.Created)
+                                    get(
+                                            runtime.actorManager()
+                                                    .create("unreliable-" + scheme, "player")
+                                                    .submit()))
+                            .actor();
+            var received = new LinkedBlockingQueue<Integer>();
+            UnreliableTokenSession.received = received;
+            byte[] token = issue(current, CLIENT, SPOT, Instant.now());
+            ZLinkStreamConnector connector = connector(endpoint);
+            try {
+                get(connector.connect().submit());
+                get(connector.send(new State(1)).unreliable(1).submit());
+                var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                // The send may still wait in the connector's unreliable queue; authenticate only
+                // after the server has judged it.
+                while (metrics.count(DROPPED) + received.size() == 0) {
+                    assertTrue(System.nanoTime() < deadline, "server did not receive the state");
+                    Thread.onSpinWait();
+                }
+                assertEquals(1, metrics.count(DROPPED));
+                // The handler pushes EarlyPush before it binds and LatePush after.
+                assertEquals("accepted", login(connector, token, CLIENT));
+                get(
+                        connector
+                                .waitFor(LatePush.class)
+                                .timeout(Duration.ofSeconds(10))
+                                .submit(LatePush.class));
+                assertEquals(0, connector.receivedCount("EarlyPush"));
+                assertEquals(2, metrics.count(DROPPED));
+
+                get(connector.send(new State(2)).unreliable(1).submit());
+                assertEquals(2, received.poll(10, TimeUnit.SECONDS));
+                assertEquals(2, metrics.count(DROPPED));
+            } finally {
+                connector.close();
+            }
+        }
+    }
+
+    private static <T> T get(CompletionStage<T> stage) throws Exception {
+        return stage.toCompletableFuture().get(10, TimeUnit.SECONDS);
+    }
+
     private static String quicLogin(String probe, URI endpoint, byte[] token) throws Exception {
         var login = new Login(Base64.getEncoder().encodeToString(token), CLIENT);
         var json =
@@ -193,7 +285,7 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
         }
     }
 
-    private static String login(URI endpoint, byte[] token, long clientId) throws Exception {
+    private static ZLinkStreamConnector connector(URI endpoint) {
         var options =
                 new ZLinkStreamConnectorOptions(
                         endpoint,
@@ -209,18 +301,26 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
                         Duration.ofSeconds(5),
                         2.0,
                         true);
-        ZLinkStreamConnector connector = ZLinkStreamConnectorFactory.create(options);
+        return ZLinkStreamConnectorFactory.create(options);
+    }
+
+    private static String login(URI endpoint, byte[] token, long clientId) throws Exception {
+        ZLinkStreamConnector connector = connector(endpoint);
         try {
-            connector.connect().submit().toCompletableFuture().get(10, TimeUnit.SECONDS);
-            return connector
-                    .request(new Login(Base64.getEncoder().encodeToString(token), clientId))
-                    .timeout(Duration.ofSeconds(10))
-                    .submit(String.class)
-                    .toCompletableFuture()
-                    .get(10, TimeUnit.SECONDS);
+            get(connector.connect().submit());
+            return login(connector, token, clientId);
         } finally {
             connector.close();
         }
+    }
+
+    private static String login(ZLinkStreamConnector connector, byte[] token, long clientId)
+            throws Exception {
+        return get(
+                connector
+                        .request(new Login(Base64.getEncoder().encodeToString(token), clientId))
+                        .timeout(Duration.ofSeconds(10))
+                        .submit(String.class));
     }
 
     public static class TokenSession implements ZLinkSession {
@@ -263,6 +363,36 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
             return context.actors()
                     .bindOrGet(bound)
                     .thenCompose(actor -> context.client().reply("accepted").submit());
+        }
+    }
+
+    public static final class UnreliableTokenSession extends TokenSession {
+        private static volatile BlockingQueue<Integer> received;
+
+        public UnreliableTokenSession(ZLinkSessionContext context) {
+            super(context);
+        }
+
+        @Override
+        public CompletionStage<Void> onDispatch(
+                ZLinkSessionDispatchContext dispatch, ZLinkMessage message) {
+            if ("State".equals(dispatch.packetName())) {
+                received.add(message.decode(State.class).value());
+                return CompletableFuture.completedFuture(null);
+            }
+            return context()
+                    .client()
+                    .send(new EarlyPush(1))
+                    .unreliable(1)
+                    .submit()
+                    .thenCompose(ignored -> super.onDispatch(dispatch, message))
+                    .thenCompose(
+                            ignored ->
+                                    context()
+                                            .client()
+                                            .send(new LatePush(2))
+                                            .unreliable(2)
+                                            .submit());
         }
     }
 

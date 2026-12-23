@@ -143,11 +143,23 @@ final class ZLinkStreamConnectTokenVerification {
 
     final class Session implements ZLinkConnectTokens {
         private final BooleanSupplier closed;
-        private Authentication active;
-        private boolean consumed;
+        // Written under the record monitor; awaitingBind reads them without it.
+        private volatile Authentication active;
+        private volatile boolean consumed;
 
         Session(BooleanSupplier closed) {
             this.closed = closed;
+        }
+
+        /**
+         * True until the verified token binds an Actor. Unreliable messages are dropped in both
+         * directions until then. A later unbind does not undo it: the token belongs to the
+         * connection, and only a failed authentication takes it back.
+         */
+        boolean awaitingBind() {
+            // finish publishes consumed before it clears active, so active is read first.
+            Authentication current = active;
+            return (current == null || !current.bound) && !consumed;
         }
 
         void begin(ZLinkStreamHeader header) {
@@ -232,16 +244,19 @@ final class ZLinkStreamConnectTokenVerification {
                 if (active == null || (header != null && active.header != header)) return;
 
                 Authentication completed = active;
-                active = null;
                 Reservation reservation = completed.reservation;
-                if (reservation == null) return;
-
-                if (succeeded && completed.bound && !completed.rejected && !closed.getAsBoolean()) {
-                    consumed = true;
-                } else if (record.tokens.get(reservation.hash()) == reservation) {
-                    record.tokens.remove(reservation.hash());
-                    record.byExpiry.remove(reservation);
+                if (reservation != null) {
+                    if (succeeded
+                            && completed.bound
+                            && !completed.rejected
+                            && !closed.getAsBoolean()) {
+                        consumed = true;
+                    } else if (record.tokens.get(reservation.hash()) == reservation) {
+                        record.tokens.remove(reservation.hash());
+                        record.byExpiry.remove(reservation);
+                    }
                 }
+                active = null;
             }
         }
     }
@@ -268,7 +283,7 @@ final class ZLinkStreamConnectTokenVerification {
     private static final class Authentication {
         private final ZLinkStreamHeader header;
         private Reservation reservation;
-        private boolean bound;
+        private volatile boolean bound;
         private boolean rejected;
 
         Authentication(ZLinkStreamHeader header) {

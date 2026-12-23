@@ -22,6 +22,7 @@ constexpr char bound_oversize_packet[] = "BoundOversize";
 constexpr char compression_packet[] = "Compress";
 constexpr char invalid_kind_packet[] = "InvalidKind";
 constexpr char stale_binding_packet[] = "StaleBinding";
+constexpr char early_packet[] = "Early";
 
 struct destroy_quic_t
 {
@@ -191,6 +192,11 @@ task_t<void> handle_datagram_contract (stream_t &active,
         co_await authenticate_and_bind (active, message.decode<std::vector<std::uint8_t>> ());
         co_return;
     }
+    if (name == early_packet)
+        co_await active.write_packet (message_t::from (std::string ("early")))
+          .packet_name ("MustNotArrive")
+          .unreliable (1)
+          .async ();
     if (name == compression_packet) {
         bool rejected = false;
         try {
@@ -252,6 +258,28 @@ void quic_datagram_contract ()
     fixture.session.handle = handle_datagram_contract;
     fixture.start ();
     quic_wire_peer_t peer (fixture);
+
+    std::map<std::string, int> counts;
+    const auto wait_for_drops = [&] (const std::map<std::string, int> &expected,
+                                     std::string_view description) {
+        require (host_lifecycle::wait_until (
+                   [&] {
+                       counts.clear ();
+                       for (const auto &point :
+                            metrics.collect_fields ("zlink.stream.unreliable.dropped"))
+                           counts[point.at ("reason")] += std::stoi (point.at ("value"));
+                       return counts == expected;
+                   },
+                   3s),
+                 description);
+    };
+    // The reliable request after each step fails if the handler saw the datagram or the
+    // client received the push.
+    peer.datagram (send_header (stale_binding_packet), 1, 0);
+    wait_for_drops ({{"stale_binding", 1}}, "QUIC dropped a datagram received before bind");
+    peer.request (early_packet, 7, nullptr);
+    wait_for_drops ({{"stale_binding", 2}}, "QUIC dropped a push sent before bind");
+
     peer.request (auth_packet, 1, issue ());
     peer.request (compression_packet, 2, nullptr);
     peer.request (oversize_packet, 3, nullptr);
@@ -263,18 +291,8 @@ void quic_datagram_contract ()
     peer.datagram (stale, 5, 2);
     peer.datagram (send_header (auth_packet), 6, 0);
 
-    const std::map<std::string, int> expected{{"invalid_kind", 2}, {"stale_binding", 1}};
-    std::map<std::string, int> counts;
-    require (host_lifecycle::wait_until (
-               [&] {
-                   counts.clear ();
-                   for (const auto &point :
-                        metrics.collect_fields ("zlink.stream.unreliable.dropped"))
-                       counts[point.at ("reason")] += std::stoi (point.at ("value"));
-                   return counts == expected;
-               },
-               3s),
-             "QUIC counted two invalid kinds and one stale Actor binding");
+    wait_for_drops ({{"invalid_kind", 2}, {"stale_binding", 3}},
+                    "QUIC counted two invalid kinds and one stale Actor binding");
     peer.request (other_packet, 6, nullptr);
 }
 

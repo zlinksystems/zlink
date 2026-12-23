@@ -290,11 +290,20 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
     }
 
     CompletionStage<Void> sendAsync(ZLinkStreamHeader header, List<Message> parts, int channel) {
+        if (channel >= 0 && awaitingConnectTokenBind()) {
+            ZLinkRuntimeMetrics.recordUnreliableStreamDrop("stale_binding");
+            return CompletableFuture.completedFuture(null);
+        }
         return submitTransport(
                 () ->
                         channel < 0
                                 ? stream.sendAsync(routingId, header, parts)
                                 : stream.sendUnreliableAsync(routingId, header, parts, channel, 0));
+    }
+
+    /** Decides for both directions whether the session may exchange unreliable messages yet. */
+    private boolean awaitingConnectTokenBind() {
+        return connectTokens != null && connectTokens.awaitingBind();
     }
 
     CompletionStage<Void> replyAsync(ZLinkStreamHeader header, List<Message> parts) {
@@ -332,7 +341,10 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
                                 .flatMap(slot -> runtime.findBySlot(slot, udpGeneration))
                         : Optional.empty();
         if (udpGeneration >= 0
-                && (header.actorSlot().isPresent() ? boundActor.isEmpty() : udpGeneration != 0)) {
+                && (awaitingConnectTokenBind()
+                        || (header.actorSlot().isPresent()
+                                ? boundActor.isEmpty()
+                                : udpGeneration != 0))) {
             ZLinkRuntimeMetrics.recordUnreliableStreamDrop("stale_binding");
             return CompletableFuture.completedFuture(null);
         }

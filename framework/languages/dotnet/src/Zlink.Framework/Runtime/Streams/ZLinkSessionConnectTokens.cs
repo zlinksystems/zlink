@@ -46,6 +46,13 @@ internal sealed class ZLinkSessionConnectTokens(
         Volatile.Read(ref _closed) == 0
         && (Volatile.Read(ref _reservation) is not null || Volatile.Read(ref _bound) != 0);
 
+    /// <summary>
+    ///     True until the verified token binds an Actor. Unreliable messages are dropped in both
+    ///     directions until then. A later unbind does not undo it: the token belongs to the
+    ///     connection, and only a failed authentication takes it back.
+    /// </summary>
+    internal bool AwaitingBind => verification is not null && Volatile.Read(ref _bound) == 0;
+
     public bool TryVerify(
         ReadOnlySpan<byte> token,
         ulong clientId,
@@ -163,6 +170,5 @@ internal sealed class ZLinkSessionConnectTokens(
         var reservation = Interlocked.Exchange(ref _reservation, null);
         if (reservation is not null)
             verification!.Registry.Release(reservation);
-        Volatile.Write(ref _bound, 0);
     }
 }
