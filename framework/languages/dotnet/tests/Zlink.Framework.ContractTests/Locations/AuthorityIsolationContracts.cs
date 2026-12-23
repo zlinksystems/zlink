@@ -6,13 +6,18 @@ using Zlink.Framework.Locations.Postgresql;
 using Zlink.Framework.Locations.Redis.Tests;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Tests;
+using Zlink.Framework.UnitTests;
 
 namespace Zlink.Framework.ContractTests.Locations;
 
 public sealed class AuthorityIsolationContracts
 {
     [Fact]
-    public Task InMemory() => VerifyAsync(new ZLinkInMemoryProviderLocationStore());
+    public Task InMemory()
+    {
+        var time = new ControllableTimeProvider();
+        return VerifyAsync(new ZLinkInMemoryProviderLocationStore(time), time);
+    }
 
     [SkippableFact]
     public async Task Redis()
@@ -57,7 +62,10 @@ public sealed class AuthorityIsolationContracts
             }
         );
 
-    private static async Task VerifyAsync(IZLinkLocationStore store)
+    private static async Task VerifyAsync(
+        IZLinkLocationStore store,
+        ControllableTimeProvider? time = null
+    )
     {
         var options = new ZLinkLocationOptions
         {
@@ -67,9 +75,10 @@ public sealed class AuthorityIsolationContracts
         };
         var repository = new ZLinkProviderLocationRepository(
             store,
+            time,
             ownerLeaseFencingMargin: options.OwnerLeaseFencingMargin
         );
-        await using var runtime = new ZLinkLocationRuntime(options, repository);
+        await using var runtime = new ZLinkLocationRuntime(options, repository, time);
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
         var owner = runtime.OwnerToken;
         var key = ZLinkAuthorityKeyCodec.EncodeActor("lost");
@@ -107,7 +116,10 @@ public sealed class AuthorityIsolationContracts
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         while (await store.ReadAsync(marker, deadline.Token) is ZLinkStoreReadResult.Found)
         {
-            await Task.Delay(options.OwnerLeaseRenewInterval, deadline.Token);
+            if (time is null)
+                await Task.Delay(options.OwnerLeaseRenewInterval, deadline.Token);
+            else
+                time.Advance(options.OwnerLeaseRenewInterval);
             Assert.True(await runtime.RenewOwnerLeaseOnceAsync(deadline.Token));
         }
         Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(raw));

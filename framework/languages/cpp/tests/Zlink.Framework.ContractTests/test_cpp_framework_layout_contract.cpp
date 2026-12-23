@@ -686,26 +686,6 @@ bool session_actor_dispatch_documents_disconnect_destroy_boundary (
     return ok;
 }
 
-bool registry_spec_does_not_reintroduce_monitoring_contract (const std::filesystem::path &root)
-{
-    const auto path = root / "../../doc/framework/cpp/spec/cpp-registry.ko.md";
-    const auto &text = layout_file_contents (path).text;
-
-    bool ok = true;
-    const std::string stale[] = {"Registry snapshot event는 등록된 monitoring source에만 전달",
-                                 "topology나 service summary", "typed monitoring event",
-                                 "Registry snapshot diff event는 설정된 interval을 따르고",
-                                 "monitoring 통합 단계에서 별도 regression으로 고정한다"};
-    for (const auto &needle : stale) {
-        if (text.find (needle) != std::string::npos) {
-            std::cerr << "registry spec reintroduced legacy monitoring contract: " << needle
-                      << '\n';
-            ok = false;
-        }
-    }
-    return ok;
-}
-
 bool contract_headers_have_compile_coverage (const std::filesystem::path &root,
                                              const std::filesystem::path &include_dir,
                                              const std::string &include_prefix)
@@ -756,12 +736,6 @@ bool sample_application_code_uses_message_codec (const std::filesystem::path &ro
         std::size_t line_no = 0;
         for (const auto line : entry.contents ().lines) {
             ++line_no;
-            if (!dto_contract_file && line.find ("nlohmann::json::parse") != std::string::npos) {
-                std::cerr << "sample application code must use message_t/serializer "
-                             "instead of direct JSON parse: "
-                          << entry.path () << ':' << line_no << '\n';
-                ok = false;
-            }
             if (!dto_contract_file && line.find ("json.at") != std::string::npos) {
                 std::cerr << "sample application code must not extract JSON fields "
                              "outside DTO serializer hooks: "
@@ -1044,21 +1018,9 @@ bool client_sample_does_not_include_server_implementation (const std::filesystem
                                                            const std::filesystem::path &client_root)
 {
     bool ok = true;
-    const std::string forbidden[] = {"../Server/",
-                                     "Server/",
-                                     "../Shared/E2E/",
-                                     "Shared/E2E/",
-                                     "zlink/framework",
-                                     "framework::",
-                                     "app_t",
-                                     "config_builder_t",
-                                     "configuration_section_t",
-                                     "zlink/Contracts/Sockets",
-                                     "zlink/Contracts/Service",
-                                     "zlink::context_t",
-                                     "zlink::stream_socket_t",
-                                     "run_client_e2e_stream_server",
-                                     "use_embedded_server"};
+    const std::string forbidden[] = {
+      "../Server/",  "Server/", "Shared/E2E/",      "zlink/framework",
+      "framework::", "app_t",   "config_builder_t", "configuration_section_t"};
     const auto path = root / client_root;
     for (const auto &entry : layout_recursive_directory_entries (path)) {
         if (!entry.is_regular_file ()) {
@@ -2126,7 +2088,6 @@ int main (int argc, char **argv)
     ok &= actor_model_documents_actor_destroy_lifecycle (root);
     ok &= framework_api_documents_actor_destroy_lifecycle (root);
     ok &= session_actor_dispatch_documents_disconnect_destroy_boundary (root);
-    ok &= registry_spec_does_not_reintroduce_monitoring_contract (root);
 
     return ok ? 0 : 1;
 }

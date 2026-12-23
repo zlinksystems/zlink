@@ -644,6 +644,7 @@ final class ZLinkSessionActorBindingContractTest {
         }
         if (terminal.equals("success")) {
             actor.notifyDisconnected().toCompletableFuture().join();
+            assertEquals(0, stream.disconnectedPeers);
         } else {
             var failure =
                     assertThrows(
@@ -666,22 +667,6 @@ final class ZLinkSessionActorBindingContractTest {
                 1,
                 stream.disconnectNotifications,
                 "terminal failure must not resubmit the notification");
-    }
-
-    @Test
-    void logicalDisconnectSubmitsExactlyOneActorUnbound() {
-        FakeStream stream = new FakeStream();
-        ZLinkSessionActorsRuntime runtime = runtime(stream);
-        ZLinkSessionActor actor =
-                runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
-
-        actor.notifyDisconnected().toCompletableFuture().join();
-
-        assertEquals(
-                List.of("$zlink.actor.bound", "$zlink.actor.generation", "$zlink.actor.unbound"),
-                stream.controlNames());
-        assertEquals(0, stream.disconnectedPeers);
-        assertTrue(runtime.bound().isEmpty());
     }
 
     @Test
@@ -803,13 +788,6 @@ final class ZLinkSessionActorBindingContractTest {
         }
     }
 
-    private static final RoutingId SESSION = RoutingId.from("session-a");
-    private static final RoutingId NODE_A = RoutingId.from("actor-node-a");
-    private static final RoutingId NODE_B = RoutingId.from("actor-node-b");
-    private static final RoutingId NODE_C = RoutingId.from("actor-node-c");
-    private static final String MESH = "game";
-    private static final long BINDING_GENERATION = 6_001;
-
     @Test
     void relayUsesTheStoredBindingWithoutHiddenRebind() {
         FakeStream stream = new FakeStream();
@@ -835,6 +813,13 @@ final class ZLinkSessionActorBindingContractTest {
         assertEquals(1, stream.relays.size());
     }
 
+    private static final RoutingId SESSION = RoutingId.from("session-a");
+    private static final RoutingId NODE_A = RoutingId.from("actor-node-a");
+    private static final RoutingId NODE_B = RoutingId.from("actor-node-b");
+    private static final RoutingId NODE_C = RoutingId.from("actor-node-c");
+    private static final String MESH = "game";
+    private static final long BINDING_GENERATION = 6_001;
+
     @Test
     void bindingIssuesStableNonReusableSlotsAndOrdersLifecycleControls() {
         FakeStream stream = new FakeStream();
@@ -842,6 +827,10 @@ final class ZLinkSessionActorBindingContractTest {
 
         ZLinkSessionActor first =
                 runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
+        assertEquals(
+                List.of("$zlink.actor.bound", "$zlink.actor.generation"), stream.controlNames());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(
+                new byte[] {1, 0, 1, 0, 1}, stream.controls.get(1).payload());
         ZLinkSessionActor same =
                 runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
         runtime.bind(new ActorRef("actor-2", 8, MESH, NODE_B)).toCompletableFuture().join();
@@ -886,21 +875,10 @@ final class ZLinkSessionActorBindingContractTest {
                         "$zlink.actor.generation",
                         "$zlink.actor.unbound"),
                 stream.controlNames());
+        assertEquals(0, stream.disconnectedPeers);
         assertEquals(1, stream.controlSlot(4));
         assertTrue(runtime.findBySlot(1).isEmpty());
         assertEquals("actor-2", runtime.findBySlot(2).orElseThrow().actorId());
-    }
-
-    @Test
-    void actorBoundImmediatelyAnnouncesSlotGenerationOnAnyTransport() {
-        FakeStream stream = new FakeStream();
-        ZLinkSessionActorsRuntime runtime = runtime(stream);
-        runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
-
-        assertEquals(
-                List.of("$zlink.actor.bound", "$zlink.actor.generation"), stream.controlNames());
-        org.junit.jupiter.api.Assertions.assertArrayEquals(
-                new byte[] {1, 0, 1, 0, 1}, stream.controls.get(1).payload());
     }
 
     @Test
@@ -1023,6 +1001,8 @@ final class ZLinkSessionActorBindingContractTest {
                 runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
         ZLinkSessionActor replacement =
                 runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_B)).toCompletableFuture().join();
+        assertEquals(2, stream.binds.size());
+        assertEquals(List.of(replacement), runtime.bound());
 
         oldBinding.notifyDisconnected().toCompletableFuture().join();
         assertTrue(stream.unbinds.isEmpty());
@@ -1086,30 +1066,6 @@ final class ZLinkSessionActorBindingContractTest {
         } finally {
             runtime.notifyDisconnectedAll().toCompletableFuture().join();
         }
-    }
-
-    @Test
-    void rebindCompletesAfterInstallingCurrentBindingWithoutWaitingForRetiredCleanup()
-            throws Exception {
-        FakeStream stream = new FakeStream();
-        ZLinkSessionActorsRuntime runtime = runtime(stream);
-        runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
-        CompletableFuture<List<Message>> previousCallback = new CompletableFuture<>();
-        stream.pendingDisconnectNotification = previousCallback;
-
-        CompletionStage<ZLinkSessionActor> replacement =
-                runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_B));
-
-        ZLinkSessionActor installed = replacement.toCompletableFuture().get(5, TimeUnit.SECONDS);
-        assertFalse(previousCallback.isDone());
-        assertEquals(0, stream.disconnectNotifications);
-        assertEquals(
-                2,
-                stream.binds.size(),
-                "the new exact identity is installed before retired cleanup");
-        assertEquals(new ActorRef("actor-1", 7, MESH, NODE_B), installed.ref());
-        assertEquals(List.of(installed), runtime.bound());
-        previousCallback.complete(List.of(Message.from(stream.disconnectReply)));
     }
 
     @Test

@@ -90,7 +90,6 @@ void test_public_relocation_store_adapter (test_context_t &test);
 void test_boundary_preserve_restores_acceptance_order (test_context_t &test);
 void test_source_completion_wait_scope (test_context_t &test);
 void test_aggregate_seal_failure_preserves_earlier_application_work (test_context_t &test);
-void test_relocation_adapter_single_capture_restore_path (test_context_t &test);
 void test_entry_spot_actor_relocation_restore_resolves_local_entry_spot (test_context_t &test);
 void test_entry_spot_actor_relocation_restore_fails_without_local_entry_spot (test_context_t &test);
 void test_relocation_hold_restores_without_dedicated_limits (test_context_t &test);

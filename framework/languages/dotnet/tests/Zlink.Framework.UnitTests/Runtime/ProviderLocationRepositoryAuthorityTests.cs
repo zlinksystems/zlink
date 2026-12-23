@@ -7925,7 +7925,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task SharedOpaqueProvider_AggregatePreparationUsesBoundedConcurrency()
     {
         var inner = new ZLinkInMemoryProviderLocationStore();
-        var provider = new ConcurrencyTrackingLocationStore(inner);
+        var provider = new ConcurrencyTrackingLocationStore(inner) { DelaysCalls = false };
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "source-owner");
         var targetOwner = await ClaimAsync(repository, "target-owner");
@@ -7963,6 +7963,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         }
 
         provider.Reset();
+        provider.DelaysCalls = true;
         _ = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
             await repository.PrepareAggregateAsync(
                 AggregateRequest(participants, targetDescriptor, targetOwner)
@@ -11121,6 +11122,13 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         private int _activeWrites;
         private int _maximumConcurrentReads;
         private int _maximumConcurrentWrites;
+        private volatile bool _delaysCalls = true;
+
+        // Overlapping calls need the delay. Building the objects one by one does not.
+        public bool DelaysCalls
+        {
+            set => _delaysCalls = value;
+        }
 
         public int MaximumConcurrentReads => Volatile.Read(ref _maximumConcurrentReads);
 
@@ -11141,7 +11149,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             UpdateMaximum(ref _maximumConcurrentReads, active);
             try
             {
-                await Task.Delay(2, cancellationToken);
+                if (_delaysCalls)
+                    await Task.Delay(2, cancellationToken);
                 return await inner.ReadAsync(key, cancellationToken);
             }
             finally
@@ -11159,7 +11168,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             UpdateMaximum(ref _maximumConcurrentWrites, active);
             try
             {
-                await Task.Delay(2, cancellationToken);
+                if (_delaysCalls)
+                    await Task.Delay(2, cancellationToken);
                 return await inner.WriteAsync(request, cancellationToken);
             }
             finally

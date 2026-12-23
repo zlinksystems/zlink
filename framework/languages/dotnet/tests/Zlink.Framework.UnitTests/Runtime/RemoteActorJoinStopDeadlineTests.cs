@@ -302,6 +302,8 @@ public sealed class RemoteActorJoinStopDeadlineTests
         finally
         {
             transport.ReleaseCutoverSend.TrySetResult();
+            // The stopped target never commits, so the source would settle until the deadline.
+            await source.Runtime.ForceStopAsync(CancellationToken.None);
         }
     }
 

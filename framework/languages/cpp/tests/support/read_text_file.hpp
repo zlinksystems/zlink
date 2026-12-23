@@ -5,6 +5,7 @@
 #include <fstream>
 #include <ios>
 #include <iterator>
+#include <stdexcept>
 #include <string>
 
 namespace zlink::framework::tests
@@ -21,10 +22,15 @@ namespace zlink::framework::tests
  *
  * Reading in binary mode and normalizing here keeps that decision in one
  * place, the way core/tests/contract/check_public_surface.py relies on
- * Path.read_text(). Call sites keep writing '\n'. */
+ * Path.read_text(). Call sites keep writing '\n'.
+ *
+ * A file that cannot be opened throws. With an empty text instead, a check
+ * that something must not appear keeps passing after the file is gone. */
 inline std::string read_text_file (const std::filesystem::path &path)
 {
     std::ifstream input (path, std::ios::binary);
+    if (!input)
+        throw std::runtime_error ("cannot read " + path.string ());
     const std::string raw ((std::istreambuf_iterator<char> (input)),
                            std::istreambuf_iterator<char> ());
 
