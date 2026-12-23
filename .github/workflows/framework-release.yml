@@ -119,6 +119,21 @@ jobs:
           fi
           echo "publish_registry=${publish_registry}" >> "${GITHUB_OUTPUT}"
 
+  # A mirror that cannot be written would otherwise show up only after the packages are public.
+  # A run that does not publish skips this check, and GitHub then skips every job behind it that
+  # relies on the implicit success(). The jobs behind it that such a run still needs state their own
+  # condition with !cancelled(), and a publishing run gets past it only on success.
+  check-mirror-access:
+    if: needs.resolve.outputs.publish_registry == 'true'
+    name: Check write access to the examples repositories
+    needs: resolve
+    uses: ./.github/workflows/examples-mirror.yml
+    secrets: inherit
+    with:
+      check_only: true
+      ref: ${{ github.ref_name }}
+      language: all
+
   build-node-udp-issuer-windows:
     if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
     name: Build the Core UDP issuer and connect token addon (Windows x64) for the Node framework package
@@ -215,10 +230,12 @@ jobs:
           if-no-files-found: error
 
   release-node:
-    if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
+    if: >-
+      !cancelled() && needs.build-node-udp-issuer-windows.result == 'success' &&
+      (needs.check-mirror-access.result == 'success' || needs.resolve.outputs.publish_registry != 'true')
     name: Build and publish Node framework packages
     runs-on: ubuntu-24.04
-    needs: [resolve, build-node-udp-issuer-windows]
+    needs: [resolve, check-mirror-access, build-node-udp-issuer-windows]
     permissions:
       contents: read
       id-token: write
@@ -610,10 +627,12 @@ jobs:
           if-no-files-found: error
 
   release-java:
-    if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
+    if: >-
+      !cancelled() && needs.build-java-udp-issuer-windows.result == 'success' &&
+      (needs.check-mirror-access.result == 'success' || needs.resolve.outputs.publish_registry != 'true')
     name: Build and stage Java framework packages
     runs-on: ubuntu-24.04
-    needs: [resolve, build-java-udp-issuer-windows]
+    needs: [resolve, check-mirror-access, build-java-udp-issuer-windows]
     steps:
       - uses: actions/checkout@v5
 
@@ -806,10 +825,13 @@ jobs:
       language: kotlin
 
   release-cpp:
-    if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
+    if: >-
+      !cancelled() && needs.resolve.result == 'success' &&
+      (needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all') &&
+      (needs.check-mirror-access.result == 'success' || needs.resolve.outputs.publish_registry != 'true')
     name: Package C++ framework sources
     runs-on: ubuntu-24.04
-    needs: resolve
+    needs: [resolve, check-mirror-access]
     permissions:
       contents: write
     steps:
@@ -869,7 +891,7 @@ jobs:
           files: dist/framework-cpp/*
 
   prebuilt-cpp:
-    if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
+    if: ${{ !cancelled() && needs.release-cpp.result == 'success' }}
     name: Prebuilt C++ framework (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     needs: [resolve, release-cpp]
@@ -1004,7 +1026,7 @@ jobs:
           if-no-files-found: error
 
   publish-prebuilt-cpp:
-    if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
+    if: ${{ !cancelled() && needs.prebuilt-cpp.result == 'success' }}
     name: Attach prebuilt C++ framework archives
     runs-on: ubuntu-24.04
     needs: [resolve, prebuilt-cpp]

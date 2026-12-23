@@ -33,7 +33,7 @@ jobs:
     # nuget.org's zlink-dotnet-release Trusted Publishing policy is bound to this
     # workflow file name, so both the binding and the framework .NET packages
     # are pushed from here (one job each).
-    if: startsWith(github.ref_name, 'dotnet/v') || (github.event_name == 'workflow_dispatch' && inputs.target == 'binding')
+    if: (github.event_name == 'push' && startsWith(github.ref_name, 'dotnet/v')) || (github.event_name == 'workflow_dispatch' && inputs.target == 'binding')
     name: Resolve .NET binding release inputs
     runs-on: ubuntu-24.04
     steps:
@@ -328,10 +328,22 @@ jobs:
           done
           echo "::warning::symbol package (.snupkg) was not accepted after 30 attempts; the package itself is published"
 
+  # A mirror that cannot be written would otherwise show up only after the packages are public.
+  # The binding release mirrors no examples, so it does not run this check.
+  check-mirror-access:
+    if: (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
+    name: Check write access to the examples repositories
+    uses: ./.github/workflows/examples-mirror.yml
+    secrets: inherit
+    with:
+      check_only: true
+      ref: ${{ github.ref_name }}
+      language: all
+
   release-framework-dotnet:
-    if: startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v') || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
     name: Build and publish .NET framework packages
     runs-on: ubuntu-24.04
+    needs: check-mirror-access
     outputs:
       version: ${{ steps.versions.outputs.version }}
     steps:
