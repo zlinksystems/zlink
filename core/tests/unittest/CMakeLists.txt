@@ -317,6 +317,16 @@ add_test(NAME unittest_windows_fdpair COMMAND unittest_windows_fdpair)
 set_tests_properties(unittest_windows_fdpair PROPERTIES
   TIMEOUT 10 LABELS "unittest;parallel-safe")
 
+# Execution mode of the unit tests: parallel-safe unless listed here with the
+# time bound the test asserts (see the block in the parent CMakeLists.txt).
+set(SERIAL_UNIT_TESTS
+    unittest_core_receive_wake_paths # wake-up < 250 ms
+    unittest_core_send_structure # each refused send < 50 ms
+    unittest_inproc_unbind_peer_async # unbind < 100 ms
+    unittest_submit_retry) # SNDTIMEO 40 ms ends < 200 ms
+set_tests_properties(${SERIAL_UNIT_TESTS} PROPERTIES
+  RUN_SERIAL TRUE LABELS "unittest;serial")
+
 # UBSan's vptr check probes memory with pipe(), which fails once a test
 # exhausts RLIMIT_NOFILE and turns into a false invalid-vptr report (#4149).
 # CI passes -fsanitize through CXXFLAGS, so check the flags as well as ENABLE_UBSAN.

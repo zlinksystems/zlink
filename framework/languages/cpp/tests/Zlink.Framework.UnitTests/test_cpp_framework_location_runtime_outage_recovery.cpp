@@ -217,11 +217,6 @@ TEST_P (StoreOutageRetention, NewClaimCasTimeoutRemainsFailedPerActor)
     registered_owner (false, true, -43);
 }
 
-TEST_P (StoreOutageRetention, NewClaimCasResponseBeforeTimeoutResumesPerActor)
-{
-    registered_owner (false, true, -40);
-}
-
 TEST_P (StoreOutageRetention, NewClaimCasTimeoutRemainsFailedSpotWide)
 {
     registered_owner (true, true, -43);

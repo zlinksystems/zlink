@@ -132,10 +132,6 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, ForceStop2646SweepDeletesAuthorityAndP
 {
     expect_cleanup3462_capacity_returned (false);
 }
-TEST (ZLinkFrameworkOpaqueStoreProviders, Cleanup3462ReservedSweepReturnsCapacity)
-{
-    expect_cleanup3462_capacity_returned (false);
-}
 TEST (ZLinkFrameworkOpaqueStoreProviders, Cleanup3462ActiveSweepReturnsCapacity)
 {
     expect_cleanup3462_capacity_returned (true);

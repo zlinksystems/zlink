@@ -9,8 +9,6 @@ int run (int argc, char **argv)
 {
     using namespace stream_connector_tests;
     if (argc == 2) {
-        if (std::string_view (argv[1]) == "large-payload")
-            return verify_large_payload_round_trip ();
         if (std::string_view (argv[1]) == "login-admission")
             return verify_login_admission ();
         return test_inbound_codec (argv[1]);

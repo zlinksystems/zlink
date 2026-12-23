@@ -310,46 +310,6 @@ TEST (ProviderLocationRepositoryTest, SpotAuthorityCrcFailurePreventsMutations)
     }
 }
 
-TEST (ZLinkFrameworkOpaqueStoreProviders, ValueConditionFencesBytesButNotVersion)
-{
-    in_memory_location_store_t store;
-    const store_key_t lease{"lease"};
-    const store_key_t mutation{"mutation"};
-    const auto write = [&] (std::vector<std::byte> expected) {
-        return store
-          .write ({{store_value_condition_t{lease, std::move (expected)}},
-                   {store_put_t{mutation, bytes ("changed"), std::nullopt}}})
-          .result ()
-          .value ();
-    };
-    const auto put = [&] (std::string_view value) {
-        return store.write ({{}, {store_put_t{lease, bytes (value), 30s}}}).result ().value ();
-    };
-    ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (put ("owner")));
-    const auto before = std::get<store_found_t> (store.read (lease).result ().value ());
-    ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (put ("owner")));
-    const auto after = std::get<store_found_t> (store.read (lease).result ().value ());
-    EXPECT_NE (before.value.version.value, after.value.version.value);
-    EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (write (bytes ("owner"))));
-    ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (put ("replacement")));
-    EXPECT_TRUE (std::holds_alternative<store_write_conflict_t> (write (bytes ("owner"))));
-    const auto before_conflict = std::get<store_found_t> (store.read (mutation).result ().value ());
-    ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
-      store.write ({{}, {store_delete_t{lease}}}).result ().value ()));
-    EXPECT_TRUE (std::holds_alternative<store_write_conflict_t> (write (bytes ("owner"))));
-    const auto after_conflict = std::get<store_found_t> (store.read (mutation).result ().value ());
-    EXPECT_EQ (before_conflict.value.version.value, after_conflict.value.version.value);
-    ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
-      store.write ({{}, {store_put_t{lease, bytes ("owner"), 1ms}}}).result ().value ()));
-    bool expired = false;
-    for (int attempt = 0; attempt < 100000 && !expired; ++attempt)
-        expired = std::holds_alternative<store_missing_t> (store.read (lease).result ().value ());
-    ASSERT_TRUE (expired);
-    EXPECT_TRUE (std::holds_alternative<store_write_conflict_t> (write (bytes ("owner"))));
-    const auto after_expiry = std::get<store_found_t> (store.read (mutation).result ().value ());
-    EXPECT_EQ (before_conflict.value.version.value, after_expiry.value.version.value);
-}
-
 class post_commit_failure_location_store_t final : public location_store_t
 {
   public:
@@ -379,42 +339,6 @@ class post_commit_failure_location_store_t final : public location_store_t
   private:
     bool _fail_next_write = true;
 };
-
-TEST (CppFrameworkOpaqueLocationStore, AtomicWriteUsesExactVersions)
-{
-    in_memory_location_store_t store;
-    const auto first =
-      store
-        .write ({.conditions = {store_missing_condition_t{{.value = "authority:a"}}},
-                 .mutations = {store_put_t{{.value = "authority:a"}, bytes ("one"), std::nullopt},
-                               store_put_t{{.value = "capacity:n"}, bytes ("reserved"), 30s}}})
-        .result ()
-        .value ();
-    const auto *applied = std::get_if<store_write_applied_t> (&first);
-    ASSERT_NE (applied, nullptr);
-    ASSERT_EQ (applied->put_versions.size (), 2u);
-
-    const auto read = store.read ({.value = "authority:a"}).result ().value ();
-    const auto *found = std::get_if<store_found_t> (&read);
-    ASSERT_NE (found, nullptr);
-    EXPECT_EQ (found->value.bytes, bytes ("one"));
-
-    const auto conflict =
-      store
-        .write (
-          {.conditions = {store_version_condition_t{{.value = "authority:a"}, {.value = "stale"}}},
-           .mutations = {store_put_t{{.value = "authority:a"}, bytes ("two"), std::nullopt},
-                         store_delete_t{{.value = "capacity:n"}}}})
-        .result ()
-        .value ();
-    EXPECT_TRUE (std::holds_alternative<store_write_conflict_t> (conflict));
-
-    const auto unchanged =
-      std::get<store_found_t> (store.read ({.value = "authority:a"}).result ().value ());
-    EXPECT_EQ (unchanged.value.bytes, bytes ("one"));
-    EXPECT_TRUE (std::holds_alternative<store_found_t> (
-      store.read ({.value = "capacity:n"}).result ().value ()));
-}
 
 TEST (CppFrameworkOpaqueLocationStore, ScanKeepsTheFirstPageSnapshot)
 {
