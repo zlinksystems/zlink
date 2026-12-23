@@ -1639,6 +1639,40 @@ for (const provider of [false, true]) {
       assert.equal(s.runtime.executionDecision(s.execution), 'allowed');
     });
 
+  // Location runtime §5.1: only a gate that the first outage closed waits for the confirmation.
+  test(`a second outage keeps an unconfirmed object open until T (${provider})`, async (t) => {
+    const s = await fixture(t, provider);
+    let steady = true;
+    const moving = await s.addActor('moving', provider ? 1n : 2n, () => steady);
+    await s.outage();
+    // The first object waits for the reply of its own write, which keeps the outage.
+    const own = holdReply(t, s, changedPayload('actor', s.authority));
+    await own.applied;
+    assert.equal(await s.renew(false, 300), true);
+    await s.lifecycle.reclaimOwnerRows();
+    // Confirmed by the first renewal, then moving when the second outage begins.
+    steady = false;
+    await s.outage(400);
+    // The renewal at 300 ends admission at 1200 and the retention at 1500.
+    s.tick(1250);
+    assert.equal(s.runtime.executionDecision(s.execution), 'allowed');
+    steady = true;
+    s.lifecycle.settleExecution(moving.execution);
+
+    // The deadline of the second outage passed, so its recovery confirms behind a closed gate.
+    assert.equal(await s.renew(false, 1300), true);
+    assert.equal(s.runtime.executionDecision(s.execution), 'paused');
+    assert.equal(s.runtime.executionDecision(moving.execution), 'paused');
+    own.reply.resolve();
+    await own.write;
+    await s.lifecycle.reclaimOwnerRows();
+    await decided(s);
+    assert.equal(s.runtime.executionDecision(s.execution), 'allowed');
+    assert.equal(s.runtime.executionDecision(moving.execution), 'allowed');
+    assert.equal(s.discarded() + moving.discarded(), 0);
+    assert.equal(s.runtime.ownerLeaseRecoveryRequired, false);
+  });
+
   test(`a second outage does not wait for an object that the first one lost (${provider})`, async (t) => {
     const s = await fixture(t, provider);
     const other = await s.addActor('other', provider ? 1n : 2n);

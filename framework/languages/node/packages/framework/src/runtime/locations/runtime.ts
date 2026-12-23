@@ -168,7 +168,7 @@ interface ZLinkSuccessfulLease {
   readonly owner: ZLinkLocationOwnerToken;
 }
 
-/** An object that runs without a confirmed authority. A lease after `lease` has to confirm it. */
+/** An object that no lease after `lease`, the last one that left it open, has confirmed. */
 interface ZLinkRetainedExecution {
   readonly recover?: ZLinkExecutionRecovery;
   readonly lease: ZLinkSuccessfulLease;
@@ -1341,9 +1341,15 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       if (lease === previous.lease || !sameOwnerToken(lease.owner, previous.lease.owner)) return;
       previous.startedAtMs = startedAtMs;
       previous.lease = lease;
-      // A confirmation that began before this failure must not settle the object.
+      // A confirmation that began before this failure must not settle the object. An open gate stays
+      // open until the new T; a closed one waits for the confirmation.
       for (const [execution, record] of previous.retained)
-        previous.retained.set(execution, { recover: record.recover, lease: record.lease });
+        previous.retained.set(execution, {
+          recover: record.recover,
+          lease: this.outageAllowsExecution(previous, execution) ? lease : record.lease
+        });
+      // An object that is moving now is confirmed after it settles.
+      previous.recovered.clear();
     } else {
       if (previous !== undefined && cutoffMs <= previous.cutoffMs) return;
       this.storeOutage = {
@@ -1371,7 +1377,6 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   private retainSteadyExecutions(outage: ZLinkStoreOutage): void {
     for (const [owner, { steadyReady, captureRecovery }] of this.executions) {
       if (outage.retained.has(owner) || !steadyReady()) continue;
-      outage.recovered.delete(owner);
       outage.retained.set(owner, {
         recover: captureRecovery?.(new WeakRef(owner)),
         lease: outage.lease
