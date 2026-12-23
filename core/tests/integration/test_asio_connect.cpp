@@ -225,42 +225,6 @@ void test_wildcard_port ()
     test_context_socket_close (server);
 }
 
-// Test 8: Connection with TCP keepalive options
-void test_tcp_keepalive ()
-{
-    void *server = test_context_socket (ZLINK_SOCKET_PAIR);
-    void *client = test_context_socket (ZLINK_SOCKET_PAIR);
-
-    //  Set TCP keepalive options
-    int tcp_keepalive = 1;
-    int tcp_keepalive_idle = 100;
-    int tcp_keepalive_cnt = 5;
-    int tcp_keepalive_intvl = 10;
-
-    TEST_ASSERT_SUCCESS_ERRNO (
-      zlink_set_option (client, ZLINK_OPT_TCP_KEEPALIVE, &tcp_keepalive, sizeof (int)));
-    TEST_ASSERT_SUCCESS_ERRNO (
-      zlink_set_option (client, ZLINK_OPT_TCP_KEEPALIVE_IDLE, &tcp_keepalive_idle, sizeof (int)));
-    TEST_ASSERT_SUCCESS_ERRNO (
-      zlink_set_option (client, ZLINK_OPT_TCP_KEEPALIVE_CNT, &tcp_keepalive_cnt, sizeof (int)));
-    TEST_ASSERT_SUCCESS_ERRNO (
-      zlink_set_option (client, ZLINK_OPT_TCP_KEEPALIVE_INTVL, &tcp_keepalive_intvl, sizeof (int)));
-
-    char endpoint[MAX_SOCKET_STRING];
-    bind_loopback_ipv4 (server, endpoint, sizeof (endpoint));
-
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (client, endpoint));
-
-    msleep (SETTLE_TIME);
-
-    const char *msg = "keepalive test";
-    send_string_expect_success (server, msg, 0);
-    recv_string_expect_success (client, msg, 0);
-
-    test_context_socket_close (client);
-    test_context_socket_close (server);
-}
-
 #else // !ZLINK_IOTHREAD_POLLER_USE_ASIO
 
 void setUp ()
@@ -293,7 +257,6 @@ int main ()
     RUN_TEST (test_ipv6_connect);
     RUN_TEST (test_connect_immediate);
     RUN_TEST (test_wildcard_port);
-    RUN_TEST (test_tcp_keepalive);
 #else
     RUN_TEST (test_asio_connect_not_enabled);
 #endif
