@@ -67,10 +67,7 @@ void test_refused_recovery_lifetime ()
 {
     void *server = test_context_socket (ZLINK_SOCKET_ROUTER);
     char endpoint[256];
-    size_t len = sizeof endpoint;
-    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (server, "tcp://127.0.0.1:*"));
-    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
-                           zlink_get_option (server, ZLINK_OPT_LAST_ENDPOINT, endpoint, &len));
+    test_bind_own_port (server, "tcp://127.0.0.1:*", endpoint, sizeof endpoint);
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_unbind (server, endpoint));
     void *client = test_context_socket (ZLINK_SOCKET_DEALER);
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (client, endpoint));

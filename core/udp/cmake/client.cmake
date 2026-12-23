@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# Common source and packaging rules for standalone UDP client builds.
+# Common source rules for UDP client builds. The caller installs what it ships.
 function(zlink_udp_add_client target output_type udp_dir)
     include("${udp_dir}/cmake/paths.cmake")
     set(client_header "${udp_dir}/client/include/zlink_udp_client.h")
@@ -55,7 +55,4 @@ function(zlink_udp_add_client target output_type udp_dir)
         endif()
         set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${exports}")
     endif()
-
-    install(TARGETS ${target} RUNTIME DESTINATION bin LIBRARY DESTINATION lib ARCHIVE DESTINATION lib)
-    install(FILES "${client_header}" DESTINATION include)
 endfunction()

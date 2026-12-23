@@ -123,6 +123,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_gradle_test_watchdog.py
 
+      - name: Core test exclusion script
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/test_core_ctest.py
+
       - name: PR Verify job selection script
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_pr_verify_select.py
