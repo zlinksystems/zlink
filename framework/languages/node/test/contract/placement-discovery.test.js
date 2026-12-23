@@ -103,6 +103,25 @@ async function fixture(t, kind, initial, timeoutMs = 1000) {
   };
 }
 
+for (const kind of ['actor', 'user_spot']) {
+  test(`${kind} creation keeps its timeout when the wall clock steps back`, async (t) => {
+    const f = await fixture(t, kind, [descriptor(kind)]);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    // Each later read of the wall clock is 1 ms earlier.
+    let wall = Date.now();
+    t.mock.method(Date, 'now', () => wall--);
+    let error;
+    f.create().catch((failure) => {
+      error = failure;
+    });
+    await boundary();
+    assert.equal(error, undefined);
+    t.mock.timers.tick(1000);
+    await boundary();
+    assert.equal(error?.kind, framework.ZLinkFrameworkErrorKind.DeadlineExceeded);
+  });
+}
+
 for (let iteration = 1; iteration <= 40; iteration++) {
   for (const kind of ['actor', 'user_spot']) {
     for (const change of ['serving', 'removed', 'weight', 'capacity', 'lease', 'deadline']) {

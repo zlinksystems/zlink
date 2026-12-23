@@ -14,7 +14,7 @@ import { encodeSpotDirectEnvelope } from './spot-direct-envelope';
 
 export class ZLinkSourceSpotRouter {
   constructor(
-    private readonly defaultRequestTimeoutMs: number | undefined,
+    private readonly defaultRequestTimeoutMs: number,
     private readonly requests = new RequestRuntime()
   ) {}
 
