@@ -746,7 +746,11 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
         private String authority(ZLinkAuthorityReadResult read) {
             if (!(read instanceof ZLinkAuthoritySnapshot found)) return String.valueOf(read);
-            return "lease generation "
+            return "node "
+                    + found.allocation().descriptor().rid()
+                    + ", allocation "
+                    + found.allocation().state()
+                    + ", lease generation "
                     + found.ownerLeaseGeneration()
                     + ", relocation "
                     + (found.relocation() == null ? null : found.relocation().phase())
@@ -820,7 +824,15 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                 ? ZLinkAuthorityKeyCodec.spot(id)
                                 : ZLinkAuthorityKeyCodec.actor(id);
                 awaitCondition(
-                        () -> id + " did not become steady on " + rid + ": " + describe(id),
+                        () ->
+                                id
+                                        + " did not become steady on "
+                                        + rid
+                                        + ": "
+                                        + observed(
+                                                () ->
+                                                        provider.read(key, () -> false)
+                                                                .thenApply(this::authority)),
                         () ->
                                 provider.read(key, () -> false).toCompletableFuture().join()
                                                 instanceof ZLinkAuthoritySnapshot snapshot

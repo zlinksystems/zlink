@@ -67,9 +67,10 @@ class ZLinkEtcdProviderTest {
             // The executor's count is approximate: it misses a task that a thread has taken but not
             // started. A finished task stays in the count.
             long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (store.scheduledCancellationTaskCount() == 0 && System.nanoTime() < until)
-                Thread.sleep(1);
-            assertTrue(store.scheduledCancellationTaskCount() > 0);
+            boolean scheduled;
+            while (!(scheduled = store.scheduledCancellationTaskCount() > 0)
+                    && System.nanoTime() < until) Thread.sleep(1);
+            assertTrue(scheduled);
         }
     }
 
