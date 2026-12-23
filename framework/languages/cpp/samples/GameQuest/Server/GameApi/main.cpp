@@ -453,6 +453,9 @@ int main (int argc, char **argv)
     using namespace zlink::framework;
     using namespace zlink::samples::gamequest;
 
+    // The runner reads this output while the server runs, and Windows has no stdbuf.
+    std::cout << std::unitbuf;
+
     auto app = app_t::create ();
     const auto configuration = load_sample_configuration (app, argc, argv);
     const auto &topology = configuration.topology;
