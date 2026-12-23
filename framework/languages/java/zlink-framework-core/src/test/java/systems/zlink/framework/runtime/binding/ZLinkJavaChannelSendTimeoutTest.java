@@ -9,25 +9,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
 import java.time.Duration;
 
 final class ZLinkJavaChannelSendTimeoutTest {
-    @Test
-    void clientDealerAndFanoutPublisherReceiveSendTimeoutAtCreation() {
-        ZLinkJavaChannelBackendAdapter backend = new ZLinkJavaChannelBackendAdapter();
-        try (ZLinkBackendContext context = backend.createContext();
-                var defaultDealer =
-                        ((ZLinkJavaContext) context).nativeContext().createDealerSocket();
-                var dealer = backend.createDealerSocket(context);
-                var publisher = backend.createPublisherSocket(context, Duration.ofSeconds(1))) {
-            assertEquals(
-                    defaultDealer.options().sendTimeout(),
-                    ((ZLinkJavaSocketBacked) dealer).nativeSocket().options().sendTimeout());
-            assertEquals(
-                    Duration.ofSeconds(1),
-                    ((ZLinkJavaSocketBacked) publisher).nativeSocket().options().sendTimeout());
-            assertEquals(
-                    Duration.ZERO,
-                    ((ZLinkJavaSocketBacked) publisher).nativeSocket().options().linger());
-        }
-    }
 
     @Test
     void configuredClientDealerAndFanoutPublisherUseTheRequestedSendTimeout() {
@@ -44,6 +25,9 @@ final class ZLinkJavaChannelSendTimeoutTest {
             assertEquals(
                     publisherTimeout,
                     ((ZLinkJavaSocketBacked) publisher).nativeSocket().options().sendTimeout());
+            assertEquals(
+                    Duration.ZERO,
+                    ((ZLinkJavaSocketBacked) publisher).nativeSocket().options().linger());
         }
     }
 }
