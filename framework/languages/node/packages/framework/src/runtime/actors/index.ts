@@ -695,8 +695,13 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
       }
       const current = state.nativeActorRef === undefined ? undefined : this.actorRefForState(state);
       const publishClosing = async () => {
-        if (current !== undefined && state.ownsLocation) {
+        if (current === undefined || !state.ownsLocation) return;
+        try {
           await this.options.locationLifecycle?.beginActorClosing(current);
+        } catch (error) {
+          // The queue admits work again when this ends, so the Actor settles first.
+          state.withdrawDestroy();
+          throw error;
         }
       };
       const teardown = async () => {

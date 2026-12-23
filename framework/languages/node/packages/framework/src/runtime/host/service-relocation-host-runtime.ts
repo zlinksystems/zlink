@@ -336,6 +336,7 @@ interface ZLinkHostRelocationOptions {
   };
   readonly trackInstanceSpot?: (input: ZLinkTrackedInstanceAuthority) => void;
   readonly confirmAuthority?: ZLinkLocationLifecycle['confirmAuthority'];
+  readonly executionLoss?: ZLinkLocationLifecycle['executionLoss'];
   readonly forgetSpotAuthority?: ZLinkLocationLifecycle['forgetSpotAuthority'];
   readonly writeAuthority?: ZLinkLocationLifecycle['writeAuthority'];
   readonly readBackAuthority?: ZLinkLocationLifecycle['readBackAuthority'];
@@ -6534,6 +6535,9 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
               }
             : undefined
         );
+        // The Spot is judged when it opens. A discarded one gets no route (location runtime §5.1).
+        const loss = this.options.executionLoss?.(hidden.activation.spot);
+        if (loss !== undefined) throw loss;
       } catch (error) {
         // No local execution uses this record. The stop of this host removes the committed authority
         // while it still names the current owner token; otherwise its expired lease releases it.

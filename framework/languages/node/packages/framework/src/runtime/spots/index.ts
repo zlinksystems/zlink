@@ -934,7 +934,8 @@ export class DefaultZLinkSpotManager {
   async completeInstanceTerminal(
     meshName: string,
     spotId: RoutingId,
-    objectGeneration: bigint
+    objectGeneration: bigint,
+    recorded = true
   ): Promise<boolean> {
     const key = `${meshName}\0${String(spotId)}`;
     const activation = this.activations.activationForClose(meshName, spotId);
@@ -949,6 +950,8 @@ export class DefaultZLinkSpotManager {
     }
     this.pendingInstanceTerminals.delete(key);
     this.pendingInstanceTerminalGenerations.delete(key);
+    // The recovery pointer that is left refuses a Close, so no authority release follows it.
+    if (!recorded) return false;
     const pendingClose = this.closeOperations.get(key)?.ready;
     if (pendingClose !== undefined) {
       this.deferInstanceAuthorityRelease(key, objectGeneration);
@@ -2141,11 +2144,18 @@ export class DefaultZLinkSpotManager {
         'MeshNode Instance Spot record is missing the owner Spot RID.'
       );
     }
-    const envelope = decodeChannelEnvelope(
-      record.parts,
-      undefined,
-      this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
-    );
+    let envelope: ReturnType<typeof decodeChannelEnvelope>;
+    try {
+      envelope = decodeChannelEnvelope(
+        record.parts,
+        undefined,
+        this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
+      );
+    } catch (error) {
+      // The pump does not end a record whose dispatch throws, but this message can never run.
+      await record.onTerminalCompletion?.();
+      throw error;
+    }
     const inboundFlow = createInboundFlow(
       envelope.header.flowId,
       envelope.header.flowOrigin,

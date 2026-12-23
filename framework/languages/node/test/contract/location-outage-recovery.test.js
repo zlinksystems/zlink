@@ -2749,6 +2749,7 @@ async function retainedHosts(t, fencingMarginMs = 1) {
   }
   const joins = [];
   let onClosing;
+  let onCell;
   const objects = [];
   class Count {}
   class Leave {}
@@ -2827,7 +2828,13 @@ async function retainedHosts(t, fencingMarginMs = 1) {
       return count(spot);
     }
   }
-  class CellCount extends RoomCount {}
+  class CellCount {
+    async handle(spot) {
+      const counted = count(spot);
+      await onCell?.();
+      return counted;
+    }
+  }
   class RoomLeave {
     async handle(spot) {
       await spot.context.leaveActor(spot.member);
@@ -2942,6 +2949,10 @@ async function retainedHosts(t, fencingMarginMs = 1) {
     onClosing(callback) {
       onClosing = callback;
     },
+    /** Runs inside the turn that counts a Cell. */
+    onCell(callback) {
+      onCell = callback;
+    },
     stateful: ({ host }) => host.spotNodeRuntime.meshNode(meshName).stateful,
     onInitialize(callback) {
       onInitialize = callback;
@@ -3047,6 +3058,22 @@ async function retainedHosts(t, fencingMarginMs = 1) {
       const recovered = waitForNextHostOwnerRecovery(host);
       assert.equal(await host.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
       await recovered;
+      // The host takes the next recovery only after it recorded the end of this one.
+      await new Promise(setImmediate);
+    },
+    /** Resolves when no object of `node` waits for its confirmation. */
+    async confirmed({ host }) {
+      while (host.locationOwner.currentRuntime.ownerLeaseRecoveryRequired)
+        await new Promise(setImmediate);
+    },
+    /** Lets the owner lease of a lone host end, `elapsedMs` after a renewal, and claims a token. */
+    async claimAfter(node, elapsedMs) {
+      const { leaseGeneration } = node.host.locationOwner.currentRuntime.currentOwnerToken;
+      clock.advance(elapsedMs);
+      storeAdvanceMs += elapsedMs;
+      await this.renew(node);
+      const token = node.host.locationOwner.currentRuntime.currentOwnerToken;
+      assert.ok(token.leaseGeneration > leaseGeneration);
     },
     async failThenRenew(node, during) {
       const runtime = node.host.locationOwner.currentRuntime;
@@ -3438,7 +3465,8 @@ test('recovery waits for a Join whose Store reply is late', { timeout: 15_000 },
   await hosts.renew(node);
   assert.deepEqual(before.decisions(), { joins: 'allowed' });
   reply.resolve();
-  await hosts.renew(node);
+  // The late reply starts the confirmation again, without another renewal.
+  await hosts.confirmed(node);
   assert.equal((await completion).status, 'accepted');
   await before.assertRetained();
 });
@@ -3750,3 +3778,167 @@ test(
     assert.equal(await closing, 'failed');
   }
 );
+
+// The host margin is 12 seconds: a claim needs 72 seconds after the last renewal, and T is at 84.
+for (const [when, outage, elapsedMs, kept] of [
+  ['without an outage', undefined, 73_000, []],
+  ['by an outage that began during the close', 'after', 73_000, ['room', 'member', 'cell']],
+  ['after T', 'before', 90_000, []]
+])
+  test(
+    `an Actor whose close is refused is discarded when its token was replaced ${when}`,
+    { timeout: 15_000 },
+    async (t) => {
+      const hosts = await retainedHosts(t, REPLACED_TOKEN_MARGIN_MS);
+      const node = await hosts.start('node');
+      const objects = await hosts.populate(node);
+      const before = await countObjects(hosts, node, objects);
+      const { currentRuntime: runtime, currentLifecycle: lifecycle } = node.host.locationOwner;
+      const { actor } = node.host.actorManager.getState('entry');
+      const { scheduler } = node.host.spotNodeRuntime.entryActivations
+        .get('retained')
+        .spotSerialExecutor.actorExecutors.get('entry');
+      const discard = runtime.discardExecution.bind(runtime);
+      let closedWhenDiscarded;
+      t.mock.method(runtime, 'discardExecution', (owner) => {
+        if (owner === actor) closedWhenDiscarded = scheduler.admissionClosed;
+        discard(owner);
+      });
+      const { authorityStore } = lifecycle;
+      const key = encodeAuthorityKey('actor', 'entry');
+      const write = authorityStore.compareExchangeAuthority.bind(authorityStore);
+      const [submitted, held] = [deferred(), deferred()];
+      t.mock.method(authorityStore, 'compareExchangeAuthority', async (...args) => {
+        if (args[0].value === key.value) {
+          submitted.resolve();
+          await held.promise;
+        }
+        return write(...args);
+      });
+      const manager = node.app.get(nest.ZLINK_ACTOR_MANAGER);
+      const ref = await manager.find('entry');
+      assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+      if (outage === 'before') await hosts.failRenewal(node);
+      const destroyed = manager.destroy(ref).then(
+        () => 'destroyed',
+        () => 'refused'
+      );
+      await submitted.promise;
+      if (outage === 'after') await hosts.failRenewal(node);
+      await hosts.claimAfter(node, elapsedMs);
+      // Its close still owns the Actor.
+      assert.notEqual(before.decisions().entry, 'lost');
+      held.resolve();
+      assert.equal(await destroyed, 'refused');
+      while (before.decisions().entry !== 'lost') await new Promise(setImmediate);
+      assert.equal(closedWhenDiscarded, true, 'the Actor settles before its queue admits work');
+      assert.deepEqual(
+        before.decisions(),
+        Object.fromEntries(objects.map(([, id]) => [id, kept.includes(id) ? 'allowed' : 'lost']))
+      );
+    }
+  );
+
+/** Breaks the completion record of the first Cell message, from its handler on. */
+function breakFirstRecord(t, hosts, node, step, during) {
+  const { authorityStore } = node.host.locationOwner.currentLifecycle;
+  const { value } = encodeAuthorityKey('instance_spot', 'cell');
+  const method = step === 'read' ? 'readAuthority' : 'compareExchangeAuthority';
+  const forward = authorityStore[method].bind(authorityStore);
+  let broken = false;
+  let failures = 0;
+  const store = t.mock.method(authorityStore, method, async (...args) => {
+    if (!broken || args[0].value !== value) return forward(...args);
+    failures++;
+    throw new Error('Store unavailable');
+  });
+  hosts.onCell(async () => {
+    broken = true;
+    await during?.();
+  });
+  return () => {
+    store.mock.restore();
+    hosts.onCell(undefined);
+    assert.notEqual(failures, 0);
+  };
+}
+
+// Location runtime §5.1: Ready was committed and the message was handled, so the Spot is retained
+// and rebound like any other. The recovery pointer stays in its authority.
+for (const step of ['read', 'write'])
+  for (const later of ['the same token', 'a new token'])
+    test(
+      `recovery with ${later} keeps an Instance Spot whose first message record failed at its ${step}`,
+      { timeout: 15_000 },
+      async (t) => {
+        const hosts = await retainedHosts(t, REPLACED_TOKEN_MARGIN_MS);
+        const node = await hosts.start('node');
+        const repair = breakFirstRecord(t, hosts, node, step);
+        const before = await countObjects(hosts, node, [['instance_spot', 'cell']]);
+        assert.equal(before.counts.cell.value, 1);
+        repair();
+        if (later === 'a new token') await hosts.replaceToken(node);
+        else await hosts.failThenRenew(node);
+        // The same object counts on, so the first message ran once.
+        await before.assertRetained();
+      }
+    );
+
+test(
+  'a new token discards an Instance Spot whose first message record failed during the outage',
+  { timeout: 15_000 },
+  async (t) => {
+    const hosts = await retainedHosts(t, REPLACED_TOKEN_MARGIN_MS);
+    const node = await hosts.start('node');
+    assert.equal(await node.host.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
+    // The outage begins in the handler, before the Spot is Ready without its first message.
+    const repair = breakFirstRecord(t, hosts, node, 'read', () => hosts.failRenewal(node));
+    const before = await countObjects(hosts, node, [['instance_spot', 'cell']]);
+    repair();
+    assert.deepEqual(before.decisions(), { cell: 'allowed' });
+    await hosts.claimAfter(node, 73_000);
+    assert.deepEqual(before.decisions(), { cell: 'lost' });
+  }
+);
+
+for (const outage of [false, true])
+  test(
+    `a token replaced ${outage ? 'after an outage ' : ''}while the first message runs discards its Instance Spot`,
+    { timeout: 15_000 },
+    async (t) => {
+      const hosts = await retainedHosts(t, REPLACED_TOKEN_MARGIN_MS);
+      const node = await hosts.start('node');
+      let handled = 0;
+      hosts.onCell(async () => {
+        handled++;
+        assert.equal(await node.host.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
+        if (outage) await hosts.failRenewal(node);
+        await hosts.claimAfter(node, 73_000);
+      });
+      // The clock passes the deadline of this request, so its reply does not matter here.
+      const request = hosts.countCell(node, 'cell').catch(() => undefined);
+      // The Cell is the first object of these hosts.
+      while (handled === 0 || hosts.decision(node, 1) !== 'lost') await new Promise(setImmediate);
+      await request;
+      assert.equal(handled, 1);
+    }
+  );
+
+for (const unit of ['room', 'cell'])
+  test(
+    `a relocated ${unit} that is discarded while it opens gets no route`,
+    { timeout: 15_000 },
+    async (t) => {
+      const hosts = await retainedHosts(t);
+      const { target } = await relocated(hosts, [unit], (node) => {
+        const spots = node.host.spotManager;
+        const publish = spots.publishRelocationSpot.bind(spots);
+        t.mock.method(spots, 'publishRelocationSpot', async (activation, ...rest) => {
+          await publish(activation, ...rest);
+          node.host.locationOwner.currentRuntime.discardExecution(activation.spot);
+        });
+      });
+      const route = hosts.stateful(target)[inspectRuntime]().directSpotRoute(unit);
+      assert.notEqual(String(route?.targetNodeRid), 'target');
+    }
+  );

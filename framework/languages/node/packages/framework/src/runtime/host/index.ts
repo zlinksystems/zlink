@@ -360,6 +360,8 @@ export class ZLinkFrameworkRuntimeHost
     this.locationOwner.currentLifecycle?.writeAuthority(...write);
   private readonly readBackAuthority: ZLinkLocationLifecycle['readBackAuthority'] = (...read) =>
     this.locationOwner.currentLifecycle?.readBackAuthority(...read);
+  private readonly executionLoss: ZLinkLocationLifecycle['executionLoss'] = (owner) =>
+    this.locationOwner.currentLifecycle?.executionLoss(owner);
   private dispatchErrorReporters = new WeakMap<
     ZLinkDispatchErrorSink,
     ZLinkDispatchErrorReporter
@@ -841,7 +843,7 @@ export class ZLinkFrameworkRuntimeHost
       notifyEntrySpotActorLeft: (actor, signal) =>
         this.spotNodeRuntime?.notifyPrimaryEntrySpotActorLeft(actor, signal) ?? Promise.resolve(),
       locationLifecycle: () => this.locationOwner.currentLifecycle,
-      executionLoss: (actor) => this.locationOwner.currentLifecycle?.executionLoss(actor),
+      executionLoss: this.executionLoss,
       spotRouteResolver: () => this.createLocationSpotRouteResolver(),
       actorHandoff: this.actorHandoff,
       authorityStore: () => this.locationOwner.currentStores?.locationStore,
@@ -947,6 +949,7 @@ export class ZLinkFrameworkRuntimeHost
       trackInstanceSpot: (input) => this.locationOwner.currentLifecycle?.trackInstanceSpot(input),
       confirmAuthority: (key, authority) =>
         this.locationOwner.currentLifecycle?.confirmAuthority(key, authority),
+      executionLoss: this.executionLoss,
       forgetSpotAuthority: (meshName, spotId) =>
         this.locationOwner.currentLifecycle?.forgetSpotAuthority(meshName, spotId),
       writeAuthority: this.writeAuthority,
@@ -2494,11 +2497,12 @@ export class ZLinkFrameworkRuntimeHost
           target.targetSpotId as never,
           target.objectGeneration
         ),
-      completeTerminal: (target) =>
+      completeTerminal: (target, recorded) =>
         spotManager.completeInstanceTerminal(
           meshName,
           target.targetSpotId as never,
-          target.objectGeneration
+          target.objectGeneration,
+          recorded
         )
     });
   }

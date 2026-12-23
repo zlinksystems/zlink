@@ -398,7 +398,8 @@ export interface ServiceInstanceApplicationLifecycle {
   publish?(target: ServiceInstanceApplicationTarget): void;
   discard(target: ServiceInstanceActivationTarget): Promise<void>;
   beginTerminal(target: ServiceInstanceApplicationTarget): void;
-  completeTerminal(target: ServiceInstanceApplicationTarget): Promise<boolean>;
+  /** `recorded` is false when the first message ended without its durable completion record. */
+  completeTerminal(target: ServiceInstanceApplicationTarget, recorded?: boolean): Promise<boolean>;
 }
 
 export interface ServicePendingInstanceActivation {
@@ -3348,27 +3349,24 @@ export class ServiceStatefulRuntime {
     };
     const onTerminalCompletion = (): Promise<void> =>
       (completion ??= (async () => {
-        let authorityCompletionSignaled = !started;
+        let released: ServiceInstanceRouteFence | undefined;
         try {
-          const released = await this.asyncInstanceAuthority?.complete(target, route);
-          if (!authorityCompletionSignaled) {
-            this.completeInstanceAuthorityOperation(target.targetSpotId);
-            authorityCompletionSignaled = true;
-          }
-          if (released !== undefined) {
-            const authorityReleased =
-              (await this.instanceApplicationLifecycle?.completeTerminal(applicationTarget)) ??
-              false;
-            if (!authorityReleased) {
-              this.replaceCommittedInstanceRoute(target.stableType, route, released);
-            } else {
-              this.forgetClosedInstanceRoute(released);
-            }
-          }
-        } finally {
-          if (!authorityCompletionSignaled) {
-            this.completeInstanceAuthorityOperation(target.targetSpotId);
-          }
+          released = await this.asyncInstanceAuthority?.complete(target, route);
+        } catch (error) {
+          if (started) this.completeInstanceAuthorityOperation(target.targetSpotId);
+          // Ready was committed and the message ended, so the preparation of the Spot ends as well.
+          // The recovery pointer stays with the authority (Spot address messaging §4.1).
+          await this.instanceApplicationLifecycle?.completeTerminal(applicationTarget, false);
+          throw error;
+        }
+        if (started) this.completeInstanceAuthorityOperation(target.targetSpotId);
+        if (released === undefined) return;
+        const authorityReleased =
+          (await this.instanceApplicationLifecycle?.completeTerminal(applicationTarget)) ?? false;
+        if (!authorityReleased) {
+          this.replaceCommittedInstanceRoute(target.stableType, route, released);
+        } else {
+          this.forgetClosedInstanceRoute(released);
         }
       })());
     return { onTerminalCompletion, onHandlerTurnStarted };
