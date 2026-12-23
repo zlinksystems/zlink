@@ -1258,11 +1258,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    [InlineData(4)]
-    [InlineData(5)]
+    [RepeatData(5)]
     public async Task ClientRequestStartedBeforeServerUsesRequestBudgetForAdmission(int iteration)
     {
         var flowPath = Path.Combine(
@@ -1309,11 +1305,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    [InlineData(4)]
-    [InlineData(5)]
+    [RepeatData(5)]
     public async Task ClientRequestExpiresAtRequestDeadlineBeforeLateServerStarts(int iteration)
     {
         using var reservation = ReserveBoundTcpPort();
@@ -1360,11 +1352,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    [InlineData(4)]
-    [InlineData(5)]
+    [RepeatData(5)]
     public async Task ClientSendStartedBeforeServerWaitsForAdmission(int iteration)
     {
         using var reservation = ReserveBoundTcpPort();

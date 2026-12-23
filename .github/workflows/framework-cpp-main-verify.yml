@@ -21,6 +21,10 @@ concurrency:
 
 jobs:
   verify:
+    # The called workflow deletes superseded main caches.
+    permissions:
+      actions: write
+      contents: read
     uses: ./.github/workflows/framework-cpp.yml
     with:
       queue_checks_only: true

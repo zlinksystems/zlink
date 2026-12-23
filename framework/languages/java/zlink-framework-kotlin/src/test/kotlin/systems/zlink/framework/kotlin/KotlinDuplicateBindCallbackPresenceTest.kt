@@ -8,6 +8,7 @@ import java.net.Socket
 import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.time.Duration
 import java.util.EnumSet
 import java.util.Optional
 import java.util.UUID
@@ -42,7 +43,6 @@ import systems.zlink.framework.streams.ZLinkSessionContext
 import systems.zlink.framework.streams.ZLinkSessionDispatchContext
 import systems.zlink.framework.streams.ZLinkStreamCodec
 import systems.zlink.framework.streams.ZLinkStreamMessageKind
-import systems.zlink.framework.testsupport.ZLinkHostServing
 
 class KotlinDuplicateBindCallbackPresenceTest {
     @Test
@@ -98,6 +98,8 @@ class KotlinDuplicateBindCallbackPresenceTest {
         val runId = UUID.randomUUID().toString()
         val locations = ZLinkInMemoryLocationStore()
         val actorOptions = DefaultZLinkFrameworkOptions()
+        // This case checks duplicate binds, not the fixed-RID release wait (MeshNode §3.3).
+        actorOptions.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1))
         actorOptions.addLocationStore(locations)
         val actorMesh = actorOptions.addRouteMesh(MESH)
         actorMesh.listen("tcp://127.0.0.1:0").setRoutingId(RoutingId.from("owner-$runId"))
@@ -109,6 +111,7 @@ class KotlinDuplicateBindCallbackPresenceTest {
             factory.disableRelocation()
         }
         val sessionOptions = DefaultZLinkFrameworkOptions()
+        sessionOptions.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1))
         sessionOptions.addLocationStore(locations)
         val sessionMesh = sessionOptions.addRouteMesh(MESH)
         sessionMesh.listen("tcp://127.0.0.1:0").setRoutingId(RoutingId.from("session-$runId"))
@@ -130,8 +133,8 @@ class KotlinDuplicateBindCallbackPresenceTest {
                 ZLinkJavaBackendAdapterFactory(),
             )
         try {
-            ZLinkHostServing.await(actorRuntime)
-            ZLinkHostServing.await(sessionRuntime)
+            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(actorRuntime)
+            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(sessionRuntime)
             val port =
                 URI.create(
                         sessionRuntime
