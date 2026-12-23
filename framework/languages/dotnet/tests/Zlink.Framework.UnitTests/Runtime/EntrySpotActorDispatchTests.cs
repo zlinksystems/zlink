@@ -655,7 +655,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 {
                     using var dispatch = state.EnterDispatch();
                     await pipeline.DispatchOwnedFrameAsync(
-                        ZLinkActorHandoffIngress.CaptureMovingFrames(
+                        ZLinkActorHandoffIngress.ReadFrames(
                             ZLinkApplicationJobOrigin.Remote,
                             runtime,
                             CreateActorRequestParts(actorRef, "after-disconnect", "next", 0, 0)
@@ -2729,13 +2729,23 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 )
                 .ToArray();
 
-            using var batch = ZLinkActorHandoffIngress.CaptureMovingFrames(
-                Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
+            new ZLinkActorInboundPipeline(
                 runtime,
-                parts
+                new ZLinkEntrySpotActorInboundEndpoint(runtime),
+                "entry"
+            ).AdmitInbound(
+                ZLinkActorHandoffIngress.ReadFrames(
+                    Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
+                    runtime,
+                    parts
+                ),
+                open: true
             );
 
-            Assert.Equal(0, batch.Count);
+            Assert.All(
+                firstMessages.Concat(secondMessages),
+                static message => Assert.True(MessageTestAssertions.IsDisposed(message))
+            );
             var captured = state.Handoff.SnapshotFrames();
             Assert.Equal(
                 new[] { "first-body", "second-body" },
@@ -9332,7 +9342,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 requestId: 43,
                 flags: 1
             );
-            var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
+            var frames = ZLinkActorHandoffIngress.ReadFrames(
                 Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
                 runtime,
                 parts
@@ -13892,7 +13902,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             new ZLinkEntrySpotActorInboundEndpoint(runtime),
             "entry"
         );
-        var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
+        var frames = ZLinkActorHandoffIngress.ReadFrames(
             Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
             runtime,
             parts
