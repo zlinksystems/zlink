@@ -169,7 +169,8 @@ int reliable_bound_session_push_waits_for_source_admission (
                   return admission->task ();
               }))
             return 1;
-        if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("local-node"),
+        const auto session_owner = zlink::routing_id_t::from (local ? "local-node" : "session-owner");
+        if (!gateway.record_bound_session_route (actor, session_owner,
                                                  zlink::routing_id_t::from ("client"), 11, 13, 17,
                                                  19, 0, 0))
             return 2;
