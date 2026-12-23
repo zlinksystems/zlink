@@ -20,6 +20,7 @@ class Host:
     def __init__(self, root, run_id, role, control):
         self.prefix = root / f"{run_id}.{role}"
         self.events = Path(f"{self.prefix}.events")
+        self.wire = Path(f"{self.prefix}.wire")
         self.command = control / f"{run_id}.{role}.command"
         self.run_id = run_id
         self.sequence = 0
@@ -27,9 +28,10 @@ class Host:
 
     def read(self):
         # A host can be appending the next line while this file is read.
-        paths = (self.events, Path(f"{self.prefix}.wire"))
-        lines = [line for path in paths if path.exists()
-                 for line in path.read_text(encoding="utf-8").split("\n")[:-1]]
+        return self.rows(self.events) + self.rows(self.wire)
+
+    def rows(self, path):
+        lines = path.read_text(encoding="utf-8").split("\n")[:-1] if path.exists() else []
         prefix = f"actor-destroy|run={self.run_id}|"
         return [{key: unquote(value) for key, value in
                  (field.split("=", 1) for field in line[len(prefix):].split("|"))}
@@ -143,6 +145,8 @@ def wire(host, ready, run_id, sent, *, after=0):
     rows = [row for row in all_rows if int(row["timeUs"]) > after]
     expect(sum(row["event"] == "wireObserved" for row in all_rows), 1,
            f"{run_id} {host.role} transport observation")
+    expect(sum(row["event"] == "replyRecognized" for row in all_rows), 1,
+           f"{run_id} {host.role} reply recognition")
     commands = [row for row in rows if row["event"] == "command27Sent"]
     expect(len(commands), sent, "command 27 sends")
     expect(sum(row["event"] == "command27Reply" for row in rows), 0, "command 27 replies")
@@ -150,11 +154,17 @@ def wire(host, ready, run_id, sent, *, after=0):
         for key in ("generation", "owner", "nodeGeneration", "ownerGeneration", "leaseGeneration"):
             expect(command[key], ready[key], f"command 27 {key}")
         expect(command["actorId"], run_id, "command 27 actor ID")
-        expect(command["flags"], "0", "command 27 flags")
         expect(command["transportKind"], "0", "command 27 transport kind")
-        expect(command["payloadFrames"], "0", "command 27 payload frames")
+        expect(command["payloadBytes"], "0", "command 27 payload bytes")
         if int(command["correlation"]) == 0:
             raise ValueError("command 27 correlation is zero")
+
+
+def verify_wire_readable(host):
+    # The observer reports an error to both hosts, but wait() does not see one after its event.
+    for row in host.rows(host.wire):
+        if row["event"] == "error":
+            raise ValueError(row["message"])
 
 
 def verify_release(caller, closing, expected, terminal, **terminal_fields):
@@ -220,6 +230,7 @@ def run(fixture, root, run_id, scenario, control, caller_language):
         if caller_language == "node":
             # The Node host observes the binding call as well as transmitted frames.
             caller.count("submissionObserverReady", 1)
+            caller.count("submissionRecognized", 1)
             caller.count("command27Submitted", steps[0]["command27Submissions"])
         for host, before in zip((owner, caller), writes):
             host.count("authorityWritten", before)
@@ -355,6 +366,7 @@ def run(fixture, root, run_id, scenario, control, caller_language):
         wire(caller, ready, run_id, steps[0].get("command27Sends", 1))
         if scenario == "b":
             owner.count("command27Sent", 0)
+    verify_wire_readable(caller)
     print(f"{run_id}{' c' if scenario == 'a' else ''}: PASS", flush=True)
 
 
