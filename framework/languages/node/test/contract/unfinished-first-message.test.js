@@ -272,17 +272,18 @@ async function fixture(t, provider, { spotLimit = 10 } = {}) {
       capacity: { actors: 0, spots: 1, spotType: { objectKind, stableType, count: 1 } }
     });
     assert.equal(reserved.kind, 'reserved');
+    const reservation = {
+      ...creation,
+      reservationId: reserved.reservationId,
+      expectedStoreVersion: reserved.creating.storeVersion.value
+    };
     const commit = async () => {
-      const committed = await store.commit({
-        ...creation,
-        reservationId: reserved.reservationId,
-        expectedStoreVersion: reserved.creating.storeVersion.value,
-        readyPayload: payload('ready')
-      });
+      const committed = await store.commit({ ...reservation, readyPayload: payload('ready') });
       assert.equal(committed.kind, 'committed');
       return committed.ready;
     };
-    if (state === 'creating') return commit;
+    const abort = async () => assert.equal((await store.abort(reservation)).kind, 'aborted');
+    if (state === 'creating') return { commit, abort };
     const ready = await commit();
     if (state === 'closing') {
       const closing = await store.compareExchangeAuthority(KEY, ready.storeVersion, {
@@ -312,9 +313,10 @@ async function fixture(t, provider, { spotLimit = 10 } = {}) {
     beforeRead,
     answer = () => assert.fail('no request is placed on a node'),
     target,
-    fallback
+    fallback,
+    meshNames = ['mesh']
   } = {}) {
-    const calls = { reads: 0, placed: [], routed: [] };
+    const calls = { reads: 0, leaseReads: 0, placed: [], routed: [] };
     const resolver = new internal.ZLinkAuthoritySpotRouteResolver(
       {
         async readAuthority(...args) {
@@ -326,8 +328,10 @@ async function fixture(t, provider, { spotLimit = 10 } = {}) {
       (meshName) => meshName,
       fallback,
       {
-        ownerTokenLeaseDeadlineMs: async ({ ownerId }) =>
-          (await store.readOwnerLease(ownerId)).kind === 'found' ? Infinity : -Infinity
+        async ownerTokenLeaseDeadlineMs({ ownerId }) {
+          calls.leaseReads++;
+          return (await store.readOwnerLease(ownerId)).kind === 'found' ? Infinity : -Infinity;
+        }
       },
       Number.MAX_SAFE_INTEGER
     );
@@ -346,7 +350,7 @@ async function fixture(t, provider, { spotLimit = 10 } = {}) {
           );
         }
       },
-      meshNames: () => ['mesh'],
+      meshNames: () => meshNames,
       meshNode: () => ({
         instanceSpotPlacementTypes: () => ['room', 'other-room'],
         selectObjectPlacement(stableType) {
@@ -367,14 +371,15 @@ async function fixture(t, provider, { spotLimit = 10 } = {}) {
       defaultRequestTimeoutMs: 5000
     });
     class Notice {}
-    const options = (stableType) => ({
+    const options = (stableType, meshName) => ({
       instanceSpot: true,
-      ...(stableType === undefined ? {} : { instanceSpotType: stableType })
+      ...(stableType === undefined ? {} : { instanceSpotType: stableType }),
+      ...(meshName === undefined ? {} : { initialMeshName: meshName })
     });
     return Object.assign(calls, {
       send: (stableType) => transport.sendToSpotAddress(SPOT, new Notice(), options(stableType)),
-      request: (stableType) =>
-        transport.requestToSpotAddress(SPOT, new Notice(), options(stableType)),
+      request: (stableType, meshName) =>
+        transport.requestToSpotAddress(SPOT, new Notice(), options(stableType, meshName)),
       ordinarySend: () => transport.sendToSpotAddress(SPOT, new Notice(), { instanceSpot: false }),
       ordinaryRequest: () =>
         transport.requestToSpotAddress(SPOT, new Notice(), { instanceSpot: false })
@@ -689,9 +694,31 @@ for (const provider of [false, true]) {
         const before = withoutStoreTime(await f.read());
         const source = f.source(readsOnce);
         await assert.rejects(source[kind](stableType), typeMismatch);
+        assert.equal(source.leaseReads, 0, 'the type is compared before the owner lease is read');
         assert.deepEqual(withoutStoreTime(await f.read()), before);
         assert.deepEqual([source.placed, source.routed, host.factories], [[], [], 0]);
       });
+
+  for (const kind of ['send', 'request'])
+    test(`${label}: an Instance intent ${kind} that waits refuses the next record of another type`, async (t) => {
+      const f = await fixture(t, provider);
+      const host = await f.start('node-a', 'owner-1');
+      const { abort } = await f.writeRecord(host, { ...instance, state: 'creating' });
+      let before;
+      const source = f.source({
+        async beforeRead(read) {
+          assert.ok(read <= 2, 'the call does not wait for the record of another type');
+          if (read === 1) return;
+          await abort();
+          await f.writeRecord(host, { ...instance, stableType: 'other-room', state: 'creating' });
+          before = withoutStoreTime(await f.read());
+        }
+      });
+      await assert.rejects(source[kind]('room'), typeMismatch);
+      assert.equal(source.reads, 2);
+      assert.deepEqual(withoutStoreTime(await f.read()), before);
+      assert.deepEqual([source.placed, source.routed, host.factories], [[], [], 0]);
+    });
 
   for (const stableType of ['room', undefined]) {
     test(`${label}: an ended Closing Instance is Unavailable for its type (named=${stableType !== undefined})`, async (t) => {
@@ -709,7 +736,7 @@ for (const provider of [false, true]) {
     test(`${label}: a send waits for a Creating Instance of its type (named=${stableType !== undefined})`, async (t) => {
       const f = await fixture(t, provider);
       const host = await f.start('node-a', 'owner-1');
-      const commit = await f.writeRecord(host, { ...instance, state: 'creating' });
+      const { commit } = await f.writeRecord(host, { ...instance, state: 'creating' });
       const source = f.source({ beforeRead: (read) => (read === 3 ? commit() : undefined) });
       assert.equal((await source.send(stableType)).status, ZLinkSubmitStatus.Submitted);
       assert.equal(source.reads, 3);
@@ -748,6 +775,16 @@ for (const provider of [false, true]) {
       else assert.equal((await send).status, ZLinkSubmitStatus.TargetNotFound);
     });
 
+  /** The selected node restarts. Another node takes the ID, and closes it. */
+  async function restartAndClose(f, other) {
+    const restarted = await f.start('node-a', 'owner-3', 2n);
+    await assert.rejects(other.activate(), unavailable);
+    f.passReleaseWait();
+    await other.activate();
+    await f.deleteRecord();
+    return restarted;
+  }
+
   for (const recreated of [true, false])
     test(`${label}: a refused request starts again from what its caller named (recreated=${recreated})`, async (t) => {
       const f = await fixture(t, provider);
@@ -763,12 +800,7 @@ for (const provider of [false, true]) {
         async answer(placed) {
           assert.equal(placed.stableType, 'room');
           assert.equal(restarted, undefined, 'one request is placed');
-          // The selected node restarts. Another node takes the ID, and closes it.
-          restarted = await f.start('node-a', 'owner-3', 2n);
-          await assert.rejects(other.activate(), unavailable);
-          f.passReleaseWait();
-          await other.activate();
-          await f.deleteRecord();
+          restarted = await restartAndClose(f, other);
           if (recreated)
             await f.writeRecord(other, {
               ...instance,
@@ -793,6 +825,32 @@ for (const provider of [false, true]) {
       assert.deepEqual(withoutStoreTime(await f.read()), after);
       assert.deepEqual([old.factories, other.factories, restarted.factories], [0, 1, 0]);
     });
+
+  test(`${label}: a refused request is placed again in the Mesh that its caller named`, async (t) => {
+    const f = await fixture(t, provider);
+    const old = await f.start('node-a', 'owner-1');
+    const other = await f.start('node-b', 'owner-2');
+    await f.writeRecord(old, { ...instance, state: 'ready' });
+    f.endLeases();
+    await other.renewToken();
+    const meshes = [];
+    const secondPlacement = new Error('the request is placed a second time');
+    const source = f.source({
+      target: old,
+      meshNames: ['mesh', 'other-mesh'],
+      async answer(placed) {
+        meshes.push(placed.targetMeshName);
+        if (meshes.length === 2) throw secondPlacement;
+        return (await restartAndClose(f, other)).answer(placed);
+      }
+    });
+    const error = await source.request('room', 'other-mesh').catch((reason) => reason);
+    assert.deepEqual(meshes, ['mesh', 'other-mesh'], String(error));
+    assert.equal(error, secondPlacement);
+    assert.equal(source.reads, 2);
+    assert.equal((await f.read()).kind, 'missing');
+    assert.deepEqual([old.factories, other.factories, source.routed], [0, 1, []]);
+  });
 
   for (const kind of ['send', 'request']) {
     test(`${label}: an Instance intent ${kind} reads the Store when the cached route has another type`, async (t) => {
