@@ -883,6 +883,7 @@ final class ZLinkProviderAuthorityRepository {
                                                 return writeStoredAggregate(
                                                                 fence,
                                                                 aggregate,
+                                                                markerFound.value().version(),
                                                                 new ZLinkStoreWriteRequest(
                                                                         conditions, mutations),
                                                                 cancellation)
@@ -2587,6 +2588,7 @@ final class ZLinkProviderAuthorityRepository {
                             return writeStoredAggregate(
                                             fence,
                                             aggregate,
+                                            found.value().version(),
                                             new ZLinkStoreWriteRequest(
                                                     List.of(
                                                             new ZLinkStoreVersionCondition(
@@ -2910,6 +2912,11 @@ final class ZLinkProviderAuthorityRepository {
     }
 
     private record ReplyWrite(ZLinkStoreWriteResult result, Throwable failure) {}
+
+    private static boolean isDataLost(Throwable failure) {
+        return unwrapReplyWrite(failure) instanceof ZLinkFrameworkException lost
+                && lost.kind() == ZLinkFrameworkErrorKind.DATA_LOST;
+    }
 
     private static Throwable unwrapReplyWrite(Throwable cause) {
         while (cause instanceof java.util.concurrent.CompletionException
@@ -3514,6 +3521,7 @@ final class ZLinkProviderAuthorityRepository {
         return writeStoredAggregate(
                         fence,
                         aggregate,
+                        found.value().version(),
                         new ZLinkStoreWriteRequest(conditions, mutations),
                         adapt(cancellation))
                 .thenCompose(
@@ -4334,7 +4342,38 @@ final class ZLinkProviderAuthorityRepository {
                                                 encode(current.withAggregate(null, null)),
                                                 null))),
                         cancellation)
-                .thenApply(result -> result instanceof ZLinkStoreWriteApplied);
+                .thenCompose(
+                        result -> {
+                            if (result instanceof ZLinkStoreWriteApplied) {
+                                return completed(true);
+                            }
+                            if (cancellation.isCancellationRequested()) {
+                                return completed(false);
+                            }
+                            // Reconstruct the cleanup from the current row: an overlapping cleanup
+                            // may already have cleared this marker.
+                            return readConfirmed(rowKey, cancellation)
+                                    .thenCompose(
+                                            exact -> {
+                                                if (!(exact.raw()
+                                                        instanceof ZLinkStoreReadFound latest)) {
+                                                    return completed(true);
+                                                }
+                                                // Unchanged: its isolation marker rejects every
+                                                // write, so a retry cannot succeed.
+                                                if (latest.value()
+                                                        .version()
+                                                        .equals(found.value().version())) {
+                                                    return completed(false);
+                                                }
+                                                return clearAggregateMarker(
+                                                        fence,
+                                                        rowKey,
+                                                        latest,
+                                                        exact.record(),
+                                                        cancellation);
+                                            });
+                        });
     }
 
     private CompletionStage<ZLinkAuthorityWriteResult> put(
@@ -4690,10 +4729,15 @@ final class ZLinkProviderAuthorityRepository {
                 .thenCompose(batch -> writeGuarded(batch, cancellation));
     }
 
-    /** Changing the aggregate root also changes the projection of every participant. */
+    /**
+     * Changing the aggregate root also changes the projection of every participant.
+     *
+     * @param version the version of the aggregate record that {@code aggregate} was read from
+     */
     private CompletionStage<ZLinkStoreWriteResult> writeStoredAggregate(
             ZLinkAggregateFence fence,
             PreparedAggregate aggregate,
+            ZLinkStoreVersion version,
             ZLinkStoreWriteRequest request,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
         return aggregateInventory
@@ -4702,17 +4746,52 @@ final class ZLinkProviderAuthorityRepository {
                         aggregate.participantCount(),
                         aggregate.inventoryDigest(),
                         cancellation)
+                .<CompletionStage<ZLinkStoreWriteResult>>handle(
+                        (participants, failure) -> {
+                            if (failure != null) {
+                                return isDataLost(failure)
+                                        ? conflictIfChanged(
+                                                aggregateKey(fence), version, failure, cancellation)
+                                        : failed(failure);
+                            }
+                            return isolation
+                                    .guardAggregate(
+                                            request,
+                                            participants.stream()
+                                                    .map(
+                                                            ZLinkAggregateInventoryStore
+                                                                            .StoredParticipant
+                                                                    ::authorityKey),
+                                            cancellation)
+                                    .thenCompose(batch -> writeGuarded(batch, cancellation));
+                        })
+                .thenCompose(stage -> stage);
+    }
+
+    /**
+     * A lost inventory only proves damage while the aggregate record is the one the caller read. If
+     * the record changed, an overlapping cleanup may have deleted the inventory, so the caller's
+     * write lost the race.
+     */
+    private CompletionStage<ZLinkStoreWriteResult> conflictIfChanged(
+            ZLinkStoreKey key,
+            ZLinkStoreVersion version,
+            Throwable lost,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+        return provider.read(key, cancellation)
                 .thenCompose(
-                        participants ->
-                                isolation.guardAggregate(
-                                        request,
-                                        participants.stream()
-                                                .map(
-                                                        ZLinkAggregateInventoryStore
-                                                                        .StoredParticipant
-                                                                ::authorityKey),
-                                        cancellation))
-                .thenCompose(batch -> writeGuarded(batch, cancellation));
+                        read -> {
+                            if (read instanceof ZLinkStoreReadFound found) {
+                                return found.value().version().equals(version)
+                                        ? failed(lost)
+                                        : completed(
+                                                new ZLinkStoreWriteConflict(
+                                                        found.value().storeNow()));
+                            }
+                            return completed(
+                                    new ZLinkStoreWriteConflict(
+                                            ((ZLinkStoreReadMissing) read).storeNow()));
+                        });
     }
 
     private CompletionStage<ZLinkStoreWriteResult> writeGuarded(
@@ -5427,15 +5506,19 @@ final class ZLinkProviderAuthorityRepository {
     private CompletionStage<Void> confirmScanFailure(
             ZLinkStoreScanItem item,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-        return readAuthority(item.key(), cancellation)
-                .handle(
-                        (ignored, failure) -> {
-                            if (failure != null
-                                    && !(unwrapReplyWrite(failure)
-                                                    instanceof ZLinkFrameworkException lost
-                                            && lost.kind() == ZLinkFrameworkErrorKind.DATA_LOST))
+        return readConfirmed(item.key(), cancellation).thenApply(ignored -> null);
+    }
+
+    /** A row the exact read confirms as unreadable is isolated and returned without a value. */
+    private CompletionStage<ExactAuthority> readConfirmed(
+            ZLinkStoreKey key,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+        return readAuthority(key, cancellation)
+                .exceptionally(
+                        failure -> {
+                            if (!isDataLost(failure))
                                 throw new java.util.concurrent.CompletionException(failure);
-                            return null;
+                            return new ExactAuthority(null, null);
                         });
     }
 

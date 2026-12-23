@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -5103,6 +5105,204 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                         .abortAggregate(prepared.fence(), () -> false)
                                         .toCompletableFuture()
                                         .join()));
+    }
+
+    // The overlapping abort runs either while the first one still reads the inventory of the
+    // prepared record, or once the first one is about to clear a marker.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void overlappingAbortsBothFinishTheSameAggregate(boolean clearingMarker) {
+        var fixture = preparedFixture(2, new UUID(0, 741), 1);
+        var fence = prepareReplyFixture(fixture).fence();
+        var overlapping = new ArrayList<ZLinkAggregateAbortResult>();
+        var store =
+                new OvertakenStore(
+                        fixture.store(),
+                        clearingMarker
+                                ? firstRow(fixture)
+                                : ZLinkAggregateInventoryStore.rootKey(fence),
+                        () -> overlapping.add(abortAggregate(fixture.store(), fence, () -> false)));
+
+        var first = abortAggregate(store, fence, () -> false);
+
+        assertEquals(List.of(ZLinkAggregateAbortResult.ABORTED), overlapping);
+        assertEquals(ZLinkAggregateAbortResult.ALREADY_ABORTED, first);
+        for (var participant : fixture.request().participants()) {
+            assertNull(
+                    storedAuthority(fixture.store(), authorityKey(participant.authorityKey()))
+                            .aggregate());
+        }
+        // One prefix covers the aggregate record and its inventory.
+        var remaining =
+                assertInstanceOf(
+                        ZLinkStoreScanPageResult.class,
+                        fixture.store()
+                                .scan(
+                                        new ZLinkStoreScanRequest("zlink:v11:aggregate", null, 10),
+                                        () -> false)
+                                .toCompletableFuture()
+                                .join());
+        assertEquals(List.of(), remaining.value().items());
+    }
+
+    @Test
+    void abortClearsTheMarkerFromARowAnotherWriterChanged() {
+        var fixture = preparedFixture(1, new UUID(0, 742), 1);
+        var fence = prepareReplyFixture(fixture).fence();
+        var row = firstRow(fixture);
+        byte[] payload = changedPayload(fixture);
+        var store =
+                new OvertakenStore(
+                        fixture.store(), row, () -> changePayload(fixture.store(), row, payload));
+
+        assertEquals(ZLinkAggregateAbortResult.ABORTED, abortAggregate(store, fence, () -> false));
+
+        var after = storedAuthority(fixture.store(), row);
+        assertNull(after.aggregate());
+        assertArrayEquals(payload, after.payload());
+        assertEquals(2, store.writes);
+    }
+
+    @Test
+    void abortDoesNotRetryTheMarkerAfterCancellation() {
+        var fixture = preparedFixture(1, new UUID(0, 743), 1);
+        var fence = prepareReplyFixture(fixture).fence();
+        var row = firstRow(fixture);
+        byte[] payload = changedPayload(fixture);
+        var store =
+                new OvertakenStore(
+                        fixture.store(), row, () -> changePayload(fixture.store(), row, payload));
+
+        // The cancellation is requested once the first marker write has conflicted.
+        assertEquals(
+                ZLinkAggregateAbortResult.STALE,
+                abortAggregate(store, fence, () -> store.writes > 0));
+
+        var after = storedAuthority(fixture.store(), row);
+        assertNotNull(after.aggregate());
+        assertArrayEquals(payload, after.payload());
+        assertEquals(1, store.writes);
+    }
+
+    // A row that became unreadable is skipped, as the marker scan does. A readable row behind an
+    // isolation marker rejects every write, so the abort must end instead of retrying.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void abortEndsWhenTheMarkerRowIsIsolated(boolean readableAgain) {
+        var fixture = preparedFixture(1, new UUID(0, 744), 1);
+        var fence = prepareReplyFixture(fixture).fence();
+        var row = firstRow(fixture);
+        var authority = fixture.request().participants().getFirst().authorityKey();
+        byte[] marked = storedValue(fixture.store(), row).bytes();
+        byte[] broken = {'{'};
+        var store =
+                new OvertakenStore(
+                        fixture.store(),
+                        row,
+                        () -> {
+                            putRow(fixture.store(), row, broken);
+                            if (!readableAgain) return;
+                            assertUnreadable(
+                                    "authority-0000",
+                                    fixture.repository().read(authority, () -> false));
+                            putRow(fixture.store(), row, marked);
+                        });
+
+        assertEquals(
+                readableAgain ? ZLinkAggregateAbortResult.STALE : ZLinkAggregateAbortResult.ABORTED,
+                abortAggregate(store, fence, () -> false));
+
+        assertArrayEquals(
+                readableAgain ? marked : broken, storedValue(fixture.store(), row).bytes());
+        assertEquals(readableAgain ? 2 : 1, store.writes);
+    }
+
+    private static ZLinkAggregateAbortResult abortAggregate(
+            ZLinkLocationStore store,
+            ZLinkAggregateFence fence,
+            java.util.function.BooleanSupplier cancelled) {
+        return new ZLinkProviderAuthorityRepository(store)
+                .abortAggregate(fence, cancelled::getAsBoolean)
+                .toCompletableFuture()
+                .join();
+    }
+
+    private static ZLinkStoreKey firstRow(AggregateFixture fixture) {
+        return authorityKey(fixture.request().participants().getFirst().authorityKey());
+    }
+
+    private static ZLinkProviderAuthorityRepository.AuthorityRecord storedAuthority(
+            ZLinkLocationStore store, ZLinkStoreKey row) {
+        return ZLinkProviderAuthorityRepository.decode(storedValue(store, row).bytes());
+    }
+
+    private static byte[] changedPayload(AggregateFixture fixture) {
+        var request = fixture.request();
+        return sourceActorPayload(
+                "authority-0000", request.targetOwner(), request.targetDescriptor(), 2);
+    }
+
+    private static void changePayload(ZLinkLocationStore store, ZLinkStoreKey row, byte[] payload) {
+        putRow(store, row, authorityRecordWithPayload(storedValue(store, row).bytes(), payload));
+    }
+
+    private static void putRow(ZLinkLocationStore store, ZLinkStoreKey row, byte[] bytes) {
+        assertInstanceOf(
+                ZLinkStoreWriteApplied.class,
+                store.write(
+                                new ZLinkStoreWriteRequest(
+                                        List.of(), List.of(new ZLinkStorePut(row, bytes, null))),
+                                () -> false)
+                        .toCompletableFuture()
+                        .join());
+    }
+
+    /** Runs {@code overtake} to its end just before the first read or write of the key. */
+    private static final class OvertakenStore implements ZLinkLocationStore {
+        private final ZLinkLocationStore delegate;
+        private final ZLinkStoreKey key;
+        private Runnable overtake;
+        private int writes;
+
+        private OvertakenStore(ZLinkLocationStore delegate, ZLinkStoreKey key, Runnable overtake) {
+            this.delegate = delegate;
+            this.key = key;
+            this.overtake = overtake;
+        }
+
+        private void overtakeOnce() {
+            var first = overtake;
+            overtake = () -> {};
+            first.run();
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreReadResult> read(
+                ZLinkStoreKey requested, ZLinkStoreCancellation cancellation) {
+            if (requested.equals(key)) overtakeOnce();
+            return delegate.read(requested, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreWriteResult> write(
+                ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+            if (request.mutations().stream().noneMatch(mutation -> mutation.key().equals(key))) {
+                return delegate.write(request, cancellation);
+            }
+            overtakeOnce();
+            return delegate.write(request, cancellation)
+                    .thenApply(
+                            result -> {
+                                writes++;
+                                return result;
+                            });
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreScanResult> scan(
+                ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
+            return delegate.scan(request, cancellation);
+        }
     }
 
     @Test
