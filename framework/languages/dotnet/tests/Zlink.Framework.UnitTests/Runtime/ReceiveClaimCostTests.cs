@@ -428,6 +428,7 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
                 identity,
                 jobQueue,
                 new AuditRuntimeFailureReporter(),
+                new ZLinkChannelReplyGate(),
                 stop.Token,
                 CancellationToken.None
             )

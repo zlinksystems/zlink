@@ -524,16 +524,13 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             spotNode.Node.PublishDraining();
     }
 
-    internal void DisableClientServerReplyWait() =>
-        _channels.DisableClientServerReplyWait(Volatile.Read(ref _state));
-
     internal void SealApplicationAdmissionsForDrain(
         CancellationToken cancellationToken,
-        TimeSpan? remainingDeadline = null
+        TimeSpan? replyDeadline = null
     )
     {
-        if (_state is { } state && remainingDeadline is { } remaining)
-            _channels.LowerClientServerReplySendTimeout(state, remaining);
+        if (_state is { } state && replyDeadline is { } deadline)
+            _channels.LimitClientServerReplyDeadline(state, deadline);
         //  Shutdown claims the admission owner before taking the runtime lock.
         //  Relocation fence and shutdown therefore use the same drain-gate ->
         //  operation-gate order without allowing rollback to reopen shutdown.
@@ -1700,11 +1697,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             )
                 return;
             var stateToDispose = _state;
-            _channels.DisableClientServerReplyWait(stateToDispose);
             Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
             try
             {
-                SealApplicationAdmissionsForDrain(cancellationToken);
+                SealApplicationAdmissionsForDrain(cancellationToken, monotonicDeadline);
                 await CloseBoundSessionEgressAsync(stateToDispose).ConfigureAwait(false);
                 var operationsDrained = await StopAcceptingOperationsAsync().ConfigureAwait(false);
                 stateToDispose?.CancelActiveSpotOperations();
@@ -1759,11 +1755,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 return;
 
             var stateToDispose = _state;
-            _channels.DisableClientServerReplyWait(stateToDispose);
             Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
             try
             {
-                SealApplicationAdmissionsForDrain(cancellationToken);
+                SealApplicationAdmissionsForDrain(cancellationToken, MonotonicNow);
                 await CloseBoundSessionEgressAsync(stateToDispose).ConfigureAwait(false);
                 stateToDispose?.FenceOperations();
                 stateToDispose?.CancelActiveSpotOperations();
