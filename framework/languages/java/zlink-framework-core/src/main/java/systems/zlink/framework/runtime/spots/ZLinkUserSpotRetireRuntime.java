@@ -181,7 +181,8 @@ public final class ZLinkUserSpotRetireRuntime {
                                         aggregateRelocationAuthorityStoreDecorator.apply(
                                                 Objects.requireNonNull(authorities, "authorities")),
                                         "decorated authorities"),
-                        spots::isOwnerLeaseValid);
+                        spots::isOwnerLeaseValid,
+                        spots::recordAuthorityWrite);
         Objects.requireNonNull(options, "options");
         var transferOptions =
                 new ZLinkRelocationPayloadTransfer.Options(
