@@ -127,30 +127,6 @@ final class ZLinkServiceAuthorityPayloadCodecTest {
     }
 
     @Test
-    void closingInstanceSpotRoundTripsAsAClosingAuthority() {
-        var codec = new ZLinkServiceAuthorityPayloadCodec();
-
-        var decoded =
-                codec.decode(
-                                codec.encodeInstance(
-                                        ZLinkServiceAuthorityPayloadCodec.State.CLOSING,
-                                        "game.room",
-                                        "room-17",
-                                        "owner-b",
-                                        31,
-                                        "game",
-                                        RoutingId.from("node-b"),
-                                        17))
-                        .orElseThrow();
-
-        assertInstanceOf(ZLinkServiceAuthorityPayloadCodec.InstanceSpotAuthority.class, decoded);
-        assertTrue(decoded.instance().isPresent());
-        assertTrue(decoded.user().isEmpty());
-        assertEquals(ZLinkServiceAuthorityPayloadCodec.State.CLOSING, decoded.state());
-        assertEquals("room-17", decoded.spotId());
-    }
-
-    @Test
     void recoveryBearingReadyInstanceDropsRecoveryWhenRewrittenClosing() {
         var codec = new ZLinkServiceAuthorityPayloadCodec();
         var recovery =
@@ -402,6 +378,7 @@ final class ZLinkServiceAuthorityPayloadCodecTest {
             assertEquals(state, instance.state());
             assertTrue(instance.instance().isPresent());
             assertTrue(instance.user().isEmpty());
+            assertEquals("instance", instance.spotId());
         }
     }
 
