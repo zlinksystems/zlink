@@ -941,8 +941,9 @@ for (const provider of [false, true]) {
       ready = false;
       s.advance(1300);
       assert.equal(s.snapshot().storeOutage.discarded, true);
+      // T ends its waiting work now (location runtime §5.1); only the cleanup is left to its lifecycle.
       assert.equal(discarded, 0);
-      assert.equal(s.runtime.executionAllowed(owner), false);
+      assert.equal(s.runtime.executionDecision(owner), 'lost');
       s.runtime.forgetExecution(owner);
     });
   }
@@ -963,7 +964,7 @@ for (const provider of [false, true]) {
       assert.equal(source.actor, s.a);
       assert.equal(s.activation.resolveJoinedActor('a'), s.a);
       assert.equal(s.actors.getState('b'), undefined);
-      assert.equal(s.runtime.executionAllowed(s.a), false);
+      assert.equal(s.runtime.executionDecision(s.a), 'lost');
       source.endMove();
       // Its Spot was discarded while it moved, so it follows when the move returns it.
       assert.equal(s.actors.getState('a'), undefined);
