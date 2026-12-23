@@ -678,7 +678,7 @@ zero-padded.
 | The observer writes no record | `bingo-record reported actor=observer` | 0 |
 | The actor left the room | `bingo-lifecycle room-leave actor=<ActorId>` | `player-1` 1, `player-2` 1, `observer` 1 |
 | The actor left the Entry Spot | `bingo-lifecycle entry-leave actor=<ActorId>` | `player-1` 1, `player-2` 1, `observer` 1 |
-| Destroy completed after the Entry Spot return | `bingo-lifecycle entry-destroy-complete actor=<ActorId>` | `player-1` 1, `player-2` 1 |
+| The Actor was confirmed as being destroyed after the Entry Spot return | `bingo-lifecycle entry-destroy-complete actor=<ActorId>` | `player-1` 1, `player-2` 1 |
 | The observer is not destroyed | `bingo-lifecycle entry-destroy-complete actor=observer` | 0 |
 | Disconnect did not destroy the actor | `bingo-lifecycle session-disconnect actor=<ActorId> destroy=false` | `player-1` 1, `player-2` 1 |
 

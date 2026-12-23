@@ -175,8 +175,9 @@ destroying it through the Actor manager returns when the cleanup is done.
 So keep to two rules.
 
 - **Do not create an Actor with the same ID again where you destroyed it.** It is still being destroyed, so `create`
-  fails at once with `AlreadyExists` and `get_or_create` with `InvalidOperation`. Create it after that callback, handler,
-  or timer ends, for example when the client enters again.
+  fails at once with `AlreadyExists` and `get_or_create` with `InvalidOperation`. Create it with `get_or_create` after
+  that callback, handler, or timer ends, for example when the client enters again. If the cleanup is not done yet,
+  `get_or_create` waits for it and then creates the Actor, while `create` fails with `AlreadyExists`.
 - **Do not read the return of the call as "the cleanup is done".** If the Actor cannot be confirmed as being destroyed,
   the call fails with that error, but a failure in the remaining cleanup is not visible there.
 

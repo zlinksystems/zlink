@@ -168,8 +168,9 @@ Actor 생성 요청은 Entry Spot이 승인하거나 거절한다. Actor를 소�
 그래서 다음 두 가지를 지킨다.
 
 - **없앤 자리에서 같은 ID의 Actor를 다시 만들지 않는다.** 아직 없애는 중이므로 `create`는 `AlreadyExists`로,
-  `get_or_create`는 `InvalidOperation`으로 바로 실패한다. 다시 만들 일은 그 콜백·핸들러·타이머가 끝난 뒤에 한다.
-  예를 들어 client가 다시 들어올 때 만든다.
+  `get_or_create`는 `InvalidOperation`으로 바로 실패한다. 다시 만들 일은 그 콜백·핸들러·타이머가 끝난 뒤에
+  `get_or_create`로 한다. 예를 들어 client가 다시 들어올 때다. 정리가 아직 끝나지 않았으면 `get_or_create`는 끝나기를
+  기다렸다가 만들고, `create`는 `AlreadyExists`로 실패한다.
 - **호출이 돌아온 것을 "정리가 끝났다"로 읽지 않는다.** "없애는 중"으로 확정하지 못하면 호출이 그 오류로 실패하지만,
   남은 정리의 실패는 그 자리에서 알 수 없다.
 
