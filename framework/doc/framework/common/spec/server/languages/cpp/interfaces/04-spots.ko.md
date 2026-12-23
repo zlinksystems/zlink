@@ -430,7 +430,7 @@ callback을 받고 Actor별 closing callback은 제공하지 않는다. Host Shu
 유효한 상태에서 callback을 실행하고 completion 뒤 scope와 authority를 정리한다. Standalone Actor relocation은
 Entry Spot을 닫지 않으므로 이 callback을 호출하지 않는다.
 
-`entry_spot_context_t::destroy_actor(...)`는 Entry Spot에서만 호출한다. user Spot에 있는 Actor는
+`destroy_actor(...)`는 `entry_spot_context_t`만 제공한다. user Spot에 있는 Actor는
 먼저 `leave_actor(...)` 또는 Entry Spot join을 완료해야 한다. Destroy는 [membership](../../../00-foundation/02-glossary.ko.md#membership) 이동이 아니므로
 `on_leave_actor`를 다시 호출하지 않으며, 같은 Actor instance의 중복 destroy는 lifecycle callback을
 추가로 실행하지 않고 성공으로 끝난다. 전체 순서는 [Actor model §6](../../../03-spot-actor/04-actor-model.ko.md#6-actor-lifecycle)을

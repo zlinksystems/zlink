@@ -188,16 +188,16 @@ Actor 생성 요청은 Entry Spot이 승인하거나 거절한다. Actor를 소�
 묶인 session 경로를 정리한다.
 
 **Entry Spot context의 소멸 호출은 "없애는 중"이라고 기록된 때에 돌아온다.** 어디서 불러도 같다. 그때부터 그 Actor는
-새 메시지를 받지 않는다. 남은 정리(하던 일 마치기, 연결 떼기, 기록 지우기)는 기다리지 않는다. 콜백·핸들러·타이머에서
+새 메시지를 받지 않는다. 남은 정리(하던 일 마치기, session 묶음 풀기, 기록 지우기)는 기다리지 않는다. 콜백·핸들러·타이머에서
 불렀으면 정리는 그것이 끝난 뒤에 이어진다.
 
-정리가 끝날 때까지 기다려야 하면 Entry Spot 밖의 코드에서 Actor manager의 `DestroyAsync`를 쓴다. 다만 Actor가 자기
+정리가 끝날 때까지 기다려야 하면 Entry Spot 밖의 코드에서 Actor manager의 `Destroy`를 쓴다. 다만 Actor가 자기
 핸들러에서 자신을 없애거나 Entry Spot의 콜백·핸들러·타이머에서 그곳의 Actor를 없앨 때는 Actor manager도 "없애는 중"이라고
 기록된 때에 돌아온다.
 
 그래서 다음 두 가지를 지킨다.
 
-- **없앤 자리에서 같은 ID의 Actor를 다시 만들지 않는다.** 아직 없애는 중이므로 `Create`는 `AlreadyExists`로,
+- **콜백·핸들러·타이머에서 Actor를 없앴으면 그 자리에서 같은 ID로 다시 만들지 않는다.** 아직 없애는 중이므로 `Create`는 `AlreadyExists`로,
   `GetOrCreate`는 `InvalidOperation`으로 바로 실패한다. 다시 만들 일은 그 콜백·핸들러·타이머가 끝난 뒤에
   `GetOrCreate`로 한다. 예를 들어 client가 다시 들어올 때다. 정리가 아직 끝나지 않았으면 `GetOrCreate`는 끝나기를
   기다렸다가 만들고, `Create`는 `AlreadyExists`로 실패한다.

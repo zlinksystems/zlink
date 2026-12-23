@@ -462,7 +462,8 @@ authority가 없어지면 남은 deadline 안에서 새 incarnation의 생성을
 **Destroy를 호출한 turn에서는 같은 ActorId를 다시 만들 수 없다.** [§6.8](#68-종료와-destroy)의 두 turn에서 호출한
 destroy가 수락됐고 아직 끝나지 않았으면, 그 turn에서 같은 ActorId로 호출한 `GetOrCreate`는 destroy가 끝나기를
 기다리지 않고 제출 전에 `InvalidOperation`으로 끝난다. 그 destroy가 끝나는 데 현재 turn의 종료가 필요할 수 있기
-때문이다. Runtime이 현재 turn을 알 수 없는 자리에서 호출했으면 아래의 다른 turn과 같이 기다린다. 진행 중이던 destroy에 합류한 호출에도 똑같이 적용한다. `Create`는 다른 자리에서와 같이 `AlreadyExists`로
+때문이다. 진행 중이던 destroy에 합류한 호출에도 똑같이 적용한다. Runtime이 현재 turn을 알 수 없는 자리에서 호출한
+`GetOrCreate`는 아래의 다른 turn과 같이 기다린다. `Create`는 다른 자리에서와 같이 `AlreadyExists`로
 끝난다. 두 오류의 메시지에는 이 turn에서 destroy한 Actor이며 turn이 끝난 뒤에 만들 수 있다는 것을 적는다. 다른
 turn에서 호출한 `GetOrCreate`는 위의 규칙대로 destroy가 끝나기를 기다린다.
 
@@ -532,7 +533,7 @@ Framework는 current `ActorRef`를 다시 찾아 새 incarnation을 종료하지
 - Actor가 자신의 handler turn에서 호출한 자기 destroy
 - Entry Spot의 Spot handler·timer·lifecycle callback에서 호출한, 그 Entry Spot에 있는 Actor의 destroy
 
-두 turn에서 시작한 destroy의 남은 2~4단계는 그 turn이 끝난 뒤, 다른 자리에서 시작한 destroy의 남은 단계는 바로
+Runtime이 현재 turn을 알 수 없는 자리에서 호출한 Actor manager의 `Destroy`는 그 밖의 자리로 본다. 두 turn에서 시작한 destroy의 남은 2~4단계는 그 turn이 끝난 뒤, 다른 자리에서 시작한 destroy의 남은 단계는 바로
 owner가 진행한다.
 
 남은 단계에는 그 Actor의 turn이 필요하고, 그 Actor의 진행 중인 lifecycle callback은
@@ -705,8 +706,8 @@ Gate·Yield·Actor claim과 self-request의 관찰은
   같은 실패를 받는다.
 - 두 turn 밖에서 호출한 Actor manager의 `Destroy`는 terminal에서 반환한다.
 - 두 turn에서 호출한 destroy가 수락됐고 아직 끝나지 않은 동안, 같은 turn에서 같은 ActorId로 호출한 `Create`는 `AlreadyExists`로,
-  `GetOrCreate`는 기다리지 않고 `InvalidOperation`으로 끝난다. 다른 turn의 `GetOrCreate`는 destroy가 끝나기를
-  기다린 뒤 새 incarnation의 생성을 경쟁한다.
+  `GetOrCreate`는 기다리지 않고 `InvalidOperation`으로 끝난다. 다른 turn이나 runtime이 현재 turn을 알 수 없는 자리의
+  `GetOrCreate`는 destroy가 끝나기를 기다린 뒤 새 incarnation의 생성을 경쟁한다.
 
 ---
 

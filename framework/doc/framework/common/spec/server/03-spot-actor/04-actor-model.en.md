@@ -524,8 +524,8 @@ the creation execution.
 **The turn that called a destroy can't create the same ActorId again.** While a destroy called in one of the two
 turns in [§6.8](#68-termination-and-destroy) is accepted and not yet finished, a `GetOrCreate` for the same ActorId
 called in that turn doesn't wait for the destroy; it ends with `InvalidOperation` before submission, because that
-destroy can need the current turn to end. The same applies to a call that joined a destroy already in progress. A call
-made where the runtime can't know the current turn waits like a call in another turn, below.
+destroy can need the current turn to end. The same applies to a call that joined a destroy already in progress. A `GetOrCreate`
+called where the runtime can't know the current turn waits like one called in another turn, below.
 `Create` ends with `AlreadyExists`, as it does anywhere else. The message of both errors states that this turn
 destroyed the Actor and that it can be created after the turn ends. A `GetOrCreate` called in another turn waits for
 the destroy under the rule above.
@@ -599,6 +599,7 @@ The two turns are:
 - An Actor's destroy of itself, called in its own handler turn
 - A destroy of an Actor in an Entry Spot, called in a Spot handler, timer, or lifecycle callback of that Entry Spot
 
+An Actor manager's `Destroy` called where the runtime can't know the current turn counts as called anywhere else.
 The owner runs steps 2 through 4 of a destroy started in one of the two turns after that turn ends, and those of a
 destroy started anywhere else at once.
 
@@ -811,8 +812,8 @@ Gate, Yield, Actor-claim, and self-request observations reference
   receives the same failure if the CAS fails.
 - The Actor manager's `Destroy` called outside the two turns returns at the terminal.
 - While a destroy called in one of the two turns is accepted and not yet finished, `Create` for the same ActorId in the same turn ends with
-  `AlreadyExists`, and `GetOrCreate` ends with `InvalidOperation` without waiting. `GetOrCreate` in another turn waits
-  for the destroy to finish and then competes to create a new incarnation.
+  `AlreadyExists`, and `GetOrCreate` ends with `InvalidOperation` without waiting. `GetOrCreate` in another turn, or where
+  the runtime can't know the current turn, waits for the destroy to finish and then competes to create a new incarnation.
 
 ---
 

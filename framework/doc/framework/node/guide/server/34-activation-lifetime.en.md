@@ -172,13 +172,13 @@ you call it. From then on the Actor takes no new messages. The call does not wai
 the work in progress, detaching the session, and deleting the record. If you called it in a callback, handler, or timer,
 the cleanup continues after that ends.
 
-When you have to wait for the cleanup, use the Actor manager's `DestroyAsync` from code outside the Entry Spot. When an
+When you have to wait for the cleanup, use the Actor manager's `destroy` from code outside the Entry Spot. When an
 Actor destroys itself in its own handler, or an Entry Spot callback, handler, or timer destroys an Actor there, the Actor
 manager also returns once the Actor is recorded as being destroyed.
 
 So keep to two rules.
 
-- **Do not create an Actor with the same ID again where you destroyed it.** It is still being destroyed, so `create`
+- **When a callback, handler, or timer destroyed an Actor, do not create the same ID again there.** It is still being destroyed, so `create`
   fails at once with `AlreadyExists` and `getOrCreate` with `InvalidOperation`. Create it with `getOrCreate` after
   that callback, handler, or timer ends, for example when the client enters again. If the cleanup is not done yet,
   `getOrCreate` waits for it and then creates the Actor, while `create` fails with `AlreadyExists`.
