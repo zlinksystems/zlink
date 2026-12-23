@@ -734,7 +734,6 @@ public final class ZLinkChannelRuntime
                         channelHandlers,
                         this::startRequestLoop,
                         this::startRouteLoop,
-                        this::startSubscribeLoop,
                         (channelName, failure) ->
                                 reportReceiveFailure(
                                         ZLinkDispatchErrorSurface.CHANNEL,
@@ -1742,18 +1741,6 @@ public final class ZLinkChannelRuntime
             current = current.getCause();
         }
         return false;
-    }
-
-    private void startSubscribeLoop(String channelName, ZLinkBackendSubscriberSocket subscriber) {
-        receiveLoops.startSubscribe(
-                subscriber,
-                received -> messageDispatcher.dispatchPublish(channelName, received),
-                error ->
-                        reportReceiveFailure(
-                                ZLinkDispatchErrorSurface.CHANNEL,
-                                ZLinkDispatchMessageKind.PUBLISH,
-                                channelName,
-                                error));
     }
 
     static String requestErrorSummary(Throwable error) {

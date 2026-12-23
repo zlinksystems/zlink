@@ -34,7 +34,7 @@ final class ZLinkJavaRouterSocket implements ZLinkBackendRouterSocket, ZLinkJava
 
     ZLinkJavaRouterSocket(RouterSocket socket) {
         this.socket = socket;
-        this.receivePoller = new ZLinkJavaSocketReceivePoller(socket);
+        this.receivePoller = ZLinkJavaSocketReceivePoller.wakeable(socket);
     }
 
     @Override
@@ -161,6 +161,11 @@ final class ZLinkJavaRouterSocket implements ZLinkBackendRouterSocket, ZLinkJava
     @Override
     public boolean waitForReadable(Duration timeout) {
         return receivePoller.waitForReadable(timeout);
+    }
+
+    @Override
+    public void wakeReceive() {
+        receivePoller.signal();
     }
 
     @Override

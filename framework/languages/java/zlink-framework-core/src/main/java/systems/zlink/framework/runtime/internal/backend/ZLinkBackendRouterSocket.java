@@ -49,6 +49,9 @@ public interface ZLinkBackendRouterSocket
         return "";
     }
 
+    /** Ends the receive owner's current or next wait without closing the socket. */
+    default void wakeReceive() {}
+
     boolean recv(Received target, ZLinkBackendRecvMode mode);
 
     CompletionStage<Void> send(RoutingId routingId, List<Message> parts);

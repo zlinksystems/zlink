@@ -5,8 +5,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRecvMode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitorEvent;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscriberSocket;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
 import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
@@ -71,7 +69,7 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
             RequestHandler dispatch,
             Consumer<Throwable> reportFailure) {
         start(
-                new ReceiveLoop(reportFailure) {
+                new ReceiveLoop(router, reportFailure) {
                     private Received spare = new Received();
 
                     private void drainMonitor() {
@@ -90,7 +88,7 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
 
                     @Override
                     boolean waitForReadable() {
-                        boolean ready = router.waitForReadable(RECEIVE_POLL_TIMEOUT);
+                        boolean ready = super.waitForReadable();
                         drainMonitor();
                         return ready;
                     }
@@ -150,36 +148,6 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                 });
     }
 
-    void startSubscribe(
-            ZLinkBackendSubscriberSocket subscriber,
-            Consumer<ZLinkBackendTopicMessage> dispatch,
-            Consumer<Throwable> reportFailure) {
-        start(
-                new ReceiveLoop(reportFailure) {
-                    @Override
-                    boolean waitForReadable() {
-                        return subscriber.waitForReadable(RECEIVE_POLL_TIMEOUT);
-                    }
-
-                    @Override
-                    long receiveOne() {
-                        assertReceiveOwner();
-                        ZLinkBackendTopicMessage received =
-                                subscriber.subscribe(ZLinkBackendRecvMode.DONT_WAIT);
-                        if (received == null) {
-                            return NO_RECORD;
-                        }
-                        long bytes =
-                                ZLinkReceiveBatchBudget.bytesOf(
-                                        received.parts(),
-                                        received.applicationMetadataSize(),
-                                        utf8Length(received.topic()));
-                        dispatch.accept(received);
-                        return bytes;
-                    }
-                });
-    }
-
     void startRoute(
             ZLinkBackendRouterSocket router,
             Object socketLock,
@@ -187,13 +155,8 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
             Consumer<ZLinkBackendReceived> dispatch,
             Consumer<Throwable> reportFailure) {
         start(
-                new ReceiveLoop(reportFailure) {
+                new ReceiveLoop(router, reportFailure) {
                     private Received spare = new Received();
-
-                    @Override
-                    boolean waitForReadable() {
-                        return router.waitForReadable(RECEIVE_POLL_TIMEOUT);
-                    }
 
                     @Override
                     void batchBoundary() {
@@ -235,7 +198,12 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
             backoffMonitor.notifyAll();
         }
         receiveLoops.forEach(
-                loop -> ZLinkApplicationJobQueue.cancelPendingAcquire(loop.pendingAcquire));
+                loop -> {
+                    ZLinkApplicationJobQueue.cancelPendingAcquire(loop.pendingAcquire);
+                    // An interrupt does not end the native wait. The wake stays readable, so an
+                    // owner that read closed before it was set returns from its next wait too.
+                    loop.router.wakeReceive();
+                });
         executor.shutdownNow();
     }
 
@@ -266,12 +234,14 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
      * starts the next turn with that permit, so no thread waits for capacity.
      */
     private abstract class ReceiveLoop implements Runnable {
+        private final ZLinkBackendRouterSocket router;
         private final Consumer<Throwable> reportFailure;
         private final AtomicReference<CompletableFuture<ZLinkApplicationJobQueue.Permit>>
                 pendingAcquire = new AtomicReference<>();
         private Thread ownerThread;
 
-        private ReceiveLoop(Consumer<Throwable> reportFailure) {
+        private ReceiveLoop(ZLinkBackendRouterSocket router, Consumer<Throwable> reportFailure) {
+            this.router = router;
             this.reportFailure = reportFailure;
         }
 
@@ -434,7 +404,9 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
 
         void onTurnClosed() {}
 
-        abstract boolean waitForReadable();
+        boolean waitForReadable() {
+            return router.waitForReadable(RECEIVE_POLL_TIMEOUT);
+        }
 
         /** Receives and dispatches one record, returning its budget bytes or NO_RECORD. */
         abstract long receiveOne();
@@ -460,27 +432,5 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
             return null;
         }
         return permit;
-    }
-
-    static int utf8Length(String value) {
-        int length = 0;
-        for (int i = 0; i < value.length(); i++) {
-            char current = value.charAt(i);
-            if (current < 0x80) {
-                length++;
-            } else if (current < 0x800) {
-                length += 2;
-            } else if (Character.isHighSurrogate(current)
-                    && i + 1 < value.length()
-                    && Character.isLowSurrogate(value.charAt(i + 1))) {
-                length += 4;
-                i++;
-            } else if (Character.isSurrogate(current)) {
-                length++;
-            } else {
-                length += 3;
-            }
-        }
-        return length;
     }
 }

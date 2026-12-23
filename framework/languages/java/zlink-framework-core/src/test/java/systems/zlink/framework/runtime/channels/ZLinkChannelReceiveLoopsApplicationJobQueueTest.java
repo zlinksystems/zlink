@@ -21,7 +21,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotRouteBri
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -256,16 +255,6 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
             }
             assertEquals(0, queue.snapshot().capacityWaiters());
             assertEquals(1, queue.snapshot().permitsInUse());
-        }
-    }
-
-    @Test
-    void topicByteCountMatchesUtf8EncodingIncludingMalformedSurrogates() {
-        for (String topic :
-                List.of("", "ascii", "한글", "\uD83D\uDE00", "\uD800", "\uDC00", "a\uD800b\uDC00")) {
-            assertEquals(
-                    topic.getBytes(StandardCharsets.UTF_8).length,
-                    ZLinkChannelReceiveLoops.utf8Length(topic));
         }
     }
 

@@ -6,7 +6,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendPublisherSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscriberSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.transport.ZLinkListenerIdentity;
@@ -24,7 +23,6 @@ final class ZLinkChannelRuntimeConfigurator {
     private final ZLinkChannelHandlerCatalog handlers;
     private final BiConsumer<String, ZLinkBackendRouterSocket> startRequestLoop;
     private final BiConsumer<String, ZLinkBackendRouterSocket> startRouteLoop;
-    private final BiConsumer<String, ZLinkBackendSubscriberSocket> startSubscribeLoop;
     private final BiConsumer<String, Throwable> onClientServerReceiveFailure;
     private final LongSupplier nanoTime;
 
@@ -37,7 +35,6 @@ final class ZLinkChannelRuntimeConfigurator {
             ZLinkChannelHandlerCatalog handlers,
             BiConsumer<String, ZLinkBackendRouterSocket> startRequestLoop,
             BiConsumer<String, ZLinkBackendRouterSocket> startRouteLoop,
-            BiConsumer<String, ZLinkBackendSubscriberSocket> startSubscribeLoop,
             BiConsumer<String, Throwable> onClientServerReceiveFailure,
             LongSupplier nanoTime) {
         this.backend = backend;
@@ -48,7 +45,6 @@ final class ZLinkChannelRuntimeConfigurator {
         this.handlers = handlers;
         this.startRequestLoop = startRequestLoop;
         this.startRouteLoop = startRouteLoop;
-        this.startSubscribeLoop = startSubscribeLoop;
         this.onClientServerReceiveFailure = onClientServerReceiveFailure;
         this.nanoTime = nanoTime;
     }

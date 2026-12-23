@@ -276,7 +276,8 @@ final class ZLinkChannelBlockingSubmissionTest {
                                     new Class<?>[] {ZLinkBackendRouterSocket.class},
                                     (proxy, method, args) -> {
                                         if (method.isDefault()
-                                                && method.getName().equals("requestTo"))
+                                                && (method.getName().equals("requestTo")
+                                                        || method.getName().equals("wakeReceive")))
                                             return java.lang.reflect.InvocationHandler
                                                     .invokeDefault(proxy, method, args);
                                         if (method.getName().equals("waitForReadable")) {
