@@ -41,7 +41,9 @@ else
   # group from outside right after the fork is a race: until setsid(2) has
   # taken effect ps still reports this script's group, and retaining that
   # would make the workflow's cleanup step kill the runner itself (exit 143).
-  setsid bash -c 'ps -o pgid= -p "$$" | tr -d " " >> "$1"; shift; exec bash -c "$1"' \
+  # -e: a block lists several commands, for example one sample per line. Without it only the
+  # last one decides the result, and a sample that crashed was reported as success.
+  setsid bash -c 'ps -o pgid= -p "$$" | tr -d " " >> "$1"; shift; exec bash -ec "$1"' \
     _ "${pid_file}" "${block}" &
   block_pid=$!
   wait "${block_pid}"
