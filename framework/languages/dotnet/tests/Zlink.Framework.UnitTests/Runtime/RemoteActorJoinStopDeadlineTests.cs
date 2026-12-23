@@ -677,7 +677,8 @@ public sealed class RemoteActorJoinStopDeadlineTests
     }
 
     // Shutdown publishes the Draining state and then the serving weight, one descriptor revision
-    // each, before it waits for accepted work. A failed publication ends the stop early.
+    // each, before it waits for accepted work. These hosts serve no Channel, so only the revision
+    // shows the second one. A failed publication ends the stop early.
     private static async Task WaitForDrainPublicationAsync(
         IZLinkLocationStore store,
         ZLinkMeshNodeDescriptor? beforeStop,
@@ -721,7 +722,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
     [InlineData(false)]
     [InlineData(true)]
     public async Task Shutdown_reports_force_stopped_when_the_stop_deadline_expires(
-        bool expiresBeforeDrain
+        bool expiresWithoutWaitingForDrain
     )
     {
         var timers = new SourceJoinTimerProvider();
@@ -743,7 +744,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
                 .Services.GetRequiredService<IZLinkFrameworkRuntime>()
                 .ShutdownAsync(StopTimeout)
                 .AsTask();
-            if (!expiresBeforeDrain)
+            if (!expiresWithoutWaitingForDrain)
                 await WaitForDrainPublicationAsync(store, beforeStop, shutdown);
             await StopDeadlineExpiry.ExpireWhenStoreIsIdleAsync(
                 host.Runtime.Registration.Locations,
