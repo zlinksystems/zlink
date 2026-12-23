@@ -450,6 +450,65 @@ bool verify_spot_serial_task_async_retains_work_until_terminal ()
     return retained_while_suspended && succeeded && released_after_terminal;
 }
 
+// Leaves a fixed byte pattern in the stack area that returned calls used.
+void overwrite_released_stack ()
+{
+    volatile unsigned char released[16 * 1024];
+    for (auto &byte : released)
+        byte = 0x5a;
+}
+
+// A coroutine lambda reads its captures at the closure's address after every
+// suspension, so the Spot must not move the work object once it has called it.
+bool verify_spot_serial_task_keeps_closure_address (bool queued)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+    namespace runtime = zlink::framework::runtime;
+
+    struct probe_t
+    {
+        std::promise<void> entered;
+        task_completion_source_t<void> resume;
+        const probe_t *captured_after_resume = nullptr;
+    } probe;
+    auto executor = std::make_shared<runtime::offload_executor_t> (1, "spot-serial-closure");
+    auto owner = std::make_shared<spot_context_state_t> ();
+    if (queued) {
+        owner->serial_executor = executor;
+        owner->serial_queue = std::make_shared<runtime::serial_execution_queue_t> (
+          *executor, runtime::serial_execution_queue_options_t{},
+          runtime::serial_execution_queue_t::error_handler_t{},
+          runtime::serial_lane_policy_t::spot_wide ());
+    }
+    // run_serial_task holds the work in its own frame, which this call releases.
+    const auto running = owner->run_serial_task ("closure-address", [&probe] () -> task_t<void> {
+        auto *const owned = &probe;
+        owned->entered.set_value ();
+        co_await owned->resume.task ();
+        owned->captured_after_resume = &probe;
+    });
+    if (probe.entered.get_future ().wait_for (std::chrono::seconds (5))
+        != std::future_status::ready)
+        return false;
+    void (*volatile overwrite) () = overwrite_released_stack;
+    overwrite ();
+    probe.resume.complete (result_t<void>::success ());
+    const auto settled = running.result_for (std::chrono::seconds (5));
+    if (!settled)
+        return false;
+    const auto &result = *settled;
+    if (owner->serial_queue)
+        owner->serial_queue->drain ();
+    const bool succeeded = static_cast<bool> (result);
+    if (!succeeded || probe.captured_after_resume != &probe)
+        std::cerr << "Spot work closure moved while its coroutine was suspended: queued=" << queued
+                  << " succeeded=" << succeeded << " captured=" << probe.captured_after_resume
+                  << " expected=" << &probe
+                  << " error=" << (result.error () ? result.error ()->what () : "-") << '\n';
+    return succeeded && probe.captured_after_resume == &probe;
+}
+
 bool verify_spot_serial_task_async_shutdown_settlement ()
 {
     using namespace zlink::framework;

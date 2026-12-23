@@ -289,7 +289,8 @@ test('cached actor requests share each reserved management visit and idle stops 
 
 const operationId = Object.freeze({ high: 1n, low: 2n });
 function createActorClient(options) {
-  return new framework.DefaultZLinkActorClient(options);
+  // Registration always supplies this default to the client.
+  return new framework.DefaultZLinkActorClient({ defaultRequestTimeoutMs: 30_000, ...options });
 }
 
 function completionTable(terminalResult, parts = []) {
