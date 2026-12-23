@@ -80,9 +80,8 @@ if [ "$ARCH" != "x86_64" ] && [ "$ARCH" != "arm64" ]; then
     exit 1
 fi
 
-# An Intel macOS host cannot execute an arm64 binary (the hosted arm64 macOS
-# runners have not picked up jobs since 2026-12-10), so arm64 is cross built
-# there: tests and the clean-consumer run of verify-package.sh are skipped.
+# The host may not be able to execute a binary of another architecture, so a
+# cross build skips the tests and the clean-consumer run of verify-package.sh.
 HOST_ARCH="$(uname -m)"
 CROSS_BUILD=0
 if [ "$ARCH" != "$HOST_ARCH" ]; then
@@ -299,10 +298,6 @@ if [ "$RUN_TESTS" = "ON" ]; then
     # runs 49116722160 and 49138777834). A stalled test fails alone instead of holding the job.
     CTEST_DEFAULT_TIMEOUT_SECONDS=60
     CTEST_COMMON=(--output-on-failure --no-tests=error --timeout "${CTEST_DEFAULT_TIMEOUT_SECONDS}")
-    if [ -n "${ZLINK_CTEST_EXCLUDE_REGEX:-}" ]; then
-        echo "Excluding tests matching regex: ${ZLINK_CTEST_EXCLUDE_REGEX}"
-        CTEST_COMMON+=(--exclude-regex "${ZLINK_CTEST_EXCLUDE_REGEX}")
-    fi
     ctest "${CTEST_COMMON[@]}" -L serial -j1 || {
         echo "Serial tests failed (see Testing/Temporary/LastTestsFailed.log)."
         exit 1
