@@ -1181,8 +1181,11 @@ final class ChannelMessagingTest {
         channel.addRequestHandler(HeldHandler.class, HeldRequest.class, String.class);
         channel.addSendHandler(ProfileChangedHandler.class, ProfileChanged.class);
 
+        // The handler is released first: the runtime waits for it, so a failed check would hang.
         try (ZLinkFrameworkRuntime runtime =
-                RuntimeTestSupport.startFramework(options, new ZLinkJavaBackendAdapterFactory())) {
+                        RuntimeTestSupport.startFramework(
+                                options, new ZLinkJavaBackendAdapterFactory());
+                AutoCloseable release = HeldHandler::release) {
             CompletableFuture<String> request =
                     runtime.client()
                             .requestToChannel("profile", new HeldRequest("pending"))
@@ -1203,7 +1206,6 @@ final class ChannelMessagingTest {
             HeldHandler.release();
             assertEquals("released", request.get(ASYNC_TIMEOUT_SECONDS, TimeUnit.SECONDS));
         } finally {
-            HeldHandler.release();
             SEND_LATCH.set(null);
             SEND_MESSAGE.set(null);
             SEND_PACKET.set(null);
