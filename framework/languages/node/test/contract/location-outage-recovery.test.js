@@ -18,6 +18,9 @@ const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const {
+  OwnAuthorityWrites
+} = require('../../packages/framework/dist/runtime/locations/own-authority-writes');
+const {
   decodeActorAuthorityIdentity,
   encodeActorAuthorityIdentity,
   publishInitialActorAuthority,
@@ -459,21 +462,30 @@ for (const provider of [false, true]) {
     assert.equal(responses[0].ownershipGeneration, s.authority.authorityOwnerGeneration);
   });
   for (const kind of ['actor', 'user_spot', 'instance_spot']) {
-    test(`Preserve renew keeps token and waits for both confirmations (${provider}/${kind})`, async (t) => {
-      const s = await fixture(t, provider, kind);
-      await s.outage();
-      assert.equal(await s.renew(), true);
-      assert.equal(s.runtime.currentOwnerToken.leaseGeneration, s.originalOwner.leaseGeneration);
-      assert.equal(s.runtime.executionAllowed(s.execution), false);
-      const publication = deferred();
-      const operation = s.lifecycle.reclaimOwnerRows(publication.promise);
-      assert.equal(s.runtime.executionAllowed(s.execution), false);
-      publication.resolve();
-      await operation;
-      assert.equal(s.runtime.executionAllowed(s.execution), true);
-      assert.equal(s.writes.length, 0);
-      assert.equal(s.discarded(), 0);
-    });
+    for (const [deadline, renewedAt, open] of [
+      ['ahead', 300, true],
+      ['recorded by its timer', 1050, false],
+      ['passed before its timer ran', 1050, false]
+    ])
+      test(`Preserve renew keeps token and waits for both confirmations with the admission deadline ${deadline} (${provider}/${kind})`, async (t) => {
+        const s = await fixture(t, provider, kind);
+        await s.outage();
+        if (deadline === 'recorded by its timer') s.tick(1000);
+        assert.equal(await s.renew(false, renewedAt), true);
+        assert.equal(s.runtime.currentOwnerToken.leaseGeneration, s.originalOwner.leaseGeneration);
+        assert.equal(s.runtime.executionAllowed(s.execution), open);
+        assert.equal(s.runtime.boundExecutionUsable, open);
+        const publication = deferred();
+        const operation = s.lifecycle.reclaimOwnerRows(publication.promise);
+        assert.equal(s.runtime.executionAllowed(s.execution), open);
+        assert.equal(s.runtime.boundExecutionUsable, open);
+        publication.resolve();
+        await operation;
+        assert.equal(s.runtime.executionAllowed(s.execution), true);
+        assert.equal(s.runtime.boundExecutionUsable, true);
+        assert.equal(s.writes.length, 0);
+        assert.equal(s.discarded(), 0);
+      });
     test(`Preserve submits exact CAS before descriptor reply and excludes reclaim (${provider}/${kind})`, async (t) => {
       const s = await fixture(t, provider, kind);
       const identity = s.execution.binding.identity;
@@ -968,7 +980,10 @@ for (const provider of [false, true]) {
     const operation = s.lifecycle.reclaimOwnerRows();
     await submitted.promise;
     s.runtime.discardExecution(s.execution);
-    await s.lifecycle.releaseActor('player', 'recovery-actor');
+    // Its last write waits for the pending replacement, so another owner replaces the object here.
+    const released = s.lifecycle.releaseActor('player', 'recovery-actor').catch(() => undefined);
+    while (s.lifecycle.actorLocationSnapshot('recovery-actor') !== undefined)
+      await new Promise(setImmediate);
     const row = await s.store.resolveActor({ meshName: 'play', actorId: 'recovery-actor' });
     if (row !== undefined) {
       assert.equal(
@@ -999,6 +1014,7 @@ for (const provider of [false, true]) {
     s.legacyWrites.length = 0;
     reply.resolve();
     await operation;
+    await released;
     assert.equal(typeof factory, 'function');
     const proof = factory(new WeakRef(replacement.execution));
     assert.equal(proof.incarnation.objectGeneration, current.objectGeneration);
@@ -1062,6 +1078,44 @@ for (const provider of [false, true]) {
       });
     }
   }
+}
+
+/** Submits one own write and keeps its reply after the Store applied it. */
+function holdReply(t, s, payload) {
+  const [applied, reply] = [deferred(), deferred()];
+  const submission = t.mock.method(s.store, 'compareExchangeAuthority', async (...args) => {
+    const result = await s.cas(...args);
+    applied.resolve();
+    await reply.promise;
+    return result;
+  });
+  const write = s.lifecycle.writeAuthority(s.key, s.authority.storeVersion, {
+    kind: 'put',
+    generationTransition: 'preserve',
+    payload
+  });
+  submission.mock.restore();
+  return { applied: applied.promise, reply, write };
+}
+
+/** Resolves when a confirmation that waited for an own write opened or discarded the object. */
+async function decided(s, execution = s.execution) {
+  while (s.runtime.executionDecision(execution) === 'paused') await new Promise(setImmediate);
+}
+
+/** Holds the reply of the next authority read, of one key when given, after the Store answered. */
+function holdRead(t, store, key) {
+  const read = store.readAuthority.bind(store);
+  const [started, reply] = [deferred(), deferred()];
+  const reads = t.mock.method(store, 'readAuthority', async (...args) => {
+    if (key !== undefined && args[0].value !== key.value) return read(...args);
+    reads.mock.restore();
+    const current = await read(...args);
+    started.resolve();
+    await reply.promise;
+    return current;
+  });
+  return { started: started.promise, reply };
 }
 
 /** The same authority in another lifecycle state: a write that changes the content. */
@@ -1156,24 +1210,6 @@ for (const provider of [false, true]) {
       });
     }
 
-    /** Submits one own write and keeps its reply after the Store applied it. */
-    const holdReply = (t, s, payload) => {
-      const [applied, reply] = [deferred(), deferred()];
-      const submission = t.mock.method(s.store, 'compareExchangeAuthority', async (...args) => {
-        const result = await s.cas(...args);
-        applied.resolve();
-        await reply.promise;
-        return result;
-      });
-      const write = s.lifecycle.writeAuthority(s.key, s.authority.storeVersion, {
-        kind: 'put',
-        generationTransition: 'preserve',
-        payload
-      });
-      submission.mock.restore();
-      return { applied: applied.promise, reply, write };
-    };
-
     for (const ending of ['arrives late', 'is lost', 'never arrives'])
       test(`Preserve renew never settles an own write whose reply ${ending} (${label})`, async (t) => {
         const s = await fixture(t, provider, kind);
@@ -1183,10 +1219,13 @@ for (const provider of [false, true]) {
         assert.equal(await s.renew(), true);
         await s.lifecycle.reclaimOwnerRows();
         assert.equal(s.discarded(), 0);
-        assert.equal(s.runtime.executionDecision(s.execution), 'paused');
+        assert.equal(s.runtime.executionDecision(s.execution), 'allowed');
         assert.equal(s.runtime.ownerLeaseRecoveryRequired, true);
         if (ending === 'never arrives') {
-          s.tick(1300);
+          // The renewal at 300 ends admission at 1200 and moves T to 1500.
+          s.tick(1200);
+          assert.equal(s.runtime.executionDecision(s.execution), 'paused');
+          s.tick(1500);
           assert.equal(s.runtime.executionDecision(s.execution), 'lost');
           own.reply.resolve();
           await own.write;
@@ -1319,7 +1358,8 @@ for (const provider of [false, true]) {
       const read = s.store.readAuthority.bind(s.store);
       const authorityRead = t.mock.method(s.store, 'readAuthority', async (...args) => {
         const observed = await read(...args);
-        s.setNow(1251);
+        // T is 1500, so one more read could end after it.
+        s.setNow(1451);
         return observed;
       });
       await s.lifecycle.reclaimOwnerRows();
@@ -1329,7 +1369,7 @@ for (const provider of [false, true]) {
       assert.equal(s.runtime.executionDecision(s.execution), 'paused');
       assert.equal(s.runtime.ownerLeaseRecoveryRequired, true);
       s.lifecycle.recordAuthorityWrite(s.key, stored);
-      assert.equal(await s.renew(false, 1260), true);
+      assert.equal(await s.renew(false, 1460), true);
       await s.lifecycle.reclaimOwnerRows();
       assert.equal(s.runtime.executionAllowed(s.execution), true);
     });
@@ -1353,17 +1393,17 @@ for (const provider of [false, true]) {
         ])
       );
     await s.outage();
+    // The first object waits for the reply of its own write; the second belongs to a relocation.
+    const own = holdReply(t, s, changedPayload('actor', s.authority));
+    await own.applied;
     const read = s.store.readAuthority.bind(s.store);
     const store = t.mock.method(s.store, 'readAuthority', async (key, signal) => {
       const current = await read(key, signal);
-      // The first object never settles; the second belongs to a source relocation.
-      if (key.value === s.key.value)
-        return { ...current, payload: changedPayload('actor', current) };
       return key.value === settling.key.value
         ? { ...current, relocation: { relocationId: 'relocation', phase: 'preparing' } }
         : current;
     });
-    // The remaining time admits only the first read, so the difference stays unconfirmed.
+    // The admission deadline at 1000 passed, so an unconfirmed object is closed from here on.
     assert.equal(await s.renew(false, 1255), true);
     await s.lifecycle.reclaimOwnerRows();
     store.mock.restore();
@@ -1377,58 +1417,115 @@ for (const provider of [false, true]) {
     };
     s.setNow(1290);
     assert.equal(await s.runtime.renewOwnerLeaseOnce(), false);
+    assert.equal(s.runtime.executionDecision(s.execution), 'paused');
     s.tick(2454);
     assert.equal(s.runtime.executionDecision(s.execution), 'paused');
     assert.deepEqual(decisions(), { settling: 'allowed', confirmed: 'allowed', moving: 'allowed' });
     s.tick(2455);
     assert.equal(s.runtime.executionDecision(s.execution), 'lost');
     assert.deepEqual(decisions(), { settling: 'lost', confirmed: 'lost', moving: 'lost' });
+    own.reply.resolve();
+    await own.write;
   });
 
-  for (const settled of ['before', 'after'])
-    test(`a new token replaces every steady authority or discards it ${settled} T (${provider})`, async (t) => {
+  // Location runtime §5.1: only an object that was Ready before the first failure is retained and
+  // rebound. The record of every other one still names the replaced token.
+  for (const origin of ['was created', 'settled'])
+    for (const [settled, claimedAt] of [
+      ['before', 1200],
+      ['after', 1300]
+    ])
+      test(`a new token discards an object that ${origin} during the outage when it is claimed ${settled} T (${provider})`, async (t) => {
+        const s = await fixture(t, provider);
+        const generation = provider ? 1n : 2n;
+        let steady = false;
+        const moved =
+          origin === 'settled' ? await s.addActor('object', generation, () => steady) : undefined;
+        await s.outage();
+        const object = moved ?? (await s.addActor('object', generation));
+        steady = true;
+        s.lifecycle.settleExecution(object.execution);
+        // The token is still the one its record names.
+        assert.equal(s.runtime.executionDecision(object.execution), 'allowed');
+        const claim = s.lease.claimOwnerLease;
+        let discardedAtClaim;
+        s.lease.claimOwnerLease = (...args) => {
+          discardedAtClaim = object.discarded();
+          return claim(...args);
+        };
+        s.tick(claimedAt);
+        assert.equal(await s.renew(true, claimedAt), true);
+        assert.equal(discardedAtClaim, 1);
+        await s.publish();
+        await s.lifecycle.reclaimOwnerRows();
+        assert.equal(s.runtime.executionDecision(object.execution), 'lost');
+        assert.equal(object.discarded(), 1);
+        assert.equal((await s.store.readAuthority(object.key)).kind, 'missing');
+        assert.equal(
+          s.runtime.executionDecision(s.execution),
+          settled === 'before' ? 'allowed' : 'lost'
+        );
+      });
+
+  for (const recorded of ['the replaced', 'the current'])
+    test(`an object that moved while the token was replaced settles with ${recorded} token (${provider})`, async (t) => {
       const s = await fixture(t, provider);
-      let movingSteady = false;
-      const moving = await s.addActor('moving', provider ? 1n : 2n, () => movingSteady);
+      let steady = false;
+      const moving = await s.addActor('moving', provider ? 1n : 2n, () => steady);
       await s.outage();
-      movingSteady = true;
-      if (settled === 'after') s.tick(1300);
-      assert.equal(await s.renew(true, settled === 'after' ? 1300 : 1200), true);
+      assert.equal(await s.renew(true), true);
       await s.publish();
       await s.lifecycle.reclaimOwnerRows();
-      const authority = await s.store.readAuthority(moving.key);
+      assert.equal(s.runtime.executionDecision(s.execution), 'allowed');
+      assert.equal(moving.discarded(), 0);
+      const lost = recorded === 'the replaced';
+      if (!lost)
+        s.lifecycle.recordAuthorityWrite(moving.key, {
+          ...(await s.store.readAuthority(moving.key)),
+          ownerLeaseGeneration: s.runtime.currentOwnerToken.leaseGeneration
+        });
+      // Whoever still holds its work learns the result before it settles.
+      assert.equal(s.lifecycle.executionLoss(moving.execution) !== undefined, lost);
+      s.lifecycle.settleExecution(moving.execution);
+      assert.equal(moving.discarded(), 0);
+      steady = true;
+      s.lifecycle.settleExecution(moving.execution);
+      assert.equal(moving.discarded(), lost ? 1 : 0);
+      assert.equal(s.runtime.executionDecision(moving.execution), lost ? 'lost' : 'allowed');
+    });
+
+  // The renewal at 1255 moves T to 2455. A claim needs the lease to expire, which is at 2355.
+  for (const [settled, claimedAt] of [
+    ['before', 2355],
+    ['after', 2455]
+  ])
+    test(`a token that expired ${settled} T ${settled === 'before' ? 'replaces' : 'discards'} an object that an earlier renewal confirmed (${provider})`, async (t) => {
+      const s = await fixture(t, provider);
+      const confirmed = await s.addActor('confirmed', provider ? 1n : 2n);
+      await s.outage();
+      const own = holdReply(t, s, changedPayload('actor', s.authority));
+      await own.applied;
+      assert.equal(await s.renew(false, 1255), true);
+      await s.lifecycle.reclaimOwnerRows();
+      assert.equal(s.runtime.executionDecision(confirmed.execution), 'allowed');
+      assert.equal(s.runtime.ownerLeaseRecoveryRequired, true);
+      // The Store itself answers that the token expired, so no failure precedes the claim.
+      assert.equal(await s.renew(true, claimedAt), true);
+      await s.publish();
+      await s.lifecycle.reclaimOwnerRows();
+      own.reply.resolve();
+      await own.write;
+      await decided(s);
+      const authority = await s.store.readAuthority(confirmed.key);
       if (settled === 'after') {
-        assert.equal(s.runtime.executionDecision(moving.execution), 'lost');
+        assert.equal(s.runtime.executionDecision(confirmed.execution), 'lost');
         assert.equal(authority.kind, 'missing');
         return;
       }
-      assert.equal(s.runtime.executionDecision(moving.execution), 'allowed');
+      assert.equal(s.runtime.executionDecision(confirmed.execution), 'allowed');
       assert.equal(authority.ownerLeaseGeneration, s.runtime.currentOwnerToken.leaseGeneration);
-      assert.equal(moving.discarded(), 0);
+      assert.equal(confirmed.discarded(), 0);
     });
-
-  test(`a token that expired after T discards an object that an earlier renewal confirmed (${provider})`, async (t) => {
-    const s = await fixture(t, provider);
-    const confirmed = await s.addActor('confirmed', provider ? 1n : 2n);
-    await s.outage();
-    const read = s.store.readAuthority.bind(s.store);
-    const store = t.mock.method(s.store, 'readAuthority', async (key, signal) => {
-      const current = await read(key, signal);
-      return key.value === s.key.value
-        ? { ...current, payload: changedPayload('actor', current) }
-        : current;
-    });
-    assert.equal(await s.renew(false, 1255), true);
-    await s.lifecycle.reclaimOwnerRows();
-    store.mock.restore();
-    assert.equal(s.runtime.executionDecision(confirmed.execution), 'allowed');
-    // The Store itself answers that the token expired, so no second outage begins before the claim.
-    assert.equal(await s.renew(true, 2355), true);
-    await s.publish();
-    await s.lifecycle.reclaimOwnerRows();
-    assert.equal(s.runtime.executionDecision(confirmed.execution), 'lost');
-    assert.equal((await s.store.readAuthority(confirmed.key)).kind, 'missing');
-  });
 
   for (const kind of ['actor', 'instance_spot'])
     test(`Preserve renew waits for a Closing whose reply is late (${provider}/${kind})`, async (t) => {
@@ -1454,12 +1551,14 @@ for (const provider of [false, true]) {
       await applied.promise;
       assert.equal(await s.renew(), true);
       await s.lifecycle.reclaimOwnerRows();
-      assert.equal(s.runtime.executionDecision(s.execution), 'paused');
+      assert.equal(s.runtime.executionDecision(s.execution), 'allowed');
+      assert.equal(s.runtime.ownerLeaseRecoveryRequired, true);
       reply.resolve();
       await closing;
       assert.equal(await s.renew(false, 400), true);
       await s.lifecycle.reclaimOwnerRows();
       assert.equal(s.runtime.executionDecision(s.execution), 'allowed');
+      assert.equal(s.runtime.ownerLeaseRecoveryRequired, false);
     });
 
   test(`a second outage does not wait for an object that the first one lost (${provider})`, async (t) => {
@@ -1511,7 +1610,8 @@ for (const provider of [false, true]) {
     test(`a confirmation that ends in the next outage does not open its object (${provider}/${held})`, async (t) => {
       const s = await fixture(t, provider);
       await s.outage();
-      assert.equal(await s.renew(), true);
+      // Past the admission deadline, so an unconfirmed object is closed.
+      assert.equal(await s.renew(false, 1050), true);
       const [started, release] = [deferred(), deferred()];
       const read = s.store.readAuthority.bind(s.store);
       const store = t.mock.method(s.store, 'readAuthority', async (...args) => {
@@ -1529,17 +1629,380 @@ for (const provider of [false, true]) {
       await started.promise;
       store.mock.restore();
       for (let turn = 0; turn < 20; turn++) await new Promise(setImmediate);
-      await s.outage(400);
+      await s.outage(1100);
       release.resolve();
       await recovery;
       assert.equal(s.runtime.executionDecision(s.execution), 'paused');
-      assert.equal(await s.renew(false, 500), true);
+      assert.equal(await s.renew(false, 1150), true);
       await s.lifecycle.reclaimOwnerRows();
       assert.equal(s.runtime.executionAllowed(s.execution), true);
       assert.equal(s.discarded(), 0);
     });
   }
 }
+
+// Location runtime §5.1: recovery closes the gate only when the admission deadline passed during
+// the outage. Without retention T is that deadline, so the object is discarded there instead.
+for (const provider of [false, true]) {
+  for (const retention of [false, true]) {
+    const label = `${provider}/${retention}`;
+    const afterDeadline = retention ? 'paused' : 'lost';
+
+    for (const ending of ['confirms the object', 'fails'])
+      test(`recovery accepts requests while confirming before the admission deadline when the read ${ending} (${label})`, async (t) => {
+        const s = await fixture(t, provider, 'actor', 10, undefined, retention);
+        const admission = new ZLinkRuntimeAdmissionGate(() => s.runtime.ownerAdmissionOpen);
+        admission.setExecutionRuntime(() => s.runtime);
+        admission.register('play');
+        const serial = new internal.ZLinkSerialExecutionQueue(async (record) => {
+          record.resolve(await record.operation());
+          record.release();
+        });
+        serial.setExecutionPolicy(() => executionPolicy(s.runtime, s.execution));
+        const request = (reply) => {
+          assert.equal(s.runtime.executionDecision(s.execution), 'allowed');
+          return admission.run(
+            'play',
+            'Actor request',
+            () => serial.submit(() => reply),
+            ReceiveKind.ActorRequest
+          );
+        };
+        await s.outage();
+        assert.equal(await s.renew(), true);
+        assert.equal(await request('renewed'), 'renewed');
+        const held = holdRead(t, s.store);
+        const recovery = s.lifecycle.reclaimOwnerRows();
+        await held.started;
+        assert.equal(await request('confirming'), 'confirming');
+        if (ending === 'fails') {
+          held.reply.reject(new Error('Store read timed out'));
+          await assert.rejects(recovery, /Store read timed out/);
+          assert.equal(s.runtime.ownerLeaseRecoveryRequired, true);
+          assert.equal(await request('unanswered'), 'unanswered');
+          assert.equal(await s.renew(false, 400), true);
+          await s.lifecycle.reclaimOwnerRows();
+        } else {
+          held.reply.resolve();
+          await recovery;
+        }
+        assert.equal(s.runtime.ownerLeaseRecoveryRequired, false);
+        assert.equal(await request('confirmed'), 'confirmed');
+        assert.equal(s.discarded(), 0);
+      });
+
+    for (const again of [false, true])
+      test(`recovery closes when the admission deadline passes while confirming ${again ? 'and the Store fails again ' : ''}(${label})`, async (t) => {
+        const s = await fixture(t, provider, 'actor', 10, undefined, retention);
+        await s.outage();
+        assert.equal(await s.renew(), true);
+        const held = holdRead(t, s.store);
+        const recovery = s.lifecycle.reclaimOwnerRows();
+        await held.started;
+        if (again) await s.outage(400);
+        s.tick(1199);
+        assert.equal(s.runtime.executionDecision(s.execution), 'allowed');
+        assert.equal(s.runtime.boundExecutionUsable, true);
+        // The renewal at 300 ends admission at 1200.
+        s.tick(1200);
+        assert.equal(s.runtime.executionDecision(s.execution), afterDeadline);
+        assert.equal(s.runtime.boundExecutionUsable, false);
+        held.reply.resolve();
+        await recovery;
+        assert.equal(s.runtime.executionDecision(s.execution), afterDeadline);
+        assert.equal(await s.renew(false, 1250), true);
+        // Only the confirmation that the second failure overtook has to be repeated.
+        assert.equal(
+          s.runtime.executionDecision(s.execution),
+          again ? afterDeadline : retention ? 'allowed' : 'lost'
+        );
+        await s.lifecycle.reclaimOwnerRows();
+        assert.equal(s.runtime.executionDecision(s.execution), retention ? 'allowed' : 'lost');
+        assert.equal(s.discarded(), retention ? 0 : 1);
+      });
+
+    test(`retention is measured from the start of the last successful renewal request (${label})`, async (t) => {
+      const s = await fixture(t, provider, 'actor', 10, undefined, retention);
+      await s.outage();
+      s.setNow(300);
+      s.lease.renewOwnerLease = async (...args) => {
+        const renewed = await s.store.renewOwnerLease(...args);
+        s.setNow(320);
+        return renewed;
+      };
+      assert.equal(await s.runtime.renewOwnerLeaseOnce(), true);
+      const held = holdRead(t, s.store);
+      const recovery = s.lifecycle.reclaimOwnerRows();
+      await held.started;
+      const [originalLimit, limit] = retention ? [1300, 1500] : [1000, 1200];
+      s.tick(originalLimit);
+      assert.notEqual(s.runtime.executionDecision(s.execution), 'lost');
+      s.tick(limit - 1);
+      assert.notEqual(s.runtime.executionDecision(s.execution), 'lost');
+      s.tick(limit);
+      assert.equal(s.runtime.executionDecision(s.execution), 'lost');
+      held.reply.resolve();
+      await recovery;
+      assert.equal(s.runtime.executionDecision(s.execution), 'lost');
+      assert.equal(s.discarded(), 1);
+    });
+
+    test(`a renewal that completes at T does not move it (${label})`, async (t) => {
+      const s = await fixture(t, provider, 'actor', 10, undefined, retention);
+      const limit = retention ? 1300 : 1000;
+      await s.outage();
+      s.setNow(limit - 10);
+      s.lease.renewOwnerLease = async (...args) => {
+        const renewed = await s.store.renewOwnerLease(...args);
+        s.setNow(limit);
+        return renewed;
+      };
+      assert.equal(await s.runtime.renewOwnerLeaseOnce(), true);
+      assert.equal(s.discarded(), 1);
+      await s.lifecycle.reclaimOwnerRows();
+      assert.equal(s.runtime.executionDecision(s.execution), 'lost');
+    });
+
+    test(`a new claim keeps the original retention limit (${label})`, async (t) => {
+      const s = await fixture(t, provider, 'actor', 10, undefined, retention);
+      await s.outage();
+      assert.equal(await s.renew(true, 1200), true);
+      assert.notDeepEqual(s.runtime.currentOwnerToken, s.originalOwner);
+      assert.equal(s.runtime.executionDecision(s.execution), afterDeadline);
+      // Renewing the new token does not move the limit of the old one either.
+      assert.equal(await s.renew(false, 1250), true);
+      s.tick(1299);
+      assert.equal(s.runtime.executionDecision(s.execution), afterDeadline);
+      s.tick(1300);
+      assert.equal(s.runtime.executionDecision(s.execution), 'lost');
+      assert.equal(s.discarded(), 1);
+    });
+
+    // The deadline passes only with retention; without it the object would already be discarded.
+    const renewedAt = retention ? 1050 : 300;
+    for (const ending of ['discarded', 'closed'])
+      test(`the outage ends when its last unconfirmed object is ${ending} (${label})`, async (t) => {
+        const s = await fixture(t, provider, 'actor', 10, undefined, retention);
+        const other = await s.addActor('other', provider ? 1n : 2n);
+        await s.outage();
+        const own = holdReply(t, s, changedPayload('actor', s.authority));
+        await own.applied;
+        assert.equal(await s.renew(false, renewedAt), true);
+        await s.lifecycle.reclaimOwnerRows();
+        assert.equal(s.runtime.executionDecision(other.execution), 'allowed');
+        assert.equal(s.runtime.boundExecutionUsable, !retention);
+        if (ending === 'discarded') s.runtime.discardExecution(s.execution);
+        else s.lifecycle.forgetExecution(s.execution);
+        assert.equal(s.runtime.boundExecutionUsable, true);
+        assert.equal(s.runtime.executionDecision(other.execution), 'allowed');
+        const {
+          inspectRuntime
+        } = require('../../packages/framework/dist/runtime/internal-observation');
+        assert.equal(s.runtime[inspectRuntime]().storeOutage, undefined);
+        assert.equal(s.discarded(), ending === 'discarded' ? 1 : 0);
+        assert.equal(other.discarded(), 0);
+        own.reply.resolve();
+        await own.write;
+      });
+
+    test(`a mismatch found after the object closed does not discard it (${label})`, async (t) => {
+      const s = await fixture(t, provider, 'actor', 10, undefined, retention);
+      await s.outage();
+      const foreign = await s.cas(s.key, s.authority.storeVersion, {
+        kind: 'put',
+        generationTransition: 'preserve',
+        payload: changedPayload('actor', s.authority)
+      });
+      assert.equal(foreign.kind, 'stored');
+      assert.equal(await s.renew(false, renewedAt), true);
+      const held = holdRead(t, s.store);
+      const recovery = s.lifecycle.reclaimOwnerRows();
+      await held.started;
+      s.lifecycle.forgetExecution(s.execution);
+      held.reply.resolve();
+      await recovery;
+      assert.equal(s.discarded(), 0);
+      assert.equal(s.runtime.executionDecision(s.execution), 'allowed');
+    });
+
+    test(`a moving object with a mismatch is judged again once it settled (${label})`, async (t) => {
+      const s = await fixture(t, provider, 'actor', 10, undefined, retention);
+      let steady = true;
+      const moving = await s.addActor('moving', provider ? 1n : 2n, () => steady);
+      await s.outage();
+      steady = false;
+      const { storeVersion, payload, objectGeneration } = await s.store.readAuthority(moving.key);
+      const foreign = await s.cas(moving.key, storeVersion, {
+        kind: 'put',
+        generationTransition: 'preserve',
+        payload: changedPayload('actor', { payload, objectGeneration })
+      });
+      assert.equal(foreign.kind, 'stored');
+      assert.equal(await s.renew(), true);
+      await s.lifecycle.reclaimOwnerRows();
+      assert.equal(moving.discarded(), 0);
+      assert.equal(s.runtime.ownerLeaseRecoveryRequired, true);
+      steady = true;
+      assert.equal(await s.renew(false, 400), true);
+      await s.lifecycle.reclaimOwnerRows();
+      assert.equal(moving.discarded(), 1);
+      assert.equal(s.runtime.ownerLeaseRecoveryRequired, false);
+    });
+
+    for (const next of [false, true])
+      test(`an object that was moving at T is discarded when it settles${next ? ' in the next outage' : ''} (${label})`, async (t) => {
+        const s = await fixture(t, provider, 'actor', 10, undefined, retention);
+        let steady = true;
+        const moving = await s.addActor('moving', provider ? 1n : 2n, () => steady);
+        await s.outage();
+        steady = false;
+        s.tick(1300);
+        assert.equal(s.discarded(), 1);
+        assert.equal(moving.discarded(), 0);
+        if (next) {
+          assert.equal(await s.renew(false, 1310), true);
+          await s.outage(1400);
+        }
+        steady = true;
+        s.lifecycle.settleExecution(moving.execution);
+        assert.equal(moving.discarded(), 1);
+        assert.equal(s.runtime.executionDecision(moving.execution), 'lost');
+      });
+  }
+
+  test(`a recovery that no renewal preceded confirms nothing (${provider})`, async (t) => {
+    const s = await fixture(t, provider);
+    await s.outage();
+    await s.lifecycle.reclaimOwnerRows();
+    // The Store still fails, so the object keeps running until T.
+    s.tick(1299);
+    assert.equal(s.runtime.executionDecision(s.execution), 'allowed');
+    s.tick(1300);
+    assert.equal(s.runtime.executionDecision(s.execution), 'lost');
+  });
+}
+
+for (const provider of [false, true])
+  for (const kind of ['actor', 'user_spot', 'instance_spot'])
+    // The claim at 1200 leaves T at 1300. A replacement is submitted until 1250.
+    for (const [ending, repliedAt, outcome] of [
+      ['arrives', 1250, 'allowed'],
+      ['arrives after the submission limit', 1251, 'lost'],
+      ['is lost', 1250, 'lost'],
+      ['never arrives', undefined, 'lost']
+    ])
+      test(
+        `a token replacement waits for an own write whose reply ${ending} (${provider}/${kind})`,
+        { timeout: 15_000 },
+        async (t) => {
+          const s = await fixture(t, provider, kind);
+          await s.outage();
+          const own = holdReply(t, s, changedPayload(kind, s.authority));
+          await own.applied;
+          assert.equal(await s.renew(true), true);
+          await s.publish();
+          // The pending reply does not hold the recovery of this host.
+          await s.lifecycle.reclaimOwnerRows();
+          assert.equal(s.writes.length, 0);
+          assert.equal(s.discarded(), 0);
+          assert.equal(s.runtime.executionDecision(s.execution), 'paused');
+          if (repliedAt === undefined) {
+            s.tick(1300);
+            own.reply.resolve();
+            await own.write;
+          } else {
+            s.setNow(repliedAt);
+            if (ending === 'is lost') {
+              own.reply.reject(new Error('Store reply lost'));
+              await assert.rejects(own.write, /Store reply lost/);
+            } else {
+              own.reply.resolve();
+              await own.write;
+            }
+            await decided(s);
+          }
+          assert.equal(s.runtime.executionDecision(s.execution), outcome);
+          assert.equal(s.discarded(), outcome === 'lost' ? 1 : 0);
+          const { storeVersion } = (await own.write.catch(() => undefined)) ?? {};
+          assert.deepEqual(
+            s.writes.map(([, version]) => version.value),
+            outcome === 'allowed' ? [storeVersion.value] : []
+          );
+        }
+      );
+
+for (const ending of ['stored', 'failed', 'canceled'])
+  test(
+    `own authority writes go out one at a time after a waiting write is ${ending}`,
+    { timeout: 15_000 },
+    async () => {
+      const submissions = [];
+      const recorded = [];
+      const writes = new OwnAuthorityWrites(
+        {
+          compareExchangeAuthority(key, expected) {
+            const reply = deferred();
+            submissions.push({ name: expected.value, reply });
+            return reply.promise;
+          }
+        },
+        (_key, stored) => recorded.push(stored.storeVersion.value)
+      );
+      const key = encodeAuthorityKey('actor', 'one');
+      const canceled = new AbortController();
+      const names = ['first', 'second', 'third', 'fourth'];
+      const results = names.map((name) =>
+        writes
+          .write(key, { value: name }, {}, name === 'second' ? canceled.signal : undefined)
+          .then(
+            ({ storeVersion }) => storeVersion.value,
+            () => 'rejected'
+          )
+      );
+      const other = writes.write(encodeAuthorityKey('actor', 'other'), { value: 'other' }, {});
+      const submitted = async (count) => {
+        while (submissions.length < count) await new Promise(setImmediate);
+        assert.equal(submissions.length, count);
+      };
+      const answer = ({ name, reply }) =>
+        reply.resolve({ kind: 'stored', storeVersion: { value: `${name} stored` } });
+      // Another object does not wait.
+      await submitted(2);
+      answer(submissions[1]);
+      await other;
+      if (ending === 'canceled') {
+        canceled.abort();
+        assert.equal(await results[1], 'rejected');
+        assert.equal(submissions.length, 2);
+      }
+      answer(submissions[0]);
+      await results[0];
+      const waiting = ending === 'canceled' ? names.slice(2) : names.slice(1);
+      for (const [index, name] of waiting.entries()) {
+        await submitted(3 + index);
+        const submission = submissions[2 + index];
+        assert.equal(submission.name, name);
+        assert.notEqual(writes.pendingReply(key), undefined);
+        if (name === 'second' && ending === 'failed')
+          submission.reply.reject(new Error('Store reply lost'));
+        else answer(submission);
+      }
+      const second = ending === 'stored' ? 'second stored' : 'rejected';
+      assert.deepEqual(await Promise.all(results), [
+        'first stored',
+        second,
+        'third stored',
+        'fourth stored'
+      ]);
+      assert.deepEqual(
+        recorded,
+        ['other stored', 'first stored', second, 'third stored', 'fourth stored'].filter(
+          (name) => name !== 'rejected'
+        )
+      );
+      assert.equal(writes.pendingReply(key), undefined);
+    }
+  );
 
 async function addScaleSpot(s, index, kind) {
   const id = `scale-spot-${index}`;
@@ -1630,7 +2093,7 @@ function iterationProbe(t) {
   const counts = { claims: 0, retained: 0 };
   function count(value) {
     if (value?.executionOwner instanceof WeakRef) counts.claims++;
-    if (value?.phase !== undefined && Object.hasOwn(value, 'recover')) counts.retained++;
+    if (value?.lease !== undefined && Object.hasOwn(value, 'recover')) counts.retained++;
   }
   for (const method of ['values', Symbol.iterator]) {
     const original = Map.prototype[method];
@@ -1679,6 +2142,8 @@ for (const provider of [false, true]) {
       assert.equal(s.runtime.executionAllowed({}), false);
       assert.equal(derefs, 0, 'admission must not dereference any retained execution');
       assert.equal(counts.retained, retainedBeforeAdmission, 'admission must not iterate records');
+      assert.equal(s.runtime.boundExecutionUsable, true);
+      assert.ok(counts.retained - retainedBeforeAdmission <= 1, 'the host looks at one record');
     });
     const admissionDerefs = derefs;
     assert.equal(s.runtime.ownerLeaseRecoveryRequired, true);
@@ -1846,7 +2311,7 @@ for (const provider of [false, true]) {
         });
     });
   for (const terminal of ['resume', 'cutoff', 'loss', 'shutdown']) {
-    test(`accepted queue work pauses during recovery (${provider}/${terminal})`, async (t) => {
+    test(`accepted queue work pauses during recovery after the admission deadline (${provider}/${terminal})`, async (t) => {
       let serial;
       const s = await fixture(t, provider, 'actor', 10, (error) =>
         serial.discardPendingApplication(error)
@@ -1886,7 +2351,8 @@ for (const provider of [false, true]) {
         )
       );
       await s.outage();
-      await s.renew();
+      // The gate closes only after the admission deadline at 1000; T moves to 2250.
+      await s.renew(false, 1050);
       const publication = deferred();
       const recovery = s.lifecycle.reclaimOwnerRows(publication.promise);
       finish.resolve();
@@ -1894,7 +2360,7 @@ for (const provider of [false, true]) {
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(settled, 0, 'accepted records remain pending');
       assert.equal(calls, 0);
-      if (terminal === 'cutoff') s.tick(1300);
+      if (terminal === 'cutoff') s.tick(2250);
       if (terminal === 'loss') s.runtime.discardExecution(s.execution);
       if (terminal === 'shutdown') await s.runtime.stop();
       publication.resolve();
@@ -1935,7 +2401,7 @@ for (const mode of [
   for (const terminal of ['resume', 'cutoff', 'loss']) {
     for (const stopOnUnhandledException of [false, true]) {
       for (const overrunPolicy of Object.values(internal.ZLinkTimerOverrunPolicy)) {
-        test(`pending managed tick and member queues pause (${mode}/${terminal}/${stopOnUnhandledException}/${overrunPolicy})`, async (t) => {
+        test(`pending managed tick and member queues pause after the admission deadline (${mode}/${terminal}/${stopOnUnhandledException}/${overrunPolicy})`, async (t) => {
           let executor;
           const s = await fixture(t, false, 'user_spot', 10, (error) =>
             executor.discardPendingApplication(error)
@@ -2016,7 +2482,8 @@ for (const mode of [
             )
           );
           await s.outage();
-          await s.renew();
+          // The gate closes only after the admission deadline at 1000; T moves to 2250.
+          await s.renew(false, 1050);
           const publication = deferred();
           const recovery = s.lifecycle.reclaimOwnerRows(publication.promise);
           for (const release of finish) release();
@@ -2034,7 +2501,7 @@ for (const mode of [
             },
             pendingIdentity
           );
-          if (terminal === 'cutoff') s.tick(1300);
+          if (terminal === 'cutoff') s.tick(2250);
           if (terminal === 'loss') s.runtime.discardExecution(s.execution);
           publication.resolve();
           await recovery;
@@ -2063,51 +2530,54 @@ for (const mode of [
   }
 }
 
-test('admission rejects new work during recovery before queue acceptance', async (t) => {
-  const s = await fixture(t, false);
-  const serial = new internal.ZLinkSerialExecutionQueue(async (record) => {
-    try {
-      record.resolve(await record.operation());
-    } catch (error) {
-      record.reject(error);
-    } finally {
-      record.release();
-    }
-  });
-  serial.setExecutionPolicy(() => executionPolicy(s.runtime, s.execution));
-  const admission = new internal.ZLinkRuntimeAdmissionGate(() => s.runtime.ownerLeaseUsable);
-  admission.setExecutionRuntime(() => s.runtime);
-  admission.register('play');
-  let admitted = 0;
-  const submit = (operation) =>
-    admission.run(
-      'play',
-      'Actor request',
-      () =>
-        serial.submit(operation, {
-          onAdmitted: () => {
-            admitted++;
-          }
-        }),
-      internal.ReceiveKind.ActorRequest
-    );
-  await s.outage();
-  await s.renew();
-  let calls = 0;
-  await assert.rejects(
-    submit(() => {
+for (const [deadline, renewedAt, accepted] of [
+  ['ahead', 300, true],
+  ['passed', 1050, false]
+])
+  test(`admission ${accepted ? 'accepts' : 'rejects'} new work during recovery with the admission deadline ${deadline}`, async (t) => {
+    const s = await fixture(t, false);
+    const serial = new internal.ZLinkSerialExecutionQueue(async (record) => {
+      try {
+        record.resolve(await record.operation());
+      } catch (error) {
+        record.reject(error);
+      } finally {
+        record.release();
+      }
+    });
+    serial.setExecutionPolicy(() => executionPolicy(s.runtime, s.execution));
+    const admission = new internal.ZLinkRuntimeAdmissionGate(() => s.runtime.ownerLeaseUsable);
+    admission.setExecutionRuntime(() => s.runtime);
+    admission.register('play');
+    let admitted = 0;
+    const submit = (operation) =>
+      admission.run(
+        'play',
+        'Actor request',
+        () =>
+          serial.submit(operation, {
+            onAdmitted: () => {
+              admitted++;
+            }
+          }),
+        internal.ReceiveKind.ActorRequest
+      );
+    await s.outage();
+    await s.renew(false, renewedAt);
+    let calls = 0;
+    const work = submit(() => {
       calls++;
-    }),
-    { kind: internal.ZLinkFrameworkErrorKind.ShuttingDown }
-  );
-  assert.equal(calls, 0);
-  assert.equal(admitted, 0);
-  await s.lifecycle.reclaimOwnerRows();
-  await submit(() => {
-    calls++;
+    });
+    if (accepted) await work;
+    else await assert.rejects(work, { kind: internal.ZLinkFrameworkErrorKind.ShuttingDown });
+    assert.equal(calls, accepted ? 1 : 0);
+    assert.equal(admitted, calls);
+    await s.lifecycle.reclaimOwnerRows();
+    await submit(() => {
+      calls++;
+    });
+    assert.equal(calls, accepted ? 2 : 1);
   });
-  assert.equal(calls, 1);
-});
 
 for (const provider of [false, true]) {
   for (const terminal of ['deadline', 'cancellation']) {
@@ -2228,7 +2698,8 @@ test('a discarded Store outage does not block a new Instance Spot request', asyn
   admission.register('play');
 
   await scenario.outage();
-  assert.equal(await scenario.renew(false, 600), true);
+  // A new claim keeps the original T at 1300 and an own admission deadline after it.
+  assert.equal(await scenario.renew(true, 1200), true);
   assert.equal(admission.accepts('play', ReceiveKind.SpotRequest), false);
   scenario.tick(1300);
 
@@ -2409,6 +2880,7 @@ async function retainedHosts(t, fencingMarginMs = 1) {
 
   return {
     start,
+    provider,
     repository,
     onClosing(callback) {
       onClosing = callback;
@@ -2771,7 +3243,7 @@ test('recovery waits for a Join whose Store reply is late', { timeout: 15_000 },
   const { completion } = await hosts.requestJoin(node, 'joins', 'room');
   await applied.promise;
   await hosts.renew(node);
-  assert.deepEqual(before.decisions(), { joins: 'paused' });
+  assert.deepEqual(before.decisions(), { joins: 'allowed' });
   reply.resolve();
   await hosts.renew(node);
   assert.equal((await completion).status, 'accepted');
@@ -2881,3 +3353,207 @@ for (const refused of ['before', 'after']) {
     });
   }
 }
+
+test(
+  'a confirmation read that times out leaves the host open for the next renewal',
+  { timeout: 15_000 },
+  async (t) => {
+    const hosts = await retainedHosts(t);
+    const node = await hosts.start('node');
+    const objects = await hosts.populate(node);
+    const before = await countObjects(hosts, node, objects);
+    const { currentRuntime: runtime, currentLifecycle: lifecycle } = node.host.locationOwner;
+    const read = t.mock.method(lifecycle.authorityStore, 'readAuthority', async () => {
+      throw new Error('Store read timed out');
+    });
+    await hosts.failThenRenew(node);
+    assert.notEqual(read.mock.callCount(), 0);
+    read.mock.restore();
+    assert.equal(runtime.ownerAdmissionOpen, true);
+    assert.equal(runtime.ownerLeaseRecoveryRequired, true);
+    await before.assertRetained();
+    for (const counts of Object.values(before.counts)) counts.value += 1;
+    await hosts.renew(node);
+    assert.equal(runtime.ownerLeaseRecoveryRequired, false);
+    await before.assertRetained();
+  }
+);
+
+test(
+  'recovery keeps an Actor that joins while its authority is read',
+  { timeout: 15_000 },
+  async (t) => {
+    const hosts = await retainedHosts(t);
+    const node = await hosts.start('node');
+    await hosts.createRoom(node, 'room');
+    await hosts.createActor(node, 'joins');
+    const before = await countObjects(hosts, node, [
+      ['user_spot', 'room'],
+      ['actor', 'joins']
+    ]);
+    await hosts.failRenewal(node);
+    const { authorityStore } = node.host.locationOwner.currentLifecycle;
+    const held = holdRead(t, authorityStore, encodeAuthorityKey('actor', 'joins'));
+    const recovered = hosts.renew(node);
+    await held.started;
+    assert.deepEqual(before.decisions(), { room: 'allowed', joins: 'allowed' });
+    await hosts.join(node, 'joins', 'room');
+    held.reply.resolve();
+    await recovered;
+    await before.assertRetained();
+  }
+);
+
+test(
+  'recovery leaves a User Spot that closed while its authority was read to its own close',
+  { timeout: 15_000 },
+  async (t) => {
+    const hosts = await retainedHosts(t);
+    const node = await hosts.start('node');
+    const { spot } = await hosts.createRoom(node, 'room');
+    const before = await countObjects(hosts, node, await hosts.populate(node, 'entry'));
+    let closings = 0;
+    hosts.onClosing(() => {
+      closings++;
+    });
+    await hosts.failRenewal(node);
+    const { currentRuntime: runtime, currentLifecycle: lifecycle } = node.host.locationOwner;
+    const discard = t.mock.method(runtime, 'discardExecution');
+    const held = holdRead(t, lifecycle.authorityStore, encodeAuthorityKey('user_spot', 'room'));
+    const recovered = hosts.renew(node);
+    await held.started;
+    await node.app.get(nest.ZLINK_SPOT_MANAGER).close(spot);
+    held.reply.resolve();
+    await recovered;
+    assert.equal(closings, 1);
+    assert.equal(discard.mock.callCount(), 0);
+    assert.equal(runtime.ownerLeaseRecoveryRequired, false);
+    await before.assertRetained();
+  }
+);
+
+test(
+  'a recovery that failed after the owner reopened is repeated by the next renewal',
+  { timeout: 15_000 },
+  async (t) => {
+    const hosts = await retainedHosts(t);
+    const node = await hosts.start('node');
+    const { currentRuntime: runtime } = node.host.locationOwner;
+    const reclaim = t.mock.method(
+      node.host.channelRuntime,
+      'reclaimLocationOwnerRows',
+      async () => {
+        throw new Error('Store write timed out');
+      }
+    );
+    // Without any object left to confirm, only the failure itself asks for another recovery.
+    await hosts.replaceToken(node);
+    assert.equal(reclaim.mock.callCount(), 1);
+    assert.equal(runtime.ownerAdmissionOpen, true);
+    assert.equal(runtime.ownerLeaseRecoveryRequired, false);
+    reclaim.mock.mockImplementation(async () => {});
+    await hosts.renew(node);
+    assert.equal(reclaim.mock.callCount(), 2);
+  }
+);
+
+// The relocation begins before the outage, so the object is not retained. It returns to this host
+// after the token was replaced, and its record still names the old one.
+for (const [unit, lost] of [
+  ['room', ['room', 'member']],
+  ['cell', ['cell']],
+  ['entry', ['entry']]
+])
+  test(
+    `recovery with a replaced token discards the ${unit} that a relocation returns`,
+    { timeout: 15_000 },
+    async (t) => {
+      const hosts = await retainedHosts(t, REPLACED_TOKEN_MARGIN_MS);
+      const node = await hosts.start('node');
+      const objects = await hosts.populate(node);
+      const before = await countObjects(hosts, node, objects);
+      let giveBack;
+      if (unit === 'entry') {
+        const state = node.host.actorManager.getState(unit);
+        const session = await node.host.actorTransferRuntime.prepareMaintenanceSession(
+          state.actor,
+          state
+        );
+        giveBack = () => session.rollback();
+      } else {
+        const activation = node.host.spotManager.resolveRelocationActivation('retained', unit);
+        const capture = await activation.captureRelocation();
+        giveBack = () => assert.equal(activation.abortRelocation(capture), true);
+      }
+      await hosts.replaceToken(node);
+      assert.deepEqual(before.decisions(), everyObject(objects, 'allowed'));
+      await giveBack();
+      assert.deepEqual(before.decisions(), {
+        ...everyObject(objects, 'allowed'),
+        ...Object.fromEntries(lost.map((id) => [id, 'lost']))
+      });
+    }
+  );
+
+for (const [record, lost] of [
+  ['terminal', 1],
+  ['inbox release', 2]
+])
+  test(
+    `recovery keeps an Instance Spot whose first message ${record} reply was lost`,
+    { timeout: 15_000 },
+    async (t) => {
+      const hosts = await retainedHosts(t);
+      const node = await hosts.start('node');
+      const { authorityStore } = node.host.locationOwner.currentLifecycle;
+      const key = encodeAuthorityKey('instance_spot', 'cell');
+      const write = authorityStore.compareExchangeAuthority.bind(authorityStore);
+      const recorded = deferred();
+      let writes = 0;
+      const store = t.mock.method(authorityStore, 'compareExchangeAuthority', async (...args) => {
+        const result = await write(...args);
+        if (args[0].value !== key.value) return result;
+        writes += 1;
+        if (writes === 2) recorded.resolve();
+        if (writes === lost) throw new Error('Store reply lost');
+        return result;
+      });
+      const before = await countObjects(hosts, node, [['instance_spot', 'cell']]);
+      await recorded.promise;
+      store.mock.restore();
+      await hosts.failThenRenew(node);
+      await before.assertRetained();
+    }
+  );
+
+test(
+  'host shutdown ends every own write when the Store never answers one',
+  { timeout: 15_000 },
+  async (t) => {
+    const hosts = await retainedHosts(t);
+    const node = await hosts.start('node');
+    await hosts.createRoom(node, 'room');
+    await hosts.createActor(node, 'joins');
+    const { currentLifecycle: lifecycle } = node.host.locationOwner;
+    const actor = await node.app.get(nest.ZLINK_ACTOR_MANAGER).find('joins');
+    const write = hosts.provider.write.bind(hosts.provider);
+    const held = deferred();
+    t.mock.method(hosts.provider, 'write', (request, ...rest) => {
+      if (!request.mutations.some(({ key }) => key.value.includes('authority\0actor\0joins')))
+        return write(request, ...rest);
+      // The provider ignores the signal, as a Store of an application may.
+      held.resolve();
+      return new Promise(() => {});
+    });
+    await hosts.requestJoin(node, 'joins', 'room');
+    await held.promise;
+    // Closing waits for the Join write and has no signal of its own.
+    const closing = lifecycle.beginActorClosing(actor).then(
+      () => 'closed',
+      () => 'failed'
+    );
+    const { outcome } = await node.host.shutdown({ deadlineMs: 500 });
+    assert.equal(outcome, internal.ZLinkFrameworkTerminationOutcome.ForceStopped);
+    assert.equal(await closing, 'failed');
+  }
+);

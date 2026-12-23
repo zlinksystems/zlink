@@ -185,6 +185,7 @@ export interface ZLinkActorTransferRuntimeOptions {
   readonly primaryMeshNode: () => ZLinkBackendMeshNode;
   readonly notifyEntrySpotActorLeft: (actor: ZLinkActor, signal?: AbortSignal) => Promise<void>;
   readonly locationLifecycle: () => ZLinkLocationLifecycle | undefined;
+  readonly executionLoss?: ZLinkLocationLifecycle['executionLoss'];
   /** Resolves the authoritative Ready route for a target User/Instance Spot. */
   readonly spotRouteResolver?: () => ZLinkSpotRouteResolver | undefined;
   readonly actorHandoff: ZLinkActorHandoffCoordinator;
@@ -538,10 +539,12 @@ export class ZLinkActorTransferRuntime {
   ): ZLinkActorHandoffPrefixAdmission {
     // The seal-era ingress hold returns to the source queue on a precommit
     // abort. Rejection stays reserved for a source Actor whose dispatch is
-    // gone, because held packets then have no queue left to return to.
+    // gone or that this host lost while it moved (location runtime §5.1),
+    // because held packets then have no queue left to return to.
     const manager = this.options.spotManager();
-    if (manager === undefined) {
-      this.options.actorHandoff.cancel(actor.context.actorId);
+    const loss = this.options.executionLoss?.(actor);
+    if (manager === undefined || loss !== undefined) {
+      this.options.actorHandoff.cancel(actor.context.actorId, loss);
       return { terminal: Promise.resolve() };
     }
     return this.options.actorHandoff.admitCanceledPrefix(
@@ -687,7 +690,7 @@ export class ZLinkActorTransferRuntime {
             failures.push(error);
           }
           try {
-            state.endMove();
+            state.endMove(true);
           } catch (error) {
             failures.push(error);
           }

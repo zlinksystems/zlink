@@ -3143,8 +3143,9 @@ test('framework host retries recovery publication after the first owner lease pu
     };
 
     scenario.recover();
-    await waitForCondition(() => publicationAttempts >= 1
-      && !scenario.runtime[inspectRuntime]().ownerLeaseUsable);
+    await waitForCondition(() => publicationAttempts >= 1);
+    // Location runtime §5: only a settled rejection ends the lease use, and the next renewal retries.
+    assert.equal(scenario.runtime[inspectRuntime]().ownerLeaseUsable, true);
     await waitForCondition(async () =>
       (await scenario.store.listMeshNodes('play')).items.length === 1
     );

@@ -156,6 +156,7 @@ async function fixture({ reject = false, routePresent = false } = {}) {
         assert.equal(ready(), true);
         discard = callback;
       },
+      settleExecution() {},
       forgetExecution() {}
     }),
     primaryMeshNodeOrUndefined: () => statefulNode,

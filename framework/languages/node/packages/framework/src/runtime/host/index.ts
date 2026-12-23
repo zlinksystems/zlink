@@ -358,6 +358,8 @@ export class ZLinkFrameworkRuntimeHost
   private readonly diagnosticLease = () => this.telemetryLease;
   private readonly writeAuthority: ZLinkLocationLifecycle['writeAuthority'] = (...write) =>
     this.locationOwner.currentLifecycle?.writeAuthority(...write);
+  private readonly readBackAuthority: ZLinkLocationLifecycle['readBackAuthority'] = (...read) =>
+    this.locationOwner.currentLifecycle?.readBackAuthority(...read);
   private dispatchErrorReporters = new WeakMap<
     ZLinkDispatchErrorSink,
     ZLinkDispatchErrorReporter
@@ -833,6 +835,7 @@ export class ZLinkFrameworkRuntimeHost
       notifyEntrySpotActorLeft: (actor, signal) =>
         this.spotNodeRuntime?.notifyPrimaryEntrySpotActorLeft(actor, signal) ?? Promise.resolve(),
       locationLifecycle: () => this.locationOwner.currentLifecycle,
+      executionLoss: (actor) => this.locationOwner.currentLifecycle?.executionLoss(actor),
       spotRouteResolver: () => this.createLocationSpotRouteResolver(),
       actorHandoff: this.actorHandoff,
       authorityStore: () => this.locationOwner.currentStores?.locationStore,
@@ -939,8 +942,7 @@ export class ZLinkFrameworkRuntimeHost
       forgetSpotAuthority: (meshName, spotId) =>
         this.locationOwner.currentLifecycle?.forgetSpotAuthority(meshName, spotId),
       writeAuthority: this.writeAuthority,
-      readBackAuthority: (...read) =>
-        this.locationOwner.currentLifecycle?.readBackAuthority(...read),
+      readBackAuthority: this.readBackAuthority,
       observeActorAuthorityVersion: (actorId, storeVersion) =>
         this.actorClientLocationResolver?.observeActorAuthorityVersion(actorId, storeVersion),
       runtimeEventPublisher: this.runtimeEventPublisher,
@@ -1958,7 +1960,8 @@ export class ZLinkFrameworkRuntimeHost
     spotNodeRuntime: ZLinkSpotNodeRuntimeManager,
     channelRuntime: ZLinkChannelRuntimeManager
   ): void {
-    let recoveryOperation: Promise<void> | undefined;
+    // A failed recovery is repeated by the next renewal.
+    let recoveryOperation: Promise<void> | 'failed' | undefined;
     const handler: Parameters<ZLinkLocationRuntime['setOwnerLeaseRecoveryPublication']>[0] = (
       _renewal,
       wasOwnerLeaseUsable
@@ -1966,30 +1969,33 @@ export class ZLinkFrameworkRuntimeHost
       if (runtime.ownerLeaseUsable === false) return;
       if (
         wasOwnerLeaseUsable &&
+        recoveryOperation === undefined &&
         !runtime.ownerLeaseRecoveryRequired &&
         this.runtimeState !== ZLinkFrameworkRuntimeState.Preparing
       )
         return;
-      if (recoveryOperation !== undefined) return;
+      if (recoveryOperation instanceof Promise) return;
       recoveryOperation = this.resumeOwnerLeaseOwnedWork(runtime, spotNodeRuntime, channelRuntime)
-        .catch((error) => {
-          runtime.closeOwnerLeaseAdmission(error);
+        .catch(async (error) => {
           this.runtimeOrPreStartErrorSink.reportRuntimeTaskException('owner lease recovery', error);
-          if (error instanceof ZLinkMeshNodeDescriptorConflictException) {
-            this.setRuntimeState(ZLinkFrameworkRuntimeState.Error);
-            return Promise.resolve()
-              .then(() => this.shutdown())
-              .then(() => undefined)
-              .catch((cleanupError) => {
-                this.runtimeOrPreStartErrorSink.reportRuntimeTaskException(
-                  'owner lease recovery cleanup',
-                  cleanupError
-                );
-              });
+          // Only a settled rejection ends the owner's admission (Location runtime §5.1).
+          if (!(error instanceof ZLinkMeshNodeDescriptorConflictException))
+            return 'failed' as const;
+          runtime.closeOwnerLeaseAdmission(error);
+          this.setRuntimeState(ZLinkFrameworkRuntimeState.Error);
+          try {
+            // Observers see Error before the shutdown replaces it.
+            await Promise.resolve();
+            await this.shutdown();
+          } catch (cleanupError) {
+            this.runtimeOrPreStartErrorSink.reportRuntimeTaskException(
+              'owner lease recovery cleanup',
+              cleanupError
+            );
           }
         })
-        .finally(() => {
-          recoveryOperation = undefined;
+        .then((outcome) => {
+          recoveryOperation = outcome === 'failed' ? outcome : undefined;
         });
     };
     this.ownerLeaseRecoveryRuntime = runtime;
@@ -2187,6 +2193,7 @@ export class ZLinkFrameworkRuntimeHost
           owner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
           metrics: this.metrics,
           writeAuthority: this.writeAuthority,
+          readBackAuthority: this.readBackAuthority,
           onReady: (target, route, authority) => {
             activationNode.registerInstanceIntent(target.stableType, route);
             const activation = spotManager?.activations.activationForClose(

@@ -8,8 +8,9 @@ import type { ZLinkAuthorityStore } from './internal-store-contracts';
 
 /**
  * The authority writes of this host, one at a time per object. Each stored result is recorded
- * before the next write is submitted, because StoreVersion cannot order two replies. The same
- * place knows whether the Store may hold a write whose reply has not arrived.
+ * before the next write is submitted, because StoreVersion cannot order two replies. A write is
+ * pending until its call ends. One that failed or was canceled is no longer pending, although the
+ * Store may have applied it.
  */
 export class OwnAuthorityWrites {
   private readonly pending = new Map<string, Promise<void>>();
@@ -19,8 +20,9 @@ export class OwnAuthorityWrites {
     private readonly record: (key: ZLinkAuthorityKey, stored: ZLinkAuthoritySnapshot) => void
   ) {}
 
-  isPending(key: ZLinkAuthorityKey): boolean {
-    return this.pending.has(key.value);
+  /** Resolves when the pending write of this object ends. */
+  pendingReply(key: ZLinkAuthorityKey): Promise<void> | undefined {
+    return this.pending.get(key.value);
   }
 
   write(

@@ -372,6 +372,16 @@ export class ZLinkExecutionBarrier {
   private committedSeal?: ZLinkExecutionBarrierSeal;
   private captureExecutionPolicy?: () => ZLinkExecutionPolicy | undefined;
   private captureExecutionOwner?: () => object | undefined;
+  private reopened?: () => void;
+
+  /** `reopened` runs when the object can execute on this host again, before any waiting turn. */
+  onReopened(reopened: () => void): void {
+    this.reopened = reopened;
+  }
+
+  notifyReopened(): void {
+    this.reopened?.();
+  }
 
   setExecutionPolicy(
     capture: () => ZLinkExecutionPolicy | undefined,
@@ -497,6 +507,7 @@ export class ZLinkExecutionBarrier {
     this.currentSeal = undefined;
     for (const waiter of this.admissionWaiters) waiter.resolve(this.createClaim());
     this.admissionWaiters.length = 0;
+    this.notifyReopened();
     return true;
   }
 

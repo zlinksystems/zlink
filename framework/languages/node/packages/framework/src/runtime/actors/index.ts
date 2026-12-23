@@ -499,10 +499,12 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
   }
 
   publishRelocationActor(actorId: string): void {
-    if (!this.states.has(actorId)) {
+    const state = this.states.get(actorId);
+    if (state === undefined) {
       throw new Error(`Actor '${actorId}' relocation staging is missing.`);
     }
     this.relocationStaged.delete(actorId);
+    this.settleExecution(state);
   }
 
   async abortRelocationActor(actorId: string): Promise<void> {
@@ -621,6 +623,13 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
       encodeAuthorityKey('actor', state.actorId)
     );
     this.options.locationLifecycle?.bindActorExecution(state.actorId, actor);
+    this.settleExecution(state);
+  }
+
+  /** The Actor can run on this host from here: it was created, returned or relocated to it. */
+  private settleExecution(state: ZLinkActorRuntimeState): void {
+    if (state.actor !== undefined && state.isSteadyReady)
+      this.options.locationLifecycle?.settleExecution(state.actor);
   }
 
   private async disposeActorHandlers(state: ZLinkActorRuntimeState): Promise<void> {
@@ -1000,7 +1009,8 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         if (state.actor !== undefined)
           this.options.locationLifecycle?.discardExecution(state.actor);
       },
-      this.options.projectBoundSession
+      this.options.projectBoundSession,
+      () => this.settleExecution(state)
     );
     const remembered = this.actorMeshNames.get(actorId);
     if (remembered !== undefined) {

@@ -532,6 +532,7 @@ export class DefaultZLinkSpotManager {
           },
           encodeAuthorityKey('user_spot', String(activation.spotId))
         );
+        activation.executionBarrier.onReopened(() => lifecycle?.settleExecution(activation.spot));
         lifecycle?.bindSpotExecution(activation.meshName, activation.spotId, activation.spot);
         const published = this.activations.register(activation);
         this.scheduleIdleSweep();

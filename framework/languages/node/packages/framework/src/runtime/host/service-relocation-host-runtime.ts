@@ -6529,7 +6529,8 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
             : undefined
         );
       } catch (error) {
-        // The committed authority leaves with this owner; no local execution uses its record.
+        // No local execution uses this record. The stop of this host removes the committed authority
+        // while it still names the current owner token; otherwise its expired lease releases it.
         this.options.forgetSpotAuthority?.(this.meshName, hidden.activation.spotId);
         throw error;
       }

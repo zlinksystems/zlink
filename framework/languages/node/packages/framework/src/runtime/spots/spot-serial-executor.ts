@@ -138,6 +138,8 @@ export class ZLinkSpotSerialExecutor {
       if (this.preparation === preparation) {
         this.executionBarrier!.abort(preparation.seal);
         this.preparation = undefined;
+        // With a terminal, the preparation ends in a cleanup of this Spot.
+        if (terminal === undefined) this.executionBarrier!.notifyReopened();
       }
     }
   }

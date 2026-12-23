@@ -40,6 +40,8 @@ import type {
 import { routingIdsEqual } from '../routing-id';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
+import { sameAuthorityContent } from '../locations/lifecycle-runtime';
+import { isIndeterminateLocationStoreFailure } from '../locations/location-store-failure';
 import { putNewRelocationBlob, relocationBlobReference } from '../locations/relocation-blob';
 
 import {
@@ -72,6 +74,7 @@ export interface ZLinkInstanceActivationAuthorityOptions {
     authority: ZLinkAuthoritySnapshot
   ) => void;
   readonly writeAuthority?: ZLinkLocationLifecycle['writeAuthority'];
+  readonly readBackAuthority?: ZLinkLocationLifecycle['readBackAuthority'];
 }
 
 export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceActivationAuthority {
@@ -437,10 +440,10 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     if (recovery === undefined) return routeFromSnapshot(current, decoded.spotId);
     let completed = current;
     if (recovery.replayCursor < recovery.inboxSequence) {
-      const cursorStored = await this.writeOwnedAuthority(key, current.storeVersion, {
-        kind: 'put',
-        generationTransition: 'preserve',
-        payload: encodeServiceInstanceAuthorityPayload({
+      completed = await this.writeFirstTerminal(
+        key,
+        current,
+        encodeServiceInstanceAuthorityPayload({
           state: 'ready',
           stableType: decoded.stableType,
           spotId: decoded.spotId,
@@ -453,15 +456,9 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
             ...recovery,
             replayCursor: recovery.inboxSequence
           }
-        })
-      });
-      if (cursorStored.kind !== 'stored') {
-        throw new Error(
-          `Instance activation terminal completion record failed: ${cursorStored.kind}.`
-        );
-      }
-      const { kind: _, ...snapshot } = cursorStored;
-      completed = { kind: 'snapshot', ...snapshot };
+        }),
+        'terminal completion record'
+      );
     }
     const completedPayload = decodeServiceReadySpotAuthority(completed.payload);
     const completedRecovery = completedPayload?.activationRecovery;
@@ -472,10 +469,10 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     ) {
       throw new Error('Instance activation terminal completion was not durably recorded.');
     }
-    const stored = await this.writeOwnedAuthority(key, completed.storeVersion, {
-      kind: 'put',
-      generationTransition: 'preserve',
-      payload: encodeServiceInstanceAuthorityPayload({
+    const released = await this.writeFirstTerminal(
+      key,
+      completed,
+      encodeServiceInstanceAuthorityPayload({
         state: 'ready',
         stableType: completedPayload.stableType,
         spotId: completedPayload.spotId,
@@ -484,13 +481,38 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
         ownerMeshName: completedPayload.ownerMeshName,
         ownerNodeRid: completedPayload.ownerNodeRid,
         ownerNodeGeneration: completedPayload.ownerNodeGeneration
-      })
-    });
-    if (stored.kind !== 'stored') {
-      throw new Error(`Instance activation inbox release failed: ${stored.kind}.`);
-    }
+      }),
+      'inbox release'
+    );
     await this.deleteOrphan(relocationBlobReference(recovery.reference));
-    return routeFromSnapshot({ ...stored, kind: 'snapshot' });
+    return routeFromSnapshot(released);
+  }
+
+  /** Records the end of the first message. A lost reply is settled by what the Store holds (§10). */
+  private async writeFirstTerminal(
+    key: ZLinkAuthorityKey,
+    current: ZLinkAuthoritySnapshot,
+    payload: Uint8Array,
+    record: string
+  ): Promise<ZLinkAuthoritySnapshot> {
+    let result;
+    try {
+      result = await this.writeOwnedAuthority(key, current.storeVersion, {
+        kind: 'put',
+        generationTransition: 'preserve',
+        payload
+      });
+    } catch (error) {
+      if (!isIndeterminateLocationStoreFailure(error)) throw error;
+      const held = await (this.options.readBackAuthority?.(key) ??
+        this.options.store.readAuthority(key));
+      if (held.kind !== 'snapshot' || !sameAuthorityContent(held, { ...current, payload }))
+        throw error;
+      return held;
+    }
+    if (result.kind !== 'stored')
+      throw new Error(`Instance activation ${record} failed: ${result.kind}.`);
+    return { ...result, kind: 'snapshot' };
   }
 
   async abort(

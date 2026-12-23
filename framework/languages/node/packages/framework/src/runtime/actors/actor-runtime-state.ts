@@ -209,7 +209,8 @@ export class ZLinkActorRuntimeState {
     private readonly projectBoundSession?: (
       actor: ZLinkBackendActorRef,
       meshName: string | undefined
-    ) => ZLinkRemoteBoundSessionTarget | null | undefined
+    ) => ZLinkRemoteBoundSessionTarget | null | undefined,
+    private readonly onSettled?: () => void
   ) {
     if (isStructuralGuardEnabled()) {
       guardBoundSessionTargetWrites(this);
@@ -373,8 +374,10 @@ export class ZLinkActorRuntimeState {
     this.movingValue = true;
   }
 
-  endMove(): void {
+  /** Ends a move. `departed` tells that the Actor went to its target and leaves this host. */
+  endMove(departed = false): void {
     this.movingValue = false;
+    if (!departed) this.onSettled?.();
   }
 
   markLocationOwned(): void {

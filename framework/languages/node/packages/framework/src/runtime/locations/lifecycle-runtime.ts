@@ -71,9 +71,11 @@ export interface ZLinkDiscardedAuthorityStore {
 
 /**
  * `unconfirmed` leaves the decision to the next renewal; `relocating` leaves the object to a
- * relocation that has not settled (relocation flow §9).
+ * relocation that has not settled (relocation flow §9). `reply` ends with the own write that has to
+ * answer before the object can be decided.
  */
-export type ZLinkRecoveryOutcome = 'recovered' | 'lost' | 'unconfirmed' | 'relocating';
+export type ZLinkRecoveryOutcome =
+  'recovered' | 'lost' | 'unconfirmed' | 'relocating' | { readonly reply: Promise<void> };
 
 export interface ZLinkExecutionRecovery {
   readonly key: import('./internal-location-contracts').ZLinkAuthorityKey;
@@ -81,7 +83,7 @@ export interface ZLinkExecutionRecovery {
   readonly memberOf?: { readonly spotId: string; readonly objectGeneration: bigint };
   readonly incarnation: Pick<
     import('./internal-location-contracts').ZLinkAuthoritySnapshot,
-    'objectGeneration' | 'authorityOwnerGeneration'
+    'objectGeneration' | 'authorityOwnerGeneration' | 'ownerLeaseGeneration'
   >;
   cleanup(owner: ZLinkLocationOwnerToken, signal?: AbortSignal): Promise<boolean>;
   run(
@@ -102,6 +104,8 @@ export interface IZLinkLocationLifecycleRuntime {
   forgetExecution?(owner: object): void;
   discardExecution?(owner: object): void;
   discardSteadyExecution?(owner: object): boolean;
+  settleExecution?(owner: object): void;
+  executionLoss?(owner: object): Error | undefined;
   readonly ownerId: string;
   readonly currentOwnerToken?: ZLinkLocationOwnerToken;
   reclaimOwnerAuthorities?(publication?: Promise<void>, signal?: AbortSignal): Promise<void>;

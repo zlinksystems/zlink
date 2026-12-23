@@ -965,6 +965,8 @@ for (const provider of [false, true]) {
       assert.equal(s.actors.getState('b'), undefined);
       assert.equal(s.runtime.executionAllowed(s.a), false);
       source.endMove();
+      // Its Spot was discarded while it moved, so it follows when the move returns it.
+      assert.equal(s.actors.getState('a'), undefined);
       await Promise.all(s.tasks);
     });
   }

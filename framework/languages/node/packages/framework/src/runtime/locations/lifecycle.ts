@@ -115,6 +115,14 @@ export class ZLinkLocationLifecycle {
     this.runtime.discardExecution?.(owner);
   }
 
+  settleExecution(owner: object): void {
+    this.runtime.settleExecution?.(owner);
+  }
+
+  executionLoss(owner: object): Error | undefined {
+    return this.runtime.executionLoss?.(owner);
+  }
+
   dispose(): void {
     this.runtime.removeOwnershipLostHandler(this.ownershipLostHandler);
   }
@@ -281,7 +289,8 @@ export class ZLinkLocationLifecycle {
   /**
    * Writes an authority this host owns and records the stored result. Recovery compares its
    * content, and its exact version when it replaces an expired token (location runtime §5.1), so
-   * every write to a tracked object goes through here.
+   * the authority writes of this host go through here. The aggregate marker of a relocation is the
+   * exception: the Store sets and releases it for every participant at once.
    */
   writeAuthority(
     ...write: Parameters<ZLinkAuthorityStore['compareExchangeAuthority']>
@@ -348,15 +357,17 @@ export class ZLinkLocationLifecycle {
         if (isUnsettledRelocation(current, recorded)) return 'relocating';
         if (sameAuthorityContent(current, recorded)) {
           // An own write that replaced the record during this read left its own version. One that
-          // still waits for its reply will replace the version recorded here.
+          // is still pending replaces the version recorded here if its reply arrives.
           if (recorded === previous && current.storeVersion.value !== recorded.storeVersion.value)
             this.recordAuthorityWrite(key, current);
           return 'recovered';
         }
       }
       const version = current.kind === 'snapshot' ? current.storeVersion.value : undefined;
-      if (!first && recorded === previous && version === observedVersion)
-        return this.ownWrites(key)?.isPending(key) === true ? 'unconfirmed' : 'lost';
+      if (!first && recorded === previous && version === observedVersion) {
+        const reply = this.ownWrites(key)?.pendingReply(key);
+        return reply === undefined ? 'lost' : { reply };
+      }
       if (!canContinue()) return 'unconfirmed';
       observedVersion = version;
     }
@@ -406,8 +417,8 @@ export class ZLinkLocationLifecycle {
             return this.confirmRetainedAuthority(reference, key, fence, store, canSubmit, signal);
         }
         const current = await store.readAuthority(key, signal);
-        // Own writes are recorded when their reply arrives. One whose reply is still in flight or
-        // was lost has another version here, and token replacement requires the exact one.
+        // Token replacement requires the exact version. It is known once a pending own write has
+        // answered; an own write whose reply was lost left another version here.
         const recorded =
           submission?.storeVersion ?? this.trackedAuthority(reference)?.fence.storeVersion;
         const original =
@@ -416,6 +427,9 @@ export class ZLinkLocationLifecycle {
           current.storeVersion.value === recorded?.value &&
           current.ownerLeaseGeneration === fence.ownerLeaseGeneration;
         if (submission === undefined) {
+          const writes = this.ownWrites(key)!;
+          const reply = writes.pendingReply(key);
+          if (reply !== undefined) return canSubmit() ? { reply } : 'lost';
           if (!original) return 'lost';
           const payload =
             current.allocation.objectKind === 'actor'
@@ -425,7 +439,7 @@ export class ZLinkLocationLifecycle {
           submission = {
             storeVersion: current.storeVersion,
             owner,
-            operation: store.compareExchangeAuthority(
+            operation: writes.write(
               key,
               current.storeVersion,
               {
