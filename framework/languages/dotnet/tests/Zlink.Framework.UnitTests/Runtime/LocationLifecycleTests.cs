@@ -3,7 +3,7 @@ using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.UnitTests;
 
-public sealed class LocationLifecycleTests
+public sealed partial class LocationLifecycleTests
 {
     private const string MeshName = "play";
     private const string ActorType = "player";
@@ -1494,6 +1494,9 @@ public sealed class LocationLifecycleTests
             ValueTask<ZLinkAuthorityCompareExchangeResult?>
         >? BeforeRenew { get; set; }
 
+        /// <summary>Holds a read that the Store has already answered.</summary>
+        public Func<ZLinkAuthorityReadResult, ValueTask>? AfterRead { get; set; }
+
         public TaskCompletionSource? RenewGate { get; init; }
 
         public TaskCompletionSource? RemoveGate { get; init; }
@@ -1601,6 +1604,8 @@ public sealed class LocationLifecycleTests
         )
         {
             var result = await inner.ReadAuthorityAsync(key, cancellationToken);
+            if (AfterRead is { } afterRead)
+                await afterRead(result);
             return RejectNextRenew && result is ZLinkAuthorityReadResult.Found found
                 ? new ZLinkAuthorityReadResult.Found(
                     found.Snapshot with

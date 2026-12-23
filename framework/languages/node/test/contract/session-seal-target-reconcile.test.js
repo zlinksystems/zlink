@@ -20,7 +20,13 @@ const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/
 const { decodeServiceWireFields } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const readSessionSealed = (bytes) => wire.projectSessionRelocationSealed(decodeServiceWireFields([bytes]).value);
 
-async function fixture({ ready = false, target = 'target', absent = false, records = [] } = {}) {
+async function fixture({
+  ready = false,
+  target = 'target',
+  absent = false,
+  records = [],
+  previousLease
+} = {}) {
   const registration = framework.createFrameworkRegistration();
   const { host, relay } = createRelayHost({ registration });
   host.routeTransport.requestRawToSpot = async () => [
@@ -73,6 +79,7 @@ async function fixture({ ready = false, target = 'target', absent = false, recor
     },
     meshNode: () => node,
     currentOwner: () => ({ ownerId: 'session-owner-id', leaseGeneration: 8n }),
+    previousOwnerLeaseGeneration: () => previousLease,
     requestPeerReconcile(meshName, peerRid) {
       requests.push([meshName, peerRid]);
       requestSeen();
@@ -179,6 +186,25 @@ test('a fenced command 42 does not request target reconciliation', async () => {
       f.receive({ ...f.seal, session: { ...f.seal.session, sessionRid: 'wrong-session' } })
     );
     assert.deepEqual(f.requests, []);
+  } finally {
+    await f.close();
+  }
+});
+
+test('command 42 may carry the lease that the Session owner held right before its current one', async () => {
+  const f = await fixture({ previousLease: 5n });
+  const withLease = (sessionOwnerLeaseGeneration) => ({
+    ...f.seal,
+    session: { ...f.seal.session, sessionOwnerLeaseGeneration }
+  });
+  try {
+    // An older lease, and one between the two that this host never held.
+    for (const lease of [4n, 7n]) await assert.rejects(f.receive(withLease(lease)));
+    assert.deepEqual(f.requests, []);
+    const sealed = await f.receive(withLease(5n));
+    assert.equal(sealed.sealResult, 'sealed');
+    // The source validates the reply against the identity it sent.
+    assert.equal(sealed.session.sessionOwnerLeaseGeneration, 5n);
   } finally {
     await f.close();
   }

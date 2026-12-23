@@ -330,7 +330,7 @@ Instance Spot closes.
 
 Only the Instance intent of a Spot direct fluent call records the
 global [Spot ID](../../00-foundation/02-glossary.en.md#spot-id), stable type, and
-initial Mesh as a durable creation intent. If stable type is omitted,
+initial Mesh as a durable creation intent. If authority is Missing and stable type is omitted,
 it's auto-selected when the selected Mesh's serving descriptor has one
 distinct Instance type, and the caller specifies stable type when there
 are multiple types. A regular message with no marker only takes the

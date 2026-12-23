@@ -50,7 +50,8 @@ export interface ZLinkFrameworkRegistration {
   readonly maintenanceWave?: string;
   readonly messageSerializers: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly codecs: ZLinkCodecRegistration;
-  readonly requestTimeoutMs?: number;
+  /** Default request timeout; normalization alone supplies it when the options omit it. */
+  readonly requestTimeoutMs: number;
   readonly actorFactories: ReadonlyMap<string, Type>;
   readonly actorTransferTimeoutMs?: number;
   readonly messageFollowDurationMs: number;

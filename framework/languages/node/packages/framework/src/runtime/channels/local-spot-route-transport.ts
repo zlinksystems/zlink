@@ -7,7 +7,7 @@ import type { ZLinkLocalSpotRouteDispatcher } from './spot-route-dispatch-strate
 export class ZLinkLocalSpotRouteTransport {
   constructor(
     private readonly dispatcher: ZLinkLocalSpotRouteDispatcher | undefined,
-    private readonly defaultRequestTimeoutMs: number | undefined,
+    private readonly defaultRequestTimeoutMs: number,
     private readonly requests = new RequestRuntime()
   ) {}
 

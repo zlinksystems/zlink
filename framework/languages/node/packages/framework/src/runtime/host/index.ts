@@ -58,7 +58,6 @@ import {
   DEFAULT_ACTIVATION_CONCURRENCY_LIMIT,
   DEFAULT_HOST_CONTROL_TIMEOUT_MS
 } from '../../contracts/Configuration/InternalDefaults';
-import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
 import {
   ZLinkDispatchErrorSurface,
   ZLinkDispatchMessageKind,
@@ -220,7 +219,10 @@ import { ZLinkBoundSessionRelay, type ZLinkBoundSessionRelayOptions } from './bo
 import { ZLinkChannelRuntimeOptionsFactory } from './channel-runtime-options-factory';
 import { ZLinkEntryActorRuntimeService } from './entry-actor-runtime';
 import { HostCapacityStatusProjection } from './host-capacity-status';
-import { ZLinkInstanceActivationAuthority } from './instance-activation-authority';
+import {
+  ZLinkInstanceActivationAuthority,
+  deleteReleasedMessage
+} from './instance-activation-authority';
 import { ZLinkLocationRuntimeOwner } from './location-runtime-owner';
 import { MeshRouterResolver } from './mesh-router-resolver';
 import {
@@ -232,6 +234,7 @@ import {
 import { DefaultZLinkRouteMeshRuntimeOptions } from './route-mesh-runtime-options';
 import { rollbackRuntimeStart, stopRuntimeParts } from './runtime-shutdown';
 import {
+  publishOwnedSpotRoutes,
   ZLinkHostServiceRelocationRuntime,
   ZLinkRelocationStateIncompatibleError
 } from './service-relocation-host-runtime';
@@ -511,7 +514,7 @@ export class ZLinkFrameworkRuntimeHost
       meshNode: (meshName) => this.spotNodeRuntime?.meshNode(meshName),
       completions: (meshName) => this.spotNodeRuntime?.meshCompletionTable(meshName),
       codecs: { serializers: options.registration.messageSerializers },
-      defaultRequestTimeoutMs: options.registration.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+      defaultRequestTimeoutMs: options.registration.requestTimeoutMs,
       dispatchErrors: this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink)
     });
     this.locationOwner = new ZLinkLocationRuntimeOwner({
@@ -526,7 +529,17 @@ export class ZLinkFrameworkRuntimeHost
       observeActorAuthorityVersion: (actorId, storeVersion) =>
         this.actorClientLocationResolver?.observeActorAuthorityVersion(actorId, storeVersion),
       observeSpotAuthorityVersion: (spotId, storeVersion) =>
-        this.cachedLocationSpotRouteResolver?.observeAuthorityVersion?.(spotId, storeVersion)
+        this.cachedLocationSpotRouteResolver?.observeAuthorityVersion?.(spotId, storeVersion),
+      publishSpotRoute: (spotId, authority) =>
+        publishOwnedSpotRoutes(
+          this.spotNodeRuntime?.meshNode(authority.allocation.descriptor.meshName),
+          String(spotId),
+          authority
+        ),
+      deleteReleasedMessage: (key, released) => {
+        const store = this.locationOwner.currentStores?.locationStore;
+        if (store !== undefined) deleteReleasedMessage(store, this.relocationStore, key, released);
+      }
     });
     this.streamBindingRuntime = new ZLinkStreamBindingRuntime({
       diagnosticLease: this.diagnosticLease,
@@ -912,6 +925,8 @@ export class ZLinkFrameworkRuntimeHost
       locationStore: () => this.locationOwner.currentStores?.locationStore,
       shutdownSignal: () => this.executionState?.abortController.signal,
       currentOwner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
+      previousOwnerLeaseGeneration: () =>
+        this.locationOwner.currentRuntime?.previousOwnerLeaseGeneration,
       liveDescriptors: (meshName, signal) =>
         this.locationOwner.currentRuntime?.listLiveMeshNodes(meshName, signal) ??
         Promise.resolve([]),
@@ -2527,7 +2542,7 @@ export class ZLinkFrameworkRuntimeHost
       remoteDestroy: async (actor, signal) =>
         (await this.actorPlacement?.destroy(
           actor,
-          this.options.registration.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+          this.options.registration.requestTimeoutMs,
           async (meshName, fence) => {
             const node = this.spotNodeRuntime?.meshNode(meshName);
             if (node === undefined) {
@@ -3142,7 +3157,7 @@ export class ZLinkFrameworkRuntimeHost
         }
         return node.requestUserSpotClose(targetNodeRid, request, timeoutMs);
       },
-      defaultTimeoutMs: this.options.registration.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+      defaultTimeoutMs: this.options.registration.requestTimeoutMs,
       messageSerializers: this.options.registration.messageSerializers
     });
   }

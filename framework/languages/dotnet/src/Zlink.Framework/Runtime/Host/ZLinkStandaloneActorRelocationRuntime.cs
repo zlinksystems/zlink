@@ -186,6 +186,22 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         ZLinkSourceSettlement? settled = null;
         using var sourceStop = runtime.CreateSourceStopDeadline();
         var stopDeadline = sourceStop.Token;
+        //  A failure here happened before the cutover submission, so no target
+        //  commit can exist (the settlement owns every outcome after it).
+        void RequireSourceAuthority(ZLinkAuthorityReadResult current, bool requireStoreVersion)
+        {
+            if (
+                !ZLinkStandaloneActorRelocationPrecommitCoordinator.IsExactSourceAuthority(
+                    current,
+                    found.Snapshot,
+                    sourceAuthority,
+                    requireStoreVersion
+                )
+            )
+                throw DataLost(
+                    $"Actor '{actorState.ActorId}' authority changed to an unrelated owner during relocation."
+                );
+        }
         //  Returns every retained copy to the source and reopens it: a failure
         //  before the cutover submission or a confirmed source Preserve.
         async ValueTask RestoreSourceAsync()
@@ -407,7 +423,15 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 settled = settlement.Outcome;
                 var preserved = settlement.Outcome == ZLinkSourceSettlement.SourcePreserved;
                 if (preserved)
+                {
+                    await runtime
+                        .RecordAuthorityWriteAsync(
+                            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorState.ActorId),
+                            settlement.Snapshot!
+                        )
+                        .ConfigureAwait(false);
                     await RestoreSourceAsync().ConfigureAwait(false);
+                }
                 else
                 {
                     relocationMetric.CompleteSource(settlement.Outcome);
@@ -465,13 +489,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             {
                 if (!settlementStarted)
                 {
+                    var authorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(
+                        actorState.ActorId
+                    );
                     var authority = await authorityStore
-                        .ReadAuthorityAsync(
-                            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorState.ActorId),
-                            stopDeadline
-                        )
+                        .ReadAuthorityAsync(authorityKey, stopDeadline)
                         .ConfigureAwait(false);
-                    var restoredPrecommit = false;
                     if (
                         authority is ZLinkAuthorityReadResult.Found current
                         && ZLinkStandaloneActorRelocationPrecommitCoordinator.IsSourcePrecommit(
@@ -482,29 +505,24 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     {
                         var restored = await precommit
                             .AbortSourceAsync(
-                                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorState.ActorId),
+                                authorityKey,
                                 relocationId,
                                 stopDeadline,
                                 () => settled = ZLinkSourceSettlement.SourcePreserved
                             )
                             .ConfigureAwait(false);
-                        authority = new ZLinkAuthorityReadResult.Found(restored);
-                        restoredPrecommit = true;
-                    }
-                    if (
-                        !ZLinkStandaloneActorRelocationPrecommitCoordinator.IsExactSourceAuthority(
-                            authority,
-                            found.Snapshot,
-                            sourceAuthority,
-                            requireStoreVersion: !restoredPrecommit
-                        )
-                    )
-                        //  A failure here happened before the cutover submission,
-                        //  so no target commit can exist (the settlement owns every
-                        //  outcome after it).
-                        throw DataLost(
-                            $"Actor '{actorState.ActorId}' authority changed to an unrelated owner during relocation."
+                        RequireSourceAuthority(
+                            new ZLinkAuthorityReadResult.Found(restored),
+                            requireStoreVersion: false
                         );
+                        await runtime
+                            .RecordAuthorityWriteAsync(authorityKey, restored)
+                            .ConfigureAwait(false);
+                    }
+                    else
+                        // Nothing was written here. The Actor can still run before its capture, so
+                        // this read can be older than its own membership write.
+                        RequireSourceAuthority(authority, requireStoreVersion: true);
                     await RestoreSourceAsync().ConfigureAwait(false);
                 }
                 if (
@@ -2554,7 +2572,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 stage.TargetAuthority.NodeRid,
                 stage.TargetAuthority.NodeGeneration,
                 targetOwner
-            )
+            ),
+            runtime.LocationLifecycle
         );
         var durable = await progress
             .ReadAsync(stage.Envelope, targetOwner, cancellationToken)
@@ -2678,6 +2697,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                                 stage.ActorState,
                                 stage.TargetAuthority.MeshName,
                                 stage.Envelope.AggregateId.ToString("N"),
+                                found.Snapshot,
                                 cancellationToken
                             )
                             .ConfigureAwait(false);
@@ -4076,6 +4096,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                         actorState,
                         targetAuthority.MeshName,
                         handoffId,
+                        progress.Authority,
                         cancellationToken
                     ),
                 async () =>
@@ -4118,7 +4139,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                 targetAuthority.NodeRid,
                 targetAuthority.NodeGeneration,
                 targetOwner
-            )
+            ),
+            LocationLifecycle
         );
 
     private ZLinkLocationOwnerToken RequireStandaloneActorTargetOwner() =>
