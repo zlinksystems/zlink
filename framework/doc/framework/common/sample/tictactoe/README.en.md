@@ -302,7 +302,7 @@ After the game ends, each `LeaveGameMsg` starts cleanup for the player that sent
    the Entry Spot's `onJoinedActor`.
 4. The Entry Spot checks the Actor's destroy marker and calls `destroyActor` on the Entry Spot
    context.
-5. The runner verifies that the Room leave callback ran and Entry Spot destruction completed for
+5. The runner verifies that the Room leave callback ran and the destroy was accepted at the Entry Spot for
    each Actor.
 
 Completion of the `LeaveGameMsg` send doesn't include a destroy result. The client therefore
@@ -414,8 +414,9 @@ session without changing membership.
 After checking the state, the host and guest each send `LeaveGameMsg`. The Room Spot marks the Actor
 that sent the message and calls public leave. Once the Framework moves that Actor to the Entry Spot,
 the Entry Spot calls `destroyActor`. `LeaveGameMsg` is one-way, so client-side send completion alone
-doesn't prove destroy completion. For each Actor, the runner separately checks that the Room leave
-callback ran and destruction at the Entry Spot completed.
+doesn't prove that the destroy was accepted. For each Actor, the runner separately checks that the Room leave
+callback ran and the destroy was accepted at the Entry Spot. `destroyActor` returns once it is accepted and doesn't
+wait for the remaining cleanup ([Actor model §6.8](../../spec/server/03-spot-actor/04-actor-model.en.md#68-termination-and-destroy)).
 
 <iframe class="zlink-diagram" src="/common/diagrams/sample-tictactoe-disconnect-en.html" title="Disconnect and destroy" style="width:100%;border:0"></iframe>
 <p><a href="/common/diagrams/sample-tictactoe-disconnect-en.html" target="_blank">↗ View larger</a></p>

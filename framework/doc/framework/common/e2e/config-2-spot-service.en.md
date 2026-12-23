@@ -399,12 +399,13 @@ Priority: `P1`
 
 Destroy ends only the incarnation of the exact ActorRef.
 
-**Verification question:** Is the current-ref destroy true, a repeat false, and does the old ref
-after recreate become `InvalidOperation`?
+**Verification question:** Is the current-ref destroy true, a repeat after the cleanup ends false, and does
+the old ref after recreate become `InvalidOperation`?
 
 - Starting condition: The current ActorRef is saved.
-- Procedure: Destroy is called twice with the same ref, the same ActorId is recreated, then destroy is
-  called again with the old ref.
+- Procedure: Destroy is called with the ref. After `Find` no longer returns the Actor and the evidence of its
+  cleanup is complete, destroy is called again with the same ref. The same ActorId is recreated with
+  `GetOrCreate`, then destroy is called again with the old ref.
 - Verification: The results are true, false, `InvalidOperation` in order, and the recreated Actor
   processes requests.
 - Detailed behavior: verifies [Failover Policy §4.1](../spec/server/05-location-relocation/06-failure-failover-policy.en.md).

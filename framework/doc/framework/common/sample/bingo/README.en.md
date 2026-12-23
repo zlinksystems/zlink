@@ -716,7 +716,7 @@ That language's Bingo sample is considered complete once all of the following co
 - Logical Multicast publish success isn't interpreted as subscriber processing success — it's
   confirmed via observer notify.
 - Disconnect only starts binding cleanup and doesn't directly execute Actor destroy or room leave.
-- After the game ends, the result report, Entry Spot return, and Actor destroy complete in the
+- After the game ends, the result report, Entry Spot return, and acceptance of the Actor destroy happen in the
   defined order.
 - Every payload and ordering assertion in the client self-check passes.
 - The runner confirms readiness, Redis lifecycle, and both completion markers, and passes every

@@ -672,7 +672,7 @@ Log 대기는 `100 ms` 간격으로 최대 `300`회 확인한다. 이 예산은 
 - Player Actor binding, remote room join, room timer와 bound push가 public API로 구현되어 있다.
 - Logical Multicast publish 성공을 subscriber 처리 성공으로 해석하지 않고 observer notify로 확인한다.
 - Disconnect는 binding cleanup만 시작하며 Actor destroy나 room leave를 직접 실행하지 않는다.
-- Game 종료 뒤 result report, Entry Spot 복귀와 Actor destroy가 정해진 순서로 완료된다.
+- Game 종료 뒤 result report, Entry Spot 복귀와 Actor destroy의 확정이 정해진 순서로 일어난다.
 - Client self-check의 모든 payload와 ordering assertion이 통과한다.
 - Runner가 readiness, Redis lifecycle과 두 완료 marker를 확인하고, §10.1 표의 모든 행을
   문자열과 횟수까지 통과시킨다.

@@ -410,7 +410,8 @@ message OrderFailedEvent {
 
 A request/reply's timeout, cancellation, and route error are not turned into a success response. The
 common terminal result of `Send` and `Request` follows the [Framework Error Model](../../spec/server/00-foundation/07-framework-error-model.en.md),
-and the sample doesn't automatically resubmit a failed operation to a different owner.
+and the sample doesn't automatically resubmit a failed operation to a different owner, except for the one repeat of an
+order start in [§7.1](#71-order-start-and-success-processing).
 
 ### 6.3 State And Event Order
 
@@ -447,6 +448,14 @@ polling to confirm `Confirmed` or `Failed`.
 stream. `OrderWorkflowSpot` replays the stream to restore the aggregate, records the
 `OrderStartedEvent`, then updates the projection. It then records the next event according to the
 external module's result.
+
+**When the request that starts an order ends in `Unavailable` or `ShuttingDown`, `CommerceApi` requests once more.** This
+can happen when the chosen node has just finished draining, or when two `CommerceApi` processes start the same order at
+once and one of them loses. The Framework
+doesn't send this request to another node again; the application decides whether to. `CommerceApi` waits briefly (500 ms in
+this sample), requests once more with the same `OrderId` and `SourceCommandId`, and responds with that error if the second
+request fails too. Even if the first request did run, the Workflow doesn't record the same `SourceCommandId` again, so
+there is one order. It doesn't repeat a request for any other error or for any other message.
 
 ### 7.2 Inventory Failure And Payment Failure Compensation
 
@@ -512,6 +521,7 @@ same state.
 | `Ready` | A direct Spot request to the current owner | The current Ready owner processes it. |
 | `Ready` owner process failure | A request to the existing object | Ends in `Unavailable` — no new object is created on a different node. |
 | `Missing` after explicit `Close` completes | A new Instance intent command | Can create a new generation. |
+| `Missing`, but the chosen node has finished draining | The first command of a new order | The chosen node refuses. `CommerceApi` requests once more as in [§7.1](#71-order-start-and-success-processing). |
 | Planned relocation | An owner change for the existing object | Uses the same object and relocation contract, not treated as crash failover. |
 
 This table applies the scope of the [Failure/Failover Policy](../../spec/server/05-location-relocation/06-failure-failover-policy.en.md)
@@ -603,6 +613,8 @@ runner separately observes the event stream and external effects.
     and confirm neither an empty order nor an `OrderStartedEvent` is created.
 15. Confirm the caller configuration, message fields, and reservation contain no owner `NodeRid`,
     physical endpoint, or fixed-node selection.
+16. While one `OrderWorkflow` drains, keep starting new orders. Confirm every order starts and each has exactly one
+    `OrderStartedEvent`.
 
 The runner puts the inventory/payment seeds into `CommerceStateStore`. The success seed, the
 insufficient-inventory seed, and the payment-rejection seed use different test data, and a
