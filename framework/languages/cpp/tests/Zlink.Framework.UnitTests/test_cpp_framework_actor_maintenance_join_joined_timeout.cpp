@@ -6,12 +6,16 @@
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/stateful_object_lane_test_access.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/host/app_internal.hpp"
+#include "runtime/host/app_test_access.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_record_fields.hpp"
 #include "runtime/locations/location_repository.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
+#include "runtime/locations/spot_address_resolvers.hpp"
+#include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -35,6 +39,18 @@
 #include <tuple>
 #include <utility>
 #include <variant>
+
+namespace zlink::framework::detail
+{
+runtime::mesh_node_host_service_t *app_test_access_t::mesh_host (app_t &app)
+{
+    for (const auto &service : app._state->hosted_services) {
+        if (auto *mesh = dynamic_cast<runtime::mesh_node_host_service_t *> (service.get ()))
+            return mesh;
+    }
+    return nullptr;
+}
+} // namespace zlink::framework::detail
 
 // Spot-Actor membership §4: Accepted means the membership is committed. The commit takes the
 // operation from its registry, so exactly one side ends a Join: the deadline before the claim,
@@ -240,8 +256,8 @@ struct local_join_fixture_t
         return member ? member->current_spot_id : std::string{};
     }
 
-    // Lets the held Join and the host end. A stopped host may skip the completion callback, but
-    // it never reports a result that the commit did not decide.
+    // Lets the held Join and the host end. Either the commit's result arrived once, or the forced
+    // stop dropped it. A cancelled wait never becomes a result.
     void expect_commit_result_after_stop (bool committed)
     {
         gate->open ();
@@ -249,12 +265,14 @@ struct local_join_fixture_t
         if (host.thread.joinable ())
             host.thread.join ();
         std::lock_guard lock (evidence->mutex);
-        ASSERT_LE (evidence->completions.size (), earlier_completions + 1);
-        if (evidence->completions.size () > earlier_completions) {
-            EXPECT_EQ (
-              std::holds_alternative<fw::actor_join_accepted_t> (evidence->completions.back ()),
-              committed);
+        if (evidence->completions.size () == earlier_completions) {
+            EXPECT_TRUE (forced_stop) << "the Join reported no completion";
+            return;
         }
+        ASSERT_EQ (evidence->completions.size (), earlier_completions + 1);
+        EXPECT_EQ (
+          std::holds_alternative<fw::actor_join_accepted_t> (evidence->completions.back ()),
+          committed);
     }
 
     // Counts every later membership write and applies it.
@@ -361,6 +379,7 @@ struct local_join_fixture_t
         const auto terminal = stopping.result_for (settle_budget);
         ASSERT_TRUE (terminal && *terminal) << "shutdown did not return";
         EXPECT_NE (terminal->value ().outcome, fw::termination_outcome_t::stopped);
+        forced_stop = true;
     }
 
     const path_t path;
@@ -379,6 +398,7 @@ struct local_join_fixture_t
     std::shared_ptr<fw::runtime::host::mesh_node_t> native;
     std::size_t earlier_completions = 0;
     bool started = false;
+    bool forced_stop = false;
 };
 
 std::string path_name (path_t path)
@@ -490,6 +510,109 @@ TEST_P (LocalJoinCommit, DeadlineBeforeSubmissionReportsFailure)
     join.expect_actor_continues (false);
     join.expect_stopped ();
     join.expect_one_completion (fw::framework_error_kind_t::deadline_exceeded);
+}
+
+// The lookup of the target Spot is still held when the Join deadline passes.
+TEST (ActorMaintenanceJoin, LocalJoinDeadlineDuringTheTargetLookupReportsFailure)
+{
+    local_join_fixture_t join (path_t::user_spot, short_deadline);
+    ASSERT_TRUE (join.started);
+    join.services->get_required<fw::runtime::spot_address_resolver_t> ().invalidate_spot_address (
+      local_spot);
+    join.store->after_next_read (std::string ("authority\0spot\0", 15) + local_spot,
+                                 [&join] () -> fw::task_t<void> {
+                                     join.enter_gate ();
+                                     co_await join.gate->release.task ();
+                                 });
+    join.send_move (join.target ());
+    ASSERT_TRUE (join.gate->reached ());
+    join.expect_one_completion (fw::framework_error_kind_t::deadline_exceeded);
+    join.gate->open ();
+    if (HasFatalFailure ())
+        return;
+    join.expect_actor_continues (false);
+    join.expect_stopped ();
+    join.expect_one_completion (fw::framework_error_kind_t::deadline_exceeded);
+}
+
+// A forced stop cancels the source's waits before the node is stopping. Here that happens while
+// the Join is being submitted.
+TEST_P (LocalJoinCommit, CancelledWaitIsNotTheJoinResult)
+{
+    using access_t = fw::runtime::host::public_host_runtime_test_access_t;
+    local_join_fixture_t join (GetParam (), distant_deadline);
+    ASSERT_TRUE (join.started);
+    std::promise<void> dispatch;
+    std::promise<void> deferred;
+    auto deferred_at = deferred.get_future ();
+    join.evidence->after_move_deferred = [&] {
+        dispatch = access_t::hold_dispatch (*join.native);
+        deferred.set_value ();
+    };
+    join.send_move (join.target ());
+    ASSERT_EQ (deferred_at.wait_for (settle_budget), std::future_status::ready);
+    const bool registered =
+      eventually ([&] { return join.native->transport ().pending_operation_count () == 1; });
+    fw::detail::spot_node_runtime_t (join.state).cancel_dispatch_waits ();
+    EXPECT_FALSE (join.state->stopping.load ());
+    dispatch.set_value ();
+    ASSERT_TRUE (registered);
+    EXPECT_TRUE (
+      eventually ([&] { return join.native->transport ().pending_operation_count () == 0; }))
+      << "the submitted Join did not end";
+    // A result of the cancelled wait would reach the callback before the move closes.
+    (void) eventually ([&] { return join.move_closed (); });
+    std::lock_guard lock (join.evidence->mutex);
+    ASSERT_LE (join.evidence->completions.size (), join.earlier_completions + 1);
+    if (join.evidence->completions.size () > join.earlier_completions) {
+        const auto *failed =
+          std::get_if<fw::actor_join_failed_t> (&join.evidence->completions.back ());
+        EXPECT_TRUE (!failed || failed->error_kind != fw::framework_error_kind_t::shutting_down)
+          << "the cancelled wait was reported as the Join result";
+    }
+}
+
+// The bound Session lookup fails before the Join is registered.
+TEST_P (LocalJoinCommit, SessionLookupFailureIsTheJoinResult)
+{
+    local_join_fixture_t join (GetParam (), distant_deadline);
+    ASSERT_TRUE (join.started);
+    auto *mesh_host = fw::detail::app_test_access_t::mesh_host (join.host.app);
+    ASSERT_NE (mesh_host, nullptr);
+    const auto mesh = mesh_host->nodes ().front ();
+    const auto generation =
+      join.state->lane.run ([&] { return join.state->actor_generations.at (join.move_key); })
+        .get ();
+    const auto actor = fw::detail::actor_ref_access_t::make (
+      fw::node_rid_t::from_string (first_rid), actor_type, actor_id, generation);
+    const auto lookup =
+      fw::result_t<std::optional<fw::detail::actor_bound_session_route_t>>::failure (
+        fw::framework_error_kind_t::unavailable, "Session lookup failed");
+    const auto deadline = std::chrono::steady_clock::now () + distant_deadline;
+    if (join.path == path_t::user_spot) {
+        const std::shared_ptr<fw::runtime::spot_address_resolver_t> resolver (
+          std::shared_ptr<void>{},
+          &join.services->get_required<fw::runtime::spot_address_resolver_t> ());
+        EXPECT_FALSE (mesh
+                        ->join_application_actor_to_spot (actor, fw::spot_id_t (local_spot),
+                                                          resolver, zlink::message_t{}, deadline,
+                                                          lookup)
+                        .result ());
+    } else {
+        fw::mesh_node_descriptor_t target;
+        target.rid = join.native->status ().routing_id ();
+        EXPECT_FALSE (mesh
+                        ->join_application_actor_to_entry_spot (
+                          actor, fw::result_t<fw::mesh_node_descriptor_t>::success (target),
+                          zlink::message_t{}, deadline, true, lookup)
+                        .result ());
+    }
+    join.expect_one_completion (fw::framework_error_kind_t::unavailable);
+    if (HasFatalFailure ())
+        return;
+    join.expect_actor_continues (false);
+    join.expect_stopped ();
+    join.expect_one_completion (fw::framework_error_kind_t::unavailable);
 }
 
 TEST_P (LocalJoinCommit, DeadlineAfterTheClaimStopsAnUnwrittenCommit)

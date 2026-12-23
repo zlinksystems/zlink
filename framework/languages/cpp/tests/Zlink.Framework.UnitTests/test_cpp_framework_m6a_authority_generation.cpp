@@ -218,7 +218,7 @@ void verify_authority_generation_request (std::string_view path, bool invalidate
                              remote.node_routing_id, "source-spot",
                              protocol::spot_route_fence_t{"spot", 1, remote.node_routing_id,
                                                           remote.lifecycle_generation, 1, 1},
-                             payload, 2s, callback)
+                             payload, std::chrono::steady_clock::now () + 2s, callback)
                          : source.request_to_actor (
                              remote.node_routing_id, std::nullopt,
                              protocol::actor_route_fence_t{"actor", 1, remote.node_routing_id,

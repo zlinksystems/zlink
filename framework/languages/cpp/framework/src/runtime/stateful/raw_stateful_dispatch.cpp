@@ -13,6 +13,7 @@
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/execution/task_result.hpp"
+#include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "service_wire_validator.generated.hpp"
 
@@ -731,8 +732,8 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
         if (application.reply_route_id.has_value ())
             sent = co_await _transport->request_to_spot (
               target_routing_id, application.source_spot_id.value_or (""), target,
-              *application.application, window, std::move (complete), application.operation,
-              std::nullopt, hop);
+              *application.application, messaging::capture_request_deadline (window),
+              std::move (complete), application.operation, std::nullopt, hop);
         else
             sent = co_await _transport->send_to_spot (
               target_routing_id, application.source_spot_id.value_or (""), target,

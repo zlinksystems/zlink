@@ -72,11 +72,11 @@ namespace zlink::framework
 namespace
 {
 using detail::actor_request_dedup_prefix;
+using detail::await_joined_callback;
 using detail::deactivate_actor_location;
 using detail::decrement_actor_count_unlocked;
 using detail::erase_actor_route_unlocked;
 using detail::release_actor_location_async;
-using detail::report_actor_join_failure;
 using detail::report_spot_dispatch_trace;
 using detail::spot_generation;
 
@@ -793,21 +793,19 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
             .get ();
         if (joined_plan.callback) {
             // The membership is committed: a callback failure is only reported.
-            std::optional<result_t<void>> joined;
-            try {
-                co_await plan.entry_state->run_serial_task (
-                  "spot-lifecycle-join",
-                  [joined_plan, actor_instance = plan.actor_instance, actor] {
-                      return joined_plan.callback (joined_plan.spot_instance.get (),
-                                                   actor_instance ? actor_instance.get () : actor);
-                  });
+            const bool ended = co_await await_joined_callback (
+              node, location_plan.committed, plan.entry_state->spot_id, key,
+              plan.entry_state->run_serial_task (
+                "spot-lifecycle-join", [joined_plan, actor_instance = plan.actor_instance, actor] {
+                    return joined_plan.callback (joined_plan.spot_instance.get (),
+                                                 actor_instance ? actor_instance.get () : actor);
+                }));
+            if (!ended) {
+                submit_source_leave ();
+                co_return result_t<actor_ref_t>::failure (
+                  framework_error_kind_t::shutting_down,
+                  "OnJoinedActor wait was cancelled during Actor leave");
             }
-            catch (...) {
-                joined.emplace (detail::current_exception_result<void> ());
-            }
-            if (joined)
-                report_actor_join_failure (node, location_plan.committed, plan.entry_state->spot_id,
-                                           key, *joined);
         }
         submit_source_leave ();
         co_return result_t<actor_ref_t>::success (location_plan.committed);

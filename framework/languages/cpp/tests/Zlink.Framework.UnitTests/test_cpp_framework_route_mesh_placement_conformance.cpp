@@ -1090,8 +1090,7 @@ bool concurrent_actor_handle_lookup (const nlohmann::json &lease)
         const auto submitted = mesh
                                  ->submit_application_actor_entry_spot_join (
                                    missing, node, zlink::message_t{},
-                                   std::chrono::steady_clock::now () + operation_timeout, operation,
-                                   [] (fw::result_t<fw::detail::actor_join_reply_t>) {})
+                                   std::chrono::steady_clock::now () + operation_timeout, operation)
                                  .result ()
                                  .value ();
         rejected_missing =

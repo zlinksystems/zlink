@@ -6,6 +6,7 @@
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 
 #include "runtime/mesh/raw_mesh_node_internal.hpp"
@@ -153,14 +154,6 @@ std::string trace_owner_key (const void *owner)
     std::ostringstream stream;
     stream << std::hex << reinterpret_cast<std::uintptr_t> (owner);
     return stream.str ();
-}
-
-foundation::operation_registry_t::clock_t::time_point
-capture_request_deadline (std::chrono::milliseconds timeout)
-{
-    if (timeout <= std::chrono::milliseconds::zero ())
-        throw std::invalid_argument ("raw mesh request timeout must be positive");
-    return foundation::operation_registry_t::clock_t::now () + timeout;
 }
 
 // Binding completion delivers the registered operation's terminal envelope.
@@ -742,7 +735,7 @@ raw_mesh_node_owner_t::request_to_node (std::span<const std::uint8_t> target_rou
                                         std::optional<std::uint64_t> correlation,
                                         std::shared_ptr<task_completion_source_t<void>> admitted)
 try {
-    const auto deadline = capture_request_deadline (timeout);
+    const auto deadline = messaging::capture_request_deadline (timeout);
     return request_with_header (
       target_routing_id,
       [&application_payload] (std::uint64_t correlation, std::size_t payload_size) {
@@ -776,7 +769,7 @@ void raw_mesh_node_owner_t::submit_node_request (
   foundation::operation_registry_t::callback_t &&callback,
   std::shared_ptr<task_completion_source_t<void>> admitted)
 {
-    const auto deadline = capture_request_deadline (timeout);
+    const auto deadline = messaging::capture_request_deadline (timeout);
     auto source = start_request_with_header (
       target_routing_id,
       [&application_payload] (std::uint64_t correlation, std::size_t payload_size) {
@@ -799,7 +792,7 @@ task_t<bool> raw_mesh_node_owner_t::request_to_channel (
   foundation::operation_registry_t::callback_t callback,
   std::optional<std::uint64_t> correlation)
 {
-    const auto deadline = capture_request_deadline (timeout);
+    const auto deadline = messaging::capture_request_deadline (timeout);
     mesh_request_metric_t request_metric (_request_metrics, mesh_request_surface_t::channel);
     auto selected = _topology.select (channel_name);
     if (!selected) {
@@ -1845,18 +1838,17 @@ raw_mesh_node_owner_t::send_to_spot_result (const std::vector<std::uint8_t> &tar
       std::move (application_payload), {}, false, target.target_node_generation);
 }
 
-task_t<bool>
-raw_mesh_node_owner_t::request_to_spot (const std::vector<std::uint8_t> &target_routing_id,
-                                        const std::string &source_spot_id,
-                                        const protocol::spot_route_fence_t &target,
-                                        const protocol::application_payload_t &application_payload,
-                                        std::chrono::milliseconds timeout,
-                                        foundation::operation_registry_t::callback_t callback,
-                                        std::optional<protocol::wire_operation_id_t> operation,
-                                        std::optional<std::uint64_t> correlation,
-                                        std::uint8_t message_follow_hop_count)
+task_t<bool> raw_mesh_node_owner_t::request_to_spot (
+  const std::vector<std::uint8_t> &target_routing_id,
+  const std::string &source_spot_id,
+  const protocol::spot_route_fence_t &target,
+  const protocol::application_payload_t &application_payload,
+  foundation::operation_registry_t::clock_t::time_point deadline,
+  foundation::operation_registry_t::callback_t callback,
+  std::optional<protocol::wire_operation_id_t> operation,
+  std::optional<std::uint64_t> correlation,
+  std::uint8_t message_follow_hop_count)
 {
-    const auto deadline = capture_request_deadline (timeout);
     const auto local = _topology.local_descriptor ();
     co_return co_await request_with_header (
       target_routing_id,
@@ -1931,7 +1923,7 @@ task_t<bool> raw_mesh_node_owner_t::request_to_actor (
   std::optional<foundation::operation_registry_t::clock_t::time_point> original_deadline)
 {
     const auto deadline =
-      original_deadline ? *original_deadline : capture_request_deadline (timeout);
+      original_deadline ? *original_deadline : messaging::capture_request_deadline (timeout);
     const auto local = _topology.local_descriptor ();
     return request_with_header (
       target_routing_id,
@@ -1960,7 +1952,7 @@ task_t<bool> raw_mesh_node_owner_t::request_user_spot_create (
   std::chrono::milliseconds timeout,
   foundation::operation_registry_t::callback_t callback)
 {
-    const auto deadline = capture_request_deadline (timeout);
+    const auto deadline = messaging::capture_request_deadline (timeout);
     const auto local = _topology.local_descriptor ();
     if (request.source_node_routing_id != local.node_routing_id
         || request.source_node_generation != local.lifecycle_generation
@@ -2087,7 +2079,7 @@ raw_mesh_node_owner_t::request_bound_session_close (protocol::bound_session_clos
                                                     std::chrono::milliseconds timeout,
                                                     infrastructure_submit_t submit)
 {
-    const auto deadline = capture_request_deadline (timeout);
+    const auto deadline = messaging::capture_request_deadline (timeout);
     const auto target = record.session.session_owner_node_routing_id;
     auto completion = std::make_shared<task_completion_source_t<void>> ();
     const auto submitted = co_await request_infrastructure (
@@ -2158,7 +2150,7 @@ raw_mesh_node_owner_t::request_actor_create (std::vector<std::uint8_t> target_ro
                                              std::chrono::milliseconds timeout,
                                              foundation::operation_registry_t::callback_t callback)
 {
-    const auto deadline = capture_request_deadline (timeout);
+    const auto deadline = messaging::capture_request_deadline (timeout);
     const auto local = _topology.local_descriptor ();
     if (request.source_node_routing_id != local.node_routing_id
         || request.source_node_generation != local.lifecycle_generation

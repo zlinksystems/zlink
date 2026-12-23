@@ -117,8 +117,6 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
     }
     // Initial Entry membership belongs to creation, without an Actor
     // Join completion callback (membership §2).
-    auto joining =
-      std::make_shared<task_completion_source_t<zlink::framework::detail::actor_join_reply_t>> ();
     host::pending_operation_t join_operation;
     // Never negative: the deadline can pass between the check above and this line.
     const auto remaining = std::max (std::chrono::milliseconds::zero (),
@@ -127,10 +125,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
     auto submitted = co_await await_result (node->submit_application_actor_entry_spot_join (
       created.value (), node_rid_t::from_string (target.rid.to_string ()),
       zlink::message_t::from (*request),
-      std::chrono::steady_clock::now () + std::min (timeout, remaining), join_operation,
-      [joining] (result_t<zlink::framework::detail::actor_join_reply_t> reply) {
-          joining->complete (std::move (reply));
-      }));
+      std::chrono::steady_clock::now () + std::min (timeout, remaining), join_operation));
     if (!submitted || !submitted.value ()) {
         const auto failure = submitted ? submitted.value ().exception () : submitted.exception ();
         const auto interrupted =
@@ -146,7 +141,7 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
           submitted.value (), "Initial Entry membership was not submitted");
     }
     auto creation = complete_local_actor_creation (
-      joining->task (), target, created.value (), std::move (actor_id), std::move (stable_type),
+      node, join_operation, target, created.value (), std::move (actor_id), std::move (stable_type),
       reserve_key, fence, operation, operation_deadline);
     auto published = std::make_shared<task_completion_source_t<actor_create_result_t>> ();
     auto terminal = published->task ();

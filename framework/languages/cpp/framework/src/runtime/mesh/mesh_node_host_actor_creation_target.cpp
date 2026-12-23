@@ -231,14 +231,11 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
         co_return;
     }
 
-    auto joining = std::make_shared<task_completion_source_t<detail::actor_join_reply_t>> ();
     host::pending_operation_t join_operation;
     const auto join_deadline = messaging::request_deadline_from_unix_ms (request.deadline_unix_ms);
     const auto submitted = co_await await_result (node->submit_application_actor_entry_spot_join (
       *actor, fence.target.node_rid, zlink::message_t::from (*creation_bytes), join_deadline,
-      join_operation, [joining] (result_t<detail::actor_join_reply_t> result) {
-          joining->complete (std::move (result));
-      }));
+      join_operation));
     if (!submitted || !submitted.value ()) {
         const auto error = submitted ? submitted.value ().exception () : submitted.exception ();
         if (const auto interrupted = creation_interruption (deadline, error))
@@ -247,7 +244,9 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
             co_await abort (error);
         co_return;
     }
-    const auto joined = co_await observe_until (joining->task (), join_deadline);
+    const auto ended =
+      co_await observe_until (node->await_completion (join_operation), join_deadline);
+    const auto joined = node->actor_join_reply_from_completion (ended, *actor);
     if (const auto interrupted = creation_interruption (deadline, joined.exception ())) {
         co_await abort (*interrupted);
         co_return;

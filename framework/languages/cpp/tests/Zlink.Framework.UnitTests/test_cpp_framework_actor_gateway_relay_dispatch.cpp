@@ -2,11 +2,13 @@
 
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "../support/session_disconnect_probe_spot.hpp"
+#include "../support/telemetry_observation.hpp"
 #include "../support/request_admission_fixture.hpp"
 #include "../support/actor_gateway_cases.hpp"
 #include "../support/actor_gateway_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
@@ -27,6 +29,7 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <typeindex>
@@ -567,5 +570,126 @@ int actor_request_completion_keeps_dedup_state_owned_after_runtime_wrapper_unwin
       disconnected_result && disconnected_started.load (std::memory_order_acquire) ? 0 : 6;
     zlink::framework::detail::spot_node_runtime_t (node).release_native_handles ();
     return passed;
+}
+
+// A relayed message brings an Actor into the Entry Spot. A failed OnJoinedActor is reported and
+// the message is dispatched; while a cancelled wait leaves OnJoinedActor running, it is not.
+int relay_into_entry_spot_waits_for_joined_callback (bool cancelled)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+    namespace runtime = zlink::framework::runtime;
+    constexpr auto settle_budget = std::chrono::seconds (15);
+
+    serializer_registry_t serializers;
+    auto node = zlink::framework::test::runtime_failure_fixture<
+      zlink::framework::detail::spot_node_builder_state_t> ("relay-entry-node");
+    node->worker_executor = std::make_shared<runtime::offload_executor_t> (2, "relay-entry");
+    node->channel_runtime =
+      zlink::framework::test::runtime_failure_fixture<channel_runtime_state_t> ();
+    node->channel_runtime->serializers = &serializers;
+    const auto reported = std::make_shared<std::atomic_int> (0);
+    dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+      node->dispatch, [reported] (const message_dispatch_error_event_t &event) {
+          if (event.packet_name == "JoinSpot" && event.actor_id == "relayed-player")
+              reported->fetch_add (1, std::memory_order_acq_rel);
+      });
+
+    auto spot = std::make_shared<spot_context_state_t> ();
+    spot->node = node;
+    spot->node_rid = node_rid_t::from_string ("relay-entry-node");
+    spot->spot_id = spot_id_t ("relay-entry-spot");
+    spot->spot_name = "relay-entry";
+    spot->spot_instance = std::make_shared<int> (1);
+    spot->channel_runtime =
+      zlink::framework::test::runtime_failure_fixture<channel_runtime_state_t> ();
+    spot->channel_runtime->serializers = &serializers;
+    spot->serial_executor = node->worker_executor;
+    spot->execution_mode = user_spot_execution_mode_t::spot_wide;
+    spot->lifecycle_domain = spot_lifecycle_domain_t::entry ();
+    spot->serial_queue = std::make_shared<runtime::serial_execution_queue_t> (
+      *node->worker_executor, runtime::serial_execution_queue_options_t{},
+      runtime::serial_execution_queue_t::error_handler_t{},
+      runtime::serial_lane_policy_t::entry_spot ());
+    node->spot_contexts_by_id.emplace (spot->spot_id, spot_context_access_t::create (spot));
+    node->spot_ids_by_name.emplace (spot->spot_name, spot->spot_id);
+    node->snapshot.entry_spot_name = spot->spot_name;
+
+    const auto entered = std::make_shared<task_completion_source_t<void>> ();
+    const auto joined = std::make_shared<task_completion_source_t<void>> ();
+    spot_actor_admission_callbacks_t admission;
+    admission.on_actor_joined = [entered, joined] (void *, void *) {
+        entered->complete (result_t<void>::success ());
+        return joined->task ();
+    };
+    spot->actor_admissions.emplace (std::type_index (typeid (int)), std::move (admission));
+
+    spot_node_builder_state_t::actor_factory_registration_t factory;
+    factory.actor_type = std::type_index (typeid (int));
+    factory.create_instance = [] (std::string) { return std::make_shared<int> (7); };
+    factory.configure_instance = [] (void *, const actor_ref_t &, void *) {};
+    node->actor_factories.emplace ("player", std::move (factory));
+
+    const auto handled = std::make_shared<std::atomic_int> (0);
+    spot->handlers.push_back (
+      spot_handler_descriptor_t{spot_handler_kind_t::actor_request, "JoinGameMsg", "",
+                                std::type_index (typeid (int)), std::type_index (typeid (void)),
+                                std::type_index (typeid (int)), std::type_index (typeid (void))});
+    spot->handler_invokers.push_back (
+      [handled] (void *, void *, service_provider_t &, serializer_registry_t &,
+                 const zlink::message_t &,
+                 const spot_inbound_message_t &) -> task_t<zlink::message_t> {
+          handled->fetch_add (1, std::memory_order_acq_rel);
+          return task_t<zlink::message_t> (
+            result_t<zlink::message_t>::success (zlink::message_t{}));
+      });
+
+    service_collection_t services;
+    services.add_singleton<actor_gateway_runtime_t> ();
+    auto provider = services.build_provider ();
+    auto &gateway = provider.get_required<actor_gateway_runtime_t> ();
+    const auto actor = test_actor_ref ("relay-entry-node", "player", "relayed-player", 1);
+    const auto message = zlink::message_t::from ("join");
+    spot_node_runtime_t spots (node);
+    std::stop_source wait_owner;
+    auto relayed = [&] {
+        auto context = capture_ambient_context ();
+        context.wait_owner = wait_owner.get_token ();
+        const auto ambient = enter_ambient_context (context, false);
+        return spots.relay_actor_packet (actor, gateway.actor_context (actor),
+                                         stream_message_kind_t::request, "JoinGameMsg", message,
+                                         provider, serializers);
+    }();
+    const auto fail_joined = [&] {
+        joined->complete (result_t<void>::failure (framework_error_kind_t::internal_failure,
+                                                   "OnJoinedActor failed"));
+    };
+    int outcome = 0;
+    if (const auto started = entered->task ().result_for (settle_budget); !started || !*started)
+        outcome = 1;
+    else if (relayed.await_ready () || handled->load (std::memory_order_acquire) != 0)
+        outcome = 2;
+    if (cancelled) {
+        wait_owner.request_stop ();
+        const auto stopped = relayed.result_for (settle_budget);
+        if (outcome == 0
+            && (!stopped || *stopped
+                || stopped->error_kind () != framework_error_kind_t::shutting_down))
+            outcome = 3;
+        if (outcome == 0 && handled->load (std::memory_order_acquire) != 0)
+            outcome = 4;
+    }
+    fail_joined ();
+    const bool dispatched = static_cast<bool> (relayed.result ());
+    drain_spot_node_executors (*node);
+    test::acknowledge_delivery ();
+    if (outcome == 0 && dispatched == cancelled)
+        outcome = 5;
+    if (outcome == 0 && handled->load (std::memory_order_acquire) != (cancelled ? 0 : 1))
+        outcome = 6;
+    if (outcome == 0 && reported->load (std::memory_order_acquire) != (cancelled ? 0 : 1))
+        outcome = 7;
+    spots.release_native_handles ();
+    return outcome;
 }
 } // namespace zlink::framework::test::actor_gateway

@@ -111,6 +111,9 @@ test('3.1 Server receive loop and Client monitor dispatch survive throwing monit
         setRoutingId() {},
         connect() {},
         disconnect() {},
+        connectionAttemptsSnapshot: () => [
+          { endpoint: 'tcp://10.0.0.1:9401', state: zlink.ConnectionAttemptState.Connected }
+        ],
         recv() { return undefined; },
         async dispose() {}
       })
@@ -247,6 +250,7 @@ test('3.3 Status snapshot query never swallows state-change notifications for ac
   });
   let pendingMonitorEvent;
   let onMonitorEvent;
+  let attemptState = zlink.ConnectionAttemptState.Connecting;
   const sockets = new internal.ZLinkChannelSocketRegistry(
     registration,
     {
@@ -261,6 +265,9 @@ test('3.3 Status snapshot query never swallows state-change notifications for ac
         setRoutingId() {},
         connect() {},
         disconnect() {},
+        connectionAttemptsSnapshot: () => [
+          { endpoint: 'tcp://10.0.0.1:9401', state: attemptState }
+        ],
         recv() { return undefined; },
         async dispose() {}
       })
@@ -303,6 +310,7 @@ test('3.3 Status snapshot query never swallows state-change notifications for ac
   assert.equal(initial.readyTargetCount, 0);
 
   // Queue a monitor event that has not been drained yet, then call snapshot() directly!
+  attemptState = zlink.ConnectionAttemptState.Connected;
   pendingMonitorEvent = {
     nativeEvent: internal.ZLinkSocketNativeEventType.ConnectionReady,
     routingId: 'srv-a',
@@ -345,6 +353,9 @@ test('3.4 Late monitor events for an endpoint removed from the connected set are
         setRoutingId() {},
         connect() {},
         disconnect() {},
+        connectionAttemptsSnapshot: () => [
+          { endpoint: 'tcp://10.0.0.1:9401', state: zlink.ConnectionAttemptState.Connecting }
+        ],
         recv() { return undefined; },
         async dispose() {}
       })

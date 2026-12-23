@@ -537,7 +537,8 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
       source, target, provider, "spot", mesh::service_mailbox_domain_t::application, reply_payload,
       [&] (auto callback) {
           return source.request_to_spot (remote.node_routing_id, "source-spot", spot,
-                                         request_payload, 2s, std::move (callback));
+                                         request_payload, std::chrono::steady_clock::now () + 2s,
+                                         std::move (callback));
       },
       [&] (const auto &record) { return target.reply (record, reply_payload); });
 

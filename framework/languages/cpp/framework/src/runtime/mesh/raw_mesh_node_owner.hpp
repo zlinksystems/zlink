@@ -329,7 +329,7 @@ class raw_mesh_node_owner_t
                      const std::string &source_spot_id,
                      const protocol::spot_route_fence_t &target,
                      const protocol::application_payload_t &application_payload,
-                     std::chrono::milliseconds timeout,
+                     foundation::operation_registry_t::clock_t::time_point deadline,
                      foundation::operation_registry_t::callback_t callback,
                      std::optional<protocol::wire_operation_id_t> operation = std::nullopt,
                      std::optional<std::uint64_t> correlation = std::nullopt,

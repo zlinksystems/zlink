@@ -23,6 +23,31 @@ template <typename T> task_t<result_t<T>> await_result (task_t<T> pending)
     return task;
 }
 
+// Waits until `task` ends. False when a stop cancelled the wait first: the task then has no
+// result, and what completes it may still be running.
+template <typename T> task_t<bool> await_end (task_t<T> &task)
+{
+    try {
+        (void) co_await task;
+    }
+    catch (...) {
+    }
+    co_return task.await_ready ();
+}
+
+// Starts a coroutine outside the caller's turn and wait owner, so a stop does not cancel its
+// waits. For finite work whose queued steps read the coroutine's frame.
+template <typename Start> auto run_uncancelled (Start &&start)
+{
+    struct wait_owner_scope_t
+    {
+        std::stop_token previous = detail::exchange_wait_owner ({});
+        ~wait_owner_scope_t () { detail::exchange_wait_owner (std::move (previous)); }
+    } wait_owner;
+    const detail::serial_turn_scope_t turn (nullptr);
+    return std::forward<Start> (start) ();
+}
+
 // Lifecycle entry can create the first completion owner. Hand off the named
 // coroutine frame directly: registering a task wait here would itself require
 // that owner before the lifecycle operation has created it.

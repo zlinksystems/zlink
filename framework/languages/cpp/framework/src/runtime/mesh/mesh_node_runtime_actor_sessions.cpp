@@ -8,6 +8,7 @@
 #include "runtime/locations/location_repository.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 
@@ -260,6 +261,7 @@ request_task_t<std::optional<zlink::message_t>> mesh_node_runtime_t::relay_appli
               std::to_string (static_cast<unsigned int> (incoming_hop_count + 1));
             if (header.kind == runtime::messaging::message_kind_t::command)
                 metadata.values["__zlink.actorRelayKind"] = "send";
+            const auto relay_deadline = runtime::messaging::capture_request_deadline (timeout);
             runtime::messaging::client_call_codec_t codec;
             auto request_header =
               codec.create_envelope (runtime::messaging::message_kind_t::request, "spot",
@@ -284,7 +286,7 @@ request_task_t<std::optional<zlink::message_t>> mesh_node_runtime_t::relay_appli
             host::pending_operation_t operation;
             auto submission = _node->request_to_spot_from (
               origin_spot_id, target_node, follow_target.route.spot_id, *target_generation,
-              request_parts.items (), operation, zlink::send_flags_t::none, timeout);
+              request_parts.items (), operation, zlink::send_flags_t::none, relay_deadline);
             auto admitted = co_await detail::request_admission_source_t{};
             observe_request_failure (operation, admitted, "Actor message follow route request");
             const auto submitted = co_await submission;

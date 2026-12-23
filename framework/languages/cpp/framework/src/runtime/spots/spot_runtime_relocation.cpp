@@ -480,6 +480,19 @@ void report_actor_join_failure (const std::shared_ptr<spot_node_builder_state_t>
     });
 }
 
+task_t<bool> await_joined_callback (std::shared_ptr<spot_node_builder_state_t> node,
+                                    actor_ref_t actor,
+                                    spot_id_t target_spot_id,
+                                    std::string transfer_id,
+                                    task_t<void> joined)
+{
+    if (!co_await runtime::await_end (joined))
+        co_return false;
+    if (const auto &ended = detail::task_result_access_t::read (joined); !ended)
+        report_actor_join_failure (node, actor, target_spot_id, transfer_id, ended);
+    co_return true;
+}
+
 result_t<void>
 update_actor_location_after_move (const std::shared_ptr<detail::spot_node_builder_state_t> &state,
                                   const actor_ref_t &actor,

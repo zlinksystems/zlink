@@ -160,6 +160,14 @@ void report_actor_join_failure (const std::shared_ptr<spot_node_builder_state_t>
                                 const std::string &transfer_id,
                                 const result_t<void> &failure) noexcept;
 
+// Waits for the OnJoinedActor call of a committed membership and reports its failure. False when
+// a stop cancelled the wait: the callback may still be running and nothing is reported.
+task_t<bool> await_joined_callback (std::shared_ptr<spot_node_builder_state_t> node,
+                                    actor_ref_t actor,
+                                    spot_id_t target_spot_id,
+                                    std::string transfer_id,
+                                    task_t<void> joined);
+
 void report_actor_control_terminal (const std::shared_ptr<detail::spot_node_builder_state_t> &node,
                                     const result_t<void> &terminal,
                                     std::optional<std::string> spot_id = {},

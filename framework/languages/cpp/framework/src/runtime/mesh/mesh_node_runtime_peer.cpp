@@ -537,9 +537,10 @@ mesh_node_runtime_t::request_to_spot (const std::string &source_spot_id,
 {
     if (!_node)
         throw configuration_error ("MeshNode has not started");
+    const auto deadline = runtime::messaging::capture_request_deadline (timeout);
     co_return co_await _node->request_to_spot_from (source_spot_id, target_node_rid, target_spot_id,
                                                     target_spot_generation, parts, operation_id,
-                                                    zlink::send_flags_t::none, timeout, metadata);
+                                                    zlink::send_flags_t::none, deadline, metadata);
 }
 
 host::actor_handle_t

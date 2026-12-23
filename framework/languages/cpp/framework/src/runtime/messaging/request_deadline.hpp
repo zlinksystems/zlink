@@ -7,9 +7,19 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 
 namespace zlink::framework::runtime::messaging
 {
+
+// The one conversion from a caller's timeout. Later steps pass the deadline on.
+inline std::chrono::steady_clock::time_point
+capture_request_deadline (std::chrono::milliseconds timeout)
+{
+    if (timeout <= std::chrono::milliseconds::zero ())
+        throw std::invalid_argument ("raw mesh request timeout must be positive");
+    return std::chrono::steady_clock::now () + timeout;
+}
 
 inline std::chrono::milliseconds
 remaining_request_timeout (std::chrono::steady_clock::time_point deadline)

@@ -881,7 +881,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                           const std::vector<zlink::message_t> &parts,
                           pending_operation_t &operation,
                           zlink::send_flags_t flags,
-                          std::chrono::milliseconds timeout,
+                          std::chrono::steady_clock::time_point deadline,
                           std::span<const std::uint8_t> metadata = {},
                           spot_request_completion_t completion = {});
     actor_handle_t create_actor (std::string actor_type, std::string actor_id);
@@ -1120,7 +1120,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     enqueue_local_spot_request (const protocol::spot_route_fence_t &target,
                                 const std::vector<zlink::message_t> &parts,
                                 pending_operation_t &operation,
-                                std::chrono::milliseconds timeout,
+                                std::chrono::steady_clock::time_point deadline,
                                 std::span<const std::uint8_t> metadata,
                                 spot_request_completion_t completion = {},
                                 std::string source_spot_id = {});
