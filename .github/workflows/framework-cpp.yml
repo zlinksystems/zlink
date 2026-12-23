@@ -93,8 +93,9 @@ on:
         default: false
       warm_cache:
         description: >-
-          Cache warming from main. Build and test failures do not fail the job,
-          because the main-cache action saves only after a successful job.
+          Cache warming from main. Build and test failures do not fail the job, because the
+          Linux caches are saved only after a successful job. The Windows job saves each cache
+          as soon as it is complete.
         required: false
         type: boolean
         default: false
@@ -548,6 +549,7 @@ jobs:
           path: ${{ env.VCPKG_INSTALLED_DIR }}
           key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json', 'vcpkg/ports/libpq/**') }}-v1
           restore-keys: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-
+          save-on-success: 'false'
 
       - name: Install Framework C++ dependencies
         if: steps.vcpkg-cache.outputs.cache-hit != 'true'
@@ -567,6 +569,13 @@ jobs:
         run: |
           python scripts/ci/framework-cpp-verify-dependencies.py "$env:VCPKG_INSTALLED_DIR/vcpkg/status" x64-windows
           if ($LASTEXITCODE -ne 0) { throw "Framework C++ dependency version check failed" }
+
+      - name: Save Framework C++ dependencies
+        uses: ./.github/actions/main-cache/save
+        with:
+          path: ${{ env.VCPKG_INSTALLED_DIR }}
+          key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json', 'vcpkg/ports/libpq/**') }}-v1
+          cache-hit: ${{ steps.vcpkg-cache.outputs.cache-hit }}
 
       - name: Fetch the Core release package
         id: core
@@ -603,6 +612,7 @@ jobs:
           path: ${{ env.SCCACHE_DIR }}
           key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache019-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache019-v1-
+          save-on-success: 'false'
 
       # build-windows.ps1 owns the Visual Studio configuration. Its generator
       # ignores CMAKE_<LANG>_COMPILER_LAUNCHER, so use the MSBuild compiler hook.
@@ -632,6 +642,12 @@ jobs:
           sccache --show-stats
           if ($LASTEXITCODE -ne 0) { throw "sccache statistics failed: $LASTEXITCODE" }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "FRAMEWORK_CPP_BUILD_DIR=$buildDir"
+
+      - name: Save Framework C++ compiler outputs
+        uses: ./.github/actions/main-cache/save
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache019-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Verify Framework C++ tests are registered
         continue-on-error: ${{ inputs.warm_cache == true }}
