@@ -192,7 +192,7 @@ bool public_spot_event_surface_reports_internal_timer_failure ()
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     if (!unsubscribed_metric_storage_unchanged ()) {
         return 1;

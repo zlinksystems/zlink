@@ -4,7 +4,7 @@
 #include <cassert>
 #include <chrono>
 
-int main ()
+int main (int, char **)
 {
     using clock = std::chrono::steady_clock;
     using namespace std::chrono_literals;
@@ -26,4 +26,5 @@ int main ()
           return true;
       });
     assert (waits == 2 && refreshed == 1);
+    return 0;
 }

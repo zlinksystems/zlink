@@ -33,7 +33,7 @@ std::string from_hex (const std::string &value)
 }
 }
 
-int main ()
+int main (int, char **)
 {
     std::ifstream fixture (zlink::framework::test::wire_golden ("authority-key-v1.json"));
     assert (fixture.good ());

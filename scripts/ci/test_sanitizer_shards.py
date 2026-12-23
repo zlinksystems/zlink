@@ -70,6 +70,58 @@ class SanitizerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             shards.inside(self.root, "../outside")
 
+    def test_test_objects_build_and_leave_with_their_executable(self):
+        def objects(name):
+            return {"id": name, "name": name, "type": "OBJECT_LIBRARY", "paths": {"build": "."},
+                    "artifacts": [{"path": f"CMakeFiles/{name}.dir/./source.o"}]}
+
+        library = {"id": "library", "name": "library", "type": "STATIC_LIBRARY",
+                   "paths": {"build": "."}, "dependencies": [{"id": "product"}]}
+        program = self.target("program")
+        program["dependencies"] = [{"id": i} for i in ("library", "product", "one", "two")]
+        targets = [program, self.target("other"), library,
+                   objects("product"), objects("one"), objects("two")]
+        self.assertEqual([t["name"] for t in shards.objects_of(targets, {"program"})],
+                         ["one", "two"])
+        self.assertEqual(shards.objects_of(targets, {"other"}), [])
+
+        for name in ("product", "one", "two"):
+            (self.root / f"CMakeFiles/{name}.dir").mkdir(parents=True)
+        logs = self.root / "logs"
+        logs.mkdir()
+        args = SimpleNamespace(build_dir=self.root, suite="framework", label="^unit$",
+                               shard_size=1, parallel=2, log_dir=logs)
+        built = []
+
+        def fake_build(build, selected, parallel, log):
+            built.append(selected)
+            log.write_text("built\n")
+            names = ("product",) if selected == ["library"] else ("one", "two")
+            for name in names:
+                (build / f"CMakeFiles/{name}.dir/source.o").write_text("object")
+            return 0
+
+        def fake_suite(suite, build, label, log_dir, *, test_regex, log_name):
+            self.assertTrue((build / "CMakeFiles/one.dir/source.o").exists())
+            (log_dir / f"{log_name}.junit.xml").write_text(
+                '<testsuite><testcase name="one"/><testcase name="two"/></testsuite>')
+            return []
+
+        results = []
+        tests = [{"name": name, "command": [str(self.root / "program.cmake"), name]}
+                 for name in ("one", "two")]
+        with patch.object(shards, "read_targets", return_value=targets), \
+                patch.object(shards, "discover", return_value=tests), \
+                patch.object(shards, "build_targets", side_effect=fake_build), \
+                patch.object(shards.summary, "run_suite", side_effect=fake_suite), \
+                patch.object(shards, "disk"):
+            shards.run(args, results)
+        self.assertEqual(results, [])
+        self.assertEqual(built, [["library"], ["program"]])
+        self.assertFalse((self.root / "CMakeFiles/one.dir/source.o").exists())
+        self.assertFalse((self.root / "CMakeFiles/two.dir/source.o").exists())
+        self.assertTrue((self.root / "CMakeFiles/product.dir/source.o").exists())
+
     def test_target_path_prefix_is_not_a_dependency(self):
         short = self.target("test")
         long = self.target("test_extra")

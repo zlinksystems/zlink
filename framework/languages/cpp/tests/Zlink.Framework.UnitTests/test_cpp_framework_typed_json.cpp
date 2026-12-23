@@ -731,7 +731,7 @@ void verify_string_encoding_parity ()
     }
 }
 
-int main ()
+int main (int, char **)
 {
     verify_string_encoding_parity ();
     verify_deep_nesting ();
@@ -794,4 +794,5 @@ int main ()
     assert (!p::try_encode (d));
     verify_sax_boundaries ();
     verify_float_bytes ();
+    return 0;
 }

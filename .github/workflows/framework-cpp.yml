@@ -704,21 +704,22 @@ jobs:
           # ctest counts registered tests, not the cases a binary runs. A
           # gtest binary can link, register nothing, exit 0 and be scored as
           # a pass (#422), so ask each one what it actually holds.
-          $targets = @(
-            "test_cpp_framework_opaque_store_providers",
-            "test_cpp_framework_store_location_resolvers",
-            "test_cpp_framework_in_memory_location_store",
-            "test_cpp_framework_location_lifecycle",
-            "test_cpp_framework_location_runtime",
-            "test_cpp_framework_location_key_codec")
-          foreach ($target in $targets) {
-            $exe = Join-Path $env:FRAMEWORK_CPP_BUILD_DIR "Release/$target.exe"
+          $programs = [ordered]@{
+            "test_cpp_framework_opaque_store_providers" = "zlink_cpp_framework_tests"
+            "test_cpp_framework_store_location_resolvers" = "zlink_cpp_framework_tests"
+            "test_cpp_framework_in_memory_location_store" = "zlink_cpp_framework_tests"
+            "test_cpp_framework_location_lifecycle" = "zlink_cpp_framework_tests"
+            "test_cpp_framework_location_runtime" = "zlink_cpp_framework_allocation_tests"
+            "test_cpp_framework_location_key_codec" = "zlink_cpp_framework_tests"
+          }
+          foreach ($target in $programs.Keys) {
+            $exe = Join-Path $env:FRAMEWORK_CPP_BUILD_DIR "Release/$($programs[$target]).exe"
             if (-not (Test-Path $exe)) { throw "missing gtest binary: $exe" }
             # A case line is two spaces then the case name, so count any
             # non-space there. "^  S" counted only names starting with S,
             # which both failed binaries whose names start otherwise and let
             # a binary holding one S case pass for the rest (#489).
-            $listing = @(& $exe --gtest_list_tests 2>&1)
+            $listing = @(& $exe $target --gtest_list_tests 2>&1)
             $cases = ($listing | Select-String -Pattern "^  \S").Count
             if ($cases -lt 1) {
               $listing | ForEach-Object { Write-Host "  | $_" }

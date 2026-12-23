@@ -18,7 +18,7 @@
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/diagnostics/process_telemetry_delivery.hpp"
 
-int main ()
+int main (int, char **)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::runtime;

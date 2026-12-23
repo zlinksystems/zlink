@@ -6,7 +6,7 @@
 #include "runtime/channels/channel_runtime_bundle.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 
-int main ()
+int main (int, char **)
 {
     zlink::framework::zlink_builder_t zlink = zlink::framework::test::runtime_failure_builder ();
     zlink.channel ("profile").enable_client ().connect ("tcp://127.0.0.1:7400");

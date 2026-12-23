@@ -552,4 +552,5 @@ int main (int argc, char **argv)
         return 1;
     }
     std::cout << "host lifecycle, capacity transitions, negative metric contract passed\n";
+    return 0;
 }
