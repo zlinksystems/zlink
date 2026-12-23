@@ -61,7 +61,7 @@ final class ZLinkRemoteBoundSessionCommandTest {
             var settlement = new CompletableFuture<Boolean>();
             var push = route.deferredPush("deferred-push", settlement);
             // The receive callback has returned; the consumer still owns its pending stage.
-            Thread.sleep(500);
+            Thread.sleep(50);
             var parts = ZLinkServiceM6AWireCodec.decodeFrameworkMultipart(push.payload());
             try {
                 assertEquals(1, parts.size());

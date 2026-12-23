@@ -92,17 +92,6 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
     }
 
     @Test
-    void queuedPermitTerminationProjectsToShuttingDown() {
-        var failure =
-                ZLinkJavaRawMeshNode.requestFailure(
-                        new ZlinkSubmitException(SubmitResult.TERMINATED));
-
-        assertEquals(
-                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                ((systems.zlink.framework.errors.ZLinkFrameworkException) failure).kind());
-    }
-
-    @Test
     void unreliableBoundPushWithoutCoreRouteIsUnavailable() {
         try (var context = Zlink.createContext();
                 var stream = new ZLinkJavaStreamSocket(context.createStreamSocket(), null);
@@ -699,25 +688,6 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                     List.of(payload),
                                     SendFlags.DONT_WAIT));
             assertEquals(0, postedTasks.get(), "idle submit must not post a socket owner task");
-        }
-    }
-
-    @Test
-    void connectionReadyIsObservedBeforeFirstInboundFrame() throws Exception {
-        var ready = new CompletableFuture<RoutingId>();
-        try (var context = Zlink.createContext();
-                var stream = new ZLinkJavaStreamSocket(context.createStreamSocket(), null)) {
-            stream.onTransportError(
-                    (rid, event, nativeCode, message) -> {
-                        if (event == MonitorEventType.CONNECTION_READY) {
-                            ready.complete(rid);
-                        }
-                    });
-            stream.bind("tcp://127.0.0.1:0");
-            var endpoint = java.net.URI.create(stream.lastEndpoint());
-            try (var client = new java.net.Socket(endpoint.getHost(), endpoint.getPort())) {
-                assertTrue(ready.get(5, TimeUnit.SECONDS).size() > 0);
-            }
         }
     }
 

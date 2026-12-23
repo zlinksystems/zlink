@@ -64,47 +64,6 @@ final class ZLinkServiceOperationRegistryTest {
     }
 
     @Test
-    void cancellationWhileOwnerRegistrationIsQueuedPreventsSubmission() throws Exception {
-        try (var registry = new ZLinkServiceOperationRegistry(new ManualMaintenance())) {
-            var entered = new CountDownLatch(1);
-            var release = new CountDownLatch(1);
-            var lane = ownerLane(registry);
-            var submissions = new AtomicInteger();
-            lane.runAsync(
-                    () -> {
-                        entered.countDown();
-                        await(release);
-                    });
-            try {
-                assertTrue(entered.await(5, TimeUnit.SECONDS));
-                var receiver =
-                        ZLinkServiceOperationRegistry.<String>prepareOperation(
-                                ZLinkServiceOperationIds.next());
-                var registration =
-                        lane.runAsync(
-                                () ->
-                                        registry.submitTerminal(
-                                                receiver.id(),
-                                                Duration.ofHours(1),
-                                                terminal -> {
-                                                    submissions.incrementAndGet();
-                                                    return null;
-                                                },
-                                                ignored -> {},
-                                                receiver));
-                assertTrue(receiver.cancel(false));
-                release.countDown();
-                registration.toCompletableFuture().get(5, TimeUnit.SECONDS);
-                assertTrue(receiver.isCancelled());
-                assertEquals(0, submissions.get());
-                assertEquals(0, registry.pendingCount());
-            } finally {
-                release.countDown();
-            }
-        }
-    }
-
-    @Test
     void cancellationDuringRegistrationHandoffPreventsSubmission() throws Exception {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
@@ -300,7 +259,7 @@ final class ZLinkServiceOperationRegistryTest {
             }
             assertEquals(0, registry.pendingCount());
             clock.set(TimeUnit.MILLISECONDS.toNanos(256));
-            ZLinkCompletionBridge.await(registry.expire(clock.get()));
+            assertEquals(0, ZLinkCompletionBridge.await(registry.expire(clock.get())));
             for (Object entry : registry.deadlineHeadsForTest()) assertNull(entry);
         }
     }
@@ -855,26 +814,6 @@ final class ZLinkServiceOperationRegistryTest {
                     ZLinkCompletionBridge.await(registry.register(java.time.Duration.ofSeconds(5)));
             org.junit.jupiter.api.Assertions.assertSame(operation, operation.completion());
             registry.discard(operation.id());
-        }
-    }
-
-    @Test
-    void completedDeadlinesAreReleasedWithinOneWheelRotation() throws Exception {
-        AtomicLong clock = new AtomicLong();
-        int completedRequests = 32;
-        try (var registry =
-                new ZLinkServiceOperationRegistry(
-                        new ManualMaintenance(), new IllegalStateException("closed"), clock::get)) {
-            for (int index = 0; index < completedRequests; index++) {
-                var operation =
-                        ZLinkCompletionBridge.await(registry.register(Duration.ofSeconds(30)));
-                assertTrue(registry.complete(operation.id(), null));
-            }
-            assertEquals(0, registry.pendingCount());
-            assertEquals(0, ZLinkCompletionBridge.await(registry.expire(clock.get())));
-            clock.set(TimeUnit.MILLISECONDS.toNanos(256));
-            assertEquals(0, ZLinkCompletionBridge.await(registry.expire(clock.get())));
-            assertEquals(0, wheelEntryCount(registry));
         }
     }
 

@@ -133,6 +133,7 @@ final class ZLinkFilterPipelineTest {
             if (outcome.equals("reject")) {
                 assertNull(failure);
                 assertFalse(result.handlerInvoked());
+                assertNull(result.value());
             } else {
                 assertNull(result);
                 assertSame(
@@ -206,24 +207,6 @@ final class ZLinkFilterPipelineTest {
 
             assertTrue(result.handlerInvoked());
             assertEquals("handler", result.value());
-        }
-    }
-
-    @Test
-    void reportsWhenFilterDoesNotInvokeNext() {
-        ShortCircuitFilter filter = new ShortCircuitFilter();
-        try (var owner = owner(filter)) {
-            ZLinkFilterPipeline.Result<String> result =
-                    ZLinkFilterPipeline.invoke(
-                                    List.of(ShortCircuitFilter.class),
-                                    owner,
-                                    filterContext(ZLinkHandlerDispatchKind.NODE_DIRECT_REQUEST),
-                                    () -> CompletableFuture.completedFuture("handler"))
-                            .toCompletableFuture()
-                            .join();
-
-            assertFalse(result.handlerInvoked());
-            assertEquals(null, result.value());
         }
     }
 

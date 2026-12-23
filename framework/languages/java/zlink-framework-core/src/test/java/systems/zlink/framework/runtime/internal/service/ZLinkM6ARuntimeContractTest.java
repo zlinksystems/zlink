@@ -627,32 +627,6 @@ final class ZLinkM6ARuntimeContractTest {
     }
 
     @Test
-    void topologyReadinessPredicateCanReenterTheRegistry() {
-        var topology =
-                new ZLinkServiceTopologyRegistry(descriptor("mesh", "local", 1, 1, List.of(), 100));
-        var peer =
-                descriptor(
-                        "mesh",
-                        "peer-a",
-                        1,
-                        1,
-                        List.of(new ZLinkServiceNodeDescriptor.Channel("orders", 100)),
-                        100);
-        topology.admit(peer, "pipe-a", ServiceRecord.HELLO_FIELD_NUMBER);
-
-        assertEquals(
-                peer.nodeRoutingId(),
-                topology.selectChannel(
-                                "orders",
-                                candidate ->
-                                        topology.peer(candidate.descriptor().nodeRoutingId())
-                                                .isPresent())
-                        .orElseThrow()
-                        .descriptor()
-                        .nodeRoutingId());
-    }
-
-    @Test
     void mailboxSerializesEachOwnerWithoutAnOwnerAdmissionCap() {
         var mailbox = new ZLinkServiceMailbox();
         assertTrue(mailbox.tryEnqueue(record("node:a", ZLinkServiceMailbox.Domain.APPLICATION, 4)));

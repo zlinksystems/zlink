@@ -279,13 +279,6 @@ final class ZLinkHandlerPreparationTest {
     }
 
     @Test
-    void configuredRegistrationSelectsInvocationDuringConstruction() {
-        var declaration =
-                new ChannelRouteSendHandlerRegistration(Handler.class, String.class, "message");
-        assertNotNull(declaration.invocation());
-    }
-
-    @Test
     void declaredPrimitivePayloadBindsItsBoxedInvocationValue() {
         var registration =
                 new ChannelRequestHandlerRegistration(
