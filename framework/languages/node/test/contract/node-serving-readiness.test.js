@@ -7,6 +7,7 @@ const { Inject, Injectable, Module, Scope } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('@zlink-systems/framework');
 const nestjs = require('@zlink-systems/nestjs');
+const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const {
   ZLinkRedisLocationStore,
   ZLinkRedisRelocationStore
@@ -18,6 +19,7 @@ test('fixed RID publishes service readiness after host preparation', { timeout: 
     t.skip('ZLINK_REDIS_TEST_ENDPOINT is required.');
     return;
   }
+  const hostClock = fixedRidHostClock(t);
   const url = endpoint.startsWith('redis://') ? endpoint : `redis://${endpoint}`;
   const prefix = `node-serving-readiness:${process.pid}:${Date.now()}`;
   let factories = 0;
@@ -101,6 +103,9 @@ test('fixed RID publishes service readiness after host preparation', { timeout: 
       assert.equal(bootstrap.initialized, 0);
     });
     const runtime = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME);
+    // Default settings: the 15 s release wait passes at the third 5 s owner lease renewal.
+    await finishFixedRidHostStartup(
+      runtime, hostClock, framework.ZLinkFrameworkRuntimeState.Preparing, 5_000, 4);
     for await (const event of runtime.observe(AbortSignal.timeout(30000))) {
       if (event.status.state === framework.ZLinkFrameworkRuntimeState.Serving) break;
     }

@@ -10,7 +10,6 @@
 #include "api/core/config_result_internal.hpp"
 #include "api/socket/socket_request_reply_internal.hpp"
 #include "api/socket/socket_request_reply_submit_internal.hpp"
-#include "core/scoped_msg.hpp"
 #include "core/pipe.hpp"
 #include "sockets/router/router.hpp"
 
@@ -198,38 +197,22 @@ zlink_recv_result_t zlink_router_recv (
     for (;;) {
         const zlink_routing_id_t *source_node_rid = NULL;
         uint64_t reply_token = 0;
-        zlink_msg_t *parts = NULL;
+        reqrep::request_reply_frame_buffer_t record;
         size_t part_count = 0;
         uint64_t transport_pair_id = 0;
         uint64_t transport_pair_generation = 0;
         uint64_t route_generation = 0;
         zlink::pipe_t *source_pipe_pin_raw = NULL;
-        // The local slot preserves failure outputs and accepts uninitialized
-        // caller slots without exporting a single part through TLS storage.
-        // Multipart records that fit in parts_out_ are adopted directly into
-        // caller slots as well, falling back to TLS/staging only on ENOBUFS.
-        zlink::scoped_msg_t terminal_part;
-        bool terminal_part_returned = false;
-        bool direct_parts_adopted = false;
         if (reqrep::recv_router_record (
-              handle, &source_node_rid, &reply_token, &parts, &part_count,
-              static_cast<int> (flags_),
-              parts_capacity_ > 0 ? terminal_part.get () : NULL,
-              &terminal_part_returned, &transport_pair_id,
-              &transport_pair_generation, &route_generation,
-              &source_pipe_pin_raw,
-              parts_out_, parts_capacity_, &direct_parts_adopted)
+              handle, &record, &source_node_rid, &reply_token, parts_out_,
+              parts_capacity_, &part_count, static_cast<int> (flags_),
+              &transport_pair_id, &transport_pair_generation,
+              &route_generation, &source_pipe_pin_raw)
             != 0)
             return zlink::recv_result_internal::from_errno (errno);
         route_source_pipe_pin_t source_pipe_pin (source_pipe_pin_raw);
 
-        if (terminal_part_returned || direct_parts_adopted) {
-            if (terminal_part_returned) {
-                const int adopt_rc =
-                  zlink_msg_adopt (&parts_out_[0], terminal_part.get ());
-                errno_assert (adopt_rc == 0);
-                part_count = 1;
-            }
+        if (record.empty ()) {
             // recv_router_record already published the socket-owned RID view.
             *source_node_rid_out_ = source_node_rid;
             *reply_token_out_ = reply_token;
@@ -239,70 +222,45 @@ zlink_recv_result_t zlink_router_recv (
             return ZLINK_RECV_OK;
         }
 
-        if (!parts || part_count == 0) {
-            zlink_multipart_close (parts, part_count);
+        // The record did not fit parts_out_: stage it for the retry. Staging
+        // never waits: admission precedes the part-helper state.
+        std::optional<zlink::socket_public_api_scope_t> admission;
+        std::shared_ptr<zlink::part_helper_internal::handle_state_t>
+          helper_state;
+        if (handle.socket->begin_public_api_scope (&admission))
+            helper_state =
+              zlink::part_helper_internal::find_or_create_socket_state (
+                handle.socket);
+        if (!helper_state) {
+            reqrep::close_request_reply_frame_buffer (&record);
             revoke_router_receive_publication (handle, source_node_rid,
                                                reply_token);
-            errno = EPROTO;
             return zlink::recv_result_internal::from_errno (errno);
         }
-
-        if (parts_capacity_ < part_count) {
-            // Staging never waits: admission precedes the part-helper state.
-            std::optional<zlink::socket_public_api_scope_t> admission;
-            std::shared_ptr<zlink::part_helper_internal::handle_state_t>
-              helper_state;
-            if (handle.socket->begin_public_api_scope (&admission))
-                helper_state =
-                  zlink::part_helper_internal::find_or_create_socket_state (
-                    handle.socket);
-            if (!helper_state) {
-                zlink_multipart_close (parts, part_count);
-                revoke_router_receive_publication (handle, source_node_rid,
-                                                   reply_token);
-                return zlink::recv_result_internal::from_errno (errno);
-            }
-            const int stage_rc = router->stage_selected_record (
-              source_pipe_pin_raw, route_generation, [&] () {
-                  const int staged = stage_router_recv_sequence (
-                    helper_state, handle.socket, source_node_rid, reply_token,
-                    parts, part_count, transport_pair_id,
-                    transport_pair_generation, route_generation,
-                    source_pipe_pin_raw);
-                  if (staged == 0)
-                      source_pipe_pin.release ();
-                  return staged;
-              });
-            const int stage_errno = errno;
-            zlink_multipart_close (parts, part_count);
-            if (stage_rc != 0) {
-                revoke_router_receive_publication (handle, source_node_rid,
-                                                   reply_token);
-                if (stage_errno == ESTALE)
-                    continue;
-                errno = stage_errno;
-                return zlink::recv_result_internal::from_errno (errno);
-            }
-            *part_count_out_ = part_count;
-            errno = ENOBUFS;
-            return ZLINK_RECV_BUFFER_TOO_SMALL;
+        const int stage_rc = router->stage_selected_record (
+          source_pipe_pin_raw, route_generation, [&] () {
+              const int staged = stage_router_recv_sequence (
+                helper_state, handle.socket, source_node_rid, reply_token,
+                record.data (), record.size (), transport_pair_id,
+                transport_pair_generation, route_generation,
+                source_pipe_pin_raw);
+              if (staged == 0)
+                  source_pipe_pin.release ();
+              return staged;
+          });
+        const int stage_errno = errno;
+        reqrep::close_request_reply_frame_buffer (&record);
+        if (stage_rc != 0) {
+            revoke_router_receive_publication (handle, source_node_rid,
+                                               reply_token);
+            if (stage_errno == ESTALE)
+                continue;
+            errno = stage_errno;
+            return zlink::recv_result_internal::from_errno (errno);
         }
-
-        // Caller slots are uninitialized (the contract does not require init), so
-        // adopt into them rather than move: adopt overwrites without inspecting or
-        // closing the destination, avoiding an uninitialized read.
-        for (size_t i = 0; i < part_count; ++i) {
-            const int adopt_rc = zlink_msg_adopt (&parts_out_[i], &parts[i]);
-            errno_assert (adopt_rc == 0);
-        }
-        zlink_multipart_close (parts, part_count);
-        export_router_recv_metadata_view (
-          handle.socket, source_node_rid, reply_token, source_node_rid_out_,
-          reply_token_out_, transport_pair_id, transport_pair_generation);
         *part_count_out_ = part_count;
-        router->set_last_recv_route_generation (route_generation);
-        errno = 0;
-        return ZLINK_RECV_OK;
+        errno = ENOBUFS;
+        return ZLINK_RECV_BUFFER_TOO_SMALL;
     }
 }
 

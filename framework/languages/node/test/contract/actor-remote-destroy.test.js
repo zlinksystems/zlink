@@ -11,6 +11,7 @@ const {
   M6bServiceWireCommand
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const telemetry = require('./helpers/telemetry-log-capture');
+const { fixedRidHostClock } = require('../helpers/fixed-rid-host-clock');
 const deferred = require('./helpers/deferred.cjs');
 const { setTimeout: delay } = require('node:timers/promises');
 const { decodeHeader } = require('./helpers/route-mesh-wire');
@@ -39,6 +40,7 @@ async function startActors(t, beforeCreate) {
       return { context };
     }
   }
+  const hostClock = fixedRidHostClock(t);
   async function start(rid, owner, endpoint) {
     const builder = nest.zlinkFramework().addLocationStore(store);
     builder.configureDispatch().messageFlow('normal');
@@ -70,6 +72,7 @@ async function startActors(t, beforeCreate) {
       abortOnError: false
     });
     t.after(() => app.close());
+    hostClock.passRidRelease(500);
     return app;
   }
   await telemetry.observed();

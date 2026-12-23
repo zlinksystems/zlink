@@ -50,7 +50,10 @@ def list_caches(repo: str, ref: str) -> list[dict]:
     result = gh_api("--paginate", f"repos/{repo}/actions/caches?per_page=100&ref={ref}",
                     "--jq", ".actions_caches[]")
     result.check_returncode()
-    return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+    caches = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+    # An entry saved while the pages are read can move another one onto the next page as well. A
+    # repeated newest entry would be both kept and deleted.
+    return list({cache["id"]: cache for cache in caches}.values())
 
 
 def describe(action: str, cache: dict) -> str:
