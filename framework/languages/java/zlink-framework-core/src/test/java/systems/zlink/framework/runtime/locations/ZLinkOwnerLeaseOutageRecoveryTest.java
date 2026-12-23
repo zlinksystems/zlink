@@ -27,6 +27,7 @@ import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
+import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
@@ -295,7 +296,9 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                     assertTrue(get(source.renewAfterFailure()), () -> source.locations.lastError());
                     assertNotNull(
                             source.locations.ownerLeaseSnapshot().outageObservedAtNanos(),
-                            "a relocating Actor was opened or discarded");
+                            () ->
+                                    "a relocating Actor was opened or discarded: "
+                                            + source.describe(ids[ids.length - 1]));
                 } finally {
                     refuse.complete(null);
                 }
@@ -416,7 +419,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             assertTrue(f.isLocal(created));
             f.replaceOwnerToken(clock);
             RetainedHost.awaitCondition(
-                    created + " kept the ended owner token", () -> !f.isLocal(created));
+                    () -> created + " kept the ended owner token: " + f.describe(created),
+                    () -> !f.isLocal(created));
             assertEquals(kept.next(), f.probe("kept"));
             if (created.equals(RetainedHost.MEMBER))
                 assertEquals(1, f.probe(RetainedHost.ROOM).handled());
@@ -625,7 +629,13 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
 
         Reply probe(String id) throws Exception {
-            Reply reply = Reply.parse(request(id));
+            Reply reply;
+            try {
+                reply = Reply.parse(request(id));
+            } catch (ExecutionException lost) {
+                lost.addSuppressed(new IllegalStateException(describe(id)));
+                throw lost;
+            }
             // The first message of an Instance Spot is completed in the Store after its reply.
             if (id.equals(INSTANCE)) awaitSteady(id);
             return reply;
@@ -699,6 +709,49 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                     () -> locations.ownerLeaseSnapshot().outageObservedAtNanos() == null);
         }
 
+        /** What this host holds for an object, for the text of a failed assertion. */
+        String describe(String id) {
+            boolean spot = id.equals(ROOM) || id.equals(INSTANCE);
+            String key = spot ? ZLinkAuthorityKeyCodec.spot(id) : ZLinkAuthorityKeyCodec.actor(id);
+            var resolvers = ZLinkFrameworkRuntimeTestAccess.storeLocationResolvers(host);
+            return id
+                    + " execution="
+                    + observed(
+                            () ->
+                                    CompletableFuture.completedFuture(
+                                            spot
+                                                    ? "local " + isLocal(id)
+                                                    : ZLinkActorRuntimeTestAccess.describe(
+                                                            ZLinkFrameworkRuntimeTestAccess.actors(
+                                                                    host),
+                                                            id)))
+                    + "; owner="
+                    + locations.ownerLeaseSnapshot()
+                    + "; authority="
+                    + observed(() -> provider.read(key, () -> false).thenApply(this::authority))
+                    + "; route="
+                    + observed(() -> spot ? resolvers.resolveSpot(id) : resolvers.resolveActor(id));
+        }
+
+        private String authority(ZLinkAuthorityReadResult read) {
+            if (!(read instanceof ZLinkAuthoritySnapshot found)) return String.valueOf(read);
+            return "lease generation "
+                    + found.ownerLeaseGeneration()
+                    + ", relocation "
+                    + (found.relocation() == null ? null : found.relocation().phase())
+                    + ", open aggregate generation "
+                    + found.aggregateGeneration();
+        }
+
+        private static String observed(
+                java.util.function.Supplier<? extends CompletionStage<?>> read) {
+            try {
+                return String.valueOf(read.get().toCompletableFuture().get(5, TimeUnit.SECONDS));
+            } catch (Exception failure) {
+                return String.valueOf(failure);
+            }
+        }
+
         boolean isLocal(String id) {
             if (id.equals(ROOM) || id.equals(INSTANCE))
                 return ZLinkSpotRuntimeTestAccess.hasLocalSpot(
@@ -766,6 +819,13 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
         private static void awaitCondition(
                 String failure, java.util.function.BooleanSupplier condition) throws Exception {
+            awaitCondition(() -> failure, condition);
+        }
+
+        private static void awaitCondition(
+                java.util.function.Supplier<String> failure,
+                java.util.function.BooleanSupplier condition)
+                throws Exception {
             long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
             while (!condition.getAsBoolean()) {
                 assertTrue(System.nanoTime() < until, failure);

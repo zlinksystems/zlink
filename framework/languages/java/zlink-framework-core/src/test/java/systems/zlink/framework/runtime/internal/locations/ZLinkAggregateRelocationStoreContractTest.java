@@ -149,9 +149,12 @@ final class ZLinkAggregateRelocationStoreContractTest {
 
         // The root is aborted first; the scan that removes the markers does not run.
         scans.interrupted = true;
-        assertThrows(
-                CompletionException.class,
-                () -> store.abortAggregate(FENCE, OPEN).toCompletableFuture().join());
+        Throwable interruption =
+                assertThrows(
+                        CompletionException.class,
+                        () -> store.abortAggregate(FENCE, OPEN).toCompletableFuture().join());
+        while (interruption.getCause() != null) interruption = interruption.getCause();
+        assertEquals("authority scan interrupted", interruption.getMessage());
         scans.interrupted = false;
         var marked = fixture.read(MEMBER);
         assertAbortedMember(source, marked);
@@ -166,13 +169,22 @@ final class ZLinkAggregateRelocationStoreContractTest {
 
     private static void assertAbortedMember(
             ZLinkAuthoritySnapshot source, ZLinkAuthoritySnapshot member) {
+        String state =
+                "phase="
+                        + (member.relocation() == null ? null : member.relocation().phase())
+                        + ", open aggregate generation="
+                        + member.aggregateGeneration();
         assertAll(
-                () -> assertTrue(member.relocation().prepared()),
-                () -> assertTrue(source.sameContent(member)),
-                () -> assertFalse(member.relocationUndecided(() -> false)),
-                () -> assertTrue(member.relocationUndecided(() -> true), "own relocation"));
+                () -> assertTrue(member.relocation().prepared(), state),
+                () -> assertTrue(source.sameContent(member), state),
+                () -> assertFalse(member.relocationUndecided(() -> false), state),
+                () ->
+                        assertTrue(
+                                member.relocationUndecided(() -> true),
+                                "own relocation, " + state));
     }
 
+    /** Interrupts only the scan of authority rows; every write first scans isolation markers. */
     private static final class InterruptedScanStore implements ZLinkLocationStore {
         private final ZLinkLocationStore inner = new ZLinkInMemoryProviderLocationStore();
         volatile boolean interrupted;
@@ -195,8 +207,9 @@ final class ZLinkAggregateRelocationStoreContractTest {
         public CompletionStage<ZLinkStoreScanResult> scan(
                 ZLinkStoreScanRequest request,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-            return interrupted
-                    ? CompletableFuture.failedFuture(new IllegalStateException("scan interrupted"))
+            return interrupted && request.prefix().equals("authority\0")
+                    ? CompletableFuture.failedFuture(
+                            new IllegalStateException("authority scan interrupted"))
                     : inner.scan(request, cancellation);
         }
     }

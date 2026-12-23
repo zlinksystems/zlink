@@ -125,6 +125,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private volatile ZLinkLocationOwnerToken recoveryPreviousOwnerToken;
     private long ownerLeaseOperationStartedNanos;
     private Function<Boolean, CompletionStage<Void>> ownerLeaseRecoveryListener;
+    private Consumer<ZLinkLocationOwnerToken> ownerLeaseEndedListener = ended -> {};
     RecoveryPublication ownerLeaseRecoveryOperation;
 
     private <T> T inStateLane(Supplier<T> work) {
@@ -1019,6 +1020,15 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         inStateLane(
                 () -> {
                     ownerLeaseRecoveryListener = listener;
+                    return null;
+                });
+    }
+
+    /** Reports an owner token of this host that a new claim replaced, before the new one admits. */
+    public void setOwnerLeaseEndedListener(Consumer<ZLinkLocationOwnerToken> listener) {
+        inStateLane(
+                () -> {
+                    ownerLeaseEndedListener = Objects.requireNonNull(listener, "listener");
                     return null;
                 });
     }
@@ -2454,6 +2464,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private void installOwnerLeaseCore(ZLinkOwnerLeaseClaimed claimed, long operationStartedNanos) {
         recoveryPreviousOwnerToken = ownerToken;
         ownerToken = claimed.token();
+        if (recoveryPreviousOwnerToken != null && !recoveryPreviousOwnerToken.equals(ownerToken))
+            ownerLeaseEndedListener.accept(recoveryPreviousOwnerToken);
         ownerAdmissionRevoked =
                 recoveryPreviousOwnerToken != null && ownerLeaseRecoveryListener != null;
         recordSuccessfulLeaseCore(
