@@ -2,9 +2,6 @@ package systems.zlink.framework.runtime.locations;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
-
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.locationprovider.*;
@@ -42,26 +39,12 @@ final class ZLinkEndedInstanceIntentTest {
     private static final int PEER_OBSERVATION_CAPACITY = 1;
     private static final AtomicInteger factories = new AtomicInteger();
 
-    @ParameterizedTest
-    @CsvSource({"provider, false", "provider, true", "memory, false", "memory, true"})
-    void endedSteadyReadyInstanceIntentCreatesNewGenerationAndRunsOneFactory(
-            String backend, boolean fromClientNode) throws Exception {
-        recreateEndedSpot(backend, ZLinkPlacementObjectKind.INSTANCE_SPOT, fromClientNode, null);
-    }
-
     @RepeatTest(100)
     void endedSteadyReadyInstanceIntentWaitsBeforeRecreatingAcrossBackends() throws Exception {
         for (String backend : List.of("provider", "memory"))
             for (boolean fromClientNode : List.of(false, true))
                 recreateEndedSpot(
                         backend, ZLinkPlacementObjectKind.INSTANCE_SPOT, fromClientNode, null);
-    }
-
-    @ParameterizedTest
-    @CsvSource({"provider, false", "provider, true", "memory, false", "memory, true"})
-    void endedEmptyUserGetOrCreateUsesFactoryTargetPolicy(String backend, boolean fromClientNode)
-            throws Exception {
-        recreateEndedSpot(backend, ZLinkPlacementObjectKind.USER_SPOT, fromClientNode, null);
     }
 
     @RepeatTest(100)
@@ -72,26 +55,12 @@ final class ZLinkEndedInstanceIntentTest {
                         backend, ZLinkPlacementObjectKind.USER_SPOT, fromClientNode, null);
     }
 
-    @ParameterizedTest
-    @CsvSource({"provider, false", "provider, true", "memory, false", "memory, true"})
-    void userReclamationPolicyComesFromFactoryTarget(String backend, boolean requestDisabled)
-            throws Exception {
-        recreateEndedSpot(backend, ZLinkPlacementObjectKind.USER_SPOT, true, requestDisabled);
-    }
-
     @RepeatTest(100)
     void userReclamationPolicyRemainsTargetOwnedAfterReleaseWait() throws Exception {
         for (String backend : List.of("provider", "memory"))
             for (boolean requestDisabled : List.of(false, true))
                 recreateEndedSpot(
                         backend, ZLinkPlacementObjectKind.USER_SPOT, true, requestDisabled);
-    }
-
-    @ParameterizedTest
-    @CsvSource({"provider, false", "provider, true", "memory, false", "memory, true"})
-    void instanceReclamationPolicyComesFromTargetRatherThanRequestNode(
-            String backend, boolean requestDisabled) throws Exception {
-        recreateEndedSpot(backend, ZLinkPlacementObjectKind.INSTANCE_SPOT, true, requestDisabled);
     }
 
     @RepeatTest(100)

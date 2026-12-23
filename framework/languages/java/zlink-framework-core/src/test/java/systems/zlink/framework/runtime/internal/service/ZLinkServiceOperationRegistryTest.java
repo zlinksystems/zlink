@@ -1356,20 +1356,6 @@ final class ZLinkServiceOperationRegistryTest {
     }
 
     @Test
-    void registersMoreThanTheFormerPendingCapacity() {
-        try (ZLinkServiceOperationRegistry registry =
-                new ZLinkServiceOperationRegistry(new ManualMaintenance())) {
-            List<UUID> pending = new ArrayList<>();
-            for (int index = 0; index <= 4_096; index++) {
-                pending.add(
-                        ZLinkCompletionBridge.await(registry.register(Duration.ofSeconds(1))).id());
-            }
-            assertEquals(4_097, registry.pendingCount());
-            pending.forEach(registry::discard);
-        }
-    }
-
-    @Test
     void cancellationAtomicallyTakesTheOperationBeforeClose() {
         try (ZLinkServiceOperationRegistry registry = new ZLinkServiceOperationRegistry()) {
             var operation = ZLinkCompletionBridge.await(registry.register(Duration.ofSeconds(1)));
@@ -1507,6 +1493,7 @@ final class ZLinkServiceOperationRegistryTest {
                 assertTrue(first.complete(running.id(), "reply"));
                 assertTrue(callbackEntered.await(1, TimeUnit.SECONDS));
                 pending.add(ZLinkCompletionBridge.await(second.register(Duration.ofHours(1))).id());
+                assertEquals(4_097, second.pendingCount());
                 pending.forEach(id -> assertTrue(second.discard(id)));
                 pending.clear();
             } finally {
