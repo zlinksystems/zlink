@@ -16,6 +16,11 @@
 
 namespace zlink::framework::runtime
 {
+thread_local actor_execution_context_t current_actor_execution;
+}
+
+namespace zlink::framework::runtime
+{
 
 namespace
 {

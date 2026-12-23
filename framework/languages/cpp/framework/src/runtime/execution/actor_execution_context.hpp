@@ -13,7 +13,7 @@ struct actor_execution_context_t
     std::string spot_id;
 };
 
-inline thread_local actor_execution_context_t current_actor_execution;
+extern thread_local actor_execution_context_t current_actor_execution;
 
 class actor_execution_scope_t
 {
