@@ -376,15 +376,23 @@ internal sealed class ZLinkActorDispatchRouter(
 
         // In SpotWide mode the Actor FIFO and the placement share a gate.
         // Yield that gate while the placement runs its handler turn.
-        if (
-            mailboxTurn?.ExecutionGate is { } gate
-            && ReferenceEquals(gate, placement.Activation._serial.ActorIngressOwner)
-        )
-            await mailboxTurn
-                .YieldFrameworkCallAsync(SubmitAsync, cancellationToken)
-                .ConfigureAwait(false);
-        else
-            await SubmitAsync(cancellationToken).ConfigureAwait(false);
+        state.SetDispatchSpot(placement.Activation);
+        try
+        {
+            if (
+                mailboxTurn?.ExecutionGate is { } gate
+                && ReferenceEquals(gate, placement.Activation._serial.ActorIngressOwner)
+            )
+                await mailboxTurn
+                    .YieldFrameworkCallAsync(SubmitAsync, cancellationToken)
+                    .ConfigureAwait(false);
+            else
+                await SubmitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            state.SetDispatchSpot(null);
+        }
         return placement.Prune;
     }
 
@@ -418,17 +426,26 @@ internal sealed class ZLinkActorDispatchRouter(
                 throw new InvalidOperationException(
                     "SPOT Actor relocation replay has no target admission."
                 );
-            var spotReply = await placement
-                .Activation.SubmitActorForReplyAsync(
-                    actor,
-                    state,
-                    header,
-                    payload,
-                    replayAdmission,
-                    cancellationToken,
-                    sourceSessionRid
-                )
-                .ConfigureAwait(false);
+            ZLinkActorReply? spotReply;
+            state.SetDispatchSpot(placement.Activation);
+            try
+            {
+                spotReply = await placement
+                    .Activation.SubmitActorForReplyAsync(
+                        actor,
+                        state,
+                        header,
+                        payload,
+                        replayAdmission,
+                        cancellationToken,
+                        sourceSessionRid
+                    )
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                state.SetDispatchSpot(null);
+            }
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"actor_dispatch_placement_completed actor={actor.Context.ActorId} correlation_id={header.CorrelationId} reply={spotReply is not null}"
             );

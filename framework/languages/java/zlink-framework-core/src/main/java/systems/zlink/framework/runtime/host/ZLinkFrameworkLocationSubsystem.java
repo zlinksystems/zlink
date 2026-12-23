@@ -112,6 +112,10 @@ final class ZLinkFrameworkLocationSubsystem {
         ZLinkStoreLocationResolvers storeLocationResolvers =
                 new ZLinkStoreLocationResolvers(locationStores, liveLocationRows);
         storeLocationResolvers.routeReadAdmission(locationRuntime::ensureOwnerAdmissionOpen);
+        locationRuntime.setOwnerLeaseEndedListener(
+                ended ->
+                        storeLocationResolvers.invalidateOwnerLease(
+                                ended.ownerId(), ended.leaseGeneration()));
         ZLinkClientServerRuntimeConfiguration clientServerConfiguration =
                 new ZLinkClientServerRuntimeConfiguration(
                         locationStores.clientServerStore(),

@@ -296,6 +296,8 @@ internal sealed class ZLinkActorRuntimeState(
         Func<ValueTask>? cleanup
     )
     {
+        // The terminal barrier waits for a turn whose Spot work can still be held.
+        NotifyExecutionStatusChanged();
         var failures = new ZLinkFailureCollector();
         if (previousTerminal is not null)
             await failures
@@ -332,30 +334,51 @@ internal sealed class ZLinkActorRuntimeState(
     private readonly ZLinkLocationRuntime? _locationRuntime =
         services?.GetService<ZLinkLocationRuntime>();
 
-    internal bool IsLocationExecutionAllowed =>
-        ExecutionStatus == ZLinkObjectExecutionStatus.Allowed;
-
     internal ZLinkObjectExecutionStatus ExecutionStatus
     {
         get
         {
-            var status = (ZLinkObjectExecutionStatus)Volatile.Read(ref _contextInvalidated);
-            if (status == ZLinkObjectExecutionStatus.OwnershipLost)
-                return status;
-            var locationStatus =
-                _locationRuntime?.GetExecutionStatus(this) ?? ZLinkObjectExecutionStatus.Allowed;
-            if (locationStatus != ZLinkObjectExecutionStatus.Allowed)
-                return locationStatus;
-            if (Activation is { IsDisposed: true } activation)
-                return activation.ExecutionStatus;
-            return status == ZLinkObjectExecutionStatus.Stopped || _dispatchMailbox.IsDisposed
-                ? ZLinkObjectExecutionStatus.Stopped
-                : ZLinkObjectExecutionStatus.Allowed;
+            var own = (ZLinkObjectExecutionStatus)Volatile.Read(ref _contextInvalidated);
+            if (own == ZLinkObjectExecutionStatus.OwnershipLost)
+                return own;
+            if (_dispatchMailbox.IsDisposed)
+                own = ZLinkObjectExecutionStatus.Stopped;
+            var status = ZLinkObjectExecution.Combine(
+                own,
+                _locationRuntime?.GetExecutionStatus(this) ?? ZLinkObjectExecutionStatus.Allowed
+            );
+            // An ended parent Spot ends its member; an open one is part of the location status.
+            return Activation is { IsDisposed: true } activation
+                ? ZLinkObjectExecution.Combine(activation.ExecutionStatus, status)
+                : status;
         }
     }
 
     public bool ContextInvalidated =>
         Volatile.Read(ref _contextInvalidated) != 0 || Activation?.IsDisposed == true;
+
+    // The Spots whose Actor lane holds the work of the running application turn and lifecycle
+    // turn. A Leave can commit while that work waits, so Activation may already name another
+    // placement. In SpotWide a lifecycle turn can run while an application turn is yielded.
+    private ZLinkSpotActivation? _dispatchSpot;
+    private ZLinkSpotActivation? _lifecycleSpot;
+
+    internal void SetDispatchSpot(ZLinkSpotActivation? activation) =>
+        Volatile.Write(ref _dispatchSpot, activation);
+
+    // Held work waits in this mailbox or, once its mailbox turn started, in a Spot's Actor
+    // lane. All decide by ExecutionStatus, so its change wakes them together.
+    internal void NotifyExecutionStatusChanged()
+    {
+        var joined = Activation;
+        var dispatching = Volatile.Read(ref _dispatchSpot);
+        var transitioning = Volatile.Read(ref _lifecycleSpot);
+        _dispatchMailbox.NotifyReadiness();
+        // Waking a lane twice is harmless, so equal placements need no comparison.
+        joined?._serial.SchedulePendingActor(RuntimeActorId);
+        dispatching?._serial.SchedulePendingActor(RuntimeActorId);
+        transitioning?._serial.SchedulePendingActor(RuntimeActorId);
+    }
 
     internal void FenceRuntimeGeneration(
         ZLinkObjectExecutionStatus status = ZLinkObjectExecutionStatus.OwnershipLost
@@ -2010,7 +2033,7 @@ internal sealed class ZLinkActorRuntimeState(
     )
     {
         using var turn = await _dispatchMailbox
-            .EnterLifecycleAsync(cancellationToken)
+            .EnterLifecycleAsync(cancellationToken, runsCallback: true)
             .ConfigureAwait(false);
         EnsureDispatchAvailable();
         await operation(cancellationToken).ConfigureAwait(false);
@@ -2022,14 +2045,27 @@ internal sealed class ZLinkActorRuntimeState(
     )
     {
         using var turn = await _dispatchMailbox
-            .EnterLifecycleAsync(cancellationToken)
+            .EnterLifecycleAsync(cancellationToken, runsCallback: true)
             .ConfigureAwait(false);
         EnsureDispatchAvailable();
-        return Activation is { } activation
-            ? await activation
-                ._serial.ExecuteActorLifecycleAsync(ActorId, InvokeCallbackAsync, cancellationToken)
-                .ConfigureAwait(false)
-            : await InvokeCallbackAsync(cancellationToken).ConfigureAwait(false);
+        if (Activation is not { } activation)
+            return await InvokeCallbackAsync(cancellationToken).ConfigureAwait(false);
+        Volatile.Write(ref _lifecycleSpot, activation);
+        try
+        {
+            return await activation
+                ._serial.ExecuteActorLifecycleAsync(
+                    ActorId,
+                    InvokeCallbackAsync,
+                    cancellationToken,
+                    _dispatchMailbox.ExecutionAllowed
+                )
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            Volatile.Write(ref _lifecycleSpot, null);
+        }
 
         async ValueTask<T> InvokeCallbackAsync(CancellationToken ct)
         {
@@ -2063,7 +2099,14 @@ internal sealed class ZLinkActorRuntimeState(
     private void EnsureDispatchAvailable(bool allowRelocationReplay = false)
     {
         EnsureDispatchNotBlocked();
-        if (IsLocationExecutionAllowed && (allowRelocationReplay || !Handoff.BlocksLocalDispatch))
+        // The gate already started this turn. A pause that begins afterwards holds the
+        // work it posts next; only a lost or stopped execution ends the turn here.
+        if (
+            ExecutionStatus
+                is ZLinkObjectExecutionStatus.Allowed
+                    or ZLinkObjectExecutionStatus.Paused
+            && (allowRelocationReplay || !Handoff.BlocksLocalDispatch)
+        )
             return;
 
         throw new ZLinkFrameworkException(

@@ -91,11 +91,8 @@ public record ZLinkAuthorityPut(
     public boolean matchesPreserved(ZLinkAuthoritySnapshot current) {
         return preserved != null
                 && preserved.pendingCreation().equals(current.pendingCreation())
-                && preserved.sameIncarnation(current)
+                && preserved.sameContent(current)
                 && preserved.storeVersion().equals(current.storeVersion())
-                && preserved.ownerLeaseGeneration() == current.ownerLeaseGeneration()
-                && preserved.allocation().equals(current.allocation())
-                && java.util.Arrays.equals(preserved.payload(), current.payload())
                 && java.util.Arrays.equals(
                         payload, preserve(preserved, replacementOwner).payload());
     }
