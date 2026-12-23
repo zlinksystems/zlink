@@ -272,24 +272,24 @@ Source는 이 경계 뒤에도 이전 주소로 늦게 도착하는 message를 �
 temporary queue로 relay하고, owner 변경 뒤에는 이전 owner가 그 message를 새 owner에게 대신
 전달하는 [Message Follow](../00-foundation/02-glossary.ko.md#message-follow) 경로로 target에 전달한다(§10).
 
-**이동하는 User Spot의 Logical Multicast 구독은 cutover에서 source로부터 target으로 옮긴다.** Publish는 Spot의 주소가 아니라,
-각 node가 받은 시점의 local subscription으로 도착한다([Spot 메시징 §4.2](../03-spot-actor/02-spot-messaging.ko.md#42-publish-처리-순서)).
+**이동하는 User Spot의 Logical Multicast 구독은 cutover에서 source로부터 target으로 옮긴다.** Publish는 Spot의 주소가 아니라
+각 node의 local subscription으로 도착한다([Spot 메시징 §4.2](../03-spot-actor/02-spot-messaging.ko.md#42-publish-처리-순서)).
 이 규칙에서 구독은 그 node가 publish를 이 Spot에 일치시키는 것을 뜻하고, `Configure`의 handler 등록과 다르다. 구독은 Spot의
 authority를 옮기는 unit이 옮긴다. Actor만 옮기는 unit은 구독을 바꾸지 않는다.
 
-1. Source가 멈추기 전에 일치해 Spot queue가 수락했고 아직 실행하지 않은 publish는 §4.2의 saved work에 담는다.
-2. Source가 멈춘 뒤 cutover를 제출하기 전에 일치한 publish는 그 Spot의 record로 ingress hold에 넣고 boundary 앞에 relay한다.
-   Cutover가 싣는 record 수와 checksum에 포함한다.
-3. Source는 cutover를 제출하는 때 구독을 닫는다. 그 뒤에는 publish를 이 Spot에 일치시키지 않으며, publish를 Message Follow로
-   전달하지 않는다.
-4. Target은 복원하는 동안 구독을 열지 않고, cutover를 검증한 때 연다. 그때부터 일치한 publish는 temporary queue에 넣고
-   [§4.6](#46-target은-기존-작업부터-점진적으로-queue를-연다)의 순서로 실행한다.
+1. Source가 멈추기 전에 Spot queue가 수락했고 아직 실행하지 않은 publish는 §4.2의 saved work에 담는다.
+2. 멈춘 뒤 수락한 publish는 그 Spot의 record로 ingress hold에 넣고 boundary 앞에 relay한다.
+3. Source는 relay를 직렬화하는 지점에서 boundary를 정할 때 구독도 닫는다. 그때까지 수락한 publish가 cutover의 record 수와
+   checksum에 들어간다. 아직 수락하지 못한 local 제출은 거기서 끝낸다. 그 뒤에는 publish를 이 Spot에 일치시키지 않고
+   Message Follow로 전달하지도 않는다.
+4. Target은 복원하는 동안 구독을 열지 않고, 이 이동의 cutover를 처음 검증한 때 연다. Dispatch를 열기 전에 수락한 publish는
+   temporary queue에 넣고 [§4.6](#46-target은-기존-작업부터-점진적으로-queue를-연다)의 순서로 실행한다. Staging을 폐기하면
+   구독을 닫고 받아 둔 publish를 버린다.
 
-Source `Preserve`가 이기면 source는 구독을 다시 열고 1과 2의 publish를 원래 수락 순서로 실행하며, target은 받아 둔 publish를
-버린다. 두 node가 구독을 닫고 여는 시각은 다르므로 cutover 무렵에 도착한 publish는 두 번 실행되거나 실행되지 않을 수 있다.
-Cutover를 제출한 뒤 `Preserve`가 이길 때까지 도착한 publish는 실행되지 않는다. 둘 다
-[Spot 메시징 §4.6](../03-spot-actor/02-spot-messaging.ko.md#46-publish-완료의-의미)이 보장하지 않는 범위이며, 이 틈을 없애려고 중복을
-제거하거나 두 구독을 겹쳐 유지하지 않는다.
+Source `Preserve`가 이기면 source는 구독을 다시 열고 1과 2의 publish를 원래 수락 순서로 실행한다. 구독이 닫힌 동안 도착한
+publish는 실행되지 않는다. 같은 publish가 source가 구독을 닫기 전과 target이 연 뒤에 각각 일치하면 두 번 실행될 수 있고, 어느
+쪽에도 일치하지 않으면 실행되지 않는다. 모두 [Spot 메시징 §4.6](../03-spot-actor/02-spot-messaging.ko.md#46-publish-완료의-의미)이
+보장하지 않는 범위이며, 이 틈을 없애려고 중복을 제거하거나 두 구독을 겹쳐 유지하지 않는다.
 
 Ready Instance Spot의 `send`(command 39)도 같은 경로를 쓴다. Owner 변경 전에 이 message를 relay할 때 source는 operation ID, reply route와 metadata를 바꾸지 않고, boundary·cutover와 같은 TCP connection으로 command 39 그대로 target attempt에 보낸다. 바꾸는 값은 전달 대상 node RID와 node generation뿐이며, 새 command나 field를 두지 않는다. Ready command 39에는 원본 deadline field가 없으므로 relay한 message도 따로 deadline을 만들거나 보존하지 않는다. 비어 있는 metadata와 metadata가 없는 것은 같은 값으로 relay한다. Target은 [Spot 모델 §3.1](../03-spot-actor/01-spot-model.ko.md#31-relocation-중에는-temporary-queue를-먼저-확인한다)의 temporary queue 확인을 이 message에도 적용해 owner 조회 전에 queue에 넣는다. Boundary 뒤에 도착한 이 message는 boundary 전 relay의 record 수와 checksum에 들어가지 않는다. 같은 구간에 도착한 Ready Instance Spot `request`(command 39)는 relay하지 않는다. Source는 받은 reply route로 caller에 `Unavailable`을 한 번 보내 끝내고, caller는 같은 operation ID로 다시 시도한다. Boundary 뒤의 request에는 durable reply row가 없으므로(§9.3 수락 집합) target이 원 requester에게 결과를 돌려줄 근거가 없기 때문이다.
 
@@ -705,10 +705,11 @@ target·source의 request·reply·send 결과, 반환하는 Error·Warning log)�
 - Actor, `PerActor`·`SpotWide` User Spot과 Instance Spot이 같은 target-only CAS 경계를 사용한다.
 - Source가 queue가 빌 때까지 기다리지 않고 이전 주소의 message를 target에 계속 relay한다.
 - Target의 relay 수신 준비 통지 전에 source가 ingress-hold relay를 보내지 않는다.
-- Source가 멈추기 전에 queue가 수락하고 실행하지 않은 publish와, 멈춘 뒤 cutover 전에 ingress hold가 수락한 publish는 이동이
-  성공하면 target에서 한 번씩 실행되고 source에서 실행되지 않는다. Source `Preserve`가 이기면 source에서 한 번씩 실행되고
-  target에서 실행되지 않는다.
-- 이동이 끝난 User Spot은 target이 일치시켜 수락한 publish를 한 번씩 실행하고, source는 그 Spot에 publish를 일치시키지 않는다.
+- 한 node에만 일치하게 만든 publish로 확인한다. 멈추기 전에 수락하고 실행하지 않은 것과 멈춘 뒤 boundary 전에 수락한 것은
+  이동이 성공하면 target에서, source `Preserve`가 이기면 source에서 각각 한 번 실행된다.
+- Boundary 뒤 source에 도착한 publish는 그 Spot에 일치하지 않고 target으로 전달되지도 않는다.
+- Target이 cutover를 검증한 뒤 수락한 publish는 CAS가 성공하기 전에 실행되지 않고, 성공하면 기존 작업 뒤에 한 번 실행되며,
+  source `Preserve`가 이기면 버려진다.
 - Source memory payload로 확정한 saved queue prefix와 timer를 source relay로 다시 보내지 않는다.
 - Relay 수신 준비만 reply로 처리하고 state chunk, cutover와 Session route update는 one-way로 처리한다.
 - Chunk 하나로 끝나는 payload와 여러 chunk로 나뉘는 payload가 같은 owner 전환 결과, 같은 실패
