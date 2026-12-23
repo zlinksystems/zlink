@@ -322,7 +322,7 @@ failure that lets it tell the cause apart.
 terminal?
 
 - Starting condition: A no-type topology and a zero-capacity topology are each prepared as separate
-  runs.
+  runs. The Spot ID is Missing in the public lookup.
 - Procedure: The same shape of cold request and send are called in each topology.
 - Verification: The request and send each return the terminal matching their condition, with no
   factory/handler evidence.
