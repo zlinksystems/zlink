@@ -166,4 +166,15 @@ fi
 if [[ "${platform}" == linux-* ]]; then
   export ZLINK_REQUIRE_PG=1
 fi
-./gradlew "${gradle_args[@]}" "${tasks[@]}"
+# --continue: a failing task must not hide the results of the others.
+status=0
+./gradlew "${gradle_args[@]}" --continue "${tasks[@]}" || status=$?
+# A task has results only when it compiled and got everything it downloads, so the Gradle home is
+# complete once every task has some, also when a test failed.
+ran_all=true
+for task in "${tasks[@]}"; do
+  IFS=: read -r _ module name <<<"${task}"
+  compgen -G "${module}/build/test-results/${name}/*.xml" > /dev/null || ran_all=false
+done
+echo "ran-all=${ran_all}" >> "${GITHUB_OUTPUT:-/dev/null}"
+exit "${status}"

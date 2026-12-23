@@ -277,6 +277,7 @@ jobs:
           echo "ZLINK_UDP_NATIVE_DIR=${native}" >> "${GITHUB_ENV}"
 
       - name: Run Framework Java core, integration and Spring starter tests
+        id: tests
         if: ${{ !inputs.skip_tests }}
         working-directory: framework/languages/java
         shell: bash
@@ -287,9 +288,9 @@ jobs:
         run: bash ../../../scripts/ci/framework-java-test.sh "${{ matrix.target.name }}" "${{ matrix.group }}"
 
       # The groups of a platform share the key; the group with most modules saves it, also when a
-      # test failed: the downloads and the compiled build scripts are complete either way.
+      # test failed, but not when a task did not run: its downloads would be missing.
       - name: Save the Gradle cache
-        if: ${{ !inputs.skip_tests && !cancelled() && steps.plan.outputs.save-cache == 'true' }}
+        if: ${{ !inputs.skip_tests && !cancelled() && steps.plan.outputs.save-cache == 'true' && steps.tests.outputs.ran-all == 'true' }}
         uses: ./.github/actions/main-cache/save
         with:
           path: |
