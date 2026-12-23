@@ -258,6 +258,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     private static bool IsSteadySpot(ZLinkSpotActivation spot) =>
         !spot.IsDisposed
         && !spot.HasCommittedClose
+        && !spot.StartsClosed
         && !spot._serial.IsPreparing
         && !spot.HasRelocationBarrier;
 
@@ -327,7 +328,9 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     internal void EnsureRelocationAdmissionOpen()
     {
         EnsureOwnerAdmissionOpen();
-        if (GetHealthSnapshot().StoreOutage is not null)
+        // The record of an outage that T discarded stays until the next outage. Until the Store
+        // answers again, the admission above is closed, so that record refuses nothing here.
+        if (GetHealthSnapshot().StoreOutage is { Discarded: false })
             throw new InvalidOperationException(
                 "The location Store is unavailable for relocation."
             );
@@ -1014,7 +1017,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                                 .ConfigureAwait(false);
                             if (decision == ZLinkOwnerLeaseRecovery.Reclaimable)
                             {
-                                var invalidated = await _lane
+                                var settling = await _lane
                                     .RunAsync(() =>
                                     {
                                         if (
@@ -1022,15 +1025,16 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                                             || GetHealthSnapshot().StoreOutage?.ObservedAt
                                                 != episodeAtRenewal?.ObservedAt
                                         )
-                                            return false;
+                                            return null;
                                         _ownerToken = null;
-                                        DiscardReplacedOwnerExecutionsOnLane();
-                                        return true;
+                                        return DiscardReplacedOwnerExecutionsOnLane();
                                     })
                                     .ConfigureAwait(false);
-                                if (invalidated)
-                                    continue;
-                                return false;
+                                if (settling is null)
+                                    return false;
+                                await DiscardSettlingExecutionsAsync(settling)
+                                    .ConfigureAwait(false);
+                                continue;
                             }
                             if (
                                 decision == ZLinkOwnerLeaseRecovery.Impossible

@@ -3934,22 +3934,36 @@ internal sealed partial class ZLinkFrameworkRuntime
             }
         );
 
-    internal async ValueTask FailStandaloneActorRelocationSourceAsync(
+    internal ValueTask FailStandaloneActorRelocationSourceAsync(
         ZLinkActorRuntimeState actorState,
         ZLinkBackendActorRef sourceActorRef
+    ) =>
+        ReopenRelocatedAsync(
+            actorState,
+            () =>
+                RejectHeldRelocationFramesAsync(
+                    sourceActorRef,
+                    actorState.Handoff.ExpireSourceCapture(sourceActorRef),
+                    new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.Unavailable,
+                        $"Actor '{actorState.ActorId}' source owner lease expired during relocation."
+                    )
+                )
+        );
+
+    internal async ValueTask RejectHeldRelocationFramesAsync(
+        ZLinkBackendActorRef sourceActorRef,
+        IReadOnlyList<ZLinkActorHandoffFrame> frames,
+        ZLinkFrameworkException failure
     )
     {
-        var frames = actorState.Handoff.ExpireSourceCapture(sourceActorRef);
-        var unavailable = new ZLinkFrameworkException(
-            ZLinkFrameworkErrorKind.Unavailable,
-            $"Actor '{actorState.ActorId}' source owner lease expired during relocation."
-        );
-        await Task.WhenAll(
-                frames.Select(frame =>
-                    RejectStandaloneActorRelocationFrameAsync(sourceActorRef, frame, unavailable)
+        if (frames.Count != 0)
+            await Task.WhenAll(
+                    frames.Select(frame =>
+                        RejectStandaloneActorRelocationFrameAsync(sourceActorRef, frame, failure)
+                    )
                 )
-            )
-            .ConfigureAwait(false);
+                .ConfigureAwait(false);
     }
 
     private async Task<bool> RejectStandaloneActorRelocationFrameAsync(

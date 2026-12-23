@@ -1999,6 +1999,13 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         );
     }
 
+    /// <summary>A write holds the gate from before its Store request until it is recorded.</summary>
+    internal ValueTask<bool> IsAuthorityWriteInProgressAsync(ZLinkActorRuntimeState actor) =>
+        _lane.RunAsync(() =>
+            _actors.TryGetValue(actor.RuntimeActorId, out var tracked)
+            && tracked.WriteGate.CurrentCount == 0
+        );
+
     internal ValueTask ForgetTrackedAsync(
         ZLinkActorRuntimeState actor,
         ZLinkAuthoritySnapshot discarded

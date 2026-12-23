@@ -11,6 +11,11 @@ internal sealed partial class ZLinkLocationRuntime
         ValueTask<ZLinkAuthoritySnapshot?>
     >? ReadPreservedAuthorityAsync { get; set; }
 
+    internal Func<
+        ZLinkActorRuntimeState,
+        ValueTask<bool>
+    >? IsAuthorityWriteInProgressAsync { get; set; }
+
     /// <summary>
     /// Records a recovered snapshot. With an expected version, it replaces only the record that
     /// recovery compared, so a newer write of this host stays recorded.
@@ -362,8 +367,9 @@ internal sealed partial class ZLinkLocationRuntime
 
         // The host keeps writing while recovery confirms. Its record is read before the Store, so
         // the Store value is never older than the record. A difference is final only when a second
-        // read of both, started while no lifecycle operation of the object was in progress, finds
-        // neither of them changed.
+        // read of both finds neither of them changed and, before that read, the object was steady
+        // and had no membership write waiting for its result. A Leave whose reply is lost for good
+        // ends its write without a record, so this check does not cover it.
         async Task<RecoveryDecision> ConfirmSameTokenAsync(
             object execution,
             ZLinkAuthorityKey key,
@@ -378,7 +384,13 @@ internal sealed partial class ZLinkLocationRuntime
                     return RecoveryDecision.Defer;
                 if (HasSameContent(recorded, stored, owner))
                     break;
-                var steady = IsSteady(execution);
+                var steady =
+                    IsSteady(execution)
+                    && !(
+                        execution is ZLinkActorRuntimeState writer
+                        && IsAuthorityWriteInProgressAsync is { } isWriting
+                        && await isWriting(writer).ConfigureAwait(false)
+                    );
                 var (previousStored, previousRecorded) = (stored, recorded);
                 recorded = await ReadPreservedAuthorityAsync!(execution).ConfigureAwait(false);
                 stored = await ReadStoredAsync(key).ConfigureAwait(false);

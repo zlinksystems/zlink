@@ -844,7 +844,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 spot.FenceLocationExecution();
     }
 
-    /// <summary>Opens an object whose relocation settled on this host (location runtime §5.1).</summary>
+    /// <summary>Ends a relocation that settled on this host (location runtime §5.1).</summary>
     internal ValueTask ReopenRelocatedAsync(object execution, Func<ValueTask> reopen) =>
         _locationRuntime is { } locations
             ? locations.ReopenRelocatedAsync(execution, reopen)

@@ -135,9 +135,12 @@ public sealed partial class LocationRuntimeTests
             firstEpisode.ObservedAt,
             locations.GetHealthSnapshot().StoreOutage!.ObservedAt
         );
+        Assert.ThrowsAny<Exception>(locations.EnsureRelocationAdmissionOpen);
         flaky.Fail = false;
         Assert.True(await locations.RenewOwnerLeaseOnceAsync());
         Assert.NotEqual(firstEpisode.Owner, locations.OwnerToken);
+        // The Store answers again, so this host moves objects without another outage in between.
+        locations.EnsureRelocationAdmissionOpen();
         current = new ZLinkActorRuntimeState("second", services: services);
         current.BindActorInstance(new Runtime.EntrySpotActorDispatchTests.ProbeActor("second"));
         Assert.Equal(ZLinkObjectExecutionStatus.Allowed, current.ExecutionStatus);
@@ -148,6 +151,7 @@ public sealed partial class LocationRuntimeTests
         Assert.NotEqual(firstEpisode.ObservedAt, second.ObservedAt);
         Assert.True(second.LeaseOperationStartedAt > firstEpisode.LeaseOperationStartedAt);
         Assert.False(second.Discarded);
+        Assert.Throws<InvalidOperationException>(locations.EnsureRelocationAdmissionOpen);
         Assert.Contains(current, second.Executions);
         Assert.DoesNotContain(first, second.Executions);
         Assert.Equal(ZLinkObjectExecutionStatus.Allowed, current.ExecutionStatus);
@@ -3329,6 +3333,12 @@ public sealed partial class LocationRuntimeTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseClosing { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource FirstMessageEntered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseFirstMessage { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource FirstMessageFinished { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource CreatingEntered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseCreating { get; } =
@@ -3456,6 +3466,7 @@ public sealed partial class LocationRuntimeTests
         : ZLinkLocationStoreTestDouble
     {
         internal Func<ValueTask>? AfterMembershipCommit;
+        internal Func<ValueTask>? AfterLeaveCommit;
         internal Func<ValueTask>? AfterClosingCommit;
         internal Func<ValueTask>? BeforeAuthorityRead;
         internal Func<ZLinkAuthorityKey, bool, ValueTask>? AroundAuthorityRead;
@@ -3599,8 +3610,12 @@ public sealed partial class LocationRuntimeTests
                     membershipPut.Payload.Span,
                     out var membership
                 )
-                && membership.CurrentSpotKind == ZLinkSpotKind.User
-                && AfterMembershipCommit is { } afterMembership
+                && (
+                    membership.CurrentSpotKind == ZLinkSpotKind.User
+                        ? AfterMembershipCommit
+                        : AfterLeaveCommit
+                )
+                    is { } afterMembership
             )
                 await afterMembership();
             if (

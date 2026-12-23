@@ -51,22 +51,27 @@ public sealed class StreamDiagnosticDeliveryTests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             using var peer = new TcpClient();
             await peer.ConnectAsync(endpoint.Host, endpoint.Port, deadline.Token);
-            var header = new ZlinkStreamHeader(
-                failCreation ? ZlinkStreamMessageKind.Send : ZlinkStreamMessageKind.Control,
-                failCreation ? ZlinkStreamCodec.Json : ZlinkStreamCodec.Raw,
-                ZlinkStreamHeaderFlags.None,
-                null,
-                failCreation ? "CreateSession" : ZlinkStreamControlProtocol.HeartbeatPingName,
-                ZlinkStreamMetadata.Empty
-            );
             var transport = peer.GetStream();
-            await transport.WriteAsync(
-                ZLinkStreamFrameCodec.Encode(
-                    ZLinkStreamProtocolDefaults.EncodeHeader(header).Span,
-                    failCreation ? "{}"u8.ToArray() : new byte[] { 1 }
-                ),
-                deadline.Token
-            );
+            // Connecting alone fails the session creation. A frame that the host closes without
+            // reading makes Windows reset the connection and lose the closing frame.
+            if (!failCreation)
+            {
+                var header = new ZlinkStreamHeader(
+                    ZlinkStreamMessageKind.Control,
+                    ZlinkStreamCodec.Raw,
+                    ZlinkStreamHeaderFlags.None,
+                    null,
+                    ZlinkStreamControlProtocol.HeartbeatPingName,
+                    ZlinkStreamMetadata.Empty
+                );
+                await transport.WriteAsync(
+                    ZLinkStreamFrameCodec.Encode(
+                        ZLinkStreamProtocolDefaults.EncodeHeader(header).Span,
+                        new byte[] { 1 }
+                    ),
+                    deadline.Token
+                );
+            }
             await sink.Entered.Task.WaitAsync(deadline.Token);
 
             using var progressDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));

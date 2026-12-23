@@ -164,6 +164,18 @@ internal abstract partial class ZLinkSpotActivation
     internal void FenceLocationExecution() =>
         Volatile.Write(ref _disposed, (int)ZLinkObjectExecutionStatus.OwnershipLost);
 
+    private volatile bool _startsClosed;
+
+    /// <summary>
+    /// The owner token of this Spot was replaced while its activation still runs. Written on the
+    /// Location state lane. No new work starts, and the end of the activation decides the discard.
+    /// </summary>
+    internal bool StartsClosed
+    {
+        get => _startsClosed;
+        set => _startsClosed = value;
+    }
+
     internal bool IsLocationExecutionAllowed =>
         ExecutionStatus == ZLinkObjectExecutionStatus.Allowed;
 
@@ -174,6 +186,8 @@ internal abstract partial class ZLinkSpotActivation
             var status = (ZLinkObjectExecutionStatus)Volatile.Read(ref _disposed);
             if (status == ZLinkObjectExecutionStatus.OwnershipLost)
                 return status;
+            if (_startsClosed)
+                return ZLinkObjectExecutionStatus.Settling;
             var locationStatus = _runtime.GetLocationExecutionStatus(this);
             if (locationStatus != ZLinkObjectExecutionStatus.Allowed)
                 return locationStatus;

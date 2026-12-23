@@ -14,6 +14,9 @@ internal enum ZLinkObjectExecutionStatus
     Stopped,
     OwnershipLost,
     Paused,
+
+    // New work ends as OwnershipLost, but a turn that already started still resumes.
+    Settling,
 }
 
 internal interface IZLinkSerialTerminalRelease

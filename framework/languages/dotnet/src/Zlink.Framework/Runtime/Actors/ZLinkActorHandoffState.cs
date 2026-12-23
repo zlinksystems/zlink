@@ -2255,14 +2255,18 @@ internal sealed class ZLinkActorHandoffState(
     }
 
     internal IReadOnlyList<ZLinkActorHandoffFrame> ExpireSourceCapture(
-        ZLinkBackendActorRef sourceActor
+        ZLinkBackendActorRef sourceActor,
+        bool onlyIfCapturing = false
     )
     {
         TaskCompletionSource? completion = null;
         var pending = AwaitStateLane(
             _lane.RunAsync(() =>
             {
-                if (_sourcePhase == ZLinkActorSourceHandoffPhase.Retired)
+                if (
+                    _sourcePhase == ZLinkActorSourceHandoffPhase.Retired
+                    || onlyIfCapturing && _sourcePhase != ZLinkActorSourceHandoffPhase.Capturing
+                )
                     return Array.Empty<ZLinkActorHandoffFrame>();
                 if (_sourcePhase is not (ZLinkActorSourceHandoffPhase.Capturing))
                     throw new InvalidOperationException(

@@ -118,6 +118,9 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     internal bool IsPreparing =>
         _preparation is not null || Volatile.Read(ref _relocationBarrier)?.QueueSeal is not null;
 
+    /// <summary>Ends with the activation, which includes its first message; null without one.</summary>
+    internal Task? PreparationCompletion => Volatile.Read(ref _preparation)?.Execution;
+
     internal bool IsCurrentLifecycleTurn => _queue.IsCurrentLifecycleTurn;
 
     // This observation selects the gate for publishing staging work. Only

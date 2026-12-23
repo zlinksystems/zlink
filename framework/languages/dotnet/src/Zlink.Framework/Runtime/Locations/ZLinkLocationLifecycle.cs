@@ -34,6 +34,7 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
                 ZLinkSpotActivation spot => SpotLocations.ReadPreservedAuthorityAsync(spot),
                 _ => ValueTask.FromResult<ZLinkAuthoritySnapshot?>(null),
             };
+        runtime.IsAuthorityWriteInProgressAsync = ActorOwnership.IsAuthorityWriteInProgressAsync;
         runtime.ForgetDiscardedAuthorityAsync = (execution, snapshot) =>
             execution switch
             {

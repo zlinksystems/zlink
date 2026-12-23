@@ -1372,6 +1372,63 @@ public sealed partial class LocationRuntimeTests
         ) => ValueTask.FromResult(new OutageExecutionReply(++spot.Messages));
     }
 
+    private sealed class PerActorAuthoritySpot(IZLinkSpotContext context)
+        : IZLinkSpot<OutageExecutionActor>
+    {
+        public IZLinkSpotContext Context { get; } = context;
+
+        public ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
+            string actorId,
+            ZLinkMessage request,
+            CancellationToken ct
+        ) => ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
+
+        public ValueTask OnJoinedActorAsync(OutageExecutionActor actor, CancellationToken ct) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnLeaveActorAsync(OutageExecutionActor actor, CancellationToken ct) =>
+            ValueTask.CompletedTask;
+    }
+
+    private sealed class HeldInstanceSpot(
+        IZLinkInstanceSpotContext context,
+        OutageExecutionProbe probe
+    ) : IZLinkInstanceSpot
+    {
+        internal OutageExecutionProbe Probe => probe;
+
+        public IZLinkInstanceSpotContext Context { get; } = context;
+
+        public void Configure() => Context.Handlers.AddPacket<HeldInstanceHandler>();
+    }
+
+    private sealed class HeldInstanceHandler
+        : IZLinkSpotRequestHandler<HeldInstanceSpot, string, string>
+    {
+        internal const string Yield = "yield";
+
+        public async ValueTask<string> HandleAsync(
+            HeldInstanceSpot spot,
+            IZLinkMessageContext context,
+            string request,
+            CancellationToken ct
+        )
+        {
+            var turn = ZLinkSerialTurn.Current!;
+            var release = spot.Probe.ReleaseFirstMessage.Task;
+            spot.Probe.FirstMessageEntered.TrySetResult();
+            if (request == Yield)
+                await turn.YieldFrameworkCallAsync(
+                    _ => new ValueTask(release),
+                    CancellationToken.None
+                );
+            else
+                await release;
+            spot.Probe.FirstMessageFinished.TrySetResult();
+            return request;
+        }
+    }
+
     private sealed class DiscardedAuthorityMemberRequestHandler
         : IZLinkSpotActorRequestHandler<
             DiscardedAuthoritySpot,
@@ -1406,7 +1463,8 @@ public sealed partial class LocationRuntimeTests
             ILoggerProvider? logs = null,
             bool retention = true,
             bool instanceSpots = false,
-            bool relocateActors = false
+            bool relocateActors = false,
+            bool perActorSpots = false
         )
         {
             var services = new ServiceCollection().AddSingleton(new OutageExecutionProbe());
@@ -1434,9 +1492,23 @@ public sealed partial class LocationRuntimeTests
                         factory => factory.RecreateOnRelocation()
                     );
                 if (instanceSpots)
+                {
                     server.AddInstanceSpotFactory<RecoveryInstanceSpot>(
                         "recovery-instance",
                         factory => factory.DisableRelocation()
+                    );
+                    server.AddInstanceSpotFactory<HeldInstanceSpot>(
+                        "held-instance",
+                        factory => factory.DisableRelocation()
+                    );
+                }
+                if (perActorSpots)
+                    server.AddSpotFactory<PerActorAuthoritySpot>(
+                        "per-actor-execution",
+                        factory =>
+                            factory
+                                .ExecutionMode(ZLinkUserSpotExecutionMode.PerActor)
+                                .RecreateOnRelocation()
                     );
                 server.AddEntrySpot<OutageExecutionEntry>();
                 server.AddActorFactory<OutageExecutionActor, OutageExecutionActorFactory>(
@@ -1463,6 +1535,7 @@ public sealed partial class LocationRuntimeTests
         {
             Probe.ReleaseCreating.TrySetResult();
             Probe.ReleaseClosing.TrySetResult();
+            Probe.ReleaseFirstMessage.TrySetResult();
             await Runtime.ForceStopAsync(CancellationToken.None);
             await Locations.StopAsync();
             await provider.DisposeAsync();

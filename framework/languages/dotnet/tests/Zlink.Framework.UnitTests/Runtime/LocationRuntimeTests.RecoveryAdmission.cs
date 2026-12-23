@@ -928,6 +928,222 @@ public sealed partial class LocationRuntimeTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task NewOwnerToken_ClosesAnInstanceSpotDuringItsFirstMessage(bool yields)
+    {
+        await using var recovery = await RecoveryRequests.StartAsync(instanceSpots: true);
+        var locations = recovery.Host.Locations;
+        var probe = recovery.Host.Probe;
+        var discarded = ObserveDiscards(locations);
+        await recovery.FailRenewalAsync();
+        var first = recovery
+            .Host.Provider.GetRequiredService<IZLinkSpotClient>()
+            .RequestToSpot("held", yields ? HeldInstanceHandler.Yield : "hold")
+            .InstanceSpot("held-instance")
+            .InMesh("discarded-authority")
+            .Async<string>()
+            .AsTask();
+        await probe.FirstMessageEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var spot = Assert.Single(
+            recovery.Host.Runtime.GetSpotNodeRuntime("discarded-authority").Catalog.Spots,
+            item => item.SpotId == "held"
+        );
+        Assert.True(spot._serial.IsPreparing);
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        locations.ExecutionsDiscarded += executions =>
+        {
+            if (executions.Contains(spot))
+                ended.TrySetResult();
+        };
+
+        await recovery.ReplaceOwnerTokenAsync();
+
+        Assert.Empty(discarded);
+        Assert.Equal(ZLinkObjectExecutionStatus.Settling, spot.ExecutionStatus);
+        var secondRan = false;
+        var second = spot
+            ._serial.ExecuteApplicationCallbackAsync(
+                (_, _, _) =>
+                {
+                    secondRan = true;
+                    return ValueTask.CompletedTask;
+                },
+                0,
+                CancellationToken.None
+            )
+            .AsTask();
+        // A first message that yielded frees the queue, so the second one ends before it resumes.
+        if (yields)
+            await AssertNotFoundAsync(second);
+        Assert.False(probe.FirstMessageFinished.Task.IsCompleted);
+        probe.ReleaseFirstMessage.SetResult();
+        await probe.FirstMessageFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (!yields)
+            await AssertNotFoundAsync(second);
+        Assert.False(secondRan);
+        // The activation cannot write its completion with the old token, and still ends in a discard.
+        await ended.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await locations.DrainDiscardedLocalExecutionsAsync(CancellationToken.None);
+        Assert.Same(spot, Assert.Single(discarded));
+        Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, spot.ExecutionStatus);
+        // The completion record failed, so the first caller may get an error; only the Spot matters.
+        _ = await Record.ExceptionAsync(() => first.WaitAsync(TimeSpan.FromSeconds(5)));
+        await recovery.AssertAcceptedAsync();
+    }
+
+    [Fact]
+    public async Task NewOwnerToken_DiscardsAMemberWhosePerActorSpotMovesOnlyItsShell()
+    {
+        await using var recovery = await RecoveryRequests.StartAsync(perActorSpots: true);
+        var locations = recovery.Host.Locations;
+        var spot = await recovery.CreateSpotAsync("shell", "per-actor-execution");
+        var member = await recovery.CreateActorAsync("shell-member");
+        Assert.True(
+            (
+                await spot.JoinActorAsync(member.Actor!, ZLinkMessage.Empty, CancellationToken.None)
+            ).Accepted
+        );
+        var seal = await spot.TrySealPerActorShellRelocationAsync();
+        Assert.NotNull(seal);
+        // The moving shell leaves its member running.
+        Assert.Equal(ZLinkObjectExecutionStatus.Allowed, StatusOf(member));
+        var discarded = ObserveDiscards(locations);
+        await recovery.FailRenewalAsync();
+
+        await recovery.ReplaceOwnerTokenAsync();
+
+        await locations.DrainDiscardedLocalExecutionsAsync(CancellationToken.None);
+        Assert.Same(member, Assert.Single(discarded));
+        Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, StatusOf(member));
+        Assert.True(await spot.AbortRelocationAsync(seal));
+        Assert.Contains(spot, discarded);
+        await recovery.AssertAcceptedAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NewOwnerToken_HeldRequestOfADiscardedSourceEndsWithNotFound(bool member)
+    {
+        await using var recovery = await RecoveryRequests.StartAsync();
+        var runtime = recovery.Host.Runtime;
+        var spot = member ? await recovery.CreateSpotAsync("moving") : null;
+        var actor = await recovery.CreateActorAsync("moving-actor");
+        if (spot is not null)
+            Assert.True(
+                (
+                    await spot.JoinActorAsync(
+                        actor.Actor!,
+                        ZLinkMessage.Empty,
+                        CancellationToken.None
+                    )
+                ).Accepted
+            );
+        var instance = Assert.IsType<OutageExecutionActor>(actor.Actor);
+        await RequestAsync();
+        Assert.Equal(1, instance.Messages);
+        var seal = spot is null ? null : await spot.SealRelocationAsync(CancellationToken.None);
+        if (spot is null)
+            await actor.BeginHandoffCaptureAsync(CancellationToken.None);
+        var held = RequestAsync();
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (actor.Handoff.SnapshotFrames().Count == 0 && waited.Elapsed.TotalSeconds < 5)
+            await Task.Yield();
+        Assert.Single(actor.Handoff.SnapshotFrames());
+        await recovery.FailRenewalAsync();
+        await recovery.ReplaceOwnerTokenAsync();
+        Assert.False(held.IsCompleted);
+
+        if (spot is not null)
+            Assert.True(await spot.AbortRelocationAsync(seal!));
+        await runtime.RestoreStandaloneActorRelocationSourceAsync(actor, "discarded-authority");
+
+        // The request itself allows 30 seconds, so this answer is not its timeout.
+        await AssertNotFoundAsync(held);
+        Assert.Equal(1, instance.Messages);
+        await recovery.AssertAcceptedAsync();
+
+        Task<OutageExecutionReply> RequestAsync() =>
+            recovery
+                .Host.Provider.GetRequiredService<IZLinkActorClient>()
+                .RequestToActor("moving-actor", "host")
+                .Timeout(TimeSpan.FromSeconds(30))
+                .Async<OutageExecutionReply>()
+                .AsTask();
+    }
+
+    [Fact]
+    public async Task NewOwnerToken_ReplacedWhileARelocatedObjectReopens_DiscardsIt()
+    {
+        await using var recovery = await RecoveryRequests.StartAsync();
+        var locations = recovery.Host.Locations;
+        var discarded = ObserveDiscards(locations);
+        var actor = await recovery.CreateActorAsync("moving");
+        await actor.BeginHandoffCaptureAsync(CancellationToken.None);
+        await recovery.FailRenewalAsync();
+
+        await locations.ReopenRelocatedAsync(
+            actor,
+            async () =>
+            {
+                await recovery.ReplaceOwnerTokenAsync();
+                Assert.Empty(discarded);
+                actor.Handoff.AbortCapture((_, _) => Task.CompletedTask);
+            }
+        );
+
+        await locations.DrainDiscardedLocalExecutionsAsync(CancellationToken.None);
+        Assert.Same(actor, Assert.Single(discarded));
+        Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, StatusOf(actor));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Recovery_WaitsForAMembershipWriteWhoseReplyIsPending(bool leaves)
+    {
+        await using var recovery = await RecoveryRequests.StartAsync(member: leaves);
+        var locations = recovery.Host.Locations;
+        var discarded = ObserveDiscards(locations);
+        await recovery.FailRenewalAsync();
+        var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Func<ValueTask> holdReply = async () =>
+        {
+            applied.TrySetResult();
+            await reply.Task;
+        };
+        if (leaves)
+            recovery.Store.AfterLeaveCommit = holdReply;
+        else
+            recovery.Store.AfterMembershipCommit = holdReply;
+        var write = leaves ? recovery.LeaveAsync().AsTask() : recovery.JoinAsync();
+        await applied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+
+        Assert.Empty(discarded);
+        Assert.Contains(recovery.Actor, locations.GetHealthSnapshot().StoreOutage!.Executions);
+        reply.SetResult();
+        await write.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+        Assert.Null(locations.GetHealthSnapshot().StoreOutage);
+        Assert.Empty(discarded);
+        await recovery.AssertAcceptedAsync();
+    }
+
+    private static async Task AssertNotFoundAsync(Task work) =>
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.NotFound,
+            (
+                await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    work.WaitAsync(TimeSpan.FromSeconds(10))
+                )
+            ).Kind
+        );
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task NewOwnerToken_KeepsARelocatingObjectThatReopensWithItsToken(bool spot)
     {
         await using var recovery = await RecoveryRequests.StartAsync();
@@ -1735,7 +1951,8 @@ public sealed partial class LocationRuntimeTests
             bool member = false,
             ControllableTimeProvider? time = null,
             IZLinkLocationRepository? repository = null,
-            bool instanceSpots = false
+            bool instanceSpots = false,
+            bool perActorSpots = false
         )
         {
             time ??= new ControllableTimeProvider();
@@ -1749,7 +1966,8 @@ public sealed partial class LocationRuntimeTests
                     time,
                     logs: logs,
                     retention: retention,
-                    instanceSpots: instanceSpots
+                    instanceSpots: instanceSpots,
+                    perActorSpots: perActorSpots
                 ),
             };
             var services = result.Host.Provider;
@@ -1853,11 +2071,14 @@ public sealed partial class LocationRuntimeTests
                     ((ZLinkSpotActivation)execution).SpotId
                 );
 
-        internal async Task<ZLinkSpotActivation> CreateSpotAsync(string id)
+        internal async Task<ZLinkSpotActivation> CreateSpotAsync(
+            string id,
+            string type = "outage-execution"
+        )
         {
             await Host
                 .Provider.GetRequiredService<IZLinkSpotManager>()
-                .GetOrCreate(id, "outage-execution")
+                .GetOrCreate(id, type)
                 .InMesh(Mesh)
                 .Async();
             return Assert.Single(

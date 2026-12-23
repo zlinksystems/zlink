@@ -2777,19 +2777,27 @@ internal abstract partial class ZLinkSpotActivation
     {
         ArgumentNullException.ThrowIfNull(seal);
         ArgumentNullException.ThrowIfNull(reserveBeforeApplicationAdmission);
-        if (
-            !await _serial
-                .TryOpenRelocationAfterMessageFollowAsync(
-                    seal.QueueSeal,
-                    reserveBeforeApplicationAdmission,
-                    recordDispatchOpening
-                )
-                .ConfigureAwait(false)
-        )
-            return false;
-        ResumePendingMessageFollowRoutes();
-        _timers.Resume();
-        return true;
+        var opened = false;
+        await _runtime
+            .ReopenRelocatedAsync(
+                this,
+                async () =>
+                {
+                    opened = await _serial
+                        .TryOpenRelocationAfterMessageFollowAsync(
+                            seal.QueueSeal,
+                            reserveBeforeApplicationAdmission,
+                            recordDispatchOpening
+                        )
+                        .ConfigureAwait(false);
+                    if (!opened)
+                        return;
+                    ResumePendingMessageFollowRoutes();
+                    _timers.Resume();
+                }
+            )
+            .ConfigureAwait(false);
+        return opened;
     }
 
     internal ValueTask<(
