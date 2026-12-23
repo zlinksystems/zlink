@@ -102,7 +102,8 @@ class location_runtime_t
         // followed by another failure, and when the host gives up that token.
         std::atomic<std::chrono::steady_clock::time_point> observed_at;
         // The value of observed_at that a successful lease has reached. Below observed_at, no lease
-        // has succeeded since that value was set.
+        // has succeeded since that value was set. A new outage lowers it to closed_before, which
+        // keeps the objects open that the previous one left open.
         std::atomic<std::chrono::steady_clock::time_point> confirm_before{
           std::chrono::steady_clock::time_point::min ()};
         // T. Only a renewal of this outage's token moves it.

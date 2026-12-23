@@ -1113,6 +1113,10 @@ void location_runtime_t::observe_store_outage_on_lane (
                 // A failure after that renewal is a new outage with the T of that renewal: the
                 // objects confirmed or created since are Ready before it, and the others still
                 // wait. The pass that began before this failure can no longer end the outage.
+                // §5.1: a gate that is open now stays open until the new T. Only the objects that
+                // the previous outage closed stay closed.
+                previous->confirm_before.store (
+                  std::min (previous->closed_before.load (), previous->confirm_before.load ()));
                 previous->observed_at.store (observed_at);
                 if (previous->recovery)
                     previous->recovery =

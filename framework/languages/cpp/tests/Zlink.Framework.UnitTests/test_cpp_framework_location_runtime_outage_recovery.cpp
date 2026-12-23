@@ -1475,7 +1475,7 @@ TEST_P (StoreOutageRetention, NewActorDoesNotInheritTheReadyTimeLeftInItsQueue)
     }
 }
 
-TEST_P (StoreOutageRetention, SecondFailureKeepsTheConfirmedObjectsRetained)
+TEST_P (StoreOutageRetention, SecondFailureKeepsTheOpenObjectsRetained)
 {
     options.store_outage_retention = true;
     for (const bool recovers : {false, true}) {
@@ -1507,7 +1507,7 @@ TEST_P (StoreOutageRetention, SecondFailureKeepsTheConfirmedObjectsRetained)
         move_to (*lease_access::snapshot (runtime)->admission_deadline);
         detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
         EXPECT_EQ ("accepted", room.request ()) << "Ready before the second failure";
-        EXPECT_EQ ("ShuttingDown", member.request ()) << "not confirmed since the first failure";
+        EXPECT_EQ ("accepted", member.request ()) << "the first outage did not close it";
         if (recovers) {
             lease_access::heartbeat (runtime, clock_now.load ());
             ASSERT_TRUE (room.confirmation_settled ());
