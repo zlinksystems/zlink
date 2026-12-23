@@ -11,8 +11,8 @@
 
 namespace zlink::framework::test::actor_maintenance_join
 {
-// A Session owner that binds the member Actor on its first packet and relays
-// every packet to it, as an application Session does.
+// A Session owner that binds the member Actor on its first packet, relays every packet to it
+// and answers requests with its reply, as an application Session does.
 class relay_session_t final : public fw::packet_stream_session_t
 {
   public:
@@ -36,7 +36,8 @@ template <typename Session = relay_session_t>
 void configure_session (host_t &host,
                         const std::shared_ptr<observations_t> &evidence,
                         std::shared_ptr<fw::location_store_t> store,
-                        std::shared_ptr<fw::relocation_store_t> relocations)
+                        std::shared_ptr<fw::relocation_store_t> relocations,
+                        std::optional<std::chrono::milliseconds> heartbeat_timeout = std::nullopt)
 {
     if constexpr (std::is_same_v<Session, relay_session_t>)
         host.app.advanced ().services ().add_factory<relay_session_t> (
@@ -60,15 +61,17 @@ void configure_session (host_t &host,
       .set_object_role (fw::object_role_t::client)
       .set_routing_id (zlink::routing_id_t::from (session_rid))
       .listen ("tcp://127.0.0.1:0");
-    options.add_stream_node (stream_name)
-      .bind ("tcp://127.0.0.1:0")
-      .template register_session<Session> ();
+    auto stream_node = options.add_stream_node (stream_name);
+    stream_node.bind ("tcp://127.0.0.1:0").template register_session<Session> ();
+    if (heartbeat_timeout)
+        stream_node.set_heartbeat (1s, *heartbeat_timeout);
 }
 
 extern template void configure_session<relay_session_t> (host_t &,
                                                          const std::shared_ptr<observations_t> &,
                                                          std::shared_ptr<fw::location_store_t>,
-                                                         std::shared_ptr<fw::relocation_store_t>);
+                                                         std::shared_ptr<fw::relocation_store_t>,
+                                                         std::optional<std::chrono::milliseconds>);
 
 // One client connection that keeps every received View in arrival order.
 class view_client_t
@@ -77,11 +80,16 @@ class view_client_t
     explicit view_client_t (std::string endpoint);
     ~view_client_t ();
     bool connect ();
-    bool wait_closed ();
-    std::optional<int> wait_view (std::size_t index);
+    bool closed ();
+    bool wait_closed (std::chrono::milliseconds limit = wait_budget);
+    std::optional<int> wait_view (std::size_t index, std::chrono::milliseconds limit = wait_budget);
     std::size_t received_views ();
     // Sends one View request on this connection and returns the View it produced.
     std::optional<int> view ();
+    // Sends one value for the Actor to keep; `probe (recorded_probe)` reads it back.
+    void record (int value);
+    // Sends one Probe request on this connection and returns the value of its reply.
+    std::optional<int> probe (int value, std::chrono::milliseconds limit = wait_budget);
 
   private:
     zlink::stream_connector::connector_t _connector;

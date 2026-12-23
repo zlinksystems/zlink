@@ -115,6 +115,7 @@ void entry_t::configure ()
 
 void entry_t::record (actor_t &actor, fw::message_context_t &, const record_t &request)
 {
+    actor.recorded = request.value;
     {
         std::lock_guard lock (observations->mutex);
         observations->recorded.push_back (request.value == instance_probe ? actor.instance
@@ -154,6 +155,8 @@ probe_t entry_t::probe (actor_t &actor, fw::message_context_t &, const probe_t &
         observations->intake_probe_values.push_back (request.value);
     }
     observations->changed.notify_all ();
+    if (request.value == recorded_probe)
+        return probe_t{actor.recorded};
     return request.value == instance_probe ? probe_t{actor.instance} : request;
 }
 
