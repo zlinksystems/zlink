@@ -11,6 +11,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
+#include "../support/cpp_source_root.hpp"
 #include "../support/manual_deadlines.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -43,10 +44,6 @@
 #include <typeindex>
 #include <utility>
 #include <vector>
-
-#ifndef ZLINK_ROUTE_MESH_PLACEMENT_CONFORMANCE_PATH
-#error "RouteMesh placement conformance fixture path is required"
-#endif
 
 namespace zlink::framework::detail
 {
@@ -1608,7 +1605,8 @@ bool remote_actor_creation_deadline (const nlohmann::json &lease)
 
 int main (int argc, char **argv)
 {
-    std::ifstream input (ZLINK_ROUTE_MESH_PLACEMENT_CONFORMANCE_PATH);
+    std::ifstream input (
+      zlink::framework::test::runtime_fixture ("conformance/route-mesh-placement-v1.json"));
     if (!input) {
         std::cerr << "RouteMesh placement conformance fixture could not be opened\n";
         return 1;

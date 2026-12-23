@@ -2,6 +2,7 @@
 
 #include "../support/reply_failure_fixture.hpp"
 #include "../support/authority_aggregate_relocation_case.hpp"
+#include "../support/cpp_source_root.hpp"
 #include "service_wire_validator.generated.hpp"
 #include "runtime/locations/aggregate_inventory.hpp"
 #include "runtime/stateful/relocation_transfer.hpp"
@@ -178,8 +179,8 @@ void check_stream (const json &test, bool canonical)
 void check_authority_phase (const json &value)
 {
     // The v2 catalog preserves the source fixture's opaque authority record.
-    std::ifstream source (std::filesystem::path (ZLINK_SERVICE_WIRE_GOLDEN_DIR)
-                          / "canonical-wire-regressions-v1.json");
+    std::ifstream source (
+      zlink::framework::test::wire_golden ("canonical-wire-regressions-v1.json"));
     const auto original = json::parse (source);
     const auto &boundary = original.at ("B");
     const auto &phase = value.at ("phase");
@@ -428,7 +429,8 @@ int main ()
     std::set<std::pair<std::string, std::string>> seen;
     std::size_t failure_count = 0;
     wire::pb::ServiceRecord record;
-    for (const auto &file : std::filesystem::directory_iterator (ZLINK_SERVICE_WIRE_GOLDEN_DIR)) {
+    for (const auto &file :
+         std::filesystem::directory_iterator (zlink::framework::test::wire_golden_root ())) {
         const auto filename = file.path ().filename ().string ();
         if (!filename.ends_with ("-v2.json"))
             continue;

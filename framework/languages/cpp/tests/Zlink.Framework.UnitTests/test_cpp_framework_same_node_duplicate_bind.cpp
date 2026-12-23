@@ -3,6 +3,7 @@
 #include <zlink/stream_connector.hpp>
 #include "runtime/actors/actor_ref_access.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "../support/cpp_source_root.hpp"
 #include "../support/host_readiness.hpp"
 #include <atomic>
 #include <condition_variable>
@@ -318,7 +319,8 @@ int main (int argc, char **argv)
                                                                 : bound_failure_t::none;
         const std::string name =
           remote || bound_failure != bound_failure_t::none ? "accept" : argument;
-        std::ifstream input (ZLINK_BINDING_CONFORMANCE_PATH);
+        std::ifstream input (
+          zlink::framework::test::runtime_fixture ("conformance/bound-session-relocation-v1.json"));
         require (static_cast<bool> (input), "shared binding fixture was not found");
         const auto fixture = nlohmann::json::parse (input);
         const auto &cases = fixture.at ("sameNodeDuplicateBind");
