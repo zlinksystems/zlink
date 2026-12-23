@@ -105,21 +105,23 @@ ClientServer DEALER-ROUTER reply와 error reply는 single Application connection
 통과한 뒤 completion으로 식별된다. 두 topology 모두 completion으로 식별된 뒤에는 Application
 Job Queue permit을 사용하지 않는다.
 
-Framework host instance는 handler 시작을 기다리는 application job 수를 별도 permit으로 제한한다. Root의
-inbound-dispatch option은 다음 값을 제공한다.
+Framework host instance는 handler 시작을 기다리는 application job의 수로 상대에게 그만 보내라고 알리고, 그 job이 쓰는
+memory로 받기를 멈춘다. Root의 inbound-dispatch option은 다음 값을 제공한다.
 
 ```text
 // contract pseudocode이며 실제 API가 아니다.
 RootInboundDispatchOptions {
     // 선택. 자동 job 상한 profile이다. 기본값은 `Balanced`다. (processor당 job 수는 아래 Profile 표를 따른다)
     ApplicationJobQueueProfile: Compact | LowLatency | Balanced | Throughput = Balanced,
-    // 선택. Profile 계산을 완전히 대체하는 정확한 상한이다. 범위 `1..2,147,483,647`.
+    // 선택. Profile 계산을 완전히 대체하는 정확한 job 수다. 범위 `1..2,147,483,647`.
+    // PAUSED·RUNNING의 경계를 계산한다. RouteMesh와 ClientServer Server가 받는 수를 제한하지 않는다.
+    // STREAM·PUB/SUB·Classic fanout에는 받아 두는 수의 상한이다.
     MaxQueuedApplicationJobs: int,
     // 선택. 범위 `1..100`. 기본값은 `80`이다.
     ApplicationJobQueuePauseThresholdPercent: int = 80,
     // 선택. 범위 `0..99`. 기본값은 `60`이며 pause 값보다 작아야 한다.
     ApplicationJobQueueResumeThresholdPercent: int = 60,
-    // 읽기 전용. Startup에서 확정한 실제 host instance 상한이다(status 값).
+    // 읽기 전용. Startup에서 확정한 host instance의 실제 값이다(status 값).
     EffectiveMaxQueuedApplicationJobs: int,
 }
 ```
@@ -142,10 +144,10 @@ Throughput  -> 256
 사용하지만 type, owner, 단위와 계산을 공유하지 않는다. 두 profile의 기본값은 각각 `Balanced`이며
 한쪽 선택이 다른 쪽 값을 바꾸지 않는다.
 
-Framework는 effective maximum에 pause percent를 곱한 값을 올림하여 pause permit count를 정하고,
-resume percent를 곱한 값을 내림하여 resume permit count를 정한다. Startup은 두 percent의 범위와
+Framework는 effective maximum에 pause percent를 곱한 값을 올림하여 pause job count를 정하고,
+resume percent를 곱한 값을 내림하여 resume job count를 정한다. Startup은 두 percent의 범위와
 `resume < pause`를 함께 검증하며, 위반하면 socket bind 전에 configuration error로 실패한다.
-Pressure count는 reserved supply permit과 queued application job의 합인 permits in use다.
+Pressure count는 handler의 시작을 기다리는 application job의 수다. 받기 전에 미리 확보한 supply permit은 세지 않는다.
 
 Record 종류에 따라 permit 획득·반환 시점이 갈린다.
 
@@ -158,7 +160,9 @@ Record 종류에 따라 permit 획득·반환 시점이 갈린다.
 | Application record | 최종 handler turn마다 permit 하나를 사용하며 executor·mailbox·serial gate에서 기다리는 동안 유지한다. 공통 invocation wrapper가 사용자 callback의 첫 instruction을 실행하기 직전에 permit을 정확히 한 번 반환한다 |
 | Handler가 시작한 뒤의 비동기 대기와 continuation | permit을 다시 얻지 않는다 |
 
-상한에 도달하면 새 ordinary ingress supply는 permit을 cancellable하게 기다린다. Reject·drop, 별도 LWM,
+Job memory가 상한에 닿으면 새 ordinary ingress supply는 permit을 cancellable하게 기다린다. STREAM·PUB/SUB·Classic fanout은
+그 source에서 온 대기 job 수가 effective maximum에 닿아도 기다린다. 두 조건과 job memory의 계산은
+[Application job queue 「3」](../01-execution/04-application-job-queue-and-backpressure.ko.md#job-memory)이 정한다. Reject·drop, 별도 LWM,
 polling, busy spin과 unbounded 임시 queue로 바꾸지 않는다. 가장 오래 기다린 live source에 반환 permit을
 직접 넘기고, waiter가 있으면 새 acquire가 앞지르지 않는다. Batch와 1:N local dispatch도 획득한 permit보다
 많은 handler job을 먼저 만들 수 없다. Core receive queue가 채워지면 기존 origin별 byte HWM이 sender까지

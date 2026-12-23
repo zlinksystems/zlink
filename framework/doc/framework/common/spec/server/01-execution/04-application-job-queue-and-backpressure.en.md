@@ -20,8 +20,9 @@ Core and Framework observe different overloads.
 
 - Core knows the frame bytes currently held by transport queues and limits queue-memory
   bursts caused by connection count and payload size.
-- Framework knows how many application jobs are waiting before handler start and limits
-  ingress that exceeds application processing capacity.
+- Framework knows how many application jobs are waiting before handler start and how much
+  memory they use. By the number it tells a peer that sends faster than the application
+  processes to stop, and by the memory it stops receiving.
 
 - **Core byte HWM and the Application job queue do not share settings, profiles, units,
   accounting boundaries, or observations.** Copying one authority's values into the other
@@ -37,7 +38,7 @@ Core and Framework observe different overloads.
 | Authority | What it limits | Accounting or acquisition | Release |
 |---|---|---|---|
 | Core byte HWM | Physical-frame charge currently owned by a Core application-direction queue | When the Core queue owns a frame | When the Core queue gives up frame ownership, including receive dequeue |
-| Application job queue | Application job permits accepted by a host before callback start | Reserve immediately before receiving or claiming ordinary ingress, then transfer to a handler turn | Immediately before the callback's actual first instruction, or at a pre-callback terminal |
+| Application job queue | Memory of the application jobs a host accepted before callback start ([§3](#job-memory)). For a source whose peer cannot be told to stop, also their number | Reserve immediately before receiving or claiming ordinary ingress, then transfer to a handler turn | Immediately before the callback's actual first instruction, or at a pre-callback terminal |
 
 - **Core byte HWM charge includes the payload and metadata bytes defined by the
   contract, and once the Core queue hands a record to the binding, that record's charge
@@ -45,20 +46,19 @@ Core and Framework observe different overloads.
   through handler or reply lifetime.
 - Post-receive payload storage follows the ordinary message-ownership rules in [Payload
   Ownership And Codec](05-payload-ownership-and-codec.en.md). Copying, moving, and
-  releasing that storage is payload lifetime management; it is not Core byte HWM credit,
-  a second Application job queue permit, or a separate byte-pressure authority.
+  releasing that storage is payload lifetime management; it is not Core byte HWM credit
+  or a second Application job queue permit. The memory of received jobs is counted only by
+  the rule of [§3](#job-memory).
 
-Framework pressure count (permits in use) is the following value:
+The Framework pressure count is **the number of application jobs that wait for a handler to
+start (queued application jobs)**. The following are not counted.
 
-```text
-application job permits in use
-  = reserved supply permits
-  + queued application jobs
-```
+- Supply permits secured before receiving. They hold no record yet, so they are not work that
+  fell behind. If they were counted, a host with a small limit would keep alternating between
+  `PAUSED` and `RUNNING` with nothing to receive.
+- Capacity waiters that wait for a permit.
 
-A capacity waiter has not received a permit and is not included. Converting a
-reservation to a queued job does not change the total; only returning the permit
-decreases it. A record that creates 1:N callbacks uses one permit for each actual
+A record that creates 1:N callbacks counts as one job, and uses one permit, for each actual
 callback turn.
 
 ## 2. Configuration and Profile Boundary
@@ -69,7 +69,7 @@ types with different calculations.
 | Setting group | Owner | Default profile | Manual override |
 |---|---|---|---|
 | `CoreHwmMemoryLimitBytes`, `CoreHwmBudgetBytes`, `CoreHwmProfile` | Core | `Balanced` | Core memory or budget bytes |
-| `ApplicationJobQueueProfile`, `MaxQueuedApplicationJobs` | Framework host | `Balanced` | A precise host job-permit limit |
+| `ApplicationJobQueueProfile`, `MaxQueuedApplicationJobs` | Framework host | `Balanced` | The precise number of jobs from which the `PAUSED` and `RUNNING` thresholds are calculated ([§6](#6-pressure-state-and-socket-control)). For a source to which `PAUSED` cannot be applied, it also limits the number received ([§3](#job-memory)) |
 
 - **Framework only passes Core configuration values to binding context options at
   startup; it does not calculate profile ratios or divide a budget by connection
@@ -78,10 +78,11 @@ types with different calculations.
 - **The only feedback that Framework job pressure gives Core is one absolute
   `RUNNING`/`PAUSED` receive-flow state applied to supported sockets.** Framework does
   not change Core HWM settings or queued-byte counters to match this state transition.
-- **One host instance owns this limit in its entirety.** However many MeshNodes,
-  ClientServer channels, sockets, and connections a host contains, they all share the one
-  `MaxQueuedApplicationJobs`. The limit is neither divided among components nor multiplied
-  by their number, and one host never holds more than one counter of permits. The pressure
+- **One host instance owns one limit on the number and one limit on the memory.** However many
+  MeshNodes, ClientServer channels, sockets, and connections a host contains, they all share the
+  one `MaxQueuedApplicationJobs` and the one limit on [job memory](#job-memory). The limits are
+  neither divided among components nor multiplied by their number, and one host never holds more
+  than one place that counts jobs and their memory. The pressure
   state is likewise computed once per host and applied as the same absolute state to every
   supported socket (§6).
 
@@ -94,10 +95,10 @@ which it arrives.
 **A job created inside this host follows it too.** A send to a Spot or Actor on the same host,
 or the local target of a publish, goes straight into an execution queue without crossing the
 network; it still takes the same host permit before it is enqueued. Otherwise such a job could
-wait in a queue without raising the number of permits in use, `PAUSED` would never go out
-under §6, and a host could overrun itself.
+wait in a queue without appearing in the number and memory of waiting jobs, `PAUSED` would never
+go out under §6, and a host could overrun itself.
 
-**Counting and applying are different layers.** A permit counts every job this host has
+**Counting and applying are different layers.** The pressure count covers every job this host has
 received and that waits for a handler, **whatever it arrived from**. `PAUSED` is applied only
 to the sockets that have a peer to tell (§6). Forcing the two to the same scope either leaves
 jobs uncounted or applies the state to a socket that cannot act on it.
@@ -122,6 +123,34 @@ cross-node Session application records (see [STREAM Server Session](../04-sessio
 [Session And Actor Binding](../04-session/02-session-actor-binding.en.md)),
 handshake/bind/unbind, and every other ordinary application job ingress follow this order
 without exception.
+
+<a id="job-memory"></a>
+**Memory stops receiving. The number of jobs does not.** What the peer already sent keeps arriving after `PAUSED` goes
+out. If the number stopped receiving, that work would stay in the Core queue, the host would announce `RUNNING` without
+knowing how far behind it is, and new requests would pile up behind it again. So the host receives and counts everything that
+arrives, and withholds a permit only when memory reaches its limit.
+
+- **Job memory** is the sum of `4 KiB + payload bytes × 2` for every job that waits for a handler to start. It is added when
+  the job enters the owner queue and removed when the permit is returned.
+- **The limit** is 5% of the memory limit that Core uses (`CoreHwmMemoryLimitBytes`, or the value Core detects when it is not
+  set), and at most 512 MiB. It is fixed at startup. There is no separate public setting.
+- At the limit no new permit is given, and permits are given again as soon as job memory falls below it. Unlike `PAUSED`, there
+  are not two thresholds.
+- The payload size is known only after receiving. A source that got its permits below the limit can therefore exceed the limit
+  by what it receives in that receive rotation (§4). A record already received is not dropped.
+
+**A source to which `PAUSED` cannot be applied also stops by number.** There is no way to tell a STREAM, PUB/SUB, or Classic
+fanout peer to stop sending (the table in §6). For these sources, not reading is the only way to tell the peer.
+
+| Source | A permit is withheld when |
+|---|---|
+| RouteMesh ROUTER-ROUTER, ClientServer Server ROUTER, a job created on the same host | job memory reaches its limit |
+| STREAM, PUB/SUB, Classic fanout | job memory reaches its limit, or the waiting jobs **that came from these three kinds of source** together reach `MaxQueuedApplicationJobs` |
+
+- The number in the second row does not count jobs from other sources. If it did, STREAM could receive nothing while jobs from
+  another node are backed up.
+- **A source that waits because of the number does not hold back the permits of other sources.** The waiters of the two
+  conditions are kept apart, and oldest-source order holds within each.
 
 Ordinary ingress follows this order.
 
@@ -378,18 +407,20 @@ gate](02-handler-turn-and-execution-gate.en.md#1-separating-queue-from-gate).
 
 ## 6. Pressure State and Socket Control
 
-For effective maximum `M` and configured pause and resume percentages `P` and `R`,
-startup computes:
+For effective maximum `M` (the number of jobs set by `MaxQueuedApplicationJobs` or the profile) and configured pause
+and resume percentages `P` and `R`, startup computes:
 
 ```text
-pause permit count  = ceil(M * P / 100)
-resume permit count = floor(M * R / 100)
+pause job count  = ceil(M * P / 100)
+resume job count = floor(M * R / 100)
 ```
 
 `P` is in `1..100` and defaults to `80`; `R` is in `0..99`, defaults to `60`, and must
-satisfy `R < P`. In `running`, the state transitions to `paused` when permits in use
-reach the pause count, and in `paused`, it transitions to `running` when they fall to
-the resume count. Between the two thresholds, the current state is retained.
+satisfy `R < P`. In `running`, the state transitions to `paused` when the pressure count
+([§1](#1-two-independent-capacity-authorities)) reaches the pause count, and in `paused`, it
+transitions to `running` when it falls to the resume count. Between the two thresholds, the current
+state is retained. `M` is the number these thresholds are calculated from, not the maximum number of
+jobs the host can receive. The pressure count can exceed `M`.
 
 - **The state is applied only to the sockets on which a request reaches this host.** `PAUSED`
   says "stop sending to me", so it only means something toward a peer that sends requests. It
@@ -410,7 +441,7 @@ the resume count. Between the two thresholds, the current state is retained.
   remote-pause reason, so a send remains waiting while local HWM is still full.
   Pressure state itself does not change route readiness or transport liveness.
 - **The host queue owner computes pressure state at a synchronization boundary such as
-  a permit-count change.**
+  a pressure-count change.**
   - When the state changes, it applies the new absolute state to
     a snapshot of supported sockets.
   - It does not repeat an already-applied identical
@@ -423,9 +454,9 @@ the resume count. Between the two thresholds, the current state is retained.
   Core control lane as a general Framework channel.
 - **Crossing a threshold never drops or rejects a record.** `PAUSED` does not recall data
   already sitting in the remote Core queue, OS buffers, the network, or the local Core
-  queue, so records keep arriving after permits in use cross the pause threshold. Every
-  record that arrives waits for a permit in the order §3 defines and is then delivered to a
-  handler, without exception. When permits in use reach the effective maximum, the host
+  queue, so records keep arriving after the pressure count crosses the pause threshold. Every
+  record that arrives is received in the order §3 defines, also while the host is `PAUSED`, and is
+  delivered to a handler, without exception. When job memory reaches its limit ([§3](#job-memory)), the host
   simply stops receiving the next record; a record left unreceived stays in the local Core
   queue, where the Core byte HWM of §1 and transport flow control carry backpressure back to
   the sender. Crossing the limit is never by itself a reason to drop or reject a record.
@@ -480,18 +511,21 @@ defaults to `64 KiB`, and does not apply to server-to-client outbound.
 | Limit | What it measures | Meaning of saturation |
 |---|---|---|
 | Core HWM | Directional queued/accounted bytes | Backpressure from Core queue to sender |
-| Application job queue | Host-instance reserved/queued/in-use permits | Cancellable shared-cap wait |
+| Memory of the Application job queue | Host-instance job memory ([§3](#job-memory)) | Cancellable shared-cap wait |
+| Number in the Application job queue | Waiting jobs that came from STREAM, PUB/SUB, or Classic fanout | Cancellable wait of that source only |
 
 No path creates a separate unbounded backlog, polling, busy-spin, or silent replay.
 
 ## 9. Large Payloads
 
-- **The Framework counts jobs only.** An empty payload and a large payload each count as one
-  job. The Framework's limit is not a process-memory byte cap.
-- **Core is what bounds memory in bytes.** When the Framework has no permit and stops
-  receiving, bytes accumulate in the local Core queue, and Core's HWM plus TCP flow control
-  hold the sender back. That path works the same when large payloads arrive, so the Framework
-  neither counts bytes separately nor tunes its job limit to payload size.
+- **The pressure count counts jobs only.** An empty payload and a large payload each count as one
+  job.
+- **The limit of [§3](#job-memory) bounds the memory of received jobs.** When large payloads arrive together,
+  they reach this limit first, even when they are few, and receiving stops. Bytes then accumulate in the
+  local Core queue, and Core's HWM plus TCP flow control hold the sender back. There is no need to tune
+  `MaxQueuedApplicationJobs` to the payload size.
+- Job memory counts only jobs already received. It neither reads the bytes of a Core queue nor changes a
+  Core HWM value.
 - Limit an individual message size separately with `MaxMessageSize`. Do not connect the Core
   profile to the Framework profile or restore retained-credit leases.
 
@@ -506,16 +540,27 @@ names — confirms the following. Each item leads to one contract test.
 
 - The Core profile and the Application job queue profile can be configured differently,
   and each defaults to `Balanced`.
-- The reservation, queued-job, and callback-first-instruction permit counts follow the
-  same rule.
+- The pressure count rises when a received record enters an owner queue and falls immediately before the
+  callback's first instruction. Supply permits secured in advance are not counted. A host with nothing to
+  receive stays `RUNNING` even when `MaxQueuedApplicationJobs` is `1`.
+- The job memory limit is the smaller of 5% of the Core memory limit and 512 MiB.
 
 **Permit acquisition and order**
 
 - Without a permit, the next ordinary record is not received first.
+- A host keeps receiving RouteMesh and ClientServer Server records after the number of waiting jobs exceeds
+  `MaxQueuedApplicationJobs`, and everything it received reaches a handler.
+- When more jobs than `MaxQueuedApplicationJobs` pile up behind a handler that waits for a reply, the host still
+  receives records for its other owners.
+- When job memory reaches its limit, every ordinary source stops receiving, and receiving starts again as soon as
+  it falls below. This is checked with small and with large payloads.
+- When the waiting jobs that came from STREAM, PUB/SUB, and Classic fanout together reach `MaxQueuedApplicationJobs`,
+  only those sources stop, and RouteMesh and the ClientServer Server keep receiving. While jobs from RouteMesh are
+  backed up, STREAM still receives as long as its own number is below the limit.
 - A send/request that failed a check does not change the owner queue's observed
   sequence values.
-- When all shared permits are reserved, ordinary ingress waits cancellably, and terminal
-  reply/error completion continues to progress.
+- Ordinary ingress that waits for a permit waits cancellably, and terminal
+  reply/error completion continues to progress meanwhile.
 - Once a ClientServer reply reaches the Core physical head and Core identifies
   it as a completion, it acquires no permit. Earlier one-way DATA isn't dequeued
   from Core before an ordinary permit is acquired, so the permit bypass doesn't
@@ -543,6 +588,9 @@ names — confirms the following. Each item leads to one contract test.
   `DeadlineExceeded` when its request timeout runs out. No call receives a different error for
   lack of room.
 - However much is put into a per-execution-object FIFO, no record is rejected.
+- A request whose deadline passed, or that was cancelled, while it waited for send space is not sent after room
+  appears. New requests do not wait behind many expired ones
+  ([Submit and completion §9](01-submit-and-completion.en.md#9-request-completion--the-completion-race-and-timeout-budget)).
 - A failure after an already completed call (a skip after publish has started, a
   target failure of a completed send) does not change the caller's result and is recorded
   only as an observation.

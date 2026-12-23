@@ -133,7 +133,7 @@ what is coming in is the `PAUSED` state of
 - **Every queue is the same in this respect.** The Spot/Actor queues in the same runtime, the
   worker queue, a slot to hold the reply, the in-progress call table and the completion slot
   all behave this way. While waiting, the work still holds its host permit, so the number of
-  permits in use rises and `PAUSED` goes out at the threshold.
+  waiting jobs rises and `PAUSED` goes out at the threshold.
 - **Another node's queue is the same.** When the target falls behind, its `PAUSED` and Core's
   byte limit slow this side's send. Errors are not split by who owns the queue.
 - **Observation is outside this rule.** A status snapshot, a trace, or an observer
@@ -150,7 +150,7 @@ what is coming in is the `PAUSED` state of
   byte bound defined by relocation itself.**
   - The amount retained in this queue or hold does
     not by itself produce an error. While retained, the record keeps holding its host permit,
-    so as more pile up the number of permits in use rises and `PAUSED` goes out at the
+    so as more pile up the number of waiting jobs rises and `PAUSED` goes out at the
     threshold.
   - The negotiated limit for one message and the
     limits set by transport, the deadline, and cancellation still apply.

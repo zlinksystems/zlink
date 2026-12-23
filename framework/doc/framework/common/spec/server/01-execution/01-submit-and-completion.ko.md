@@ -369,8 +369,13 @@ Request timeout은 outbound admission과 reply 대기 전체를 포함하며, gl
 current Ready authority resolve와 handler 시간도 포함한다. Source는 앞 단계에서 사용한 시간을 뺀
 잔여 시간만 다음 단계에 전달한다. 기준은 request 진입 때 monotonic clock으로 정한 절대 deadline 하나이며,
 selector·operation 소유자의 turn을 기다린 시간도 이 deadline에서 차감된다. 단계마다 timeout을 새로 시작하지 않는다. Outbound admission의 시간 상한은 남은 request timeout이며
-socket send timeout과 결합하지 않는다. Timeout이나 cancellation으로 caller의 대기가 끝나도 request가
-전송되지 않았다는 뜻은 아니다 — admission 전에 끝난 request도 binding이 이미 시작한 재제출로 나중에
+socket send timeout과 결합하지 않는다.
+
+**Outbound admission을 기다리는 동안 timeout이나 cancellation이 먼저 확정되면 Framework는 기다리던 전송도 거둔다.** 거둔
+request는 자리가 나도 전송하지 않는다. 거두지 않으면 자리가 날 때마다 caller가 이미 떠난 request가 먼저 나가고, target이 그것을
+실행하느라 새 request가 밀린다. 거두는 방법은 binding의 취소이며 Framework가 재제출을 대신하지 않는다.
+
+그래도 timeout이나 cancellation이 request가 전송되지 않았다는 뜻은 아니다 — 거두는 순간 binding이 이미 시작한 재제출은
 전송될 수 있고, binding이 닫힌 correlation에서 폐기한 reply는 Framework에 전달되지 않는다. Timeout·연결 실패 뒤 request의 재제출 경계는 [§5](#5-backpressure와-오류-분류)가 정의한다. §5의 연결 준비 대기는
 outbound admission의 일부이며 같은 request timeout을 쓴다. Binding operation을 시작하지 않은 채 deadline이 먼저
 확정되어도 `DeadlineExceeded`다.
@@ -477,7 +482,8 @@ deadline 인덱스가 확정한다.
 Core의 request timeout 하나가 만료를 정하고, reply·timeout·연결 끊김 가운데 무엇이 먼저인지도 Core와 binding이
 한 번만 정한다. Framework는 이 request를 pending entry나 deadline 인덱스에 등록하지 않는다. `BACKPRESSURED`로
 기다리는 동안에는 Core의 시간이 흐르지 않고, 그 뒤의 재제출에도 binding이 처음 받은 timeout을 그대로 쓴다. 그래서
-이때는 entry를 등록해 request가 끝날 때까지 두고, 원래의 절대 deadline이 지나면 caller의 대기를 끝낸다.
+이때는 entry를 등록해 request가 끝날 때까지 두고, 원래의 절대 deadline이 지나면 caller의 대기를 끝내고 기다리던 전송을
+거둔다([§9](#9-request-completion--완료-경쟁과-timeout-budget)).
 Caller cancellation은 binding의 취소를 쓴다. Core request 하나로 끝나고 relocation을 거치지 않아서 이 절의
 나머지 규칙이 지키려는 것(`OperationId`로 여러 경로의 결과를 하나로 모으기)이 필요 없기 때문이다.
 

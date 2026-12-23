@@ -19,8 +19,9 @@ Core와 Framework는 서로 다른 과부하를 관찰한다.
 
 - Core는 transport queue가 현재 보유한 physical-frame byte를 알고 connection·payload 크기로
   인한 queue memory burst를 제한한다.
-- Framework는 handler가 시작되기 전에 대기하는 application job 수를 알고 application 처리
-  속도보다 빠른 유입을 제한한다.
+- Framework는 handler가 시작되기 전에 대기하는 application job의 수와 그 job이 쓰는 memory를
+  안다. 수로는 application 처리 속도보다 빠르게 보내는 상대에게 그만 보내라고 알리고, memory로는
+  받기를 멈춘다.
 
 - **Core byte HWM과 Application job queue는 설정, profile, 단위, 계상 경계와 관측값을 공유하지
   않는다.** 한 authority의 값을 다른 authority의 counter로 복사하면 책임이 겹친다 — Core가
@@ -34,27 +35,24 @@ Core와 Framework는 서로 다른 과부하를 관찰한다.
 | Authority | 제한하는 것 | 계상 또는 획득 시점 | 반환 시점 |
 |---|---|---|---|
 | Core byte HWM | Core application-direction queue가 현재 보유한 physical-frame charge | Core queue가 frame을 소유할 때 | Receive dequeue 등으로 Core queue가 frame 소유권을 내놓을 때 |
-| Application job queue | Host가 callback 시작 전에 수용한 application job permit 수 | Ordinary ingress를 receive·claim하기 직전에 예약하고 handler turn으로 전환할 때 | Callback의 실제 첫 instruction 직전 또는 callback 전 terminal에서 |
+| Application job queue | Host가 callback 시작 전에 수용한 application job의 memory([§3](#job-memory)). 받기를 멈추게 할 상대가 없는 source는 job 수도 함께 | Ordinary ingress를 receive·claim하기 직전에 예약하고 handler turn으로 전환할 때 | Callback의 실제 첫 instruction 직전 또는 callback 전 terminal에서 |
 
 - **Core byte HWM charge는 계약이 정한 payload와 metadata byte를 포함하고, Core queue가
   record를 binding에 넘기면 그 record의 charge는 끝난다.** Framework는 retained-credit
   lease를 요청하거나 Core byte charge를 handler·reply lifetime까지 연장하지 않는다.
 - Receive 뒤 payload storage는 [Payload 소유권과 codec](05-payload-ownership-and-codec.ko.md)의
   일반 message ownership 규칙을 따른다. Storage를 복사·이동·해제하는 것은 payload lifetime
-  관리이며 Core byte HWM credit, 두 번째 Application job queue permit이나 별도
-  byte-pressure authority가 아니다.
+  관리이며 Core byte HWM credit이나 두 번째 Application job queue permit이 아니다. 받은 job의
+  memory는 [§3](#job-memory)의 규칙으로만 센다.
 
-Framework pressure count(permits in use)는 다음 값이다.
+Framework pressure count는 **handler의 시작을 기다리는 application job의 수(queued application
+jobs)** 다. 다음은 세지 않는다.
 
-```text
-application job permits in use
-  = reserved supply permits
-  + queued application jobs
-```
+- 받기 전에 미리 확보한 supply permit. 아직 record가 없으므로 밀린 일이 아니다. 이것까지 세면
+  상한이 작은 host가 받을 record가 없는데도 `PAUSED`와 `RUNNING`을 되풀이한다.
+- Permit을 기다리는 capacity waiter.
 
-Capacity waiter는 아직 permit을 받지 않았으므로 포함하지 않는다. Reservation이 queued job으로
-바뀌어도 합계는 변하지 않고 permit을 반환할 때만 감소한다. 한 record가 1:N callback을 만들면
-실제 callback turn마다 permit 하나를 사용한다.
+한 record가 1:N callback을 만들면 실제 callback turn마다 job 하나로 세고 permit 하나를 사용한다.
 
 ## 2. 설정과 profile 경계
 
@@ -63,7 +61,7 @@ Core와 Framework profile은 같은 label을 사용할 수 있지만 서로 다�
 | 설정군 | 소유자 | 기본 profile | Manual override |
 |---|---|---|---|
 | `CoreHwmMemoryLimitBytes`, `CoreHwmBudgetBytes`, `CoreHwmProfile` | Core | `Balanced` | Core memory 또는 budget byte |
-| `ApplicationJobQueueProfile`, `MaxQueuedApplicationJobs` | Framework host | `Balanced` | Host의 정확한 job permit 상한 |
+| `ApplicationJobQueueProfile`, `MaxQueuedApplicationJobs` | Framework host | `Balanced` | `PAUSED`·`RUNNING`의 경계를 계산하는 정확한 job 수([§6](#6-pressure-상태와-socket-제어)). `PAUSED`를 걸 수 없는 source에는 받는 수의 상한이기도 하다([§3](#job-memory)) |
 
 - **Framework는 startup에서 Core 설정값을 binding context option으로 전달할 뿐, profile 비율을
   계산하거나 budget을 connection 수로 나누지 않는다.** Core snapshot을 Framework status에
@@ -71,11 +69,12 @@ Core와 Framework profile은 같은 label을 사용할 수 있지만 서로 다�
 - **Framework job pressure가 Core에 주는 feedback은 지원 socket에 적용하는 `RUNNING`·
   `PAUSED` receive-flow 절대 상태 하나뿐이다.** Framework는 Core HWM 설정이나 queued-byte
   counter를 상태 전이에 맞춰 변경하지 않는다.
-- **상한은 host 하나에 하나다.** Host 안에 MeshNode가 몇 개든, ClientServer channel이
-  몇 개든, socket과 연결이 몇 개든 `MaxQueuedApplicationJobs` 하나를 함께 사용한다.
+- **수의 상한과 memory의 상한은 각각 host 하나에 하나다.** Host 안에 MeshNode가 몇 개든, ClientServer
+  channel이 몇 개든, socket과 연결이 몇 개든 `MaxQueuedApplicationJobs` 하나와
+  [job memory](#job-memory)의 상한 하나를 함께 사용한다.
   - 구성 요소마다 나누어 갖지 않는다.
   - 구성 요소 수만큼 곱하지 않는다.
-  - 한 host 안에서 permit을 세는 자리는 하나뿐이다.
+  - 한 host 안에서 job과 그 memory를 세는 자리는 하나뿐이다.
 
   Pressure 상태도 host가 한 번 계산해 지원 socket 전부에 같은 값을 건다(§6).
 
@@ -86,10 +85,10 @@ Ordinary ingress — Core나 binding에서 아직 permit을 받지 못한 record
 
 **같은 host 안에서 만든 job도 마찬가지다.** 같은 host의 Spot이나 Actor에게 보내는 send,
 publish의 local target처럼 network를 거치지 않고 곧바로 실행 대기열에 들어가는 job도 넣기
-전에 같은 host permit을 얻는다. 그러지 않으면 그 job이 대기열에서 기다려도 사용하는 permit이
-늘지 않아 §6의 `PAUSED`가 나가지 않고, 한 host가 자기 자신을 밀어붙일 수 있다.
+전에 같은 host permit을 얻는다. 그러지 않으면 그 job이 대기열에서 기다려도 대기하는 job 수와
+memory에 나타나지 않아 §6의 `PAUSED`가 나가지 않고, 한 host가 자기 자신을 밀어붙일 수 있다.
 
-**세는 것과 거는 것은 층이 다르다.** permit은 이 host가 받아서 handler를 기다리는 job을
+**세는 것과 거는 것은 층이 다르다.** Pressure count는 이 host가 받아서 handler를 기다리는 job을
 **출처와 무관하게 모두** 센다. `PAUSED`는 그중 멈추라고 알릴 상대가 있는 socket에만 건다(§6).
 둘을 같은 범위로 맞추려 하면, 셀 수 없는 job이 생기거나 걸 수 없는 socket에 걸게 된다.
 
@@ -110,6 +109,33 @@ ClientServer에서 Server ROUTER는 Client DEALER에게 먼저 보내지 않는�
 그 밖에 STREAM application packet, cross-node Session application record([STREAM 서버 session](../04-session/01-stream-session.ko.md),
 [Session과 Actor binding](../04-session/02-session-actor-binding.ko.md) 참고), handshake·bind·
 unbind와 그 밖의 모든 일반 application job 유입도 예외 없이 이 순서를 따른다.
+
+<a id="job-memory"></a>
+**받기를 멈추는 것은 memory다. Job의 수로는 멈추지 않는다.** 상대가 이미 보낸 것은 `PAUSED`를 알린
+뒤에도 도착한다. 수로 멈추면 그것이 Core queue에 남아 host는 실제로 얼마나 밀렸는지 모른 채 `RUNNING`을
+알리고, 새 요청이 그 뒤에 다시 쌓인다. 그래서 도착한 것은 모두 받아 세고, memory가 상한에 닿을 때만
+permit을 주지 않는다.
+
+- **Job memory**는 handler의 시작을 기다리는 job마다 `4 KiB + payload byte 수 × 2`를 더한 값이다. Job이 owner
+  queue에 들어갈 때 더하고 permit을 반환할 때 뺀다.
+- **상한**은 Core가 사용하는 memory limit(`CoreHwmMemoryLimitBytes`, 지정하지 않으면 Core가 감지한 값)의 5%이며
+  512 MiB를 넘지 않는다. Startup에 정하고 바꾸지 않는다. 공개 설정을 따로 두지 않는다.
+- 상한에 닿으면 새 permit을 주지 않고, 상한 아래로 내려가면 바로 다시 준다. `PAUSED`처럼 두 경계를 두지 않는다.
+- Payload 크기는 받은 뒤에야 안다. 그래서 상한을 넘기 전에 permit을 얻은 source는 그 수신 회전(§4)에 받은 만큼
+  상한을 넘을 수 있다. 이미 받은 record를 버리지 않는다.
+
+**`PAUSED`를 걸 수 없는 source는 수로도 멈춘다.** STREAM, PUB/SUB와 Classic fanout에는 그만 보내라고 알릴
+방법이 없다(§6의 표). 이 source에서는 읽지 않는 것이 상대에게 알리는 유일한 길이다.
+
+| Source | Permit을 주지 않는 조건 |
+|---|---|
+| RouteMesh ROUTER-ROUTER, ClientServer Server ROUTER, 같은 host에서 만든 job | job memory가 상한에 닿음 |
+| STREAM, PUB/SUB, Classic fanout | job memory가 상한에 닿음. 또는 **이 세 종류의 source에서 온** 대기 job의 합이 `MaxQueuedApplicationJobs`에 닿음 |
+
+- 둘째 줄의 수는 다른 source에서 온 job을 세지 않는다. 함께 세면 다른 node에서 온 job이 밀린 동안 STREAM이 하나도
+  받지 못한다.
+- **수 때문에 기다리는 source는 다른 source의 permit을 막지 않는다.** 두 조건의 waiter를 따로 두고, 가장 오래 기다린
+  source 순서는 각각 안에서 지킨다.
 
 Ordinary ingress는 다음 순서를 지킨다.
 
@@ -330,17 +356,18 @@ RouteMesh에 참여해 message를 보내거나 받는 runtime node인
 
 ## 6. Pressure 상태와 socket 제어
 
-Effective maximum을 `M`, configured pause·resume percent를 `P`와 `R`이라 하면, startup에서
-다음 경계를 계산한다.
+Effective maximum(`MaxQueuedApplicationJobs`나 profile로 정한 job 수)을 `M`, configured pause·resume percent를 `P`와
+`R`이라 하면, startup에서 다음 경계를 계산한다.
 
 ```text
-pause permit count  = ceil(M * P / 100)
-resume permit count = floor(M * R / 100)
+pause job count  = ceil(M * P / 100)
+resume job count = floor(M * R / 100)
 ```
 
 `P`는 `1..100`이고 기본값은 `80`, `R`은 `0..99`이고 기본값은 `60`이다. `R < P`여야 한다.
-`running`에서는 permits in use가 pause count 이상이면 `paused`로 전이하고, `paused`에서는
-resume count 이하이면 `running`으로 전이한다. 두 경계 사이에서는 현재 상태를 유지한다.
+`running`에서는 pressure count([§1](#1-두-독립된-capacity-authority))가 pause count 이상이면 `paused`로 전이하고, `paused`에서는
+resume count 이하이면 `running`으로 전이한다. 두 경계 사이에서는 현재 상태를 유지한다. `M`은 이 경계를 계산하는
+수이며 받을 수 있는 job의 최대 수가 아니다. Pressure count는 `M`을 넘을 수 있다.
 
 - **상태를 거는 대상은 이 host에게 요청이 들어오는 socket뿐이다.** `PAUSED`는 "나에게 그만
   보내라"는 말이므로, 보낼 상대가 요청을 보내는 쪽일 때만 뜻이 있다. §3에서 permit을 사용하는
@@ -360,7 +387,7 @@ resume count 이하이면 `running`으로 전이한다. 두 경계 사이에서�
   byte-HWM blocker를 독립적으로 합성한다. `RUNNING`은 remote-pause 원인만 제거하므로
   local HWM이 계속 full이면 send는 계속 대기한다. Pressure 상태 자체는 route ready나
   transport liveness를 바꾸지 않는다.
-- **Host queue owner는 permit count 변경 같은 synchronization 경계에서 pressure 상태를
+- **Host queue owner는 pressure count 변경 같은 synchronization 경계에서 pressure 상태를
   계산한다.**
   - 상태가 바뀌면 지원 socket snapshot에 새 절대 상태를 적용한다.
   - 같은 상태를 반복 적용하지 않고, stale transition이 최신 상태를 덮어쓰지 못하게 한다.
@@ -373,9 +400,9 @@ resume count 이하이면 `running`으로 전이한다. 두 경계 사이에서�
   알리는 것일 뿐, 이미 떠난 것을 되돌리지는 못하기 때문이다. 상대 queue와 OS buffer,
   network, 그리고 이쪽 Core queue에 이미 들어와 있던 것은 경계를 넘은 뒤에도 계속 도착한다.
 
-  도착한 것은 §3 순서대로 permit을 기다렸다가 하나도 빠짐없이 handler로 간다.
+  도착한 것은 `PAUSED`인 동안에도 §3 순서대로 받아 하나도 빠짐없이 handler로 보낸다.
 
-  사용하고 있는 permit이 상한에 닿으면 더 받지 않는다. 받지 않은 것은 이쪽 Core queue에
+  Job memory가 상한에 닿으면 더 받지 않는다([§3](#job-memory)). 받지 않은 것은 이쪽 Core queue에
   그대로 쌓인다. 그러면 Core가 byte 상한에 걸리고, 보내는 쪽이 거기서 막힌다(§1).
 
 내부 확인 조건 — 새 socket은 현재 host pressure 상태를 적용한 뒤 receive 대상 registry에
@@ -423,18 +450,18 @@ server→client outbound에는 적용하지 않는다.
 | 한도 | 무엇으로 재는가 | 포화 의미 |
 |---|---|---|
 | Core HWM | 방향별 queued/accounted byte | Core queue에서 sender까지 backpressure |
-| Application job queue | host instance의 reserved·queued·in-use permit | cancellable shared-cap wait |
+| Application job queue의 memory | host instance의 job memory([§3](#job-memory)) | cancellable shared-cap wait |
+| Application job queue의 수 | STREAM·PUB/SUB·Classic fanout에서 온 대기 job 수 | 그 source만 cancellable wait |
 
 어느 경로도 별도 unbounded backlog, polling, busy-spin이나 silent replay를 만들지 않는다.
 
 ## 9. 큰 payload
 
-- **Framework는 job 개수만 센다.** 빈 payload와 큰 payload는 각각 job 하나다. Framework의
-  상한은 process memory의 byte 상한이 아니다.
-- **메모리를 byte로 막는 것은 Core다.** Framework가 permit이 없어 receive를 멈추면 byte가
-  local Core queue에 쌓이고, Core HWM과 TCP 흐름 제어가 보내는 쪽을 막는다. 큰 payload가
-  몰려도 이 경로가 그대로 동작하므로 Framework가 byte를 따로 세거나 job 상한을 payload
-  크기에 맞춰 조절할 필요가 없다.
+- **Pressure count는 job의 수만 센다.** 빈 payload와 큰 payload는 각각 job 하나다.
+- **받은 job의 memory는 [§3](#job-memory)의 상한이 막는다.** 큰 payload가 몰리면 수가 적어도 이 상한에 먼저 닿아
+  receive를 멈춘다. 그러면 byte가 local Core queue에 쌓이고, Core HWM과 TCP 흐름 제어가 보내는 쪽을 막는다.
+  `MaxQueuedApplicationJobs`를 payload 크기에 맞춰 조절할 필요가 없다.
+- Job memory는 이미 받은 job만 센다. Core queue의 byte를 읽거나 Core HWM 값을 바꾸지 않는다.
 - 단일 message 크기는 `MaxMessageSize`로 따로 제한한다. Core profile을 Framework profile에
   연결하거나 retained-credit lease를 되살리지 않는다.
 
@@ -448,13 +475,22 @@ pressure 상태 조회, socket receive-flow 절대 상태, [Runtime metric](../0
 
 - Core profile과 Application job queue profile을 서로 다르게 설정할 수 있고, 둘의 기본값은
   각각 `Balanced`다.
-- Reservation, queued job과 callback 첫 instruction의 permit count가 같은 규칙을 따른다.
+- Pressure count는 record를 받아 owner queue에 넣을 때 늘고 callback의 첫 instruction 직전에 준다. 미리 확보한 supply
+  permit은 세지 않는다. 받을 record가 없는 host는 `MaxQueuedApplicationJobs`가 `1`이어도 `RUNNING`을 유지한다.
+- Job memory의 상한이 Core memory limit의 5%와 512 MiB 가운데 작은 값이다.
 
 **Permit 획득과 순서**
 
 - Permit이 없으면 다음 ordinary record를 먼저 receive하지 않는다.
+- 대기 job 수가 `MaxQueuedApplicationJobs`를 넘어도 RouteMesh와 ClientServer Server의 record를 계속 받고, 받은 것은 모두
+  handler로 간다.
+- 답을 기다리는 handler 뒤에 `MaxQueuedApplicationJobs`보다 많은 job이 쌓여도, 같은 host의 다른 owner로 온 record를 받는다.
+- Job memory가 상한에 닿으면 모든 ordinary source가 받기를 멈추고, 내려가면 바로 다시 받는다. 작은 payload와 큰 payload에서
+  모두 확인한다.
+- STREAM·PUB/SUB·Classic fanout에서 온 대기 job의 합이 `MaxQueuedApplicationJobs`에 닿으면 그 source만 멈추고 RouteMesh와
+  ClientServer Server는 계속 받는다. RouteMesh에서 온 job이 밀려 있어도 STREAM은 자기 수가 상한 아래이면 받는다.
 - 확인에 실패한 send·request는 owner queue의 sequence 관측값을 바꾸지 않는다.
-- Shared permit이 모두 예약되면 ordinary ingress가 cancellable wait하고, terminal
+- Permit을 기다리는 ordinary ingress는 cancellable하게 기다리고, 그동안에도 terminal
   reply·error completion은 계속 진행한다.
 - ClientServer reply가 Core physical head에 도달해 completion으로 식별된 뒤에는 permit을 얻지
   않지만, 앞선 one-way DATA는 ordinary permit을 얻기 전 Core에서 dequeue하지 않는다. Permit
@@ -485,6 +521,8 @@ pressure 상태 조회, socket receive-flow 절대 상태, [Runtime metric](../0
 - Core receive byte HWM이 찼을 때 sender까지 backpressure가 전달되며 record를 버리지
   않는다.
 - RouteMesh ROUTER-ROUTER Completion supply는 ordinary permit 포화와 독립적으로 진행한다.
+- 송신 공간을 기다리다 deadline이 지나거나 취소된 request는 자리가 난 뒤에도 전송되지 않는다. 기한이 지난 request가 많이
+  쌓인 뒤에도 새 request가 그 뒤에서 기다리지 않는다([Submit과 완료 §9](01-submit-and-completion.ko.md#9-request-completion--완료-경쟁과-timeout-budget)).
 - ClientServer DEALER-ROUTER reply는 Core single FIFO의 앞선 DATA와 HWM·PAUSED 뒤에서 늦어질 수
   있으며 configured request timeout이 먼저 끝나면 late reply가 두 번째 terminal을 만들지 않는다.
 - Framework가 retained receive, `send_ready` waiter 또는 별도 send retry를 사용하지
