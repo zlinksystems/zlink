@@ -172,7 +172,7 @@ gh workflow run framework-templates.yml --ref main -f source=public
 | --- | --- | --- | --- | --- | --- |
 | linux-x64 | ✅ | ✅ | ✅ | ✅ | ubuntu-24.04, GCC 13; needs glibc ≥ 2.38 |
 | linux-arm64 | ✅ | ✅ | source build | Core archive | ubuntu-24.04-arm, GCC 13 |
-| macos-arm64 | ✅ | ✅ | source build | Core archive | Xcode 16.4 / Apple Clang. Core is cross built on the macos-15-intel (x86_64) runner and tested on x86_64. It moved there on 2026-12-10, when the arm64 macos-15 runner did not pick up jobs; that runner takes jobs again, but Core has not moved back. The Framework C++ prebuilt is built on macos-15 and requires a Core release whose macOS archive is relocatable (Core ≥ 1.3) |
+| macos-arm64 | ✅ | ✅ | source build | Core archive | macos-15 (arm64), Xcode 16.4 / Apple Clang. Core is also built and tested on this runner. The Framework C++ prebuilt requires a Core release whose macOS archive is relocatable (Core ≥ 1.3) |
 | windows-x64 | ✅ | ✅ | ✅ | Core archive | windows-2022, MSVC; the Core archive bundles the OpenSSL DLLs |
 | windows-arm64 | ❌ | ❌ | ❌ | ❌ | unsupported (decided 2026-09-14) |
 | macos-x64 (Intel) | ❌ | ❌ | ❌ | ❌ | unsupported from Core up (decided 2026-09-09) |
@@ -235,7 +235,8 @@ run in progress (no matrix pile-up, no runner starvation for releases). Release 
 cancelled.
 Windows jobs set up MSVC through `.github/actions/msvc-env` (composite, no Node runtime). .NET tests
 run once through `scripts/ci/dotnet-test.sh`, and failed tests are not rerun: one failure is a
-defect to fix.
+defect to fix. Several processes share most of the Framework unit tests. `scripts/ci/dotnet-test-parts.py`
+defines the split, and the run fails when a test method did not run or ran in two processes.
 
 ## 9. Local vs. workflow responsibilities
 

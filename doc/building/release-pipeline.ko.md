@@ -182,7 +182,7 @@ gh workflow run framework-templates.yml --ref main -f source=public
 | --- | --- | --- | --- | --- | --- |
 | linux-x64 | ✅ | ✅ | ✅ | ✅ | ubuntu-24.04, GCC 13, glibc ≥ 2.38 필요 |
 | linux-arm64 | ✅ | ✅ | 소스 빌드 | Core 아카이브 | ubuntu-24.04-arm, GCC 13 |
-| macos-arm64 | ✅ | ✅ | 소스 빌드 | Core 아카이브 | Xcode 16.4 / Apple Clang. Core는 macos-15-intel(x86_64) runner에서 교차 빌드하고 시험은 x86_64에서 실행한다. 2026-12-10에 arm64인 macos-15 runner가 job을 받지 못해 바꾼 구성이며, 지금은 다시 받지만 Core는 아직 되돌리지 않았다. Framework C++ prebuilt는 macos-15에서 빌드하며, macOS 아카이브가 재배치 가능한 Core 릴리스(Core ≥ 1.3) 필요 |
+| macos-arm64 | ✅ | ✅ | 소스 빌드 | Core 아카이브 | macos-15(arm64), Xcode 16.4 / Apple Clang. Core도 이 runner에서 빌드하고 시험한다. Framework C++ prebuilt는 macOS 아카이브가 재배치 가능한 Core 릴리스(Core ≥ 1.3) 필요 |
 | windows-x64 | ✅ | ✅ | ✅ | Core 아카이브 | windows-2022, MSVC, Core 아카이브에 OpenSSL DLL 포함 |
 | windows-arm64 | ❌ | ❌ | ❌ | ❌ | 미지원(2026-09-14 결정) |
 | macos-x64 (Intel) | ❌ | ❌ | ❌ | ❌ | Core부터 미지원(2026-09-09 결정) |
@@ -238,6 +238,8 @@ CI 워크플로우는 ref별 `concurrency`로 같은 브랜치의 새 실행이 
 누적과 릴리스 runner 기아 방지). 릴리스 워크플로우는 취소하지 않는다.
 Windows job의 MSVC 환경은 `.github/actions/msvc-env`(composite, Node 런타임 없음)로 잡는다.
 .NET 테스트는 `scripts/ci/dotnet-test.sh`가 한 번 실행하며, 실패한 테스트를 재실행하지 않는다.
+Framework 단위 테스트의 대부분은 여러 프로세스가 나눠 돌린다. 나누는 규칙은 `scripts/ci/dotnet-test-parts.py`가 정하며,
+돌지 않았거나 두 프로세스에서 돈 테스트 메서드가 있으면 실패한다.
 한 번의 실패도 고칠 결함이다.
 
 ## 9. 로컬에서 하는 것과 하지 않는 것
