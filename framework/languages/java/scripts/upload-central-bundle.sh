@@ -33,6 +33,9 @@ mkdir -m 700 "$GNUPGHOME"
 echo 's2k-count 65536' >"$GNUPGHOME/gpg-agent.conf"
 trap 'gpgconf --kill all || true; rm -rf -- "$work_dir"' EXIT
 
+# Gradle stages every module. Those in unpublished_ids stay out of the bundle; one in neither list
+# is refused here and by release-check.sh, so a new module cannot be forgotten.
+unpublished_ids=(zlink-framework-locations-postgresql)
 artifact_ids=(
   zlink-framework-binding-internal
   zlink-framework-codec-msgpack
@@ -41,7 +44,6 @@ artifact_ids=(
   zlink-framework-json-internal
   zlink-framework-kotlin
   zlink-framework-locations-etcd
-  zlink-framework-locations-postgresql
   zlink-framework-locations-redis
   zlink-framework-provider-abstractions
   zlink-framework-spring-boot-starter
@@ -50,6 +52,14 @@ artifact_ids=(
   zlink-http-client-kotlin
   zlink-stream-connector
 )
+
+for staged_dir in "$staging_dir"/systems/zlink/*/; do
+  staged_id="$(basename "$staged_dir")"
+  if [[ " ${artifact_ids[*]} ${unpublished_ids[*]} " != *" $staged_id "* ]]; then
+    echo "Staged Maven module is in neither artifact_ids nor unpublished_ids: $staged_id" >&2
+    exit 1
+  fi
+done
 
 for artifact_id in "${artifact_ids[@]}"; do
   source_dir="$staging_dir/systems/zlink/$artifact_id/$version"

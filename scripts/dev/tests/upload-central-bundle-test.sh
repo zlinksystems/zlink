@@ -53,7 +53,10 @@ KEY="$("${KEY_GPG[@]}" --armor --export-secret-keys "$PRIMARY" | base64 -w0)"
 mapfile -t COMPONENTS < <(sed -n '/^artifact_ids=(/,/^)/{//!p}' "$SCRIPT" | tr -d ' ')
 [[ "${#COMPONENTS[@]}" -gt 0 ]] || fail "no artifact_ids in $SCRIPT"
 component_dir() { printf '%s/systems/zlink/%s/%s' "$STAGING" "$1" "$VERSION"; }
-for component in "${COMPONENTS[@]}"; do
+# Gradle stages every module, so the staging repository also holds one that is not published.
+UNPUBLISHED="$(sed -n 's/^unpublished_ids=(\([^ )]*\).*/\1/p' "$SCRIPT")"
+[[ -n "$UNPUBLISHED" ]] || fail "no unpublished_ids in $SCRIPT"
+for component in "${COMPONENTS[@]}" "$UNPUBLISHED"; do
     dir="$(component_dir "$component")"
     mkdir -p "$dir"
     for suffix in .jar -sources.jar -javadoc.jar .pom .module; do
@@ -101,13 +104,14 @@ mkdir "$TEST_ROOT/bundle"
 unzip -q "$TEST_ROOT/upload/bundle.zip" -d "$TEST_ROOT/bundle"
 pass 'a complete staging repository is uploaded'
 
-(cd "$STAGING" && find . -type f ! -name '*.md5' ! -name '*.sha*' | sort) >"$TEST_ROOT/artifacts"
+(cd "$STAGING" && find . -type f ! -name '*.md5' ! -name '*.sha*' ! -path "*/$UNPUBLISHED/*" | sort) \
+    >"$TEST_ROOT/artifacts"
 while IFS= read -r artifact; do
     printf '%s\n' "$artifact" "$artifact.asc" "$artifact.md5" "$artifact.sha1"
 done <"$TEST_ROOT/artifacts" | sort >"$TEST_ROOT/expected"
 (cd "$TEST_ROOT/bundle" && find . -type f | sort) | diff "$TEST_ROOT/expected" - ||
     fail "the bundle does not hold each artifact with its signature and checksums"
-pass 'the bundle holds each artifact with its signature and checksums, and nothing else'
+pass 'the bundle holds each listed artifact with its signature and checksums, and nothing else'
 
 while IFS= read -r artifact; do
     file="$TEST_ROOT/bundle/$artifact"
@@ -142,6 +146,9 @@ done
 mv "$(component_dir "$last")" "$TEST_ROOT/moved"
 refuses 'a missing component' 'Staged Maven component is missing'
 mv "$TEST_ROOT/moved" "$(component_dir "$last")"
+mkdir "$STAGING/systems/zlink/zlink-forgotten"
+refuses 'a module in neither list' 'in neither artifact_ids nor unpublished_ids: zlink-forgotten'
+rmdir "$STAGING/systems/zlink/zlink-forgotten"
 
 for name in MAVEN_CENTRAL_USERNAME MAVEN_CENTRAL_PASSWORD SIGNING_KEY SIGNING_PASSPHRASE; do
     refuses "an empty $name" "Required environment variable is missing: $name" "$name="

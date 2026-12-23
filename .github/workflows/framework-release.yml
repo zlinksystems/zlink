@@ -34,7 +34,8 @@ on:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   # The npm packages of a Node release, in publishing order: a package follows what it depends on.
-  # Each name is also its folder in framework/languages/node/packages.
+  # Each name is also its folder in framework/languages/node/packages. release-check.sh reads both
+  # lists and fails for a folder that is in neither, so a new package cannot be forgotten.
   NODE_PACKAGES: >-
     stream-wire
     stream-connector
@@ -42,10 +43,11 @@ env:
     framework-codec-protobuf
     framework-codec-msgpack
     framework-locations-redis
-    framework-locations-postgresql
     framework-locations-etcd
     http-client
     nestjs
+  # Built and tested, but not published.
+  NODE_PACKAGES_UNPUBLISHED: framework-locations-postgresql
 
 jobs:
   resolve:

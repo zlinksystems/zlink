@@ -214,6 +214,34 @@ def contains(relative, *needles):
             error(f"{relative}: 필수 메타데이터 누락: {needle}")
 
 
+def listed_names(relative, pattern):
+    # 게시하는 이름과 게시하지 않는 이름은 출시가 쓰는 파일에만 있다.
+    match = re.search(pattern, text(relative), re.MULTILINE)
+    names = match.group(1).split() if match else []
+    if match is None:
+        error(f"{relative}: 게시 목록을 찾지 못함")
+    if len(names) != len(set(names)):
+        error(f"{relative}: 게시 목록에 같은 이름이 두 번 있음")
+    return names
+
+
+def check_published(kind, names, unpublished, dependencies):
+    # dependencies: 저장소의 패키지마다 그것이 기대는 저장소 안의 패키지
+    unknown = sorted((set(names) | set(unpublished)) - dependencies.keys())
+    if unknown:
+        error(f"framework {kind} 게시 목록에 있지만 저장소에 없음: {unknown}")
+    for name in names:
+        missing = sorted(dependencies.get(name, set()) - set(names))
+        if missing:
+            error(f"framework {kind} {name}: 게시하지 않는 패키지에 의존함: {missing}")
+    both = sorted(set(names) & set(unpublished))
+    if both:
+        error(f"framework {kind}: 게시하는 목록과 게시하지 않는 목록에 모두 있음: {both}")
+    forgotten = sorted(dependencies.keys() - set(names) - set(unpublished))
+    if forgotten:
+        error(f"framework {kind}: 저장소에 있지만 어느 게시 목록에도 없음: {forgotten}")
+
+
 def npm_package(relative, expected_directory):
     data = json_file(relative)
     if data.get("version") != version:
@@ -236,27 +264,27 @@ def validate_npm():
     if target == "bindings":
         npm_package("bindings/node/package.json", "bindings/node")
     elif target == "framework":
-        for package in (
-            "stream-wire",
-            "stream-connector",
-            "framework",
-            "framework-codec-protobuf",
-            "framework-codec-msgpack",
-            "framework-locations-etcd",
-            "framework-locations-redis",
-            "framework-locations-postgresql",
-            "http-client",
-            "nestjs",
-        ):
+        workflow = ".github/workflows/framework-release.yml"
+        packages = listed_names(workflow, r"^  NODE_PACKAGES: >-\n((?:    \S+\n)+)")
+        unpublished = listed_names(workflow, r"^  NODE_PACKAGES_UNPUBLISHED:(.*)$")
+        dependencies = {}
+        for path in sorted((root / "framework/languages/node/packages").glob("*/package.json")):
+            data = json_file(path.relative_to(root).as_posix())
+            required = {name for field in ("dependencies", "peerDependencies", "optionalDependencies")
+                        for name in data.get(field, {})}
+            dependencies[path.parent.name] = {
+                name.removeprefix("@zlink-systems/") for name in required
+                if name.startswith("@zlink-systems/") and name != "@zlink-systems/zlink"}
+        check_published("npm", packages, unpublished, dependencies)
+        for package in packages:
             npm_package(
                 f"framework/languages/node/packages/{package}/package.json",
                 f"framework/languages/node/packages/{package}",
             )
             license = json_file(f"framework/languages/node/packages/{package}/package.json").get("license")
-            expected_license = "Elastic-2.0" if package in {
-                "framework", "framework-codec-protobuf", "framework-codec-msgpack",
-                "framework-locations-etcd", "framework-locations-redis", "framework-locations-postgresql", "nestjs",
-            } else "Apache-2.0"
+            expected_license = "Apache-2.0" if package in {
+                "stream-wire", "stream-connector", "http-client",
+            } else "Elastic-2.0"
             if license != expected_license:
                 error(f"framework/languages/node/packages/{package}/package.json: license={license!r}, 기대={expected_license!r}")
 
@@ -428,37 +456,18 @@ def validate_maven():
                 error(f"{build}: POM 라이선스 name·url 값이 package 경계와 다름")
         script = "framework/languages/java/scripts/upload-central-bundle.sh"
         contains(script, "ZLINK_FRAMEWORK_VERSION", '"$java_root/VERSION"', "zlink-framework-java-$version-central-bundle.zip")
-        expected_names = {
-            "zlink-framework-provider-abstractions",
-            "zlink-framework-binding-internal",
-            "zlink-framework-json-internal",
-            "zlink-framework-core",
-            "zlink-framework-codec-protobuf",
-            "zlink-framework-codec-msgpack",
-            "zlink-framework-locations-redis",
-            "zlink-framework-locations-etcd",
-            "zlink-framework-locations-postgresql",
-            "zlink-http-client",
-            "zlink-framework-spring-boot-starter",
-            "zlink-stream-connector",
-            "zlink-framework-kotlin",
-            "zlink-http-client-kotlin",
-            "zlink-framework-testkit",
-        }
-        published = []
-        java_root = root / "framework/languages/java"
-        if java_root.is_dir():
-            for path in sorted(java_root.glob("zlink-*/build.gradle.kts")):
-                source = text(path.relative_to(root).as_posix())
-                if "`maven-publish`" in source:
-                    published.append(path)
-                    if "description" not in source:
-                        error(f"{path.relative_to(root)}: description 누락")
-        actual_names = {path.parent.name for path in published}
-        if actual_names != expected_names:
-            missing = sorted(expected_names - actual_names)
-            extra = sorted(actual_names - expected_names)
-            error(f"framework Maven 배포 목록 불일치: 누락={missing}, 추가={extra}")
+        modules = listed_names(script, r"^artifact_ids=\(\n([^)]*)^\)")
+        unpublished = listed_names(script, r"^unpublished_ids=\(([^)]*)\)")
+        dependencies = {}
+        for path in sorted((root / "framework/languages/java").glob("zlink-*/build.gradle.kts")):
+            source = text(path.relative_to(root).as_posix())
+            if "`maven-publish`" in source:
+                # POM에 적히는 의존만 본다. 시험용 configuration은 POM에 없다.
+                dependencies[path.parent.name] = set(re.findall(
+                    r'^\s*(?:api|implementation|runtimeOnly|compileOnlyApi)\(project\(":([^"]+)"\)', source, re.MULTILINE))
+                if "description" not in source:
+                    error(f"{path.relative_to(root)}: description 누락")
+        check_published("Maven", modules, unpublished, dependencies)
 
 
 # The one target table check and write both read. A vcpkg port·Conan recipe

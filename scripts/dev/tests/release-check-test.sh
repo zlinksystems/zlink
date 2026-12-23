@@ -143,6 +143,7 @@ make_fixture() {
         "$TEST_ROOT/repo/doc/building/release-notes" \
         "$TEST_ROOT/repo/bindings/cpp" \
         "$TEST_ROOT/repo/bindings/dotnet/src/Zlink" \
+        "$TEST_ROOT/repo/.github/workflows" \
         "$TEST_ROOT/repo/bindings/java/scripts" \
         "$TEST_ROOT/repo/bindings/java/codec/zlink-ext-netty" \
         "$TEST_ROOT/repo/bindings/node" \
@@ -176,7 +177,8 @@ EOF
     done
 
     copy_manifests "$SOURCE_ROOT"/bindings/node/package.json \
-        "$SOURCE_ROOT"/framework/languages/node/packages/*/package.json
+        "$SOURCE_ROOT"/framework/languages/node/packages/*/package.json \
+        "$SOURCE_ROOT"/.github/workflows/framework-release.yml
     printf '1.2.3\n' >"$TEST_ROOT/repo/framework/languages/unity/jspre.expected"
     cp "$TEST_ROOT/repo/framework/languages/unity/jspre.expected" \
         "$TEST_ROOT/repo/framework/languages/unity/jspre.actual"
@@ -259,6 +261,8 @@ java_root="framework/languages/java"
 version="$(sed -n 's/^ZLINK_FRAMEWORK_VERSION=//p' "$java_root/VERSION")"
 bundle="zlink-framework-java-$version-central-bundle.zip"
 EOF
+    sed -n '/^unpublished_ids=(/p;/^artifact_ids=(/,/^)/p' "$SOURCE_ROOT/framework/languages/java/scripts/upload-central-bundle.sh" \
+        >>"$TEST_ROOT/repo/framework/languages/java/scripts/upload-central-bundle.sh"
     mapfile -t published < <(grep -l '`maven-publish`' \
         "$SOURCE_ROOT"/framework/languages/java/zlink-*/build.gradle.kts)
     copy_manifests "${published[@]}"
@@ -369,6 +373,30 @@ assert_file_contains "$TEST_ROOT/last.out" '^\| 패키지 메타데이터 \| Mav
 mv "$TEST_ROOT/central-script.backup" \
     "$TEST_ROOT/repo/framework/languages/java/scripts/upload-central-bundle.sh"
 pass 'Maven Central bundle 스크립트의 버전 파일 연결 누락을 거부한다'
+
+# usage: published_list <언어> <목록이 있는 파일> <sed 식> <오류>
+published_list() {
+    local file="$TEST_ROOT/repo/$2"
+    cp "$file" "$TEST_ROOT/list.backup"
+    sed -i -E "$3" "$file"
+    ! cmp -s "$file" "$TEST_ROOT/list.backup" || fail "목록이 바뀌지 않음: $3"
+    assert_failure "게시 목록 오류 검출 실패: $1 $3" 1 release_check framework "$1" 1.2.3
+    assert_file_contains "$TEST_ROOT/last.err" "$4"
+    mv "$TEST_ROOT/list.backup" "$file"
+}
+node_list=.github/workflows/framework-release.yml
+java_list=framework/languages/java/scripts/upload-central-bundle.sh
+published_list node "$node_list" 's/^    nestjs$/&\n    not-a-package/' "저장소에 없음: \\['not-a-package'\\]"
+published_list java "$java_list" 's/^  zlink-http-client$/&\n  zlink-not-a-module/' "저장소에 없음: \\['zlink-not-a-module'\\]"
+published_list node "$node_list" '/^    http-client$/d' "nestjs: 게시하지 않는 패키지에 의존함: \\['http-client'\\]"
+published_list java "$java_list" '/^  zlink-stream-connector$/d' "게시하지 않는 패키지에 의존함: \\['zlink-stream-connector'\\]"
+published_list node "$node_list" 's/^    nestjs$/&\n&/' '같은 이름이 두 번'
+published_list java "$java_list" 's/^artifact_ids=/renamed=/' '게시 목록을 찾지 못함'
+published_list node "$node_list" '/^    nestjs$/d' "어느 게시 목록에도 없음: \\['nestjs'\\]"
+published_list java "$java_list" '/^  zlink-framework-testkit$/d' "어느 게시 목록에도 없음: \\['zlink-framework-testkit'\\]"
+published_list node "$node_list" 's/^(  NODE_PACKAGES_UNPUBLISHED:).*/\1 nestjs/' "모두 있음: \\['nestjs'\\]"
+assert_success '게시 목록을 되돌린 뒤의 검사 실패' release_check framework node 1.2.3
+pass '출시가 쓰는 두 목록을 읽고, 없는 이름, 잊은 패키지, 게시하지 않는 패키지에 기대는 패키지를 거부한다'
 
 cp "$TEST_ROOT/repo/vcpkg/ports/zlink-framework/portfile.cmake" "$TEST_ROOT/portfile.backup"
 sed -i 's/SHA512 [0-9a-f]*/SHA512 short/' \
