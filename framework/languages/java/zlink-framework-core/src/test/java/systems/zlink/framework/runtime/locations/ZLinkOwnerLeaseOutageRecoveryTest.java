@@ -820,7 +820,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                 ? ZLinkAuthorityKeyCodec.spot(id)
                                 : ZLinkAuthorityKeyCodec.actor(id);
                 awaitCondition(
-                        id + " did not become steady on " + rid,
+                        () -> id + " did not become steady on " + rid + ": " + describe(id),
                         () ->
                                 provider.read(key, () -> false).toCompletableFuture().join()
                                                 instanceof ZLinkAuthoritySnapshot snapshot
