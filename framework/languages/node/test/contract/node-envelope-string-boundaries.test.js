@@ -52,14 +52,18 @@ test('generated protobuf decoder accepts control values except NUL and rejects i
 
 test('correlation validation applies ASCII, NUL, and 64-byte limits', () => {
   for (let code = 1; code < 128; code += 1) {
-    const value = String.fromCharCode(code).repeat(64);
-    assert.equal(isValidChannelCorrelationId(value), true);
-    assert.equal(decode(wire({ correlationId: value })).correlationId, value);
+    for (const value of [String.fromCharCode(code), String.fromCharCode(code).repeat(64)]) {
+      assert.equal(isValidChannelCorrelationId(value), true);
+      assert.equal(decode(wire({ correlationId: value })).correlationId, value);
+    }
   }
-  for (const value of ['', 'x'.repeat(65), 'é', '\0', '\ud800', '😀']) {
+  for (const value of ['', 'x'.repeat(65), 'é', '\0', '😀']) {
     assert.equal(isValidChannelCorrelationId(value), false);
-    assert.throws(() => decode(wire({ correlationId: value })));
+    assert.throws(() => decode(wire({ correlationId: value })), /correlationId/);
   }
+  // A lone surrogate is not valid UTF-8, so decoding fails before the correlation check.
+  assert.equal(isValidChannelCorrelationId('\ud800'), false);
+  assert.throws(() => decode(wire({ correlationId: '\ud800' })), /protobuf is malformed/);
 });
 
 test('generated request and reply headers preserve correlation, deadlines, and flow fields', () => {

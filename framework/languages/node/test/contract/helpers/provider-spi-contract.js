@@ -266,17 +266,18 @@ function locationContract(name, fixture, { supportsResponseLoss = true } = {}) {
     else await verify(location);
   });
 
-  check('spi.expired-and-durable', async ({ location, advanceClockTo }) => {
+  check('spi.expired-and-durable', async ({ location, atStoreTime }) => {
     const applied = await write(location, [
       put('expiry', undefined, expiryRetentionMs),
       put('durable')
     ]);
-    await advanceClockTo(expiresFrom(applied, expiryRetentionMs) + 1);
-    assert.equal((await read(location, 'expiry')).kind, 'missing');
-    const durable = await read(location, 'durable');
-    assert.equal(durable.kind, 'found');
-    await write(location, [remove('durable')]);
-    assert.equal((await read(location, 'durable')).kind, 'missing');
+    await atStoreTime(expiresFrom(applied, expiryRetentionMs) + 1, async ({ location: store }) => {
+      assert.equal((await read(store, 'expiry')).kind, 'missing');
+      const durable = await read(store, 'durable');
+      assert.equal(durable.kind, 'found');
+      await write(store, [remove('durable')]);
+      assert.equal((await read(store, 'durable')).kind, 'missing');
+    });
   });
 
   // Location SPI §4 and conformance case spi.atomic-conflict.
@@ -314,44 +315,43 @@ function locationContract(name, fixture, { supportsResponseLoss = true } = {}) {
   });
 
   // Location SPI §3–4 and conformance cases spi.expired-version-conflict through spi.maximum-atomic-batch.
-  check('spi.expired-version-conflict', async ({ location, advanceClockTo }) => {
+  check('spi.expired-version-conflict', async ({ location, atStoreTime }) => {
     const initial = await write(location, [put('old', undefined, expiryRetentionMs)]);
-    await advanceClockTo(expiresFrom(initial, expiryRetentionMs) + 1);
-    assert.equal(
-      (await write(location, [put('new')], [version('old', initial.putVersions[0].version)])).kind,
-      'conflict'
-    );
-    assert.equal((await read(location, 'new')).kind, 'missing');
-    assert.equal(
-      (await write(location, [put('old')], [{ kind: 'missing', key: key('old') }])).kind,
-      'applied'
-    );
+    await atStoreTime(expiresFrom(initial, expiryRetentionMs) + 1, async ({ location: store }) => {
+      assert.equal(
+        (await write(store, [put('new')], [version('old', initial.putVersions[0].version)])).kind,
+        'conflict'
+      );
+      assert.equal((await read(store, 'new')).kind, 'missing');
+      assert.equal(
+        (await write(store, [put('old')], [{ kind: 'missing', key: key('old') }])).kind,
+        'applied'
+      );
+    });
   });
 
-  check('spi.value-condition-identity', async ({ location, advanceClockTo }) => {
+  check('spi.value-condition-identity', async ({ location, atStoreTime }) => {
     const bytes = Buffer.from([0, 255, 17]);
     const condition = { kind: 'value', key: key('subject'), expected: bytes };
-    const batch = () => write(location, [put('marker')], [condition]);
+    const batch = (store) => write(store, [put('marker')], [condition]);
     await write(location, [put('subject', bytes, 60000)]);
     const before = await read(location, 'subject');
     await write(location, [put('subject', bytes, 120000)]);
     const after = await read(location, 'subject');
     assert.notDeepEqual(after.value.version, before.value.version);
     assert.notDeepEqual(after.value.expiresAt, before.value.expiresAt);
-    assert.equal((await batch()).kind, 'applied');
+    assert.equal((await batch(location)).kind, 'applied');
     await write(location, [remove('marker')]);
-    for (const change of [
-      () => write(location, [put('subject', Buffer.from([0, 255, 18]))]),
-      () => write(location, [remove('subject')]),
-      async () => {
-        const applied = await write(location, [put('subject', bytes, expiryRetentionMs)]);
-        await advanceClockTo(expiresFrom(applied, expiryRetentionMs) + 1);
-      }
-    ]) {
-      await change();
-      assert.equal((await batch()).kind, 'conflict');
-      assert.equal((await read(location, 'marker')).kind, 'missing');
+    const assertConflict = async ({ location: store }) => {
+      assert.equal((await batch(store)).kind, 'conflict');
+      assert.equal((await read(store, 'marker')).kind, 'missing');
+    };
+    for (const change of [put('subject', Buffer.from([0, 255, 18])), remove('subject')]) {
+      await write(location, [change]);
+      await assertConflict({ location });
     }
+    const applied = await write(location, [put('subject', bytes, expiryRetentionMs)]);
+    await atStoreTime(expiresFrom(applied, expiryRetentionMs) + 1, assertConflict);
   });
 
   check('spi.maximum-atomic-batch', async ({ location }) => {
@@ -396,15 +396,16 @@ function locationContract(name, fixture, { supportsResponseLoss = true } = {}) {
     assert.deepEqual(scanKeys(await scanToEnd(location, 2, prefix)), keys);
   });
 
-  check('spi.snapshot-clock', async ({ location, advanceClockTo }, t) => {
+  check('spi.snapshot-clock', async ({ location, atStoreTime }, t) => {
     const retention = liveRetentionMs;
     const applied = await write(location, [put('a'), put('b', undefined, retention)]);
     const expiresAt = new Date(applied.storeNow.getTime() + retention);
     const first = await scan(location, 1);
-    await advanceClockTo(expiresAt.getTime() + 1);
-    t.mock.timers.enable({ apis: ['Date'], now: expiresAt.getTime() + retention });
-    assert.equal((await read(location, 'b')).kind, 'missing');
-    const pages = await scanToEnd(location, 1, '', first);
+    const pages = await atStoreTime(expiresAt.getTime() + 1, async ({ location: store }) => {
+      t.mock.timers.enable({ apis: ['Date'], now: expiresAt.getTime() + retention });
+      assert.equal((await read(store, 'b')).kind, 'missing');
+      return scanToEnd(store, 1, '', first);
+    });
     assert.deepEqual(
       pages.flatMap(({ items }) => items.map(({ key, value }) => [key.value, value.expiresAt])),
       [
@@ -634,7 +635,7 @@ function relocationContract(name, fixture) {
   });
 
   // Relocation fixture relocation.renew-delete-expiry and SPI §4.
-  check('renew-delete-expiry', async ({ relocation, advanceClockTo }) => {
+  check('renew-delete-expiry', async ({ relocation, atStoreTime }) => {
     const stored = await relocation.put(reference, payload, liveRetentionMs);
     let renewed;
     for (let i = 0; i < 2; i++) {
@@ -642,15 +643,17 @@ function relocationContract(name, fixture) {
       assert.equal(renewed.kind, 'renewed');
       assert.equal(renewed.expiresAt.getTime(), renewed.storeNow.getTime() + liveRetentionMs * 2);
     }
-    await advanceClockTo(stored.expiresAt.getTime() + 1);
-    assert.deepEqual(Buffer.from((await relocation.read(reference)).bytes), payload);
-    await advanceClockTo(renewed.expiresAt.getTime() + 1);
-    assert.equal((await relocation.read(reference)).kind, 'missing');
-    assert.equal((await relocation.renew(reference, liveRetentionMs)).kind, 'missing');
-    assert.equal((await relocation.put(reference, payload, liveRetentionMs)).kind, 'stored');
-    await relocation.delete(reference);
-    await relocation.delete(reference);
-    assert.equal((await relocation.read(reference)).kind, 'missing');
+    await atStoreTime(stored.expiresAt.getTime() + 1, async ({ relocation: store }) => {
+      assert.deepEqual(Buffer.from((await store.read(reference)).bytes), payload);
+    });
+    await atStoreTime(renewed.expiresAt.getTime() + 1, async ({ relocation: store }) => {
+      assert.equal((await store.read(reference)).kind, 'missing');
+      assert.equal((await store.renew(reference, liveRetentionMs)).kind, 'missing');
+      assert.equal((await store.put(reference, payload, liveRetentionMs)).kind, 'stored');
+      await store.delete(reference);
+      await store.delete(reference);
+      assert.equal((await store.read(reference)).kind, 'missing');
+    });
   });
 
   check('orphan-expiry', async ({ relocation, advanceClockTo }) => {

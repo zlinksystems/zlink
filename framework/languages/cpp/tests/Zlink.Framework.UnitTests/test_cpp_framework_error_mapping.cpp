@@ -2,6 +2,7 @@
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/failure_origin_wire.hpp"
 #include <nlohmann/json.hpp>
+#include "../support/cpp_source_root.hpp"
 #include "../support/reply_failure_fixture.hpp"
 #include <fstream>
 #include <iostream>
@@ -23,7 +24,8 @@ int main ()
                                               {"InvalidOperation", kind_t::invalid_operation},
                                               {"DataLost", kind_t::data_lost},
                                               {"InternalFailure", kind_t::internal_failure}};
-    std::ifstream input (ZLINK_ERROR_MAPPING_CONFORMANCE_PATH);
+    std::ifstream input (
+      zlink::framework::test::runtime_fixture ("conformance/framework-error-mapping-v1.json"));
     const auto fixture = nlohmann::json::parse (input);
     const zlink::framework::runtime::messaging::request_failure_mapper_t mapper;
     int failures = 0;

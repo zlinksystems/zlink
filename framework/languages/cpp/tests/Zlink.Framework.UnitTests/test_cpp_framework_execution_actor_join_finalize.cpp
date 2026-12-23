@@ -1633,7 +1633,8 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         task_completion_source_t<void> leave_submit_terminal;
         owner.finalize_remote_actor_to_spot_async (
           leave_order_transfer_id, leave_order_actor, target->spot_id, provider, &gateway,
-          std::chrono::steady_clock::now () + std::chrono::seconds (1),
+          std::chrono::steady_clock::now ()
+            + std::chrono::milliseconds (observe_deadline ? 500 : 1000),
           [&] (result_t<actor_join_reply_t> result) {
               {
                   std::lock_guard lock (leave_order_mutex);

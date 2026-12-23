@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/protocol/service_record_codec.hpp"
+#include "../support/cpp_source_root.hpp"
 #include "../support/reply_failure_fixture.hpp"
 #include "../support/frozen_record_fixture.hpp"
 #include "../support/service_control_fixture.hpp"
@@ -184,7 +185,7 @@ void verify_service_control_goldens (std::optional<protocol::service_command_t> 
     assert (empty_payload_count == 1);
 
     namespace wire = protocol::service_wire;
-    const auto zljr = load_fixture (ZLINK_ZLJR_GOLDEN_PATH);
+    const auto zljr = load_fixture (zlink::framework::test::wire_golden ("zljr-v2.json"));
     for (const auto &fixture : zljr.at ("canonical")) {
         const auto head = from_hex (fixture.at ("framesHex").at (0).get<std::string> ());
         const auto payload = from_hex (fixture.at ("framesHex").at (1).get<std::string> ());
@@ -305,7 +306,8 @@ void verify_actor_create_reply_canonical_union ()
  * checked by the .NET, Java and Node.js suites. */
 void verify_session_owner_identity_contract ()
 {
-    const auto fixture = load_fixture (ZLINK_SESSION_OWNER_IDENTITY_FIXTURE_PATH);
+    const auto fixture = load_fixture (
+      zlink::framework::test::runtime_fixture ("protocol/fixtures/session-owner-identity-v1.json"));
     const auto text = [] (const nlohmann::json &value) { return value.get<std::string> (); };
     const auto number = [] (const nlohmann::json &value) {
         return static_cast<std::uint64_t> (std::stoull (value.get<std::string> ()));

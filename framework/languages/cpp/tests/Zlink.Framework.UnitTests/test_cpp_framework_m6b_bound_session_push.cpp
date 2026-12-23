@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/cpp_source_root.hpp"
 #include "../support/stateful_ingress_fixture.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "../support/m6b_cases.hpp"
@@ -72,8 +73,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
 {
     using clock = std::chrono::steady_clock;
     using namespace std::chrono_literals;
-    const auto golden =
-      nlohmann::json::parse (std::ifstream (ZLINK_BOUND_SESSION_SEND_GOLDEN_PATH));
+    const auto golden = nlohmann::json::parse (
+      std::ifstream (zlink::framework::test::wire_golden ("bound-session-send-v2.json")));
     const auto failures = std::make_shared<runtime::runtime_failure_collector_t> ();
     const auto make_host = [&] (mesh::service_node_descriptor_t local) {
         return std::make_shared<host::public_host_runtime_t> (

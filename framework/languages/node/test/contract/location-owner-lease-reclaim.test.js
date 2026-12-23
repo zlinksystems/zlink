@@ -1,8 +1,11 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { repeatCount } = require('../helpers/repeat-count');
 const internal = require('../../packages/framework/dist/internal');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
+
+const repeats = repeatCount(100);
 
 async function fixture(t, provider, retention = true) {
   let now = 100;
@@ -123,8 +126,8 @@ for (const provider of [false, true]) {
   });
   for (const retention of [false, true]) {
     for (const boundary of [1199, 1200, 1201]) {
-      test(`D17 Missing at lifetime+margin ${boundary - 1200} (${provider}/${retention}), 100 iterations`, async (t) => {
-        for (let iteration = 0; iteration < 100; iteration++) {
+      test(`D17 Missing at lifetime+margin ${boundary - 1200} (${provider}/${retention}), ${repeats} iterations`, async (t) => {
+        for (let iteration = 0; iteration < repeats; iteration++) {
           await t.test(String(iteration), async (t) => {
             const s = await fixture(t, provider, retention);
             await s.outage();
@@ -145,8 +148,8 @@ for (const provider of [false, true]) {
     }
   }
   for (const state of ['expired', 'live', 'different-token', 'read-error']) {
-    test(`D17 exact read ${state} (${provider}), 100 iterations`, async (t) => {
-      for (let iteration = 0; iteration < 100; iteration++) {
+    test(`D17 exact read ${state} (${provider}), ${repeats} iterations`, async (t) => {
+      for (let iteration = 0; iteration < repeats; iteration++) {
         await t.test(String(iteration), async (t) => {
           const s = await fixture(t, provider);
           await s.outage();
@@ -189,8 +192,8 @@ for (const provider of [false, true]) {
       }
     });
   }
-  test(`D17 Missing outside an outage reclaims immediately (${provider}), 100 iterations`, async (t) => {
-    for (let iteration = 0; iteration < 100; iteration++) {
+  test(`D17 Missing outside an outage reclaims immediately (${provider}), ${repeats} iterations`, async (t) => {
+    for (let iteration = 0; iteration < repeats; iteration++) {
       await t.test(String(iteration), async (t) => {
         const s = await fixture(t, provider);
         await s.store.releaseOwnerLease(s.original);

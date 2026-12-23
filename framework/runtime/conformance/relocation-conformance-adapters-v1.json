@@ -67,7 +67,7 @@
       ],
       "focusedCommands": [
         ["cmake", "--build", "build", "--parallel", "1", "--target", "test_cpp_framework_m6b_runtime", "test_cpp_framework_execution"],
-        ["ctest", "--test-dir", "build", "--output-on-failure", "-R", "^(test_cpp_framework_m6b_runtime|test_cpp_framework_execution)$"]
+        ["ctest", "--test-dir", "build", "--output-on-failure", "--no-tests=error", "-R", "^(test_cpp_framework_m6b_runtime|test_cpp_framework_execution)$"]
       ]
     },
     {
@@ -125,7 +125,7 @@
         }
       ],
       "focusedCommands": [
-        ["dotnet", "test", "tests/Zlink.Framework.UnitTests/Zlink.Framework.UnitTests.csproj", "--filter", "FullyQualifiedName~RelocationBehaviorConformanceTests|FullyQualifiedName~SessionActorCoordinatorTests|FullyQualifiedName~RelocationRuntimeTests"]
+        ["dotnet", "test", "tests/Zlink.Framework.UnitTests/Zlink.Framework.UnitTests.csproj", "--filter", "FullyQualifiedName~RelocationBehaviorConformanceTests|FullyQualifiedName~SessionActorCoordinatorTests|FullyQualifiedName~RelocationRuntimeTests", "--", "RunConfiguration.TreatNoTestsAsError=true"]
       ]
     },
     {

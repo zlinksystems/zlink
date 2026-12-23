@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.locations;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.messaging.Message;
@@ -24,6 +23,7 @@ import systems.zlink.framework.runtime.internal.spots.ZLinkInstanceSpotCallRunti
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -83,7 +83,7 @@ final class InstanceSpotPlacementDeadlineTest {
         }
     }
 
-    @RepeatedTest(20)
+    @RepeatTest(20)
     void requestDeadlineEndsPlacementWhileStoreRefreshIsPending() throws Exception {
         try (var fixture = new Fixture()) {
             var request =

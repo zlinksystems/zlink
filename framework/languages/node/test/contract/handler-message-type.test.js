@@ -732,11 +732,12 @@ test(
       assert.deepEqual(await client.request({}).packetName('Bind').submit(), { bound: true });
 
       await actorClient.sendToActor('player', new JoinRoom(String(spotId))).submit();
+      let timeout;
       await Promise.race([
-        joined,
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('Room join did not complete.')), 5000)
-        )
+        joined.finally(() => clearTimeout(timeout)),
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('Room join did not complete.')), 5000);
+        })
       ]);
 
       assert.deepEqual(

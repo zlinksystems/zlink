@@ -10,11 +10,8 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class SpotCloseConformanceTests
 {
-    public static IEnumerable<object[]> RouteCacheRepetitions() =>
-        Enumerable.Range(0, 40).Select(index => new object[] { index });
-
     [Theory]
-    [MemberData(nameof(RouteCacheRepetitions))]
+    [RepeatData(40)]
     public async Task RemoteJoin_Unavailable_InvalidatesWarmRoute(int iteration)
     {
         using var flow = ClosingFlow(
@@ -56,7 +53,7 @@ public sealed partial class SpotCloseConformanceTests
     }
 
     [Theory]
-    [MemberData(nameof(RouteCacheRepetitions))]
+    [RepeatData(40)]
     public async Task ReadyResolve_OverlappingClosingObservation_DoesNotRepopulateCache(
         int iteration
     )

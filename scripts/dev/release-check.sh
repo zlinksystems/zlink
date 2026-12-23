@@ -972,8 +972,8 @@ check_package_metadata() {
                 java) check_metadata_item "$root" maven Maven 'systems.zlink 2개·Central bundle' ;;
                 cpp) check_metadata_item "$root" cpp 'Conan·vcpkg' 'zlink-cpp recipe·port 버전과 SHA' ;;
                 go) check_metadata_item "$root" go 'Go module' 'module path·go/v 태그' ;;
-                python) check_metadata_item "$root" python PyPI 'pyproject 버전·python/v 태그' ;;
-                rust) check_metadata_item "$root" rust crates.io 'Cargo manifest·lock 버전·rust/v 태그' ;;
+                python) check_metadata_item "$root" python Python 'pyproject 버전·python/v 태그' ;;
+                rust) check_metadata_item "$root" rust Rust 'Cargo manifest·lock 버전·rust/v 태그' ;;
             esac
             ;;
         framework)
@@ -1041,8 +1041,8 @@ print_deployment_targets() {
                 java) printf '| 1 | java/v%s | Maven Central |\n' "$RELEASE_VERSION" ;;
                 dotnet) printf '| 1 | dotnet/v%s | nuget.org |\n' "$RELEASE_VERSION" ;;
                 go) printf '| 1 | go/v%s | Go module + GitHub Release |\n' "$RELEASE_VERSION" ;;
-                python) printf '| 1 | python/v%s | PyPI + GitHub Release |\n' "$RELEASE_VERSION" ;;
-                rust) printf '| 1 | rust/v%s | crates.io + GitHub Release |\n' "$RELEASE_VERSION" ;;
+                python) printf '| 1 | python/v%s | GitHub Release |\n' "$RELEASE_VERSION" ;;
+                rust) printf '| 1 | rust/v%s | GitHub Release |\n' "$RELEASE_VERSION" ;;
             esac
             ;;
         framework)

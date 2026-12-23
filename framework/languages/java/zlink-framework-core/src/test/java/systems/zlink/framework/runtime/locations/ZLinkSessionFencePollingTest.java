@@ -4,12 +4,11 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
 
-import org.junit.jupiter.api.RepeatedTest;
-
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.binding.ZLinkSessionFenceTestHost;
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.lang.reflect.*;
 import java.util.*;
@@ -34,7 +33,7 @@ final class ZLinkSessionFencePollingTest {
                         });
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void pollingReconcilesSessionCopyEvenWhenBackendAlreadyObservedTheActorLease()
             throws Exception {
         for (boolean provider : new boolean[] {false, true}) {
@@ -87,7 +86,7 @@ final class ZLinkSessionFencePollingTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void actorRecoveryDuringSessionLeaseReadKeepsBothLeaseUpdatesAndSequence() throws Exception {
         for (boolean provider : new boolean[] {false, true}) {
             var f = new ZLinkP4RuntimeRecoveryTest.Fixture(provider);
@@ -160,7 +159,7 @@ final class ZLinkSessionFencePollingTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void onePendingAuthorityDoesNotHoldAnotherBindingRefresh() throws Exception {
         for (boolean provider : new boolean[] {false, true}) {
             var f = new ZLinkP4RuntimeRecoveryTest.Fixture(provider);
@@ -276,7 +275,7 @@ final class ZLinkSessionFencePollingTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void pendingSessionLeaseHoldsControlsAndExpiredEvidenceCannotRefreshTheGate() throws Exception {
         for (boolean provider : new boolean[] {false, true}) {
             var f = new ZLinkP4RuntimeRecoveryTest.Fixture(provider);
@@ -322,7 +321,7 @@ final class ZLinkSessionFencePollingTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void delayedAuthorityConfirmationCannotRefreshAReplacedBinding() throws Exception {
         for (boolean provider : new boolean[] {false, true}) {
             var f = new ZLinkP4RuntimeRecoveryTest.Fixture(provider);
@@ -363,7 +362,7 @@ final class ZLinkSessionFencePollingTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void authorityIdentityChangesInvalidateRouteAndInvalidLeaseKeepsCopies() throws Exception {
         for (boolean provider : new boolean[] {false, true}) {
             var f = new ZLinkP4RuntimeRecoveryTest.Fixture(provider);
@@ -444,7 +443,7 @@ final class ZLinkSessionFencePollingTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void actorOwnerRefreshesSessionFenceAndRejectsAnotherLifecycle() throws Exception {
         for (boolean provider : new boolean[] {false, true}) {
             var f = new ZLinkP4RuntimeRecoveryTest.Fixture(provider);
@@ -490,7 +489,7 @@ final class ZLinkSessionFencePollingTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void actorRecoveryRefreshesItsBindingWithoutRebind() throws Exception {
         for (boolean provider : new boolean[] {false, true}) {
             var f = new ZLinkP4RuntimeRecoveryTest.Fixture(provider);
@@ -501,7 +500,7 @@ final class ZLinkSessionFencePollingTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void descriptorBeforePreserveKeepsCopiesThenPollingRefreshesOnlyExactIncarnation()
             throws Exception {
         for (boolean provider : new boolean[] {false, true}) {
