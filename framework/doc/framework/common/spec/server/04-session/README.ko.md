@@ -66,6 +66,7 @@ Actor가 다른 node로 옮겨가는 relocation은
 | [STREAM 서버 session](01-stream-session.ko.md) | Connection 하나의 수락, 등록, packet framing, codec 경계와 오류 경계 — Application이 관찰하는 계약 | 계약 |
 | [Session과 Actor binding](02-session-actor-binding.ko.md) | Session과 Actor를 잇는 bind·relay·rebind·disconnect·relocation 계약과, 모든 언어 runtime이 그 결과를 같게 내도록 따르는 실행 구조 결정 | 계약 + 구현 스펙(모든 언어 runtime이 따르는 결정) |
 | [인증 입장 제한과 로그인 대기열](03-authentication-admission.ko.md) | node별 동시 인증 한도, 거절 결과와 connector 자동 재시도(1단계), 전역 순번 로그인 대기열(2단계) | 계약 |
+| [접속 토큰 검증](04-connect-token.ko.md) | 배정받은 client의 연결인지 확인하는 토큰의 내용, 검증 순서, 한 토큰으로 한 연결만 받는 규칙, 인증 전 session의 제한 | 계약 |
 
 ## 5. 질문으로 찾기
 
@@ -76,6 +77,7 @@ Actor가 다른 node로 옮겨가는 relocation은
 | startup에서 무엇이 거부되는가 | [STREAM 서버 session 「3.2 Startup 검증」](01-stream-session.ko.md#32-startup-검증) · [Session과 Actor binding 「3. Startup 조건」](02-session-actor-binding.ko.md#3-startup-조건) |
 | Session과 Actor는 어떻게 연결되고, 한 Actor는 몇 개 session을 가질 수 있는가 | [Session과 Actor binding 「1. Session–Actor binding 개요」](02-session-actor-binding.ko.md#1-sessionactor-binding-개요) · [「4. Binding이 잇는 값과 보관하는 정보」](02-session-actor-binding.ko.md#4-binding이-잇는-값과-보관하는-정보) |
 | 같은 Actor에 새 연결이 오면 이전 연결은 어떻게 되는가 | [Session과 Actor binding 「6. Rebind와 이전 연결 교체」](02-session-actor-binding.ko.md#6-rebind와-이전-연결-교체) |
+| 이 연결이 배정받은 client의 것인지 어떻게 확인하는가 | [접속 토큰 검증 「4. 검증」](04-connect-token.ko.md#4-검증) · [「6. 인증 전의 session」](04-connect-token.ko.md#6-인증-전의-session) |
 | 연결이 끊기면 Actor는 어떻게 아는가 | [Session과 Actor binding 「7. Disconnect 통지」](02-session-actor-binding.ko.md#7-disconnect-통지) |
 | Actor가 다른 node로 이동하면 연결은 유지되는가 | [Session과 Actor binding 「8. Actor relocation 중 Session의 책임」](02-session-actor-binding.ko.md#8-actor-relocation-중-session의-책임) · [「9. 재접속과 이동의 구분」](02-session-actor-binding.ko.md#9-재접속과-이동의-구분) |
 | 어떤 control command가 node 사이를 오가는가 | [Session과 Actor binding 「5. Bind와 relay」](02-session-actor-binding.ko.md#5-bind와-relay)의 command 표 · [「8.2 Control message 42·43·44」](02-session-actor-binding.ko.md#82-control-message-424344) |

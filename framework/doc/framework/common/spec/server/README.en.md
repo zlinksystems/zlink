@@ -156,6 +156,8 @@ binding, rebinding, disconnect, and relocation of the connection to an Actor.
 |---|---|---|
 | [01. stream-session](04-session/01-stream-session.en.md) | Once a connection is accepted, what path does a packet take to reach the callback | Contract |
 | [02. session-actor-binding](04-session/02-session-actor-binding.en.md) | How is a Session tied to an Actor, and what is guaranteed while the connection is being replaced or moved | Contract+Implementation |
+| [03. authentication-admission](04-session/03-authentication-admission.en.md) | How is the authentication handler protected when logins arrive at once, and how is the queue position shown | Contract |
+| [04. connect-token](04-session/04-connect-token.en.md) | How does a server check that a connection belongs to the assigned client and let one token admit one connection | Contract |
 
 ### 05-location-relocation
 

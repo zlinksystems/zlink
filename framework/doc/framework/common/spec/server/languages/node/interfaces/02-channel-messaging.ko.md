@@ -493,7 +493,7 @@ export interface ZLinkSessionSendCall {
 ```
 
 `ZLinkSessionContext.connectTokens`와 `ZLinkConnectTokens.tryVerify`는 [.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.ko.md)와
-같은 계약의 Node 표면이다. 검증 규칙, 결과 5종, 예약의 확정·해제는 그 문서가 소유하고 여기서 되풀이하지 않는다.
+같은 계약의 Node 표면이다. 검증 규칙, 결과 5종, 예약의 확정·해제는 [접속 토큰 검증](../../../04-session/04-connect-token.ko.md)이 소유하고 여기서 되풀이하지 않는다.
 Node 관례에 맞춘 차이만 정한다. 성공하면 claims를, 실패하면 `undefined`를 돌려준다. `clientId`와 `protocolId`는 uint64 전체
 범위를 보존하려고 `bigint`를 쓴다. `connectTokens`는 선택 속성이라 기존 구조 타입 구현체가 깨지지 않으며, Framework가 만드는
 세션 context는 검증을 켜지 않았어도 항상 검증기를 제공하고 그 검증기는 항상 `undefined`를 돌려준다. 켤 때의 필수 값(키·protocol ID·Spot 주소·인증 packet 이름)과 시작 시 설정 오류는 [.NET 설정 interface](../../dotnet/interfaces/03-configuration-topology.ko.md)가 정한다.

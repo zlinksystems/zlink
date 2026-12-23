@@ -550,7 +550,7 @@ export interface ZLinkSessionSendCall {
 ```
 
 `ZLinkSessionContext.connectTokens` and `ZLinkConnectTokens.tryVerify` are the Node surface of the same contract as
-[.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.en.md). That document owns the verification rules, the five
+[.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.en.md). [Connect Token Verification](../../../04-session/04-connect-token.en.md) owns the verification rules, the five
 results, and when a reservation is committed or released; this page does not repeat them. Only the Node differences are defined here.
 Success returns the claims, and failure returns `undefined`. `clientId` and `protocolId` use `bigint` to preserve the full uint64 range.
 `connectTokens` is an optional property, so existing structural implementations keep compiling. The session context that the Framework

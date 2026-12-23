@@ -218,7 +218,7 @@ public:
 ```
 
 `stream_t::connect_tokens()` and `connect_tokens_t::try_verify` are the C++ surface of the same contract as
-[.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.en.md). That document owns the verification rules, the five
+[.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.en.md). [Connect Token Verification](../../../04-session/04-connect-token.en.md) owns the verification rules, the five
 results, and when a reservation is committed or released; this page does not repeat them. Only the C++ differences are defined here.
 A successful verification returns a `std::optional` holding `connect_token_claims_t`, and a failure returns an empty `optional`
 (there is no out parameter). Every condition under which the .NET document defines `false` maps to an empty `optional`.

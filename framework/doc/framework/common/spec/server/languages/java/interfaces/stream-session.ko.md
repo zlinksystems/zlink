@@ -161,7 +161,7 @@ Send·reply call의 대기 종료는 [Submit과 completion §7](../../../01-exec
 [Cancellation과 shutdown §1](../../../01-execution/03-cancellation-and-shutdown.ko.md#1-협력적-cancellation)을 따른다.
 
 `ZLinkSessionContext.connectTokens()`와 `ZLinkConnectTokens.tryVerify`는 [.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.ko.md)와
-같은 계약의 Java 표면이다. 검증 규칙, 결과 5종, 예약의 확정·해제는 그 문서가 소유하고 여기서 되풀이하지 않는다.
+같은 계약의 Java 표면이다. 검증 규칙, 결과 5종, 예약의 확정·해제는 [접속 토큰 검증](../../../04-session/04-connect-token.ko.md)이 소유하고 여기서 되풀이하지 않는다.
 Java 관례에 맞춘 차이만 정한다. 성공하면 claims를 담은 `Optional`을, 실패하면 `Optional.empty()`를 돌려준다.
 `connectTokens()`는 default 구현이 항상 `Optional.empty()`를 돌려주는 검증기를 반환하므로 기존 `ZLinkSessionContext` 구현체는
 깨지지 않는다. `clientId`와 `protocolId`는 uint64 전체 비트를 `long`에 그대로 담는다(부호 없는 값으로 해석한다).

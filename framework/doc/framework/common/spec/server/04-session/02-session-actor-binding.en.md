@@ -173,6 +173,9 @@ smaller than the previous value.
 
 ## 5. Bind and Relay
 
+On a STREAM node with connect token verification, [Connect Token Verification §5](04-connect-token.en.md#5-one-token-one-connection) and
+[§6](04-connect-token.en.md#6-a-session-before-authentication) define when a bind is possible and how a failed authentication undoes it.
+
 **Lease replacement and fence copies within the same lifecycle.** During retained execution
 under [Location runtime §5.1](../05-location-relocation/01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage)
 in a Store communication outage, keep both existing binding-fence copies and exact-match checks.

@@ -178,7 +178,7 @@ The wait termination of a send or reply call follows [Submit and completion §7]
 `cancel(false)` on the returned stage follows [Cancellation and shutdown §1](../../../01-execution/03-cancellation-and-shutdown.en.md#1-cooperative-cancellation).
 
 `ZLinkSessionContext.connectTokens()` and `ZLinkConnectTokens.tryVerify` are the Java surface of the same contract as
-[.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.en.md). That document owns the verification rules, the five
+[.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.en.md). [Connect Token Verification](../../../04-session/04-connect-token.en.md) owns the verification rules, the five
 results, and when a reservation is committed or released; this page does not repeat them. Only the Java differences are defined here.
 Success returns an `Optional` holding the claims, and failure returns `Optional.empty()`. `connectTokens()` has a default
 implementation that returns a verifier that always returns `Optional.empty()`, so existing `ZLinkSessionContext` implementations keep compiling.
