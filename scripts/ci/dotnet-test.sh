@@ -12,7 +12,7 @@ filter="${4:-}"
 # With more than one part the test classes are spread over that many processes. One processor
 # stays free: three processes on the three-core macOS runner collected garbage so often that
 # the allocation tests found no window without a collection.
-processors="$(python3 -c 'import os; print(os.cpu_count() or 1)')"
+processors="$(python3 -c 'import os; print(os.cpu_count() or 1, end="")')"
 parts="$(( ${5:-1} < processors ? ${5:-1} : processors - 1 ))"
 results="${RUNNER_TEMP:-/tmp}/zlink-test-results/$(basename "${project%.csproj}")-${configuration}-${framework}"
 rm -rf "$results"; mkdir -p "$results"
