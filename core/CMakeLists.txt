@@ -1634,6 +1634,10 @@ if(WITH_UDP)
       target_link_libraries(${target} OpenSSL::Crypto)
     endif()
   endforeach()
+  if(TARGET libzlink AND UNIX AND NOT APPLE AND NOT CYGWIN)
+    # See cipher_ctx_key in udp/crypto/openssl/crypto.c.
+    target_link_options(libzlink PRIVATE "LINKER:-z,nodelete")
+  endif()
 endif()
 
 # -----------------------------------------------------------------------------

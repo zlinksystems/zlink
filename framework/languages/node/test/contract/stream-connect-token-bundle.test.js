@@ -1,8 +1,8 @@
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const { copyFileSync, mkdirSync, mkdtempSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { dirname, join } = require('node:path');
+const { dirname, join, resolve } = require('node:path');
 const { test } = require('node:test');
 const {
   applicationData,
@@ -90,5 +90,46 @@ test(
       id: clientId.toString(),
       data: applicationData.toString('hex')
     });
+  }
+);
+
+test(
+  'the process ends normally after the only Worker that opened a token has ended',
+  { skip: nativeSkip },
+  () => {
+    // The main thread never loads the addon, so the Worker's end unloads it.
+    const worker = `const { parentPort, workerData } = require('node:worker_threads');
+      const { ConnectTokenOpener } = require(workerData.opener);
+      const opened = new ConnectTokenOpener(BigInt(workerData.protocolId), Buffer.alloc(32, 11), undefined)
+        .open(Buffer.from(workerData.token, 'hex'));
+      parentPort.postMessage(opened.clientId.toString());`;
+    const main = `const { Worker } = require('node:worker_threads');
+      const [, opener, protocolId, token, source] = process.argv;
+      new Worker(source, { eval: true, workerData: { opener, protocolId, token } })
+        .on('message', (id) => console.log('opened', id))
+        .on('exit', (code) => console.log('worker exit', code));`;
+    const ended = spawnSync(
+      process.execPath,
+      [
+        '-e',
+        main,
+        join(compiled, files[0]),
+        settings.protocolId.toString(),
+        issue().toString('hex'),
+        worker
+      ],
+      {
+        env: {
+          ...process.env,
+          ZLINK_UDP_NATIVE_DIR: resolve(process.env.ZLINK_UDP_NATIVE_DIR)
+        },
+        encoding: 'utf8'
+      }
+    );
+    assert.deepEqual(
+      { status: ended.status, signal: ended.signal, stdout: ended.stdout },
+      { status: 0, signal: null, stdout: `opened ${clientId}\nworker exit 0\n` },
+      ended.stderr
+    );
   }
 );
