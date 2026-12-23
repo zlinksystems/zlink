@@ -483,6 +483,7 @@ TEST (ActorEntryPlacementRegression, EntrylessNodeTakesJoinAndRelocation)
                true, entry_kind_t::none);
     target.start ();
     ASSERT_TRUE (ready (target));
+    ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> (), third_rid));
     auto relocation = source.app.relocate (
       {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
     auto &runtime = services.get_required<fw::framework_runtime_t> ();
