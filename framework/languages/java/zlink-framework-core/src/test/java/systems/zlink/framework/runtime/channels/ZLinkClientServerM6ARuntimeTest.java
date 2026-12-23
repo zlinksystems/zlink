@@ -66,21 +66,16 @@ final class ZLinkClientServerM6ARuntimeTest {
     @Test
     void closeFromTheReceiveOwnerItselfClosesTheDealerAfterTheWaitReturns() throws Exception {
         WaitingDealer dealer = new WaitingDealer();
-        final ZLinkClientServerClientRuntime[] holder = new ZLinkClientServerClientRuntime[1];
-        // A completion dispatched inside the poller wait closes its own client runtime.
-        dealer.duringWait =
-                () -> {
-                    if (holder[0] != null) {
-                        holder[0].close();
-                    }
-                };
-        holder[0] =
+        ZLinkClientServerClientRuntime client =
                 new ZLinkClientServerClientRuntime(
                         "orders",
                         dealer,
                         () -> {},
                         (ignoredChannel, ignoredFailure) -> {},
                         System::nanoTime);
+        // A completion dispatched inside the poller wait closes its own client runtime. The owner
+        // may already wait; its next wait runs this.
+        dealer.duringWait = client::close;
 
         assertTrue(dealer.closed.await(10, TimeUnit.SECONDS));
         assertEquals(1, dealer.closes.get());

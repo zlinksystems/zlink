@@ -61,6 +61,7 @@ JOBS = {
         r"framework/doc/framework/common/spec/http-client/languages/(java/java|kotlin/kotlin)-http-client\.ko\.md$",
         r"framework/doc/framework/common/spec/stream-connector/languages/java/03-stream-connector\.ko\.md$",
         r"scripts/ci/gradle/",
+        r"scripts/ci/gradle-test-watchdog\.sh$",
         r"scripts/wire/fetch-wire\.sh$",
         r"\.github/actions/main-cache/",
     ),

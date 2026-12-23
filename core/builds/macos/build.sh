@@ -80,9 +80,8 @@ if [ "$ARCH" != "x86_64" ] && [ "$ARCH" != "arm64" ]; then
     exit 1
 fi
 
-# An Intel macOS host cannot execute an arm64 binary (the hosted arm64 macOS
-# runners have not picked up jobs since 2026-12-10), so arm64 is cross built
-# there: tests and the clean-consumer run of verify-package.sh are skipped.
+# The host may not be able to execute a binary of another architecture, so a
+# cross build skips the tests and the clean-consumer run of verify-package.sh.
 HOST_ARCH="$(uname -m)"
 CROSS_BUILD=0
 if [ "$ARCH" != "$HOST_ARCH" ]; then

@@ -42,7 +42,7 @@ JAVA = (
     "Verify the packaged Java public contract and API snapshot",
     "Verify the packaged Kotlin public contract and API snapshot",
     JAVA_TEST,
-    "Compile the Java and Kotlin samples",
+    "Compile the Java and Kotlin samples and run their tests",
     "Verify and summarize executed tests",
 )
 DOTNET_CONTRACT = "Verify the packaged public contract"

@@ -189,14 +189,19 @@ subprojects {
             }
             systemProperty("zlink.wire.dir", zlinkWireDir.path)
             jvmArgs("--enable-native-access=ALL-UNNAMED")
-            val testEvents = layout.buildDirectory.file("test-events/$name.log").get().asFile
+            val testEvents = layout.buildDirectory.dir("test-events/$name").get().asFile
             val crashDirectory = layout.buildDirectory.dir("jvm-crashes/$name").get().asFile
             jvmArgs("-XX:ErrorFile=${crashDirectory.resolve("hs_err_pid%p.log").absolutePath}")
-            systemProperty("zlink.test.events.file", testEvents.absolutePath)
+            systemProperty("zlink.test.events.dir", testEvents.absolutePath)
             doFirst {
-                testEvents.parentFile.mkdirs()
-                testEvents.writeText("")
+                testEvents.deleteRecursively()
+                testEvents.mkdirs()
                 crashDirectory.mkdirs()
+            }
+            // The core tests are most of the test time. On a CI machine with 4 cores two processes halved
+            // it, and three were slower than two.
+            if (name == "test" && project.name == "zlink-framework-core") {
+                maxParallelForks = 2
             }
             if (singleWorker || name == "integrationTest") {
                 maxParallelForks = 1
