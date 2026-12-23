@@ -54,8 +54,7 @@ linux-x64 a core:0 :zlink-framework-spring-boot-starter:integrationTest checks s
 linux-x64 b core:1 :zlink-framework-core:integrationTest rest
 linux-x64 c core:2 :zlink-framework-spring-boot-starter:test :zlink-stream-connector:test contracts
 win-x64   a core:0 rest
-win-x64   b core:1 samples
-win-x64   c core:2 :zlink-framework-core:integrationTest checks
+win-x64   b core:1 samples checks
 EOF_LAYOUT
 }
 
