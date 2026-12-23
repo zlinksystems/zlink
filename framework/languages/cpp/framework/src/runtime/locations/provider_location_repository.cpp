@@ -189,8 +189,28 @@ constexpr std::array<std::pair<maintenance_policy_kind_t, const char *>, 4>
     {maintenance_policy_kind_t::snapshot, "snapshot"},
   }};
 
-constexpr std::array<const char *, 3> object_role_names{"none", "client", "server"};
+constexpr std::array<std::pair<object_role_t, const char *>, 3> object_role_names{{
+  {object_role_t::none, "none"},
+  {object_role_t::client, "client"},
+  {object_role_t::server, "server"},
+}};
 } // namespace
+
+// 01-location-runtime §3.4: the MeshNode, ClientServer server and fanout
+// publisher records share this envelope, which repeats the owner and the
+// revision of `descriptor`.
+template <typename TDescriptor>
+provider_location_repository_t::json_t
+provider_location_repository_t::encode_descriptor_record (const TDescriptor &descriptor)
+{
+    return {
+      {location_record_fields::recordVersion, 1},
+      {location_record_fields::ownerId, descriptor.owner_id},
+      {location_record_fields::leaseGeneration, generation_string (descriptor.lease_generation)},
+      {location_record_fields::descriptorRevision,
+       generation_string (descriptor.descriptor_revision)},
+      {location_record_fields::descriptor, encode (descriptor)}};
+}
 
 template <typename T, typename TDecode>
 task_t<location_page_t<T>> provider_location_repository_t::list_descriptors (
@@ -234,12 +254,12 @@ const char *provider_location_repository_t::store_enum_name (
 
 template <typename T, std::size_t N>
 T provider_location_repository_t::parse_store_enum (
-  std::string_view value, const std::array<std::pair<T, const char *>, N> &names, T fallback)
+  std::string_view value, const std::array<std::pair<T, const char *>, N> &names)
 {
     for (const auto &[kind, name] : names)
         if (value == name)
             return kind;
-    return fallback;
+    throw std::invalid_argument ("unrecognized Location Store value: " + std::string (value));
 }
 
 template <typename T> task_t<T> provider_location_repository_t::completed (T value)
@@ -512,7 +532,7 @@ provider_location_repository_t::update_mesh_node (mesh_node_descriptor_t descrip
     const auto key = key_mesh (descriptor.mesh_name, descriptor.rid);
     co_return co_await update_descriptor (
       key, descriptor.owner_id, descriptor.lease_generation, descriptor.lifecycle_generation,
-      descriptor.descriptor_revision, encode_mesh_record (1, descriptor), intent,
+      descriptor.descriptor_revision, encode_descriptor_record (descriptor), intent,
       [descriptor] (const nlohmann::json &record) {
           return same_mesh_immutable (
             decode_mesh_descriptor (record.at (location_record_fields::descriptor)), descriptor);
@@ -557,11 +577,8 @@ provider_location_repository_t::update_client_server (client_server_server_descr
     const auto key = key_client_server (descriptor.channel_name, descriptor.server_rid);
     return update_descriptor (
       key, descriptor.owner_id, descriptor.lease_generation, descriptor.lifecycle_generation,
-      descriptor.descriptor_revision,
-      encode_descriptor_record (1, descriptor.owner_id, descriptor.lease_generation,
-                                descriptor.lifecycle_generation, descriptor.descriptor_revision,
-                                encode (descriptor)),
-      intent, [descriptor] (const nlohmann::json &record) {
+      descriptor.descriptor_revision, encode_descriptor_record (descriptor), intent,
+      [descriptor] (const nlohmann::json &record) {
           const auto current =
             decode_client_server (record.at (location_record_fields::descriptor));
           return current.endpoint == descriptor.endpoint
@@ -594,11 +611,8 @@ provider_location_repository_t::update_fanout_publisher (fanout_publisher_descri
     const auto key = key_fanout (descriptor.channel_name, descriptor.publisher_rid);
     return update_descriptor (
       key, descriptor.owner_id, descriptor.lease_generation, descriptor.lifecycle_generation,
-      descriptor.descriptor_revision,
-      encode_descriptor_record (1, descriptor.owner_id, descriptor.lease_generation,
-                                descriptor.lifecycle_generation, descriptor.descriptor_revision,
-                                encode (descriptor)),
-      intent, [descriptor] (const nlohmann::json &record) {
+      descriptor.descriptor_revision, encode_descriptor_record (descriptor), intent,
+      [descriptor] (const nlohmann::json &record) {
           const auto current = decode_fanout (record.at (location_record_fields::descriptor));
           return current.endpoint == descriptor.endpoint
                  && current.security_identity == descriptor.security_identity;
@@ -3565,11 +3579,7 @@ task_t<location_write_result_t> provider_location_repository_t::update_descripto
             auto previous = stored;
             auto requested = record;
             previous.at (location_record_fields::descriptor)
-              .erase (location_record_fields::updatedAt);
-            previous.at (location_record_fields::descriptor)
               .erase (location_record_fields::updatedAtEpochMs);
-            requested.at (location_record_fields::descriptor)
-              .erase (location_record_fields::updatedAt);
             requested.at (location_record_fields::descriptor)
               .erase (location_record_fields::updatedAtEpochMs);
             if (previous == requested) {
@@ -3660,51 +3670,37 @@ task_t<location_write_status_t> provider_location_repository_t::remove_descripto
     co_return location_write_status_t::ignored_stale;
 }
 
-// §2.4 generation fields are JSON strings; the descriptor sub-object's
-// own copies of these fields (kept for `same_mesh_immutable`/decode
-// round-tripping) still use plain JSON numbers, so this accepts both.
+// 01-location-runtime §3.4: generation, revision and timestamp fields are JSON
+// strings. A JSON number fails here instead of being read as an older shape.
 std ::int64_t provider_location_repository_t::parse_i64_field (const json_t &value)
 {
-    return value.is_string () ? std::stoll (value.get<std::string> ()) : value.get<std::int64_t> ();
+    return std::stoll (value.get_ref<const std::string &> ());
 }
 
 std ::uint64_t provider_location_repository_t::parse_u64_field (const json_t &value)
 {
-    return value.is_string () ? std::stoull (value.get<std::string> ())
-                              : value.get<std::uint64_t> ();
+    return std::stoull (value.get_ref<const std::string &> ());
 }
 
 std ::string provider_location_repository_t::record_owner_id (const json_t &record)
 {
-    if (record.contains (location_record_fields::ownerId))
-        return record.at (location_record_fields::ownerId).get<std::string> ();
-    return record.at (location_record_fields::descriptor)
-      .at (location_record_fields::ownerId)
-      .get<std::string> ();
+    return record.at (location_record_fields::ownerId).get<std::string> ();
 }
 
 std ::int64_t provider_location_repository_t::record_lease_generation (const json_t &record)
 {
-    if (record.contains (location_record_fields::leaseGeneration))
-        return parse_i64_field (record.at (location_record_fields::leaseGeneration));
-    return parse_i64_field (
-      record.at (location_record_fields::descriptor).at (location_record_fields::leaseGeneration));
+    return parse_i64_field (record.at (location_record_fields::leaseGeneration));
 }
 
 std ::uint64_t provider_location_repository_t::record_lifecycle_generation (const json_t &record)
 {
-    if (record.contains (location_record_fields::lifecycleGeneration))
-        return parse_u64_field (record.at (location_record_fields::lifecycleGeneration));
     return parse_u64_field (record.at (location_record_fields::descriptor)
                               .at (location_record_fields::lifecycleGeneration));
 }
 
 std ::uint64_t provider_location_repository_t::record_descriptor_revision (const json_t &record)
 {
-    if (record.contains (location_record_fields::descriptorRevision))
-        return parse_u64_field (record.at (location_record_fields::descriptorRevision));
-    return parse_u64_field (record.at (location_record_fields::descriptor)
-                              .at (location_record_fields::descriptorRevision));
+    return parse_u64_field (record.at (location_record_fields::descriptorRevision));
 }
 
 std ::int64_t provider_location_repository_t::unix_ms (std::chrono::system_clock::time_point value)
@@ -3717,19 +3713,6 @@ std ::chrono ::system_clock ::time_point
 provider_location_repository_t::from_unix_ms (std::int64_t value)
 {
     return std::chrono::system_clock::time_point{std::chrono::milliseconds{value}};
-}
-
-provider_location_repository_t::json_t
-provider_location_repository_t::encode_owner (const location_owner_token_t &value)
-{
-    return {{location_record_fields::ownerId, value.owner_id},
-            {location_record_fields::leaseGeneration, value.lease_generation}};
-}
-
-location_owner_token_t provider_location_repository_t::decode_owner (const json_t &value)
-{
-    return {value.at (location_record_fields::ownerId).get<std::string> (),
-            parse_i64_field (value.at (location_record_fields::leaseGeneration))};
 }
 
 bool provider_location_repository_t::same_owner (const location_owner_token_t &left,
@@ -3768,30 +3751,6 @@ provider_location_repository_t::read_live_owner_async (location_owner_token_t ow
     co_return *found;
 }
 
-provider_location_repository_t::json_t
-provider_location_repository_t::encode_target (const object_creation_target_t &value)
-{
-    // nodeGeneration is the 21-location-runtime.md#2.4 canonical alias
-    // for nodeLifecycleGeneration (kept for decode_target/same_target).
-    return {
-      {location_record_fields::meshName, value.mesh_name},
-      {location_record_fields::nodeRid, value.node_rid.value ()},
-      {location_record_fields::nodeLifecycleGeneration, value.node_lifecycle_generation},
-      {location_record_fields::nodeGeneration, generation_string (value.node_lifecycle_generation)},
-      {location_record_fields::owner, encode_owner (value.owner)}};
-}
-
-object_creation_target_t provider_location_repository_t::decode_target (const json_t &value)
-{
-    return {
-      value.at (location_record_fields::meshName).get<std::string> (),
-      node_rid_t::from_string (value.at (location_record_fields::nodeRid).get<std::string> ()),
-      value.contains (location_record_fields::nodeLifecycleGeneration)
-        ? value.at (location_record_fields::nodeLifecycleGeneration).get<std::uint64_t> ()
-        : parse_u64_field (value.at (location_record_fields::nodeGeneration)),
-      decode_owner (value.at (location_record_fields::owner))};
-}
-
 const char *provider_location_repository_t::object_kind3_name (placement_object_kind_t value)
 {
     return store_enum_name (value, object_kind_names, placement_object_kind_t::user_spot);
@@ -3800,7 +3759,7 @@ const char *provider_location_repository_t::object_kind3_name (placement_object_
 placement_object_kind_t
 provider_location_repository_t::parse_object_kind3 (const std::string &value)
 {
-    return parse_store_enum (value, object_kind_names, placement_object_kind_t::user_spot);
+    return parse_store_enum (value, object_kind_names);
 }
 
 // `actorSlots`/`spotSlots`/`spotType{objectKind:int,...,slots}`).
@@ -3845,8 +3804,7 @@ placement_allocation_state_t
 provider_location_repository_t::parse_allocation_state (const json_t &value)
 {
     if (value.is_string ())
-        return parse_store_enum (value.get<std::string> (), allocation_state_names,
-                                 placement_allocation_state_t::reserved);
+        return parse_store_enum (value.get<std::string> (), allocation_state_names);
     return static_cast<placement_allocation_state_t> (value.get<int> ());
 }
 
@@ -3856,10 +3814,7 @@ provider_location_repository_t::parse_allocation_state (const json_t &value)
 // ownerLeaseGeneration, and authority_retarget_t/reserve_once/aggregate
 // commit all set snapshot.owner and snapshot.allocation.target.owner to
 // the identical owner token in the same mutation, so the envelope owner
-// losslessly reconstructs it on decode. This is a separate helper from
-// encode_target (kept for the fence/terminal-record shape, which is not
-// golden-pinned and still needs owner+nodeLifecycleGeneration for its
-// own CAS bookkeeping).
+// losslessly reconstructs it on decode.
 //
 // object_creation_target_t::node_rid is an opaque raw-bytes token
 // (read_target_descriptor reconstructs a routing_id_t from it via
@@ -3943,8 +3898,7 @@ provider_location_repository_t::decode_pending (const json_t &value)
       value.at (location_record_fields::reservationId).get<std::string> (),
       value.at (location_record_fields::requestContentReference).get<std::string> (),
       unhex_array<32> (value.at (location_record_fields::requestSha256).get<std::string> ()),
-      static_cast<std::uint32_t> (
-        parse_u64_field (value.at (location_record_fields::requestEncodedSize)))};
+      value.at (location_record_fields::requestEncodedSize).get<std::uint32_t> ()};
 }
 
 // 21-location-runtime.md#2.4's canonical authority envelope. `payload`
@@ -4124,7 +4078,7 @@ const char *provider_location_repository_t::runtime_state_name (framework_runtim
 framework_runtime_state_t
 provider_location_repository_t::parse_runtime_state (const std::string &value)
 {
-    return parse_store_enum (value, runtime_state_names, framework_runtime_state_t::preparing);
+    return parse_store_enum (value, runtime_state_names);
 }
 
 const char *
@@ -4137,21 +4091,17 @@ provider_location_repository_t::maintenance_policy_name (maintenance_policy_kind
 maintenance_policy_kind_t
 provider_location_repository_t::parse_maintenance_policy (const std::string &value)
 {
-    return parse_store_enum (value, maintenance_policy_names,
-                             maintenance_policy_kind_t::unspecified);
+    return parse_store_enum (value, maintenance_policy_names);
 }
 
 const char *provider_location_repository_t::object_role_name (object_role_t value)
 {
-    return object_role_names.at (static_cast<std::size_t> (value));
+    return store_enum_name (value, object_role_names, object_role_t::none);
 }
 
 object_role_t provider_location_repository_t::parse_object_role (const std::string &value)
 {
-    const auto found = std::find (object_role_names.begin (), object_role_names.end (), value);
-    return found == object_role_names.end ()
-             ? object_role_t::none
-             : static_cast<object_role_t> (std::distance (object_role_names.begin (), found));
+    return parse_store_enum (value, object_role_names);
 }
 
 // 21-location-runtime.md#2.4's canonical mesh node descriptor shape:
@@ -4591,17 +4541,18 @@ mesh_node_descriptor_t provider_location_repository_t::decode_mesh_descriptor (c
 provider_location_repository_t::json_t
 provider_location_repository_t::encode (const client_server_server_descriptor_t &value)
 {
-    return {{location_record_fields::channelName, value.channel_name},
-            {location_record_fields::serverRid, value.server_rid.to_hex ()},
-            {location_record_fields::lifecycleGeneration, value.lifecycle_generation},
-            {location_record_fields::descriptorRevision, value.descriptor_revision},
-            {location_record_fields::endpoint, value.endpoint},
-            {location_record_fields::weight, value.weight},
-            {location_record_fields::state, static_cast<int> (value.state)},
-            {location_record_fields::securityIdentity, value.security_identity},
-            {location_record_fields::ownerId, value.owner_id},
-            {location_record_fields::leaseGeneration, value.lease_generation},
-            {location_record_fields::updatedAt, unix_ms (value.updated_at)}};
+    return {
+      {location_record_fields::channelName, value.channel_name},
+      {location_record_fields::serverRoutingIdHex, value.server_rid.to_hex ()},
+      {location_record_fields::lifecycleGeneration, generation_string (value.lifecycle_generation)},
+      {location_record_fields::descriptorRevision, generation_string (value.descriptor_revision)},
+      {location_record_fields::endpoint, value.endpoint},
+      {location_record_fields::weight, value.weight},
+      {location_record_fields::state, runtime_state_name (value.state)},
+      {location_record_fields::securityIdentity, value.security_identity},
+      {location_record_fields::ownerId, value.owner_id},
+      {location_record_fields::leaseGeneration, generation_string (value.lease_generation)},
+      {location_record_fields::updatedAtEpochMs, generation_string (unix_ms (value.updated_at))}};
 }
 
 client_server_server_descriptor_t
@@ -4610,39 +4561,39 @@ provider_location_repository_t::decode_client_server (const json_t &value)
     client_server_server_descriptor_t result;
     result.channel_name = value.at (location_record_fields::channelName).get<std::string> ();
     result.server_rid = zlink::routing_id_t::from_hex (
-      value.at (location_record_fields::serverRid).get<std::string> ());
+      value.at (location_record_fields::serverRoutingIdHex).get<std::string> ());
     result.lifecycle_generation =
-      value.at (location_record_fields::lifecycleGeneration).get<std::uint64_t> ();
+      parse_u64_field (value.at (location_record_fields::lifecycleGeneration));
     result.descriptor_revision =
-      value.at (location_record_fields::descriptorRevision).get<std::uint64_t> ();
+      parse_u64_field (value.at (location_record_fields::descriptorRevision));
     result.endpoint = transport::normalize_endpoint (
       value.at (location_record_fields::endpoint).get<std::string> ());
     result.weight = value.at (location_record_fields::weight).get<int> ();
     result.state =
-      static_cast<framework_runtime_state_t> (value.at (location_record_fields::state).get<int> ());
+      parse_runtime_state (value.at (location_record_fields::state).get<std::string> ());
     result.security_identity =
       value.at (location_record_fields::securityIdentity).get<std::string> ();
     result.owner_id = value.at (location_record_fields::ownerId).get<std::string> ();
-    result.lease_generation =
-      value.at (location_record_fields::leaseGeneration).get<std::int64_t> ();
+    result.lease_generation = parse_i64_field (value.at (location_record_fields::leaseGeneration));
     result.updated_at =
-      from_unix_ms (value.at (location_record_fields::updatedAt).get<std::int64_t> ());
+      from_unix_ms (parse_i64_field (value.at (location_record_fields::updatedAtEpochMs)));
     return result;
 }
 
 provider_location_repository_t::json_t
 provider_location_repository_t::encode (const fanout_publisher_descriptor_t &value)
 {
-    return {{location_record_fields::channelName, value.channel_name},
-            {location_record_fields::publisherRid, value.publisher_rid.to_hex ()},
-            {location_record_fields::lifecycleGeneration, value.lifecycle_generation},
-            {location_record_fields::descriptorRevision, value.descriptor_revision},
-            {location_record_fields::endpoint, value.endpoint},
-            {location_record_fields::state, static_cast<int> (value.state)},
-            {location_record_fields::securityIdentity, value.security_identity},
-            {location_record_fields::ownerId, value.owner_id},
-            {location_record_fields::leaseGeneration, value.lease_generation},
-            {location_record_fields::updatedAt, unix_ms (value.updated_at)}};
+    return {
+      {location_record_fields::channelName, value.channel_name},
+      {location_record_fields::publisherRoutingIdHex, value.publisher_rid.to_hex ()},
+      {location_record_fields::lifecycleGeneration, generation_string (value.lifecycle_generation)},
+      {location_record_fields::descriptorRevision, generation_string (value.descriptor_revision)},
+      {location_record_fields::endpoint, value.endpoint},
+      {location_record_fields::state, runtime_state_name (value.state)},
+      {location_record_fields::securityIdentity, value.security_identity},
+      {location_record_fields::ownerId, value.owner_id},
+      {location_record_fields::leaseGeneration, generation_string (value.lease_generation)},
+      {location_record_fields::updatedAtEpochMs, generation_string (unix_ms (value.updated_at))}};
 }
 
 fanout_publisher_descriptor_t provider_location_repository_t::decode_fanout (const json_t &value)
@@ -4650,22 +4601,21 @@ fanout_publisher_descriptor_t provider_location_repository_t::decode_fanout (con
     fanout_publisher_descriptor_t result;
     result.channel_name = value.at (location_record_fields::channelName).get<std::string> ();
     result.publisher_rid = zlink::routing_id_t::from_hex (
-      value.at (location_record_fields::publisherRid).get<std::string> ());
+      value.at (location_record_fields::publisherRoutingIdHex).get<std::string> ());
     result.lifecycle_generation =
-      value.at (location_record_fields::lifecycleGeneration).get<std::uint64_t> ();
+      parse_u64_field (value.at (location_record_fields::lifecycleGeneration));
     result.descriptor_revision =
-      value.at (location_record_fields::descriptorRevision).get<std::uint64_t> ();
+      parse_u64_field (value.at (location_record_fields::descriptorRevision));
     result.endpoint = transport::normalize_endpoint (
       value.at (location_record_fields::endpoint).get<std::string> ());
     result.state =
-      static_cast<framework_runtime_state_t> (value.at (location_record_fields::state).get<int> ());
+      parse_runtime_state (value.at (location_record_fields::state).get<std::string> ());
     result.security_identity =
       value.at (location_record_fields::securityIdentity).get<std::string> ();
     result.owner_id = value.at (location_record_fields::ownerId).get<std::string> ();
-    result.lease_generation =
-      value.at (location_record_fields::leaseGeneration).get<std::int64_t> ();
+    result.lease_generation = parse_i64_field (value.at (location_record_fields::leaseGeneration));
     result.updated_at =
-      from_unix_ms (value.at (location_record_fields::updatedAt).get<std::int64_t> ());
+      from_unix_ms (parse_i64_field (value.at (location_record_fields::updatedAtEpochMs)));
     return result;
 }
 
@@ -4680,44 +4630,6 @@ std ::string provider_location_repository_t::generation_string (std::uint64_t va
 std ::string provider_location_repository_t::generation_string (std::int64_t value)
 {
     return std::to_string (value);
-}
-
-// §2.4's canonical envelope for the generic opaque record (MeshNode,
-// ClientServer, fanout publisher). The internal write-generation counter
-// (distinct from the host-issued `descriptorRevision`; used to gate
-// `renew` intent and exhaustion) is no longer persisted here -- it is
-// reparented onto the provider's own opaque per-key version by
-// update_descriptor (checklist C-4d), so the `generation` parameter is
-// unused; kept only so call sites don't need touching.
-provider_location_repository_t::json_t
-provider_location_repository_t::encode_mesh_record (std::uint64_t generation,
-                                                    const mesh_node_descriptor_t &descriptor)
-{
-    (void) generation;
-    return {
-      {location_record_fields::recordVersion, 1},
-      {location_record_fields::ownerId, descriptor.owner_id},
-      {location_record_fields::leaseGeneration, generation_string (descriptor.lease_generation)},
-      {location_record_fields::descriptorRevision,
-       generation_string (descriptor.descriptor_revision)},
-      {location_record_fields::descriptor, encode (descriptor)}};
-}
-
-provider_location_repository_t::json_t
-provider_location_repository_t::encode_descriptor_record (std::uint64_t generation,
-                                                          std::string owner_id,
-                                                          std::int64_t lease_generation,
-                                                          std::uint64_t lifecycle_generation,
-                                                          std::uint64_t descriptor_revision,
-                                                          json_t descriptor)
-{
-    (void) generation;
-    return {{location_record_fields::recordVersion, 1},
-            {location_record_fields::ownerId, std::move (owner_id)},
-            {location_record_fields::leaseGeneration, generation_string (lease_generation)},
-            {location_record_fields::lifecycleGeneration, lifecycle_generation},
-            {location_record_fields::descriptorRevision, generation_string (descriptor_revision)},
-            {location_record_fields::descriptor, std::move (descriptor)}};
 }
 
 void provider_location_repository_t::record_instance_takeover (
