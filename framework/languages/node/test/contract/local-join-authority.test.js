@@ -1499,7 +1499,12 @@ for (const outcome of ['stored', 'same-version conflict', 'new-version conflict'
         ['player'],
         'the same confirmed version stays cached'
       );
-      claims.confirmAuthority('player', f.snapshot, 'unmatched-version');
+      for (const foreign of [
+        { objectGeneration: current.objectGeneration - 1n },
+        { authorityOwnerGeneration: current.authorityOwnerGeneration + 1n },
+        { ownerId: 'another-owner' }
+      ])
+        claims.recordAuthorityWrite('player', { ...f.snapshot, ...foreign });
       assert.deepEqual(
         resolver[inspectRuntime]().directActorRouteKeys,
         ['player'],

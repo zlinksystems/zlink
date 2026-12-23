@@ -144,7 +144,11 @@ template <typename T> bool generic_mtrie_t<T>::add (prefix_t prefix_, size_t siz
 
         _num_prefixes.add (1);
     }
-    it->_pipes->insert (pipe_);
+    typename pipes_t::iterator pipe_it =
+      std::lower_bound (it->_pipes->begin (), it->_pipes->end (), pipe_,
+                        std::less<value_t *> ());
+    if (pipe_it == it->_pipes->end () || *pipe_it != pipe_)
+        it->_pipes->insert (pipe_it, pipe_);
 
     return result;
 }
@@ -178,7 +182,13 @@ void generic_mtrie_t<T>::rm (value_t *pipe_,
 
         if (!it.processed_for_removal) {
             //  Remove the subscription from this node.
-            if (it.node->_pipes && it.node->_pipes->erase (pipe_)) {
+            typename pipes_t::iterator pipe_it = it.node->_pipes
+                                                   ? std::lower_bound (it.node->_pipes->begin (),
+                                                                       it.node->_pipes->end (), pipe_,
+                                                                       std::less<value_t *> ())
+                                                   : typename pipes_t::iterator ();
+            if (it.node->_pipes && pipe_it != it.node->_pipes->end () && *pipe_it == pipe_) {
+                it.node->_pipes->erase (pipe_it);
                 if (!call_on_uniq_ || it.node->_pipes->empty ()) {
                     func_ (buff, it.size, arg_);
                 }
@@ -394,7 +404,12 @@ generic_mtrie_t<T>::rm (prefix_t prefix_, size_t size_, value_t *pipe_)
                     continue;
                 }
 
-                typename pipes_t::size_type erased = it.node->_pipes->erase (pipe_);
+                typename pipes_t::iterator pipe_it =
+                  std::lower_bound (it.node->_pipes->begin (), it.node->_pipes->end (), pipe_,
+                                    std::less<value_t *> ());
+                const bool erased = pipe_it != it.node->_pipes->end () && *pipe_it == pipe_;
+                if (erased)
+                    it.node->_pipes->erase (pipe_it);
                 if (it.node->_pipes->empty ()) {
                     zlink_assert (erased == 1);
                     LIBZLINK_DELETE (it.node->_pipes);
@@ -516,11 +531,9 @@ void generic_mtrie_t<T>::match (prefix_t data_,
     for (generic_mtrie_t *current = this; current; data_++, size_--) {
         //  Signal the pipes attached to this node.
         if (current->_pipes) {
-            for (typename pipes_t::iterator it = current->_pipes->begin (),
-                                            end = current->_pipes->end ();
-                 it != end; ++it) {
-                func_ (*it, arg_);
-            }
+            const size_t n = current->_pipes->size ();
+            for (size_t i = 0; i < n; ++i)
+                func_ ((*current->_pipes)[i], arg_);
         }
 
         //  If we are at the end of the message, there's nothing more to match.
@@ -559,10 +572,9 @@ void generic_mtrie_t<T>::visit_values (void (*func_) (value_t *value_, Arg arg_)
         stack.pop_back ();
 
         if (node->_pipes) {
-            for (typename pipes_t::const_iterator it = node->_pipes->begin (),
-                                                  end = node->_pipes->end ();
-                 it != end; ++it)
-                func_ (*it, arg_);
+            const size_t n = node->_pipes->size ();
+            for (size_t i = 0; i < n; ++i)
+                func_ ((*node->_pipes)[i], arg_);
         }
 
         if (node->_count == 1) {

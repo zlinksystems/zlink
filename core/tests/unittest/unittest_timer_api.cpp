@@ -58,8 +58,9 @@ void test_timer_start_rejects_destroyed_handle_during_destroy_wait ()
         TEST_ASSERT_FALSE (timer->running);
         TEST_ASSERT_FALSE (timer->scheduler_registered);
         timer->scheduler_busy_refs = 0;
+        // The destroying thread frees the timer once it can take this lock.
+        timer->cv.notify_all ();
     }
-    timer->cv.notify_all ();
 
     destroy_thread.join ();
     TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, destroy_rc.load ());

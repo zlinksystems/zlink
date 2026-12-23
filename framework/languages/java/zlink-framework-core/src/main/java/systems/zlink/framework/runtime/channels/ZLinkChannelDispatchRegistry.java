@@ -133,6 +133,74 @@ final class ZLinkChannelDispatchRegistry {
         return internalQueues.get(channelName);
     }
 
+    ZLinkApplicationExecutionScheduler.ChannelRecord stageClientServer(
+            ZLinkClientServerServerState serverState,
+            Received received,
+            ZLinkApplicationJobQueue.Permit permit,
+            java.util.function.Function<
+                            ZLinkApplicationExecutionScheduler.ChannelRecord, CompletionStage<Void>>
+                    operation,
+            ZLinkApplicationExecutionScheduler.FailureHandler onFailure) {
+        if (!handlerDrains.tryAcquire("channels")) {
+            return null;
+        }
+        if (serverState != null && !serverState.isAcceptingWork()) {
+            handlerDrains.release("channels");
+            return null;
+        }
+        return new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                received,
+                permit,
+                handlerDrains,
+                "channels",
+                scheduler.executor(),
+                operation,
+                onFailure);
+    }
+
+    /**
+     * Offers the staged records and empties {@code batch}. Records that were not accepted, which
+     * includes every record of a channel without an {@code owner}, all go to {@code onRejected};
+     * its failures are thrown after the last one.
+     */
+    int flushClientServerBatch(
+            ZLinkApplicationExecutionScheduler.Owner owner,
+            List<ZLinkApplicationExecutionScheduler.ChannelRecord> batch,
+            java.util.function.Consumer<ZLinkApplicationExecutionScheduler.ChannelRecord>
+                    onRejected) {
+        int count = batch.size();
+        if (count == 0) {
+            return 0;
+        }
+        int accepted = 0;
+        Throwable rejectedFailure = null;
+        try {
+            accepted = owner == null ? 0 : owner.offerClientServerBatch(batch);
+            if (accepted == 0) {
+                for (int i = 0; i < count; i++) {
+                    try {
+                        onRejected.accept(batch.get(i));
+                    } catch (RuntimeException | Error failure) {
+                        if (rejectedFailure == null) {
+                            rejectedFailure = failure;
+                        } else if (rejectedFailure != failure) {
+                            rejectedFailure.addSuppressed(failure);
+                        }
+                    }
+                }
+            }
+        } finally {
+            batch.clear();
+        }
+        if (rejectedFailure instanceof RuntimeException runtime) {
+            throw runtime;
+        }
+        if (rejectedFailure instanceof Error error) {
+            throw error;
+        }
+        return accepted;
+    }
+
     boolean enqueueClientServer(
             ZLinkApplicationExecutionScheduler.Owner owner,
             ZLinkClientServerServerState serverState,

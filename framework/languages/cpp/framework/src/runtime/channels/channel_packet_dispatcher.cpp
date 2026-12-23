@@ -278,6 +278,8 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
     incoming_complete = {};
     auto &invocation_services = scope ? scope->provider () : services;
     auto finish_result = [&] (result_t<runtime::messaging::message_parts_t> result) {
+        // Still owned here only when no handler invocation took it over.
+        before_application_handler = {};
         auto finish = std::exchange (complete, {});
         auto finished_scope = std::exchange (scope, std::nullopt);
         if (finish)
@@ -378,8 +380,8 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
                 auto pending = _runtime.dispatch_request_in_handler (
                   channel_name, header.value ().topic.value_or (""), header.value ().message_name,
                   invocation_services, serializers, handlers, std::move (body.value ()),
-                  make_inbound_context (channel_name, header.value (), before_application_handler,
-                                        received_at));
+                  make_inbound_context (channel_name, header.value (),
+                                        std::move (before_application_handler), received_at));
                 if (!pending.await_ready ()) {
                     auto physical_work = executor ? executor->retain_internal_work ()
                                                   : runtime::offload_executor_t::retained_work_t{};
@@ -404,8 +406,8 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
                 auto pending = _runtime.dispatch_send_in_handler (
                   channel_name, header.value ().topic.value_or (""), header.value ().message_name,
                   invocation_services, serializers, handlers, std::move (body.value ()),
-                  make_inbound_context (channel_name, header.value (), before_application_handler,
-                                        received_at));
+                  make_inbound_context (channel_name, header.value (),
+                                        std::move (before_application_handler), received_at));
                 if (!pending.await_ready ()) {
                     auto physical_work = executor ? executor->retain_internal_work ()
                                                   : runtime::offload_executor_t::retained_work_t{};

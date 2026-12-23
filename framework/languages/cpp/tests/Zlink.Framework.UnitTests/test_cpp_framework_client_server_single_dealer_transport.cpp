@@ -931,8 +931,10 @@ TEST (ClientServerSingleDealer, ClientDisconnectFailsInflightRequestWithUnavaila
     std::atomic_bool stop_poll{false};
     std::thread poll_thread ([&] {
         while (!stop_poll.load (std::memory_order_acquire)) {
-            zlink::poll_event_t ev;
-            (void) client_poller.wait (&ev, 1, 5ms);
+            // One slot per registration (monitor, DEALER): unread monitor events must not
+            // keep the DEALER's completion from being returned.
+            zlink::poll_event_t evs[2];
+            (void) client_poller.wait (evs, 2, 5ms);
         }
     });
     thread_stop_guard_t guard{stop_poll, {&poll_thread}};
@@ -1207,8 +1209,10 @@ TEST (ClientServerSingleDealer, ImmediateRequestSubmitAllocationsHaveZeroExtraWr
     std::atomic_bool stop_poll{false};
     std::thread poll_thread ([&] {
         while (!stop_poll.load (std::memory_order_acquire)) {
-            zlink::poll_event_t ev;
-            (void) client_poller.wait (&ev, 1, 5ms);
+            // One slot per registration (monitor, DEALER): unread monitor events must not
+            // keep the DEALER's completion from being returned.
+            zlink::poll_event_t evs[2];
+            (void) client_poller.wait (evs, 2, 5ms);
         }
     });
     thread_stop_guard_t poll_guard{stop_poll, {&poll_thread}};

@@ -37,17 +37,20 @@ enum class entry_kind_t
 };
 void observe_joined_batch_admission (observations_t &evidence,
                                      const fw::message_flow_event_t &event);
-void configure (host_t &host,
-                const std::shared_ptr<observations_t> &observations,
-                const std::string &rid,
-                std::shared_ptr<fw::location_store_t> store,
-                std::shared_ptr<fw::relocation_store_t> relocations,
-                std::chrono::milliseconds follow_duration = default_follow_duration,
-                int spot_limit = 0,
-                bool application_signaled = false,
-                entry_kind_t entry = entry_kind_t::member,
-                std::optional<int> placement_weight = std::nullopt);
+void configure (
+  host_t &host,
+  const std::shared_ptr<observations_t> &observations,
+  const std::string &rid,
+  std::shared_ptr<fw::location_store_t> store,
+  std::shared_ptr<fw::relocation_store_t> relocations,
+  std::chrono::milliseconds follow_duration = default_follow_duration,
+  int spot_limit = 0,
+  bool application_signaled = false,
+  entry_kind_t entry = entry_kind_t::member,
+  std::optional<int> placement_weight = std::nullopt,
+  std::chrono::milliseconds owner_lease_renew_interval = std::chrono::milliseconds (10));
 bool ready (host_t &host);
+bool ready_with_manual_lease_renewal (host_t &host);
 bool move_to (fw::actor_client_t &sender,
               observations_t &evidence,
               std::string target,

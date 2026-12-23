@@ -36,6 +36,30 @@ final class ZLinkForceStop2646Test {
     }
 
     @Test
+    void stageThatThrowsAnErrorDoesNotSkipTheLocalCleanup() {
+        var shutdown = new ZLinkFrameworkShutdown(() -> false);
+        var localClosed = new AtomicBoolean();
+        var error = new AssertionError("injected stage error");
+        shutdown.deferCloseStage(
+                "local",
+                () -> {
+                    localClosed.set(true);
+                    return CompletableFuture.completedFuture(null);
+                });
+        shutdown.deferCloseStage(
+                "broken",
+                () -> {
+                    throw error;
+                });
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () -> shutdown.closeAsync().toCompletableFuture().join());
+        assertSame(error, failure.getCause().getCause());
+        assertTrue(localClosed.get());
+    }
+
+    @Test
     void inFlightStoreStageSettlesBeforeLocalCleanupAndTerminal() throws Exception {
         var pending = new CompletableFuture<Void>();
         var localClosed = new AtomicBoolean();

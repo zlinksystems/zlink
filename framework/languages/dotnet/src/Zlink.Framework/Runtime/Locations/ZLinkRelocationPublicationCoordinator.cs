@@ -270,10 +270,11 @@ internal sealed class ZLinkRelocationPublicationCoordinator(
         return ValidateRoot(envelope, reference);
     }
 
-    internal async ValueTask<ZLinkAuthoritySnapshot?> ReleasePublishedAsync(
+    internal async ValueTask ReleasePublishedAsync(
         ZLinkAuthorityKey key,
         string reference,
-        CancellationToken cancellationToken = default
+        ZLinkLocationLifecycle locations,
+        CancellationToken cancellationToken
     )
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key.Value);
@@ -289,9 +290,10 @@ internal sealed class ZLinkRelocationPublicationCoordinator(
             )
             || !string.Equals(publication.Reference, reference, StringComparison.Ordinal)
         )
-            return null;
-        var released = await authorityStore
+            return;
+        var released = await locations
             .CompareExchangeAuthorityAsync(
+                authorityStore,
                 key,
                 found.Snapshot.StoreVersion,
                 new ZLinkAuthorityMutation.Put(
@@ -303,12 +305,8 @@ internal sealed class ZLinkRelocationPublicationCoordinator(
                 cancellationToken
             )
             .ConfigureAwait(false);
-        if (released is ZLinkAuthorityCompareExchangeResult.Stored stored)
-        {
+        if (released is ZLinkAuthorityCompareExchangeResult.Stored)
             await DeleteOrphanAsync(reference).ConfigureAwait(false);
-            return stored.Snapshot;
-        }
-        return null;
     }
 
     private static ZLinkRelocationEnvelope ValidateRoot(

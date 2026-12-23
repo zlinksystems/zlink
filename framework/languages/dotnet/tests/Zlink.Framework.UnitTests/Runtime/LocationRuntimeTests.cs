@@ -2421,10 +2421,27 @@ public sealed partial class LocationRuntimeTests
                 );
                 Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, spotCreateClosed.Kind);
             }
-            locations.NotifyAuthorityOwnershipLost(
-                ZLinkLocationKind.Actor,
-                ZLinkActorAuthorityPayloadCodec.AuthorityKey("lost-actor")
+            // The Store answers again for one write, which finds that the authority is gone.
+            flaky.Fail = false;
+            var lostKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey("lost-actor");
+            var repository = runtime.Registration.Locations.ResolveStore()!;
+            Assert.IsType<ZLinkAuthorityCompareExchangeResult.Deleted>(
+                await repository.CompareExchangeAuthorityAsync(
+                    lostKey,
+                    Assert
+                        .IsType<ZLinkAuthorityReadResult.Found>(
+                            await repository.ReadAuthorityAsync(lostKey)
+                        )
+                        .Snapshot.StoreVersion,
+                    new ZLinkAuthorityMutation.Delete()
+                )
             );
+            await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await runtime.LocationLifecycle!.ActorOwnership.NotifyActorLeftSpotAsync(
+                    "lost-actor"
+                )
+            );
+            flaky.Fail = true;
             Assert.True(lostActor.ContextInvalidated);
             Assert.False(activation.IsDisposed);
             Assert.False(actor.ContextInvalidated);
@@ -3437,6 +3454,7 @@ public sealed partial class LocationRuntimeTests
     {
         internal Func<ValueTask>? AfterMembershipCommit;
         internal Func<ValueTask>? BeforeAuthorityRead;
+        internal Func<ValueTask>? AfterAuthorityRead;
         internal int DiscardedCleanupCalls;
 
         public override ValueTask<bool> CleanupDiscardedAuthorityAsync(
@@ -3527,7 +3545,10 @@ public sealed partial class LocationRuntimeTests
         {
             if (BeforeAuthorityRead is { } before)
                 await before();
-            return await inner.ReadAuthorityAsync(key, cancellationToken);
+            var result = await inner.ReadAuthorityAsync(key, cancellationToken);
+            if (AfterAuthorityRead is { } after)
+                await after();
+            return result;
         }
 
         public override async ValueTask<ZLinkAuthorityCompareExchangeResult> CompareExchangeAuthorityAsync(

@@ -4,7 +4,9 @@
 #define __ZLINK_GENERIC_MTRIE_HPP_INCLUDED__
 
 #include <stddef.h>
-#include <set>
+#include <algorithm>
+#include <functional>
+#include <vector>
 
 #include "utils/macros.hpp"
 #include "utils/stdint.hpp"
@@ -64,7 +66,7 @@ template <typename T> class generic_mtrie_t
   private:
     bool is_redundant () const;
 
-    typedef std::set<value_t *> pipes_t;
+    typedef std::vector<value_t *> pipes_t;
     pipes_t *_pipes;
 
     atomic_counter_t _num_prefixes;
