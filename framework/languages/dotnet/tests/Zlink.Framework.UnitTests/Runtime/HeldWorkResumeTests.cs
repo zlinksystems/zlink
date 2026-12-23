@@ -618,8 +618,10 @@ public sealed class HeldWorkResumeTests
             }
             running.Dispose();
 
-            Assert.Equal(0, mailbox.PendingRequestCount);
+            // The queue can return the count after the caller saw its cancellation, so read it once
+            // the closing barrier has run behind the cancelled waiter.
             await AssertMailboxIsIdleAsync(mailbox);
+            Assert.Equal(0, mailbox.PendingRequestCount);
         }
         finally
         {
@@ -648,25 +650,8 @@ public sealed class HeldWorkResumeTests
     )
     {
         await using var host = await RecoveryHost.StartAsync(mode);
-        await host.PauseAsync();
         using var cancel = new CancellationTokenSource();
-        Task work;
-        using (ZLinkFrameworkRuntime.EnterAcceptedOperation(NewOperation()))
-            work = host
-                .Spot._serial.ExecuteActorAsync(
-                    host.Actor.ActorId,
-                    (_, _, _) =>
-                    {
-                        host.Called();
-                        return ValueTask.CompletedTask;
-                    },
-                    new MemberRecord(host.Actor),
-                    cancel.Token
-                )
-                .AsTask();
-        await host.FlushActorLaneAsync();
-        Assert.False(work.IsCompleted);
-        Assert.Equal(1, host.Spot._serial.PendingApplicationCount);
+        var work = await HoldInActorLaneAsync(host, cancel.Token);
         cancel.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => work.WaitAsync(Limit));
@@ -678,6 +663,96 @@ public sealed class HeldWorkResumeTests
         await host.FlushMemberQueuesAsync();
         Assert.Equal(0, host.Calls);
     }
+
+    // Returning the cancelled work's Spot claim waits for the opening relocation, which waits for
+    // its Store record. The thread that cancels must not wait with it.
+    [Fact]
+    public async Task CancelDoesNotWaitForAnOpeningRelocationBoundary()
+    {
+        await using var host = await StartAsync(Placement.PerActor);
+        var serial = host.Spot._serial;
+        using var cancel = new CancellationTokenSource();
+        var work = await HoldInActorLaneAsync(host, cancel.Token);
+        // The shell seal leaves the member's claim in place.
+        var seal = await serial.TrySealPerActorShellRelocationAsync();
+        Assert.NotNull(seal);
+        var recording = NewSignal();
+        var recorded = NewSignal();
+        var opening = OpenRelocationAsync(serial, seal, recording, recorded.Task);
+        var cancelling = Task.CompletedTask;
+        try
+        {
+            await recording.Task.WaitAsync(Limit);
+            cancelling = Task.Run(cancel.Cancel);
+            await cancelling.WaitAsync(Limit);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => work.WaitAsync(Limit));
+            Assert.False(opening.IsCompleted);
+        }
+        finally
+        {
+            recorded.TrySetResult();
+            await opening.WaitAsync(Limit);
+            await cancelling.WaitAsync(Limit);
+        }
+
+        Assert.True(await opening);
+        // Ready means that no seal and no execution claim is left.
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => serial.IsRelocationReady && serial.PendingApplicationCount == 0,
+                Limit
+            )
+        );
+        await host.ConfirmAllAsync();
+        await host.FlushMemberQueuesAsync();
+        Assert.Equal(0, host.Calls);
+    }
+
+    /// <summary>Pauses the gate and posts one accepted member work to the Spot's Actor lane.</summary>
+    private static async Task<Task> HoldInActorLaneAsync(
+        RecoveryHost host,
+        CancellationToken cancellationToken
+    )
+    {
+        await host.PauseAsync();
+        Task work;
+        using (ZLinkFrameworkRuntime.EnterAcceptedOperation(NewOperation()))
+            work = host
+                .Spot._serial.ExecuteActorAsync(
+                    host.Actor.ActorId,
+                    (_, _, _) =>
+                    {
+                        host.Called();
+                        return ValueTask.CompletedTask;
+                    },
+                    new MemberRecord(host.Actor),
+                    cancellationToken
+                )
+                .AsTask();
+        await host.FlushActorLaneAsync();
+        Assert.False(work.IsCompleted);
+        Assert.Equal(1, host.Spot._serial.PendingApplicationCount);
+        return work;
+    }
+
+    /// <summary>Opens the sealed Spot and stays at its Store record until the test ends it.</summary>
+    private static Task<bool> OpenRelocationAsync(
+        ZLinkSpotSerialExecutor serial,
+        ZLinkSpotExecutionRelocationSeal seal,
+        TaskCompletionSource recording,
+        Task recorded
+    ) =>
+        serial
+            .TryOpenRelocationAfterMessageFollowAsync(
+                seal,
+                static () => { },
+                () =>
+                {
+                    recording.TrySetResult();
+                    return new ValueTask(recorded);
+                }
+            )
+            .AsTask();
 
     // The gate reopens right after the selecting scan read the first callback as paused. The second
     // one then reads Allowed, but keeps its place behind the first.
@@ -1045,17 +1120,7 @@ public sealed class HeldWorkResumeTests
         Assert.NotNull(seal);
         var recording = NewSignal();
         var recorded = NewSignal();
-        var opening = serial
-            .TryOpenRelocationAfterMessageFollowAsync(
-                seal,
-                static () => { },
-                () =>
-                {
-                    recording.TrySetResult();
-                    return new ValueTask(recorded.Task);
-                }
-            )
-            .AsTask();
+        var opening = OpenRelocationAsync(serial, seal, recording, recorded.Task);
         try
         {
             await recording.Task.WaitAsync(Limit);
