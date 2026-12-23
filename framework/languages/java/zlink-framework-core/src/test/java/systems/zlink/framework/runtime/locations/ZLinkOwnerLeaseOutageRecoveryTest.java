@@ -401,6 +401,45 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
     }
 
+    /** Location runtime §5.1: only what was Ready before the outage keeps running. */
+    @ParameterizedTest
+    @ValueSource(strings = {"lobby-actor", "member", "room-1", "instance-1"})
+    void newOwnerTokenDiscardsAnObjectCreatedDuringTheOutage(String created) throws Exception {
+        var clock = new MutableClock();
+        clock.now = Instant.now();
+        try (var f = new RetainedHost("source", null, new ZLinkInMemoryLocationStore(clock))) {
+            f.createActor("kept");
+            if (created.equals(RetainedHost.MEMBER)) f.createRoom();
+            Reply kept = f.probe("kept");
+            f.failRenewal();
+            f.create(created);
+            assertTrue(f.isLocal(created));
+            f.replaceOwnerToken(clock);
+            RetainedHost.awaitCondition(
+                    created + " kept the ended owner token", () -> !f.isLocal(created));
+            assertEquals(kept.next(), f.probe("kept"));
+            if (created.equals(RetainedHost.MEMBER))
+                assertEquals(1, f.probe(RetainedHost.ROOM).handled());
+        }
+    }
+
+    @Test
+    void newOwnerTokenKeepsAnActorThatJoinedAKeptSpotDuringTheOutage() throws Exception {
+        var clock = new MutableClock();
+        clock.now = Instant.now();
+        try (var f = new RetainedHost("source", null, new ZLinkInMemoryLocationStore(clock))) {
+            f.createRoom();
+            f.createActor("mover");
+            Reply room = f.probe(RetainedHost.ROOM);
+            Reply mover = f.probe("mover");
+            f.failRenewal();
+            f.move("mover", RetainedHost.ROOM);
+            f.replaceOwnerToken(clock);
+            assertEquals(room.next(), f.probe(RetainedHost.ROOM));
+            assertEquals(mover.next(), f.probe("mover"));
+        }
+    }
+
     /** Identity of the live object and the number of requests it has handled. */
     private record Reply(int object, int handled) {
         static Reply parse(String value) {
@@ -644,6 +683,31 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             awaitCondition(
                     "an object was neither confirmed nor discarded",
                     () -> locations.ownerLeaseSnapshot().outageObservedAtNanos() == null);
+        }
+
+        /** Lets the owner lease end at the Store and claims the next token. */
+        void replaceOwnerToken(MutableClock clock) throws Exception {
+            var ended = locations.ownerLeaseSnapshot();
+            var expiry = TTL.plus(MARGIN);
+            now.set(ended.lastSuccessfulRequestStartedNanos() + expiry.toNanos());
+            clock.now = clock.now.plus(expiry);
+            store.renew = null;
+            assertTrue(get(locations.renewOwnerLeaseOnce()), () -> locations.lastError());
+            assertNotEquals(ended.token(), locations.ownerLeaseSnapshot().token());
+            awaitCondition(
+                    "an object was neither rebound nor discarded",
+                    () -> locations.ownerLeaseSnapshot().outageObservedAtNanos() == null);
+        }
+
+        boolean isLocal(String id) {
+            if (id.equals(ROOM) || id.equals(INSTANCE))
+                return ZLinkSpotRuntimeTestAccess.hasLocalSpot(
+                        ZLinkFrameworkRuntimeTestAccess.spots(host), id);
+            return ZLinkFrameworkRuntimeTestAccess.actors(host)
+                    .localActorAsync(id)
+                    .toCompletableFuture()
+                    .join()
+                    .isPresent();
         }
 
         ZLinkFrameworkRelocationOutcome relocate(RetainedHost target) throws Exception {
@@ -1200,7 +1264,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     }
 
     static final class MutableClock extends Clock {
-        Instant now = Instant.EPOCH;
+        volatile Instant now = Instant.EPOCH;
 
         public ZoneId getZone() {
             return ZoneOffset.UTC;
@@ -1462,7 +1526,9 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                             await(f.runtime.renewOwnerLeaseOnce()),
                             "live token cannot be replaced on stale alone");
                     assertEquals(1, f.store.claims, "only the startup claim");
-                    assertEquals(f.original, f.runtime.currentOwnerToken());
+                    assertEquals(f.original, f.runtime.ownerLeaseSnapshot().token());
+                    assertFalse(
+                            f.runtime.isOwnerAdmissionOpen(), "a refused token closes the host");
                     assertEquals(0, f.disposed.get());
                     f.execution.check(true);
                     f.at(RECLAIM_AFTER - 1);
