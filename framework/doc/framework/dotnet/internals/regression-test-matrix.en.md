@@ -52,10 +52,11 @@ done. Under the current plan, the platforms that must pass are:
 - Linux ARM64
 - macOS ARM64
 
-A test that repeats one case to catch a rare ordering runs it only once in an ordinary run when all its
-repetitions together take more than 0.5 seconds. With `ZLINK_TEST_FULL=1` it runs the written count. A release
-uses this setting: in CI, `framework-dotnet.yml` is started with `full` on. Only `tests/Common/TestRepeat.cs`
-reads the variable.
+Among the tests that repeat one case to catch a rare ordering, those that use `tests/Common/TestRepeat.cs` run it
+only once in an ordinary run. Use it for a test whose repetitions together take more than 0.5 seconds. With
+`ZLINK_TEST_FULL=1` they run the written count. Run them with this setting before a release:
+`scripts/gate/framework-gate.sh` turns it on by itself, and in CI `framework-dotnet.yml` is started with `full` on.
+In the .NET test code, only `TestRepeat.cs` reads the variable.
 
 ## 3.1 Current Gap-Closure Status
 
