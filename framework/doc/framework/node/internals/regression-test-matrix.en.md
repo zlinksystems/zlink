@@ -70,7 +70,7 @@ done. Under the current plan, the platforms that must pass are:
 Test files that only read source text are an exception. They give the same result on every OS, so an ordinary
 run has them on Linux only. The list of these files is only in `scripts/run_node_runtime_gate.js`. Tests that
 repeat one case to catch a rare ordering also run it only once or twice in an ordinary run. With
-`ZLINK_TEST_FULL=1`, every file runs on every OS and every repetition runs. A release uses this setting.
+`ZLINK_TEST_FULL=1`, these files run on every OS too, and every repetition runs. A release uses this setting.
 
 ## 3.1 Node Binding Parity Regression Items
 
