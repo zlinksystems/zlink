@@ -203,6 +203,17 @@ free_port() {
   zlink_sample_allocate_ports "${1:-1}"
 }
 
+# Runs redis-cli against the Redis that start_redis started last on this port.
+redis_command() {
+  local port="$1"
+  shift
+  if ((${#REDIS_CONTAINERS[@]})); then
+    docker exec "${REDIS_CONTAINERS[-1]}" redis-cli "$@"
+  else
+    redis-cli -p "${port}" "$@"
+  fi
+}
+
 start_redis() {
   local name="$1"
   local port="$2"
@@ -233,11 +244,7 @@ sock.close()
 sys.exit(0 if reply.startswith(b"+PONG") else 1)
 PY
     then
-      if [[ -n "${container}" ]]; then
-        docker exec "${container}" redis-cli FLUSHALL >/dev/null
-      else
-        redis-cli -p "${port}" FLUSHALL >/dev/null
-      fi
+      redis_command "${port}" FLUSHALL >/dev/null
       return 0
     fi
     sleep 0.1
@@ -395,7 +402,7 @@ wait_for_canonical_actor_join() {
 
 # ClientServer send/request snapshots across the hosts that provide channel roles.
 stage_client_server_metadata() {
-  local source target port endpoint value server client server_events client_events reply_prefix
+  local source target port endpoint value server client server_events client_events
   for source in cpp dotnet node; do
     for target in cpp dotnet node; do
       port="$(free_port)"
@@ -412,17 +419,10 @@ stage_client_server_metadata() {
       fi
       "start_${target}" "${server}" "${server_args[@]}"
       wait_for_ready "${RUN_DIR}/${server}.ready" 180
-      local client_args=(channel-client --channel-name profiles --server-endpoint "${endpoint}"
-                         --event-file "${client_events}" --metadata-value tenant-42)
-      reply_prefix=channel-client-reply
-      if [[ "${source}" == dotnet ]]; then
-        client_args+=(--publish-value "${value}")
-        reply_prefix=channel-client
-      else
-        client_args+=(--value "${value}")
-      fi
-      "start_${source}" "${client}" "${client_args[@]}"
-      wait_for_line "${client_events}" "${reply_prefix}|${value}:metadata=tenant-42" 90
+      "start_${source}" "${client}" channel-client --channel-name profiles \
+        --server-endpoint "${endpoint}" --event-file "${client_events}" \
+        --metadata-value tenant-42 --value "${value}"
+      wait_for_line "${client_events}" "channel-client-reply|${value}:metadata=tenant-42" 90
       wait_for_line "${server_events}" "channel-server-metadata|tenant-42" 30
       stop_all
       RESULTS+=("ClientServer metadata: ${source} -> ${target} send/request snapshots")
@@ -607,6 +607,144 @@ stage_node_client_cpp_channel_server() {
   wait_for_line "${events}" "channel-server-send|node-to-cpp-send" 30
   stop_all
   RESULTS+=("messaging: Node client -> C++ channel server (request/reply + one-way send)")
+}
+
+# --- automatic connection through one Redis Location Store ----------------------
+# Prints every current Location Store row: its Redis key, its logical key (NUL shown
+# as "|") and the stored bytes, one per line. A row is a sorted set whose newest
+# member is a format byte and a MessagePack array {logical key, bytes, ...}.
+REDIS_LOCATION_ROWS_SCRIPT='
+local lines = {}
+for _, logical in ipairs(redis.call("ZRANGE", KEYS[1], 0, -1)) do
+  local row = redis.call("HGET", KEYS[2], logical)
+  local newest = row and redis.call("ZREVRANGE", row, 0, 0)[1]
+  if newest then
+    lines[#lines + 1] = row
+    lines[#lines + 1] = (string.gsub(logical, "%z", "|"))
+    lines[#lines + 1] = cmsgpack.unpack(string.sub(newest, 2))[2]
+  end
+end
+return lines'
+
+# Waits for the host started last to write its server or publisher descriptor and
+# leaves the stored rows in a file. The limit covers `dotnet run` building the host.
+wait_for_descriptor() {
+  local port="$1" key_prefix="$2" record="$3" rows="$4"
+  local domain="${key_prefix}:location:{zlink-location-v3}:opaque" deadline=$((SECONDS + 180))
+  while ((SECONDS < deadline)); do
+    redis_command "${port}" EVAL "${REDIS_LOCATION_ROWS_SCRIPT}" 2 \
+      "${domain}:index" "${domain}:map" >"${rows}"
+    if grep -qF "${record}" "${rows}"; then
+      return 0
+    fi
+    kill -0 "${PIDS[-1]}" 2>/dev/null || break
+    sleep 0.2
+  done
+  echo "no '${record}' descriptor in ${rows}" >&2
+  return 1
+}
+
+# Neither host gets the other's address: the provider (server or publisher) writes its
+# descriptor and the consumer (client or subscriber) has to find it.
+stage_auto_connect() {
+  local kind="$1" provider="$2" consumer="$3"
+  local name="auto-connect-$1-$2-$3" value="$2-to-$3" result=not-connected
+  local redis_port started detail channel provider_mode consumer_mode record expected limit
+  # The C++ discovery loop writes why a ClientServer Store read failed only with this switch.
+  local -x ZLINK_CPP_CLIENT_SERVER_TRACE=1
+  if [[ "${kind}" == client-server ]]; then
+    channel=profiles provider_mode=channel-server consumer_mode=channel-client
+    record="client-server|${channel}|" expected="channel-client-reply|${value}"
+    # The client gives its request 20 seconds; the rest is process start.
+    limit=60
+  else
+    channel=profiles.events provider_mode=channel-publisher consumer_mode=channel-subscriber
+    record="fanout-publisher|${channel}|" expected="profile.changed:${value}"
+    # The subscriber is ready already, so this is twenty turns of its Store polling.
+    limit=20
+  fi
+  redis_port="$(free_port)"
+  local common=(--channel-name "${channel}" --redis-endpoint "127.0.0.1:${redis_port}"
+    --redis-key-prefix "zlink-cross-${name}" --topic profile.changed --value "${value}")
+  local events="${RUN_DIR}/${name}-consumer.events" ready="${RUN_DIR}/${name}-consumer.ready"
+  local start_consumer=("start_${consumer}" "${name}-consumer" "${consumer_mode}" "${common[@]}"
+    --event-file "${events}" --ready-file "${ready}")
+  start_redis "${name}-redis" "${redis_port}"
+  if [[ "${kind}" == fanout ]]; then
+    # The C++ publisher repeats for a bounded window, so the subscriber is up first, the
+    # same order as stage_cpp_publisher_dotnet_subscriber.
+    "${start_consumer[@]}"
+    wait_for_ready "${ready}" 180 "${PIDS[-1]}"
+  fi
+  "start_${provider}" "${name}-provider" "${provider_mode}" "${common[@]}" \
+    --event-file "${RUN_DIR}/${name}-provider.events"
+  wait_for_descriptor "${redis_port}" "zlink-cross-${name}" "${record}" "${RUN_DIR}/${name}.redis.txt"
+  if [[ "${kind}" == client-server ]]; then
+    "${start_consumer[@]}"
+  fi
+  started=${SECONDS}
+  if wait_for_line "${events}" "${expected}" "${limit}" "channel-client-error|"; then
+    result=connected
+    detail="$(sed -n 's/^channel-client-elapsed-ms|\(.*\)/reply \1 ms after the request/p' "${events}")"
+    detail="${detail:-event $((SECONDS - started)) s after the descriptor}"
+  else
+    # A host that failed to start says so only in its log.
+    detail="$(cat "${events}" "${RUN_DIR}/${name}-consumer.log" 2>/dev/null \
+      | grep -m1 -e '^channel-client-error|' -e 'host failed:' -e 'Unhandled exception' \
+        -e 'Application run failed' || true)"
+    detail="${detail#channel-client-error|}"
+  fi
+  echo "auto-connect|kind=${kind}|provider=${provider}|consumer=${consumer}|result=${result}|${detail:-nothing received}" \
+    >>"${RUN_DIR}/connect-results.txt"
+  [[ "${result}" == connected ]]
+}
+
+# Every automatic cell and the two cells with a written address. All of them have to
+# connect. Each cell runs in its own shell, so one that fails cannot stop the next.
+stage_connect_matrix() {
+  local peer kind cell address provider consumer label failed=0
+  local results="${RUN_DIR}/connect-results.txt" cells=()
+  for peer in dotnet java node; do
+    for kind in client-server fanout; do
+      cells+=("auto-connect ${kind} ${peer} cpp" "auto-connect ${kind} cpp ${peer}")
+    done
+    cells+=("auto-connect client-server ${peer} ${peer}")
+  done
+  cells+=("auto-connect client-server cpp cpp" "auto-connect fanout cpp cpp"
+    "manual-connect client-server cpp node" "manual-connect client-server node cpp")
+  touch "${results}"
+  for cell in "${cells[@]}"; do
+    read -r address kind provider consumer <<<"${cell}"
+    label="${address}|kind=${kind}|provider=${provider}|consumer=${consumer}|"
+    echo "--- ${address} ${kind}: ${provider} -> ${consumer}"
+    (
+      trap stop_all EXIT
+      if [[ "${address}" == auto-connect ]]; then
+        stage_auto_connect "${kind}" "${provider}" "${consumer}"
+      else
+        "stage_${consumer}_client_${provider}_channel_server"
+        echo "${label}result=connected|request and send" >>"${results}"
+      fi
+    ) &
+    PIDS=("$!")
+    wait "$!" || failed=1
+    PIDS=()
+    # A cell without its own line stopped before the consumer could connect.
+    if ! grep -qF "${label}" "${results}"; then
+      echo "${label}result=failed|see the output of this cell" >>"${results}"
+    fi
+  done
+  echo "--- stored descriptors of the C++ consumer's cells, one writer language after another"
+  for kind in client-server fanout; do
+    for provider in cpp dotnet java node; do
+      echo "auto-connect-record|kind=${kind}|provider=${provider}"
+      grep -hA1 -E '^(client-server|fanout-publisher)\|profiles' \
+        "${RUN_DIR}/auto-connect-${kind}-${provider}-cpp.redis.txt" || true
+    done
+  done
+  echo "--- results"
+  cat "${results}"
+  return "${failed}"
 }
 
 # --- fanout wire: C++ publisher -> Node subscriber -----------------------------
@@ -2623,6 +2761,11 @@ case "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" in
     source "${SCRIPT_DIR}/actor_destroy_stage.sh"
     stage_actor_destroy
     exit
+    ;;
+  auto-connect)
+    stage_connect_matrix
+    echo "cross-language smoke stage=auto-connect result=passed"
+    exit 0
     ;;
   login-admission)
     source "${SCRIPT_DIR}/login_admission.sh"

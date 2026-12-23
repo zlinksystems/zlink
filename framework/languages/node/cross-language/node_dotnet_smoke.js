@@ -414,7 +414,7 @@ async function dotnetClientToNodeChannelServer(tempDir) {
       await host.ready;
       await waitForFileText(
         eventFile,
-        (text) => text.includes('channel-client|dotnet-to-node|node'),
+        (text) => text.includes('channel-client-reply|dotnet-to-node|node'),
         7000
       );
     } finally {

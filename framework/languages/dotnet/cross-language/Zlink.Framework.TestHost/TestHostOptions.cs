@@ -175,9 +175,11 @@ internal sealed record TestHostOptions(
                 case "--enable-pubsub":
                     EnablePubSub = true;
                     break;
+                case "--topic":
                 case "--publish-topic":
                     PublishTopic = readValue();
                     break;
+                case "--value":
                 case "--publish-value":
                     PublishValue = readValue();
                     break;

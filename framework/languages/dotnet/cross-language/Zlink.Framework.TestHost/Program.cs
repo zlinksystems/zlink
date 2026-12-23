@@ -106,7 +106,8 @@ internal sealed class ChannelClientStartupRequestHostedService(
     TestHostEventSink sink,
     string channelName,
     string value,
-    string? metadataValue
+    string? metadataValue,
+    TimeSpan requestTimeout
 ) : IHostedService
 {
     public async Task StartAsync(CancellationToken cancellationToken)
@@ -114,10 +115,23 @@ internal sealed class ChannelClientStartupRequestHostedService(
         var request = client.RequestToChannel(channelName, new TestHostProfileRequest(value));
         if (metadataValue is not null)
             request.Metadata("tenant-id", metadataValue);
-        var reply = await request
-            .Timeout(TimeSpan.FromSeconds(5))
-            .Async<TestHostProfileReply>(cancellationToken);
-        sink.Append($"channel-client|{reply.Value}");
+        var submitted = Stopwatch.StartNew();
+        TestHostProfileReply reply;
+        try
+        {
+            reply = await request
+                .Timeout(requestTimeout)
+                .Async<TestHostProfileReply>(cancellationToken);
+        }
+        catch (ZLinkFrameworkException exception)
+        {
+            sink.Append(
+                $"channel-client-error|{TestHostErrorWire.Name(exception.Kind)}|{exception.Message}"
+            );
+            throw;
+        }
+        sink.Append($"channel-client-elapsed-ms|{submitted.ElapsedMilliseconds}");
+        sink.Append($"channel-client-reply|{reply.Value}");
         if (metadataValue is not null)
             await client
                 .SendToChannel(channelName, new TestHostProfileSend(value + "-send"))

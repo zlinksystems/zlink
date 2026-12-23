@@ -14,7 +14,28 @@ ZLINK_CPP_BUILD_DIR=../build-redis-vcpkg ./run_cross_language_smoke.sh
 - C++ 호스트 타깃: `cmake --build <build-dir> --target zlink_cpp_cross_language_host`
 - .NET 피어: `framework/languages/dotnet/cross-language/Zlink.Framework.TestHost` (`dotnet run`)
 - Node 피어: `node_peer_host.js` (Node workspace의 배포된 `packages/*/dist` 사용)
+- Java 피어: `framework/languages/java`에서 `./gradlew -p cross-language :Host:installDist`
 - 실행 로그를 남기려면 `ZLINK_CPP_CROSS_KEEP_RUN_DIR=1`
+
+## 자동 연결 (`auto-connect`, 기본 실행에서 제외)
+
+```bash
+ZLINK_CPP_CROSS_LANGUAGE_STAGE=auto-connect ./run_cross_language_smoke.sh
+```
+
+두 host에 상대 주소를 주지 않고 같은 Redis Location Store만 준다. Server와 publisher가 쓴
+descriptor를 다른 언어의 client와 subscriber가 읽어 연결해야 한다. 네 host 모두
+`--server-endpoint`나 `--publisher-endpoint`가 없으면 `--redis-endpoint`의 Store를 등록하고
+공개 API로 자동 연결한다.
+
+| Channel | 갈래 |
+|---|---|
+| ClientServer | C++와 `.NET`·Java·Node.js의 양쪽 방향 6개, 같은 언어끼리 4개 |
+| Fanout | C++와 `.NET`·Java·Node.js의 양쪽 방향 6개, C++끼리 1개 |
+| 주소를 적은 ClientServer | C++와 Node.js의 양쪽 방향 2개 |
+
+한 갈래가 실패해도 나머지를 끝까지 돌리고, 저장된 descriptor 원문과 갈래마다의 결과를 찍는다.
+연결되지 않은 갈래가 하나라도 있으면 exit 1로 끝난다.
 
 ## 원격 Actor 생성 셀 (`remote-actor-create`, 기본 실행에서 제외)
 
