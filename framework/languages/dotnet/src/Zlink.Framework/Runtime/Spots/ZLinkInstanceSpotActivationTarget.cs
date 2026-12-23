@@ -824,7 +824,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         {
             if (!reserving)
             {
-                await DeleteStoredMessageAsync(stored.Reference).ConfigureAwait(false);
+                DeleteStoredMessage(stored.Reference);
                 throw;
             }
             // §10: the Store is read again instead of guessing. The reference is this call's own,
@@ -844,7 +844,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                     operation.Target.StableType,
                     "spot_type"
                 );
-            await DeleteStoredMessageAsync(stored.Reference).ConfigureAwait(false);
+            DeleteStoredMessage(stored.Reference);
             throw ReserveFailure(operation, reserve);
         }
 
@@ -885,7 +885,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 is ZLinkObjectAbortResult.Aborted
                     or ZLinkObjectAbortResult.AlreadyAborted
             )
-                await DeleteStoredMessageAsync(stored.Reference).ConfigureAwait(false);
+                DeleteStoredMessage(stored.Reference);
             throw;
         }
 
@@ -955,7 +955,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             // §7.1: Ready keeps the stored message until it is handled, and a reservation until it
             // is released. It goes only when the Store says that neither can point at it.
             if (outcome is { ReservationStands: false })
-                await DeleteStoredMessageAsync(stored.Reference).ConfigureAwait(false);
+                DeleteStoredMessage(stored.Reference);
         }
 
         // Ready is committed: the Spot opens and the stored message becomes its first record.
@@ -978,39 +978,37 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         }
     }
 
-    private async ValueTask DeleteStoredMessageAsync(string reference) =>
-        await relocationStore
-            .DeleteRelocationAsync(reference, CancellationToken.None)
-            .ConfigureAwait(false);
+    /// <summary>
+    /// Deletes a first message that no record names (Location runtime §7.1). Nobody waits for it: a
+    /// request and the lease renewal call this, and a message that stays goes when its retention
+    /// ends.
+    /// </summary>
+    private void DeleteStoredMessage(string reference, Func<Task<bool>>? isReleased = null) =>
+        _ = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
+            Task.Run(async () =>
+            {
+                try
+                {
+                    if (isReleased is null || await isReleased().ConfigureAwait(false))
+                        await relocationStore
+                            .DeleteRelocationAsync(reference, CancellationToken.None)
+                            .ConfigureAwait(false);
+                }
+                catch (Exception error)
+                {
+                    ZLinkFrameworkDebugLog.TaskFailure("instance-stored-message-delete", error);
+                }
+            })
+        );
 
     /// <summary>
     /// Location runtime §6.1: deletes the first message that <paramref name="released"/> kept once
-    /// the Store says that this incarnation is gone. Nobody waits for it, because a request and the
-    /// lease renewal call this: a message that stays goes when its retention ends.
+    /// the Store says that this incarnation is gone.
     /// </summary>
     internal void DeleteReleasedMessage(ZLinkAuthorityKey key, ZLinkAuthoritySnapshot released)
     {
         if (StoredMessageReference(released) is { } reference)
-            _ = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
-                Task.Run(() => DeleteReleasedMessageAsync(key, released, reference))
-            );
-    }
-
-    private async Task DeleteReleasedMessageAsync(
-        ZLinkAuthorityKey key,
-        ZLinkAuthoritySnapshot released,
-        string reference
-    )
-    {
-        try
-        {
-            if (await HasEndedAsync(key, released, CancellationToken.None).ConfigureAwait(false))
-                await DeleteStoredMessageAsync(reference).ConfigureAwait(false);
-        }
-        catch (Exception error)
-        {
-            ZLinkFrameworkDebugLog.TaskFailure("instance-released-message-delete", error);
-        }
+            DeleteStoredMessage(reference, () => HasEndedAsync(key, released));
     }
 
     private static string? StoredMessageReference(ZLinkAuthoritySnapshot authority) =>
@@ -1020,12 +1018,11 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             ? payload.ActivationRecovery?.Reference
         : null;
 
-    private async ValueTask<bool> HasEndedAsync(
+    private async Task<bool> HasEndedAsync(
         ZLinkAuthorityKey key,
-        ZLinkAuthoritySnapshot incarnation,
-        CancellationToken cancellationToken
+        ZLinkAuthoritySnapshot incarnation
     ) =>
-        await authorityStore.ReadAuthorityAsync(key, cancellationToken).ConfigureAwait(false)
+        await authorityStore.ReadAuthorityAsync(key, CancellationToken.None).ConfigureAwait(false)
             is not ZLinkAuthorityReadResult.Found { Snapshot: var current }
         || current.ObjectGeneration != incarnation.ObjectGeneration;
 
@@ -1475,7 +1472,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 "activation recovery release"
             )
             .ConfigureAwait(false);
-        await DeleteStoredMessageAsync(recoveryReference).ConfigureAwait(false);
+        DeleteStoredMessage(recoveryReference);
     }
 
     private ZLinkInstanceSpotAuthorityPayload AuthorityPayload(

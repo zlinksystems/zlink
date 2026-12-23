@@ -160,6 +160,43 @@ public sealed class UnfinishedFirstMessageTests
         }
     }
 
+    /// <summary>§7.1: the first message was handled, so its request succeeded.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_handled_message_that_is_not_removed_does_not_hold_its_request(bool fails)
+    {
+        var world = new FirstMessageWorld();
+        await using var host = await world.StartAsync();
+        var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var removals = 0;
+        world.Relocations.OnDelete = _ =>
+        {
+            Interlocked.Increment(ref removals);
+            return fails
+                ? Task.FromException(new IOException("The blob cannot be deleted."))
+                : stalled.Task;
+        };
+        try
+        {
+            var reply = await host.AskAsync("first");
+
+            Assert.Equal(
+                (await world.ReadAuthorityAsync()).ObjectGeneration,
+                reply.ObjectGeneration
+            );
+            await FirstMessageWorld.WaitUntilAsync(() =>
+                Task.FromResult(Volatile.Read(ref removals) != 0)
+            );
+            Assert.Equal(1, world.StoredMessages);
+            Assert.Equal(1, world.Probe.StartedCount("first"));
+        }
+        finally
+        {
+            stalled.TrySetResult();
+        }
+    }
+
     [Fact]
     public async Task An_unknown_release_keeps_the_stored_message()
     {

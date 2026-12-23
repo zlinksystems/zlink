@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
@@ -11,16 +12,19 @@ namespace Zlink.Framework.UnitTests;
 /// </summary>
 internal sealed class InMemoryRelocationStore : IZLinkRelocationRepository, IZLinkRelocationStore
 {
-    private readonly Dictionary<string, DateTimeOffset> _expirations = new(StringComparer.Ordinal);
+    // The runtime deletes a first message behind the request that stored it.
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _expirations = new(
+        StringComparer.Ordinal
+    );
 
-    internal Dictionary<string, byte[]> Payloads { get; } = new(StringComparer.Ordinal);
+    internal ConcurrentDictionary<string, byte[]> Payloads { get; } = new(StringComparer.Ordinal);
 
     internal bool Contains(string reference) => Payloads.ContainsKey(reference);
 
     internal void Remove(string reference)
     {
-        Payloads.Remove(reference);
-        _expirations.Remove(reference);
+        Payloads.TryRemove(reference, out _);
+        _expirations.TryRemove(reference, out _);
     }
 
     public ValueTask<ZLinkBlobPutResult> PutAsync(
@@ -44,8 +48,8 @@ internal sealed class InMemoryRelocationStore : IZLinkRelocationRepository, IZLi
                 new ZLinkBlobPutResult.AlreadyStored(expiresAt, now)
             );
         }
-        Payloads.Add(reference.Value, payload.ToArray());
-        _expirations.Add(reference.Value, expiresAt);
+        Payloads[reference.Value] = payload.ToArray();
+        _expirations[reference.Value] = expiresAt;
         return ValueTask.FromResult<ZLinkBlobPutResult>(
             new ZLinkBlobPutResult.Stored(expiresAt, now)
         );
@@ -157,8 +161,8 @@ internal sealed class InMemoryRelocationStore : IZLinkRelocationRepository, IZLi
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var removed = Payloads.Remove(reference);
-        _expirations.Remove(reference);
+        var removed = Payloads.TryRemove(reference, out _);
+        _expirations.TryRemove(reference, out _);
         return ValueTask.FromResult(
             removed ? ZLinkRelocationDeleteResult.Deleted : ZLinkRelocationDeleteResult.Missing
         );
