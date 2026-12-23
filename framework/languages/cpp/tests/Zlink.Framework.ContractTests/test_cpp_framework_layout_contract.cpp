@@ -1038,14 +1038,9 @@ bool client_sample_does_not_include_server_implementation (const std::filesystem
                                                            const std::filesystem::path &client_root)
 {
     bool ok = true;
-    const std::string forbidden[] = {"../Server/",
-                                     "Server/",
-                                     "Shared/E2E/",
-                                     "zlink/framework",
-                                     "framework::",
-                                     "app_t",
-                                     "config_builder_t",
-                                     "configuration_section_t"};
+    const std::string forbidden[] = {
+      "../Server/",  "Server/", "Shared/E2E/",      "zlink/framework",
+      "framework::", "app_t",   "config_builder_t", "configuration_section_t"};
     const auto path = root / client_root;
     for (const auto &entry : layout_recursive_directory_entries (path)) {
         if (!entry.is_regular_file ()) {

@@ -2671,10 +2671,9 @@ int main (int test_argc, char **test_argv)
                                     && unhealthy_response.value ().status == 503
                                     && unhealthy_json.is_object ()
                                     && unhealthy_json.value ("readiness", "") == "unhealthy";
-    const bool unhealthy_rejected =
-      unhealthy_observed
-      && !accepts_readiness (unhealthy_response.value ().status,
-                             unhealthy_json.value ("readiness", ""));
+    const bool unhealthy_rejected = unhealthy_observed
+                                    && !accepts_readiness (unhealthy_response.value ().status,
+                                                           unhealthy_json.value ("readiness", ""));
     secure_host.health ().set_status ("test.readiness", zlink::framework::health_status_t::degraded,
                                       "test");
     const auto degraded_response = secure_client.get ("/ready").submit_raw ();
