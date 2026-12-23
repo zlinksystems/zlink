@@ -23,7 +23,7 @@ Every release runs in GitHub Actions; nothing is published from a local machine.
 | Framework JVM | `systems.zlink:zlink-framework-*` artifacts (incl. Kotlin) | Maven Central | `framework-release.yml` | `framework-java/v*` tag or `target=java` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` |
 | Framework .NET | `Zlink.Framework*`, `Zlink.HttpClient`, `Zlink.Stream.Connector`, etc. | nuget.org | `release-dotnet.yml` (target `framework`) | `framework-dotnet/v*` tag or dispatch | nuget Trusted Publishing |
 | Documentation site | mkdocs static site | GitHub Pages | `docs.yml` | dispatch | `GITHUB_TOKEN` |
-| Examples mirrors | the tree `scripts/tutorial/export_examples.py` exports from `framework/languages/<lang>/{quickstart,tutorial,samples}` | five read-only repositories `zlinksystems/zlink-<lang>-examples`; Java and Kotlin have separate exported trees but share the Java framework release; `main` = latest release plus later fixes, tags `vA.B.C` | `examples-mirror.yml` | called (`workflow_call`) by the release workflows (`framework-release.yml`, `release-dotnet.yml`) after that language's packages are published and its tutorial verified (tagged on the mirror too; a tag push itself does not run this workflow — the packages do not exist yet at that moment, #884), or a `ref` dispatch; a `main` push does not run it — between releases main's examples use unpublished APIs and the smoke fails (#997); `examples-smoke.yml` builds and runs the same tree's lane for that language without a checkout before the push | one write deploy key per mirror (`EXAMPLES_MIRROR_KEY_<LANG>`) |
+| Examples mirrors | the tree `scripts/tutorial/export_examples.py` exports from `framework/languages/<lang>/{quickstart,tutorial,samples}` | eleven read-only repositories: `zlinksystems/zlink-<lang>-examples` for each of the five languages, and six for game engines; Java and Kotlin have separate exported trees but share the Java framework release; `main` = latest release plus later fixes, tags `vA.B.C` | `examples-mirror.yml` | called (`workflow_call`) by the release workflows (`framework-release.yml`, `release-dotnet.yml`) after that language's packages are published and its tutorial verified (tagged on the mirror too; a tag push itself does not run this workflow — the packages do not exist yet at that moment, #884), or a `ref` dispatch; a `main` push does not run it — between releases main's examples use unpublished APIs and the smoke fails (#997); `examples-smoke.yml` builds and runs the same tree's lane for that language without a checkout before the push | one write deploy key per mirror (`EXAMPLES_MIRROR_KEY_<LANG>`) |
 
 Python, Go, and Rust bindings have jobs in `bindings-release.yml` but are outside the public release
 scope. `core-conan-release.yml` is a legacy workflow for a private Conan remote and has no secrets.
@@ -62,6 +62,11 @@ so the order never inverts.
 3. Framework: update the target language VERSION and push `framework-<language>/vA.B.C`.
    `framework-release.yml` publishes only the selected C++, Node, or JVM packages; .NET uses
    `release-dotnet.yml`. The workflow waits until the pinned binding package is served by its registry.
+   A tag push, a `framework-release.yml` dispatch with `publish_registry=true`, and `release-dotnet.yml`
+   with target `framework` first check with `git push --dry-run` that all eleven examples repositories
+   (five languages, six for game engines) are writable. If any of them is not, no publishing job starts.
+   To check by hand, run `gh workflow run examples-mirror.yml -f check_only=true`. A dry run sends no
+   commits and changes no ref, so it does not show a push that a branch protection rule would refuse.
    For C++, the recipes are written on the release branch before the tag (#1941). Commit the version
    bump, run `scripts/dev/release-check.sh --write framework cpp A.B.C`, commit the changed recipes,
    and tag that commit. The command builds the commit's source archive with
@@ -127,6 +132,11 @@ curl -sI https://repo1.maven.org/maven2/systems/zlink/zlink/0.17.5/zlink-0.17.5.
 gh release view core/v0.17.5 --json assets -q '.assets[].name'
 ```
 
+A run of `framework-release.yml` or `release-dotnet.yml` is finished only when its last job, `Judge the
+release result` (`release-result`), succeeds. That job checks that every job needed for the selected target
+and the kind of run (publishing, tag push) succeeded. It fails when a needed job was skipped, or when any job
+failed or was cancelled. The table of needed jobs is only in `scripts/ci/release-result.py`.
+
 After publishing the Framework, confirm that every language's templates build against the
 published packages and pass their e2e. Template checks before a publish use packages
 built from the commit (`source=local`), so this step is the only check that main's templates,
@@ -174,12 +184,12 @@ likewise outside the framework build, CI and releases; they are verified only by
 | Workflow | Scope | Matrix |
 | --- | --- | --- |
 | `framework-cpp.yml` | C++ framework unit and contract tests | Linux x64 and Windows x64; `queue_checks_only` runs Linux alone, `windows_only` runs Windows alone, and `queue_checks_only` wins when both are set |
-| `framework-cpp-main-verify.yml` | runs the Linux job of `framework-cpp.yml` when requested; a successful run on the main ref also saves the main sccache and vcpkg caches | Linux x64 |
+| `framework-cpp-main-verify.yml` | runs the Linux job of `framework-cpp.yml` when requested; a successful run on the main ref also saves the main vcpkg cache. Compiler outputs stay on the runner's disk | Linux x64 |
 | `framework-dotnet.yml` | .NET framework unit, contract, and stream connector tests | 4 RIDs (win-x64, linux-x64, linux-arm64, osx-arm64) × net8.0 Debug / net10.0 Release |
 | `framework-node.yml` | Node framework gate, Chromium STREAM e2e, Node↔.NET cross-language smoke | 4 platforms (win-x64, linux-x64, linux-arm64, darwin-arm64) × Node 20/22 |
 | `pr-verify.yml` | Core ctest and binding smoke, Java framework unit and contract tests, Windows x64 static contracts | ubuntu-24.04; only the Windows static contract job runs on windows-2022 |
 | `build.yml` | Core build and verification (also the release workflow) | 4 platforms |
-| `framework-tutorial.yml` | verifies the tutorial and quickstart **with the published packages, after publish**: `framework-release.yml` and `release-dotnet.yml` call it with `workflow_call(language)` once the registry index (npm view / Maven Central pom / nuget flatcontainer / GitHub Release asset, up to 30 min) serves the version. PRs and main pushes do not run it — a change that uses an unpublished API cannot pass before its release (#997); otherwise run it by hand | ubuntu-24.04, four languages |
+| `framework-tutorial.yml` | verifies the tutorial and quickstart **with the published packages, after publish**: `framework-release.yml` and `release-dotnet.yml` call it with `workflow_call(language)` once the registry index (npm view / Maven Central pom / nuget flatcontainer / GitHub Release asset, up to 30 min) serves the version. For C++ they call it only on a tag push. PRs and main pushes do not run it — a change that uses an unpublished API cannot pass before its release (#997); otherwise run it by hand | ubuntu-24.04, four languages |
 | `framework-templates.yml` | genre template builds and Docker e2e. A request chooses `source=public` (post-release check, §6) or `source=local` (packages built from the commit) | ubuntu-24.04, five languages |
 | `examples-smoke.yml` | builds and runs the exported examples trees in jobs with no checkout, from the README commands alone (quickstart build, tutorial start and verify, one sample end to end); called by `examples-mirror.yml` before the push, and on request for a chosen tag | ubuntu-24.04 for all five languages; windows-2022 for dotnet, java and kotlin |
 | `docs.yml` | documentation site build and deploy | ubuntu |

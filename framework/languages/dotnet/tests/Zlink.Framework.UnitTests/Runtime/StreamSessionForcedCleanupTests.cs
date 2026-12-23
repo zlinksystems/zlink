@@ -2663,60 +2663,6 @@ public sealed partial class StreamSessionForcedCleanupTests
     }
 
     [Fact]
-    public async Task Stream_receive_dispatches_a_complete_native_packet()
-    {
-        var registration = new ZLinkFrameworkRegistration();
-        var lifetime = new SessionOrderingLifetime();
-        ZLinkFrameworkRuntime runtime = null!;
-        var services = new ServiceCollection()
-            .AddSingleton(registration)
-            .AddSingleton(lifetime)
-            .AddSingleton(_ => runtime);
-        await using var provider = services.BuildServiceProvider();
-        runtime = CreateRuntime(provider, registration);
-        var socket = new TestStreamSocket();
-        var monitor = new TestSocketMonitor();
-        var runner = new ZLinkRuntimeTaskRunner(
-            new ZLinkRuntimeErrorSink(),
-            CancellationToken.None,
-            runtime.ExecutionOwner
-        );
-        var node = new ZLinkStreamNodeRuntime(
-            "multipart-stream",
-            provider,
-            socket,
-            monitor,
-            typeof(SessionOrderingSession),
-            runner,
-            "test"
-        );
-        var routingId = RoutingId.From("multipart-peer");
-        try
-        {
-            node.Start();
-            monitor.Emit(
-                new ZLinkBackendSocketMonitorEvent(
-                    ZLinkSocketNativeEventType.ConnectionReady,
-                    routingId,
-                    "tcp://local",
-                    "remote",
-                    0,
-                    MonitorEventFlags.ConnectionReadyEdge
-                )
-            );
-            EmitJson(socket, routingId, new SessionOrderingMessage());
-
-            await lifetime.WaitDispatchCompletedAsync(routingId);
-            Assert.Equal(0, socket.DisconnectCount);
-        }
-        finally
-        {
-            await node.DisposeAsync();
-            await runner.StopAsync();
-        }
-    }
-
-    [Fact]
     public async Task Later_packet_parse_failure_does_not_abort_an_admitted_handler()
     {
         var registration = new ZLinkFrameworkRegistration();
@@ -2838,6 +2784,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             await WaitUntilAsync(() =>
                 lifetime.Events(routingId).Count(static value => value == "dispatch-end") >= 2
             );
+            Assert.Equal(0, socket.DisconnectCount);
         }
         finally
         {

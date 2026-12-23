@@ -24,6 +24,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescripto
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistryTestAccess;
 import systems.zlink.framework.runtime.locations.ZLinkCandidateLeaseFixture.Lease;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.time.Duration;
 import java.util.List;
@@ -81,7 +82,7 @@ final class ZLinkEntrySpotTargetSelectionTest {
         assertEquals(0, scans.get(), "known eligible candidate waits on shared discovery");
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void waitingForAdmissionEndsAtJoinDeadline() throws Exception {
         storeRows = List.of(candidate);
         publishCandidate();
