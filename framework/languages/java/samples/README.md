@@ -18,7 +18,8 @@ Kotlin samples are under `kotlin/`.
 
 ## Prerequisites
 
-Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows PowerShell 7. `cmd` is not supported.
+Bash blocks run on Linux and WSL; PowerShell blocks run on Windows PowerShell 7. `cmd` is not supported.
+The sample scripts have not been verified on macOS.
 
 - **JDK 25.** Gradle toolchain is pinned to 25
   (`gradle/zlink-jvm-baseline.settings.gradle.kts`). No Gradle toolchain
@@ -64,7 +65,7 @@ The run scripts (see "Run" below) build as part of running, so a separate
 build step isn't required. To check the IDE-importable Gradle build without
 running any scenario:
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 ./gradlew projects
@@ -89,7 +90,7 @@ own container (see "Prerequisites" — Docker is the only requirement).
 
 Linux/WSL:
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 <!-- zlink-lang: java -->
 ```bash title="linux"
