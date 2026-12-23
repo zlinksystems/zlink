@@ -520,6 +520,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         return spotQueue.discardActivationPreparation();
     }
 
+    /** Lease recovery can finish after Close did; a closed executor has no queue to resume. */
     void resumeExecution() {
         spotQueue.resumePending();
         resumeTimerQueues();
@@ -527,7 +528,9 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
 
     private CompletionStage<Void> resumeTimerQueues() {
         return stateLane
-                .runNowOrQueue(() -> List.copyOf(timerQueues.values()))
+                .submitTurn(
+                        () -> CompletableFuture.completedFuture(List.copyOf(timerQueues.values())),
+                        true)
                 .thenAccept(queues -> queues.forEach(ZLinkSerialExecutionQueue::resumePending));
     }
 

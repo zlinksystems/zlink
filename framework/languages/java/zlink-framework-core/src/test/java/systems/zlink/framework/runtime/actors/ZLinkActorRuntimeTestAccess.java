@@ -42,6 +42,19 @@ public final class ZLinkActorRuntimeTestAccess {
         runtime.removeMessageFollowSource(source);
     }
 
+    /** The live execution state of a local Actor, for the text of a failed assertion. */
+    public static String describe(ZLinkActorRuntime runtime, String actorId) {
+        ZLinkActor actor = runtime.actorRegistry.actor(actorId);
+        var context = actor == null ? null : runtime.actorRegistry.context(actor);
+        if (context == null) return "absent";
+        return "spot="
+                + context.joinedSpotId()
+                + ", moving="
+                + context.moving()
+                + ", paused="
+                + (context.execution != null && context.execution.paused());
+    }
+
     public static ZLinkStateLane dispatchLane(ZLinkActorRuntime runtime) {
         return runtime.dispatches.stateLane;
     }

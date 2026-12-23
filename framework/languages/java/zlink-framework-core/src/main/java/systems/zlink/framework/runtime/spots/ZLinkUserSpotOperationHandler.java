@@ -503,13 +503,13 @@ final class ZLinkUserSpotOperationHandler
                                                                                                                 committed
                                                                                                                         .payload(),
                                                                                                                 closing)) {
-                                                                                            closingVersion
-                                                                                                    .set(
-                                                                                                            committed
-                                                                                                                    .storeVersion());
-                                                                                            return CompletableFuture
-                                                                                                    .completedFuture(
-                                                                                                            true);
+                                                                                            return recordClosing(
+                                                                                                            key,
+                                                                                                            committed,
+                                                                                                            closingVersion)
+                                                                                                    .thenApply(
+                                                                                                            ignored ->
+                                                                                                                    true);
                                                                                         }
                                                                                         if (!(current
                                                                                                         instanceof
@@ -538,7 +538,7 @@ final class ZLinkUserSpotOperationHandler
                                                                                                         new ZLinkAuthorityPut(
                                                                                                                 closing),
                                                                                                         OPEN)
-                                                                                                .thenApply(
+                                                                                                .thenCompose(
                                                                                                         write -> {
                                                                                                             if (!(write
                                                                                                                     instanceof
@@ -552,11 +552,15 @@ final class ZLinkUserSpotOperationHandler
                                                                                                                                 + " before"
                                                                                                                                 + " Closing");
                                                                                                             }
-                                                                                                            closingVersion
-                                                                                                                    .set(
+                                                                                                            return recordClosing(
+                                                                                                                            key,
                                                                                                                             stored
-                                                                                                                                    .storeVersion());
-                                                                                                            return true;
+                                                                                                                                    .snapshot(
+                                                                                                                                            key),
+                                                                                                                            closingVersion)
+                                                                                                                    .thenApply(
+                                                                                                                            ignored ->
+                                                                                                                                    true);
                                                                                                         })
                                                                                                 .exceptionallyCompose(
                                                                                                         failure ->
@@ -597,13 +601,19 @@ final class ZLinkUserSpotOperationHandler
                                                                                                                                                             committed
                                                                                                                                                                     .payload(),
                                                                                                                                                             closing)) {
-                                                                                                                                        closingVersion
-                                                                                                                                                .set(
-                                                                                                                                                        committed
-                                                                                                                                                                .storeVersion());
-                                                                                                                                        coordinatorOwner
-                                                                                                                                                .get()
-                                                                                                                                                .markCommitted();
+                                                                                                                                        return recordClosing(
+                                                                                                                                                        key,
+                                                                                                                                                        committed,
+                                                                                                                                                        closingVersion)
+                                                                                                                                                .thenCompose(
+                                                                                                                                                        ignored -> {
+                                                                                                                                                            coordinatorOwner
+                                                                                                                                                                    .get()
+                                                                                                                                                                    .markCommitted();
+                                                                                                                                                            return CompletableFuture
+                                                                                                                                                                    .failedFuture(
+                                                                                                                                                                            failure);
+                                                                                                                                                        });
                                                                                                                                     }
                                                                                                                                     return CompletableFuture
                                                                                                                                             .failedFuture(
@@ -752,6 +762,12 @@ final class ZLinkUserSpotOperationHandler
                 || ownerChanged) {
             runtime.releaseClosingCoordinator(retained);
         }
+    }
+
+    private CompletionStage<Void> recordClosing(
+            String key, ZLinkAuthoritySnapshot closing, AtomicReference<String> closingVersion) {
+        closingVersion.set(closing.storeVersion());
+        return runtime.recordAuthorityWrite(key, () -> closing);
     }
 
     private CompletionStage<Void> deleteClosingAuthority(
