@@ -324,7 +324,7 @@ class ZLinkTelemetryOwnerTest {
                                 () ->
                                         runtime.route()
                                                 .requestToNode("telemetry", target, "probe")
-                                                .timeout(java.time.Duration.ofSeconds(5))
+                                                .timeout(java.time.Duration.ofMillis(200))
                                                 .submit_sync(String.class));
         try (var provider = new Provider()) {
             request.run();
