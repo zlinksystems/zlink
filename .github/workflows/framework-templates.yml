@@ -128,7 +128,7 @@ jobs:
           done
           jq -r '.matrix.include[], .cpp_matrix.include[] | "\(.lang) \(.template)"' <<<"${plan}"
 
-  # Mirrors the package builds of framework-release.yml (release-node, release-java) and
+  # Mirrors the package builds of framework-release.yml (build-node, release-java) and
   # release-dotnet.yml (build-framework-dotnet) at framework_version, without publishing.
   packages:
     if: needs.plan.outputs.source == 'local' && needs.plan.outputs.packages != '[]'

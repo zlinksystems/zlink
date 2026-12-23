@@ -33,6 +33,19 @@ on:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # The npm packages of a Node release, in publishing order: a package follows what it depends on.
+  # Each name is also its folder in framework/languages/node/packages.
+  NODE_PACKAGES: >-
+    stream-wire
+    stream-connector
+    framework
+    framework-codec-protobuf
+    framework-codec-msgpack
+    framework-locations-redis
+    framework-locations-postgresql
+    framework-locations-etcd
+    http-client
+    nestjs
 
 jobs:
   resolve:
@@ -233,26 +246,22 @@ jobs:
           path: ${{ runner.temp }}/node-win-x64-udp-issuer/bin
           if-no-files-found: error
 
-  release-node:
-    if: >-
-      !cancelled() && needs.build-node-udp-issuer-windows.result == 'success' &&
-      (needs.check-mirror-access.result == 'success' || needs.resolve.outputs.publish_registry != 'true')
-    name: Build and publish Node framework packages
+  # Only builds, in every run; publish-node publishes the tarballs this job packed.
+  build-node:
+    name: Build Node framework packages
     runs-on: ubuntu-24.04
-    needs: [resolve, check-mirror-access, build-node-udp-issuer-windows]
+    needs: [resolve, build-node-udp-issuer-windows]
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v5
 
-      # No registry-url here: it would write an empty _authToken into .npmrc and
-      # npm would then use token auth (404) instead of OIDC trusted publishing.
       - uses: actions/setup-node@v5
         with:
           node-version: 22
 
-      - name: Install npm with Trusted Publishing support
+      # `npm pack` decides the published bytes, so pack with the npm that publishes them.
+      - name: Install the npm that publish-node uses
         run: npm install -g npm@latest
 
       # A framework release usually follows a binding release by minutes; the
@@ -332,24 +341,17 @@ jobs:
 
       - name: Build and pack
         working-directory: framework/languages/node
+        env:
+          VERSION: ${{ needs.resolve.outputs.node_version }}
         run: |
           bash ../../../scripts/wire/fetch-wire.sh
           npm ci
           npm run build
           mkdir -p ../../../dist/framework-node
-          for package_dir in \
-            stream-wire \
-            stream-connector \
-            framework \
-            framework-codec-protobuf \
-            framework-codec-msgpack \
-            framework-locations-redis \
-            framework-locations-postgresql \
-            framework-locations-etcd \
-            http-client \
-            nestjs; do
+          for package_dir in ${NODE_PACKAGES}; do
             npm pack "./packages/${package_dir}" \
               --pack-destination ../../../dist/framework-node
+            test -f "../../../dist/framework-node/zlink-systems-${package_dir}-${VERSION}.tgz"
           done
 
       - name: Verify the framework package carries the UDP issuer
@@ -371,40 +373,12 @@ jobs:
             fi
           done
 
-      - name: Publish with npm provenance
-        if: needs.resolve.outputs.publish_registry == 'true'
-        working-directory: framework/languages/node
-        run: |
-          for package_dir in \
-            stream-wire \
-            stream-connector \
-            framework \
-            framework-codec-protobuf \
-            framework-codec-msgpack \
-            framework-locations-redis \
-            framework-locations-postgresql \
-            framework-locations-etcd \
-            http-client \
-            nestjs; do
-            name=$(node -p "require('./packages/${package_dir}/package.json').name")
-            version=$(node -p "require('./packages/${package_dir}/package.json').version")
-            # The first release of each package is published manually (npm Trusted
-            # Publishing needs an existing package); re-running the tag must not fail
-            # on versions that are already on the registry.
-            if npm view "${name}@${version}" version >/dev/null 2>&1; then
-              echo "${name}@${version} is already published; skipping"
-              continue
-            fi
-            npm publish "./packages/${package_dir}" --provenance --access public
-          done
-
       # UPM cannot install from npm and never runs a Node build, so the Unity
       # adapter ships off the same tag: `git URL ...#framework-node/vX.Y.Z` is the
       # documented install and this tarball serves offline or vendored projects.
       # Both serve the committed bundle, so the release must refuse to publish a
       # tag whose committed bundle does not match the source it was built from.
-      # release-unity attaches the tarball; this job only produces it, because it
-      # holds the npm publishing credential and must not also hold repo write.
+      # release-unity attaches the tarball.
       - name: Pack the Unity WebGL UPM package
         working-directory: framework/languages/node
         run: |
@@ -418,11 +392,52 @@ jobs:
           path: dist/framework-node/*.tgz
           if-no-files-found: error
 
+  # No status function in the `if`, as in publish-cpp. npm's Trusted Publishing is bound to this
+  # workflow file, so this job cannot move to another one.
+  publish-node:
+    if: needs.resolve.outputs.publish_registry == 'true'
+    name: Publish Node framework packages
+    runs-on: ubuntu-24.04
+    needs: [resolve, check-mirror-access, build-node]
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: framework-node-${{ needs.resolve.outputs.node_version }}
+          path: dist/framework-node
+
+      # No registry-url here: it would write an empty _authToken into .npmrc and
+      # npm would then use token auth (404) instead of OIDC trusted publishing.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install npm with Trusted Publishing support
+        run: npm install -g npm@latest
+
+      - name: Publish with npm provenance
+        working-directory: dist/framework-node
+        env:
+          VERSION: ${{ needs.resolve.outputs.node_version }}
+        run: |
+          for package_dir in ${NODE_PACKAGES}; do
+            name="@zlink-systems/${package_dir}"
+            # The first release of each package is published manually (npm Trusted
+            # Publishing needs an existing package); re-running the tag must not fail
+            # on versions that are already on the registry.
+            if npm view "${name}@${VERSION}" version >/dev/null 2>&1; then
+              echo "${name}@${VERSION} is already published; skipping"
+              continue
+            fi
+            npm publish "./zlink-systems-${package_dir}-${VERSION}.tgz" --provenance --access public
+          done
+
   wait-tutorial-node:
-    if: needs.resolve.outputs.publish_registry == 'true' && needs.release-node.result == 'success'
+    if: needs.resolve.outputs.publish_registry == 'true' && needs.publish-node.result == 'success'
     name: Wait for the published Node and engine server packages
     runs-on: ubuntu-24.04
-    needs: [resolve, release-node]
+    needs: [resolve, publish-node]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -438,9 +453,9 @@ jobs:
         run: |
           set -euo pipefail
           deadline=$(( $(date +%s) + 45 * 60 ))
-          for package_dir in             stream-wire             stream-connector             framework             framework-codec-protobuf             framework-codec-msgpack             framework-locations-redis             framework-locations-postgresql             framework-locations-etcd             http-client             nestjs; do
-            name=$(node -p "require('./framework/languages/node/packages/${package_dir}/package.json').name")
-            url="https://registry.npmjs.org/${name}/-/${name#*/}-${VERSION}.tgz"
+          for package_dir in ${NODE_PACKAGES}; do
+            name="@zlink-systems/${package_dir}"
+            url="https://registry.npmjs.org/${name}/-/${package_dir}-${VERSION}.tgz"
             until curl -sfI -o /dev/null "${url}"; do
               if [ "$(date +%s)" -ge "${deadline}" ]; then
                 echo "::error::${url} is not served after 45 minutes" >&2
@@ -542,7 +557,7 @@ jobs:
       ref: ${{ github.event_name == 'push' && github.ref_name || format('framework-node/v{0}', needs.resolve.outputs.node_version) }}
       language: node
 
-  # Separate from release-node on purpose. That job carries the npm Trusted
+  # Separate from publish-node on purpose. That job carries the npm Trusted
   # Publishing credential (id-token: write); adding contents: write there would put
   # repository write access in the same context as the publishing credential for
   # the sake of one secondary asset. This job only downloads an artifact and
@@ -553,7 +568,7 @@ jobs:
     runs-on: ubuntu-24.04
     needs:
       - resolve
-      - release-node
+      - publish-node
     permissions:
       contents: write
     steps:
@@ -1142,7 +1157,8 @@ jobs:
       - resolve
       - check-mirror-access
       - build-node-udp-issuer-windows
-      - release-node
+      - build-node
+      - publish-node
       - wait-tutorial-node
       - tutorial-node
       - mirror-node

@@ -16,7 +16,7 @@ spec = importlib.util.spec_from_file_location("release_result", SCRIPT)
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
-NODE = ["build-node-udp-issuer-windows", "release-node", "wait-tutorial-node", "tutorial-node", "mirror-node"]
+NODE = ["build-node-udp-issuer-windows", "build-node", "publish-node", "wait-tutorial-node", "tutorial-node", "mirror-node"]
 CPP_BUILD = ["source-cpp", "prebuilt-cpp"]
 CPP_TAG = ["wait-tutorial-cpp", "tutorial-cpp", "mirror-cpp"]
 
@@ -56,7 +56,7 @@ class RulesTest(unittest.TestCase):
     def test_a_run_that_does_not_publish_may_skip_only_what_follows_a_publication(self):
         run = ["resolve", *NODE[:2]]
         self.assertEqual([], problems("framework-release", run, "node", publishing=False, tag_push=False))
-        self.assertEqual(["release-node: skipped, but this release needs it (node, every run)"],
+        self.assertEqual(["build-node: skipped, but this release needs it (node, every run)"],
                          problems("framework-release", run[:-1], "node", publishing=False, tag_push=False))
 
     def test_the_cpp_release_is_published_only_by_a_publishing_run(self):
