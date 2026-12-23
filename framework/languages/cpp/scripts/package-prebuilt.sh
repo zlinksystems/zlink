@@ -599,14 +599,16 @@ case "$platform" in
 esac
 
 # The Framework configs' consumer dependencies are exactly zlink, zlink_cpp,
-# Threads, nlohmann_json and the OpenTelemetry API (plus each other). No
-# exported target links a third-party library the shared libraries embed.
+# Threads, nlohmann_json, Protobuf and the OpenTelemetry API (plus each other).
+# Protobuf is public because the built-in codec takes the application's generated
+# messages. No other third-party library the shared libraries embed is linked by an
+# exported target.
 for config in "$prefix"/lib/cmake/zlink_framework*/*Config.cmake \
     "$prefix"/lib/cmake/zlink_http_client_cpp/*Config.cmake \
     "$prefix"/lib/cmake/zlink_stream_connector_cpp/*Config.cmake; do
   while IFS= read -r dependency; do
     case "$dependency" in
-      zlink|zlink_cpp|Threads|nlohmann_json|opentelemetry-cpp|zlink_framework_cpp|zlink_http_client_cpp|zlink_stream_connector_cpp) ;;
+      zlink|zlink_cpp|Threads|nlohmann_json|Protobuf|opentelemetry-cpp|zlink_framework_cpp|zlink_http_client_cpp|zlink_stream_connector_cpp) ;;
       *) echo "unexpected consumer dependency $dependency in $(basename "$config")" >&2; exit 1 ;;
     esac
   done < <(sed -n 's/^[[:space:]]*find_dependency(\([^ )]*\).*/\1/p' "$config")
