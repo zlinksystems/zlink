@@ -137,7 +137,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                 var port = new ZLinkJavaRawServicePort(context);
                 var peerPort = new ZLinkJavaRawServicePort(context);
                 var router = port.openRouter(localRid);
-                var peer = peerPort.openRouter(peerRid)) {
+                var peer = peerPort.openRouter(peerRid, true)) {
             String endpoint = "inproc://crossed-hello-" + UUID.randomUUID();
             peer.bind(endpoint);
             router.connect(endpoint);
@@ -1315,7 +1315,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                 var port = new ZLinkJavaRawServicePort(context);
                 var peerPort = new ZLinkJavaRawServicePort(context);
                 var router = port.openRouter(localRid, true);
-                var peer = peerPort.openRouter(peerRid);
+                var peer = peerPort.openRouter(peerRid, true);
                 var node =
                         new ZLinkJavaRawMeshNode(
                                 "rotation",
@@ -1392,7 +1392,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                 var port = new ZLinkJavaRawServicePort(context);
                 var peerPort = new ZLinkJavaRawServicePort(context);
                 var router = port.openRouter(localRid, true);
-                var peer = peerPort.openRouter(peerRid);
+                var peer = peerPort.openRouter(peerRid, true);
                 var worker = Executors.newVirtualThreadPerTaskExecutor()) {
             String endpoint = "inproc://management-turn-" + UUID.randomUUID();
             peer.bind(endpoint);

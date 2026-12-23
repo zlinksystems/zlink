@@ -49,6 +49,10 @@ final class ZLinkRelocationPublicationFailureTest {
         options.addLocationStore(store);
         options.addRelocationStore(new InMemoryRelocationStore());
         options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
+        if (fault == Fault.STORE_REPLY_LOST_WITH_RECONCILIATION_TIMEOUT) {
+            // The held reconciliation read ends at this timeout.
+            options.configureLocations().setOwnerLeaseRenewTimeout(Duration.ofMillis(500));
+        }
         for (String mesh : MESHES) {
             options.addRouteMesh(mesh)
                     .listen("tcp://127.0.0.1:0")

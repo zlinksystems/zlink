@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/actor_authority_fixture.hpp"
+#include "../support/cpp_source_root.hpp"
 
 #include "runtime/locations/actor_authority_payload.hpp"
 
@@ -209,7 +210,7 @@ int main ()
     }
     assert (rejected_corrupt);
 
-    std::ifstream fixture (ZLINK_DURABLE_AUTHORITY_GOLDEN_PATH);
+    std::ifstream fixture (zlink::framework::test::wire_golden ("durable-authority-v1.json"));
     assert (fixture.good ());
     nlohmann::json golden;
     fixture >> golden;
@@ -297,7 +298,8 @@ int main ()
             && encode_canonical_authority_payload (*target_phase_canonical)
                  == target_phase_authority);
 
-    std::ifstream relocation_fixture (ZLINK_AUTHORITY_RELOCATION_STATE_GOLDEN_PATH);
+    std::ifstream relocation_fixture (
+      zlink::framework::test::wire_golden ("authority-relocation-state-v1.json"));
     assert (relocation_fixture.good ());
     nlohmann::json relocation_golden;
     relocation_fixture >> relocation_golden;

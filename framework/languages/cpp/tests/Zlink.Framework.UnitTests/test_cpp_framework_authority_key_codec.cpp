@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/locations/authority_key_codec.hpp"
+#include "../support/cpp_source_root.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -34,7 +35,7 @@ std::string from_hex (const std::string &value)
 
 int main ()
 {
-    std::ifstream fixture (ZLINK_AUTHORITY_KEY_GOLDEN_PATH);
+    std::ifstream fixture (zlink::framework::test::wire_golden ("authority-key-v1.json"));
     assert (fixture.good ());
     const auto vectors = nlohmann::json::parse (fixture);
     for (const auto &entry : vectors.at ("cases")) {

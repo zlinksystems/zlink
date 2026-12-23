@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <zlink/stream_connector.hpp>
+#include "../../tests/support/cpp_source_root.hpp"
 #include <boost/asio.hpp>
 #include <atomic>
 #include <barrier>
@@ -244,8 +245,8 @@ int main (int argc, char **argv)
         } cleanup;
         boost::asio::io_context io;
         boost::asio::ssl::context context (boost::asio::ssl::context::tls_server);
-        context.use_certificate_chain_file (ZLINK_STREAM_CONNECTOR_TEST_CERT);
-        context.use_private_key_file (ZLINK_STREAM_CONNECTOR_TEST_KEY,
+        context.use_certificate_chain_file (zlink::framework::test::tls_certificate_file ());
+        context.use_private_key_file (zlink::framework::test::tls_private_key_file (),
                                       boost::asio::ssl::context::pem);
         boost::asio::ip::tcp::acceptor acceptor (io, {boost::asio::ip::address_v4::loopback (), 0});
         const auto port = acceptor.local_endpoint ().port ();

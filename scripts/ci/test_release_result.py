@@ -81,6 +81,14 @@ class RulesTest(unittest.TestCase):
             ["check-mirror-access: skipped, but this release needs it (framework, publishing runs)"],
             problems("release-dotnet", framework - {"check-mirror-access"}, "framework"))
 
+    def test_the_dotnet_framework_is_published_only_by_a_publishing_run(self):
+        self.assertEqual([], problems("release-dotnet", ["build-framework-dotnet"], "framework",
+                                      publishing=False, tag_push=False))
+        run = release.JOBS["release-dotnet"].keys() - {"publish-framework-dotnet"}
+        self.assertEqual(
+            ["publish-framework-dotnet: skipped, but this release needs it (framework, publishing runs)"],
+            problems("release-dotnet", run, "framework"))
+
     def test_an_unknown_target_fails(self):
         self.assertEqual(["release target is 'unknown'; the jobs it needs cannot be told"],
                          problems("framework-release", ["resolve"], "", publishing=False, tag_push=False))

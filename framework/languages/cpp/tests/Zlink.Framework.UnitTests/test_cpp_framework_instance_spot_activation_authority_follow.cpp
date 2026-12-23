@@ -184,8 +184,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation, AuthorityFollowConformance)
     namespace fw = zlink::framework;
     namespace messaging = fw::runtime::messaging;
     using fw::runtime::spot_address_t;
-    const auto root = zlink::framework::test::repository_root ();
-    std::ifstream input (root / "framework/runtime/conformance/spot-close-v1.json");
+    std::ifstream input (
+      zlink::framework::test::runtime_fixture ("conformance/spot-close-v1.json"));
     const auto fixture = nlohmann::json::parse (input);
     class authority_resolver_t final : public fw::runtime::spot_address_resolver_t
     {

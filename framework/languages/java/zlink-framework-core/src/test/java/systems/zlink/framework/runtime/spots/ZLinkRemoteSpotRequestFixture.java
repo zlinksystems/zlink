@@ -87,6 +87,7 @@ final class ZLinkRemoteSpotRequestFixture implements AutoCloseable {
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
+        options.configureLocations().setPollingInterval(Duration.ofMillis(20));
         options.addLocationStore(store);
         var mesh = options.addRouteMesh(MESH).setRoutingId(rid).listen("tcp://127.0.0.1:0");
         if (server) {

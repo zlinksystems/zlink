@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "runtime/streams/admission_queue_messages.hpp"
+#include "../support/cpp_source_root.hpp"
 
 #include <fstream>
 #include <iostream>
@@ -52,8 +53,10 @@ void check (bool passed, const json_t &fixture)
 int main (int argc, char *argv[])
 {
     try {
-        const auto fixture =
-          json_t::parse (std::ifstream (argc == 2 ? argv[1] : ZLINK_ADMISSION_MESSAGES_PATH));
+        const auto fixture = json_t::parse (
+          std::ifstream (argc == 2 ? std::filesystem::path (argv[1])
+                                   : zlink::framework::test::runtime_fixture (
+                                       "conformance/admission-queue-messages-v1.json")));
         if (fixture.at ("messages").size () != 8 || fixture.at ("invalid").size () != 9
             || fixture.at ("spotType") != spot_type)
             throw std::runtime_error (

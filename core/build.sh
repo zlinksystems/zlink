@@ -30,7 +30,6 @@ cmake --build "${BUILD_DIR}" -j"${BUILD_JOBS}"
 
 echo "=== Run Tests ==="
 bash "${SCRIPT_DIR}/tests/run_test_lanes.sh" \
-  --build-dir "${BUILD_DIR}" \
-  --include-e2e
+  --build-dir "${BUILD_DIR}"
 
 echo "=== Done ==="

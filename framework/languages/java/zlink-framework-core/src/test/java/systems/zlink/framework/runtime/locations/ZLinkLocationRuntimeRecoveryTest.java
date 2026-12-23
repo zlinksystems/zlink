@@ -22,6 +22,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
+import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
@@ -59,6 +60,8 @@ import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
 final class ZLinkLocationRuntimeRecoveryTest {
+    private static final Duration HEARTBEAT = Duration.ofSeconds(1);
+
     @Test
     void descriptorPublicationDeadlineEndsOnlyTheWaitAndNextRenewalCanRepublish() throws Exception {
         var storeWrite = new CompletableFuture<Void>();
@@ -150,6 +153,8 @@ final class ZLinkLocationRuntimeRecoveryTest {
                                 ZLinkOwnerLeaseReleaseResult.RELEASED);
                     }
                 };
+        var clock = new AtomicLong(1L);
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
         try (var runtime =
                         new ZLinkLocationRuntime(
                                 ZLinkRegisteredLocationStores.fromUnified(store),
@@ -157,7 +162,9 @@ final class ZLinkLocationRuntimeRecoveryTest {
                                 Duration.ofSeconds(15),
                                 Duration.ofSeconds(1),
                                 Duration.ofSeconds(5),
-                                Duration.ofSeconds(1));
+                                Duration.ofSeconds(1),
+                                clock::get,
+                                scheduler);
                 var metrics =
                         systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics
                                 .install(
@@ -181,7 +188,10 @@ final class ZLinkLocationRuntimeRecoveryTest {
             runtime.metricScopes(
                     java.util.List.of(
                             java.util.Map.of("scope_kind", "mesh", "scope_name", "test-mesh")));
+            var heartbeat = heartbeat(scheduler);
             runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
+            clock.addAndGet(HEARTBEAT.toNanos());
+            heartbeat.get(3, TimeUnit.SECONDS).run();
             assertTrue(submitted.await(3, TimeUnit.SECONDS));
             assertTrue(restarted.get());
             assertEquals(
@@ -226,6 +236,8 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         return secondRenewal;
                     }
                 };
+        var clock = new AtomicLong(1L);
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
         try (var runtime =
                 new ZLinkLocationRuntime(
                         ZLinkRegisteredLocationStores.fromUnified(store),
@@ -233,12 +245,27 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(1),
                         Duration.ofSeconds(5),
-                        Duration.ofSeconds(1))) {
+                        Duration.ofSeconds(1),
+                        clock::get,
+                        scheduler,
+                        new ZLinkStateLane(Runnable::run))) {
+            var heartbeat = heartbeat(scheduler);
             runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
+            clock.addAndGet(HEARTBEAT.toNanos());
+            var first = heartbeat.get(3, TimeUnit.SECONDS);
+            var resumed =
+                    scheduler.nextTask(
+                            task -> task.getDelay(TimeUnit.NANOSECONDS) <= HEARTBEAT.toNanos());
+            first.run();
             assertTrue(firstStarted.await(2, TimeUnit.SECONDS));
-            assertFalse(secondStarted.await(2, TimeUnit.SECONDS));
+            clock.addAndGet(HEARTBEAT.multipliedBy(2).toNanos());
+            assertFalse(resumed.isDone(), "the pending renewal holds the next heartbeat");
+            assertEquals(1, secondStarted.getCount());
             firstRenewal.completeExceptionally(
                     new IllegalStateException("provider rejected renewal"));
+            var second = resumed.get(3, TimeUnit.SECONDS);
+            assertEquals(0, second.getDelay(TimeUnit.NANOSECONDS));
+            second.run();
             assertTrue(secondStarted.await(500, TimeUnit.MILLISECONDS));
             assertEquals(2, renewals.get());
         } finally {
@@ -1454,6 +1481,13 @@ final class ZLinkLocationRuntimeRecoveryTest {
                 ZLinkLocationOwnerToken token) {
             return CompletableFuture.completedFuture(ZLinkOwnerLeaseReleaseResult.RELEASED);
         }
+    }
+
+    /** The next owner-lease heartbeat; the runtime also schedules its deadlines here. */
+    private static CompletableFuture<ZLinkLocationFirstHeartbeatTest.ScheduledTask<?>> heartbeat(
+            ZLinkLocationFirstHeartbeatTest.RecordingScheduler scheduler) {
+        return scheduler.nextTask(
+                task -> task.getDelay(TimeUnit.NANOSECONDS) == HEARTBEAT.toNanos());
     }
 
     private static void assertInitialClaimRejected(
