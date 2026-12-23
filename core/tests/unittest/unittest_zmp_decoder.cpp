@@ -1096,14 +1096,6 @@ class frame_reader_t
         _decoder.set_frame_admission_handler (&fake_frame_admission_t::reserve, NULL, &_admission);
     }
 
-    ~frame_reader_t ()
-    {
-        for (size_t i = 0; i != _held.size (); ++i) {
-            _held[i]->close ();
-            delete _held[i];
-        }
-    }
-
     //  Every frame is refused once before it is admitted.
     void refuse_each_frame_once () { _refuse_admission = true; }
 
@@ -1169,13 +1161,12 @@ class frame_reader_t
             read (arrived_);
     }
 
-    //  The latest messages stay open, so their storage must survive the block
-    //  changes that came after them.
+    //  Every test ends here: it also closes the messages that are still open.
     void check_all_delivered ()
     {
         TEST_ASSERT_EQUAL_UINT64 (_bodies.size (), delivered);
-        for (size_t i = 0; i != _held.size (); ++i)
-            check_body (*_held[i], delivered - _held.size () + i);
+        while (!_held.empty ())
+            close_oldest ();
     }
 
     size_t largest_buffer_read;
@@ -1221,11 +1212,18 @@ class frame_reader_t
         check_body (*msg, delivered);
         ++delivered;
         _held.push_back (msg);
-        if (_held.size () > 5) {
-            TEST_ASSERT_EQUAL_INT (0, _held.front ()->close ());
-            delete _held.front ();
-            _held.erase (_held.begin ());
-        }
+        if (_held.size () > 5)
+            close_oldest ();
+    }
+
+    //  A message stays open while later reads change the block, so its body is
+    //  checked again right before it closes.
+    void close_oldest ()
+    {
+        check_body (*_held.front (), delivered - _held.size ());
+        TEST_ASSERT_EQUAL_INT (0, _held.front ()->close ());
+        delete _held.front ();
+        _held.erase (_held.begin ());
     }
 
     void check_body (zlink::msg_t &msg_, size_t index_)
