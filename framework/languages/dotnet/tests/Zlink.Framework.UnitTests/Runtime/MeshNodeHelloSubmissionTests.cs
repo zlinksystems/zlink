@@ -308,6 +308,8 @@ public sealed class MeshNodeHelloSubmissionTests
             await CompleteSubmissions(node);
             AssertNoHello(peer);
         }
+        // The retries stopped because the peer is admitted, not because it is gone.
+        Assert.Equal(1U, node.Status().AdmittedPeerCount);
     }
 
     [Theory]
@@ -649,12 +651,18 @@ public sealed class MeshNodeHelloSubmissionTests
         Assert.Equal(-1, node._admissionActivityTicks);
         for (var period = 0; period < periods; period++)
         {
+            // The admitted peer keeps sending, so its liveness does not expire in these periods.
+            if (receiveAdmit)
+                await node._lane.RunAsync(() =>
+                    node._peersByRid[peerRid].Liveness!.RecordReceived()
+                );
             time.AdvanceMonotonic(ZLinkServiceLiveness.ProbeInterval);
             ManagementTurn(node);
             await CompleteSubmissions(node);
             AssertNoHello(peer);
             Assert.True(ReadWaitDeadline(node) > TimeSpan.FromTicks(time.GetTimestamp()));
         }
+        Assert.Equal(receiveAdmit ? 1U : 0U, node.Status().AdmittedPeerCount);
         Assert.Equal(0, time.ActiveTimerCount);
     }
 
@@ -866,7 +874,7 @@ public sealed class MeshNodeHelloSubmissionTests
     }
 
     private static void ManagementTurn(ZLinkManagedMeshNode node) =>
-        node.ProcessInfrastructure(Stopwatch.GetTimestamp());
+        node.ProcessInfrastructure(node._deadlineTimeProvider.GetTimestamp());
 
     private static async Task CompleteSubmissions(ZLinkManagedMeshNode node)
     {

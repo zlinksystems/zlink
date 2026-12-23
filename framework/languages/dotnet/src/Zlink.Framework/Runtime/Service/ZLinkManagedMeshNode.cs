@@ -58,7 +58,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private readonly ZLinkDeadlineClock _deadlineClock;
     private readonly ILogger<ZLinkManagedMeshNode>? _logger;
     private readonly ZLinkTelemetrySubmission _telemetrySubmission;
-    private readonly TimeProvider _deadlineTimeProvider;
+    internal readonly TimeProvider _deadlineTimeProvider;
     private readonly ZLinkApplicationJobQueue? _applicationJobQueue;
     internal Func<
         ReplySubmitOperation,
@@ -7046,7 +7046,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     var count = await _poller!.WaitAsync(events, waitBound).ConfigureAwait(false);
                     var receiveReady =
                         Volatile.Read(ref _reservedRawApplicationAdmission) is not null;
-                    var now = Stopwatch.GetTimestamp();
+                    var now = _deadlineTimeProvider.GetTimestamp();
                     DrainSocketMonitorEvents();
                     // This loop is the socket's single route observer (Core ROUTER
                     // §10.1). Apply selected-route changes before dispatching the
@@ -7075,7 +7075,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     waitBound = await ExpireOperationsAsync().ConfigureAwait(false);
                     if (livenessDeadline != TimeSpan.MaxValue)
                     {
-                        var remaining = livenessDeadline - Stopwatch.GetElapsedTime(0);
+                        var remaining = livenessDeadline - _deadlineClock.Elapsed;
                         if (remaining < TimeSpan.Zero)
                             remaining = TimeSpan.Zero;
                         if (waitBound == Timeout.InfiniteTimeSpan || remaining < waitBound)
@@ -7412,7 +7412,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     )
                     {
                         if (peer.Admitted)
-                            peer.Liveness?.RecordReceived(Stopwatch.GetTimestamp());
+                            peer.Liveness?.RecordReceived();
                         return (true, peer.LifecycleGeneration);
                     }
                     if (
@@ -11002,7 +11002,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 peer.State = MeshPeerState.Connecting;
                 // Expiring a pending replacement also retires the admission retained for its RID.
                 if (peer.Liveness is null && _endedAdmissions.ContainsKey(sourceRid))
-                    peer.Liveness = new ZLinkServiceLiveness(Stopwatch.GetTimestamp());
+                    peer.Liveness = new ZLinkServiceLiveness(
+                        _deadlineTimeProvider.GetTimestamp(),
+                        _deadlineTimeProvider
+                    );
                 RebuildChannelSelectionPlansUnderLock();
             }
             admissionCompleted = peer.Admitted;
@@ -11062,7 +11065,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         peer.Admitted = true;
         if (startLiveness)
         {
-            peer.Liveness = new ZLinkServiceLiveness(Stopwatch.GetTimestamp());
+            peer.Liveness = new ZLinkServiceLiveness(
+                _deadlineTimeProvider.GetTimestamp(),
+                _deadlineTimeProvider
+            );
             SignalReceiveOwner();
         }
         peer.LastChangedMs = checked((ulong)Environment.TickCount64);
@@ -11124,7 +11130,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         RunState(() =>
         {
             if (_peersByRid.TryGetValue(sourceRid, out var peer) && peer.Admitted)
-                _ = peer.Liveness?.Acknowledge(record.ProbeId, Stopwatch.GetTimestamp()) == true;
+                _ =
+                    peer.Liveness?.Acknowledge(record.ProbeId, _deadlineTimeProvider.GetTimestamp())
+                    == true;
         });
     }
 
@@ -11213,7 +11221,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         return nextLiveness == Timeout.InfiniteTimeSpan
             ? TimeSpan.MaxValue
-            : Stopwatch.GetElapsedTime(0, now) + nextLiveness;
+            : _deadlineTimeProvider.GetElapsedTime(0, now) + nextLiveness;
     }
 
     private (
@@ -11250,7 +11258,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     );
                 var remaining = peer.Admitted
                     ? liveness.TimeUntilNextActivity(now)
-                    : Stopwatch.GetElapsedTime(now, liveness.DeadlineTimestamp);
+                    : _deadlineTimeProvider.GetElapsedTime(now, liveness.DeadlineTimestamp);
                 if (nextLiveness == Timeout.InfiniteTimeSpan || remaining < nextLiveness)
                     nextLiveness = remaining;
             }
@@ -11808,7 +11816,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         IReadOnlyList<Message> DecodeChannelReply(ManagedRequestCompletion completion)
         {
             var parts = DecodeDeadlineReply(completion);
-            replyAdmission?.RecordReceived(Stopwatch.GetTimestamp());
+            replyAdmission?.RecordReceived();
             return parts;
         }
 
@@ -12098,7 +12106,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             // The physical receiver owns its codec independently of the retired C1 entry.
             replyParts = await physical.ConfigureAwait(false);
-            receiveAdmission?.RecordReceived(Stopwatch.GetTimestamp());
+            receiveAdmission?.RecordReceived();
             reply = decode(new ManagedRequestCompletion(RequestResult.Ok, replyParts));
         }
         catch (Exception error)
@@ -12758,7 +12766,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
         TReply DecodePhysicalReply(IReadOnlyList<Message> parts)
         {
-            replyAdmission?.RecordReceived(Stopwatch.GetTimestamp());
+            replyAdmission?.RecordReceived();
             return decodeReply(parts, decodeState);
         }
     }
@@ -14862,12 +14870,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             throw new ArgumentOutOfRangeException(nameof(authorityOwnerGeneration));
         if (ownerLeaseGeneration == 0)
             throw new ArgumentOutOfRangeException(nameof(ownerLeaseGeneration));
-    }
-
-    private static long Add(long timestamp, TimeSpan duration)
-    {
-        var delta = (long)Math.Ceiling(duration.TotalSeconds * Stopwatch.Frequency);
-        return checked(timestamp + delta);
     }
 
     private readonly record struct ObservedSpotAuthorityKey(RoutingId NodeRid, string SpotId);
