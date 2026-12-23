@@ -898,6 +898,7 @@ jobs:
         run: mkdir -p sample-run
 
       - name: Sample run (README's own 실행/linux block, one sample at a time)
+        id: samples
         working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
         env:
           ZLINK_SAMPLE_KEEP_RUN_DIR: '1'
@@ -906,7 +907,7 @@ jobs:
 
       # The run installs the samples, so this follows it, also when one of them failed.
       - name: Confirm the samples were built with the packages of this run
-        if: ${{ !cancelled() && inputs.packages_artifact != '' }}
+        if: ${{ !cancelled() && inputs.packages_artifact != '' && steps.samples.outcome != 'skipped' }}
         shell: bash
         run: bash examples/check_jvm_packages.sh "examples/zlink-${{ matrix.lang }}-examples/samples" packages/maven
 
@@ -1032,6 +1033,7 @@ jobs:
         run: New-Item -ItemType Directory -Force -Path sample-run | Out-Null
 
       - name: Sample run (README's own 실행/windows block, one sample at a time)
+        id: samples
         working-directory: examples/zlink-${{ matrix.lang }}-examples/samples
         shell: bash
         env:
@@ -1042,7 +1044,7 @@ jobs:
 
       # The run installs the samples, so this follows it, also when one of them failed.
       - name: Confirm the samples were built with the packages of this run
-        if: ${{ !cancelled() && inputs.packages_artifact != '' }}
+        if: ${{ !cancelled() && inputs.packages_artifact != '' && steps.samples.outcome != 'skipped' }}
         shell: bash
         run: bash examples/check_jvm_packages.sh "examples/zlink-${{ matrix.lang }}-examples/samples" packages/maven
 
