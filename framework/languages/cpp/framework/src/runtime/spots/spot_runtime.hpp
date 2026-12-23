@@ -912,7 +912,8 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
       std::size_t transferred_owner_byte_cost = 0,
       std::shared_ptr<serial_turn_t> accepted_turn = {});
     /* The lifecycle item completes the task. A caller that holds this Spot's turn
-     * runs the work inline, so its task is already complete. */
+     * runs the work inline, so its task is already complete. The queue may start
+     * the work after the caller has ended, so the work owns everything it reads. */
     task_t<void> run_serial_task (std::string name, std::function<task_t<void> ()> work);
     bool run_serial_sync (std::string name, std::function<void ()> work);
     bool owns_current_serial_turn () const;
@@ -1981,7 +1982,7 @@ class spot_node_runtime_t
       spot_context_t &context,
       const actor_ref_t &committed,
       std::type_index actor_type,
-      void *actor,
+      std::shared_ptr<void> actor,
       const spot_actor_admission_callbacks_t &admission,
       bool create_entry_actor,
       const zlink::message_t &create_request,

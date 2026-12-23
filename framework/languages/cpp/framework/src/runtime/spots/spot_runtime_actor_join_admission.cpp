@@ -339,7 +339,8 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
             co_return spot_actor_join_result_t{true, existing->admission_reply};
         }
 
-        auto outcome = result_t<spot_actor_join_result_t>::success ({});
+        const auto outcome = std::make_shared<result_t<spot_actor_join_result_t>> (
+          result_t<spot_actor_join_result_t>::success ({}));
         struct admit_on_lifecycle_t
         {
             using state_ptr_t = std::shared_ptr<spot_node_builder_state_t>;
@@ -370,9 +371,9 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
                                      std::chrono::milliseconds admission_timeout,
                                      coordinator_t coordinator,
                                      std::shared_ptr<std::atomic_bool> admission_seal,
-                                     result_t<spot_actor_join_result_t> &outcome)
+                                     std::shared_ptr<result_t<spot_actor_join_result_t>> outcome)
             {
-                return target->run_serial_task ("spot-actor-admission", [=, &outcome] () mutable {
+                return target->run_serial_task ("spot-actor-admission", [=] () mutable {
                     auto response = target->is_entry_spot ()
                                       ? spot_actor_join_result_t{true, {}}
                                       : admission->join (target->spot_instance.get (),
@@ -391,30 +392,31 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
                 });
             }
 
-            static task_t<void> execute (state_ptr_t state,
-                                         target_ptr_t target,
-                                         spot_actor_join_result_t response,
-                                         std::size_t request_bytes,
-                                         factory_t actor_factory,
-                                         actor_ref_t store_actor,
-                                         std::string transfer_id,
-                                         spot_id_t source_spot_id,
-                                         spot_id_t target_spot_id,
-                                         bool actor_type_from_authority_only,
-                                         std::uint64_t completion_operation_id_high,
-                                         std::uint64_t completion_operation_id_low,
-                                         std::uint64_t actor_authority_owner_generation,
-                                         std::uint64_t actor_node_generation,
-                                         std::uint64_t expected_owner_lease_generation,
-                                         std::uint64_t target_spot_generation,
-                                         std::uint64_t target_spot_authority_owner_generation,
-                                         std::chrono::milliseconds admission_timeout,
-                                         coordinator_t coordinator,
-                                         std::shared_ptr<std::atomic_bool> admission_seal,
-                                         result_t<spot_actor_join_result_t> &outcome)
+            static task_t<void>
+            execute (state_ptr_t state,
+                     target_ptr_t target,
+                     spot_actor_join_result_t response,
+                     std::size_t request_bytes,
+                     factory_t actor_factory,
+                     actor_ref_t store_actor,
+                     std::string transfer_id,
+                     spot_id_t source_spot_id,
+                     spot_id_t target_spot_id,
+                     bool actor_type_from_authority_only,
+                     std::uint64_t completion_operation_id_high,
+                     std::uint64_t completion_operation_id_low,
+                     std::uint64_t actor_authority_owner_generation,
+                     std::uint64_t actor_node_generation,
+                     std::uint64_t expected_owner_lease_generation,
+                     std::uint64_t target_spot_generation,
+                     std::uint64_t target_spot_authority_owner_generation,
+                     std::chrono::milliseconds admission_timeout,
+                     coordinator_t coordinator,
+                     std::shared_ptr<std::atomic_bool> admission_seal,
+                     std::shared_ptr<result_t<spot_actor_join_result_t>> outcome)
             {
                 if (!response.accepted) {
-                    outcome = result_t<spot_actor_join_result_t>::success (std::move (response));
+                    *outcome = result_t<spot_actor_join_result_t>::success (std::move (response));
                     co_return;
                 }
                 std::string displaced;
@@ -444,7 +446,7 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
                 const auto accepted = co_await coordinator->try_add_admission_async (
                   transfer_id, std::move (approval), displaced, discarded, admission_seal.get ());
                 if (!accepted) {
-                    outcome = detail::propagate_failure<spot_actor_join_result_t> (
+                    *outcome = detail::propagate_failure<spot_actor_join_result_t> (
                       accepted, "remote actor reservation failed");
                     co_return;
                 }
@@ -468,12 +470,12 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
                     auto failed = co_await coordinator->fail_commit_async (transfer_id, false);
                     if (failed)
                         fail_handoff_backlog (state, std::move (*failed));
-                    outcome = result_t<spot_actor_join_result_t>::failure (
+                    *outcome = result_t<spot_actor_join_result_t>::failure (
                       framework_error_kind_t::protocol_error,
                       "remote Actor Join completion identity is invalid");
                     co_return;
                 }
-                outcome = result_t<spot_actor_join_result_t>::success (std::move (response));
+                *outcome = result_t<spot_actor_join_result_t>::success (std::move (response));
             }
         };
         auto ran = co_await runtime::await_result (admit_on_lifecycle_t::run (
@@ -486,7 +488,7 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
         if (!ran)
             co_return detail::propagate_failure<spot_actor_join_result_t> (
               ran, "remote actor admission failed");
-        co_return std::move (outcome);
+        co_return std::move (*outcome);
     };
     return admit (spot_node_runtime_t (_state), std::move (transfer_id), actor_ref,
                   std::move (source_spot_id), std::move (target_spot_id), request,
