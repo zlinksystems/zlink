@@ -11,6 +11,10 @@ inputs:
     description: Ordered fallback key prefixes
     required: false
     default: ''
+  save:
+    description: Set to false to never save, when another job of the run saves the same key
+    required: false
+    default: 'true'
 outputs:
   cache-hit:
     description: Whether the primary key matched exactly
@@ -22,7 +26,7 @@ runs:
       id: policy
       shell: bash
       env:
-        SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
+        SAVE_CACHE: ${{ github.ref == 'refs/heads/main' && inputs.save != 'false' }}
       run: echo "save=${SAVE_CACHE}" >> "${GITHUB_OUTPUT}"
     # The combined action saves in its successful-job post step, after consumers
     # have populated the directory. Other refs never register a save post step.
