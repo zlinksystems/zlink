@@ -21,6 +21,7 @@ import uuid
 
 from cpuset import CpusetMismatchError, parse_role_cpusets, taskset_command, verify_process_cpuset
 from environment import ROOT, collect, digest
+import hang
 from launchers import Launcher, declared_framework_version, launcher
 from results import aggregate, null_reason, read_binding_result, write_json
 from roles import plan_roles
@@ -198,6 +199,7 @@ class OwnedProcesses:
         self.logs.append(log)
         process = subprocess.Popen(launch_command, cwd=ROOT, stdin=subprocess.PIPE if client else subprocess.DEVNULL,
                                    stdout=subprocess.PIPE if client else log, stderr=log, text=False, close_fds=True,
+                                   preexec_fn=hang.allow_debugger,
                                    env=os.environ | {"ZLINK_CPP_MESH_TRACE": "1"} if diagnostics == "cpp" else None)
         self.processes.append((name, process))
         record = {"pid": process.pid, "command": launch_command}
@@ -225,7 +227,7 @@ class OwnedProcesses:
         killed = set()
         # A target starts before the process that sends to it. Stop one at a time from the last
         # start, so requests still in flight at the window end get their replies.
-        for _, process in reversed(self.processes):
+        for name, process in reversed(self.processes):
             if process.poll() is not None:
                 continue
             termination_requested.add(process)
@@ -233,6 +235,10 @@ class OwnedProcesses:
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
+                try:
+                    hang.record(process, self.cell / "logs" / (name + "-hang.txt"))
+                except Exception as error:  # Diagnosis never stops the cleanup.
+                    print(f"cannot record hung process {name}: {error}", file=sys.stderr)
                 process.kill()
                 killed.add(process)
                 process.wait(timeout=5)
@@ -252,7 +258,7 @@ class OwnedProcesses:
                         (not was_terminated and exit_code != 0))
             if abnormal:
                 if was_killed:
-                    detail = "required kill after terminate timed out"
+                    detail = f"required kill after terminate timed out; see logs/{name}-hang.txt"
                 elif was_terminated:
                     detail = f"exited with unexpected code {exit_code} after terminate"
                 else:

@@ -326,7 +326,7 @@ final class ZLinkInfrastructureShutdownDeadlineTest {
             shutdown = runtime.shutdown(Duration.ofSeconds(WAIT_SECONDS)).toCompletableFuture();
             CompletableFuture.anyOf(waiting, shutdown).get(WAIT_SECONDS, TimeUnit.SECONDS);
             assertFalse(shutdown.isDone());
-            runtime.terminationDeadline.set(
+            runtime.hostStop.deadline.set(
                     new ZLinkDrainDeadline(Instant.EPOCH, System.nanoTime(), System::nanoTime));
         } finally {
             release.countDown();

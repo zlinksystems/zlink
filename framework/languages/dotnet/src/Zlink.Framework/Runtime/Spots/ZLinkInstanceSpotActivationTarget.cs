@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using Systems.Zlink.Framework.Runtime.Protocol;
@@ -769,13 +770,13 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             ZLinkInstanceSpotAuthorityState.Creating,
             null
         );
-        ZLinkObjectReservation? reservation = null;
-        PreparedReservedSpot? prepared = null;
-        var committed = false;
-        var published = false;
+        // The stored message is not deleted when the answer is lost: a reservation that was made
+        // points at it (§7.1). One that nothing points at ends with its retention.
+        var reserving = false;
+        ZLinkObjectReserveResult reserve;
         try
         {
-            var reserve = await authorityStore
+            reserve = await authorityStore
                 .ReserveAsync(
                     new ZLinkObjectReservationRequest(
                         ZLinkPlacementObjectKind.InstanceSpot,
@@ -801,22 +802,44 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                     )
                     {
                         ActivationRecovery = new(stored.Reference, envelopeHash, envelope.Length),
+                        OnReserving = () => reserving = true,
                     },
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            if (reserve is ZLinkObjectReserveResult.TypeMismatch)
+        }
+        catch
+        {
+            if (!reserving)
             {
+                await DeleteStoredMessageAsync().ConfigureAwait(false);
+                throw;
+            }
+            // §10: the Store is read again instead of guessing. The reference is this call's own,
+            // so an authority that carries it is the reservation of this call.
+            if (
+                await FindReservationAsync(key, stored.Reference).ConfigureAwait(false)
+                is not { } made
+            )
+                throw;
+            reserve = new ZLinkObjectReserveResult.Reserved(made);
+        }
+        if (reserve is not ZLinkObjectReserveResult.Reserved { Reservation: var reservation })
+        {
+            if (reserve is ZLinkObjectReserveResult.TypeMismatch)
                 ZLinkRuntimeMetrics.RecordInstanceSpotClaimConflict(
                     operation.Target.MeshName,
                     operation.Target.StableType,
                     "spot_type"
                 );
-                throw ReserveFailure(operation, reserve);
-            }
-            if (reserve is not ZLinkObjectReserveResult.Reserved reserved)
-                throw ReserveFailure(operation, reserve);
-            reservation = reserved.Reservation;
+            await DeleteStoredMessageAsync().ConfigureAwait(false);
+            throw ReserveFailure(operation, reserve);
+        }
+
+        PreparedReservedSpot? prepared = null;
+        ZLinkInstanceSpotAuthorityPayload readyPayload;
+        try
+        {
             prepared = await catalog
                 .PrepareInstanceReservedAsync(
                     operation.Target.StableType,
@@ -826,7 +849,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            var readyPayload = AuthorityPayload(
+            readyPayload = AuthorityPayload(
                 operation,
                 ZLinkInstanceSpotAuthorityState.Ready,
                 new ZLinkInstanceSpotActivationRecoveryPointer(
@@ -838,77 +861,157 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 )
             );
             _ = owner();
-            var commit = await authorityStore
-                .CommitAsync(
-                    reservation,
-                    ZLinkInstanceSpotAuthorityPayloadCodec.Encode(readyPayload),
-                    DateTimeOffset.FromUnixTimeMilliseconds(
-                        checked((long)operation.DeadlineUnixMs)
-                    ),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+        }
+        catch
+        {
+            if (prepared is not null)
+                await catalog.DiscardReservedAsync(prepared).ConfigureAwait(false);
             if (
-                commit
-                is not (
-                    ZLinkObjectCommitResult.Committed
-                    or ZLinkObjectCommitResult.AlreadyCommitted
-                )
+                await authorityStore
+                    .AbortAsync(reservation, CancellationToken.None)
+                    .ConfigureAwait(false)
+                is ZLinkObjectAbortResult.Aborted
+                    or ZLinkObjectAbortResult.AlreadyAborted
             )
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"Instance Spot '{operation.Target.TargetSpotId}' Ready commit conflicted.",
-                    ZLinkRetryAdvice.RetryAfterBackoff
-                );
-            var readySnapshot = commit switch
+                await DeleteStoredMessageAsync().ConfigureAwait(false);
+            throw;
+        }
+
+        ZLinkObjectCommitResult.Committed? committed = null;
+        ExceptionDispatchInfo? failure = null;
+        try
+        {
+            committed =
+                await authorityStore
+                    .CommitAsync(
+                        reservation,
+                        ZLinkInstanceSpotAuthorityPayloadCodec.Encode(readyPayload),
+                        DateTimeOffset.FromUnixTimeMilliseconds(
+                            checked((long)operation.DeadlineUnixMs)
+                        ),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false) as ZLinkObjectCommitResult.Committed;
+        }
+        catch (Exception exception)
+        {
+            failure = ExceptionDispatchInfo.Capture(exception);
+        }
+        if (committed is not null)
+            return await OpenAsync(committed.Snapshot).ConfigureAwait(false);
+
+        Task<InstanceSpotActivationTerminal>? first = null;
+        await catalog
+            .Runtime.SettleCreationAsync(
+                authorityStore,
+                reservation,
+                new ZLinkCreationOperationId(
+                    operation.SourceNodeRid,
+                    operation.SourceNodeGeneration,
+                    operation.OperationId.High,
+                    operation.OperationId.Low
+                ),
+                ConcludeAsync
+            )
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (first is not null)
+            return first;
+        failure?.Throw();
+        throw new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.Unavailable,
+            $"Instance Spot '{operation.Target.TargetSpotId}' Ready commit conflicted.",
+            ZLinkRetryAdvice.RetryAfterBackoff
+        );
+
+        async ValueTask ConcludeAsync(ZLinkCreationSettlement? outcome)
+        {
+            if (outcome?.Committed is { } ready)
             {
-                ZLinkObjectCommitResult.Committed value => value.Snapshot,
-                ZLinkObjectCommitResult.AlreadyCommitted value => value.Snapshot,
-                _ => throw new InvalidOperationException(),
-            };
-            committed = true;
-            await catalog
-                .PublishInstanceReservedAsync(
-                    prepared,
-                    readySnapshot.ObjectGeneration,
-                    readySnapshot.AuthorityOwnerGeneration,
-                    cancellationToken,
-                    readyPayload.ActivationRecovery
-                )
-                .ConfigureAwait(false);
-            published = true;
+                first = await OpenAsync(ready).ConfigureAwait(false);
+                // The request may have left, and then nobody else observes how the message ended.
+                _ = first.ContinueWith(
+                    static handled => _ = handled.Exception,
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted
+                        | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+                return;
+            }
+            await catalog.DiscardReservedAsync(prepared).ConfigureAwait(false);
+            // §7.1: Ready keeps the stored message until it is handled, and a reservation until it
+            // is released. It goes only when the Store says that neither can point at it.
+            if (outcome is { ReservationStands: false })
+                await DeleteStoredMessageAsync().ConfigureAwait(false);
+        }
+
+        // Ready is committed: the Spot opens and the stored message becomes its first record.
+        async ValueTask<Task<InstanceSpotActivationTerminal>> OpenAsync(
+            ZLinkAuthoritySnapshot ready
+        )
+        {
+            await PublishAsync(prepared, operation.Target.StableType, ready).ConfigureAwait(false);
             return await AdmitMessageAsync(
                     prepared.Activation,
                     operation,
                     requestSource,
-                    readySnapshot,
+                    ready,
                     metadata,
                     payload,
                     cancellationToken,
-                    _ =>
-                        CompleteAndClearRecoveryAsync(
-                            key,
-                            readySnapshot,
-                            readyPayload,
-                            stored.Reference
-                        )
+                    _ => CompleteAndClearRecoveryAsync(key, ready, readyPayload, stored.Reference)
                 )
                 .ConfigureAwait(false);
         }
-        catch
-        {
-            if (!published && prepared is not null)
-                await catalog.DiscardReservedAsync(prepared).ConfigureAwait(false);
-            if (!committed && reservation is not null)
-                await authorityStore
-                    .AbortAsync(reservation, CancellationToken.None)
-                    .ConfigureAwait(false);
-            if (!committed)
-                await relocationStore
-                    .DeleteRelocationAsync(stored.Reference, CancellationToken.None)
-                    .ConfigureAwait(false);
-            throw;
-        }
+
+        async ValueTask DeleteStoredMessageAsync() =>
+            await relocationStore
+                .DeleteRelocationAsync(stored.Reference, CancellationToken.None)
+                .ConfigureAwait(false);
+    }
+
+    private async ValueTask<ZLinkObjectReservation?> FindReservationAsync(
+        ZLinkAuthorityKey key,
+        string storedReference
+    ) =>
+        await authorityStore.ReadAuthorityAsync(key, CancellationToken.None).ConfigureAwait(false)
+            is ZLinkAuthorityReadResult.Found
+            {
+                Snapshot: { ReservedCreation: { } pending } snapshot
+            }
+        && pending.RequestContentReference == storedReference
+            ? Reservation(key, snapshot, pending)
+            : null;
+
+    private static ZLinkObjectReservation Reservation(
+        ZLinkAuthorityKey key,
+        ZLinkAuthoritySnapshot snapshot,
+        ZLinkReservedObjectCreation pending
+    ) =>
+        new(
+            key,
+            snapshot.StoreVersion,
+            snapshot.ObjectGeneration,
+            snapshot.AuthorityOwnerGeneration,
+            pending.ReservationId,
+            snapshot.Allocation.Descriptor,
+            snapshot.Allocation.DescriptorLifecycleGeneration,
+            new ZLinkLocationOwnerToken(snapshot.OwnerId, snapshot.OwnerLeaseGeneration)
+        );
+
+    private async ValueTask PublishAsync(
+        PreparedReservedSpot prepared,
+        string stableType,
+        ZLinkAuthoritySnapshot ready
+    )
+    {
+        // Spot messaging §9: an expired or stopped owner refuses the message as ShuttingDown.
+        if (!await catalog.PublishReservedAsync(prepared, stableType, ready).ConfigureAwait(false))
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                $"The owner of Instance Spot '{prepared.Activation.SpotId}' ended before it opened."
+            );
     }
 
     internal async ValueTask RecoverAsync(CancellationToken cancellationToken)
@@ -1115,16 +1218,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                         State = ZLinkInstanceSpotAuthorityState.Ready,
                         ActivationRecovery = recovery,
                     };
-                    var reservation = new ZLinkObjectReservation(
-                        entry.Key,
-                        snapshot.StoreVersion,
-                        snapshot.ObjectGeneration,
-                        snapshot.AuthorityOwnerGeneration,
-                        pending.ReservationId,
-                        snapshot.Allocation.Descriptor,
-                        snapshot.Allocation.DescriptorLifecycleGeneration,
-                        new ZLinkLocationOwnerToken(snapshot.OwnerId, snapshot.OwnerLeaseGeneration)
-                    );
+                    var reservation = Reservation(entry.Key, snapshot, pending);
                     _ = owner();
                     var committed = await authorityStore
                         .CommitAsync(
@@ -1152,15 +1246,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                         $"Instance Spot '{authority.SpotId}' authority state is invalid."
                     );
                 }
-                await catalog
-                    .PublishInstanceReservedAsync(
-                        prepared,
-                        snapshot.ObjectGeneration,
-                        snapshot.AuthorityOwnerGeneration,
-                        cancellationToken,
-                        authority.ActivationRecovery
-                    )
-                    .ConfigureAwait(false);
+                await PublishAsync(prepared, authority.StableType, snapshot).ConfigureAwait(false);
             }
             catch
             {

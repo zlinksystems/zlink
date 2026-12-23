@@ -908,6 +908,10 @@ void test_dealer_timeout_reconnect_and_close_preserve_wakes ()
         TEST_ASSERT_NOT_EQUAL (0, wait_ids[i]);
     }
 
+    //  A receive that waits on an empty queue wakes further waiters while room
+    //  remains (05-polling, "waiters to wake"). Occupy the room as soon as the
+    //  first waiter wakes, so that this release wakes exactly one.
+    zlink_completion_id_t resubmitted_id = 0;
     bool saw_timeout = false;
     bool saw_first_wake = false;
     while (!saw_timeout || !saw_first_wake) {
@@ -921,17 +925,22 @@ void test_dealer_timeout_reconnect_and_close_preserve_wakes ()
             TEST_ASSERT_EQUAL_UINT64 (wait_ids[0], c.completion_id);
             TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, c.send_result);
             saw_first_wake = true;
+            TEST_ASSERT_EQUAL_INT (
+              ZLINK_SUBMIT_OK,
+              submit_request (dealer, kSaturatePayloadBytes, kRequestTimeoutMs,
+                              NULL, &resubmitted_id));
         }
         zlink_completion_close (&c);
     }
 
-    // Drain remaining 7 waiters by submitting and replying one by one.
+    // Drain remaining 7 waiters by replying and submitting one by one.
     for (size_t i = 0; i != parked_count; ++i) {
-        zlink_completion_id_t req_id = 0;
-        TEST_ASSERT_EQUAL_INT (
-          ZLINK_SUBMIT_OK,
-          submit_request (dealer, kSaturatePayloadBytes, kRequestTimeoutMs,
-                          NULL, &req_id));
+        zlink_completion_id_t req_id = resubmitted_id;
+        if (i != 0)
+            TEST_ASSERT_EQUAL_INT (
+              ZLINK_SUBMIT_OK,
+              submit_request (dealer, kSaturatePayloadBytes, kRequestTimeoutMs,
+                              NULL, &req_id));
         const received_request_t req = recv_router_request (router_a);
         send_router_reply (router_a, req);
 

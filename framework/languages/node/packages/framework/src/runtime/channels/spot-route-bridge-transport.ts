@@ -14,7 +14,7 @@ import { appendParts } from './channel-multipart';
 export class ZLinkSpotRouteBridgeTransport {
   constructor(
     private readonly bridges: ReadonlyMap<string, ZLinkBackendSpotRouteBridge>,
-    private readonly defaultRequestTimeoutMs: number | undefined,
+    private readonly defaultRequestTimeoutMs: number,
     private readonly requests = new RequestRuntime()
   ) {}
 
@@ -58,7 +58,7 @@ export class ZLinkSpotRouteBridgeTransport {
             bridge.request(target.routerChannelId, target.targetNodeRid, target.spotId),
             parts
           )
-            .timeout(timeoutMs ?? this.defaultRequestTimeoutMs ?? 0)
+            .timeout(timeoutMs ?? this.defaultRequestTimeoutMs)
             .submit(onAdmitted, operation, receiver);
         },
         (value) => {
@@ -97,7 +97,7 @@ export class ZLinkSpotRouteBridgeTransport {
         appendParts(bridge.request(target.routerChannelId, target.targetNodeRid, target.spotId), [
           request
         ])
-          .timeout(timeoutMs ?? this.defaultRequestTimeoutMs ?? 0)
+          .timeout(timeoutMs ?? this.defaultRequestTimeoutMs)
           .submit(onAdmitted, operation, receiver);
       },
       (value) => {

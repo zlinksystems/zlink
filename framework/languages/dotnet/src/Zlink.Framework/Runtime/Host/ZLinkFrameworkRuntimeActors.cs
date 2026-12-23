@@ -1401,7 +1401,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             var actorLocations = RequireActorRelocationLocationLifecycle(
                 LocationLifecycle,
                 request.ActorId
-            ).ActorOwnership;
+            );
             if (
                 !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(
                     publishedFound.Snapshot.Payload.Span,
@@ -1673,7 +1673,7 @@ internal sealed partial class ZLinkFrameworkRuntime
 
             async ValueTask ReleasePublishedAsyncCore()
             {
-                var released = await new ZLinkRelocationPublicationCoordinator(
+                await new ZLinkRelocationPublicationCoordinator(
                     ErrorSink,
                     authorityStore,
                     relocationStore
@@ -1681,24 +1681,16 @@ internal sealed partial class ZLinkFrameworkRuntime
                     .ReleasePublishedAsync(
                         ZLinkActorAuthorityPayloadCodec.AuthorityKey(request.ActorId),
                         publishedReference,
+                        actorLocations,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
-                if (released is { } releasedSnapshot)
-                    await actorLocations
-                        .UpdateTrackedSnapshotAsync(request.ActorId, releasedSnapshot)
-                        .ConfigureAwait(false);
             }
 
-            async ValueTask NormalizeSteadyAsync()
-            {
-                var steady = await replayCoordinator!
+            async ValueTask NormalizeSteadyAsync() =>
+                await replayCoordinator!
                     .NormalizeSteadyAsync(replayIdentity!, replayOwner, cancellationToken)
                     .ConfigureAwait(false);
-                await actorLocations
-                    .UpdateTrackedSnapshotAsync(request.ActorId, steady)
-                    .ConfigureAwait(false);
-            }
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"handoff_completion actor={request.ActorId} id={request.HandoffId} frames={request.Frames.Count}"
             );
@@ -1739,6 +1731,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkActorRuntimeState actorState,
         string meshName,
         string handoffId,
+        ZLinkAuthoritySnapshot authority,
         CancellationToken cancellationToken
     )
     {
@@ -1756,8 +1749,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                     actorState.ActorId,
                     actorType,
                     nativeActor.ToNative(meshName),
-                    _ => DeactivateActorOnOwnershipLossAsync(actorState),
-                    cancellationToken
+                    authority,
+                    _ => DeactivateActorOnOwnershipLossAsync(actorState)
                 )
                 .ConfigureAwait(false);
         await FinishRelocationSessionRouteAsync(actorState, handoffId, cancellationToken)
@@ -3714,66 +3707,102 @@ internal sealed partial class ZLinkFrameworkRuntime
     internal void PublishReservedActor(string actorId) =>
         _actorSessionManager.PublishReservedActor(actorId);
 
-    internal async ValueTask PublishCreatedReservedActorAsync(
-        string actorId,
-        string actorType,
-        ActorRef committedActor,
-        CancellationToken cancellationToken,
-        ZLinkAuthoritySnapshot? committedAuthority = null
-    )
+    /// <summary>
+    /// Returns the Actor prepared for <paramref name="reserved"/>. Every check that can refuse the
+    /// Actor runs here, before Ready is committed, because the Store answers Created from then on
+    /// (Location runtime §7).
+    /// </summary>
+    internal ZLinkActorRuntimeState RequireReservedActor(ActorRef reserved)
     {
-        _locationRuntime?.EnsureOwnerAdmissionOpen();
-        var state = GetOrCreateActorState(actorId);
+        var found = TryGetActorState(reserved.ActorId, out var state);
         Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"actor_state_commit_check actor={actorId} committed_generation={committedActor.ObjectGeneration} committed_node={committedActor.NodeRid} actor_present={state.Actor is not null} native_generation={Diagnostics.ZLinkFrameworkDebugLog.OrAbsent(state.NativeActorRef?.Generation)} native_node={Diagnostics.ZLinkFrameworkDebugLog.OrAbsent(state.NativeActorRef?.NodeRid)} retired_generation={Diagnostics.ZLinkFrameworkDebugLog.OrAbsent(state.RetiredLocalActorRef?.Generation)} blocked={state.IsDispatchBlocked}"
+            $"actor_state_commit_check actor={reserved.ActorId} committed_generation={reserved.ObjectGeneration} committed_node={reserved.NodeRid} actor_present={found && state.Actor is not null} native_generation={Diagnostics.ZLinkFrameworkDebugLog.OrAbsent(found ? state.NativeActorRef?.Generation : null)} native_node={Diagnostics.ZLinkFrameworkDebugLog.OrAbsent(found ? state.NativeActorRef?.NodeRid : null)} retired_generation={Diagnostics.ZLinkFrameworkDebugLog.OrAbsent(found ? state.RetiredLocalActorRef?.Generation : null)} blocked={found && state.IsDispatchBlocked}"
         );
         if (
-            state.Actor is null
-            || state.NativeActorRef is not { } nativeActor
-            || nativeActor.Generation != committedActor.ObjectGeneration
-            || nativeActor.NodeRid != committedActor.NodeRid
+            found
+            && state.Actor is not null
+            && state.NativeActorRef is { } nativeActor
+            && nativeActor.Generation == reserved.ObjectGeneration
+            && nativeActor.NodeRid == reserved.NodeRid
         )
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.NotFound,
-                $"Actor '{actorId}' reserved creation is not materialized on its committed owner."
-            );
-
-        if (LocationLifecycle is { } locations)
-        {
-            if (committedAuthority is { } snapshot)
-                await locations
-                    .ActorOwnership.AdoptCommittedActorAuthorityAsync(
-                        actorId,
-                        actorType,
-                        committedActor,
-                        snapshot,
-                        _ => DeactivateActorOnOwnershipLossAsync(state)
-                    )
-                    .ConfigureAwait(false);
-            else
-                await locations
-                    .ActorOwnership.AdoptCommittedActorAuthorityAsync(
-                        actorId,
-                        actorType,
-                        committedActor,
-                        _ => DeactivateActorOnOwnershipLossAsync(state),
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-        }
-
-        _actorSessionManager.PublishReservedActor(actorId);
+            return state;
+        throw new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.Unavailable,
+            $"Actor '{reserved.ActorId}' reserved creation is not materialized on its owner.",
+            ZLinkRetryAdvice.RetryAfterBackoff
+        );
     }
 
-    internal ValueTask DiscardReservedActorAsync(
-        string actorId,
-        CancellationToken cancellationToken = default
+    /// <summary>
+    /// Registers the authority that the Ready commit is about to give the prepared Actor. A lease
+    /// that ends from here on discards the Actor together with that authority (§5.1), whether its
+    /// commit has been answered or not.
+    /// </summary>
+    internal ValueTask TrackReservedActorAsync(
+        ZLinkActorRuntimeState state,
+        ZLinkAuthoritySnapshot ready,
+        ZLinkActorAuthorityPayload authority
     ) =>
-        _actorSessionManager.RollbackTransferredActorAsync(
-            actorId,
-            cancellationToken,
-            startTeardownReconciliation: true
-        );
+        LocationLifecycle?.ActorOwnership.TrackCommittedActorAuthorityAsync(
+            state.RuntimeActorId,
+            ready,
+            authority,
+            _ => DeactivateActorOnOwnershipLossAsync(state)
+        )
+        ?? ValueTask.CompletedTask;
+
+    /// <summary>
+    /// Opens the Actor whose Ready authority is committed. An Actor that was discarded meanwhile
+    /// stays closed. A lease that ended in a Store outage discards only what it had kept (§5.1),
+    /// so an Actor of that lease is discarded here instead of being opened, as a Spot is.
+    /// </summary>
+    internal async ValueTask PublishReservedActorAsync(
+        ZLinkActorRuntimeState state,
+        ZLinkAuthoritySnapshot committed
+    )
+    {
+        if (LocationLifecycle is { } locations)
+        {
+            await locations
+                .ActorOwnership.UpdateTrackedSnapshotAsync(state.RuntimeActorId, committed)
+                .ConfigureAwait(false);
+            if (
+                await locations
+                    .HasOwnerLeaseEndedAsync(new(committed.OwnerId, committed.OwnerLeaseGeneration))
+                    .ConfigureAwait(false)
+            )
+            {
+                await DiscardLocationExecutionAsync(state).ConfigureAwait(false);
+                return;
+            }
+        }
+        state.PublishReservedCreation();
+    }
+
+    /// <summary>Discards the prepared Actor whose Ready was not committed.</summary>
+    internal async ValueTask DiscardReservedActorAsync(
+        ZLinkActorRuntimeState state,
+        ZLinkAuthoritySnapshot ready
+    )
+    {
+        if (LocationLifecycle is { } locations)
+            await locations.ActorOwnership.ForgetTrackedAsync(state, ready).ConfigureAwait(false);
+        await DiscardReservedActorAsync(state.ActorId, ready.ObjectGeneration)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Discards the Actor prepared for that incarnation. A later Actor of the same ID stays.
+    /// </summary>
+    internal ValueTask DiscardReservedActorAsync(string actorId, ulong objectGeneration) =>
+        TryGetActorState(actorId, out var state)
+        && state.NativeActorRef?.Generation == objectGeneration
+            ? _actorSessionManager.RollbackTransferredActorAsync(
+                state,
+                CancellationToken.None,
+                startTeardownReconciliation: true
+            )
+            : ValueTask.CompletedTask;
 
     internal ValueTask<IZLinkActor?> FindActorAsync(
         string actorId,

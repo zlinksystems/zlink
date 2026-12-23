@@ -279,14 +279,6 @@ internal sealed class ZLinkActorDrainCoordinator(
                     // global drain deadline, not one request timeout, owns the
                     // terminal DeadlineExceeded decision.
                 }
-                catch (ZLinkActorHandoffRejectedException error)
-                {
-                    ZLinkFrameworkDebugLog.SpotDiscovery(
-                        $"drain handoff rejected actor={actorState.ActorId} target={target.NodeRid} message={error.Message}"
-                    );
-                    // A completed rollback leaves the source actor eligible
-                    // for the next bounded target refresh.
-                }
                 catch (Exception error)
                 {
                     ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -496,7 +488,6 @@ internal sealed class ZLinkActorRelocationFailureException : Exception
                 != ZLinkRetryAdvice.DoNotRetry,
             ZlinkSubmitException => true,
             TimeoutException => true,
-            ZLinkActorHandoffRejectedException => true,
             _ => false,
         };
 

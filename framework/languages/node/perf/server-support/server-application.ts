@@ -21,7 +21,6 @@ import type {
   ZLinkRouteMeshRuntime,
   ZLinkWorkerOptions
 } from '@zlink-systems/framework';
-import { ZLinkRedisLocationStore } from '@zlink-systems/framework-locations-redis';
 import { version as coreVersion } from '@zlink-systems/zlink';
 import { PerfClock } from '../shared/clock';
 import {
@@ -109,13 +108,19 @@ export async function runRole(options: RoleOptions, measurement: Measurement): P
           builder.configureDispatch().messageFlow(config.diagnostics ? 'normal' : 'off');
           builder.configureNetwork().bindHost = '127.0.0.1';
           // Perf spec §20: the run-owned Docker Redis, one namespace per cell; only Store scenarios carry it.
-          if (config.store)
+          if (config.store) {
+            // Loaded only with a Store: @redis/client extends String, which makes V8 look up every
+            // String method the slow way in the whole process, and the binding side never loads it.
+            const {
+              ZLinkRedisLocationStore
+            } = require('@zlink-systems/framework-locations-redis') as typeof import('@zlink-systems/framework-locations-redis');
             builder.addLocationStore(
               new ZLinkRedisLocationStore({
                 url: `redis://${config.store.endpoint}`,
                 keyPrefix: `${config.store.namespace}:`
               })
             );
+          }
           options.configureFramework(builder);
           return builder.build();
         }

@@ -940,7 +940,8 @@ check and create, and doesn't expose the target node to the application.
 
 The recovery pointer is only removed via a Preserve CAS after durably recording the first
 handler's terminal completion and updating the cursor to the inbox sequence — it isn't
-removed by queue admission alone.
+removed by queue admission alone. It also disappears when the authority is released under
+[Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas) because its owner lease is invalid.
 
 The following diagram shows a race in which two targets receive the same Missing Instance
 Spot message at the same time — only one secures the reservation and proceeds with

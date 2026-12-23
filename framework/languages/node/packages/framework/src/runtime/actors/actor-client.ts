@@ -100,7 +100,7 @@ export interface ZLinkActorClientOptions {
   readonly completionTableProvider: (meshName: string) => ZLinkMeshCompletionTable | undefined;
   readonly locationResolver: () => ZLinkStoreLocationResolvers | undefined;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
-  readonly defaultRequestTimeoutMs?: number;
+  readonly defaultRequestTimeoutMs: number;
   readonly staleActorRefReporter?: (meshName: string, actorId: string) => void;
   readonly staleActorRefPredicate?: (meshName: string, actor: ActorRef) => boolean;
   readonly handoffCapture?: (
@@ -226,8 +226,7 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
       (requestOperation, receiver) => {
         void (async () => {
           const deadlineMs = requestOperation.deadlineMs;
-          const deadlineUnixMs =
-            effectiveTimeoutMs === undefined ? undefined : Date.now() + effectiveTimeoutMs;
+          const deadlineUnixMs = Date.now() + effectiveTimeoutMs;
           const route = await this.resolveActorRoute(actorId, signal, deadlineMs, requestOperation);
           if (!requestOperation.isPending()) return;
           if (
@@ -677,7 +676,7 @@ class DefaultZLinkActorRequestCall implements ZLinkActorRequestCall {
     ) => ZLinkRequestResult<TReply>,
     private readonly targetActorId: string,
     private readonly request: unknown,
-    private readonly defaultRequestTimeoutMs?: number
+    private readonly defaultRequestTimeoutMs: number
   ) {}
 
   packetName(packetName: string): this {

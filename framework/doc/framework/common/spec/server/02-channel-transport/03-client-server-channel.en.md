@@ -185,8 +185,9 @@ In [automatic discovery](../00-foundation/02-glossary.en.md#automatic-discovery)
 [descriptor](../00-foundation/02-glossary.en.md#descriptor) of the same ChannelName. Connections
 are told apart only by the normalized endpoint. There is one connection even when a manual
 and an automatic source, or an old and a new descriptor, name the same endpoint. Core treats a
-second connect to the same endpoint as a separate connection, which is either rejected as a
-duplicate RID and retried over and over, or counted as a second candidate for one Server.
+second connect to the same endpoint as a separate connection, so two connects would count one
+Server as two candidates, and only one of the two connections, which share one RID, would be
+selected for that RID. The Server does not process messages sent over the other one.
 
 Normalization removes surrounding whitespace, lowercases the scheme and host, writes an IPv6 host
 in brackets, writes the port in decimal without leading zeros, and removes trailing `/` from the
@@ -198,13 +199,19 @@ loopback address, and a manual endpoint has the same port as that listener and a
 (`localhost`, `127.0.0.0/8`, `::1`), the manual endpoint is treated as that Server's endpoint. A numeric
 address is treated this way only when it has the same address family (IPv4 or IPv6) as the listener. The
 merged connection uses the address written in the manual endpoint, because the advertised address may not
-be reachable from inside this host. Without this merge, one Server would get two connections with the same RID, and one of them would be rejected and retried
-over and over.
+be reachable from inside this host. Without this merge, one Server would get two connections, as
+described above.
 
 - **When a descriptor disappears, the connection to its endpoint is closed.** Requests sent
   over that connection end as described in [§7](#7-server-restart).
 - **The connection of a descriptor marked draining is not closed,** because replies to
   requests already sent still have to arrive.
+- **When a Client with the same RID connects again, the new connection takes over from the old
+  one.** The Server does not reject the new connection, even if it has not cleaned up the old one
+  yet. With both manual and automatic discovery, the Server's `ROUTER` uses Core's
+  [`ZLINK_RID_DUPLICATE_HANDOVER`](../../../../../../../core/doc/spec/core/socket/README.en.md#routing-id-duplicate-policy).
+  A request waiting for a reply on the old connection does not move to the new one; it ends as
+  described in [§7](#7-server-restart).
 
 So a ClientServer Channel is an asymmetric topology with a fixed connection
 direction. Unlike RouteMesh, it doesn't decide which side starts the
@@ -645,6 +652,8 @@ provided by monitoring.
 - No new call goes to a Server that has started draining, and replies to requests already sent arrive.
   Manual and automatic behave the same.
 - When one Server disconnects, only the requests sent to it end as `Unavailable`.
+- When a Client with the same RID reconnects before the Server has cleaned up the old connection, a request
+  sent over the new connection gets its reply. Manual and automatic behave the same.
 - A late reply from a previous generation doesn't complete a new request.
 - Even if a handler calls a different send path, the original request only
   completes once.

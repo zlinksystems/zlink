@@ -1405,7 +1405,8 @@ public sealed partial class LocationRuntimeTests
             bool trace = false,
             ILoggerProvider? logs = null,
             bool retention = true,
-            bool instanceSpots = false
+            bool instanceSpots = false,
+            bool relocateActors = false
         )
         {
             var services = new ServiceCollection().AddSingleton(new OutageExecutionProbe());
@@ -1440,7 +1441,10 @@ public sealed partial class LocationRuntimeTests
                 server.AddEntrySpot<OutageExecutionEntry>();
                 server.AddActorFactory<OutageExecutionActor, OutageExecutionActorFactory>(
                     "outage-actor",
-                    factory => factory.DisableRelocation()
+                    factory =>
+                        _ = relocateActors
+                            ? factory.RecreateOnRelocation()
+                            : factory.DisableRelocation()
                 );
             });
             services.AddSingleton<IZLinkLocationRepository>(store);

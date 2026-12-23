@@ -1738,8 +1738,9 @@ void verify_shared_transport_poller_has_one_waiter ()
         // The probe below is itself a waiter; the worker starts its wait once the probe ends.
         for (;;) {
             try {
-                zlink::poll_event_t event;
-                (void) transport.wait (&event, 1, 10s);
+                // One slot per registration (wake timer, DEALER).
+                zlink::poll_event_t events[2];
+                (void) transport.wait (events, 2, 10s);
                 return;
             }
             catch (const std::exception &) {
@@ -1751,8 +1752,8 @@ void verify_shared_transport_poller_has_one_waiter ()
     bool worker_waiting = false;
     while (!worker_waiting && std::chrono::steady_clock::now () < deadline) {
         try {
-            zlink::poll_event_t event;
-            (void) transport.wait (&event, 1, 0ms);
+            zlink::poll_event_t events[2];
+            (void) transport.wait (events, 2, 0ms);
             std::this_thread::sleep_for (1ms);
         }
         catch (const std::exception &) {

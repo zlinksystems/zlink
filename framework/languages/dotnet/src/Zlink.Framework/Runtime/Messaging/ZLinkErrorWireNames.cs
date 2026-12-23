@@ -39,6 +39,15 @@ internal static class ZLinkErrorWireNames
             _ => InternalFailureName,
         };
 
+    /// <summary>The wire name of a failure: a framework exception's kind, and
+    /// internal_failure for every other exception.</summary>
+    public static string NameOf(Exception exception) =>
+        Name(
+            exception is ZLinkFrameworkException framework
+                ? framework.Kind
+                : ZLinkFrameworkErrorKind.InternalFailure
+        );
+
     public static bool TryParse(string? name, out ZLinkFrameworkErrorKind kind)
     {
         switch (name)
