@@ -19,6 +19,7 @@ TRACKED = set(subprocess.run(["git", "ls-files", "-z"], cwd=REPO, check=True, ca
                              encoding="utf-8").stdout.split("\0")[:-1])
 # local_core_runtime.sh calls this only for ZLINK_CORE_SOURCE=release; the jobs use the Core they build.
 NOT_CALLED = {"scripts/local-package/core/fetch-release.sh"}
+CORE = {"core", "core-static", "core-bindings"}
 
 
 def read(path):
@@ -71,7 +72,7 @@ class ListTest(unittest.TestCase):
     def test_the_workflow_selects_exactly_the_listed_jobs(self):
         jobs = workflow_jobs()
         selected = {job: re.search(r"^    if: needs\.changes\.outputs\.(\w+) == 'true'$", text, re.M)
-                    for job, text in jobs.items() if "needs: changes" in text}
+                    for job, text in jobs.items() if re.search(r"^    if: ", text, re.M)}
         outputs = {job: job.replace("-", "_") for job in selection.JOBS}
         self.assertEqual(outputs, {job: match and match[1] for job, match in selected.items()})
         for output in outputs.values():
@@ -142,7 +143,8 @@ class SelectTest(unittest.TestCase):
         inventory = "framework/doc/contract-inventory/terminators.json"
         for path, expected in {
             java: {"framework-java", "framework-format"},
-            "core/src/new.cpp": {"core", "framework-java"},
+            "core/src/new.cpp": CORE | {"framework-java"},
+            "bindings/cpp/src/new.cpp": {"core-bindings"},
             "core/tests/한글.cpp": {"core"},
             "doc/new.md": set(),
             inventory: {"framework-java"},
@@ -159,7 +161,7 @@ class SelectTest(unittest.TestCase):
                 self.git("checkout", "--quiet", "--detach", "origin/main")
                 (self.repo / old).rename(self.repo / new)
                 self.commit()
-                self.assertEqual({"core", "framework-java"}, self.run_script()[0])
+                self.assertEqual(CORE | {"framework-java"}, self.run_script()[0])
 
     def test_the_summary_gives_the_reason_for_each_job(self):
         self.commit("doc/new.md", "core/tests/new.cpp")

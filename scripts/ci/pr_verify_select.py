@@ -23,11 +23,27 @@ JOBS = {
     "core": (
         r"(VERSION|LICENSE)$",
         r"core/",
-        # The C++ perf tests import bindings/perf; go and rust are only compared with the Core headers.
+        # The bindings copy these Core headers.
+        r"bindings/(c|cpp|go|rust)/include/",
+        r"scripts/ci/apt-drop-microsoft-source\.sh$",
+        r"\.github/actions/main-cache/",
+    ),
+    # This job and the next build Core without its tests and documents.
+    "core-static": (
+        r"(VERSION|LICENSE)$",
+        r"core/(?!(doc|tests)/)",
+        r"scripts/ci/apt-drop-microsoft-source\.sh$",
+        r"\.github/actions/main-cache/",
+    ),
+    "core-bindings": (
+        r"(VERSION|LICENSE)$",
+        r"core/(?!(doc|tests)/)",
+        # The Python TLS test reads the certificates; the C++ perf tests import bindings/perf.
+        r"core/tests/certs/",
         r"bindings/(c|cpp|perf|python|tools)/",
-        r"bindings/(go|rust)/include/",
         r"scripts/ci/apt-drop-microsoft-source\.sh$",
         r"scripts/local-package/native/",
+        r"\.github/actions/main-cache/",
     ),
     "framework-java": (
         # core/CMakeLists.txt reads both; the job builds Core without its tests and documents.

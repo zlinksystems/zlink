@@ -42,6 +42,8 @@ jobs:
     outputs:
       base: ${{ steps.base.outputs.base }}
       core: ${{ steps.select.outputs.core }}
+      core_static: ${{ steps.select.outputs.core_static }}
+      core_bindings: ${{ steps.select.outputs.core_bindings }}
       framework_java: ${{ steps.select.outputs.framework_java }}
       windows_x64_contract: ${{ steps.select.outputs.windows_x64_contract }}
       framework_format: ${{ steps.select.outputs.framework_format }}
@@ -81,10 +83,15 @@ jobs:
   # Builds nothing, so it runs without selecting on the changed files.
   scripts:
     name: CI and release script tests
+    needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          # The whitespace check needs the merge base, not old file contents.
+          filter: blob:none
 
       - name: Release check script
         run: bash scripts/dev/tests/release-check-test.sh
@@ -100,6 +107,12 @@ jobs:
       - name: PR Verify job selection script
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_pr_verify_select.py
+
+      - name: Whitespace check
+        if: ${{ !cancelled() }}
+        env:
+          BASE: ${{ needs.changes.outputs.base }}
+        run: git diff --check "$(git merge-base HEAD "origin/${BASE}")"
 
   framework-format:
     name: Framework source format
@@ -131,10 +144,6 @@ jobs:
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          # The whitespace check needs the merge base, not old file contents.
-          filter: blob:none
 
       - name: Install build dependencies
         run: |
@@ -223,17 +232,10 @@ jobs:
           done
           exit "${status}"
 
-      - name: Whitespace check
-        env:
-          BASE: ${{ needs.changes.outputs.base }}
-        run: |
-          git fetch --no-tags --depth=200 origin "${BASE}"
-          git diff --check "$(git merge-base HEAD "origin/${BASE}")"
-
   core-static:
     name: Core static archive surface
     needs: changes
-    if: needs.changes.outputs.core == 'true'
+    if: needs.changes.outputs.core_static == 'true'
     runs-on: ubuntu-24.04
     env:
       CMAKE_C_COMPILER_LAUNCHER: sccache
@@ -285,7 +287,7 @@ jobs:
   core-bindings:
     name: Core C++ and Python binding smoke
     needs: changes
-    if: needs.changes.outputs.core == 'true'
+    if: needs.changes.outputs.core_bindings == 'true'
     runs-on: ubuntu-24.04
     env:
       CMAKE_C_COMPILER_LAUNCHER: sccache
