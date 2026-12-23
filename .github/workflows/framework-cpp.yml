@@ -152,7 +152,7 @@ jobs:
     # The runner with this label takes one job at a time and keeps compiler outputs on its disk. The nightly run
     # (single_worker) and other repositories use the GitHub-hosted image, and skip_tests has its own variable. The measurement runner has the same label
     # and is kept stopped by a hold file. Manual runs and main cache warming never run untrusted fork code.
-    runs-on: ${{ inputs.single_worker && 'ubuntu-24.04' || inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || github.repository == 'zlinksystems/zlink' && fromJSON('["self-hosted","linux","x64","zlink-ws"]') || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     steps:
       # GitHub-hosted runners have 4 cores and 16 GB. Four compiles at a time were no
       # faster there than two, and the self-hosted value once ran a hosted runner out
