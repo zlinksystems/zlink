@@ -357,9 +357,11 @@ internal sealed class ZLinkActorRuntimeState(
     public bool ContextInvalidated =>
         Volatile.Read(ref _contextInvalidated) != 0 || Activation?.IsDisposed == true;
 
-    // The Spot whose Actor lane holds the running mailbox turn's work. In SpotWide a Leave can
-    // commit while that turn is yielded, so Activation may already name another placement.
+    // The Spots whose Actor lane holds the work of the running application turn and lifecycle
+    // turn. A Leave can commit while that work waits, so Activation may already name another
+    // placement. In SpotWide a lifecycle turn can run while an application turn is yielded.
     private ZLinkSpotActivation? _dispatchSpot;
+    private ZLinkSpotActivation? _lifecycleSpot;
 
     internal void SetDispatchSpot(ZLinkSpotActivation? activation) =>
         Volatile.Write(ref _dispatchSpot, activation);
@@ -370,10 +372,12 @@ internal sealed class ZLinkActorRuntimeState(
     {
         var joined = Activation;
         var dispatching = Volatile.Read(ref _dispatchSpot);
+        var transitioning = Volatile.Read(ref _lifecycleSpot);
         _dispatchMailbox.NotifyReadiness();
+        // Waking a lane twice is harmless, so equal placements need no comparison.
         joined?._serial.SchedulePendingActor(RuntimeActorId);
-        if (!ReferenceEquals(dispatching, joined))
-            dispatching?._serial.SchedulePendingActor(RuntimeActorId);
+        dispatching?._serial.SchedulePendingActor(RuntimeActorId);
+        transitioning?._serial.SchedulePendingActor(RuntimeActorId);
     }
 
     internal void FenceRuntimeGeneration(
@@ -2044,16 +2048,24 @@ internal sealed class ZLinkActorRuntimeState(
             .EnterLifecycleAsync(cancellationToken, runsCallback: true)
             .ConfigureAwait(false);
         EnsureDispatchAvailable();
-        return Activation is { } activation
-            ? await activation
+        if (Activation is not { } activation)
+            return await InvokeCallbackAsync(cancellationToken).ConfigureAwait(false);
+        Volatile.Write(ref _lifecycleSpot, activation);
+        try
+        {
+            return await activation
                 ._serial.ExecuteActorLifecycleAsync(
                     ActorId,
                     InvokeCallbackAsync,
                     cancellationToken,
                     _dispatchMailbox.ExecutionAllowed
                 )
-                .ConfigureAwait(false)
-            : await InvokeCallbackAsync(cancellationToken).ConfigureAwait(false);
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            Volatile.Write(ref _lifecycleSpot, null);
+        }
 
         async ValueTask<T> InvokeCallbackAsync(CancellationToken ct)
         {

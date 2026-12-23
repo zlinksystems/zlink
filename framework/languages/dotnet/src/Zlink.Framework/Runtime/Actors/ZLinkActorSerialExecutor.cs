@@ -145,29 +145,29 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
         return AwaitTurnAsync(waiter);
     }
 
-    internal async ValueTask AdmitDispatchAsync(
+    internal ValueTask AdmitDispatchAsync(
         Func<CancellationToken, ValueTask> callback,
         Action<Exception?> release,
         CancellationToken cancellationToken
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        await _lane
-            .RunAsync(
-                static entry =>
-                {
-                    entry.Owner.AdmitDispatchOnLane(entry.Callback, entry.Release, entry.Operation);
-                    return true;
-                },
-                (
-                    Owner: this,
-                    Callback: callback,
-                    Release: release,
-                    Operation: ZLinkFrameworkRuntime.CurrentOperation
-                        ?? ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease.None
-                )
+        var admission = _lane.RunAsync(
+            static entry =>
+            {
+                entry.Owner.AdmitDispatchOnLane(entry.Callback, entry.Release, entry.Operation);
+                return true;
+            },
+            (
+                Owner: this,
+                Callback: callback,
+                Release: release,
+                Operation: ZLinkFrameworkRuntime.CurrentOperation
+                    ?? ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease.None
             )
-            .ConfigureAwait(false);
+        );
+        // A queued entry already owns its task, so waiting for it allocates nothing more.
+        return admission.IsCompletedSuccessfully ? default : new ValueTask(admission.AsTask());
     }
 
     private void AdmitDispatchOnLane(
@@ -331,6 +331,8 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
                 published.ExecutionAllowed = null;
             else if (runsLifecycleCallback)
                 published.ExecutionAllowed = ExecutionAllowed;
+            if (cancellationToken.CanBeCanceled)
+                published.AllowCancelBeforeStart();
             waiter.MarkAccepted();
             _acceptedTurns++;
             published.AddTerminalRelease(() =>
@@ -573,7 +575,7 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
         {
             _ready.TrySetException(new OperationCanceledException(_cancellationToken));
             if (Volatile.Read(ref _item) is { } item)
-                _ = _owner._queue.WithdrawAsync(item);
+                _owner._queue.CancelBeforeStart(item, _cancellationToken);
         }
     }
 

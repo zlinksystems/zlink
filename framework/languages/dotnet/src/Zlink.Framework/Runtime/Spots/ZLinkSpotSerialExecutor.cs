@@ -96,11 +96,7 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     private static bool AlwaysDisabled() => false;
 
     private bool IsApplicationStartAllowed(ZLinkSerialWorkItem item) =>
-        // A pause holds work until the gate reopens; a stopped execution ends it instead.
-        (
-            item.ExecutionStatus != ZLinkObjectExecutionStatus.Paused
-            || _stopToken.IsCancellationRequested
-        )
+        !ZLinkObjectExecution.IsHeld(item.ExecutionStatus, _stopToken)
         && (item.Lane != ZLinkSerialWorkLane.Lifecycle || !IsTargetPreparing)
         && (
             item.Lane != ZLinkSerialWorkLane.Application
@@ -515,36 +511,30 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             )
         );
         T result = default!;
-        var cancelled = false;
         var admission = PostLifecycle(
             _ =>
                 ExecuteActorOperationAsync(
                     actorId,
-                    async (_, _, ct) =>
-                    {
-                        // Cancelled while it was held: the reopened gate must not start it.
-                        cancelled = ct.IsCancellationRequested;
-                        if (!cancelled)
-                            result = await operation(ct).ConfigureAwait(false);
-                    },
+                    async (_, _, ct) => result = await operation(ct).ConfigureAwait(false),
                     0,
                     cancellationToken
                 ),
             out var item,
             lane: lane,
-            // The mailbox turn accepted this callback; a pause that began since holds it here.
-            initialize: executionAllowed is null
-                ? null
-                : posted => posted.ExecutionAllowed = executionAllowed
+            initialize: posted =>
+            {
+                // The mailbox turn accepted this callback; a pause that began since holds it here.
+                posted.ExecutionAllowed = executionAllowed;
+                posted.AllowCancelBeforeStart();
+            }
         );
         if (admission != ZLinkAcceptedWorkAdmission.Accepted)
             throw new ZLinkFrameworkException(
                 admission.ErrorKind(),
                 "Actor lifecycle admission is sealed."
             );
-        await item.Completion.ConfigureAwait(false);
-        if (cancelled)
-            cancellationToken.ThrowIfCancellationRequested();
+        await lane.WaitCancellableAsync(item, joinStarted: true, cancellationToken)
+            .ConfigureAwait(false);
         return result;
     }
 
@@ -2043,6 +2033,9 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             // Caller cancellation stops only the wait. The admitted callback and a
             // yielded continuation retain the application claim until their actual
             // terminal completion, so relocation cannot capture overlapping state.
+            // Work taken during a pause also ends if its callback has not started.
+            if (item.CanCancelBeforeStart)
+                return lane.WaitCancellableAsync(item, joinStarted: false, cancellationToken);
             return new ValueTask(item.Completion.WaitAsync(cancellationToken));
         }
         catch (Exception error)

@@ -211,32 +211,85 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         return ZLinkSerialPostAdmission.Accepted;
     }
 
+    /// <summary>
+    /// Waits for posted work that its caller can cancel before the callback starts. A started
+    /// callback decides its own result, which <paramref name="joinStarted"/> keeps waiting for.
+    /// </summary>
+    internal async ValueTask WaitCancellableAsync(
+        ZLinkSerialWorkItem item,
+        bool joinStarted,
+        CancellationToken cancellationToken
+    )
+    {
+        // Runs inside the caller's Cancel, so a gate that reopens after it cannot start the work.
+        await using (
+            cancellationToken.UnsafeRegister(
+                static (state, cancellation) =>
+                {
+                    var (queue, posted) = ((ZLinkSerialExecutionQueue, ZLinkSerialWorkItem))state!;
+                    queue.CancelBeforeStart(posted, cancellation);
+                },
+                (this, item)
+            )
+        )
+            try
+            {
+                await (
+                    joinStarted ? item.Completion : item.Completion.WaitAsync(cancellationToken)
+                ).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // The wait can observe the same cancellation before the callback above ran.
+                CancelBeforeStart(item, cancellationToken);
+                throw;
+            }
+    }
+
+    // The result is fixed here once. The withdrawal then returns the item's reservations.
+    internal void CancelBeforeStart(ZLinkSerialWorkItem item, CancellationToken cancellation)
+    {
+        if (item.TryCancelBeforeStart(cancellation))
+            _ = WithdrawAsync(item);
+    }
+
     internal ValueTask<bool> WithdrawAsync(ZLinkSerialWorkItem item)
     {
         if (_sharedOwner is not null)
-            return RunOnSharedGateAsync(() => WithdrawOnGate(item));
+            return RunOnSharedGateAsync(() =>
+            {
+                if (!WithdrawOnGate(item))
+                    return false;
+                ReleaseWithdrawn(item);
+                return true;
+            });
         bool withdrawn;
         lock (_admissionGate)
             withdrawn = WithdrawOnGate(item);
         if (withdrawn)
+        {
+            // The release can enter an owner's state lane, whose turn can be waiting for the
+            // admission lock to post here. It therefore runs outside that lock.
+            ReleaseWithdrawn(item);
             SchedulePendingWork();
+        }
         return ValueTask.FromResult(withdrawn);
     }
 
+    // Takes work that has not started out of its lane.
     private bool WithdrawOnGate(ZLinkSerialWorkItem item)
     {
         if (_sharedOwner is not null)
             ImportSharedPublished();
-        if (
-            !_applicationQueue.TryDequeueMatching(
-                candidate => ReferenceEquals(candidate, item),
-                out _
-            )
-        )
-            return false;
+        return (
+            item.Lane == ZLinkSerialWorkLane.Lifecycle ? _lifecycleQueue : _applicationQueue
+        ).TryDequeueMatching(candidate => ReferenceEquals(candidate, item), out _);
+    }
+
+    private void ReleaseWithdrawn(ZLinkSerialWorkItem item)
+    {
         item.Preparation?.Cancel();
         item.ReleaseForRelocation(_reportHandlerException);
-        return true;
     }
 
     internal void BindExecutionOwner(Func<ZLinkSerialExecutionQueue?> provider)
@@ -1247,7 +1300,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         Volatile.Read(ref _completed) != 0 || _applicationAdmissionClosed;
 
     private bool CanAcceptApplicationUnderLock(ZLinkSerialWorkItem candidate) =>
-        !IsApplicationAdmissionClosed && !candidate.IsRefusedByPause;
+        !IsApplicationAdmissionClosed && candidate.IsAdmittedByGate();
 
     private void TryCommitAcceptedWorkUnderLock(
         ZLinkSerialWorkItem candidate,
@@ -1985,13 +2038,25 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     }
 
     // Only a lifecycle item that runs an application callback carries an execution status.
-    // Cleanup and transition barriers carry none, so they pass a held callback.
+    // Cleanup and transition barriers carry none and an ended item starts no callback, so these
+    // pass a held callback. A later callback does not, even when the gate reopens during this
+    // scan: the wake that follows the reopening scans again from the held one.
     private ZLinkSerialWorkItem? FindRunnableLifecycle(out ZLinkSerialWorkItem? previous)
     {
         previous = null;
+        var held = false;
         foreach (var item in _lifecycleQueue)
         {
-            if (item.ExecutionStatus != ZLinkObjectExecutionStatus.Paused)
+            var status = item.ExecutionStatus;
+            if (ZLinkObjectExecution.IsHeld(status, GetExecutionToken(item)))
+                held = true;
+            else if (
+                !held
+                || !item.CarriesExecutionStatus
+                || status
+                    is ZLinkObjectExecutionStatus.Stopped
+                        or ZLinkObjectExecutionStatus.OwnershipLost
+            )
                 return item;
             previous = item;
         }

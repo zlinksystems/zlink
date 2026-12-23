@@ -164,14 +164,14 @@ internal sealed partial class ZLinkEntrySpotActivation
             acceptActorJoinWithoutHandler: true
         );
         var errorSink = _runtime.ErrorSink;
+        var stopToken = _stopSource.Token;
         _serial = new ZLinkSerialExecutionQueue(
-            new ZLinkRuntimeTaskRunner(errorSink, _stopSource.Token, _runtime.ExecutionOwner),
+            new ZLinkRuntimeTaskRunner(errorSink, stopToken, _runtime.ExecutionOwner),
             errorSink,
-            _stopSource.Token,
+            stopToken,
             ZLinkExecutionLanePolicy.Default,
             applicationStartAllowed: item =>
-                item.ExecutionStatus != ZLinkObjectExecutionStatus.Paused
-                || _stopSource.IsCancellationRequested
+                !ZLinkObjectExecution.IsHeld(item.ExecutionStatus, stopToken)
         );
         if (_runtime.Services.GetService<ZLinkLocationRuntime>() is { } locations)
             locations.OwnerLeaseRenewed += ResumeTimerExecution;
