@@ -105,40 +105,46 @@ final class SampleRunnerTerminationContractTest {
     @Test
     void cleanupAcceptsOnlyGracefulFrameworkTerminationForBothLogDirectoryNames() throws Exception {
         requirePosixShell();
-        for (String variableName : List.of("log_dir", "LOG_DIR")) {
-            Path gracefulLogs =
-                    writeRoleLog(
-                            variableName + "-graceful",
-                            "ZLINK_FRAMEWORK_READY\n"
-                                    + "ZLINK_FRAMEWORK_TERMINATION outcome=STOPPED reason=NONE\n");
-            Path gracefulPreserved =
-                    Files.createDirectories(
-                            temporaryRoot.resolve(variableName + "-graceful-preserved"));
-
-            ShellResult graceful = runCleanup(variableName, gracefulLogs, gracefulPreserved);
-
-            assertEquals(0, graceful.exitCode(), graceful.output());
-            assertTrue(
-                    isEmpty(gracefulPreserved),
-                    "a graceful role must not create failure evidence for " + variableName);
-
-            Path forcedLogs =
-                    writeRoleLog(
-                            variableName + "-forced",
-                            "ZLINK_FRAMEWORK_READY\n"
-                                    + "ZLINK_FRAMEWORK_TERMINATION outcome=FORCE_STOPPED "
-                                    + "reason=DEADLINE_EXCEEDED\n");
-            Path forcedPreserved =
-                    Files.createDirectories(
-                            temporaryRoot.resolve(variableName + "-forced-preserved"));
-
-            ShellResult forced = runCleanup(variableName, forcedLogs, forcedPreserved);
-
-            assertNotEquals(0, forced.exitCode(), forced.output());
-            assertTrue(
-                    containsPreservedRoleLog(forcedPreserved),
-                    "a forced role must preserve its log for " + variableName);
+        // Without a role the array is empty, which bash 3.2 cannot expand under `set -u`.
+        String runningRole = "sleep 30 >/dev/null 2>&1 & pids=(\"$!\")";
+        for (String pids : List.of("pids=()", runningRole)) {
+            verifyCleanup("log_dir", pids);
+            verifyCleanup("LOG_DIR", pids);
         }
+    }
+
+    private void verifyCleanup(String variableName, String pids) throws Exception {
+        String directory = variableName + (pids.equals("pids=()") ? "-no-role" : "-role");
+        Path gracefulLogs =
+                writeRoleLog(
+                        directory + "-graceful",
+                        "ZLINK_FRAMEWORK_READY\n"
+                                + "ZLINK_FRAMEWORK_TERMINATION outcome=STOPPED reason=NONE\n");
+        Path gracefulPreserved =
+                Files.createDirectories(temporaryRoot.resolve(directory + "-graceful-preserved"));
+
+        ShellResult graceful = runCleanup(variableName, pids, gracefulLogs, gracefulPreserved);
+
+        assertEquals(0, graceful.exitCode(), graceful.output());
+        assertTrue(
+                isEmpty(gracefulPreserved),
+                "a graceful role must not create failure evidence for " + variableName);
+
+        Path forcedLogs =
+                writeRoleLog(
+                        directory + "-forced",
+                        "ZLINK_FRAMEWORK_READY\n"
+                                + "ZLINK_FRAMEWORK_TERMINATION outcome=FORCE_STOPPED "
+                                + "reason=DEADLINE_EXCEEDED\n");
+        Path forcedPreserved =
+                Files.createDirectories(temporaryRoot.resolve(directory + "-forced-preserved"));
+
+        ShellResult forced = runCleanup(variableName, pids, forcedLogs, forcedPreserved);
+
+        assertNotEquals(0, forced.exitCode(), forced.output());
+        assertTrue(
+                containsPreservedRoleLog(forcedPreserved),
+                "a forced role must preserve its log for " + variableName);
     }
 
     private Path writeRoleLog(String directoryName, String contents) throws IOException {
@@ -147,7 +153,8 @@ final class SampleRunnerTerminationContractTest {
         return logDirectory;
     }
 
-    private ShellResult runCleanup(String variableName, Path logDirectory, Path preservedRoot)
+    private ShellResult runCleanup(
+            String variableName, String pids, Path logDirectory, Path preservedRoot)
             throws Exception {
         Path commonRunner = samplesRoot().resolve("runner-common.sh");
         String script =
@@ -158,13 +165,12 @@ final class SampleRunnerTerminationContractTest {
                 ZLINK_SAMPLE_FRAMEWORK_ROLE_LOGS="role.log"
                 ZLINK_SAMPLE_FAILURE_LOG_ROOT="$3"
                 ZLINK_SAMPLE_FAILURE_LOG_PREFIX="termination-contract"
-                sleep 30 >/dev/null 2>&1 &
-                pids=("$!")
+                %s
                 true
                 cleanup
-                ! kill -0 "${pids[0]}" 2>/dev/null
+                (( ${#pids[@]} == 0 )) || ! kill -0 "${pids[0]}" 2>/dev/null
                 """
-                        .formatted(variableName);
+                        .formatted(variableName, pids);
         Process process =
                 new ProcessBuilder(
                                 "bash",
