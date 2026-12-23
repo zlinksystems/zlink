@@ -121,6 +121,9 @@ public sealed class RestoreAdmissionTests
             trace.ReleaseTargetLifecycle.TrySetResult();
             trace.ReleaseSourceLeave.TrySetResult();
         }
+        // A target stopped before its commit leaves the source settling until the Join deadline.
+        if (!expired)
+            await trace.WaitAsync("publicJoinCompleted");
     }
 
     private sealed class PrepareObservingStore(string actorId) : IZLinkLocationStore

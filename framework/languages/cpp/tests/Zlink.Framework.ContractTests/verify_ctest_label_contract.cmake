@@ -107,7 +107,6 @@ set(known_labels
   framework-extension
   framework-client-server
   framework-monitoring
-  parity
   ActorGateway
   CH-001
   CH-006

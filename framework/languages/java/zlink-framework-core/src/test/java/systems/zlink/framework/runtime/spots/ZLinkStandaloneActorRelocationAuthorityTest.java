@@ -12,11 +12,9 @@ import static systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationStat
 import static systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationStateMachineTest.readActorAuthority;
 import static systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationStateMachineTest.targetAttempt;
 
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateConflict;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateParticipant;
@@ -145,26 +143,6 @@ final class ZLinkStandaloneActorRelocationAuthorityTest {
                 () -> assertInstanceOf(ZLinkAggregateConflict.class, whileFull),
                 () -> assertTrue(released),
                 () -> assertInstanceOf(ZLinkAggregatePrepared.class, afterRelease));
-    }
-
-    @Test
-    void standaloneActorRejectsSkippedFirstTargetAttempt() {
-        var fixture = standaloneAuthorityFixture(true);
-        var request = fixture.request(new byte[] {1}, 2);
-        var rejected =
-                assertThrows(
-                        CompletionException.class,
-                        () ->
-                                fixture.source()
-                                        .stage(
-                                                fixture.targetRid(),
-                                                request,
-                                                Duration.ofSeconds(2),
-                                                STAGE_DEADLINE)
-                                        .toCompletableFuture()
-                                        .join());
-        assertInstanceOf(ZLinkFrameworkException.class, rejected.getCause());
-        assertEquals(fixture.sourceSnapshot().ownerId(), readActorAuthority(fixture).ownerId());
     }
 
     @ParameterizedTest

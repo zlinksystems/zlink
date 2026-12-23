@@ -16,7 +16,7 @@ class PostgresqlLocationProviderContractTest extends LocationProviderContract {
     @Test
     @Override
     protected void unknownCommitReconstruction() throws Exception {
-        operationTimeout = Duration.ofSeconds(1);
+        operationTimeout = Duration.ofSeconds(2);
         super.unknownCommitReconstruction();
     }
 

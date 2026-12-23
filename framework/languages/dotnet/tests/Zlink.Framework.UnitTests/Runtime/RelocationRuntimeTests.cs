@@ -1280,11 +1280,9 @@ public sealed partial class RelocationRuntimeTests
         var store = new RecordingAuthorityStore { ReadFailuresRemaining = 1 };
         store.Seed(participant.AuthorityKey, snapshot);
         using var services = new ServiceCollection().BuildServiceProvider();
-        var target = new ZLinkSpotRetireTargetRuntime(
-            services,
-            null!,
-            new ZLinkFrameworkRegistration()
-        );
+        var registration = new ZLinkFrameworkRegistration();
+        registration.Locations.Options.PollingInterval = TimeSpan.FromMilliseconds(10);
+        var target = new ZLinkSpotRetireTargetRuntime(services, null!, registration);
         var sourcePublication = new ZLinkAggregateRelocationPublished(
             new ZLinkAggregateFence(stage.Envelope.AggregateId, 1),
             new ZLinkRelocationStored("source-staging-root", 19, default, DateTimeOffset.UtcNow),
