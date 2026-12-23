@@ -100,6 +100,7 @@ class ReceiveAllocationTest {
     // Each scenario starts the recording after one unmeasured delivery. Class loading and native
     // linking happen in that delivery; their stacks alone can exhaust the heap of the test JVM
     // when the recording is read back.
+    // A send completes when the local queue accepts it, so receives that must succeed wait.
     private static void receiveTopic(Recording recording) {
         try (var ctx = Zlink.createContext();
                 var pub = ctx.createXPubSocket();
@@ -116,7 +117,7 @@ class ReceiveAllocationTest {
                 try (var first = Message.from("first"); var second = Message.from("second")) {
                     pub.publish("bench").message(first).message(second).submit();
                 }
-                assertTrue(sub.subscribe(target, RecvFlags.DONT_WAIT));
+                assertTrue(sub.subscribe(target, RecvFlags.NONE));
                 assertEquals("bench", target.topic());
                 assertEquals(2, target.parts().size());
                 assertEquals("first", new String(target.firstPart().toByteArray(),
@@ -148,8 +149,7 @@ class ReceiveAllocationTest {
                     sender.send().message(first).message(second).submit()
                             .admitted().toCompletableFuture().join();
                 }
-                // The first message can still be on its way through the new connection.
-                assertTrue(receiver.recv(target, index == 0 ? RecvFlags.NONE : RecvFlags.DONT_WAIT));
+                assertTrue(receiver.recv(target, RecvFlags.NONE));
                 assertEquals(2, target.parts().size());
                 assertEquals("first", new String(target.firstPart().toByteArray(),
                         StandardCharsets.UTF_8));
