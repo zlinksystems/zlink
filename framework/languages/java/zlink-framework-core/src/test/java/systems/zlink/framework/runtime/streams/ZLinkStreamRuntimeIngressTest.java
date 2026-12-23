@@ -1658,6 +1658,27 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     @Test
+    void cleanupKeepsSessionProbeUntilRuntimeCallbacksFinish() throws Exception {
+        FakeStream stream = new FakeStream();
+        stream.enqueue(PEER_A, frame("initial", "{}"));
+        runtimes.add(start(stream, 0));
+        CompletableFuture<TestSession> probe = TestSession.connected;
+        TestSession session = probe.get(5, TimeUnit.SECONDS);
+        var observed =
+                session.transportClosed.thenRun(
+                        () ->
+                                assertSame(
+                                        probe,
+                                        TestSession.connected,
+                                        "runtime callbacks must finish before the shared probe"
+                                                + " resets"));
+
+        resetSessionProbe();
+
+        observed.join();
+    }
+
+    @Test
     void transportErrorMessageDoesNotOverrideTypedMonitorEvent() throws Exception {
         FakeStream stream = new FakeStream();
         stream.enqueue(PEER_A, frame("initial", "{}"));

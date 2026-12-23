@@ -282,7 +282,7 @@ class ZLinkEtcdProviderTest {
                         if (backend.txnCalls.get() == 1) {
                             try {
                                 // A fresh per-RPC deadline would shift by this delay.
-                                Thread.sleep(300);
+                                Thread.sleep(500);
                             } catch (InterruptedException error) {
                                 Thread.currentThread().interrupt();
                             }

@@ -685,6 +685,17 @@ class ZLinkMessageFlowTracerTest {
     }
 
     @Test
+    void tracesStructuredTransitions() {
+        ZLinkDispatchOptionsRegistration options = options(ZLinkMessageFlowLogMode.NORMAL);
+        ZLinkMessageFlowTracer tracer = tracer(options);
+
+        tracer.trace(flow(ZLinkMessageFlowOutcome.RECEIVED));
+        tracer.trace(flow(ZLinkMessageFlowOutcome.REPLIED));
+
+        assertEquals(2L, tracer.tracedCount());
+    }
+
+    @Test
     void processingPointUsesTheSingleLiveLevelReadCapturedByBegin() {
         ZLinkDispatchOptionsRegistration options = options(ZLinkMessageFlowLogMode.NORMAL);
         ZLinkMessageFlowTracer tracer = tracer(options);

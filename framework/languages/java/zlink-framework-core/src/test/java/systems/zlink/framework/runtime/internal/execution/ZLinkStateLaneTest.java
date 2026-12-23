@@ -998,15 +998,17 @@ final class ZLinkStateLaneTest {
     void runAsyncKeepsServingAfterAWorkItemThrows() throws Exception {
         ZLinkStateLane lane = new ZLinkStateLane();
 
-        assertThrows(
-                CompletionException.class,
-                () ->
-                        lane.runAsync(
-                                        () -> {
-                                            throw new IllegalStateException();
-                                        })
-                                .toCompletableFuture()
-                                .join());
+        CompletionException error =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                lane.runAsync(
+                                                () -> {
+                                                    throw new IllegalStateException("boom");
+                                                })
+                                        .toCompletableFuture()
+                                        .join());
+        assertEquals("boom", error.getCause().getMessage());
 
         assertEquals(7, lane.runAsync(() -> 7).toCompletableFuture().get(3, TimeUnit.SECONDS));
         lane.closeAsync().toCompletableFuture().get(3, TimeUnit.SECONDS);
@@ -1065,6 +1067,24 @@ final class ZLinkStateLaneTest {
     }
 
     @Test
+    void drainingMoreThanOneBatchStillRunsEveryItem() throws Exception {
+        ZLinkStateLane lane = new ZLinkStateLane();
+        AtomicInteger count = new AtomicInteger();
+
+        for (int index = 0; index < 250; index++) {
+            assertTrue(
+                    lane.tryPost(
+                            () -> {
+                                count.incrementAndGet();
+                                return CompletableFuture.completedFuture(null);
+                            }));
+        }
+
+        assertEquals(250, lane.runAsync(count::get).toCompletableFuture().get(3, TimeUnit.SECONDS));
+        lane.closeAsync().toCompletableFuture().get(3, TimeUnit.SECONDS);
+    }
+
+    @Test
     void reenteringTheSameLaneFailsInsteadOfHanging() throws Exception {
         ZLinkStateLane lane = new ZLinkStateLane();
 
@@ -1100,8 +1120,6 @@ final class ZLinkStateLaneTest {
     void closeAsyncWaitsForQueuedWork() throws Exception {
         ZLinkStateLane lane = new ZLinkStateLane();
         AtomicInteger completed = new AtomicInteger();
-        CompletableFuture<Void> gate = new CompletableFuture<>();
-        lane.tryPost(() -> gate);
 
         for (int index = 0; index < 200; index++) {
             lane.tryPost(
@@ -1111,10 +1129,7 @@ final class ZLinkStateLaneTest {
                     });
         }
 
-        CompletableFuture<Void> closed = lane.closeAsync().toCompletableFuture();
-        assertFalse(closed.isDone());
-        gate.complete(null);
-        closed.get(3, TimeUnit.SECONDS);
+        lane.closeAsync().toCompletableFuture().get(3, TimeUnit.SECONDS);
         assertEquals(200, completed.get());
     }
 

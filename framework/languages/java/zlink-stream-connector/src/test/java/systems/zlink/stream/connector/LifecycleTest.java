@@ -357,6 +357,31 @@ final class LifecycleTest {
         }
     }
 
+    @Test
+    void reconnectEnabledRejectsZeroMaxAttempts() {
+        ZLinkStreamConnectorOptions options =
+                new ZLinkStreamConnectorOptions(
+                        URI.create("tcp://127.0.0.1:1"),
+                        ZLinkStreamDispatchMode.IMMEDIATE,
+                        Duration.ofMillis(100),
+                        0,
+                        Duration.ofMillis(100),
+                        false,
+                        Duration.ofMillis(25),
+                        Duration.ofMillis(100),
+                        true,
+                        Duration.ofMillis(10),
+                        Duration.ofMillis(20),
+                        2.0);
+
+        assertEquals(
+                ZLinkStreamErrorCode.VALIDATION_FAILED,
+                assertThrows(
+                                ZLinkStreamException.class,
+                                () -> ZLinkStreamConnectorFactory.create(options))
+                        .errorCode());
+    }
+
     private static ZLinkStreamEncodedPayload payload(String packetName, String body) {
         return new ZLinkStreamEncodedPayload(packetName, Message.from(body), Map.of());
     }

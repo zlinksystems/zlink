@@ -107,6 +107,7 @@ final class ChannelMessagingTest {
     private static final AtomicReference<CountDownLatch> SEND_LATCH = new AtomicReference<>();
     private static final AtomicReference<String> SEND_MESSAGE = new AtomicReference<>();
     private static final AtomicReference<String> SEND_PACKET = new AtomicReference<>();
+    private static final AtomicReference<String> SEND_CHANNEL = new AtomicReference<>();
     private static final AtomicReference<CountDownLatch> MANUAL_REG_SEND_LATCH =
             new AtomicReference<>();
     private static final AtomicReference<String> MANUAL_REG_SEND_MESSAGE = new AtomicReference<>();
@@ -304,7 +305,7 @@ final class ChannelMessagingTest {
                             () ->
                                     runtime.client()
                                             .requestToChannel("profile", new EchoRequest("hello"))
-                                            .timeout(Duration.ofMillis(100))
+                                            .timeout(Duration.ofMillis(250))
                                             .submit(String.class)
                                             .toCompletableFuture()
                                             .join());
@@ -1195,6 +1196,8 @@ final class ChannelMessagingTest {
 
             assertTrue(sendLatch.await(ASYNC_TIMEOUT_SECONDS, TimeUnit.SECONDS));
             assertEquals("following-send", SEND_MESSAGE.get());
+            assertEquals("ProfileChanged", SEND_PACKET.get());
+            assertEquals("profile", SEND_CHANNEL.get());
             assertFalse(request.isDone());
 
             HeldHandler.release();
@@ -2400,6 +2403,7 @@ final class ChannelMessagingTest {
         public CompletionStage<Void> handle(ProfileChanged message, ZLinkMessageContext context) {
             SEND_MESSAGE.set(message.value());
             SEND_PACKET.set(context.packetName());
+            SEND_CHANNEL.set(context.channelName().orElse(""));
             SEND_LATCH.get().countDown();
             return CompletableFuture.completedFuture(null);
         }

@@ -1404,14 +1404,21 @@ final class ZLinkSerialExecutionQueueTest {
         CountingExecutor executor = new CountingExecutor();
         ZLinkSerialExecutionQueue queue = batchQueue(executor, Duration.ofSeconds(10));
         CompletableFuture<Void> gate = new CompletableFuture<>();
+        AtomicBoolean nextStarted = new AtomicBoolean();
         CompletableFuture<Void> first = queue.enqueue(() -> gate, null).toCompletableFuture();
         CompletableFuture<Void> next =
-                queue.enqueue(() -> CompletableFuture.completedFuture(null), null)
+                queue.enqueue(
+                                () -> {
+                                    nextStarted.set(true);
+                                    return CompletableFuture.completedFuture(null);
+                                },
+                                null)
                         .toCompletableFuture();
 
         executor.take().run();
         assertFalse(first.isDone());
         assertFalse(next.isDone());
+        assertFalse(nextStarted.get(), "the next work must wait for the gate");
         assertEquals(1, executor.submissions.get());
         gate.complete(null);
         executor.take().run();
@@ -1714,6 +1721,55 @@ final class ZLinkSerialExecutionQueueTest {
         first.get(3, TimeUnit.SECONDS);
         actorSecond.get(3, TimeUnit.SECONDS);
         assertEquals(List.of("actor-start", "spot-probe", "actor-resume", "actor-next"), events);
+    }
+
+    @Test
+    void perActorSpotAndTimerLanesRunIndependentlyAndKeepOwnFifo() throws Exception {
+        ZLinkSerialExecutionQueue actorA = new ZLinkSerialExecutionQueue();
+        ZLinkSerialExecutionQueue actorB = new ZLinkSerialExecutionQueue();
+        ZLinkSerialExecutionQueue spot = new ZLinkSerialExecutionQueue();
+        ZLinkSerialExecutionQueue timerA = new ZLinkSerialExecutionQueue();
+        ZLinkSerialExecutionQueue timerB = new ZLinkSerialExecutionQueue();
+        CompletableFuture<Void> actorAGate = new CompletableFuture<>();
+        CompletableFuture<Void> timerAGate = new CompletableFuture<>();
+        CompletableFuture<Void> actorAStarted = new CompletableFuture<>();
+        CompletableFuture<Void> actorASecond = new CompletableFuture<>();
+        CompletableFuture<Void> timerAStarted = new CompletableFuture<>();
+
+        actorA.enqueue(
+                () -> {
+                    actorAStarted.complete(null);
+                    return actorAGate;
+                },
+                null);
+        actorA.enqueue(
+                () -> {
+                    actorASecond.complete(null);
+                    return CompletableFuture.completedFuture(null);
+                },
+                null);
+        timerA.enqueue(
+                () -> {
+                    timerAStarted.complete(null);
+                    return timerAGate;
+                },
+                null);
+
+        actorAStarted.get(3, TimeUnit.SECONDS);
+        timerAStarted.get(3, TimeUnit.SECONDS);
+        CompletableFuture.allOf(
+                        actorB.enqueue(() -> CompletableFuture.completedFuture(null), null)
+                                .toCompletableFuture(),
+                        spot.enqueue(() -> CompletableFuture.completedFuture(null), null)
+                                .toCompletableFuture(),
+                        timerB.enqueue(() -> CompletableFuture.completedFuture(null), null)
+                                .toCompletableFuture())
+                .get(3, TimeUnit.SECONDS);
+        assertFalse(actorASecond.isDone());
+
+        actorAGate.complete(null);
+        actorASecond.get(3, TimeUnit.SECONDS);
+        timerAGate.complete(null);
     }
 
     @Test
@@ -2142,6 +2198,10 @@ final class ZLinkSerialExecutionQueueTest {
                         .toCompletableFuture();
 
         started.get(3, TimeUnit.SECONDS);
+        queue.enqueue(() -> CompletableFuture.completedFuture(null), null)
+                .toCompletableFuture()
+                .get(3, TimeUnit.SECONDS);
+        assertFalse(dispatch.isDone());
         firstRemote.complete(null);
         dispatch.get(3, TimeUnit.SECONDS);
         secondRemote.complete(null);

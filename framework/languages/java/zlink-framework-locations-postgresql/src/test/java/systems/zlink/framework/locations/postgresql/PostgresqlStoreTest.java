@@ -68,6 +68,8 @@ class PostgresqlStoreTest {
         options.setConnectionString("not PostgreSQL");
         assertThrows(
                 IllegalArgumentException.class, () -> new ZLinkPostgresqlLocationStore(options));
+        assertThrows(
+                IllegalArgumentException.class, () -> new ZLinkPostgresqlRelocationStore(options));
     }
 
     @Test

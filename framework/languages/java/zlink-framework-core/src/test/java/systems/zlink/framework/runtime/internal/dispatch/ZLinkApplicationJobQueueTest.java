@@ -403,7 +403,6 @@ final class ZLinkApplicationJobQueueTest {
 
         thirdPermit.handlerStarted();
         barger.join().handlerStarted();
-        assertEquals(1, queue.snapshot().peakPermitsInUse());
         assertEquals(0, queue.snapshot().permitsInUse());
     }
 
@@ -494,6 +493,41 @@ final class ZLinkApplicationJobQueueTest {
                 queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
                         .toCompletableFuture()
                         .isCompletedExceptionally());
+    }
+
+    @Test
+    void oneToManyChildrenNeverMaterializeBeyondSecuredPermits() {
+        //  Spec 33 §5/§8 — 1:N children acquire one permit each, lazily and
+        //  in order; no more children materialize than secured permits.
+        ZLinkApplicationJobQueue queue = queue(1);
+        List<Integer> materialized = new ArrayList<>();
+
+        ZLinkApplicationJobQueue.Permit firstChild =
+                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+        firstChild.queued();
+        materialized.add(1);
+        CompletableFuture<ZLinkApplicationJobQueue.Permit> secondChild =
+                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+        assertFalse(secondChild.isDone());
+        assertEquals(List.of(1), materialized);
+
+        firstChild.handlerStarted();
+        ZLinkApplicationJobQueue.Permit secondPermit = secondChild.join();
+        secondPermit.queued();
+        materialized.add(2);
+        CompletableFuture<ZLinkApplicationJobQueue.Permit> thirdChild =
+                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+        assertFalse(thirdChild.isDone());
+
+        secondPermit.handlerStarted();
+        ZLinkApplicationJobQueue.Permit thirdPermit = thirdChild.join();
+        thirdPermit.queued();
+        materialized.add(3);
+        thirdPermit.handlerStarted();
+
+        assertEquals(List.of(1, 2, 3), materialized);
+        assertEquals(1, queue.snapshot().peakPermitsInUse());
+        assertEquals(0, queue.snapshot().permitsInUse());
     }
 
     @Test
