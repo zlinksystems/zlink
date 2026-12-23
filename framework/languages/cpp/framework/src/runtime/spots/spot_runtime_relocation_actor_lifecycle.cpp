@@ -381,8 +381,7 @@ task_t<result_t<bool>> spot_node_runtime_t::destroy_actor (actor_ref_t actor,
         if (!closed) {
             const auto native = co_await state->lane.run_task ([&] {
                 erase_actor_destroy_unlocked (*state, key, operation);
-                (void) selection.mailbox->queue ()->end_execution_transition (
-                  runtime::serial_execution_queue_t::execution_lane_t::node);
+                (void) selection.mailbox->queue ()->settle_execution_transition ();
                 return state->native_node.lock ();
             });
             if (native)
@@ -392,7 +391,11 @@ task_t<result_t<bool>> spot_node_runtime_t::destroy_actor (actor_ref_t actor,
                                                   actor.object_generation (),
                                                   0,
                                                   {},
-                                                  {}});
+                                                  {}},
+                  selection.mailbox->queue ());
+            else
+                selection.mailbox->queue ()->end_execution_transition (
+                  runtime::serial_execution_queue_t::execution_lane_t::node);
             const auto failure =
               detail::propagate_failure<bool> (closed, "Actor Closing CAS failed");
             operation->accepted.complete (failure);

@@ -1226,7 +1226,8 @@ bool serial_execution_queue_t::fence_execution ()
 
 std::optional<task_t<serial_execution_queue_t::execution_operation_t>>
 serial_execution_queue_t::set_execution_operation (task_t<execution_operation_t> operation,
-                                                   std::int64_t lease_generation)
+                                                   std::int64_t lease_generation,
+                                                   bool in_transition)
 {
     auto *policy = _execution_policy.load (std::memory_order_acquire);
     if (!policy)
@@ -1236,7 +1237,8 @@ serial_execution_queue_t::set_execution_operation (task_t<execution_operation_t>
     auto applied = current->applied.task ();
     {
         std::lock_guard lock (policy->ready_mutex);
-        if (!policy->steady_time (policy->ready_at))
+        if (policy->ready_at.load (std::memory_order_acquire) == execution_policy_t::unready
+            || (policy->transitions.load (std::memory_order_acquire) != 0) != in_transition)
             return std::nullopt;
         policy->operation = current;
     }
@@ -1328,23 +1330,61 @@ void serial_execution_queue_t::begin_execution_transition (execution_lane_t lane
     auto *policy = _execution_policy.load (std::memory_order_acquire);
     if (!policy)
         return;
-    std::lock_guard lock (policy->ready_mutex);
-    policy->transitions.fetch_or (static_cast<std::uint8_t> (lane), std::memory_order_acq_rel);
-    // The transition replaces the record that this confirmation reads.
-    policy->operation.reset ();
+    bool began;
+    {
+        std::lock_guard lock (policy->ready_mutex);
+        began =
+          policy->transitions.fetch_or (static_cast<std::uint8_t> (lane), std::memory_order_acq_rel)
+          == 0;
+        // The transition replaces the record that this confirmation reads.
+        policy->operation.reset ();
+    }
+    // The transition can wait for a started handler that waits for the closed queue.
+    if (began && execution_paused ())
+        execution_operation_changed ();
 }
 
-bool serial_execution_queue_t::end_execution_transition (execution_lane_t lane)
+bool serial_execution_queue_t::settle_execution_transition ()
 {
     auto *policy = _execution_policy.load (std::memory_order_acquire);
     if (!policy)
         return false;
-    const auto bit = static_cast<std::uint8_t> (lane);
+    constexpr auto node = static_cast<std::uint8_t> (execution_lane_t::node);
     std::lock_guard lock (policy->ready_mutex);
-    return (policy->transitions.fetch_and (static_cast<std::uint8_t> (~bit),
-                                           std::memory_order_acq_rel)
-            & bit)
-           != 0;
+    if ((policy->transitions.load (std::memory_order_acquire) & node) == 0)
+        return false;
+    // Set the settling bit first: a reader never sees the object without a transition.
+    policy->transitions.fetch_or (execution_policy_t::settling, std::memory_order_acq_rel);
+    policy->transitions.fetch_and (static_cast<std::uint8_t> (~node), std::memory_order_acq_rel);
+    return true;
+}
+
+void serial_execution_queue_t::end_execution_transition (execution_lane_t lane)
+{
+    auto *policy = _execution_policy.load (std::memory_order_acquire);
+    if (!policy)
+        return;
+    const auto ended = lane == execution_lane_t::node
+                         ? execution_policy_t::settling
+                         : static_cast<std::uint8_t> (static_cast<std::uint8_t> (lane)
+                                                      | execution_policy_t::settling);
+    std::lock_guard lock (policy->ready_mutex);
+    policy->transitions.fetch_and (static_cast<std::uint8_t> (~ended), std::memory_order_acq_rel);
+}
+
+bool serial_execution_queue_t::in_execution_transition () const
+{
+    const auto *policy = _execution_policy.load (std::memory_order_acquire);
+    return policy && policy->transitions.load (std::memory_order_acquire) != 0;
+}
+
+bool serial_execution_queue_t::in_execution_transition (execution_lane_t lane) const
+{
+    const auto *policy = _execution_policy.load (std::memory_order_acquire);
+    return policy
+           && (policy->transitions.load (std::memory_order_acquire)
+               & static_cast<std::uint8_t> (lane))
+                != 0;
 }
 
 void serial_execution_queue_t::adopt_execution_ready (serial_execution_queue_t &source)
@@ -1380,25 +1420,16 @@ std::optional<std::chrono::steady_clock::time_point>
 serial_execution_queue_t::execution_ready_at () const
 {
     const auto *policy = _execution_policy.load (std::memory_order_acquire);
-    return policy ? policy->steady_time (policy->ready_at) : std::nullopt;
+    return policy && policy->transitions.load (std::memory_order_acquire) == 0
+             ? execution_policy_t::known_time (policy->ready_at)
+             : std::nullopt;
 }
 
 std::optional<std::chrono::steady_clock::time_point>
 serial_execution_queue_t::execution_confirmed_at () const
 {
     const auto *policy = _execution_policy.load (std::memory_order_acquire);
-    return policy ? policy->steady_time (policy->confirmed_at) : std::nullopt;
-}
-
-bool serial_execution_queue_t::execution_confirmation_precedes (
-  std::chrono::steady_clock::time_point at) const
-{
-    const auto *policy = _execution_policy.load (std::memory_order_acquire);
-    if (!policy)
-        return false;
-    const auto confirmed_at = policy->confirmed_at.load (std::memory_order_acquire);
-    return confirmed_at != execution_policy_t::unready
-           && confirmed_at < at.time_since_epoch ().count ();
+    return policy ? execution_policy_t::known_time (policy->confirmed_at) : std::nullopt;
 }
 
 serial_execution_queue_t::execution_status_t serial_execution_queue_t::execution_status () const
@@ -1425,6 +1456,12 @@ bool serial_execution_queue_t::execution_paused () const
                || _spot_gate->_closed.load (std::memory_order_acquire)
                     == execution_status_t::allowed)
            && execution_status () == execution_status_t::stopped;
+}
+
+bool serial_execution_queue_t::execution_resume_paused () const
+{
+    return execution_paused () && !in_execution_transition ()
+           && !(_spot_gate && _spot_gate->in_execution_transition ());
 }
 
 bool serial_execution_queue_t::execution_allowed () const
@@ -3425,7 +3462,7 @@ serial_execution_queue_t::next_application_locked () noexcept
     auto next = std::find_if (
       _application.queue.begin (), _application.queue.end (), [this] (const work_item_t &item) {
           if (item.turn->is_resume ())
-              return !execution_paused ();
+              return !execution_resume_paused ();
           // The record's mailbox retains its existing Spot owner in both modes.
           const auto *execution = item.actor_mailbox ? item.actor_mailbox.get () : this;
           for (const auto *queue = execution; queue; queue = queue->_spot_gate.get ()) {
@@ -3460,7 +3497,7 @@ serial_execution_queue_t::next_application_locked () noexcept
         // resume can finish that handler; a borrowed callback still starts C.
         const auto resume = std::find_if (
           _application.queue.begin (), _application.queue.end (), [this] (const work_item_t &item) {
-              return item.turn->is_resume () && !execution_paused ();
+              return item.turn->is_resume () && !execution_resume_paused ();
           });
         if (resume != _application.queue.end ())
             return {resume, true};
@@ -3760,11 +3797,15 @@ void serial_execution_queue_t::drain_loop ()
 void serial_execution_queue_t::execute_item (work_item_t item)
 {
     const auto *execution = item.actor_mailbox ? item.actor_mailbox.get () : this;
-    if (item.lane == serial_work_lane_t::application && execution->execution_paused ()) {
+    const auto paused = [&] {
+        return item.turn->is_resume () ? execution->execution_resume_paused ()
+                                       : execution->execution_paused ();
+    };
+    if (item.lane == serial_work_lane_t::application && paused ()) {
         std::unique_lock lock (_mutex, std::defer_lock);
         if (!owns_shared_gate ())
             lock.lock ();
-        if (execution->execution_paused ()) {
+        if (paused ()) {
             auto &active = _handler_turns.back ();
             const bool cancelled = !item.turn->is_resume () && active.cancel_requested;
             if (item.turn->is_resume ()) {

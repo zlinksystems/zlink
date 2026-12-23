@@ -128,13 +128,14 @@ task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_att
                     recoveries->push_back (observer.recover (
                       execution_recovery_t{
                         token,
-                        [runtime, lane = runtime->_lane, episode, now = runtime->_lease_now, token,
-                         publication, timeout = runtime->_options.owner_lease_renew_timeout] (
+                        [runtime, lane = runtime->_lane, owner_lease = runtime->_owner_lease,
+                         episode, now = runtime->_lease_now, token, publication,
+                         timeout = runtime->_options.owner_lease_renew_timeout] (
                           authority_key_t key, authority_snapshot_t fence,
                           execution_record_t record) {
-                            return recover_execution (runtime, lane, episode, now, std::move (key),
-                                                      std::move (fence), std::move (record), token,
-                                                      publication, timeout);
+                            return recover_execution (
+                              runtime, lane, owner_lease, episode, now, std::move (key),
+                              std::move (fence), std::move (record), token, publication, timeout);
                         }},
                       episode->confirm_before.load ()));
                 else if (publication)
@@ -379,29 +380,38 @@ location_runtime_t::heartbeat_renew_once_async (std::weak_ptr<heartbeat_attempt_
                         co_return outcome;
                 }
                 // The host gave up its token above, and every record of its objects names it.
-                const auto [observers, observed_at] =
-                  co_await lease_lane (attempt, [runtime, attempt] {
-                      std::optional<std::chrono::steady_clock::time_point> observed_at;
-                      const auto episode = std::atomic_load_explicit (runtime->_owner_lease.get (),
-                                                                      std::memory_order_acquire)
-                                             ->outage;
-                      if (episode && !episode->discarded.load (std::memory_order_acquire)) {
-                          observed_at = episode->observed_at.load ();
-                          // The objects confirmed under the ended token need the next one as well.
-                          episode->observed_at.store (std::max (*observed_at, attempt->started_at));
-                      }
-                      return std::pair{*runtime->_execution_discard_requests, observed_at};
-                  });
-                // Discard registers authority cleanup on the lease lane.
-                // Invoke it after leaving that lane, including inline completions.
-                std::vector<task_t<void>> discards;
-                for (const auto &observer : observers)
-                    discards.push_back (observer.discard (
-                      [observed_at = observed_at] (const serial_execution_queue_t &queue) {
-                          return ended_owner_admission (observed_at, queue);
-                      }));
-                for (auto &discard : discards)
-                    co_await discard;
+                const auto [observers, observed_at] = co_await lease_lane (attempt, [runtime] {
+                    std::optional<std::chrono::steady_clock::time_point> observed_at;
+                    const auto episode = std::atomic_load_explicit (runtime->_owner_lease.get (),
+                                                                    std::memory_order_acquire)
+                                           ->outage;
+                    if (episode && !episode->discarded.load (std::memory_order_acquire))
+                        observed_at = episode->observed_at.load ();
+                    else
+                        runtime->discard_confirmed_objects_on_lane ();
+                    return std::pair{*runtime->_execution_discard_requests, observed_at};
+                });
+                co_await discard_ended_executions (observers, observed_at);
+                if (observed_at) {
+                    // The objects confirmed under the ended token need the next one as well. Before
+                    // the discards above end, this would retain the objects that they have to close.
+                    const bool passed =
+                      co_await lease_lane (attempt, [runtime, attempt, observed = *observed_at] {
+                          const auto episode =
+                            std::atomic_load_explicit (runtime->_owner_lease.get (),
+                                                       std::memory_order_acquire)
+                              ->outage;
+                          if (episode && !episode->discarded.load (std::memory_order_acquire)) {
+                              episode->observed_at.store (std::max (observed, attempt->started_at));
+                              return false;
+                          }
+                          runtime->discard_confirmed_objects_on_lane ();
+                          return true;
+                      });
+                    // T passed meanwhile, so nothing can move these objects to the next token.
+                    if (passed)
+                        co_await discard_ended_executions (observers, std::nullopt);
+                }
             } else {
                 co_await heartbeat_communication_failure (attempt);
                 auto exact = co_await heartbeat_confirm (attempt, failure, owner_token);
@@ -560,8 +570,9 @@ void location_runtime_t::store_outage_t::discard ()
             // object cleanup after stop transfers cleanup to the Host.
             return episode->owner->stop.load (std::memory_order_acquire)
                      ? serial_execution_queue_t::execution_status_t::allowed
-                     : retained_execution_admission (episode, queue, {})
-                         .value_or (serial_execution_queue_t::execution_status_t::allowed);
+                   : awaits_confirmation (episode, queue)
+                     ? serial_execution_queue_t::execution_status_t::ownership_lost
+                     : serial_execution_queue_t::execution_status_t::allowed;
         });
     terminal.complete (result_t<serial_execution_queue_t::execution_operation_t>::success (
       {serial_execution_queue_t::execution_status_t::ownership_lost, cutoff.load ()}));
@@ -671,18 +682,13 @@ serial_execution_queue_t::execution_admission_t location_runtime_t::execution_po
             now = _lease_now] (const serial_execution_queue_t &queue) {
         const auto state = static_cast<execution_gate_state_t> (
           gate->load (std::memory_order_acquire) & execution_gate_state_mask);
-        if (state == execution_gate_state_t::open)
+        // A discard can have passed over an object in transition, so the open gate is not enough.
+        if (state == execution_gate_state_t::open && !queue.in_execution_transition ())
             return serial_execution_queue_t::execution_status_t::allowed;
         if (state == execution_gate_state_t::admission_closed)
             return serial_execution_queue_t::execution_status_t::stopped;
-        const auto snapshot = std::atomic_load_explicit (lease.get (), std::memory_order_acquire);
-        if (discarded_by_outage (*snapshot, queue))
-            return serial_execution_queue_t::execution_status_t::ownership_lost;
-        if (const auto retained = retained_execution_admission (snapshot->outage, queue, *now))
-            return *retained;
-        return owner_lease_usable (*snapshot, (*now) ())
-                 ? serial_execution_queue_t::execution_status_t::allowed
-                 : serial_execution_queue_t::execution_status_t::stopped;
+        return execution_decision (
+          *std::atomic_load_explicit (lease.get (), std::memory_order_acquire), queue, *now);
     };
 }
 
@@ -942,29 +948,35 @@ void location_runtime_t::record_lease_metric_on_lane (bool failure, double secon
     }
 }
 
-std::optional<serial_execution_queue_t::execution_status_t>
-location_runtime_t::retained_execution_admission (
-  const std::shared_ptr<store_outage_t> &episode,
+serial_execution_queue_t::execution_status_t location_runtime_t::execution_decision (
+  const owner_lease_snapshot_t &lease,
   const serial_execution_queue_t &queue,
   const std::function<std::chrono::steady_clock::time_point ()> &now) noexcept
 {
-    if (!awaits_confirmation (episode, queue))
-        return std::nullopt;
     using status_t = serial_execution_queue_t::execution_status_t;
-    if (episode->discarded.load (std::memory_order_acquire))
-        return status_t::ownership_lost;
-    if (episode->owner->stop.load (std::memory_order_acquire))
-        return status_t::stopped;
+    const auto &episode = lease.outage;
+    const auto confirmed_at = queue.execution_confirmed_at ();
+    const bool steady = !queue.in_execution_transition ();
+    // The last transition to end discards the object. Until then it only stays closed.
+    const auto ended = steady ? status_t::ownership_lost : status_t::stopped;
+    if (discarded_by_outage (lease, queue))
+        return ended;
     // The clock precedes T; see renew_cutoff.
     const auto at = now ();
-    if (at >= episode->cutoff.load ())
-        return status_t::ownership_lost;
-    // §5.1: a successful lease closes the objects until each is confirmed, but only those whose
-    // outage outlasted an admission deadline.
-    return queue.execution_confirmation_precedes (
-             std::min (episode->closed_before.load (), episode->confirm_before.load ()))
-             ? status_t::stopped
-             : status_t::allowed;
+    if (episode && confirmed_at && *confirmed_at < episode->observed_at.load ()) {
+        if (episode->owner->stop.load (std::memory_order_acquire))
+            return status_t::stopped;
+        if (at >= episode->cutoff.load ())
+            return ended;
+        // §5.1: a successful lease closes the objects until each is confirmed, but only those whose
+        // outage outlasted an admission deadline.
+        if (*confirmed_at
+            < std::min (episode->closed_before.load (), episode->confirm_before.load ()))
+            return status_t::stopped;
+        if (steady)
+            return status_t::allowed;
+    }
+    return owner_lease_usable (lease, at) ? status_t::allowed : status_t::stopped;
 }
 
 serial_execution_queue_t::execution_status_t location_runtime_t::ended_owner_admission (
@@ -1063,6 +1075,22 @@ void location_runtime_t::schedule_owner_deadlines (
       });
 }
 
+task_t<void> location_runtime_t::discard_ended_executions (
+  std::vector<execution_observer_t> observers,
+  std::optional<std::chrono::steady_clock::time_point> outage_observed_at)
+{
+    // Discard registers authority cleanup on the lease lane.
+    // Invoke it after leaving that lane, including inline completions.
+    std::vector<task_t<void>> discards;
+    for (const auto &observer : observers)
+        discards.push_back (
+          observer.discard ([outage_observed_at] (const serial_execution_queue_t &queue) {
+              return ended_owner_admission (outage_observed_at, queue);
+          }));
+    for (auto &discard : discards)
+        co_await discard;
+}
+
 void location_runtime_t::observe_store_outage_on_lane (
   std::chrono::steady_clock::time_point observed_at)
 {
@@ -1116,6 +1144,27 @@ void location_runtime_t::observe_store_outage_on_lane (
                 else if (!owner->stop.load (std::memory_order_acquire))
                     lane->run_sync (std::move (submit));
             });
+        // Recovery ends the outage. T ends it here if a lease has succeeded but some object still
+        // awaits its confirmation.
+        auto terminal = episode->terminal.task ();
+        detail::observe_task_terminal (
+          terminal, [lane = _lane, owner_lease = _owner_lease, gate = _execution_gate,
+                     observers = _execution_discard_requests, now = _lease_now,
+                     weak = std::weak_ptr{episode}] (const auto &) {
+              (void) lane->try_post ([owner_lease, gate, observers, now, weak] {
+                  const auto episode = weak.lock ();
+                  if (episode && !episode->owner->stop.load (std::memory_order_acquire)
+                      && episode->discarded.load (std::memory_order_acquire)
+                      && episode->confirm_before.load () >= episode->observed_at.load ())
+                      update_owner_lease_on_lane (
+                        owner_lease, gate, now,
+                        [&] (auto &lease) {
+                            if (lease.outage == episode && lease.token)
+                                lease.outage.reset ();
+                        },
+                        observers);
+              });
+          });
         lease.outage = episode;
         episode->latch (observed_at);
     });
@@ -1147,7 +1196,8 @@ bool location_runtime_t::observe_successful_lease_on_lane (
             return false;
     }
     // Closing the objects here, in the step that accepts the lease, leaves no time in which an
-    // object runs under a new token with the record of the old one.
+    // object starts new work under a new token with the record of the old one. An object in
+    // transition closes as well.
     if (episode)
         episode->confirm_before.store (episode->observed_at.load ());
     if (!lease.last_successful_lease || started_at >= lease.last_successful_lease->started_at)
@@ -1292,6 +1342,7 @@ location_runtime_t::confirm_same_token (location_runtime_t *runtime,
 task_t<serial_execution_queue_t::execution_operation_t> location_runtime_t::recover_execution (
   location_runtime_t *runtime,
   std::shared_ptr<state_lane_t> lane,
+  std::shared_ptr<std::shared_ptr<const owner_lease_snapshot_t>> owner_lease,
   std::shared_ptr<store_outage_t> episode,
   std::shared_ptr<std::function<std::chrono::steady_clock::time_point ()>> now,
   authority_key_t key,
@@ -1334,7 +1385,7 @@ task_t<serial_execution_queue_t::execution_operation_t> location_runtime_t::reco
         : confirm_same_token (runtime, lane, episode, std::move (key), fence, std::move (record)));
     const auto confirm = [weak = std::weak_ptr{completion}, episode = std::weak_ptr{episode}, now,
                           read = std::weak_ptr{read}, publication = std::weak_ptr{publication},
-                          token, started] {
+                          owner_lease, token, started] {
         auto active = weak.lock ();
         const auto current_episode = episode.lock ();
         const auto current_read = read.lock ();
@@ -1349,6 +1400,14 @@ task_t<serial_execution_queue_t::execution_operation_t> location_runtime_t::reco
         if (current_episode->latch (observed_at)) {
             active->complete (
               result_t<operation_t>::success ({status_t::ownership_lost, observed_at}));
+            return;
+        }
+        const auto lease =
+          std::atomic_load_explicit (owner_lease.get (), std::memory_order_acquire);
+        if (!lease->token || lease->token->lease_generation != token.lease_generation) {
+            // The host has given up the token of this confirmation. The next token needs its own.
+            active->complete (result_t<operation_t>::failure (framework_error_kind_t::unavailable,
+                                                              "Owner lease ended during recovery"));
             return;
         }
         std::optional<result_t<bool>> published;
@@ -1434,9 +1493,9 @@ task_t<void> location_runtime_t::finish_execution_recovery (
 {
     const auto result = co_await await_result (detail::project_task_terminal<void> (
       *recovery, [] (const result_t<void> &result) { return result; }));
-    // An unconfirmed read retains the original T until a later pass succeeds or T fires.
+    // An unconfirmed object keeps the outage until a later pass succeeds or T passes.
     if (!result)
-        co_await episode->terminal.task ();
+        co_return;
     auto completed = std::make_shared<task_completion_source_t<void>> ();
     auto posted = lane->try_post (
       [owner_lease, gate, observers, episode, token, now, recovery, completed] {

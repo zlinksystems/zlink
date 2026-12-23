@@ -382,8 +382,10 @@ class stateful_object_runtime_t
                                                   const runtime::serial_execution_queue_t &)>;
     void configure_location_owner (execution_ended_t execution_ended,
                                    std::function<void ()> discard_lost);
-    // The node lane ended a transition of an object that stays on this host.
-    task_t<void> settle_execution (object_ref_t object);
+    // The node lane ended a transition of an object that stays on this host. Its queue leaves the
+    // transition here, after the judgement.
+    task_t<void> settle_execution (object_ref_t object,
+                                   std::shared_ptr<runtime::serial_execution_queue_t> queue);
     // Remembers the record that this host wrote for the object, which makes the object Ready.
     task_t<void> confirm_location_ready (object_ref_t object,
                                          std::optional<authority_snapshot_t> snapshot,
@@ -674,13 +676,18 @@ class stateful_object_runtime_t
         protocol::request_source_fence_t source_fence;
     };
 
-    // Publishes whether this lane has the object in a transition. state_on_lane decides it.
-    void track_transition_on_lane (const object_record_t &object) const;
-    // Every place where an object can run on this host again ends here. A steady object whose
-    // ownership ended meanwhile is closed; otherwise its Ready proof counts again. Returns whether
-    // the object lost its ownership and still needs its local cleanup.
+    // Publishes that this lane has the object in a transition, which state_on_lane decides.
+    void begin_transition_on_lane (const object_record_t &object) const;
+    // Every transition of an object that stays on this host ends here. The last one to end judges
+    // the object before its queue leaves the transition: an object whose ownership ended meanwhile
+    // is closed. Returns whether it lost its ownership and still needs its local cleanup.
     bool settle_on_lane (const object_record_t &object);
     void discard_lost_on_lane (bool lost) const;
+    // Whether the current owner lease still has to confirm the object.
+    static bool awaits_recovery (const object_record_t &object,
+                                 const runtime::serial_execution_queue_t &gate,
+                                 std::chrono::steady_clock::time_point confirm_before,
+                                 std::int64_t lease_generation);
 
     std::optional<retained_relocation_source_t>
     retained_relocation_source_on_lane (const object_record_t &object) const;

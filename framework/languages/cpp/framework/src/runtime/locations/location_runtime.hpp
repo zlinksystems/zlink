@@ -101,8 +101,8 @@ class location_runtime_t
         // It is the first failure of the Store. It moves when a renewal of this outage's token is
         // followed by another failure, and when the host gives up that token.
         std::atomic<std::chrono::steady_clock::time_point> observed_at;
-        // The value of observed_at that a later lease can confirm. Below observed_at, the Store has
-        // not answered since.
+        // The value of observed_at that a successful lease has reached. Below observed_at, no lease
+        // has succeeded since that value was set.
         std::atomic<std::chrono::steady_clock::time_point> confirm_before{
           std::chrono::steady_clock::time_point::min ()};
         // T. Only a renewal of this outage's token moves it.
@@ -172,7 +172,8 @@ class location_runtime_t
         std::shared_ptr<store_outage_t> outage;
         // Keep the slow admission path until the local cleanup of each discarded outage ends.
         std::vector<std::weak_ptr<store_outage_t>> discarded_outages;
-        // The last T that passed ended every object confirmed before this time.
+        // Every object confirmed before this time has ended: T passed for it, or its token ended
+        // outside an outage.
         std::optional<std::chrono::steady_clock::time_point> discarded_before;
         std::shared_ptr<owner_deadlines_t> deadlines = std::make_shared<owner_deadlines_t> ();
         bool healthy = false;
@@ -429,9 +430,9 @@ class location_runtime_t
         };
     }
 
-    // Whether an object that is steady again must end: its record names an owner token that this
-    // host no longer holds, or T passed during its transition. A host that stops gives up its
-    // token itself, and its objects end with the host.
+    // Whether an object whose last transition ends must end as well: its record names an owner
+    // token that this host no longer holds, or T passed during the transition. A host that stops
+    // gives up its token itself, and its objects end with the host.
     auto execution_ended () const
     {
         return [lease = _owner_lease, heartbeat = std::atomic_load (&_heartbeat_state)] (
@@ -673,27 +674,33 @@ class location_runtime_t
 
     void record_lease_metric_on_lane (bool failure, double seconds = 0) const;
 
-    // A steady object that has no confirmation since the outage began. T applies to it.
+    // A steady object that has no confirmation since the outage began. It is retained until T, and
+    // T discards it.
     static bool awaits_confirmation (const std::shared_ptr<store_outage_t> &episode,
                                      const serial_execution_queue_t &queue) noexcept
     {
         const auto confirmed_at = episode ? queue.execution_confirmed_at () : std::nullopt;
-        return confirmed_at && *confirmed_at < episode->observed_at.load ();
+        return confirmed_at && *confirmed_at < episode->observed_at.load ()
+               && !queue.in_execution_transition ();
     }
 
-    // A steady object that awaited its confirmation when an earlier T passed.
+    // An object that awaited its confirmation when T passed, or when the token ended outside an
+    // outage.
     static bool discarded_by_outage (const owner_lease_snapshot_t &lease,
                                      const serial_execution_queue_t &queue) noexcept
     {
         const auto confirmed_at = queue.execution_confirmed_at ();
-        return confirmed_at && lease.discarded_before && *confirmed_at < *lease.discarded_before;
+        return confirmed_at
+               && ((lease.discarded_before && *confirmed_at < *lease.discarded_before)
+                   || (lease.outage && lease.outage->discarded.load (std::memory_order_acquire)
+                       && *confirmed_at < lease.outage->observed_at.load ()));
     }
 
-    // Location runtime §5.1: this decision only supplies the retention exception;
-    // all existing admission and lifecycle rules still run in the execution gate.
-    static std::optional<serial_execution_queue_t::execution_status_t>
-    retained_execution_admission (
-      const std::shared_ptr<store_outage_t> &episode,
+    // Location runtime §5.1: the one decision on new application work outside the open gate. An
+    // object in transition is neither retained nor discarded, but it does not open before its
+    // confirmation. All existing lifecycle rules still run in the execution gate.
+    static serial_execution_queue_t::execution_status_t execution_decision (
+      const owner_lease_snapshot_t &lease,
       const serial_execution_queue_t &queue,
       const std::function<std::chrono::steady_clock::time_point ()> &now) noexcept;
 
@@ -747,7 +754,9 @@ class location_runtime_t
         if (previous->outage && previous->outage != lease.outage
             && previous->outage->discarded.load (std::memory_order_acquire)) {
             lease.discarded_outages.emplace_back (previous->outage);
-            lease.discarded_before = previous->outage->observed_at.load ();
+            lease.discarded_before = std::max (
+              lease.discarded_before.value_or (std::chrono::steady_clock::time_point::min ()),
+              previous->outage->observed_at.load ());
         }
         previous->deadlines->cancel ();
         const auto at = (*now) ();
@@ -784,6 +793,19 @@ class location_runtime_t
             lease.admission_deadline.reset ();
         });
     }
+
+    // The token ended outside an outage, or in one that T has discarded. No object keeps it.
+    void discard_confirmed_objects_on_lane () const
+    {
+        update_owner_lease_on_lane ([at = (*_lease_now) ()] (auto &lease) {
+            lease.discarded_before = std::max (lease.discarded_before.value_or (at), at);
+        });
+    }
+
+    // Closes the objects that end with the owner token, and waits until each owner has done so.
+    static task_t<void> discard_ended_executions (
+      std::vector<execution_observer_t> observers,
+      std::optional<std::chrono::steady_clock::time_point> outage_observed_at);
 
     void observe_store_outage_on_lane (std::chrono::steady_clock::time_point observed_at);
 
@@ -926,6 +948,7 @@ class location_runtime_t
     static task_t<serial_execution_queue_t::execution_operation_t>
     recover_execution (location_runtime_t *runtime,
                        std::shared_ptr<state_lane_t> lane,
+                       std::shared_ptr<std::shared_ptr<const owner_lease_snapshot_t>> owner_lease,
                        std::shared_ptr<store_outage_t> episode,
                        std::shared_ptr<std::function<std::chrono::steady_clock::time_point ()>> now,
                        authority_key_t key,

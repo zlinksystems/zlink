@@ -9,6 +9,7 @@
 #include "../support/manual_deadlines.hpp"
 #include "../support/allocation_counter.hpp"
 #include "../support/manual_internal_scheduler.hpp"
+#include "../support/stateful_object_lane_test_access.hpp"
 
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
@@ -532,6 +533,8 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         ASSERT_TRUE (scheduler->run_until (close_terminal, auto_connect_wait));
         EXPECT_FALSE (close_terminal.result ().value ());
         owner.end_relocation_readiness ({});
+        // The object lane ends the transition after its judgement.
+        native->objects ().execution_gate ({}).result ().value ();
         lease_access::heartbeat (runtime, clock_now.load ());
         ASSERT_TRUE (runtime.owner_lease_usable ());
 
@@ -545,6 +548,108 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         scheduler->run_all ();
         EXPECT_EQ (1, calls);
         ASSERT_TRUE (close_executor (executor));
+        context->node.reset ();
+        node->spot_contexts_by_id.clear ();
+        return;
+    }
+    if (loss == -64) {
+        context->lifecycle_domain = detail::spot_lifecycle_domain_t::user ();
+        context->relocation_coordination_mode =
+          spot_relocation_coordination_mode_t::application_signaled;
+        runtime
+          .on_execution_discard (
+            [] (auto) {}, {},
+            [native] (location_runtime_t::execution_recovery_t recover, monotonic_time observed) {
+                return stateful::stateful_object_runtime_t::recover_location_execution (
+                  {native, &native->objects ()}, std::move (recover), observed);
+            })
+          .result ()
+          .value ();
+        auto executor = context->ensure_spot_serial_executor ();
+        auto spot = executor->spot_queue ();
+        auto timer = executor->timer_queue ("readiness-timer");
+        scheduler->run_all ();
+        advance (5s);
+        lease_access::communication_failure (runtime);
+        const auto episode = lease_access::snapshot (runtime)->outage;
+        move_to (*lease_access::snapshot (runtime)->admission_deadline);
+        // The renewed lease cannot read the Spot yet.
+        memory.failed_authority = spot_authority_key ("registered-spot").value;
+        provider.failed_authority = std::string ("authority\0spot\0registered-spot", 30);
+        lease_access::heartbeat (runtime, clock_now.load ());
+        ASSERT_TRUE (confirmations_settled (runtime, *native, {spot}));
+        ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+        int calls = 0, ticks = 0;
+        EXPECT_FALSE (spot->try_post ("closed", [&] { ++calls; }));
+        owner.begin_relocation_readiness ();
+        EXPECT_FALSE (spot->try_post ("closed-in-preparation", [&] { ++calls; }));
+        EXPECT_FALSE (timer->try_post ("tick-in-preparation", [&] { ++ticks; }));
+        scheduler->run_all ();
+        EXPECT_EQ (0, calls);
+        EXPECT_EQ (0, ticks);
+        memory.failed_authority.clear ();
+        provider.failed_authority.clear ();
+        advance (options.owner_lease_renew_interval);
+        lease_access::heartbeat (runtime, clock_now.load ());
+        ASSERT_TRUE (confirmations_settled (runtime, *native, {spot}));
+        ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+        // The application can now run the message with which it lets the Spot move.
+        EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
+        EXPECT_TRUE (spot->try_post ("confirmed-in-preparation", [&] { ++calls; }));
+        EXPECT_TRUE (timer->try_post ("tick-after-confirmation", [&] { ++ticks; }));
+        scheduler->run_all ();
+        EXPECT_EQ (1, calls);
+        EXPECT_EQ (1, ticks);
+        owner.end_relocation_readiness ({});
+        ASSERT_TRUE (close_executor (executor));
+        context->node.reset ();
+        node->spot_contexts_by_id.clear ();
+        return;
+    }
+    if (loss == -65) {
+        int discards = 0;
+        native->objects ().configure_location_owner (runtime.execution_ended (),
+                                                     [&] { ++discards; });
+        auto executor = context->ensure_spot_serial_executor ();
+        auto spot = executor->spot_queue ();
+        scheduler->run_all ();
+        auto closing = std::make_shared<task_completion_source_t<host::spot_close_commit_t>> ();
+        auto finished = std::make_shared<task_completion_source_t<bool>> ();
+        context->request_close (
+          [closing] { return closing->task (); },
+          [finished] (result_t<bool> result) { finished->complete (std::move (result)); });
+        scheduler->run_all ();
+        ASSERT_NE (0u, context->close_reservation);
+        // T passes while the Close waits, and renewals of the same token end that outage.
+        advance (5s);
+        lease_access::communication_failure (runtime);
+        move_to (lease_access::snapshot (runtime)->outage->cutoff.load ());
+        detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+        for (int renewal = 0; renewal != 2; ++renewal) {
+            advance (1ms);
+            lease_access::heartbeat (runtime, clock_now.load ());
+            ASSERT_FALSE (lease_access::snapshot (runtime)->outage);
+        }
+        ASSERT_TRUE (runtime.owner_lease_usable ());
+        // The Close ends without closing the Spot while the object lane is busy.
+        auto release =
+          stateful::stateful_object_runtime_test_access_t::hold_lane (native->objects ());
+        closing->complete (result_t<host::spot_close_commit_t>::success ({}));
+        auto close_terminal = finished->task ();
+        const bool ended = scheduler->run_until (close_terminal, auto_connect_wait);
+        int calls = 0;
+        EXPECT_FALSE (spot->try_post ("before-the-judgement", [&] { ++calls; }));
+        scheduler->run_all ();
+        release.set_value ();
+        ASSERT_TRUE (ended);
+        EXPECT_FALSE (close_terminal.result ().value ());
+        native->objects ().execution_gate ({}).result ().value ();
+        EXPECT_EQ (1, discards);
+        EXPECT_FALSE (spot->try_post ("after-the-judgement", [&] { ++calls; }));
+        scheduler->run_all ();
+        EXPECT_EQ (0, calls);
+        ASSERT_TRUE (close_executor (executor));
+        native->objects ().configure_location_owner ({}, {});
         context->node.reset ();
         node->spot_contexts_by_id.clear ();
         return;
@@ -1890,7 +1995,8 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
     // Neither a transition nor a later write gives the discarded object a new Ready time.
     early->begin_execution_transition (serial_execution_queue_t::execution_lane_t::node);
     early->confirm_execution_ready (clock_now.load ());
-    (void) early->end_execution_transition (serial_execution_queue_t::execution_lane_t::node);
+    (void) early->settle_execution_transition ();
+    early->end_execution_transition (serial_execution_queue_t::execution_lane_t::node);
     ASSERT_TRUE (early->try_post ("recovered-new-claim", [&] { ++early_calls; }));
     scheduler->run_all ();
     EXPECT_EQ (1, early_calls);

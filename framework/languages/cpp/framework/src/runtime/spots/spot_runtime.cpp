@@ -1542,17 +1542,22 @@ void spot_context_state_t::track_execution_transition_core () noexcept
             serial_queue->begin_execution_transition (lane_t::node);
             return;
         }
-        const auto native = node ? node->native_node.lock () : nullptr;
-        if (!serial_queue->end_execution_transition (lane_t::node) || !native)
+        if (!serial_queue->settle_execution_transition ())
             return;
+        const auto native = node ? node->native_node.lock () : nullptr;
+        if (!native) {
+            serial_queue->end_execution_transition (lane_t::node);
+            return;
+        }
         native->objects ().settle_execution (
           {is_instance_spot () ? runtime::stateful::object_kind_t::instance_spot
                                : runtime::stateful::object_kind_t::user_spot,
            std::string (spot_id), object_generation, authority_owner_generation, mesh_name,
-           std::string (node_rid.value ())});
+           std::string (node_rid.value ())},
+          serial_queue);
     }
     catch (...) {
-        // The Spot is steady, but nothing has checked whether its ownership ended meanwhile.
+        // The queue stays in its transition, so an object that awaits a confirmation stays closed.
         report_spot_close_diagnostic (node, std::string (spot_id), "location_execution_not_settled",
                                       std::current_exception ());
     }

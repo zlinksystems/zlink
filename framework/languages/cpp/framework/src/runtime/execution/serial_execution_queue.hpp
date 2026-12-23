@@ -280,41 +280,49 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     void set_execution_policy (execution_admission_t policy);
     using execution_operation_t =
       std::pair<execution_status_t, std::chrono::steady_clock::time_point>;
-    // Starts the recovery confirmation of a steady object under one owner lease. The result ends
-    // after this queue has applied it; there is none while the object is in transition.
+    // Starts the recovery confirmation of an object under one owner lease. The result ends after
+    // this queue has applied it. There is none if a transition has begun or ended since the caller
+    // read in_transition.
     std::optional<task_t<execution_operation_t>>
     set_execution_operation (task_t<execution_operation_t> operation,
-                             std::int64_t lease_generation);
+                             std::int64_t lease_generation,
+                             bool in_transition = false);
     void execution_operation_changed ();
     // The confirmation in flight, or only the one that the given owner lease started.
     std::optional<task_t<execution_operation_t>>
     pending_execution_operation (std::optional<std::int64_t> lease_generation = std::nullopt) const;
     // A successful CAS made the object Ready. An object that is Ready already keeps its times.
     void confirm_execution_ready (std::chrono::steady_clock::time_point at);
-    // Each owner lane publishes whether the object is in one of its transitions. The Ready proof
-    // stays in place and counts again when neither lane has one.
+    // Each owner lane publishes whether the object is in one of its transitions. Until the last one
+    // ends, nothing judges the object, but it stays closed if it awaits a confirmation. A handler
+    // that has already started can still finish, because the transition can wait for it.
     enum class execution_lane_t : std::uint8_t
     {
         node = 1,
         object = 2
     };
     void begin_execution_transition (execution_lane_t lane);
-    // Returns whether the lane had a transition.
-    bool end_execution_transition (execution_lane_t lane);
+    // The node lane ended its transition. The object stays in transition until the object lane has
+    // judged it. Returns whether the node lane had one.
+    bool settle_execution_transition ();
+    // Runs on the object lane after that judgement. The object lane also ends its own transition.
+    void end_execution_transition (execution_lane_t lane);
+    bool in_execution_transition () const;
+    bool in_execution_transition (execution_lane_t lane) const;
     // The object continues in this queue, so its Ready proof leaves the source queue.
     void adopt_execution_ready (serial_execution_queue_t &source);
     // A new object starts in this queue on the given lane. It inherits nothing from an earlier one.
     void forget_execution_ready (execution_lane_t lane);
-    // When the object became Ready, and when its authority was last confirmed. Neither is known
-    // while the object is in transition.
+    // When a steady object became Ready. There is none while the object is in transition.
     std::optional<std::chrono::steady_clock::time_point> execution_ready_at () const;
+    // When the authority of the object, also of one in transition, was last confirmed.
     std::optional<std::chrono::steady_clock::time_point> execution_confirmed_at () const;
-    // Whether an object, also one in transition, has no confirmation since the given time.
-    bool execution_confirmation_precedes (std::chrono::steady_clock::time_point at) const;
     execution_status_t execution_status () const;
     bool fence_execution ();
     bool execution_allowed () const;
+    // Whether new application work waits, and whether a started handler waits as well.
     bool execution_paused () const;
+    bool execution_resume_paused () const;
     // Installs the SpotWide owner before an Actor mailbox accepts work.
     void attach_spot_gate (std::shared_ptr<serial_execution_queue_t> gate);
 
@@ -553,14 +561,16 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
         std::mutex ready_mutex;
         std::atomic<std::chrono::steady_clock::rep> ready_at{unready};
         std::atomic<std::chrono::steady_clock::rep> confirmed_at{unready};
-        // One execution_lane_t bit for each lane that has the object in transition.
+        // One execution_lane_t bit for each lane that has the object in transition. The settling
+        // bit takes over from the node bit, so a judgement never ends a later node transition.
+        static constexpr std::uint8_t settling = 4;
         std::atomic<std::uint8_t> transitions{0};
 
-        std::optional<std::chrono::steady_clock::time_point>
-        steady_time (const std::atomic<std::chrono::steady_clock::rep> &time) const
+        static std::optional<std::chrono::steady_clock::time_point>
+        known_time (const std::atomic<std::chrono::steady_clock::rep> &time)
         {
             const auto at = time.load (std::memory_order_acquire);
-            if (at == unready || transitions.load (std::memory_order_acquire) != 0)
+            if (at == unready)
                 return std::nullopt;
             return std::chrono::steady_clock::time_point{std::chrono::steady_clock::duration{at}};
         }

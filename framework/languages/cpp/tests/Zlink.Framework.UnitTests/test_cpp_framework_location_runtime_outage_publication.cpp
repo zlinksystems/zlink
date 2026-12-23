@@ -285,7 +285,8 @@ static serial_execution_queue_t::execution_admission_t
 closed_until_confirmed (const monotonic_time &confirm_before)
 {
     return [&confirm_before] (const serial_execution_queue_t &queue) {
-        return queue.execution_confirmation_precedes (confirm_before)
+        const auto confirmed_at = queue.execution_confirmed_at ();
+        return confirmed_at && *confirmed_at < confirm_before
                  ? serial_execution_queue_t::execution_status_t::stopped
                  : serial_execution_queue_t::execution_status_t::allowed;
     };
@@ -305,24 +306,41 @@ TEST (ZLinkFrameworkLocationRuntime, ReadyTimeCountsAgainAfterTheLastTransition)
     gate->begin_execution_transition (lane_t::node);
     gate->begin_execution_transition (lane_t::object);
     EXPECT_FALSE (gate->execution_ready_at ());
-    EXPECT_TRUE (gate->end_execution_transition (lane_t::node));
-    EXPECT_FALSE (gate->end_execution_transition (lane_t::node));
+    EXPECT_EQ (at, gate->execution_confirmed_at ());
+    // The node lane hands its transition over to the judgement on the object lane.
+    EXPECT_TRUE (gate->settle_execution_transition ());
+    EXPECT_FALSE (gate->settle_execution_transition ());
+    EXPECT_FALSE (gate->in_execution_transition (lane_t::node));
+    gate->end_execution_transition (lane_t::node);
     EXPECT_FALSE (gate->execution_ready_at ()) << "the other lane still has a transition";
-    EXPECT_TRUE (gate->end_execution_transition (lane_t::object));
+    gate->end_execution_transition (lane_t::object);
     EXPECT_EQ (at, gate->execution_ready_at ());
 
-    // A transition drops the confirmation in flight, and refuses a new one.
-    task_completion_source_t<operation_t> pending;
+    // A judgement does not end a transition that the node lane began after it asked for one.
+    gate->begin_execution_transition (lane_t::node);
+    EXPECT_TRUE (gate->settle_execution_transition ());
+    gate->begin_execution_transition (lane_t::node);
+    gate->end_execution_transition (lane_t::object);
+    EXPECT_TRUE (gate->in_execution_transition (lane_t::node));
+    EXPECT_TRUE (gate->settle_execution_transition ());
+    gate->end_execution_transition (lane_t::object);
+    EXPECT_FALSE (gate->in_execution_transition ());
+
+    // A transition drops the confirmation in flight. One that starts in it has to say so.
+    task_completion_source_t<operation_t> pending, inside;
     ASSERT_TRUE (gate->set_execution_operation (pending.task (), 1));
     EXPECT_TRUE (gate->pending_execution_operation (1));
     EXPECT_FALSE (gate->pending_execution_operation (2));
     gate->begin_execution_transition (lane_t::object);
-    EXPECT_FALSE (gate->set_execution_operation (pending.task (), 1));
+    EXPECT_FALSE (gate->pending_execution_operation (1));
     pending.complete (result_t<operation_t>::success ({status_t::ownership_lost, at + 1s}));
+    EXPECT_FALSE (gate->set_execution_operation (inside.task (), 1));
+    ASSERT_TRUE (gate->set_execution_operation (inside.task (), 1, true));
+    inside.complete (result_t<operation_t>::success ({status_t::allowed, at + 1s}));
     scheduler.run_all ();
     gate->end_execution_transition (lane_t::object);
     EXPECT_EQ (status_t::allowed, gate->execution_status ());
-    EXPECT_TRUE (gate->execution_confirmation_precedes (at + 1s));
+    EXPECT_EQ (at + 1s, gate->execution_confirmed_at ());
 
     // A later write of the same object keeps its time. A new object starts with its own.
     gate->confirm_execution_ready (at + 2s);

@@ -104,7 +104,7 @@ stateful_object_runtime_t::try_seal_relocation_aggregate (
         for (const auto &key : plan.keys) {
             auto &object = _objects.find (key)->second;
             object.barrier_generation = plan.token;
-            track_transition_on_lane (object);
+            begin_transition_on_lane (object);
         }
         plan.capture = _relocation_state_capture;
         plan.cut = _relocation_cut;
@@ -441,6 +441,10 @@ void stateful_object_runtime_t::finalize_relocation_source_on_lane (relocation_s
         }
         object.membership.clear ();
         object.timers.clear ();
+        // The target owns the object. This host only forwards for it, and confirms nothing.
+        if (const auto gate = object.execution_gate.lock ())
+            gate->forget_execution_ready (
+              runtime::serial_execution_queue_t::execution_lane_t::object);
     }
     seal.ingress_phase = relocation_ingress_phase_t::follow_only;
     seal.frozen.clear ();

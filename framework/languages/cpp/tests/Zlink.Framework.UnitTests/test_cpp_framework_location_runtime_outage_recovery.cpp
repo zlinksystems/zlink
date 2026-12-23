@@ -8,6 +8,7 @@
 #include "../support/allocation_counter.hpp"
 #include "../support/manual_internal_scheduler.hpp"
 #include "../support/spot_authority_fixture.hpp"
+#include "../support/stateful_object_lane_test_access.hpp"
 
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/locations/authority_aggregate_relocation.hpp"
@@ -556,7 +557,8 @@ struct recovery_object_t
     bool unconfirmed () const
     {
         const auto outage = lease_access::snapshot (runtime)->outage;
-        return outage && queue->execution_confirmation_precedes (outage->observed_at.load ());
+        const auto confirmed_at = queue->execution_confirmed_at ();
+        return outage && confirmed_at && *confirmed_at < outage->observed_at.load ();
     }
 
     // One new request: its handler runs, or its admission reports why it was refused.
@@ -1742,20 +1744,23 @@ TEST_P (StoreOutageRetention, RecoveryConfirmsAnActorAgainAfterItsRelocationIsCa
         ASSERT_EQ (stateful::stateful_error_t::none, attempt.error);
         confirmation.release ();
         ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
-        // The next renewal still finds the Actor in its relocation.
-        advance (options.owner_lease_renew_interval);
-        lease_access::heartbeat (runtime, clock_now.load ());
-        ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
         EXPECT_EQ (episode, lease_access::snapshot (runtime)->outage);
         if (changed) {
             auto other = actor.payload;
             ++other.current_spot_generation;
             actor.write (authority_put_t{encode_actor_authority_payload (other)});
         }
+        // The next renewal still finds the Actor in its relocation. It reads the record, but a
+        // difference can be a write of the relocation itself.
+        advance (options.owner_lease_renew_interval);
+        lease_access::heartbeat (runtime, clock_now.load ());
+        ASSERT_TRUE (actor.confirmation_settled ());
+        ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+        EXPECT_EQ (changed ? episode : nullptr, lease_access::snapshot (runtime)->outage);
         ASSERT_EQ (
           stateful::stateful_error_t::none,
           actor.objects->abort_relocation_before_cutover (attempt.seal.token).result ().value ());
-        EXPECT_EQ ("ShuttingDown", actor.request ()) << "nothing has confirmed the Actor yet";
+        EXPECT_EQ (changed ? "ShuttingDown" : "accepted", actor.request ());
 
         advance (options.owner_lease_renew_interval);
         lease_access::heartbeat (runtime, clock_now.load ());
@@ -1782,21 +1787,14 @@ TEST_P (StoreOutageRetention, ExpiryOfAnEarlierOutageClosesOnlyTheObjectsLeftFro
         advance (5s);
         lease_access::communication_failure (runtime);
         const auto episode = lease_access::snapshot (runtime)->outage;
-        // The admission deadline passes in the first outage. Its renewal confirms the Spot, but the
-        // Actor is in a move that is then cancelled.
+        // The admission deadline passes in the first outage. Neither renewal can read the Actor.
         move_to (*lease_access::snapshot (runtime)->admission_deadline);
-        const stateful::object_ref_t elsewhere{
-          stateful::object_kind_t::user_spot, "elsewhere", 1, 1, "recovery-mesh", "another-node"};
-        const auto [error, move] =
-          left.objects->begin_remote_membership_move_async (left.object, elsewhere)
-            .result ()
-            .value ();
-        ASSERT_EQ (stateful::stateful_error_t::none, error);
+        memory.failed_authority = left.key.value;
+        provider.failed_authority = std::string ("authority\0actor\0", 16) + left.id;
         lease_access::heartbeat (runtime, clock_now.load ());
         ASSERT_TRUE (confirmed.confirmation_settled ());
+        ASSERT_TRUE (left.confirmation_settled ());
         ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
-        ASSERT_EQ (stateful::stateful_error_t::none,
-                   left.objects->abort_membership_move_async (move).result ().value ());
 
         advance (1s);
         lease_access::communication_failure (runtime);
@@ -1808,9 +1806,7 @@ TEST_P (StoreOutageRetention, ExpiryOfAnEarlierOutageClosesOnlyTheObjectsLeftFro
         EXPECT_EQ ("accepted", confirmed.request ());
         EXPECT_EQ ("ShuttingDown", left.request ());
 
-        // The second renewal has to confirm both. The Actor cannot be read this time.
-        memory.failed_authority = left.key.value;
-        provider.failed_authority = std::string ("authority\0actor\0", 16) + left.id;
+        // The second renewal has to confirm both.
         held_confirmation_t confirmation (memory, provider, GetParam (), confirmed);
         lease_access::heartbeat (runtime, clock_now.load ());
         ASSERT_TRUE (confirmation.entered ());
@@ -1842,7 +1838,9 @@ TEST_P (StoreOutageRetention, OutageThatWaitsForOneObjectDoesNotStopTheHost)
     location_runtime_t runtime (store (), options, "waiting-outage");
     lease_access::clock (runtime, [&] { return clock_now.load (); });
     claim (runtime);
-    recovery_object_t moving (store (), runtime, "waiting-outage", clock_now.load ());
+    recovery_object_t unread (store (), runtime, "waiting-outage", clock_now.load ());
+    memory.failed_authority = unread.key.value;
+    provider.failed_authority = std::string ("authority\0actor\0", 16) + unread.id;
     test::manual_internal_scheduler_t scheduler;
     // Entry Spot and timer queues have no Location record, so only the lease admits their work.
     auto other = std::make_shared<serial_execution_queue_t> (scheduler);
@@ -1854,9 +1852,6 @@ TEST_P (StoreOutageRetention, OutageThatWaitsForOneObjectDoesNotStopTheHost)
       .value ();
     int descriptor_retries = 0;
     runtime.set_descriptor_renewal ([&] { ++descriptor_retries; }).result ().value ();
-    const auto attempt =
-      moving.objects->try_seal_relocation_aggregate ({moving.object}).result ().value ();
-    ASSERT_EQ (stateful::stateful_error_t::none, attempt.error);
     scheduler.run_all ();
     advance (5s);
     lease_access::communication_failure (runtime);
@@ -1870,17 +1865,191 @@ TEST_P (StoreOutageRetention, OutageThatWaitsForOneObjectDoesNotStopTheHost)
 
     lease_access::heartbeat (runtime, clock_now.load ());
     ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
-    EXPECT_EQ (episode, lease_access::snapshot (runtime)->outage) << "the relocation goes on";
+    EXPECT_EQ (episode, lease_access::snapshot (runtime)->outage) << "one object is unconfirmed";
     scheduler.run_all ();
     EXPECT_EQ (1, calls) << "the renewed lease resumes the stopped work";
     EXPECT_EQ (1, descriptor_retries);
+    memory.failed_authority.clear ();
+    provider.failed_authority.clear ();
     other->cancel_pending ();
     scheduler.run_all ();
+}
+
+TEST_P (StoreOutageRetention, ClosedSpotStaysClosedInATransitionUntilItIsConfirmed)
+{
+    options.store_outage_retention = true;
+    for (const bool new_token : {false, true}) {
+        SCOPED_TRACE (::testing::Message () << "new_token=" << new_token);
+        const auto id = "closed-in-transition-" + std::to_string (new_token);
+        location_runtime_t runtime (store (), options, id);
+        lease_access::clock (runtime, [&] { return clock_now.load (); });
+        claim (runtime);
+        recovery_object_t room (store (), runtime, id, clock_now.load (),
+                                placement_object_kind_t::user_spot);
+        int discards = 0;
+        room.objects->configure_location_owner (runtime.execution_ended (), [&] { ++discards; });
+        // A Spot timer takes the decision of its Spot.
+        auto timer = std::make_shared<serial_execution_queue_t> (room.scheduler);
+        timer->set_execution_policy (
+          [spot = room.queue] (const auto &) { return spot->execution_status (); });
+        int ticks = 0;
+        advance (5s);
+        lease_access::communication_failure (runtime);
+        const auto episode = lease_access::snapshot (runtime)->outage;
+        std::optional<location_owner_token_t> token;
+        if (new_token) {
+            // The transition began before the host got its new token.
+            room.queue->begin_execution_transition (
+              serial_execution_queue_t::execution_lane_t::node);
+            token = claim_after_expiry (store (), runtime, clock_now);
+        } else {
+            // The renewal cannot read the Spot, so it is closed when the transition begins.
+            move_to (*lease_access::snapshot (runtime)->admission_deadline);
+            memory.failed_authority = room.key.value;
+            provider.failed_authority = std::string ("authority\0spot\0", 15) + room.id;
+            lease_access::heartbeat (runtime, clock_now.load ());
+            ASSERT_TRUE (room.confirmation_settled ());
+            EXPECT_EQ ("ShuttingDown", room.request ());
+            room.queue->begin_execution_transition (
+              serial_execution_queue_t::execution_lane_t::node);
+        }
+        ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+        ASSERT_EQ (episode, lease_access::snapshot (runtime)->outage);
+        EXPECT_EQ ("ShuttingDown", room.request ()) << "a transition does not open the Spot";
+        EXPECT_FALSE (timer->try_post ("tick", [&] { ++ticks; }));
+
+        if (new_token) {
+            // T passes in the transition. The Spot stays closed until its end discards it.
+            move_to (episode->cutoff.load ());
+            detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+            ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+            EXPECT_FALSE (lease_access::snapshot (runtime)->outage) << "T ends the outage";
+            EXPECT_EQ ("ShuttingDown", room.request ());
+            EXPECT_EQ (0, discards);
+        } else {
+            // An application needs new work to report that its Spot can move, so a renewal of the
+            // same token confirms the Spot inside the transition.
+            memory.failed_authority.clear ();
+            provider.failed_authority.clear ();
+            advance (options.owner_lease_renew_interval);
+            lease_access::heartbeat (runtime, clock_now.load ());
+            ASSERT_TRUE (room.confirmation_settled ());
+            ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+            EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
+            EXPECT_EQ ("accepted", room.request ());
+            EXPECT_TRUE (timer->try_post ("tick", [&] { ++ticks; }));
+        }
+        ASSERT_TRUE (room.queue->settle_execution_transition ());
+        room.objects->settle_execution (room.object, room.queue).result ().value ();
+        EXPECT_EQ (new_token ? "refused" : "accepted", room.request ());
+        EXPECT_EQ (new_token ? 1 : 0, discards);
+        if (token)
+            EXPECT_NE (token->lease_generation, room.stored ().owner.lease_generation);
+        timer->cancel_pending ();
+        room.scheduler.run_all ();
+        EXPECT_EQ (new_token ? 0 : 1, ticks);
+    }
+}
+
+TEST_P (StoreOutageRetention, DiscardedObjectStaysClosedBetweenItsTransitionAndTheJudgement)
+{
+    options.store_outage_retention = false;
+    location_runtime_t runtime (store (), options, "judged-before-open");
+    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    claim (runtime);
+    recovery_object_t actor (store (), runtime, "judged-before-open", clock_now.load ());
+    int discards = 0;
+    actor.objects->configure_location_owner (runtime.execution_ended (), [&] { ++discards; });
+    // The node lane has the Actor in a destroy when T passes and the token is renewed.
+    actor.queue->begin_execution_transition (serial_execution_queue_t::execution_lane_t::node);
+    advance (5s);
+    lease_access::communication_failure (runtime);
+    move_to (lease_access::snapshot (runtime)->outage->cutoff.load ());
+    detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+    for (int renewal = 0; renewal != 2; ++renewal) {
+        advance (1ms);
+        lease_access::heartbeat (runtime, clock_now.load ());
+        ASSERT_FALSE (lease_access::snapshot (runtime)->outage);
+    }
+    ASSERT_TRUE (runtime.owner_lease_usable ());
+    EXPECT_EQ ("ShuttingDown", actor.request ()) << "the discard only waits for the destroy";
+    // The destroy fails, and the object lane is busy.
+    auto release = stateful::stateful_object_runtime_test_access_t::hold_lane (*actor.objects);
+    ASSERT_TRUE (actor.queue->settle_execution_transition ());
+    auto settled = actor.objects->settle_execution (actor.object, actor.queue);
+    EXPECT_EQ ("ShuttingDown", actor.request ()) << "nothing has judged the Actor yet";
+    release.set_value ();
+    settled.result ().value ();
+    EXPECT_EQ ("refused", actor.request ());
+    EXPECT_EQ (1, discards);
+}
+
+TEST_P (StoreOutageRetention, OutageDoesNotWaitForACommittedRelocationSource)
+{
+    options.store_outage_retention = true;
+    location_runtime_t runtime (store (), options, "committed-source");
+    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    claim (runtime);
+    recovery_object_t source (store (), runtime, "committed-source", clock_now.load ());
+    const auto attempt =
+      source.objects->try_seal_relocation_aggregate ({source.object}).result ().value ();
+    ASSERT_EQ (stateful::stateful_error_t::none, attempt.error);
+    advance (5s);
+    lease_access::communication_failure (runtime);
+    const auto episode = lease_access::snapshot (runtime)->outage;
+    ASSERT_EQ (stateful::stateful_error_t::none,
+               source.objects->begin_relocation_boundary (attempt.seal.token).first);
+    ASSERT_EQ (stateful::stateful_error_t::none,
+               source.objects->finalize_relocation_cutover (attempt.seal.token).result ().value ());
+    // The target owns the record now. The source keeps its own only to forward messages.
+    auto moved = source.payload;
+    ++moved.current_spot_generation;
+    source.write (authority_put_t{encode_actor_authority_payload (moved)});
+    move_to (*lease_access::snapshot (runtime)->admission_deadline);
+    lease_access::heartbeat (runtime, clock_now.load ());
+    ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+    EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
+    EXPECT_TRUE (source.objects->finalized_relocation_source (source.object.kind, source.object.key,
+                                                              source.object.object_generation));
+}
+
+TEST_P (StoreOutageRetention, LateConfirmationOfTheOldTokenDoesNotCountForTheNewOne)
+{
+    options.store_outage_retention = true;
+    location_runtime_t runtime (store (), options, "late-old-token");
+    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    claim (runtime);
+    recovery_object_t actor (store (), runtime, "late-old-token", clock_now.load ());
+    advance (5s);
+    lease_access::communication_failure (runtime);
+    const auto episode = lease_access::snapshot (runtime)->outage;
+    advance (1s);
+    // The object lane is busy until the host has its new token, so the confirmation of the old
+    // token starts later than the renewal that gave the token up.
+    auto release = stateful::stateful_object_runtime_test_access_t::hold_lane (*actor.objects);
+    lease_access::heartbeat (runtime, clock_now.load ());
+    const auto token = claim_after_expiry (store (), runtime, clock_now);
+    release.set_value ();
+    ASSERT_TRUE (actor.confirmation_settled ());
+    ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+    EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
+    EXPECT_EQ ("accepted", actor.request ());
+    EXPECT_EQ (token.lease_generation, actor.stored ().owner.lease_generation);
 }
 
 TEST_P (StoreOutageRetention, OverlappingRelocationPreparationAndCloseKeepTheSpotRetained)
 {
     registered_owner (true, true, -62);
+}
+
+TEST_P (StoreOutageRetention, RelocationPreparationDoesNotOpenAClosedSpot)
+{
+    registered_owner (true, true, -64);
+}
+
+TEST_P (StoreOutageRetention, CancelledCloseDoesNotOpenADiscardedSpot)
+{
+    registered_owner (true, false, -65);
 }
 
 TEST_P (StoreOutageRetention, NewOwnerTokenReachesAMemberConfirmedBehindItsSpotBoundary)

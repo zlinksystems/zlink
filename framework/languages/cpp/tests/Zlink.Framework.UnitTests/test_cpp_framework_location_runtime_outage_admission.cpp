@@ -550,6 +550,118 @@ TEST_P (StoreOutageRetention, YieldedResumeWaitsThroughTemporaryClosure)
     scheduler.run_all ();
 }
 
+TEST_P (StoreOutageRetention, ClosedQueueInTransitionFinishesOnlyItsStartedHandler)
+{
+    options.store_outage_retention = true;
+    location_runtime_t runtime (store (), options, "resume-in-transition");
+    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    claim (runtime);
+    test::manual_internal_scheduler_t scheduler;
+    auto queue = std::make_shared<serial_execution_queue_t> (
+      scheduler, serial_execution_queue_options_t{}, serial_execution_queue_t::error_handler_t{},
+      serial_lane_policy_t::spot_wide ());
+    queue->set_execution_policy (runtime.execution_policy ());
+    queue->confirm_execution_ready (clock_now.load ());
+    task_completion_source_t<void> confirmation;
+    runtime
+      .on_execution_discard ([] (auto) {}, {},
+                             [&] (location_runtime_t::execution_recovery_t, monotonic_time) {
+                                 return confirmation.task ();
+                             })
+      .result ()
+      .value ();
+    scheduler.run_all ();
+    std::shared_ptr<detail::serial_turn_t> handler;
+    ASSERT_TRUE (queue->try_post_async (
+      "started", [&] (auto) { handler = detail::capture_current_serial_turn (); }));
+    scheduler.run_all ();
+    ASSERT_TRUE (handler);
+    ASSERT_TRUE (handler->release ());
+    scheduler.run_all ();
+    const auto lease = lease_access::snapshot (runtime);
+    advance (5s);
+    lease_access::communication_failure (runtime);
+    const auto episode = lease_access::snapshot (runtime)->outage;
+    move_to (*lease->admission_deadline);
+    detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+    lease_access::accept (runtime, *lease->token, *lease->renewed_at + 30s, *lease->renewed_at,
+                          clock_now.load (), true, episode);
+    // The renewed lease keeps the queue closed until the object is confirmed.
+    int resumes = 0, calls = 0;
+    handler->resume_scheduler () ([&] {
+        ++resumes;
+        handler->finish_handler ([] {}, true);
+    });
+    scheduler.run_all ();
+    EXPECT_EQ (0, resumes);
+    // A Close or a seal that begins now waits for this handler, and nothing else can end it.
+    queue->begin_execution_transition (serial_execution_queue_t::execution_lane_t::object);
+    scheduler.run_all ();
+    EXPECT_EQ (1, resumes);
+    EXPECT_FALSE (queue->try_post ("new-in-transition", [&] { ++calls; }));
+    scheduler.run_all ();
+    EXPECT_EQ (0, calls);
+    confirmation.complete (result_t<void>::success ());
+    queue->cancel_pending ();
+    scheduler.run_all ();
+}
+
+TEST_P (StoreOutageRetention, EndedTokenOpensNoObjectBeforeItsDiscardIsApplied)
+{
+    options.store_outage_retention = true;
+    location_runtime_t runtime (store (), options, "ended-token-gap");
+    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    claim (runtime);
+    test::manual_internal_scheduler_t scheduler;
+    auto early = std::make_shared<serial_execution_queue_t> (scheduler);
+    auto late = std::make_shared<serial_execution_queue_t> (scheduler);
+    for (const auto &queue : {early, late})
+        queue->set_execution_policy (runtime.execution_policy ());
+    early->confirm_execution_ready (clock_now.load ());
+    serial_execution_queue_t::execution_admission_t ended;
+    task_completion_source_t<void> requested, applied;
+    runtime
+      .on_execution_discard ([&] (auto admission) {
+          if (!ended) {
+              ended = std::move (admission);
+              requested.complete (result_t<void>::success ());
+          }
+          return applied.task ();
+      })
+      .result ()
+      .value ();
+    scheduler.run_all ();
+    advance (5s);
+    lease_access::communication_failure (runtime);
+    advance (1s);
+    late->confirm_execution_ready (clock_now.load ());
+    const auto lease = lease_access::snapshot (runtime);
+    store ().release_owner_lease (*lease->token).result ().value ();
+    move_to (lease->last_successful_lease->started_at + options.owner_lease_ttl
+             + options.owner_lease_fencing_margin);
+    detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+    auto renewal = lease_access::heartbeat_async (runtime, clock_now.load ());
+    ASSERT_TRUE (requested.task ().result_for (auto_connect_wait));
+
+    // The host has given up its token, and the discard waits behind a busy lane.
+    int early_calls = 0, late_calls = 0;
+    EXPECT_FALSE (late->try_post ("before-its-discard", [&] { ++late_calls; }))
+      << "Ready only since the outage began";
+    EXPECT_TRUE (early->try_post ("retained", [&] { ++early_calls; }));
+    scheduler.run_all ();
+    EXPECT_EQ (0, late_calls);
+    EXPECT_EQ (1, early_calls);
+    EXPECT_EQ (serial_execution_queue_t::execution_status_t::ownership_lost, ended (*late));
+    EXPECT_EQ (serial_execution_queue_t::execution_status_t::allowed, ended (*early));
+    late->cancel_pending (serial_execution_queue_t::execution_status_t::ownership_lost);
+    applied.complete (result_t<void>::success ());
+    ASSERT_TRUE (renewal.result_for (auto_connect_wait));
+    EXPECT_FALSE (late->try_post ("after-the-claim", [&] { ++late_calls; }));
+    early->cancel_pending ();
+    scheduler.run_all ();
+    EXPECT_EQ (0, late_calls);
+}
+
 TEST_P (StoreOutageRetention, PausedCancellationIsTerminalBeforeReopening)
 {
     for (int stage : {0, 1, 2}) {
