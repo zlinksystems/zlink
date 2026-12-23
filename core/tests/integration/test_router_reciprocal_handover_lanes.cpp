@@ -156,6 +156,20 @@ bool has_ready_edge (const std::vector<observed_event_t> &events_)
     return false;
 }
 
+// Changes whenever this ROUTER selects another connection for the RID.
+uint64_t selected_route (void *router_, const char *rid_)
+{
+    zlink_router_route_t route;
+    size_t count = 0;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_router_routes_snapshot (router_, &route, 1, &count));
+    if (count == 0)
+        return 0;
+    TEST_ASSERT_EQUAL_UINT8 (strlen (rid_), route.rid.size);
+    TEST_ASSERT_EQUAL_MEMORY (rid_, route.rid.data, route.rid.size);
+    return route.route_generation;
+}
+
 zlink_auto_hwm_budget_snapshot_t budget_snapshot ()
 {
     zlink_auto_hwm_budget_snapshot_t snapshot;
@@ -432,6 +446,9 @@ scenario_result_t run_scenario (bool tcp_, int reconnect_ivl_ms_)
     const received_request_t losing_request =
       receive_request (router_a, "Z", "losing-request");
 
+    const uint64_t losing_route = selected_route (router_a, "Z");
+    TEST_ASSERT_NOT_EQUAL (0, losing_route);
+
     // A sorts before Z, so A -> Z is the direction both ROUTERs must select.
     set_connect_routing_id (router_a, "Z");
     const clock_type::time_point arbitration_started_at = clock_type::now ();
@@ -447,7 +464,17 @@ scenario_result_t run_scenario (bool tcp_, int reconnect_ivl_ms_)
       ZLINK_SUBMIT_OK,
       reply_request (router_a, losing_request, "late-losing-reply"));
 
-    // This is the first request after A -> Z has attached, while Z -> A is
+    // The completion above shows that Z has selected A -> Z. A selects it on its
+    // own, and until then a request from A still goes out on Z -> A and ends
+    // NOT_CONNECTED (core/doc/spec/core/socket/07-router.ko.md, section 10.1).
+    const auto a_selected_winner = [&] {
+        const uint64_t route = selected_route (router_a, "Z");
+        return route != 0 && route != losing_route;
+    };
+    TEST_ASSERT_TRUE_MESSAGE (zlink_test_wait_until (wait_ms, a_selected_winner),
+                              "A did not select the reciprocal direction");
+
+    // This is the first request after A has selected A -> Z, while Z -> A is
     // still physically present. It must complete on the selected direction.
     const zlink_completion_id_t winner_id =
       submit_request (router_a, "Z", "winner-first", 3000);
