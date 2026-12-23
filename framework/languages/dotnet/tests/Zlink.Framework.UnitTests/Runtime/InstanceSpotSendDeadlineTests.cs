@@ -680,8 +680,9 @@ public sealed partial class EntrySpotActorDispatchTests
                     )
                 );
                 Assert.Null(cleared.ActivationRecovery);
-                Assert.IsType<ZLinkRelocationReadResult.Missing>(
+                await FirstMessageWorld.WaitUntilAsync(async () =>
                     await repository.GetRelocationAsync(stored.Reference)
+                        is ZLinkRelocationReadResult.Missing
                 );
                 return;
             }

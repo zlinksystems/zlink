@@ -980,8 +980,8 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
 
     /// <summary>
     /// Deletes a first message that no record names (Location runtime §7.1). Nobody waits for it: a
-    /// request and the lease renewal call this, and a message that stays goes when its retention
-    /// ends.
+    /// request, the lease renewal and the startup recovery call this, and a message that stays goes
+    /// when its retention ends.
     /// </summary>
     private void DeleteStoredMessage(string reference, Func<Task<bool>>? isReleased = null) =>
         _ = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
@@ -1141,9 +1141,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                     )
                     .ConfigureAwait(false)
             )
-                await relocationStore
-                    .DeleteRelocationAsync(pending.RequestContentReference, cancellationToken)
-                    .ConfigureAwait(false);
+                DeleteStoredMessage(pending.RequestContentReference);
             return;
         }
 

@@ -197,6 +197,50 @@ public sealed class UnfinishedFirstMessageTests
         }
     }
 
+    /// <summary>
+    /// §6.1: the startup recovery releases the reservation of an ended host. The host starts
+    /// whether or not the message of that reservation can be removed.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_reserved_message_that_is_not_removed_does_not_hold_the_start(bool fails)
+    {
+        var world = new FirstMessageWorld();
+        await using var killed = await world.StartAsync();
+        await killed.KillAfterReservationAsync();
+        var kept = Assert.Single(world.StoredReferences);
+        world.Clock.Advance(killed.Options.OwnerLeaseTtl);
+        FirstMessageHost? next = null;
+        var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var removals = 0;
+        world.Relocations.OnDelete = _ =>
+        {
+            Interlocked.Increment(ref removals);
+            return fails
+                ? Task.FromException(new IOException("The blob cannot be deleted."))
+                : stalled.Task;
+        };
+        try
+        {
+            next = await world.StartAsync();
+
+            await world.WaitForMissingAuthorityAsync();
+            await FirstMessageWorld.WaitUntilAsync(() =>
+                Task.FromResult(Volatile.Read(ref removals) != 0)
+            );
+            Assert.Equal(1, Volatile.Read(ref removals));
+            Assert.Equal(kept, Assert.Single(world.StoredReferences));
+            Assert.Equal(0, world.Probe.StartedCount("first"));
+        }
+        finally
+        {
+            stalled.TrySetResult();
+            if (next is not null)
+                await next.DisposeAsync();
+        }
+    }
+
     [Fact]
     public async Task An_unknown_release_keeps_the_stored_message()
     {
@@ -586,6 +630,32 @@ internal sealed class FirstMessageHost(ServiceProvider provider, FirstMessageSto
         }
     }
 
+    /// <summary>This host is killed after it reserved the ID and before it wrote Ready.</summary>
+    internal async Task KillAfterReservationAsync()
+    {
+        var reserved = 0;
+        store.AfterAuthorityPut = () =>
+        {
+            store.Kill();
+            Interlocked.Increment(ref reserved);
+        };
+        var request = AskAsync("first");
+        await FirstMessageWorld.WaitUntilAsync(() =>
+            Task.FromResult(Volatile.Read(ref reserved) != 0)
+        );
+        await KillAsync();
+        await Record.ExceptionAsync(() => request);
+        var left = await _world.ReadAuthorityAsync();
+        Assert.True(
+            ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(left.Payload.Span, out var payload)
+        );
+        Assert.Equal(ZLinkInstanceSpotAuthorityState.Creating, payload.State);
+        Assert.Equal(
+            Assert.Single(_world.StoredReferences),
+            left.ReservedCreation?.RequestContentReference
+        );
+    }
+
     /// <summary>The records stay as they are and the handlers break off, as after a kill.</summary>
     internal async Task KillAsync()
     {
@@ -626,6 +696,8 @@ internal class FirstMessageStore(IZLinkLocationStore storage) : IZLinkLocationSt
     private TaskCompletionSource? _leaseWrites;
 
     internal Action? AfterAuthorityDelete { get; set; }
+
+    internal Action? AfterAuthorityPut { get; set; }
 
     internal bool FailAuthorityReads { get; set; }
 
@@ -670,6 +742,13 @@ internal class FirstMessageStore(IZLinkLocationStore storage) : IZLinkLocationSt
             )
         )
             AfterAuthorityDelete?.Invoke();
+        if (
+            result is ZLinkStoreWriteResult.Applied
+            && request.Mutations.Any(static mutation =>
+                mutation is ZLinkStoreMutation.Put put && IsAuthority(put.Key)
+            )
+        )
+            AfterAuthorityPut?.Invoke();
         return result;
     }
 

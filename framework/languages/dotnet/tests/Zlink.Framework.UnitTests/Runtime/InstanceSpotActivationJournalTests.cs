@@ -214,7 +214,9 @@ public sealed class InstanceSpotActivationJournalTests
         Assert.IsType<ZLinkAuthorityReadResult.Missing>(
             await store.ReadAuthorityAsync(reservation.Key)
         );
-        Assert.False(relocations.Contains("activation-root"));
+        await FirstMessageWorld.WaitUntilAsync(() =>
+            Task.FromResult(!relocations.Contains("activation-root"))
+        );
         var after = await store.ListMeshNodesAsync("mesh", new ZLinkPageRequest(10));
         Assert.Equal(0, Assert.Single(after.Items).Capacity.Spots.Reserved);
     }

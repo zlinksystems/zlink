@@ -75,7 +75,7 @@ public sealed class CreationCommitSettlementTests
         await Assert.ThrowsAnyAsync<Exception>(() => host.GetOrCreateAsync());
         await host.WaitForReleasedAdmissionAsync();
         host.AssertFirstMessageNotHandled();
-        Assert.Equal(0, host.StoredFirstMessages);
+        await host.WaitForNoStoredFirstMessageAsync();
 
         Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
         await host.AssertServesAsync();
@@ -380,7 +380,7 @@ public sealed class CreationCommitSettlementTests
 
         await host.BeginReleaseWaitAsync();
 
-        Assert.Equal(0, host.StoredFirstMessages);
+        await host.WaitForNoStoredFirstMessageAsync();
     }
 
     [Fact]
@@ -401,7 +401,7 @@ public sealed class CreationCommitSettlementTests
 
         await host.AssertServesAsync();
         host.AssertFirstMessageNotHandled();
-        Assert.Equal(0, host.StoredFirstMessages);
+        await host.WaitForNoStoredFirstMessageAsync();
     }
 
     [Theory]
