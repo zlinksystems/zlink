@@ -27,6 +27,8 @@ import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -485,9 +487,13 @@ public final class ZLinkFrameworkRuntimeTestAccess {
         return runtime;
     }
 
+    /** The Java STREAM backend needs its own MeshNode type, so it receives the undecorated node. */
     public static ZLinkBackendAdapterProvider withMeshNodeDecorator(
             ZLinkBackendAdapterProvider delegate,
             java.util.function.UnaryOperator<ZLinkInternalMeshNode> decorator) {
+        var undecorated =
+                Collections.synchronizedMap(
+                        new IdentityHashMap<ZLinkInternalMeshNode, ZLinkInternalMeshNode>());
         return new ZLinkBackendAdapterProvider() {
             @Override
             public ZLinkChannelBackendAdapter createChannelAdapter(
@@ -503,14 +509,21 @@ public final class ZLinkFrameworkRuntimeTestAccess {
             @Override
             public ZLinkMeshBackendAdapter createMeshAdapter(ZLinkBackendAdapterOptions options) {
                 ZLinkMeshBackendAdapter adapter = delegate.createMeshAdapter(options);
-                return (context, meshName) ->
-                        decorator.apply(adapter.createMeshNode(context, meshName));
+                return (context, meshName) -> {
+                    var node = adapter.createMeshNode(context, meshName);
+                    var decorated = decorator.apply(node);
+                    undecorated.put(decorated, node);
+                    return decorated;
+                };
             }
 
             @Override
             public ZLinkStreamBackendAdapter createStreamAdapter(
                     ZLinkBackendAdapterOptions options) {
-                return delegate.createStreamAdapter(options);
+                ZLinkStreamBackendAdapter adapter = delegate.createStreamAdapter(options);
+                return (context, meshNode) ->
+                        adapter.createStreamSocket(
+                                context, undecorated.getOrDefault(meshNode, meshNode));
             }
 
             @Override
