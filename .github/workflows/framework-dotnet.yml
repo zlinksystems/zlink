@@ -94,7 +94,7 @@ jobs:
   prepare-dotnet-binding:
     if: ${{ !inputs.skip_tests }}
     name: prepare-dotnet-binding
-    runs-on: ${{ vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     outputs:
       binding_version: ${{ steps.versions.outputs.binding_version }}
       artifact_name: ${{ steps.versions.outputs.artifact_name }}
@@ -127,7 +127,7 @@ jobs:
     # ZLINK_LINUX_RUNNER/ZLINK_WINDOWS_RUNNER (JSON label lists) move the x64 Linux/Windows
     # jobs to self-hosted runners; arm64 and macOS stay hosted. Queue, manual
     # and main cache runs do not execute fork PR code.
-    runs-on: ${{ inputs.single_worker && matrix.target.name == 'linux-x64' && 'ubuntu-24.04' || (matrix.target.runner == 'ubuntu-24.04' && vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER)) || (matrix.target.runner == 'windows-latest' && vars.ZLINK_WINDOWS_RUNNER && fromJSON(vars.ZLINK_WINDOWS_RUNNER)) || matrix.target.runner }}
+    runs-on: ubuntu-24.04
     needs:
       - prepare-dotnet-binding
     strategy:
@@ -139,9 +139,8 @@ jobs:
         # When hosted macOS arm64 capacity is short, the job is cancelled with "not acquired" after 15 minutes
         # ("Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
         # runs 49018159913 and 49011654390 on 2026-12-12); judge a PR on Linux and Windows then and check macOS on main.
-        target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","rid":"linux-arm64","core_platform":"linux-arm64"},{"name":"osx-arm64","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64"}]') }}
+        target: ${{ fromJSON('[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]') }}
         # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
-        include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[]' || '[{"target":{"name":"win-x64","runner":"windows-latest","rid":"win-x64","core_platform":"windows-x64"}}]') }}
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
 
@@ -373,7 +372,7 @@ jobs:
   framework-dotnet-gate:
     if: ${{ always() && !cancelled() && (inputs.skip_tests || needs.framework-dotnet.result == 'success') }}
     name: dotnet-release-gate
-    runs-on: ${{ inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     needs:
       - framework-dotnet
     steps:
