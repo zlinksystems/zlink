@@ -251,7 +251,7 @@ Physical queue accounting follows these rules.
 
 - Adds the payload and `sizeof(zlink_msg_t)` for each frame.
 - Includes incomplete multipart frames in `provisional_accounted_bytes`; at the final frame, converts the same bytes to committed state without incrementing them again.
-- A record whose parts are all admitted at once is not an incomplete multipart message. Its frames never appear in `provisional_accounted_bytes`; once the final frame is in the queue, the charge of the whole record is added to the committed state in one step.
+- When the charge of a whole record fits the HWM, all of its parts can be admitted at once; otherwise each frame is checked and charged on its own. A record admitted at once is not an incomplete multipart message. Its frames never appear in `provisional_accounted_bytes`; once the final frame is in the queue, the charge of the whole record is added to the committed state in one step.
 - Read, rollback, hiccup, termination, and conflate replacement return the charge for the frames they actually remove.
 - Completion directions report separate current and peak values and a complete-message pending count.
 
@@ -373,7 +373,7 @@ Detaching or reconnecting a queue creates a new generation. HWM replanning and a
 
 ### HWM Changes
 
-Increasing the HWM applies the new value to the current queue generation. Decreasing the HWM makes the writer's admission limit the new target immediately — a frame whose candidate charge added to the unreturned charge exceeds the new target is not admitted. Frames already admitted are not removed, and the applied value reported by snapshots changes to the new target the moment the retained amount falls to or below it (deferred shrink). The retained amount counts only charge that has already been added. If the HWM is decreased while a record admitted at once is being placed in the queue, the applied value can therefore change to the new target before that record's charge is added, and the retained amount can exceed the applied value afterwards. The admitted record is still delivered, and the new target applies from the next record.
+Increasing the HWM applies the new value to the current queue generation. Decreasing the HWM makes the writer's admission limit the new target immediately — a frame whose candidate charge added to the unreturned charge exceeds the new target is not admitted. Frames already admitted are not removed, and the applied value reported by snapshots changes to the new target the moment the retained amount falls to or below it (deferred shrink). The retained amount counts only charge that has already been added. If the HWM is decreased while a record admitted at once is being placed in the queue, the applied value can therefore change to the new target before that record's charge is added, and the retained amount can exceed the applied value afterwards. The admitted record is still delivered, and every later admission check uses the new target.
 
 Completion-lane and DEALER-ROUTER reply HWM and accounting follow [§2 lane accounting](#2-auto-hwm-budget-calculation). Monitor queues are
 also excluded from the queue list used to distribute the application budget.
