@@ -17,6 +17,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace
 {
@@ -264,7 +265,38 @@ struct core_listener_t
         return static_cast<uint16_t> (atoi (strrchr (endpoint, ':') + 1));
     }
 
-    void drain () const
+    void echo (const zlink_routing_id_t &rid_, zlink_msg_t &header_, zlink_msg_t &body_) const
+    {
+        const size_t header_size = zlink_msg_size (&header_);
+        const size_t body_size = zlink_msg_size (&body_);
+        // PACKET frame: big-endian u16 header size, u32 body size, header, body.
+        std::vector<uint8_t> frame (6 + header_size + body_size);
+        frame[0] = static_cast<uint8_t> (header_size >> 8);
+        frame[1] = static_cast<uint8_t> (header_size);
+        for (int i = 0; i < 4; ++i)
+            frame[2 + i] = static_cast<uint8_t> (body_size >> (24 - 8 * i));
+        memcpy (frame.data () + 6, zlink_msg_data (&header_), header_size);
+        memcpy (frame.data () + 6 + header_size, zlink_msg_data (&body_), body_size);
+
+        zlink_stream_udp_message_info_t info = {};
+        info.size = sizeof info;
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                               zlink_stream_get_udp_message_info (&header_, &info));
+        if (info.unreliable) {
+            TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, zlink_stream_send_unreliable (
+              server, &rid_, info.channel, info.binding_generation,
+              static_cast<uint16_t> (header_size), frame.data () + 6, header_size + body_size));
+            return;
+        }
+        zlink_msg_t reply;
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init_size (&reply, frame.size ()));
+        memcpy (zlink_msg_data (&reply), frame.data (), frame.size ());
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, zlink_send_rid (
+          server, &rid_, &reply, 1, ZLINK_SEND_FLAGS_DONTWAIT, nullptr, nullptr));
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&reply));
+    }
+
+    void drain (bool echo_ = false) const
     {
         zlink_monitor_event_t event = {};
         while (zlink_socket_monitor_recv (monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT)
@@ -277,6 +309,8 @@ struct core_listener_t
             const zlink_routing_id_t *rid = nullptr;
             const auto result =
               zlink_stream_recv_packet (server, &rid, &header, &body, ZLINK_RECV_FLAGS_DONTWAIT);
+            if (echo_ && result == ZLINK_RECV_OK)
+                echo (*rid, header, body);
             TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&header));
             TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&body));
             if (result == ZLINK_RECV_NO_DATA)
@@ -294,6 +328,8 @@ struct core_listener_t
     }
 };
 
+bool echo_packets;
+
 void run_core_listener ()
 {
     core_listener_t listener;
@@ -307,7 +343,7 @@ void run_core_listener ()
         if (result > 0)
             break;
         require (result == 0 || errno == EINTR, "listener poll", result, errno);
-        listener.drain ();
+        listener.drain (echo_packets);
     }
     listener.shutdown ();
 }
@@ -390,7 +426,8 @@ void tearDown ()
 
 int main (int argc, char **argv)
 {
-    if (argc == 2 && strcmp (argv[1], "--listener") == 0) {
+    echo_packets = argc == 2 && strcmp (argv[1], "--echo-listener") == 0;
+    if (echo_packets || (argc == 2 && strcmp (argv[1], "--listener") == 0)) {
         setup_test_environment (30 * 60);
         UNITY_BEGIN ();
         RUN_TEST (run_core_listener);

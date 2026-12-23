@@ -41,36 +41,32 @@ void quic_reason_mapping ()
         std::optional<code> connect;
         reason before;
         std::optional<reason> after;
-        bool eligible;
     };
     const std::array rows{
       row_t{ZLINK_QUIC_CERT_VERIFY_FAILED, code::tls_validation_failed, reason::transport_error,
-            reason::transport_error, false},
+            reason::transport_error},
       row_t{ZLINK_QUIC_ALPN_MISMATCH, code::disconnected, reason::transport_error,
-            reason::transport_error, false},
+            reason::transport_error},
       row_t{ZLINK_QUIC_NO_DATAGRAM, code::disconnected, reason::transport_error,
-            reason::transport_error, false},
+            reason::transport_error},
       row_t{ZLINK_QUIC_REFUSED, code::disconnected, reason::transport_error,
-            reason::transport_error, false},
+            reason::transport_error},
       row_t{ZLINK_QUIC_TIMEOUT, code::connect_timeout, reason::transport_error,
-            reason::transport_error, true},
+            reason::transport_error},
       row_t{ZLINK_QUIC_NETWORK_ERROR, code::disconnected, reason::transport_error,
-            reason::transport_error, true},
-      row_t{ZLINK_QUIC_CLOSED_BY_PEER, code::disconnected, reason::transport_error, std::nullopt,
-            true},
-      row_t{ZLINK_QUIC_CLOSED_BY_APP, std::nullopt, reason::client_close, reason::client_close,
-            true},
+            reason::transport_error},
+      row_t{ZLINK_QUIC_CLOSED_BY_PEER, code::disconnected, reason::transport_error, std::nullopt},
+      row_t{ZLINK_QUIC_CLOSED_BY_APP, std::nullopt, reason::client_close, reason::client_close},
       row_t{ZLINK_QUIC_IDLE_TIMEOUT, code::connect_timeout, reason::transport_error,
-            reason::heartbeat_timeout, true},
+            reason::heartbeat_timeout},
       row_t{ZLINK_QUIC_PROTOCOL_ERROR, code::frame_decode_failed, reason::protocol_error,
-            reason::protocol_error, true},
-      row_t{101, code::disconnected, reason::transport_error, reason::transport_error, true},
+            reason::protocol_error},
+      row_t{101, code::disconnected, reason::transport_error, reason::transport_error},
     };
     for (const auto &row : rows) {
         const auto mapped = detail::classify_quic_failure (row.native);
         if (mapped.connect_error != row.connect || mapped.connect_close_reason != row.before
-            || mapped.connected_close_reason != row.after
-            || mapped.fallback_eligible != row.eligible)
+            || mapped.connected_close_reason != row.after)
             throw std::runtime_error ("Unexpected QUIC mapping for reason "
                                       + std::to_string (row.native));
     }

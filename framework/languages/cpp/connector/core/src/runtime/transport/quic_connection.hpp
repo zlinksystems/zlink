@@ -26,7 +26,6 @@ struct quic_failure_t
     std::optional<error_code_t> connect_error;
     close_reason_t connect_close_reason;
     std::optional<close_reason_t> connected_close_reason; // Empty defers to session-closing.
-    bool fallback_eligible;
 
     error_code_t connected_error () const noexcept
     {

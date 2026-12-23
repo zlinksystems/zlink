@@ -310,6 +310,32 @@ void test_ready_and_disconnect ()
     expect_quiet ();
 }
 
+void test_unbind_closes_connection_and_releases_port ()
+{
+    // With a zero LINGER the listener ends its connections without telling the client.
+    bind_server (1000);
+    start_client (clients[0]);
+    const auto rid = expect_ready ();
+    const auto endpoint = "udp://127.0.0.1:" + std::to_string (port);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_unbind (server, endpoint.c_str ()));
+    // socket/README.ko.md, zlink_unbind: the same address can be bound as soon as the call returns.
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (server, endpoint.c_str ()));
+
+    const auto disconnected = expect_event (ZLINK_EVENT_DISCONNECTED);
+    TEST_ASSERT_EQUAL_UINT (rid.size, disconnected.routing_id.size);
+    TEST_ASSERT_EQUAL_MEMORY (rid.data, disconnected.routing_id.data, rid.size);
+    expect_ready_count_zero ();
+    wait_until ([] { return clients[0].stopped.load (); });
+    const unsigned char body[] = {0};
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_CONNECTED, zlink_stream_send_unreliable (
+      server, &rid, 0, 0, sizeof body, body, sizeof body));
+    TEST_ASSERT_EQUAL_INT (ENOTCONN, zlink_errno ());
+
+    start_client (clients[1]);
+    expect_ready ();
+    TEST_ASSERT_FALSE (clients[1].stopped);
+}
+
 void test_alpn_mismatch ()
 {
     bind_server ();
@@ -817,6 +843,7 @@ int main (int argc_, char **argv_)
     RUN_TEST (test_version_negotiation_after_reopen);
     RUN_TEST (test_options_and_bind);
     RUN_TEST (test_ready_and_disconnect);
+    RUN_TEST (test_unbind_closes_connection_and_releases_port);
     RUN_TEST (test_alpn_mismatch);
     RUN_TEST (test_reject_non_v1);
     RUN_TEST (test_close_on_connect);

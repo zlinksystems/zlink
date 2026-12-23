@@ -466,11 +466,7 @@ std::optional<int> quic_disconnect_reason (const boost::system::error_code &erro
 quic_failure_t classify_quic_failure (int reason) noexcept
 {
     const auto &mapping = reason_for (reason);
-    // These four failures never start a secure fallback.
-    const bool eligible = reason != ZLINK_QUIC_CERT_VERIFY_FAILED
-                          && reason != ZLINK_QUIC_ALPN_MISMATCH && reason != ZLINK_QUIC_NO_DATAGRAM
-                          && reason != ZLINK_QUIC_REFUSED;
-    return {mapping.connect_error, mapping.connect_close, mapping.connected_close, eligible};
+    return {mapping.connect_error, mapping.connect_close, mapping.connected_close};
 }
 
 std::optional<quic_failure_t> quic_failure (const boost::system::error_code &error) noexcept

@@ -261,11 +261,14 @@ jobs:
             -DZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE=OFF \
             -DZLINK_STREAM_CONNECTOR_WITH_QUIC=ON \
             -DZLINK_STREAM_CONNECTOR_QUIC_LIBRARY="${QUIC_CLIENT_LIBRARY}"
-          cmake --build "${QUIC_FRAMEWORK_CPP_BUILD}" --parallel 5 --target test_cpp_framework_stream_connect_tokens
+          cmake --build "${QUIC_FRAMEWORK_CPP_BUILD}" --parallel 5 --target \
+            test_cpp_framework_stream_connect_tokens test_connector_udp_fallback
           ctest --test-dir "${QUIC_FRAMEWORK_CPP_BUILD}" --no-tests=error --output-on-failure \
-            -R '^test_cpp_framework_stream_connect_tokens_quic_' | tee "${RUNNER_TEMP}/framework-quic-cpp.log"
+            -R '^(test_cpp_framework_stream_connect_tokens_quic|test_connector_udp_fallback)_' | tee "${RUNNER_TEMP}/framework-quic-cpp.log"
           passed="$(grep -Ec '^.*test_cpp_framework_stream_connect_tokens_quic_[a-z0-9_]+ +[.]+ +Passed' "${RUNNER_TEMP}/framework-quic-cpp.log")"
           test "${passed}" -eq 13
+          passed="$(grep -Ec '^.*test_connector_udp_fallback_[a-z_]+ +[.]+ +Passed' "${RUNNER_TEMP}/framework-quic-cpp.log")"
+          test "${passed}" -eq 8
           echo "ZLINK_STREAM_QUIC_TEST_CLIENT=${QUIC_FRAMEWORK_CPP_BUILD}/test_cpp_framework_stream_connect_tokens" >> "${GITHUB_ENV}"
         env:
           CMAKE_PREFIX_PATH: ${{ env.VCPKG_INSTALLED_DIR }}/${{ env.ZLINK_VCPKG_TRIPLET }}
@@ -274,23 +277,43 @@ jobs:
         shell: bash
         env:
           ZLINK_STREAM_QUIC_TEST: '1'
+          ZLINK_TEST_NATIVE_UDP: '1'
+          ZLINK_UDP_TEST_NATIVE_CLIENT: '1'
         run: |
           set -euo pipefail
-          dotnet test framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Zlink.Framework.UnitTests.csproj \
-            -f net8.0 -p:ZLinkUseBindingsSource=true \
-            --filter 'FullyQualifiedName~ConnectTokenSpentAcrossStreamNodesOfOneRuntime|FullyQualifiedName~Secure_stream_bind_without_tls_settings_uses_the_native_bind_error' \
-            --logger 'console;verbosity=detailed' --logger 'trx;LogFileName=framework-quic.trx' \
-            --results-directory "${RUNNER_TEMP}"
-          python3 - "${RUNNER_TEMP}/framework-quic.trx" <<'PY'
+          # Both runs must pass every selected test; a skipped test has the outcome NotExecuted.
+          check_outcomes() {
+            python3 - "$1" "$2" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
 
           results = ET.parse(sys.argv[1]).findall(".//{*}UnitTestResult")
-          outcomes = [result.attrib["outcome"] for result in results]
+          outcomes = [(result.attrib["testName"], result.attrib["outcome"]) for result in results]
           print(f".NET outcomes: {outcomes}")
-          if outcomes != ["Passed"] * 5:
-              sys.exit("Expected five passing tests, including both UDP cases")
+          if [outcome for _, outcome in outcomes] != ["Passed"] * int(sys.argv[2]):
+              sys.exit(f"Expected {sys.argv[2]} passing tests and no skipped test")
           PY
+          }
+          dotnet test framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Zlink.Framework.UnitTests.csproj \
+            -f net8.0 -p:ZLinkUseBindingsSource=true \
+            --filter 'FullyQualifiedName~ConnectTokenSpentAcrossStreamNodesOfOneRuntime|FullyQualifiedName~Secure_stream_bind_without_tls_settings_uses_the_native_bind_error|FullyQualifiedName~Udp_native_round_trip_carries_the_bound_actor_generation' \
+            --logger 'console;verbosity=detailed' --logger 'trx;LogFileName=framework-quic.trx' \
+            --results-directory "${RUNNER_TEMP}"
+          check_outcomes "${RUNNER_TEMP}/framework-quic.trx" 6
+
+          # The Core listener of the client lifetime test echoes packets until its stdin closes.
+          coproc LISTENER { exec "${QUIC_INTEROP_BUILD:-build-quic-interop}/bin/test_zlink_quic_client_lifetime" --echo-listener; }
+          listener_pid="${LISTENER_PID}"
+          read -r -t 30 _ port ca_file <&"${LISTENER[0]}"
+          ZLINK_UDP_TEST_ENDPOINT="udp://127.0.0.1:${port}" ZLINK_QUIC_TEST_CA_FILE="${ca_file}" \
+            dotnet test framework/languages/dotnet/tests/Systems.Zlink.Stream.Connector.Tests/Systems.Zlink.Stream.Connector.Tests.csproj \
+            -f net8.0 -p:ZLinkUseBindingsSource=true \
+            --filter 'FullyQualifiedName~NativeUdp|FullyQualifiedName~NativeQuic' \
+            --logger 'console;verbosity=detailed' --logger 'trx;LogFileName=connector-quic.trx' \
+            --results-directory "${RUNNER_TEMP}"
+          check_outcomes "${RUNNER_TEMP}/connector-quic.trx" 6
+          exec {LISTENER[1]}>&-
+          wait "${listener_pid}"
       - name: Run Framework Java QUIC and metadata tests
         if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
         shell: bash
@@ -347,6 +370,8 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
         shell: bash
         working-directory: framework/languages/node
+        env:
+          ZLINK_STREAM_QUIC_TEST: '1'
         run: |
           set -euo pipefail
           node --test --test-reporter=tap test/contract/stream-connect-token-tls-wss.test.js \
@@ -502,7 +527,14 @@ jobs:
           if (Compare-Object ($expected | Sort-Object) (@($registered) | Sort-Object)) {
             throw "Unexpected connector QUIC registration: $registered"
           }
-          ctest --test-dir $build --no-tests=error --output-on-failure -R $filter
+          # CTest counts a skipped test (exit code 77) as a success.
+          $junit = "$build/quic-connector-tests.xml"
+          ctest --test-dir $build --no-tests=error --output-on-failure --output-junit $junit -R $filter
+          $cases = @(([xml](Get-Content -Raw $junit)).testsuite.testcase)
+          $notRun = @($cases | Where-Object { $_.status -ne 'run' } | ForEach-Object name)
+          if ($cases.Count -ne $expected.Count -or $notRun.Count -ne 0) {
+            throw "Expected $($expected.Count) connector QUIC tests to run; $($cases.Count) reported, not run: $notRun"
+          }
       - name: Run ten native Windows V2 trials with reconnect
         run: |
           ./core/quic-client/run-v2-windows.ps1 -Step NativeInterop `

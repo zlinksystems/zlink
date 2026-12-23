@@ -54,8 +54,9 @@ const { ZLinkNodeBackendAdapterFactory } = require(
 );
 
 function hasQuicServer() {
-  // Core has() does not expose QUIC. A TLS-configured UDP bind requires QUIC;
-  // Core without QUIC reports NotSupported.
+  // Core has() does not expose QUIC. A TLS-configured UDP bind requires QUIC. A Core without it
+  // reports NotSupported, and releases up to 1.33 with the older UDP listener InvalidArgument.
+  // With ZLINK_STREAM_QUIC_TEST=1 the Core has QUIC, so every bind failure fails the test.
   const certs = resolve(__dirname, '../../../../../core/tests/certs/gen');
   const context = zlink.createContext();
   try {
@@ -66,7 +67,7 @@ function hasQuicServer() {
       socket.bind('udp://127.0.0.1:0');
       return true;
     } catch (error) {
-      if (error instanceof zlink.BindError &&
+      if (process.env.ZLINK_STREAM_QUIC_TEST !== '1' && error instanceof zlink.BindError &&
         [zlink.BindResult.NotSupported, zlink.BindResult.InvalidArgument].includes(error.result)) {
         return false;
       }

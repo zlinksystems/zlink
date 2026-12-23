@@ -4,6 +4,44 @@
 #include "transports/udp/quic_listener_test_hook.hpp"
 #include "transports/udp/quic_send_buffers.hpp"
 
+#include <new>
+
+namespace
+{
+// The same fields as quic_listener_t::connection_t::receive_t, which the listener allocates for
+// each QUIC receive. The size selects that allocation; if the record changes, no allocation is
+// refused and test_receive_allocation_failure_is_connection_local fails.
+struct receive_record_t
+{
+    std::vector<QUIC_BUFFER> buffers;
+    uint64_t size;
+    size_t index;
+};
+
+std::atomic<bool> refuse_receive_record{false};
+thread_local bool on_test_thread = false;
+}
+
+void *operator new (size_t size_)
+{
+    if (size_ == sizeof (receive_record_t) && !on_test_thread
+        && refuse_receive_record.exchange (false))
+        throw std::bad_alloc ();
+    if (void *const memory = std::malloc (size_ ? size_ : 1))
+        return memory;
+    throw std::bad_alloc ();
+}
+
+void operator delete (void *memory_) noexcept
+{
+    std::free (memory_);
+}
+
+void operator delete (void *memory_, size_t) noexcept
+{
+    std::free (memory_);
+}
+
 namespace
 {
 void test_quic_send_buffer_boundaries ()
@@ -325,12 +363,88 @@ void test_peer_stream_limits ()
     open_stream (additional_stream, QUIC_STREAM_OPEN_FLAG_UNIDIRECTIONAL,
                  QUIC_STATUS_STREAM_LIMIT_REACHED);
 }
+
+HQUIC healthy_connection;
+HQUIC healthy_stream;
+std::atomic<bool> healthy_stopped;
+
+QUIC_STATUS QUIC_API on_healthy_connection (HQUIC, void *, QUIC_CONNECTION_EVENT *event_)
+{
+    if (event_->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE)
+        healthy_stopped = true;
+    return QUIC_STATUS_SUCCESS;
+}
+
+QUIC_STATUS QUIC_API on_healthy_stream (HQUIC, void *, QUIC_STREAM_EVENT *)
+{
+    return QUIC_STATUS_SUCCESS;
+}
+
+zlink_routing_id_t start_healthy_client ()
+{
+    char endpoint[MAX_SOCKET_STRING];
+    size_t size = sizeof endpoint;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_get_option (server, ZLINK_OPT_LAST_ENDPOINT, endpoint, &size));
+    const auto port = static_cast<uint16_t> (atoi (strrchr (endpoint, ':') + 1));
+    healthy_stopped = false;
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, api->ConnectionOpen (
+      registration, on_healthy_connection, nullptr, &healthy_connection));
+    TEST_ASSERT_TRUE (QUIC_SUCCEEDED (api->ConnectionStart (
+      healthy_connection, configuration, QUIC_ADDRESS_FAMILY_INET, "127.0.0.1", port)));
+    read_event (ZLINK_EVENT_ACCEPTED);
+    const auto rid = read_event (ZLINK_EVENT_CONNECTION_READY).routing_id;
+    TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, api->StreamOpen (
+      healthy_connection, QUIC_STREAM_OPEN_FLAG_NONE, on_healthy_stream, nullptr, &healthy_stream));
+    TEST_ASSERT_TRUE (QUIC_SUCCEEDED (
+      api->StreamStart (healthy_stream, QUIC_STREAM_START_FLAG_IMMEDIATE)));
+    return rid;
+}
+
+void close_healthy_client ()
+{
+    if (healthy_stream)
+        api->StreamClose (healthy_stream);
+    if (healthy_connection)
+        api->ConnectionClose (healthy_connection);
+    healthy_stream = healthy_connection = nullptr;
+}
+
+void test_receive_allocation_failure_is_connection_local ()
+{
+    on_test_thread = true;
+    const auto affected = start ();
+    const auto healthy = start_healthy_client ();
+    const auto wire = packet (1, 16, 5);
+    outgoing = wire;
+    // After this exchange the next listener callback for the stream is the second receive.
+    send_from_client (0, 0, wire.size ());
+    receive_packet (affected, wire, 1);
+
+    refuse_receive_record = true;
+    send_from_client (1, 0, wire.size ());
+    wait_until ([] { return !refuse_receive_record.load (); },
+                "Expected the listener to lose one receive allocation");
+    const auto disconnected = read_event (ZLINK_EVENT_DISCONNECTED);
+    TEST_ASSERT_EQUAL_UINT64 (ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR, disconnected.value);
+    TEST_ASSERT_EQUAL_UINT (affected.size, disconnected.routing_id.size);
+    TEST_ASSERT_EQUAL_MEMORY (affected.data, disconnected.routing_id.data, affected.size);
+    wait_until ([] { return stopped.load (); }, "Expected the affected client to be closed");
+
+    static QUIC_BUFFER healthy_buffer;
+    healthy_buffer = {static_cast<uint32_t> (outgoing.size ()), outgoing.data ()};
+    TEST_ASSERT_TRUE (QUIC_SUCCEEDED (api->StreamSend (
+      healthy_stream, &healthy_buffer, 1, QUIC_SEND_FLAG_NONE, nullptr)));
+    receive_packet (healthy, wire, 1);
+    TEST_ASSERT_FALSE (healthy_stopped.load ());
+    expect_no_packet ();
+}
 }
 
 void tearDown ()
 {
     zlink::set_quic_receive_blocked_test_hook (nullptr);
-    close_quic_fixture ();
+    refuse_receive_record = false;
+    close_quic_fixture (close_healthy_client);
 }
 
 int main ()
@@ -346,5 +460,6 @@ int main ()
     RUN_TEST (test_peer_close_with_blocked_send);
     RUN_TEST (test_server_close_drains_pending_send);
     RUN_TEST (test_peer_stream_limits);
+    RUN_TEST (test_receive_allocation_failure_is_connection_local);
     return UNITY_END ();
 }
