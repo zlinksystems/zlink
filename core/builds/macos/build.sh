@@ -291,7 +291,7 @@ if [ "$RUN_TESTS" = "ON" ]; then
     make -j"$(sysctl -n hw.ncpu)"
 
     # Run tests with ctest. Tests labelled "serial" are run one at a time
-    # (they share ports and timing budgets); the rest run in parallel. Any
+    # (they assert short time bounds or reuse a port); the rest run in parallel. Any
     # failure fails the build, like the Linux and Windows CI jobs.
     CTEST_JOBS="$(sysctl -n hw.ncpu)"
     # Default per-test limit for tests without their own TIMEOUT property: about twice the
