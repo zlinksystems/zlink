@@ -168,6 +168,7 @@ internal sealed class ZLinkChannelRuntimeManager(
                                     state.TaskRunner,
                                     state.StopTokenSource.Token,
                                     state.ForceStopTokenSource.Token,
+                                    timeProvider: registration.TimeProvider,
                                     applicationJobQueue: state.ApplicationJobQueue
                                 )
                             )
@@ -287,12 +288,15 @@ internal sealed class ZLinkChannelRuntimeManager(
         }
     }
 
-    private static async ValueTask RunFanoutBeaconLoopAsync(
+    private async ValueTask RunFanoutBeaconLoopAsync(
         IPubSocket publisher,
         CancellationToken cancellationToken
     )
     {
-        using var timer = new PeriodicTimer(ZLinkFanoutLivenessProtocol.BeaconInterval);
+        using var timer = new PeriodicTimer(
+            ZLinkFanoutLivenessProtocol.BeaconInterval,
+            registration.TimeProvider
+        );
         while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
         {
             using var payload = Message.From(ZLinkFanoutLivenessProtocol.Payload);

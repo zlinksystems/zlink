@@ -1,7 +1,7 @@
 name: Mirror examples repositories
 
 # Owns one rule (#831): each language's public, read-only examples
-# repository (zlinksystems/zlink-<lang>-examples) holds the
+# repository (zlink-<lang>-examples, same owner as this one) holds the
 # quickstart/tutorial/samples tree of the *released* framework version —
 # `main` is that release plus every fix merged on top of it, and `vA.B.C`
 # tags mark the releases. Readers `git clone` that repository instead of
@@ -19,6 +19,10 @@ name: Mirror examples repositories
 # - a push to `main` does not run this workflow (#997): between releases main's examples use
 #   APIs that are not published yet, so the smoke against published packages fails and nothing is
 #   pushed. A manual dispatch with ref=main mirrors main when its examples build on published packages.
+#
+# `check_only` mirrors nothing. It checks that every mirror exists and that its deploy key may push,
+# so a release with a missing or wrong key stops before it publishes. A rule on the mirror that
+# refuses a push by its content is not seen, because nothing is sent.
 #
 # The tree is built by scripts/tutorial/export_examples.py at the tag and
 # verified first by examples-smoke.yml in jobs that never checkout the
@@ -40,6 +44,10 @@ on:
         description: 'The one language whose packages the caller has published and verified'
         required: true
         type: string
+      check_only:
+        description: 'Only check that every mirror is writable (ref and language are not read)'
+        default: false
+        type: boolean
   workflow_dispatch:
     inputs:
       ref:
@@ -47,15 +55,21 @@ on:
         required: true
         default: main
         type: string
+      check_only:
+        description: 'Only check that every mirror is writable; push nothing (ref is not read)'
+        default: false
+        type: boolean
 
 # One run per ref and language. A single group for the whole workflow kept
 # only one *pending* run — GitHub cancels the older pending run in a group
 # when a newer one queues — so the five framework-<lang>/v0.20.0 tags pushed
 # back to back lost three of their runs. Per-language runs push to different
 # mirrors, so they never race; `main` runs touch the same mirrors but arrive
-# far apart. (In a called workflow `github.workflow` is the caller's name.)
+# far apart. A check writes nothing, so it gets a group of its own: it must not
+# wait for a push, nor cancel one that is waiting. (In a called workflow
+# `github.workflow` is the caller's name.)
 concurrency:
-  group: examples-mirror-${{ inputs.ref || github.ref }}-${{ inputs.language || 'all' }}
+  group: examples-mirror-${{ inputs.check_only && github.run_id || inputs.ref || github.ref }}-${{ inputs.language || 'all' }}
   cancel-in-progress: false
 
 permissions:
@@ -71,15 +85,17 @@ jobs:
       version: ${{ steps.pick.outputs.version }}
       languages: ${{ steps.pick.outputs.languages }}
       target_ids: ${{ steps.pick.outputs.target_ids }}
-      targets: ${{ steps.pick.outputs.targets }}
+      targets: ${{ steps.targets.outputs.targets }}
     steps:
       - uses: actions/checkout@v5
+        if: ${{ !inputs.check_only }}
         with:
           ref: ${{ inputs.ref || github.ref }}
           fetch-tags: true
           fetch-depth: 0
 
       - id: pick
+        if: ${{ !inputs.check_only }}
         env:
           DISPATCH_REF: ${{ inputs.ref }}
           CALL_LANGUAGE: ${{ inputs.language }}
@@ -188,57 +204,53 @@ jobs:
               echo "::error::tag ${ref} does not end in /vA.B.C"; exit 1
             fi
           fi
-          targets="$(jq -cn --argjson enabled "${target_ids}" '
-            [
-              {id:"cpp", mirror:"zlinksystems/zlink-cpp-examples",
-               tree:".artifacts/examples/zlink-cpp-examples", source_path:"framework/languages/cpp",
-               secret:"EXAMPLES_MIRROR_KEY_CPP"},
-              {id:"dotnet", mirror:"zlinksystems/zlink-dotnet-examples",
-               tree:".artifacts/examples/zlink-dotnet-examples", source_path:"framework/languages/dotnet",
-               secret:"EXAMPLES_MIRROR_KEY_DOTNET"},
-              {id:"java", mirror:"zlinksystems/zlink-java-examples",
-               tree:".artifacts/examples/zlink-java-examples", source_path:"framework/languages/java",
-               secret:"EXAMPLES_MIRROR_KEY_JAVA"},
-              {id:"kotlin", mirror:"zlinksystems/zlink-kotlin-examples",
-               tree:".artifacts/examples/zlink-kotlin-examples", source_path:"framework/languages/java",
-               secret:"EXAMPLES_MIRROR_KEY_KOTLIN"},
-              {id:"node", mirror:"zlinksystems/zlink-node-examples",
-               tree:".artifacts/examples/zlink-node-examples", source_path:"framework/languages/node",
-               secret:"EXAMPLES_MIRROR_KEY_NODE"},
-              {id:"engine-server", mirror:"zlinksystems/zlink-engine-server",
-               tree:".artifacts/examples/zlink-engine-server",
-               source_path:"framework/languages/engines/Server",
-               secret:"EXAMPLES_MIRROR_KEY_ENGINE_SERVER"},
-              {id:"unity", mirror:"zlinksystems/zlink-unity-examples",
-               tree:".artifacts/examples/zlink-unity-examples",
-               source_path:"framework/languages/engines/Unity",
-               secret:"EXAMPLES_MIRROR_KEY_UNITY"},
-              {id:"unreal", mirror:"zlinksystems/zlink-unreal-examples",
-               tree:".artifacts/examples/zlink-unreal-examples",
-               source_path:"framework/languages/engines/Unreal",
-               secret:"EXAMPLES_MIRROR_KEY_UNREAL"},
-              {id:"godot", mirror:"zlinksystems/zlink-godot-examples",
-               tree:".artifacts/examples/zlink-godot-examples",
-               source_path:"framework/languages/engines/Godot",
-               secret:"EXAMPLES_MIRROR_KEY_GODOT"},
-              {id:"axmol", mirror:"zlinksystems/zlink-axmol-examples",
-               tree:".artifacts/examples/zlink-axmol-examples",
-               source_path:"framework/languages/engines/Axmol",
-               secret:"EXAMPLES_MIRROR_KEY_AXMOL"},
-              {id:"cocos-creator", mirror:"zlinksystems/zlink-cocos-creator-examples",
-               tree:".artifacts/examples/zlink-cocos-creator-examples",
-               source_path:"framework/languages/engines/CocosCreator",
-               secret:"EXAMPLES_MIRROR_KEY_COCOS_CREATOR"}
-            ] | map(select(.id as $id | $enabled | index($id)))
-          ')"
-          echo "ref=${ref}, version=${version:-none}, languages=${languages}, target_ids=${target_ids}, targets=${targets}"
+          echo "ref=${ref}, version=${version:-none}, languages=${languages}, target_ids=${target_ids}"
           {
             echo "ref=${ref}"
             echo "version=${version}"
             echo "languages=${languages}"
             echo "target_ids=${target_ids}"
-            echo "targets=${targets}"
           } >> "$GITHUB_OUTPUT"
+
+      # Every mirror this workflow writes. A check takes the whole list: a release must not start
+      # while any mirror is unwritable, whichever language it publishes.
+      - id: targets
+        env:
+          CHECK_ONLY: ${{ inputs.check_only }}
+          OWNER: ${{ github.repository_owner }}
+          TARGET_IDS: ${{ steps.pick.outputs.target_ids }}
+        run: |
+          set -euo pipefail
+          [ "${CHECK_ONLY}" != true ] || TARGET_IDS=null
+          targets="$(jq -cn --arg owner "${OWNER}" --argjson enabled "${TARGET_IDS}" '
+            [
+              {id:"cpp", repo:"zlink-cpp-examples",
+               source_path:"framework/languages/cpp", secret:"EXAMPLES_MIRROR_KEY_CPP"},
+              {id:"dotnet", repo:"zlink-dotnet-examples",
+               source_path:"framework/languages/dotnet", secret:"EXAMPLES_MIRROR_KEY_DOTNET"},
+              {id:"java", repo:"zlink-java-examples",
+               source_path:"framework/languages/java", secret:"EXAMPLES_MIRROR_KEY_JAVA"},
+              {id:"kotlin", repo:"zlink-kotlin-examples",
+               source_path:"framework/languages/java", secret:"EXAMPLES_MIRROR_KEY_KOTLIN"},
+              {id:"node", repo:"zlink-node-examples",
+               source_path:"framework/languages/node", secret:"EXAMPLES_MIRROR_KEY_NODE"},
+              {id:"engine-server", repo:"zlink-engine-server",
+               source_path:"framework/languages/engines/Server", secret:"EXAMPLES_MIRROR_KEY_ENGINE_SERVER"},
+              {id:"unity", repo:"zlink-unity-examples",
+               source_path:"framework/languages/engines/Unity", secret:"EXAMPLES_MIRROR_KEY_UNITY"},
+              {id:"unreal", repo:"zlink-unreal-examples",
+               source_path:"framework/languages/engines/Unreal", secret:"EXAMPLES_MIRROR_KEY_UNREAL"},
+              {id:"godot", repo:"zlink-godot-examples",
+               source_path:"framework/languages/engines/Godot", secret:"EXAMPLES_MIRROR_KEY_GODOT"},
+              {id:"axmol", repo:"zlink-axmol-examples",
+               source_path:"framework/languages/engines/Axmol", secret:"EXAMPLES_MIRROR_KEY_AXMOL"},
+              {id:"cocos-creator", repo:"zlink-cocos-creator-examples",
+               source_path:"framework/languages/engines/CocosCreator", secret:"EXAMPLES_MIRROR_KEY_COCOS_CREATOR"}
+            ]
+            | map(select($enabled == null or (.id as $id | $enabled | index($id)))
+                  | . + {mirror:"\($owner)/\(.repo)", tree:".artifacts/examples/\(.repo)"})
+          ')"
+          echo "targets=${targets}" | tee -a "$GITHUB_OUTPUT"
 
   # Same trees, built and run from their READMEs in jobs without a checkout.
   # Only this run's language lanes and dependency-ready engine targets are
@@ -246,7 +258,7 @@ jobs:
   smoke:
     name: Smoke the exported trees
     needs: resolve
-    if: needs.resolve.outputs.target_ids != '[]'
+    if: ${{ !inputs.check_only && needs.resolve.outputs.target_ids != '[]' }}
     uses: ./.github/workflows/examples-smoke.yml
     with:
       ref: ${{ needs.resolve.outputs.ref }}
@@ -255,7 +267,7 @@ jobs:
   push:
     name: Push ${{ matrix.target.id }} mirror
     needs: [resolve, smoke]
-    if: needs.resolve.outputs.target_ids != '[]'
+    if: ${{ !inputs.check_only && needs.resolve.outputs.target_ids != '[]' }}
     runs-on: ubuntu-24.04
     env:
       MIRROR: ${{ matrix.target.mirror }}
@@ -281,7 +293,8 @@ jobs:
         run: python3 scripts/tutorial/export_examples.py .artifacts/examples "${{ needs.resolve.outputs.ref }}"
 
       # One write-only deploy key per configured mirror target.
-      - name: Load the mirror's deploy key
+      - &load_deploy_key
+        name: Load the mirror's deploy key
         env:
           EXAMPLES_MIRROR_KEY_CPP: ${{ secrets.EXAMPLES_MIRROR_KEY_CPP }}
           EXAMPLES_MIRROR_KEY_DOTNET: ${{ secrets.EXAMPLES_MIRROR_KEY_DOTNET }}
@@ -307,7 +320,8 @@ jobs:
           ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
           echo "GIT_SSH_COMMAND=ssh -i ~/.ssh/mirror -o IdentitiesOnly=yes" >> "$GITHUB_ENV"
 
-      - name: Clone the mirror
+      - &clone_mirror
+        name: Clone the mirror
         run: git clone "git@github.com:${MIRROR}.git" mirror
 
       # Replace the working tree wholesale: files the release dropped
@@ -358,3 +372,32 @@ jobs:
           if [ -n "${VERSION}" ]; then
             git push -f origin "refs/tags/v${VERSION}"
           fi
+
+  # A separate job, so that a check has no step that pushes: it shares only the key and clone steps
+  # with the push job. --dry-run still opens git-receive-pack on the mirror, which is where a missing
+  # repository or a key without write access is refused, but it sends no objects and updates no ref.
+  check-access:
+    name: Check write access to the ${{ matrix.target.id }} mirror
+    needs: resolve
+    if: ${{ inputs.check_only }}
+    runs-on: ubuntu-24.04
+    env:
+      MIRROR: ${{ matrix.target.mirror }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.resolve.outputs.targets) }}
+    steps:
+      - *load_deploy_key
+
+      - *clone_mirror
+
+      # The local commit makes main a real update, and gives an empty mirror something to push. A
+      # release tag is always vA.B.C, so the tag name cannot meet one.
+      - name: Dry-run a push of main and a tag
+        working-directory: mirror
+        run: |
+          set -euo pipefail
+          git -c user.name=access-check -c user.email=access-check@invalid \
+            commit -q --allow-empty -m "Write access check; never pushed"
+          git push --dry-run origin HEAD:main HEAD:refs/tags/write-access-check

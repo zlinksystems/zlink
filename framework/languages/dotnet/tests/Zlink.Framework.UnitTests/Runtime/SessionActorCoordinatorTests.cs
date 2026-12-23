@@ -1991,6 +1991,9 @@ public sealed partial class SessionActorCoordinatorTests
     {
         var state = new ZLinkActorRuntimeState("actor-same-session");
         _ = BindActorSession(state, "same-token", "same-session", 1);
+        var same = ReplaceActorSessionBinding(state, "same-token", "same-session", 1);
+        Assert.False(same.Changed);
+        Assert.Null(same.Previous);
         var first = ReplaceActorSessionBinding(
             state,
             "next-token",
@@ -2009,17 +2012,6 @@ public sealed partial class SessionActorCoordinatorTests
         );
         Assert.False(replay.Changed);
         Assert.Null(replay.Previous);
-    }
-
-    [Fact]
-    public void Same_Session_Replacement_Does_Not_Create_A_Previous_Fence()
-    {
-        var state = new ZLinkActorRuntimeState("actor-same-owner");
-        _ = BindActorSession(state, "same-token", "same-session", 1);
-        var replacement = ReplaceActorSessionBinding(state, "same-token", "same-session", 1);
-
-        Assert.False(replacement.Changed);
-        Assert.Null(replacement.Previous);
     }
 
     [Fact]

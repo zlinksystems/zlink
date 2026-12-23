@@ -849,29 +849,6 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
-    public async Task MeshNode_Channel_Request_Emits_Receiver_Phases_With_Wire_Identity()
-    {
-        var membership = new ZLinkMeshChannelMembership { ChannelName = "play" };
-        membership.RequestHandlers.Add(
-            new ZLinkChannelHandlerRegistration(
-                typeof(MeshChannelRequestHandler),
-                typeof(MeshRequest),
-                typeof(MeshReply),
-                "ExactRequest"
-            )
-        );
-
-        var result = await DispatchMeshRequestAsync(
-            membership,
-            routeHandler: null,
-            channelName: "play",
-            expectedSurface: ZLinkDispatchErrorSurface.Channel
-        );
-
-        Assert.Equal("CHANNEL", result);
-    }
-
-    [Fact]
     public async Task MeshNode_Channel_Request_Dispatches_Scanned_Handler_Group()
     {
         var membership = new ZLinkMeshChannelMembership { ChannelName = "play" };
@@ -910,26 +887,6 @@ public sealed partial class EntrySpotActorDispatchTests
         );
 
         Assert.Equal("CHANNEL", result);
-    }
-
-    [Fact]
-    public async Task MeshNode_Rid_Request_Emits_Received_Then_Replied_With_Wire_Identity()
-    {
-        var routeHandler = new ZLinkRouteHandlerRegistration(
-            typeof(MeshRouteRequestHandler),
-            typeof(MeshRequest),
-            typeof(MeshReply),
-            "ExactRequest"
-        );
-
-        var result = await DispatchMeshRequestAsync(
-            membership: null,
-            routeHandler,
-            channelName: null,
-            expectedSurface: ZLinkDispatchErrorSurface.RouteMeshChannel
-        );
-
-        Assert.Equal("ROUTE", result);
     }
 
     [Fact]

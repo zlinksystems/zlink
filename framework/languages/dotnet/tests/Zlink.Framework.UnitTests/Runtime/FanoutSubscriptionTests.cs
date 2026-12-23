@@ -13,21 +13,20 @@ public sealed class FanoutSubscriptionTests
     [Fact]
     public async Task AutomaticSubscribers_StartNextHandlerBeforePriorTerminal()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var time = new ControllableTimeProvider();
+        var store = new ZLinkInMemoryProviderLocationStore(time);
         var probe = new FanoutConcurrencyProbe();
-        using var first = CreateConcurrencyHost(store, probe, publisher: true);
-        using var second = CreateConcurrencyHost(store, probe, publisher: true);
-        using var subscriber = CreateConcurrencyHost(store, probe, publisher: false);
+        using var first = CreateConcurrencyHost(store, probe, time, publisher: true);
+        using var second = CreateConcurrencyHost(store, probe, time, publisher: true);
+        using var subscriber = CreateConcurrencyHost(store, probe, time, publisher: false);
         await first.StartAsync();
         await second.StartAsync();
         await subscriber.StartAsync();
         Task? stop = null;
         try
         {
-            var runtime = subscriber.Services.GetRequiredService<IZLinkFanoutRuntime>();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            while (runtime.GetStatus("events").ReadyPublisherCount != 2)
-                await Task.Delay(TimeSpan.FromMilliseconds(10), timeout.Token);
+            await WaitUntilReadyAsync(subscriber, time, publisherCount: 2);
 
             await first
                 .Services.GetRequiredService<IZLinkFanoutClient>()
@@ -61,6 +60,7 @@ public sealed class FanoutSubscriptionTests
     private static IHost CreateConcurrencyHost(
         ZLinkInMemoryProviderLocationStore store,
         FanoutConcurrencyProbe probe,
+        TimeProvider time,
         bool publisher
     )
     {
@@ -69,6 +69,7 @@ public sealed class FanoutSubscriptionTests
         builder.Services.AddScoped<FanoutTurnScope>();
         builder.Services.AddZLinkFramework(options =>
         {
+            options.UseTestTimeProvider(time);
             options.AddLocationStore(store);
             var channel = options.AddFanoutChannel("events");
             if (publisher)
@@ -141,15 +142,13 @@ public sealed class FanoutSubscriptionTests
     public async Task HandlerContext_PreservesChannelTopicAndPacketName_WithoutUsingTopicForSelection()
     {
         var probe = new FanoutSubscriptionProbe("implicit");
-        using var host = CreateHost(probe, static _ => { });
+        var time = new ControllableTimeProvider();
+        using var host = CreateHost(probe, time, static _ => { });
 
         await host.StartAsync();
         try
         {
-            await WaitUntilReadyAsync(
-                host.Services.GetRequiredService<IZLinkFanoutRuntime>(),
-                "events"
-            );
+            await WaitUntilReadyAsync(host, time);
             var client = host.Services.GetRequiredService<IZLinkFanoutClient>();
 
             await client
@@ -188,15 +187,13 @@ public sealed class FanoutSubscriptionTests
     public async Task Subscriber_WithoutTopics_ReceivesEveryApplicationTopic()
     {
         var probe = new FanoutSubscriptionProbe("inventory.changed");
-        using var host = CreateHost(probe, static _ => { });
+        var time = new ControllableTimeProvider();
+        using var host = CreateHost(probe, time, static _ => { });
 
         await host.StartAsync();
         try
         {
-            await WaitUntilReadyAsync(
-                host.Services.GetRequiredService<IZLinkFanoutRuntime>(),
-                "events"
-            );
+            await WaitUntilReadyAsync(host, time);
             var client = host.Services.GetRequiredService<IZLinkFanoutClient>();
 
             await client
@@ -223,15 +220,13 @@ public sealed class FanoutSubscriptionTests
     public async Task Subscriber_WithOrderTopic_ReceivesPrefixAndExcludesPayment()
     {
         var probe = new FanoutSubscriptionProbe("order.created");
-        using var host = CreateHost(probe, static fanout => fanout.Subscribe("order"));
+        var time = new ControllableTimeProvider();
+        using var host = CreateHost(probe, time, static fanout => fanout.Subscribe("order"));
 
         await host.StartAsync();
         try
         {
-            await WaitUntilReadyAsync(
-                host.Services.GetRequiredService<IZLinkFanoutRuntime>(),
-                "events"
-            );
+            await WaitUntilReadyAsync(host, time);
             var client = host.Services.GetRequiredService<IZLinkFanoutClient>();
 
             await client
@@ -254,15 +249,13 @@ public sealed class FanoutSubscriptionTests
     public async Task RestrictedSubscriber_BecomesReadyWithoutApplicationEvents()
     {
         var probe = new FanoutSubscriptionProbe("unused");
-        using var host = CreateHost(probe, static fanout => fanout.Subscribe("order"));
+        var time = new ControllableTimeProvider();
+        using var host = CreateHost(probe, time, static fanout => fanout.Subscribe("order"));
 
         await host.StartAsync();
         try
         {
-            await WaitUntilReadyAsync(
-                host.Services.GetRequiredService<IZLinkFanoutRuntime>(),
-                "events"
-            );
+            await WaitUntilReadyAsync(host, time);
 
             var status = host
                 .Services.GetRequiredService<IZLinkFanoutRuntime>()
@@ -317,8 +310,10 @@ public sealed class FanoutSubscriptionTests
     public async Task DuplicateTopicRegistration_HasSingleSubscriptionSemantics()
     {
         var probe = new FanoutSubscriptionProbe("order.completed");
+        var time = new ControllableTimeProvider();
         using var host = CreateHost(
             probe,
+            time,
             static fanout => fanout.Subscribe("order").Subscribe("order")
         );
         var subscriber = host
@@ -330,10 +325,7 @@ public sealed class FanoutSubscriptionTests
         await host.StartAsync();
         try
         {
-            await WaitUntilReadyAsync(
-                host.Services.GetRequiredService<IZLinkFanoutRuntime>(),
-                "events"
-            );
+            await WaitUntilReadyAsync(host, time);
             var client = host.Services.GetRequiredService<IZLinkFanoutClient>();
 
             await client
@@ -412,6 +404,7 @@ public sealed class FanoutSubscriptionTests
 
     private static IHost CreateHost(
         FanoutSubscriptionProbe probe,
+        TimeProvider time,
         Action<IZLinkFanoutChannelBuilder> configureSubscriber
     )
     {
@@ -419,6 +412,7 @@ public sealed class FanoutSubscriptionTests
         builder.Services.AddSingleton(probe);
         builder.Services.AddZLinkFramework(options =>
         {
+            options.UseTestTimeProvider(time);
             options.UseTestLocationStore();
             var fanout = options.AddFanoutChannel("events").EnablePublisher().EnableSubscriber();
             configureSubscriber(fanout);
@@ -427,11 +421,26 @@ public sealed class FanoutSubscriptionTests
         return builder.Build();
     }
 
-    private static async Task WaitUntilReadyAsync(IZLinkFanoutRuntime runtime, string channelName)
+    // The first beacon that a publisher sends after the subscription reached it makes the
+    // connection ready. A beacon that left earlier is lost, so the next interval sends another.
+    private static async Task WaitUntilReadyAsync(
+        IHost host,
+        ControllableTimeProvider time,
+        int publisherCount = 1
+    )
     {
+        var runtime = host.Services.GetRequiredService<IZLinkFanoutRuntime>();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        while (!runtime.GetStatus(channelName).IsReady)
+        for (var poll = 0; !IsReady(); poll++)
+        {
+            if (poll % 25 == 0)
+                time.Advance(ZLinkFanoutLivenessProtocol.BeaconInterval);
             await Task.Delay(TimeSpan.FromMilliseconds(20), timeout.Token);
+        }
+
+        bool IsReady() =>
+            runtime.GetStatus("events") is { IsReady: true } status
+            && status.ReadyPublisherCount == publisherCount;
     }
 
     private sealed record FanoutSubscriptionEvent(string Value);
