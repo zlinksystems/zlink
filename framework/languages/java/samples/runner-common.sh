@@ -149,7 +149,7 @@ zlink_sample_print_framework_failure_evidence() {
   while IFS= read -r -d '' log_file; do
     role_log="${log_file##*/}"
     case "${role_log}" in
-      *.err.log|client.log|runner.log|proxy-*.log)
+      *.err.log|client.log|runner.log)
         continue
         ;;
     esac

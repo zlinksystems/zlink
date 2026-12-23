@@ -36,7 +36,6 @@ final class ZoneSpotResidentIdentityTest {
                                 false,
                                 false,
                                 "",
-                                "",
                                 1,
                                 null,
                                 null));
