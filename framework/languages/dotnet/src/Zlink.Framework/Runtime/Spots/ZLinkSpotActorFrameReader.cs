@@ -56,8 +56,10 @@ internal sealed class ZLinkSpotActorFrame(
 
     internal ZLinkActorInboundPipeline.AcceptedFrames? Accepted { get; set; }
 
-    // Written only in a handoff turn.
+    // Written only in a handoff turn. The links place the frame among those that wait in the FIFO.
     internal ZLinkActorFrameOwner Owner { get; set; }
+    internal ZLinkSpotActorFrame? PreviousWaiting { get; set; }
+    internal ZLinkSpotActorFrame? NextWaiting { get; set; }
 
     // Whoever claims the frame returns its payload, lease and permit: the FIFO turn once it runs,
     // the seal for a frame no turn holds, or the terminal of a FIFO that gives no turn.

@@ -18,7 +18,7 @@ internal sealed class ZLinkActorHandoffState(
     // A null value claims the arrival index while ReserveCanonicalMaintenanceTrailing
     // invokes the caller-owned reservation callback outside the state lane.
     private readonly Dictionary<long, Task?> _canonicalMaintenanceReplayReservations = [];
-    private readonly ZLinkBoundedIngressAdmission _sourceIngressAdmission =
+    internal readonly ZLinkBoundedIngressAdmission _sourceIngressAdmission =
         sourceIngressAdmission ?? new ZLinkBoundedIngressAdmission();
     private readonly ZLinkBoundedIngressAdmission _sourceHoldAdmission =
         sourceHoldAdmission ?? new ZLinkBoundedIngressAdmission();
@@ -32,15 +32,12 @@ internal sealed class ZLinkActorHandoffState(
     private TaskCompletionSource? _targetCompletion;
     private TaskCompletionSource? _targetReplayCompletion;
     private long _arrivalIndex;
-
-    // What a deferred Join captures from here on arrived behind the frames in the Actor FIFO.
-    private long _deferredJoinFirstArrival;
     private int _importedFrameCount;
     private int _sourceCommittedFrameCount = -1;
     private int _sourceCommittedHoldCount;
     private bool _sourceTrailingImported;
     private bool _sourceCaptureSealed;
-    private volatile bool _deferredJoinCapture;
+    private volatile bool _deferredJoinBarrier;
     private bool _deferredJoinAwaitingTarget;
     private TaskCompletionSource<ZLinkRemoteActorJoinReply>? _preparation;
     private TaskCompletionSource? _sourceCompletion;
@@ -52,16 +49,16 @@ internal sealed class ZLinkActorHandoffState(
         Func<ZLinkActorHandoffFrame, Task>? Admit = null
     );
 
-    /// <summary>The frames in the Actor FIFO that have not ended, in FIFO order.</summary>
-    internal Func<IReadOnlyList<ZLinkSpotActorFrame>> QueuedFrames { get; set; } = static () => [];
+    // The accepted frames whose handler or answer has not started, in acceptance order. Only a
+    // handoff turn reads or writes the list and the links in the frames.
+    internal ZLinkSpotActorFrame? _firstWaiting;
+    private ZLinkSpotActorFrame? _lastWaiting;
 
-    // Only the handoff lane writes capture. Begin capture runs in the current
-    // Actor turn (or target completion), before any subsequent application
-    // claim. EndDeferredJoinCapture publishes false in that lane before its
-    // caller notifies the mailbox. The record then claims its frame through
-    // the same lane before invoking its handler. This acquire read is a
-    // projection of that lane-owned fact, not a second execution permission.
-    internal bool DurablePrefixCanRun => !_deferredJoinCapture;
+    // Only the handoff lane writes the deferred Join barrier. It closes in the current Actor turn
+    // (or at target completion) and opens in EndDeferredJoin, before the mailbox is notified. No
+    // application record starts while it is closed. This acquire read is a projection of that
+    // lane-owned fact, not a second execution permission.
+    internal bool DurablePrefixCanRun => !_deferredJoinBarrier;
 
     internal Task AdmitDurablePrefix(
         string handoffId,
@@ -131,12 +128,13 @@ internal sealed class ZLinkActorHandoffState(
 
     internal async ValueTask WithdrawDeferredSuffixAsync()
     {
-        var suffix = AwaitStateLane(
-            _lane.RunAsync(() =>
-                _frames.Where(static frame => frame.Withdraw is not null).ToArray()
+        // An arrival joins the suffix until its last record left the FIFO.
+        while (
+            AwaitStateLane(
+                _lane.RunAsync(() => _frames.Find(static frame => frame.Withdraw is not null))
             )
-        );
-        foreach (var frame in suffix)
+                is { } frame
+        )
         {
             if (!await frame.Withdraw!().ConfigureAwait(false))
                 throw new InvalidOperationException(
@@ -145,6 +143,19 @@ internal sealed class ZLinkActorHandoffState(
             AwaitStateLane(_lane.RunAsync(() => frame.Withdraw = null));
         }
     }
+
+    /// <summary>Returns a withdrawn suffix to the FIFO when no seal took it.</summary>
+    internal void ReturnWithdrawnSuffix() =>
+        AwaitStateLane(
+            _lane.RunAsync(() =>
+            {
+                if (_canonicalMaintenanceDrain?.Admit is not { } admit)
+                    return;
+                foreach (var frame in _frames)
+                    if (frame.Withdraw is null)
+                        ObserveTerminal(admit(frame));
+            })
+        );
 
     private IDisposable? _pendingShutdownToken;
 
@@ -180,8 +191,7 @@ internal sealed class ZLinkActorHandoffState(
     /// </summary>
     public void BeginCapture()
     {
-        IReadOnlyList<ZLinkSpotActorFrame> moved = [];
-        AwaitStateLane(
+        var moved = AwaitStateLane(
             _lane.RunAsync(() =>
             {
                 if (
@@ -198,48 +208,21 @@ internal sealed class ZLinkActorHandoffState(
                         $"Actor '{actorId}' already has an active handoff transaction."
                     );
 
-                if (_deferredJoinCapture)
-                {
-                    _deferredJoinCapture = false;
-                    var preserveCompletedTarget =
-                        _targetPhase == ZLinkActorTargetHandoffPhase.Completed
-                        || _canonicalMaintenanceDrain?.Admit is not null;
-                    if (!preserveCompletedTarget)
-                    {
-                        _handoffId = null;
-                        _joinRequest = null;
-                        _preparation = null;
-                        _targetCompletion = null;
-                        _targetReplayCompletion = null;
-                        _canonicalMaintenanceDrain = null;
-                        _canonicalMaintenanceReplayReservations.Clear();
-                        _targetPhase = ZLinkActorTargetHandoffPhase.Idle;
-                    }
-                    _sourceTrailingImported = false;
-                    _sourceCaptureSealed = false;
-                    _sourceCommittedFrameCount = -1;
-                    _sourceCommittedHoldCount = 0;
-
-                    _sourcePhase = ZLinkActorSourceHandoffPhase.Capturing;
-                    _sourceCompletion = new TaskCompletionSource(
-                        TaskCreationOptions.RunContinuationsAsynchronously
-                    );
-                    _sourceHoldAdmission.ReleaseAll();
-                    _sourceHoldFrames.Clear();
-                    moved = MoveQueuedFramesOnLane(_deferredJoinFirstArrival);
-                    return;
-                }
-
                 var retainsDurableSuffix =
                     _targetPhase == ZLinkActorTargetHandoffPhase.Completed
                     || _canonicalMaintenanceDrain?.Admit is not null;
-                _handoffId = null;
-                _joinRequest = null;
-                _preparation = null;
-                _targetReplayCompletion = null;
-                _canonicalMaintenanceDrain = null;
-                _canonicalMaintenanceReplayReservations.Clear();
-                _targetPhase = ZLinkActorTargetHandoffPhase.Idle;
+                // The previous move can still retry its completion while a deferred Join departs.
+                if (!_deferredJoinBarrier || !retainsDurableSuffix)
+                {
+                    _handoffId = null;
+                    _joinRequest = null;
+                    _preparation = null;
+                    _targetReplayCompletion = null;
+                    _canonicalMaintenanceDrain = null;
+                    _canonicalMaintenanceReplayReservations.Clear();
+                    _targetPhase = ZLinkActorTargetHandoffPhase.Idle;
+                }
+                _deferredJoinBarrier = false;
                 _sourceTrailingImported = false;
                 _sourceCaptureSealed = false;
                 _sourceCommittedFrameCount = -1;
@@ -261,54 +244,70 @@ internal sealed class ZLinkActorHandoffState(
                     .Select(static frame => frame.ArrivalIndex + 1)
                     .DefaultIfEmpty(0)
                     .Max();
-                moved = MoveQueuedFramesOnLane(_arrivalIndex);
+                return MoveWaitingFramesOnLane();
             })
         );
-        foreach (var frame in moved)
-            frame.Accepted!.Complete(frame);
+        foreach (var (frame, refusal) in moved)
+            frame.Accepted!.EndMoved(frame, refusal);
     }
 
-    /// <param name="firstLaterArrival">The first captured frame that arrived behind the FIFO.</param>
-    /// <returns>The moved frames that no turn holds; the caller returns their resources.</returns>
-    private IReadOnlyList<ZLinkSpotActorFrame> MoveQueuedFramesOnLane(long firstLaterArrival)
+    // Moves the waiting frames in acceptance order. A frame the seal cannot hold is refused: it
+    // gets no handler here either, so nothing passes the frames that an abort restores.
+    private List<(ZLinkSpotActorFrame Frame, Exception? Refusal)> MoveWaitingFramesOnLane()
     {
-        var later = _frames.FindAll(frame => frame.ArrivalIndex >= firstLaterArrival);
-        _ = _frames.RemoveAll(frame => frame.ArrivalIndex >= firstLaterArrival);
-        _arrivalIndex = firstLaterArrival;
-        var moved = new List<ZLinkSpotActorFrame>();
-        foreach (var frame in QueuedFrames())
-            if (
-                frame.Owner == ZLinkActorFrameOwner.Queue
-                && CaptureQueuedFrameOnLane(frame)
-                && frame.TryClaim()
-            )
-                moved.Add(frame);
-        foreach (var frame in later)
-            _frames.Add(frame with { ArrivalIndex = _arrivalIndex++ });
+        var moved = new List<(ZLinkSpotActorFrame, Exception?)>();
+        while (_firstWaiting is { } frame)
+        {
+            Exception? refusal = null;
+            try
+            {
+                _ = TryCaptureOnStateLane(
+                    frame,
+                    frame.Accepted!,
+                    static (accepted, waiting) => accepted.PrepareCapture(waiting)
+                );
+            }
+            catch (Exception exception)
+            {
+                refusal = exception;
+            }
+            if (frame.Owner != ZLinkActorFrameOwner.Handoff)
+                DecideOnLane(frame, ZLinkActorFrameOwner.Turn);
+            moved.Add((frame, refusal));
+        }
         return moved;
     }
 
-    // A frame the handoff cannot hold stays in the FIFO and ends there.
-    private bool CaptureQueuedFrameOnLane(ZLinkSpotActorFrame frame)
+    // Gives the frame its last owner. Every accepted frame leaves the list here.
+    private void DecideOnLane(ZLinkSpotActorFrame frame, ZLinkActorFrameOwner owner)
     {
-        try
-        {
-            return TryCaptureOnStateLane(
-                    frame,
-                    frame.Accepted!,
-                    static (accepted, queued) => accepted.PrepareCapture(queued)
-                ) == ZLinkActorHandoffCaptureResult.Captured;
-        }
-        catch (Exception exception)
-            when (exception is ZLinkActorHandoffRejectedException or ZLinkFrameworkException)
-        {
-            return false;
-        }
+        frame.Owner = owner;
+        if (frame.PreviousWaiting is { } previous)
+            previous.NextWaiting = frame.NextWaiting;
+        else if (ReferenceEquals(_firstWaiting, frame))
+            _firstWaiting = frame.NextWaiting;
+        else
+            return;
+        if (frame.NextWaiting is { } next)
+            next.PreviousWaiting = frame.PreviousWaiting;
+        else
+            _lastWaiting = frame.PreviousWaiting;
+        frame.PreviousWaiting = frame.NextWaiting = null;
+    }
+
+    private void AppendWaitingOnLane(ZLinkSpotActorFrame frame)
+    {
+        frame.PreviousWaiting = _lastWaiting;
+        if (_lastWaiting is { } last)
+            last.NextWaiting = frame;
+        else
+            _firstWaiting = frame;
+        _lastWaiting = frame;
     }
 
     /// <summary>
     /// Decides the frame for its turn. <paramref name="handler"/> is false for a turn that only
-    /// answers the frame; a seal does not refuse that.
+    /// answers the frame, and for a frame that ends in another way; a seal does not refuse that.
     /// </summary>
     /// <returns>False when the handoff owns the frame or a seal refuses its handler.</returns>
     internal bool TryStart(ZLinkSpotActorFrame frame, bool handler) =>
@@ -321,20 +320,20 @@ internal sealed class ZLinkActorHandoffState(
                         || state.Handler && state.Handoff.BlocksLocalDispatchOnStateLane()
                     )
                         return false;
-                    state.Frame.Owner = ZLinkActorFrameOwner.Turn;
+                    state.Handoff.DecideOnLane(state.Frame, ZLinkActorFrameOwner.Turn);
                     return true;
                 },
                 (Handoff: this, Frame: frame, Handler: handler)
             )
         );
 
-    public Task? BeginDeferredJoinCapture()
+    public Task? BeginDeferredJoin()
     {
         return AwaitStateLane(
             _lane.RunAsync(() =>
             {
                 if (
-                    _deferredJoinCapture
+                    _deferredJoinBarrier
                     || _deferredJoinAwaitingTarget
                     || _sourcePhase != ZLinkActorSourceHandoffPhase.Idle
                     || _targetPhase
@@ -343,10 +342,10 @@ internal sealed class ZLinkActorHandoffState(
                 )
                 {
                     diagnostic?.Invoke(
-                        $"deferred_join_capture_refused actor={actorId} "
+                        $"deferred_join_refused actor={actorId} "
                             + $"source_phase={_sourcePhase} target_phase={_targetPhase} "
                             + $"handoff={Zlink.Framework.Runtime.Diagnostics.ZLinkFrameworkDebugLog.OrAbsent(_handoffId)} "
-                            + $"deferred={_deferredJoinCapture}"
+                            + $"deferred={_deferredJoinBarrier}"
                     );
                     throw new InvalidOperationException(
                         $"Actor '{actorId}' already has an active handoff transaction."
@@ -366,31 +365,10 @@ internal sealed class ZLinkActorHandoffState(
                         );
                 }
 
-                BeginDeferredJoinCaptureLocked();
+                _deferredJoinBarrier = true;
                 return null;
             })
         );
-    }
-
-    private void BeginDeferredJoinCaptureLocked()
-    {
-        _sourceIngressAdmission.ReleaseAll();
-        _sourceHoldAdmission.ReleaseAll();
-        if (
-            _targetPhase != ZLinkActorTargetHandoffPhase.Completed
-            && _canonicalMaintenanceDrain?.Admit is null
-        )
-            _frames.Clear();
-        else
-            for (var index = 0; index < _frames.Count; index++)
-                _frames[index].CanonicalEncodedLength = 0;
-        _sourceHoldFrames.Clear();
-        _arrivalIndex = _frames
-            .Select(static frame => frame.ArrivalIndex + 1)
-            .DefaultIfEmpty(0)
-            .Max();
-        _deferredJoinFirstArrival = _arrivalIndex;
-        _deferredJoinCapture = true;
     }
 
     private bool IsTargetHandoffActiveLocked() =>
@@ -407,32 +385,16 @@ internal sealed class ZLinkActorHandoffState(
                 or ZLinkActorTargetHandoffPhase.Prepared
                 or ZLinkActorTargetHandoffPhase.Replaying;
 
-    public void EndDeferredJoinCapture(Func<ZLinkActorHandoffFrame, Task, Task> admit)
-    {
+    public void EndDeferredJoin() =>
         AwaitStateLane(
             _lane.RunAsync(() =>
             {
                 if (_deferredJoinAwaitingTarget)
-                {
                     _deferredJoinAwaitingTarget = false;
-                    return;
-                }
-                if (!_deferredJoinCapture || _sourcePhase != ZLinkActorSourceHandoffPhase.Idle)
-                    return;
-
-                AdmitRestoredSourceFramesCore(
-                    _frames.OrderBy(static frame => frame.ArrivalIndex).ToArray(),
-                    admit
-                );
-                _deferredJoinCapture = false;
-                _sourceIngressAdmission.ReleaseAll();
-                _sourceHoldAdmission.ReleaseAll();
-                _sourceHoldFrames.Clear();
-                if (_canonicalMaintenanceDrain?.Admit is null)
-                    _arrivalIndex = 0;
+                else
+                    _deferredJoinBarrier = false;
             })
         );
-    }
 
     public bool IsSourceMigrationInProgress
     {
@@ -454,9 +416,7 @@ internal sealed class ZLinkActorHandoffState(
         get
         {
             return AwaitStateLane(
-                _lane.RunAsync(() =>
-                    _deferredJoinCapture || _sourcePhase == ZLinkActorSourceHandoffPhase.Capturing
-                )
+                _lane.RunAsync(() => _sourcePhase == ZLinkActorSourceHandoffPhase.Capturing)
             );
         }
     }
@@ -515,9 +475,9 @@ internal sealed class ZLinkActorHandoffState(
         AwaitStateLane(
             _lane.RunAsync(() =>
             {
-                if (_deferredJoinCapture)
+                if (_deferredJoinBarrier)
                     throw new InvalidOperationException(
-                        $"Actor '{actorId}' still has a deferred source capture."
+                        $"Actor '{actorId}' still has a deferred Join barrier."
                     );
                 if (
                     _sourcePhase
@@ -637,15 +597,19 @@ internal sealed class ZLinkActorHandoffState(
         Action<TState, ZLinkSpotActorFrame>? prepareCapture
     )
     {
-        if (frame.Owner == ZLinkActorFrameOwner.Handoff)
-            return ZLinkActorHandoffCaptureResult.Captured;
-        var capturesSourceIngress =
-            _deferredJoinCapture || _sourcePhase == ZLinkActorSourceHandoffPhase.Capturing;
+        if (frame.Owner != ZLinkActorFrameOwner.Queue)
+            return frame.Owner == ZLinkActorFrameOwner.Handoff
+                ? ZLinkActorHandoffCaptureResult.Captured
+                : ZLinkActorHandoffCaptureResult.NotSealed;
+        var capturesSourceIngress = _sourcePhase == ZLinkActorSourceHandoffPhase.Capturing;
         var capturesSourceHold = capturesSourceIngress && _sourceCaptureSealed;
+        // An arrival follows an unstarted durable suffix. While a lifecycle turn holds the suffix
+        // outside the FIFO, the arrival waits with it.
+        var followsWithdrawnSuffix =
+            !IsTargetAdmissionClosedLocked() && _frames.LastOrDefault() is { Withdraw: null };
         var capturesTargetIngress =
             IsTargetAdmissionClosedLocked()
-            || _canonicalMaintenanceDrain?.Admit is not null
-                && _frames.LastOrDefault()?.Withdraw is not null;
+            || _canonicalMaintenanceDrain?.Admit is not null && _frames.Count != 0;
         if (!capturesSourceIngress && !capturesTargetIngress)
             return ZLinkActorHandoffCaptureResult.NotSealed;
         // Record capture transitions only while a handoff owns ingress.
@@ -658,14 +622,6 @@ internal sealed class ZLinkActorHandoffState(
 
         if (!frame.RouteContext.IsDirectRoute)
         {
-            // A source-ingress request keeps its live reply route and must
-            // drain before the session route seal. A target-ingress
-            // request is already at the committed authority and can be
-            // retained in the target replay queue when its exact binding
-            // fence is valid. One-way work can cross either boundary
-            // because its accepted sequence is frozen.
-            if ((frame.Flags & 1U) != 0 && !capturesTargetIngress)
-                return ZLinkActorHandoffCaptureResult.NotSealed;
             if (
                 !frame.RouteContext.IsBoundSessionRoute
                 || frame.RequestSource is not { } boundSource
@@ -719,18 +675,19 @@ internal sealed class ZLinkActorHandoffState(
             else
                 _frames.Add(captured);
             _arrivalIndex++;
-            if (!capturesSourceIngress && _canonicalMaintenanceDrain?.Admit is { } admit)
+            if (
+                !capturesSourceIngress
+                && !followsWithdrawnSuffix
+                && _canonicalMaintenanceDrain?.Admit is { } admit
+            )
                 _ = admit(captured);
         }
         catch
         {
-            if (capturesSourceIngress && !capturesSourceHold)
-                _sourceIngressAdmission.Release(encodedBytes);
-            if (capturesSourceHold)
-                _sourceHoldAdmission.Release(encodedBytes);
+            _ = _frames.Remove(captured);
             throw;
         }
-        frame.Owner = ZLinkActorFrameOwner.Handoff;
+        DecideOnLane(frame, ZLinkActorFrameOwner.Handoff);
         diagnostic?.Invoke(
             $"handoff_backlog actor={actorId} arrival={_arrivalIndex - 1} kind={frame.Header.Kind} request_id={frame.RequestId} flags={frame.Flags}"
         );
@@ -740,8 +697,9 @@ internal sealed class ZLinkActorHandoffState(
     /// <summary>
     /// Accepts an arrival. A capture takes it, or <paramref name="admit"/> gives it its Actor FIFO
     /// position. This one turn is the acceptance: a seal comes before it or after it, and the
-    /// order of these turns is the only order of the Actor's frames. <paramref name="mayFollow"/>
-    /// is false once the Message Follow route refused the frame.
+    /// order of these turns is the only order of the Actor's frames. The caller ends a frame that
+    /// neither took: a relay does, or a refusal. <paramref name="mayFollow"/> is false once the
+    /// Message Follow route refused the frame.
     /// </summary>
     internal ZLinkActorHandoffIngressStateSnapshot AcceptArrival<TState>(
         ZLinkBackendActorRef? currentActor,
@@ -756,12 +714,30 @@ internal sealed class ZLinkActorHandoffState(
             _lane.RunAsync(() =>
             {
                 var route = ResolveMessageFollowRouteOnStateLane(currentActor, frame.Actor);
-                var follows = mayFollow && route.Route == ZLinkActorFrameRoute.MessageFollow;
-                var capture = follows
-                    ? ZLinkActorHandoffCaptureResult.NotSealed
-                    : TryCaptureOnStateLane(frame, state, prepareCapture);
-                if (!follows && capture != ZLinkActorHandoffCaptureResult.Captured)
-                    admit?.Invoke(state, frame);
+                var capture = ZLinkActorHandoffCaptureResult.NotSealed;
+                var queued = false;
+                frame.Owner = ZLinkActorFrameOwner.Queue;
+                try
+                {
+                    if (!mayFollow || route.Route != ZLinkActorFrameRoute.MessageFollow)
+                    {
+                        capture = TryCaptureOnStateLane(frame, state, prepareCapture);
+                        if (
+                            capture == ZLinkActorHandoffCaptureResult.NotSealed
+                            && admit is not null
+                        )
+                        {
+                            admit(state, frame);
+                            AppendWaitingOnLane(frame);
+                            queued = true;
+                        }
+                    }
+                }
+                finally
+                {
+                    if (!queued && capture != ZLinkActorHandoffCaptureResult.Captured)
+                        frame.Owner = ZLinkActorFrameOwner.Turn;
+                }
                 return new ZLinkActorHandoffIngressStateSnapshot(
                     capture,
                     BlocksLocalDispatchOnStateLane(),
@@ -775,7 +751,6 @@ internal sealed class ZLinkActorHandoffState(
         ZLinkBackendActorRef? currentActor,
         ZLinkSpotActorFrame frame,
         bool allowCapture,
-        bool inTurn,
         TState prepareState,
         Action<TState, ZLinkSpotActorFrame>? prepareCapture
     )
@@ -783,12 +758,9 @@ internal sealed class ZLinkActorHandoffState(
         return AwaitStateLane(
             _lane.RunAsync(() =>
             {
-                // A frame in its FIFO turn precedes the arrivals that a deferred Join captured or
-                // restored behind it. Only a handoff that keeps its handler from running takes it.
-                var capture =
-                    allowCapture && (!inTurn || BlocksLocalDispatchOnStateLane())
-                        ? TryCaptureOnStateLane(frame, prepareState, prepareCapture)
-                        : ZLinkActorHandoffCaptureResult.NotSealed;
+                var capture = allowCapture
+                    ? TryCaptureOnStateLane(frame, prepareState, prepareCapture)
+                    : ZLinkActorHandoffCaptureResult.NotSealed;
                 var route = capture
                     is ZLinkActorHandoffCaptureResult.Captured
                         or ZLinkActorHandoffCaptureResult.Full
@@ -1466,10 +1438,9 @@ internal sealed class ZLinkActorHandoffState(
         if (_deferredJoinAwaitingTarget)
         {
             _deferredJoinAwaitingTarget = false;
-            BeginDeferredJoinCaptureLocked();
+            _deferredJoinBarrier = true;
             diagnostic?.Invoke(
-                $"deferred_join_capture_started_after_target actor={actorId} "
-                    + $"handoff={handoffId}"
+                $"deferred_join_started_after_target actor={actorId} " + $"handoff={handoffId}"
             );
         }
         _targetCompletion?.TrySetResult();

@@ -84,20 +84,6 @@ internal sealed class ZLinkSerialWorkQueue : IEnumerable<ZLinkSerialWorkItem>
         Volatile.Write(ref _publicationCursor, item);
     }
 
-    // A standalone queue publishes nothing. When it gains a shared consumer, its waiting records
-    // enter a new publication list, because a scan outside the gate reads only that list.
-    internal void PublishWaiting()
-    {
-        if (Count == 0)
-            return;
-        _publicationHead = _publicationCursor = _publicationTail = null;
-        for (var waiting = Count; waiting > 0; waiting--)
-        {
-            TryDequeue(out var item);
-            Adopt(item);
-        }
-    }
-
     public int Count { get; private set; }
     internal ZLinkSerialWorkItem? Head => _head;
 

@@ -23,7 +23,6 @@ public sealed partial class EntrySpotActorDispatchTests
         ZLinkActorSerialExecutor.BarrierReservation? nextClaim = null;
         ZLinkActorRuntimeState? state = null;
         var actor = RegisterProbeActor(runtime, actorRef);
-        var receiverMeshName = actor.Context.MeshName;
         try
         {
             state = runtime.GetOrCreateActorState(actor.ActorId);
@@ -37,7 +36,6 @@ public sealed partial class EntrySpotActorDispatchTests
                 runtime,
                 state,
                 actor,
-                actor.Context.MeshName,
                 actorRef.Generation,
                 null,
                 ZLinkMessage.Empty,
@@ -50,7 +48,7 @@ public sealed partial class EntrySpotActorDispatchTests
             // order that a second worker may otherwise win only intermittently.
             var released = join._barrier!.Released;
             var nextTurn = released.ContinueWith(
-                _ => nextClaim = state.ReserveDeferredJoinBarrier(receiverMeshName, out var target),
+                _ => nextClaim = state.ReserveDeferredJoinBarrier(out var target),
                 CancellationToken.None,
                 TaskContinuationOptions.None,
                 new JoinClaimBoundaryScheduler()
@@ -59,16 +57,12 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
                 await actor.JoinCompletion.Task.WaitAsync(timeout)
             );
-            Assert.Throws<ZLinkFrameworkException>(() =>
-                state.ReserveDeferredJoinBarrier(receiverMeshName, out _)
-            );
+            Assert.Throws<ZLinkFrameworkException>(() => state.ReserveDeferredJoinBarrier(out _));
             Assert.False(nextTurn.IsCompleted);
             callback.SetResult();
             await nextTurn.WaitAsync(timeout);
             Assert.NotNull(nextClaim);
-            Assert.Throws<ZLinkFrameworkException>(() =>
-                state.ReserveDeferredJoinBarrier(receiverMeshName, out _)
-            );
+            Assert.Throws<ZLinkFrameworkException>(() => state.ReserveDeferredJoinBarrier(out _));
         }
         finally
         {
@@ -76,8 +70,7 @@ public sealed partial class EntrySpotActorDispatchTests
             if (nextClaim is not null)
             {
                 nextClaim.Discard();
-                _ = state!.Handoff.EndDeferredJoinCapture();
-                state.ReleaseDeferredJoinBarrier(receiverMeshName);
+                state!.ReleaseDeferredJoinBarrier();
             }
             await runtime.StopAsync(CancellationToken.None);
         }

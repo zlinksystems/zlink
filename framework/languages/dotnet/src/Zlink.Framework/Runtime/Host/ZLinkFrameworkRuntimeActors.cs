@@ -2985,7 +2985,6 @@ internal sealed partial class ZLinkFrameworkRuntime
             },
             () => Interlocked.Exchange(ref prepared, null)?.Dispose(),
             OnWithdrawable: withdraw => frame.Withdraw = withdraw,
-            Ready: () => actorState.Handoff.DurablePrefixCanRun,
             ReportFailure: ErrorSink.CaptureGenerationReporter()
         );
         return actorState.AdmitDurablePrefix([record])[0];

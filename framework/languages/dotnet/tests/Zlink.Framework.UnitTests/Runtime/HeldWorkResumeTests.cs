@@ -218,8 +218,9 @@ public sealed class HeldWorkResumeTests
         Assert.Equal(1, host.Calls);
     }
 
-    // The request passes the real client, Entry dispatch pump and Actor router. Another caller
+    // The request passes the real client, Entry dispatch pump and Actor handoff. Another caller
     // owns the mailbox's state lane, so the request enters the mailbox only after the gate paused.
+    // The thread that receives it waits for that lane; the pause ends without it.
     [Theory]
     [InlineData(ZLinkUserSpotExecutionMode.PerActor, false)]
     [InlineData(ZLinkUserSpotExecutionMode.PerActor, true)]
@@ -232,14 +233,14 @@ public sealed class HeldWorkResumeTests
     {
         await using var host = await RecoveryHost.StartAsync(mode);
         var lane = await host.OccupyMailboxLaneAsync();
-        var dispatched = host.Probe.ObserveDispatch();
+        var mailbox = host.Actor._dispatchMailbox._lane;
         var request = host.Ask("count");
-        await dispatched.WaitAsync(Limit);
+        Assert.True(SpinWait.SpinUntil(() => mailbox.QueuedWorkCount == 1, Limit));
         await host.PauseAsync();
+        Assert.Equal(1, mailbox.QueuedWorkCount);
         await lane.ReleaseAsync();
-        Assert.True(
-            SpinWait.SpinUntil(() => host.Actor._dispatchMailbox.PendingRequestCount == 1, Limit)
-        );
+        Assert.True(SpinWait.SpinUntil(() => host.Actor.Handoff._firstWaiting is not null, Limit));
+        await host.FlushMailboxAsync();
         Assert.Equal(0, host.Probe.Asked);
 
         await host.ConfirmAsync(actorLast ? host.Spot : host.Actor);
@@ -1908,19 +1909,6 @@ public sealed class HeldWorkResumeTests
         // The first message a send handler received.
         internal Task<string> Received => _received.Task;
 
-        private TaskCompletionSource? _dispatched;
-
-        // Entry dispatch reads the Actor's Context after the host accepted the inbound frame and
-        // before that frame enters the mailbox.
-        internal Task ObserveDispatch()
-        {
-            var dispatched = NewSignal();
-            Volatile.Write(ref _dispatched, dispatched);
-            return dispatched.Task;
-        }
-
-        internal void ContextRead() => Volatile.Read(ref _dispatched)?.TrySetResult();
-
         internal void Receive(string message)
         {
             Interlocked.Increment(ref _sent);
@@ -1938,14 +1926,7 @@ public sealed class HeldWorkResumeTests
     {
         internal HeldProbe Probe { get; } = probe;
 
-        public IZLinkActorContext Context
-        {
-            get
-            {
-                Probe.ContextRead();
-                return context;
-            }
-        }
+        public IZLinkActorContext Context { get; } = context;
     }
 
     private sealed class HeldActorFactory(HeldProbe probe) : IZLinkActorFactory<HeldActor>

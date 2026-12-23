@@ -1419,9 +1419,7 @@ public sealed class StandaloneActorRelocationRuntimeTests
         deferredHandoff.MarkAuthorityCommitted("handoff", 42, 42);
         _ = deferredHandoff.PrepareCanonicalMaintenanceReplay("handoff");
         deferredHandoff.OpenTransferredActorDispatch("handoff");
-        var deferredJoin = Assert.IsAssignableFrom<Task>(
-            deferredHandoff.BeginDeferredJoinCapture()
-        );
+        var deferredJoin = Assert.IsAssignableFrom<Task>(deferredHandoff.BeginDeferredJoin());
         Assert.False(deferredJoin.IsCompleted);
 
         authorityStore.FailNextCompareExchange();
@@ -1434,6 +1432,8 @@ public sealed class StandaloneActorRelocationRuntimeTests
         await coordinator.NormalizeSteadyAsync(identity, owner, CancellationToken.None);
         deferredHandoff.Complete("handoff");
         await deferredJoin.WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.False(deferredHandoff.DurablePrefixCanRun);
+        deferredHandoff.BeginCapture();
         var deferredJoinSource = new ZLinkServiceWireCodec.RequestSourceFence(
             "source-owner",
             3,

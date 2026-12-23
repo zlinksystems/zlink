@@ -265,7 +265,7 @@ internal static class ZLinkActorBoundSessionRelay
         uint flags,
         string? replyCapability,
         ZlinkStreamHeader requestHeader,
-        ZLinkFrameworkException exception,
+        Exception exception,
         CancellationToken cancellationToken,
         Func<IReadOnlyList<Message>, SubmitResult>? directReply = null
     )

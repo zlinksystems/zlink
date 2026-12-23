@@ -260,12 +260,7 @@ public sealed class ActorHandoffTests : IAsyncLifetime
             _ =>
             {
                 order.Add("OnJoinCompleted");
-                Assert.Null(
-                    state.ReserveDeferredJoinBarrier(
-                        state.Actor!.Context.MeshName,
-                        out previousMove
-                    )
-                );
+                Assert.Null(state.ReserveDeferredJoinBarrier(out previousMove));
                 return ValueTask.CompletedTask;
             },
             default
@@ -273,7 +268,7 @@ public sealed class ActorHandoffTests : IAsyncLifetime
         Assert.NotNull(previousMove);
         state.Handoff.Complete("previous-completion");
         await previousMove;
-        var barrier = state.ReserveDeferredJoinBarrierAfterTarget(state.Actor!.Context.MeshName);
+        var barrier = state.ReserveDeferredJoinBarrierAfterTarget();
         using (await barrier.ClaimAsync())
         {
             order.Add("next-barrier");
@@ -290,7 +285,7 @@ public sealed class ActorHandoffTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Discarded_deferred_join_restores_the_same_prefix_and_appends_captured_ingress_once()
+    public async Task Discarded_deferred_join_keeps_the_same_prefix_and_appends_later_ingress_once()
     {
         var state = _states.Track(new ZLinkActorRuntimeState("actor-1"));
         Assert.True(
@@ -335,13 +330,12 @@ public sealed class ActorHandoffTests : IAsyncLifetime
         );
         state.Handoff.Complete("discard-prefix");
         await entered.Task;
-        var barrier = state.ReserveDeferredJoinBarrier("handoff-target-mesh", out var previous);
+        var barrier = state.ReserveDeferredJoinBarrier(out var previous);
         Assert.Null(previous);
         using var body = Message.From("discarded-join-Q");
         using var q = Frame(body, ActorRef("node-b", 1), "session-Q");
         Assert.Equal(ZLinkActorHandoffCaptureResult.Captured, state.Handoff.TryCapture(q));
-        Assert.Empty(state.Handoff.EndDeferredJoinCapture());
-        state.ReleaseDeferredJoinBarrier("handoff-target-mesh");
+        state.ReleaseDeferredJoinBarrier();
         barrier!.Discard();
         finish.SetResult();
         await terminal;
@@ -383,7 +377,6 @@ public sealed class ActorHandoffTests : IAsyncLifetime
                                     firstStarted.SetResult();
                                     await finishFirst.Task;
                                     var barrier = state.ReserveDeferredJoinBarrier(
-                                        "handoff-target-mesh",
                                         out var previous
                                     );
                                     Assert.Null(previous);
@@ -552,43 +545,10 @@ public sealed class ActorHandoffTests : IAsyncLifetime
     }
 
     [Fact]
-    public void DeferredJoinCapture_PromotesQueuedFrameIntoCrossNodeJournal()
-    {
-        var handoff = new ZLinkActorHandoffState("actor-1", TimeProvider.System);
-        handoff.BeginDeferredJoinCapture();
-        using var body = Message.From("queued-after-defer");
-        using var frame = Frame(body, ActorRef("node-a", 1), "session-1");
-
-        Assert.Equal(ZLinkActorHandoffCaptureResult.Captured, handoff.TryCapture(frame));
-
-        handoff.BeginCapture();
-        var journal = handoff.SnapshotFrames();
-        Assert.Single(journal);
-        Assert.Equal("queued-after-defer", DecodeBody(journal[0]));
-        _ = handoff.AbortCapture();
-    }
-
-    [Fact]
-    public void DeferredJoinCapture_ReleasesQueuedFrameForLocalReplay()
-    {
-        var handoff = new ZLinkActorHandoffState("actor-1", TimeProvider.System);
-        handoff.BeginDeferredJoinCapture();
-        using var body = Message.From("queued-after-defer");
-        using var frame = Frame(body, ActorRef("node-a", 1), "session-1");
-        Assert.Equal(ZLinkActorHandoffCaptureResult.Captured, handoff.TryCapture(frame));
-
-        var replay = handoff.EndDeferredJoinCapture();
-
-        Assert.Single(replay);
-        Assert.Equal("queued-after-defer", DecodeBody(replay[0]));
-        Assert.Empty(handoff.EndDeferredJoinCapture());
-    }
-
-    [Fact]
-    public void BoundSessionOneWayDuringDeferredJoin_IsCapturedWithExactBindingFence()
+    public void BoundSessionOneWayDuringSourceSeal_IsCapturedWithExactBindingFence()
     {
         var state = new ZLinkActorRuntimeState("actor-1");
-        state.Handoff.BeginDeferredJoinCapture();
+        state.Handoff.BeginCapture();
         using var body = Message.From("one-way");
         var sourceNode = RoutingId.From("session-node");
         var sourceSession = RoutingId.From("session-1");
@@ -740,7 +700,7 @@ public sealed class ActorHandoffTests : IAsyncLifetime
             }
         );
         handoff.OpenTransferredActorDispatch("handoff-1");
-        var joinWait = Assert.IsAssignableFrom<Task>(handoff.BeginDeferredJoinCapture());
+        var joinWait = Assert.IsAssignableFrom<Task>(handoff.BeginDeferredJoin());
         Assert.False(joinWait.IsCompleted);
         Assert.False(replay.IsCompleted);
 
@@ -1147,7 +1107,7 @@ public sealed class ActorHandoffTests : IAsyncLifetime
         Assert.True(handoff.Import(CommitRequest("handoff-1", []), out _));
         _ = handoff.PrepareImportedReplay([]);
 
-        var targetCompletion = handoff.BeginDeferredJoinCapture();
+        var targetCompletion = handoff.BeginDeferredJoin();
 
         Assert.NotNull(targetCompletion);
         Assert.False(targetCompletion.IsCompleted);
@@ -1156,9 +1116,12 @@ public sealed class ActorHandoffTests : IAsyncLifetime
 
         using var body = Message.From("after-target-completion");
         using var frame = Frame(body, ActorRef("node-a", 1), "session-1");
-        Assert.Equal(ZLinkActorHandoffCaptureResult.Captured, handoff.TryCapture(frame));
+        // The arrival waits in the Actor FIFO behind the barrier. Only the seal moves it.
+        Assert.False(handoff.DurablePrefixCanRun);
+        Assert.Equal(ZLinkActorHandoffCaptureResult.NotSealed, handoff.TryCapture(frame));
 
         handoff.BeginCapture();
+        Assert.Equal(ZLinkActorHandoffCaptureResult.Captured, handoff.TryCapture(frame));
         Assert.Equal(["after-target-completion"], handoff.SnapshotFrames().Select(DecodeBody));
 
         // A retry for the completed target remains idempotent while the next
@@ -1175,14 +1138,16 @@ public sealed class ActorHandoffTests : IAsyncLifetime
         _ = handoff.PrepareImportedReplay([]);
         handoff.Complete("handoff-completed");
 
-        var targetCompletion = handoff.BeginDeferredJoinCapture();
+        var targetCompletion = handoff.BeginDeferredJoin();
 
         Assert.Null(targetCompletion);
         using var body = Message.From("new-join-after-completed-target");
         using var frame = Frame(body, ActorRef("node-a", 1), "session-1");
-        Assert.Equal(ZLinkActorHandoffCaptureResult.Captured, handoff.TryCapture(frame));
+        Assert.False(handoff.DurablePrefixCanRun);
+        Assert.Equal(ZLinkActorHandoffCaptureResult.NotSealed, handoff.TryCapture(frame));
 
         handoff.BeginCapture();
+        Assert.Equal(ZLinkActorHandoffCaptureResult.Captured, handoff.TryCapture(frame));
         Assert.Equal(
             ["new-join-after-completed-target"],
             handoff.SnapshotFrames().Select(DecodeBody)
