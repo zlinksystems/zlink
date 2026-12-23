@@ -114,15 +114,17 @@ final class ZLinkM6ARuntimeContractTest {
                         100),
                 "pipe",
                 ServiceRecord.HELLO_FIELD_NUMBER);
-        topology.selectChannel(
-                "orders",
-                peer -> {
-                    assertFalse(Thread.holdsLock(topology));
-                    Assertions.assertNull(
-                            systems.zlink.framework.runtime.internal.execution.ZLinkStateLane
-                                    .current());
-                    return topology.peer(peer.descriptor().nodeRoutingId()).isPresent();
-                });
+        var selected =
+                topology.selectChannel(
+                        "orders",
+                        peer -> {
+                            assertFalse(Thread.holdsLock(topology));
+                            Assertions.assertNull(
+                                    systems.zlink.framework.runtime.internal.execution
+                                            .ZLinkStateLane.current());
+                            return topology.peer(peer.descriptor().nodeRoutingId()).isPresent();
+                        });
+        assertEquals(RoutingId.from("peer"), selected.orElseThrow().descriptor().nodeRoutingId());
     }
 
     @Test

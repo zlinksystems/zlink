@@ -282,6 +282,50 @@ final class ZLinkChannelMessageDispatcherTest {
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void asyncFilterEntryIsFifoWhileBodyEntryMayOvertake(boolean route) throws Exception {
+        var probe = new GateProbe();
+        gateProbe = probe;
+        var workers = new ZLinkManualDispatchExecutor();
+        var activations = new ZLinkTrackingHandlerActivator();
+        var registry = requestRegistry(route, workers);
+        var errors =
+                new ZLinkDispatchErrorReporter(
+                        new ZLinkDispatchOptionsRegistration(), activations, Runnable::run);
+        var reporter = new ZLinkChannelDispatchReporter(errors, null);
+        var invoker = invoker(activations, List.of(WaitingFilter.class));
+        var client = new ZLinkChannelMessageDispatcher(registry, invoker, reporter, errors.flow());
+        var mesh =
+                new ZLinkChannelRouteDispatcher(
+                        null, registry, invoker, reporter, errors.flow(), null, ignored -> null);
+        try {
+            dispatch(route, client, mesh, "orders", "Request", "first", probe.firstReply);
+            dispatch(route, client, mesh, "orders", "Request", "second", probe.laterReply);
+            workers.drain();
+            probe.laterReply.get(2, TimeUnit.SECONDS);
+            assertEquals(List.of(1, 2), probe.filterStarts);
+            assertEquals(List.of("second"), probe.starts);
+            awaitClosed(activations, 1);
+            assertFalse(probe.firstEntered.isDone());
+            registry.sealClosingAdmission();
+            var closing = registry.awaitQuiescence().toCompletableFuture();
+            assertFalse(closing.isDone());
+            probe.filterRelease.complete(null);
+            probe.firstEntered.get(2, TimeUnit.SECONDS);
+            assertEquals(List.of("second", "first"), probe.starts);
+            assertFalse(closing.isDone());
+            probe.releaseFirst.complete("first-reply");
+            closing.get(2, TimeUnit.SECONDS);
+            awaitClosed(activations, 2);
+        } finally {
+            probe.filterRelease.complete(null);
+            probe.releaseFirst.complete("first-reply");
+            workers.drain();
+            gateProbe = null;
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     void asyncFilterKeepsPermitUntilItsHandlerStarts(boolean route) throws Exception {
         var probe = new GateProbe();
         gateProbe = probe;

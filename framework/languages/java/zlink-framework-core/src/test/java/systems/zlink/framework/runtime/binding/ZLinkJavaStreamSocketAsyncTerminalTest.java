@@ -849,12 +849,12 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
             stream.bind("tcp://127.0.0.1:0");
             var endpoint = java.net.URI.create(stream.lastEndpoint());
             try (var first = new java.net.Socket(endpoint.getHost(), endpoint.getPort())) {
-                firstReady.get(5, TimeUnit.SECONDS);
+                assertTrue(firstReady.get(5, TimeUnit.SECONDS).size() > 0);
                 first.setSoTimeout((int) Duration.ofSeconds(5).toMillis());
                 assertEquals(-1, first.getInputStream().read());
                 assertEquals(callbackFailure, recordedFailure.get(5, TimeUnit.SECONDS));
                 try (var second = new java.net.Socket(endpoint.getHost(), endpoint.getPort())) {
-                    secondReady.get(5, TimeUnit.SECONDS);
+                    assertTrue(secondReady.get(5, TimeUnit.SECONDS).size() > 0);
                 }
                 try {
                     assertEquals(secondReady.get(), secondDisconnected.get(5, TimeUnit.SECONDS));

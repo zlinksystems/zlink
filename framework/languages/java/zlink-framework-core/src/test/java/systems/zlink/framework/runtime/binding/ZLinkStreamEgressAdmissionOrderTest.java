@@ -1397,6 +1397,7 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                 var command = stream.disconnectBoundSessionPeerAsync(rid, 2);
                 try {
                     assertFalse(command.toCompletableFuture().isDone());
+                    assertEquals(List.of(), observed);
                     if (closeSocket) stream.close();
                     admitted.complete(null);
                     send.toCompletableFuture().get(FIXTURE_WAIT.toMillis(), TimeUnit.MILLISECONDS);

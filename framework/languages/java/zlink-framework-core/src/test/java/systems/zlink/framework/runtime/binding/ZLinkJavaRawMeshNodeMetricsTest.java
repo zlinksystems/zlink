@@ -330,7 +330,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                                         null,
                                                         MetadataFrame.getDefaultInstance(),
                                                         List.of(packet, body),
-                                                        Duration.ofMillis(50),
+                                                        Duration.ofMillis(250),
                                                         null)
                                                 .toCompletableFuture()
                                                 .get(2, TimeUnit.SECONDS));
@@ -345,7 +345,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                                         null,
                                                         MetadataFrame.getDefaultInstance(),
                                                         List.of(packet, body),
-                                                        Duration.ofMillis(50),
+                                                        Duration.ofMillis(250),
                                                         null)
                                                 .toCompletableFuture()
                                                 .get(2, TimeUnit.SECONDS));

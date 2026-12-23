@@ -333,6 +333,9 @@ final class ZLinkHandlerPreparationTest {
                 new ChannelRouteSendHandlerRegistration(
                         Handler.class, String.class, null, java.util.List.of());
         assertNotNull(registration.invocation().method());
+        assertNotNull(
+                new ChannelRouteSendHandlerRegistration(Handler.class, String.class, "message")
+                        .invocation());
         assertSame(
                 registration.invocation().method(),
                 registration.withPacketName("message").invocation().method());

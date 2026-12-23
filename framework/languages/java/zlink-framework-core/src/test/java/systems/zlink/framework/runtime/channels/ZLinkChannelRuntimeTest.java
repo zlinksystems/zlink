@@ -523,6 +523,7 @@ final class ZLinkChannelRuntimeTest {
             assertThrows(RuntimeException.class, submitted::join);
             Throwable failure = submitted.handle((reply, error) -> error).join();
             assertEquals(1, backend.spotNode.requestAttempts);
+            assertEquals(0, backend.spotNode.channelClassifications);
             return failure instanceof CompletionException ? failure.getCause() : failure;
         }
     }
@@ -2219,6 +2220,28 @@ final class ZLinkChannelRuntimeTest {
             ZLinkFrameworkException failure =
                     assertInstanceOf(ZLinkFrameworkException.class, error.getCause());
             assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, failure.kind());
+        }
+    }
+
+    @Test
+    void clientServerRuntimeOptionsApplyWeightToCorePeerWeight() {
+        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
+        var server = options.addClientServerChannel("api").server().listen();
+        server.setWeight(0);
+        FakeChannelBackendAdapter backend = new FakeChannelBackendAdapter();
+        try (ZLinkChannelRuntime runtime =
+                new ZLinkChannelRuntime(
+                        backend,
+                        options.registration(),
+                        new ZLinkJsonMessageSerializer(),
+                        handlers())) {
+            var socket = runtime.clientServerChannel("api").configureServerSocket();
+
+            assertEquals(0, socket.weight());
+            assertEquals(0, backend.router.peerWeight());
+            socket.weight(10_000);
+            assertEquals(10_000, socket.weight());
+            assertEquals(10_000, backend.router.peerWeight());
         }
     }
 
