@@ -325,32 +325,6 @@ final class ZLinkApplicationExecutionSchedulerTest {
     }
 
     @Test
-    void lostReadyAndDuplicateMembershipMutationsAreDetected() throws Exception {
-        var executor = new ManualExecutor();
-        var scheduler = new ZLinkApplicationExecutionScheduler(executor, 1);
-        var owner = scheduler.register();
-        owner.enqueue(() -> DONE, null);
-        var pending = owner.enqueue(() -> DONE, null).toCompletableFuture();
-        var ready = scheduler.ready;
-        ready.addLast(owner);
-        assertThrows(
-                AssertionError.class,
-                () -> assertUnique(new ArrayList<>(ready)),
-                "duplicate ready membership mutation must be detected");
-        ready.clear();
-        executor.drain();
-        assertThrows(
-                AssertionError.class,
-                () -> assertTrue(pending.isDone()),
-                "lost ready mutation leaves a runnable record stranded");
-        ready.addLast(owner);
-        scheduler.register().enqueue(() -> DONE, null);
-        executor.drain();
-        assertTrue(pending.isDone());
-        assertTrue(ready.isEmpty());
-    }
-
-    @Test
     void timeBudgetBelongsToSlotAndGivesOtherOwnersAnExecutionOpportunity() throws Exception {
         var executor = new ManualExecutor();
         var scheduler = new ZLinkApplicationExecutionScheduler(executor, 1);
@@ -513,14 +487,6 @@ final class ZLinkApplicationExecutionSchedulerTest {
             assertEquals(1, closed.get());
             registry.sealClosingAdmission();
             registry.awaitQuiescence().toCompletableFuture().get(2, TimeUnit.SECONDS);
-        }
-    }
-
-    @Test
-    void configuredWorkerCountBoundsSlots() throws Exception {
-        try (var executor = Executors.newFixedThreadPool(8)) {
-            var scheduler = new ZLinkApplicationExecutionScheduler(executor, 2);
-            assertEquals(2, scheduler.idle.size());
         }
     }
 

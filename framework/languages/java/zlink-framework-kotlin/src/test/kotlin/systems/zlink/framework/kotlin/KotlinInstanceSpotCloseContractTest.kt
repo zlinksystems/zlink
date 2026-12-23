@@ -25,12 +25,12 @@ import systems.zlink.contracts.core.RoutingId
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext
 import systems.zlink.framework.spots.ZLinkSpotClosingContext
 import systems.zlink.framework.spring.internal.runtime.ZLinkFrameworkLifecycle
-import systems.zlink.framework.testsupport.ZLinkHostServing
 
 class KotlinInstanceSpotCloseContractTest {
     @Test
@@ -67,7 +67,7 @@ class KotlinInstanceSpotCloseContractTest {
         logger.addHandler(flow)
         try {
             lifecycle.start()
-            ZLinkHostServing.await(lifecycle.runtimeBean())
+            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(lifecycle.runtimeBean())
             val outbound = (lifecycle as systems.zlink.framework.channels.ZLinkRouteClient).kotlin()
             withTimeout(TEST_TIMEOUT.toMillis()) {
                 val originalGeneration =

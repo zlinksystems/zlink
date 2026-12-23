@@ -177,6 +177,8 @@ subprojects {
                     ),
                 )
             }
+            // ZLinkTestRepeat reads this in the test JVM.
+            inputs.property("testFull", providers.environmentVariable("ZLINK_TEST_FULL").orElse(""))
             if (coreTestShard != null && name == "test" && project.name == "zlink-framework-core") {
                 val (index, count) = coreTestShard
                 inputs.property("zlink.testShard", "$index/$count")
@@ -231,9 +233,6 @@ subprojects {
                 classpath = sourceSet.runtimeClasspath
                 shouldRunAfter(tasks.named("test"))
                 useJUnitPlatform()
-                if (taskName == "integrationTest") {
-                    forkEvery = 1
-                }
             }
             tasks.named("check") {
                 dependsOn(taskName)

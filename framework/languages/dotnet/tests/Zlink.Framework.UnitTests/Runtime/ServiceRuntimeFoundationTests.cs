@@ -1348,8 +1348,13 @@ public sealed class ServiceRuntimeFoundationTests
     [Fact]
     public async Task ManagedNode_ReadmitsPeerAfterLivenessExpiry()
     {
+        var time = new ControllableTimeProvider();
         await using var context = Systems.Zlink.Zlink.CreateContext();
-        await using var local = new ZLinkManagedMeshNode(context, "orders");
+        await using var local = new ZLinkManagedMeshNode(
+            context,
+            "orders",
+            deadlineTimeProvider: time
+        );
         var suffix = Guid.NewGuid().ToString("N");
         var localRid = RoutingId.From($"liveness-local-{suffix}");
         var remoteRid = RoutingId.From($"liveness-remote-{suffix}");
@@ -1375,7 +1380,9 @@ public sealed class ServiceRuntimeFoundationTests
         // Mesh liveness expires after 15 seconds without an acknowledgement.
         // Reusing the same endpoint and RID verifies that the old admission
         // does not make the replacement Hello idempotent forever.
-        await Task.Delay(TimeSpan.FromSeconds(16));
+        time.AdvanceMonotonic(ZLinkServiceLiveness.PeerTimeout);
+        local.SignalReceiveOwner();
+        await WaitUntilAsync(() => local.Status().AdmittedPeerCount == 0);
 
         await using var replacement = new ZLinkManagedMeshNode(context, "orders");
         replacement.SetRoutingId(remoteRid);

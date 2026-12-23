@@ -96,7 +96,7 @@ run_lane() {
 
   echo "=== Running ${lane} lane (jobs=${jobs}) ==="
   ctest --test-dir "${BUILD_DIR}" \
-    --output-on-failure \
+    --output-on-failure --no-tests=error \
     -L "^${lane}$" \
     -j "${jobs}"
 }

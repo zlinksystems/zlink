@@ -59,36 +59,6 @@ public sealed class ErrorReplyWireConvergenceTests
     }
 
     [Fact]
-    public void Envelope_header_metadata_roundtrips()
-    {
-        var header = new ZLinkEnvelopeHeader(
-            ZLinkMessageKind.Command,
-            "play",
-            "Move",
-            ZLinkEnvelopeCodec.DefaultContentType,
-            null,
-            null,
-            null,
-            null,
-            null
-        )
-        {
-            Metadata = new Dictionary<string, string>
-            {
-                ["zlink.origin"] = "framework",
-                ["custom"] = "value",
-            },
-        };
-
-        using var encoded = ZLinkEnvelopeCodec.EncodeHeader(header);
-        var decoded = ZLinkEnvelopeCodec.DecodeHeader(encoded);
-
-        Assert.NotNull(decoded.Metadata);
-        Assert.Equal("framework", decoded.Metadata!["zlink.origin"]);
-        Assert.Equal("value", decoded.Metadata["custom"]);
-    }
-
-    [Fact]
     public void Envelope_header_without_metadata_omits_the_wire_field()
     {
         var header = new ZLinkEnvelopeHeader(

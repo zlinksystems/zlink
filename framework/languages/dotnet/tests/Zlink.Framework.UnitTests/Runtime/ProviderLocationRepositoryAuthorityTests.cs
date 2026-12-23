@@ -5434,6 +5434,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             Assert.Equal(ZLinkFrameworkRuntimeState.Serving, secondDescriptor.State);
             Assert.Equal(locationRuntime.OwnerToken.OwnerId, firstDescriptor.OwnerId);
             Assert.Equal(locationRuntime.OwnerToken.OwnerId, secondDescriptor.OwnerId);
+            // The host enters Serving after both descriptors are stored.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await foreach (var observed in host.ObserveAsync(timeout.Token))
+                if (observed.Status.State == ZLinkFrameworkRuntimeState.Serving)
+                    break;
             Assert.Equal(ZLinkFrameworkRuntimeState.Serving, host.Status.State);
             await hosted.StopAsync(CancellationToken.None);
         }
@@ -10329,14 +10334,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 Reference = new string('r', referenceLength),
             }
         );
-    }
-
-    private static void SetJsonString(JsonObject json, string propertyName, string value)
-    {
-        var key = json.First(pair =>
-            string.Equals(pair.Key, propertyName, StringComparison.OrdinalIgnoreCase)
-        ).Key;
-        json[key] = value;
     }
 
     private static void SetJsonNumber(JsonObject json, string propertyName, long value)

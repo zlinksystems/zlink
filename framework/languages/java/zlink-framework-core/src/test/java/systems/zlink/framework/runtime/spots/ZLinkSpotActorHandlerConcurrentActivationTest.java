@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.ZLinkMessageContext;
@@ -14,6 +13,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.*;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.time.Duration;
 import java.util.*;
@@ -26,7 +26,7 @@ public final class ZLinkSpotActorHandlerConcurrentActivationTest {
     private static final int CREATORS = 16;
     private static CompletableFuture<ZLinkActorJoinCompletion> joinCompleted;
 
-    @RepeatedTest(3)
+    @RepeatTest(3)
     void allFirstSpotActivationsMustRetainEveryActorHandler() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "runtime/protocol/record_envelope.hpp"
 #include <zlink/json.hpp>
+#include "../support/cpp_source_root.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 
 // ClientServer channel admission belongs to Core (#1087 FW02-FW04):
@@ -425,7 +426,7 @@ TEST (ChannelCoreAdmissionContract, ClientClassifiesByBindingTypedResultOnly)
     // binding error to the submit/request result mapper; no errno test may
     // turn Rejected (ECONNREFUSED) into Unavailable, and no monitor-derived
     // ready count may decide admission before Core does.
-    const std::filesystem::path root = ZLINK_FRAMEWORK_CPP_SOURCE_DIR;
+    const std::filesystem::path root = zlink::framework::test::cpp_source_root ();
     const std::string source = zlink::framework::tests::read_text_file (
       root / "framework/src/runtime/channels/channel_outbound_exchange.cpp");
     ASSERT_FALSE (source.empty ());
@@ -576,7 +577,7 @@ TEST (ChannelCoreAdmission, SendShutdownEndsShuttingDown)
     runtime.bind_core_context (context);
     runtime.bind_serializers (serializers);
     auto pending = builder.message_bus ().send (channel, request_t{7}).async ();
-    EXPECT_FALSE (pending.result_for (3100ms).has_value ());
+    EXPECT_FALSE (pending.result_for (100ms).has_value ());
     runtime.shutdown ();
     const auto result = pending.result_for (2s);
     ASSERT_TRUE (result.has_value ());

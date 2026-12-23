@@ -49,7 +49,7 @@ int run_child ()
     auto subscription = connector.on_connection_state_changed ([&] (const auto &event) {
         if (event.current == zlink::stream_connector::connection_state_t::connected) {
             callback_entered.store (true, std::memory_order_release);
-            std::this_thread::sleep_for (std::chrono::seconds (2));
+            std::this_thread::sleep_for (std::chrono::milliseconds (200));
         }
     });
     if (!connector.connect ())

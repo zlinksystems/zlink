@@ -237,28 +237,6 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         }
     }
 
-    private static ActorJoinRequest CreateDirectRequest(
-        RoutingId sourceRid,
-        RoutingId targetRid,
-        ulong targetNodeGeneration,
-        ulong targetSpotGeneration,
-        ulong correlation
-    ) =>
-        new(
-            correlation,
-            new ActorRef("actor-1", 1, "wire-admission", sourceRid),
-            1,
-            1,
-            1,
-            false,
-            "target-spot",
-            targetSpotGeneration,
-            targetRid,
-            targetNodeGeneration,
-            1,
-            1
-        );
-
     private static Task<IReadOnlyList<Message>> SendRequestAsync(
         IDealerSocket source,
         ActorJoinRequest request

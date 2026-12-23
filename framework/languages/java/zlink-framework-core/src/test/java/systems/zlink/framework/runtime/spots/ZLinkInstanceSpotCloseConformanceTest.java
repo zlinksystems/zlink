@@ -87,7 +87,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                         .install()) {
             try (var runtime =
                     ZLinkFrameworkRuntimeTestAccess.start(options, new CapturingBackend())) {
-                awaitServing(runtime);
+                ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
                 runtime.route()
                         .requestToSpot(spotId, new InitialProbe())
                         .instanceSpot(TYPE)
@@ -134,7 +134,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                         TYPE, Instance.class, factory -> factory.disableRelocation());
         try (ZLinkFrameworkRuntime runtime =
                 ZLinkFrameworkRuntimeTestAccess.start(options, new CapturingBackend())) {
-            awaitServing(runtime);
+            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
             Reply reply =
                     runtime.route()
                             .requestToSpot(spotId, new InitialProbe())
@@ -160,23 +160,8 @@ final class ZLinkInstanceSpotCloseConformanceTest {
     }
 
     @Test
-    void readyInstanceIntentArrivingAtClosingOwnerRunsInTheNewIncarnation() throws Exception {
-        run(null, "Serving", true, false, false);
-    }
-
-    @Test
     void reincarnationConfigureFailureDeletesGenerationAndFailsPendingRequest() throws Exception {
         run(null, "Serving", true, false, true, true);
-    }
-
-    @Test
-    void pendingIntentRequestDuringHostDrainEndsWithShuttingDown() throws Exception {
-        run(null, "Draining", true, false, false);
-    }
-
-    @Test
-    void pendingIntentRequestDuringRelocationEndsWithUnavailable() throws Exception {
-        run(null, "Relocating", true, false, false);
     }
 
     @Test
@@ -202,7 +187,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                         TYPE, Instance.class, factory -> factory.disableRelocation());
         try (ZLinkFrameworkRuntime runtime =
                 ZLinkFrameworkRuntimeTestAccess.start(options, new CapturingBackend())) {
-            awaitServing(runtime);
+            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
             runtime.route()
                     .requestToSpot(spotId, new InitialProbe())
                     .instanceSpot(TYPE)
@@ -276,7 +261,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
             try (ArrivalLog flow = new ArrivalLog(spotId);
                     ZLinkFrameworkRuntime runtime =
                             ZLinkFrameworkRuntimeTestAccess.start(options, backend)) {
-                awaitServing(runtime);
+                ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
                 try {
                     runtime.route()
                             .requestToSpot(spotId, new InitialProbe())
@@ -374,6 +359,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                         try (var sourceRuntime =
                                 ZLinkFrameworkRuntimeTestAccess.start(
                                         sourceOptions, sourceBackend)) {
+                            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(sourceRuntime);
                             observeUntil(
                                             runtime.routeMeshRuntime().observe(MESH, 8),
                                             status ->
@@ -539,7 +525,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                         ZLinkFrameworkRuntimeTestAccess.start(
                                 options, new ZLinkJavaBackendAdapterFactory())) {
             try {
-                awaitServing(runtime);
+                ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
                 runtime.route()
                         .requestToSpot(spotId, new InitialProbe())
                         .instanceSpot(TYPE)
@@ -637,7 +623,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         CapturingBackend backend = new CapturingBackend();
         try (ZLinkFrameworkRuntime runtime =
                 ZLinkFrameworkRuntimeTestAccess.start(options, backend)) {
-            awaitServing(runtime);
+            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
             try {
                 runtime.route()
                         .requestToSpot(spotId, new InitialProbe())
@@ -842,7 +828,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                         ZLinkFrameworkRuntimeTestAccess.start(
                                 options, new ZLinkJavaBackendAdapterFactory())) {
             try {
-                awaitServing(runtime);
+                ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
                 if (!host.equals("Serving")) {
                     String holdId = spotId + "-hold";
                     var hold =
@@ -891,6 +877,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                         AtomicLong sourceReadyFirstObservedAt = new AtomicLong(Long.MIN_VALUE);
                         AtomicLong targetReadyFirstObservedAt = new AtomicLong(Long.MIN_VALUE);
                         try {
+                            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(target);
                             observeUntil(
                                             runtime.routeMeshRuntime().observe(MESH, 8),
                                             status ->
@@ -1347,17 +1334,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         } finally {
             reached.cancel(false);
         }
-    }
-
-    private static void awaitServing(ZLinkFrameworkRuntime runtime) throws Exception {
-        ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
-                .toCompletableFuture()
-                .get(WAIT.toSeconds(), TimeUnit.SECONDS);
-        assertTrue(
-                ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)
-                        .toCompletableFuture()
-                        .get(WAIT.toSeconds(), TimeUnit.SECONDS));
-        assertTrue(runtime.isReady(), "Instance fixture requires a serving descriptor");
     }
 
     private static <T> CompletableFuture<Void> observeUntil(

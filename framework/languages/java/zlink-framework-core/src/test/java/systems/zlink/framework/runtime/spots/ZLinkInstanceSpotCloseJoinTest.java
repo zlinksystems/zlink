@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -16,6 +15,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationR
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.spots.*;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.time.Duration;
 import java.util.UUID;
@@ -30,7 +30,7 @@ final class ZLinkInstanceSpotCloseJoinTest {
     private static final String TYPE = "instance-close-join";
     private static final Duration WAIT = Duration.ofSeconds(10);
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void closeRequestedDuringClosingJoinsTheRunningResult() throws Exception {
         String spotId = "close-join-running-" + UUID.randomUUID();
         var options = new DefaultZLinkFrameworkOptions();

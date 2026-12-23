@@ -43,8 +43,14 @@ function Stop-Run {
 Push-Location $PSScriptRoot
 try {
     switch ($Action) {
-        'install' { dotnet restore EngineLobby.sln }
-        'build' { dotnet build EngineLobby.sln -c Release }
+        'install' {
+            dotnet restore EngineLobby.sln
+            if ($LASTEXITCODE -ne 0) { throw "dotnet restore failed with exit code $LASTEXITCODE" }
+        }
+        'build' {
+            dotnet build EngineLobby.sln -c Release
+            if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
+        }
         'run' {
             New-Item -ItemType Directory -Force -Path $RunDirectory | Out-Null
             $redisPort = Find-FreePort 22000 22099
@@ -115,6 +121,7 @@ try {
             if (-not $response.ready) { throw 'Engine Lobby readiness check failed' }
             dotnet run --project Server/EngineLobby.Server.csproj -c Release --no-build -- `
                 probe "ws://127.0.0.1:$streamPort"
+            if ($LASTEXITCODE -ne 0) { throw "Engine Lobby probe failed with exit code $LASTEXITCODE" }
         }
         'stop' { Stop-Run }
     }

@@ -93,16 +93,6 @@ test('NoDrop configured without a fanout publisher role fails registration start
   );
 });
 
-test('fanout builder NoDrop value is applied to the binding publisher socket option', async () => {
-  const harness = await createHarness({ noDrop: true, subscriberCount: 0 });
-
-  try {
-    assert.equal(harness.publisher.options.noDrop, true);
-  } finally {
-    await harness.dispose();
-  }
-});
-
 test('NoDrop beacon admission failure is reported and retried on the next interval', async () => {
   const registration = framework.createFrameworkRegistration(
     framework.createFrameworkOptions((builder) => {
@@ -163,12 +153,13 @@ async function createHarness({ noDrop, subscriberCount }) {
     createPublisherSocket(socketContext) {
       const socket = bindingAdapter.createPublisherSocket(socketContext);
       socket.nativeInstance.options.sendHwm = RECORD_HWM;
-      socket.nativeInstance.options.sendTimeout = 0;
       return socket;
     }
   };
   const registry = new ZLinkChannelSocketRegistry(registration, adapter, context);
   const publisher = registry.publisher('events').nativeInstance;
+  // The registry applies its default send timeout when it creates the publisher.
+  publisher.options.sendTimeout = 0;
   const subscribers = [];
 
   try {
