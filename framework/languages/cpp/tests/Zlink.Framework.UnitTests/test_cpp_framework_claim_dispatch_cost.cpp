@@ -8,6 +8,8 @@
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime_failure_fixture.hpp"
+#include "../support/stateful_object_runtime_test_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include <zlink/framework/contracts/detail/handler_invocation.hpp>
 #include <future>
 
@@ -18,27 +20,6 @@
 #include <latch>
 #include <stdexcept>
 #include <thread>
-
-namespace zlink::framework::runtime::stateful
-{
-struct stateful_object_runtime_test_access_t
-{
-    static state_lane_t &lane (stateful_object_runtime_t &objects) { return objects._lane; }
-};
-}
-namespace zlink::framework::runtime::host
-{
-struct public_host_runtime_test_access_t
-{
-    static task_t<void> forward_multicast (public_host_runtime_t &host,
-                                           task_t<std::vector<stateful::object_ref_t>> targets,
-                                           runtime::application_job_queue_t::permit_t permit)
-    {
-        return host.enqueue_local_multicast (std::move (targets), "c", "topic", {}, {},
-                                             host.status ().routing_id (), {}, std::move (permit));
-    }
-};
-}
 
 namespace
 {

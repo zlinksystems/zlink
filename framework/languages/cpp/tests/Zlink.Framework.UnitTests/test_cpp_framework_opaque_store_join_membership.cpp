@@ -39,36 +39,7 @@
 
 #include "../support/opaque_store_counter_conflict_fixture.hpp"
 #include "../support/opaque_store_record_fixture.hpp"
-
-namespace zlink::framework::detail
-{
-struct spot_node_runtime_test_access_t
-{
-    template <class Runtime>
-    static task_t<void>
-    commit_membership (Runtime &runtime,
-                       spot_context_t &context,
-                       const actor_ref_t &actor,
-                       std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt)
-    {
-        bool committed = false;
-        spot_actor_admission_callbacks_t callbacks;
-        if constexpr (requires {
-                          runtime.commit_accepted_actor_join ("join-test", context, actor,
-                                                              typeid (int), nullptr, callbacks,
-                                                              false, {}, {}, committed, deadline);
-                      }) {
-            co_await runtime.commit_accepted_actor_join ("join-test", context, actor, typeid (int),
-                                                         nullptr, callbacks, false, {}, {},
-                                                         committed, deadline);
-        } else {
-            co_await runtime.commit_accepted_actor_join ("join-test", context, actor, typeid (int),
-                                                         nullptr, callbacks, false, {}, {},
-                                                         committed);
-        }
-    }
-};
-}
+#include "../support/spot_node_runtime_test_access.hpp"
 
 namespace
 {
@@ -458,7 +429,7 @@ TEST_P (JoinMembershipFailure, StorePreservesCommitFailureKind)
             state->channel_runtime->serializers = nullptr;
         } else {
             const auto failed = detail::spot_node_runtime_test_access_t::commit_membership (
-                                  runtime, context, actor_ref)
+                                  runtime, "join-test", context, actor_ref)
                                   .result ();
             ASSERT_FALSE (failed);
             const auto expected = scenario == 0   ? framework_error_kind_t::not_found
@@ -471,15 +442,15 @@ TEST_P (JoinMembershipFailure, StorePreservesCommitFailureKind)
               detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"), "player",
                                                 "join-actor", actor.object_generation + 1000);
             const auto stale = detail::spot_node_runtime_test_access_t::commit_membership (
-                                 runtime, context, stale_actor)
+                                 runtime, "join-test", context, stale_actor)
                                  .result ();
             ASSERT_FALSE (stale);
             EXPECT_EQ (framework_error_kind_t::invalid_operation, stale.error_kind ());
             if (scenario == 0) {
-                const auto expired =
-                  detail::spot_node_runtime_test_access_t::commit_membership (
-                    runtime, context, actor_ref, std::chrono::steady_clock::now () - 1ms)
-                    .result ();
+                const auto expired = detail::spot_node_runtime_test_access_t::commit_membership (
+                                       runtime, "join-test", context, actor_ref,
+                                       std::chrono::steady_clock::now () - 1ms)
+                                       .result ();
                 EXPECT_FALSE (expired);
                 if (!expired)
                     EXPECT_EQ (framework_error_kind_t::deadline_exceeded, expired.error_kind ());

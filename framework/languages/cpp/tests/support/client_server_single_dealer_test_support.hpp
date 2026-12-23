@@ -41,6 +41,8 @@
 #include "runtime/transport/endpoint_notation.hpp"
 #include "runtime/transport/listener_identity.hpp"
 #include <zlink/framework/detail/deadline_scheduler.hpp>
+#include "client_server_location_runtime_test_access.hpp"
+#include "location_auto_connect_test_access.hpp"
 #include "runtime_failure_fixture.hpp"
 #include "../Zlink.Framework.UnitTests/test_completion_poller_driver.hpp"
 
@@ -502,65 +504,42 @@ class hanging_location_store_t final : public fw::location_store_t
 
 } // namespace
 
-namespace zlink::framework::runtime
-{
-struct location_auto_connect_test_access_t
-{
-    static std::chrono::steady_clock::time_point
-    stop_deadline (const location_auto_connect_host_service_t &service)
-    {
-        return service.stop_deadline ();
-    }
-};
-} // namespace zlink::framework::runtime
-
 namespace zlink::framework::runtime::client_server
 {
-struct client_server_location_runtime_test_access_t
+inline void client_server_location_runtime_test_access_t::set_after_claim_hook (
+  client_server_location_runtime_t &runtime, std::function<void ()> hook)
 {
-    static void set_after_claim_hook (client_server_location_runtime_t &runtime,
-                                      std::function<void ()> hook)
-    {
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-        runtime._after_claim_hook_for_tests = std::move (hook);
+    runtime._after_claim_hook_for_tests = std::move (hook);
 #else
-        (void) runtime;
-        (void) hook;
+    (void) runtime;
+    (void) hook;
 #endif
-    }
+}
 
-    static std::shared_ptr<raw_client_server_server_t>
-    server_owner (client_server_location_runtime_t &runtime, const std::string &channel)
-    {
+inline std::shared_ptr<raw_client_server_server_t>
+client_server_location_runtime_test_access_t::server_owner (
+  client_server_location_runtime_t &runtime, const std::string &channel)
+{
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-        return runtime.server_owner_for_tests (channel);
+    return runtime.server_owner_for_tests (channel);
 #else
-        (void) runtime;
-        (void) channel;
-        return nullptr;
+    (void) runtime;
+    (void) channel;
+    return nullptr;
 #endif
-    }
+}
 
-    static std::shared_ptr<raw_client_server_client_t>
-    client_owner (client_server_location_runtime_t &runtime, const std::string &channel)
-    {
+inline std::shared_ptr<raw_client_server_client_t>
+client_server_location_runtime_test_access_t::client_owner (
+  client_server_location_runtime_t &runtime, const std::string &channel)
+{
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-        return runtime.client_owner_for_tests (channel);
+    return runtime.client_owner_for_tests (channel);
 #else
-        (void) runtime;
-        (void) channel;
-        return nullptr;
+    (void) runtime;
+    (void) channel;
+    return nullptr;
 #endif
-    }
-
-    static task_t<void> drain (client_server_location_runtime_t &runtime,
-                               std::shared_ptr<raw_client_server_server_t> owner,
-                               std::string channel)
-    {
-        return runtime::handler_coroutine_executor ().submit<void> (
-          [&runtime, owner = std::move (owner), channel = std::move (channel)] () mutable {
-              return runtime.drain_server_owner (std::move (owner), std::move (channel));
-          });
-    }
-};
+}
 } // namespace zlink::framework::runtime::client_server

@@ -14,41 +14,19 @@
 #include "runtime/streams/session_serial_executor.hpp"
 #include "runtime/fanout/fanout_location_runtime.hpp"
 #include "../support/scope_exit.hpp"
+#include "../support/state_lane_test_access.hpp"
+#include "../support/fanout_location_runtime_test_access.hpp"
 #include <zlink/framework/contracts/dispatch/request_task.hpp>
 #include <atomic>
 #include <chrono>
 #include <future>
 #include <iostream>
 #include <memory>
-#include <mutex>
 #include <stdexcept>
 #include <vector>
 
 using zlink::framework::test::begin_reserved_object;
 using zlink::framework::test::scope_exit_t;
-
-namespace zlink::framework::runtime
-{
-struct state_lane_test_access_t
-{
-    static bool has_pending (state_lane_t &lane)
-    {
-        const std::lock_guard lock (lane._mailbox_mutex);
-        return !lane._mailbox.empty ();
-    }
-};
-}
-
-namespace zlink::framework::runtime::fanout
-{
-struct fanout_location_runtime_test_access_t
-{
-    static state_lane_t &lane (fanout_location_runtime_t &runtime) { return runtime._lane; }
-    static void pump (fanout_location_runtime_t &runtime) { runtime.pump (); }
-    static void run (fanout_location_runtime_t &runtime) { runtime.run (); }
-    static void request_stop (fanout_location_runtime_t &runtime) { runtime.request_stop (); }
-};
-}
 
 namespace zlink::framework::test::execution
 {
@@ -132,7 +110,7 @@ bool verify_fanout_snapshot_state_owner ()
         runtime::fanout::fanout_location_runtime_test_access_t::run (fanout);
     });
     const bool submitted =
-      wait_until ([&] { return runtime::state_lane_test_access_t::has_pending (lane); });
+      wait_until ([&] { return runtime::state_lane_test_access_t::has_pending_work (lane); });
     runtime::fanout::fanout_location_runtime_test_access_t::request_stop (fanout);
     const bool loop_returned =
       running.wait_for (std::chrono::seconds (5)) == std::future_status::ready;
