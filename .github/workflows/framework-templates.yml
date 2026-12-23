@@ -129,7 +129,7 @@ jobs:
           jq -r '.matrix.include[], .cpp_matrix.include[] | "\(.lang) \(.template)"' <<<"${plan}"
 
   # Mirrors the package builds of framework-release.yml (release-node, release-java) and
-  # release-dotnet.yml (release-framework-dotnet) at framework_version, without publishing.
+  # release-dotnet.yml (build-framework-dotnet) at framework_version, without publishing.
   packages:
     if: needs.plan.outputs.source == 'local' && needs.plan.outputs.packages != '[]'
     name: Local ${{ matrix.package }} packages
