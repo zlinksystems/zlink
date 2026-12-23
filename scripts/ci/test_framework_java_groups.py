@@ -161,18 +161,26 @@ class MergeTest(unittest.TestCase):
         self.result("b", "example.FirstTest")
         self.assertIn("example.FirstTest has results from more than one machine: a, b", self.problems())
 
-    def test_skipped_tests_are_named_on_macos_and_fail_on_linux_arm64(self):
-        name = "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenOptionsTest"
+    ISSUER_SUITE = "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenOptionsTest"
+
+    def test_a_suite_that_has_what_it_needs_must_not_skip(self):
         for platform in FULL_ONLY:
-            self.result("a", name, skipped=1, platform=platform)
+            self.result("a", self.ISSUER_SUITE, skipped=1, platform=platform)
             self.result("b", "example.SecondTest", platform=platform)
-        self.assertIn(f"{name} skipped 1 tests", self.problems(platform="linux-arm64"))
-        self.assertNotIn("Skipped on", (self.root / "summary.md").read_text("utf-8"))
-        completed = self.merge(platform="macos-arm64")
-        self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+            self.assertIn(f"{self.ISSUER_SUITE} skipped 1 tests", self.problems(platform=platform))
+
+    def test_skipped_tests_are_named_on_macos(self):
+        self.result("a", "example.FirstTest", skipped=1, platform="macos-arm64")
+        self.result("b", "example.SecondTest", platform="macos-arm64")
+        self.merge(platform="macos-arm64")
         summary = (self.root / "summary.md").read_text("utf-8")
         self.assertIn("Skipped on macos-arm64, so not tested there: 1<", summary)
-        self.assertIn(f"- `{name}.t`", summary)
+        self.assertIn("- `example.FirstTest.t`", summary)
+
+    def test_a_task_that_runs_nothing_fails_on_linux(self):
+        self.result("a", "example.FirstTest", skipped=2, platform="linux-x64")
+        self.result("b", "example.SecondTest", skipped=2, platform="linux-x64")
+        self.assertIn("zlink-framework-core:test skipped all of its tests", self.problems(platform="linux-x64"))
 
 
 if __name__ == "__main__":

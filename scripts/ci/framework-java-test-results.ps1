@@ -36,18 +36,23 @@ if ($ExpectedTasks.Count -eq 0 -and ($Mode -eq "merge" -or $PSBoundParameters.Co
     throw "-ExpectedTasks is empty"
 }
 
-# Gradle counts a skipped test as a pass. Linux CI provides the UDP issuer and PostgreSQL, so
-# these suites must run there without a skip (task, class, exact test count or 0).
-$requiredLinuxSuites = @(
+# Gradle counts a skipped test as a pass. These suites must run without a skip where the workflow
+# provides what they need (task, class, exact test count or 0): the UDP issuer on Linux and macOS,
+# PostgreSQL on Linux.
+$requiredIssuerSuites = @(
     @("zlink-framework-core:test", "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenOptionsTest", 0),
     @("zlink-framework-core:test", "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenSettlementTest", 0),
     @("zlink-framework-core:test", "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenSpentKeyTest", 0),
     @("zlink-framework-core:test", "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenValidationTest", 0),
-    @("zlink-framework-core:integrationTest", "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenTlsWssIntegrationTest", 0),
+    @("zlink-framework-core:integrationTest", "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenTlsWssIntegrationTest", 0)
+)
+$requiredPostgresSuites = @(
     @("zlink-framework-locations-postgresql:test", "systems.zlink.framework.locations.postgresql.PostgresqlFailoverTest", 5),
     @("zlink-framework-locations-postgresql:test", "systems.zlink.framework.locations.postgresql.PostgresqlSnapshotLifetimeTest", 0)
 )
 $noSkipLinuxTasks = @("zlink-framework-locations-postgresql:test")
+# Needs an etcd server, which no machine of this workflow has. Every other task runs a test on Linux.
+$idleLinuxTasks = @("zlink-framework-locations-etcd:integrationTest")
 
 function Write-Utf8File([string]$Path, [string[]]$Lines) {
     $parent = Split-Path -Parent $Path
@@ -116,18 +121,27 @@ function Find-Problems([object[]]$Suites) {
         }
     }
 
+    $requiredSuites = @()
+    if ($Platform -notlike "win-*") { $requiredSuites += $requiredIssuerSuites }
+    if ($Platform -like "linux-*") { $requiredSuites += $requiredPostgresSuites }
+    foreach ($required in $requiredSuites) {
+        $task, $class, $tests = $required
+        $suite = @($Suites | Where-Object { $_.Task -eq $task -and $_.Class -eq $class })
+        if ($suite.Count -eq 0) {
+            "$class did not run"
+        }
+        elseif ($suite[0].Skipped -ne 0) {
+            "$class skipped $($suite[0].Skipped) tests"
+        }
+        elseif ($tests -ne 0 -and $suite[0].Tests -ne $tests) {
+            "$class ran $($suite[0].Tests) tests; expected $tests"
+        }
+    }
     if ($Platform -like "linux-*") {
-        foreach ($required in $requiredLinuxSuites) {
-            $task, $class, $tests = $required
-            $suite = @($Suites | Where-Object { $_.Task -eq $task -and $_.Class -eq $class })
-            if ($suite.Count -eq 0) {
-                "$class did not run"
-            }
-            elseif ($suite[0].Skipped -ne 0) {
-                "$class skipped $($suite[0].Skipped) tests"
-            }
-            elseif ($tests -ne 0 -and $suite[0].Tests -ne $tests) {
-                "$class ran $($suite[0].Tests) tests; expected $tests"
+        foreach ($task in @($Suites | Group-Object Task)) {
+            $ran = ($task.Group | Measure-Object Tests -Sum).Sum - ($task.Group | Measure-Object Skipped -Sum).Sum
+            if ($ran -eq 0 -and $task.Name -notin $idleLinuxTasks) {
+                "$($task.Name) skipped all of its tests"
             }
         }
         foreach ($suite in @($Suites | Where-Object { $_.Task -in $noSkipLinuxTasks -and $_.Skipped -ne 0 })) {
