@@ -320,6 +320,7 @@ Physical queue accounting 규칙은 다음과 같다.
 
 - payload와 각 frame의 `sizeof(zlink_msg_t)`를 합산한다.
 - 끝나지 않은 multipart frame은 `provisional_accounted_bytes`에 포함하고, final frame에서 같은 byte를 중복 증가시키지 않고 committed 상태로 전환한다.
+- Record 전체의 charge가 HWM 안에 들면 모든 part를 한 번에 받아들일 수 있고, 아니면 frame마다 판정하고 더한다. 한 번에 받아들인 record는 끝나지 않은 multipart가 아니다. 그 frame은 `provisional_accounted_bytes`에 나타나지 않으며, 마지막 frame까지 queue에 넣은 뒤 record 전체의 charge를 committed 상태에 한 번에 더한다.
 - Read, rollback, hiccup, termination과 conflate replacement는 실제 제거한 frame의 charge를 반환한다.
 - Completion 방향은 별도 current·peak·complete-message pending count로 보고한다.
 
@@ -493,7 +494,10 @@ Queue를 detach하거나 다시 연결하면 새 generation을 만든다. HWM �
 HWM을 늘리면 현재 queue generation에 새 값을 적용한다. HWM을 줄이면 writer의 admission 한도는
 즉시 새 목표가 된다 — 미반환 charge에 candidate를 더한 값이 새 목표를 넘는 frame은 받지 않는다.
 이미 받아들인 frame은 제거하지 않으며, snapshot이 보고하는 applied 값은 보관량이 새 목표 이하가
-되는 순간 새 목표로 바뀐다(deferred shrink).
+되는 순간 새 목표로 바뀐다(deferred shrink). 이때 보관량은 이미 더한 charge로 계산한다. 따라서
+한 번에 받아들인 record를 queue에 넣는 도중에 HWM을 줄이면 그 record의 charge를 더하기 전에 applied 값이 새
+목표로 바뀔 수 있고, 더한 뒤의 보관량은 applied 값보다 클 수 있다. 이미 받아들인 record는 그대로 전달하며,
+그 뒤의 판정에는 새 목표를 쓴다.
 
 Completion lane과 DEALER-ROUTER reply의 HWM·회계는 [§2의 lane 회계](#2-auto-hwm-budget-계산)를 따른다. Monitor
 queue도 application budget을 나누는 queue 목록에서 제외한다.
