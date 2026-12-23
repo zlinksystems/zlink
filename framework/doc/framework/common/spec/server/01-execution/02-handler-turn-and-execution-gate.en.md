@@ -353,6 +353,7 @@ distinguishes exactly which are prohibited.
 | The runtime internally composes an execution context to run a handler | Allowed. This isn't a submission of new work |
 | A handler submits work to its own target without waiting for the result | Allowed. It's appended to the back of the queue |
 | A Spot lifecycle callback (Join, Leave, and so on, [§7](#7-lane-separation-and-priority-implementation)) calls close on that same Spot | Forbidden. `InvalidOperation` at call time, whether or not the result is awaited. Close returns its terminal at call time, so awaiting cannot be told apart from not awaiting, and that Close can proceed only after the current callback ends |
+| The turn that started an Actor's destroy calls `GetOrCreate` for the same ActorId | Prohibited. That destroy can proceed only after the current turn ends, so `InvalidOperation` before submission ([Actor model §6.5](../03-spot-actor/04-actor-model.en.md#65-the-difference-between-create-and-getorcreate)) |
 
 "Before submission" matters. If it fails after the request has gone out,
 only a side effect is left remotely and the caller receives a failure.

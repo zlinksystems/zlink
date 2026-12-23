@@ -521,6 +521,13 @@ new incarnation within the remaining deadline. Even if multiple processes concur
 [reservation](../00-foundation/02-glossary.en.md#reservation-id) CAS succeeds owns
 the creation execution.
 
+**The turn that starts a destroy can't create the same ActorId again.** A destroy started and accepted in one of the two
+turns in [§6.8](#68-termination-and-destroy) proceeds only after that turn ends. A `GetOrCreate` for the same
+ActorId called in that turn therefore doesn't wait for the destroy; it ends with `InvalidOperation` before
+submission. `Create` ends with `AlreadyExists`, as it does anywhere else. The message of both errors states that
+this turn destroyed the Actor and that it can be created after the turn ends. A `GetOrCreate` called after that
+turn ends waits for the destroy under the rule above.
+
 The meaning of each `Created`/`Rejected`/`Failed`/`Existing` state, how a
 later operation joins a concurrent creation race, and how long `OperationId`
 resends preserve the terminal record, are defined by
@@ -570,19 +577,29 @@ The framework proceeds with destroy in the following order.
 | State | Destroy result |
 |---|---|
 | That incarnation no longer exists. | Returns idempotent `false`. |
-| A destroy of that incarnation is in progress. | When called on the owner node, joins the in-progress destroy's terminal and receives the same result. When called on another node, follows the result-observation table below. |
+| A destroy of that incarnation is in progress. | When called on the owner node, joins the in-progress destroy's terminal and receives the same result. When called in one of the two turns below, waits only for the result of the `Closing` CAS. When called on another node, follows the result-observation table below. |
 | A different generation of the same ActorId exists. | Ends with `InvalidOperation`. |
 | The Actor is sealed for a move. | Ends with `Unavailable`. |
 
 The framework doesn't re-find the current `ActorRef` and terminate a new
 incarnation.
 
-**When an Actor calls destroy on itself from its own handler turn, the call returns once that
-incarnation's termination is accepted (the step 1 `Closing` CAS succeeded).** The owner runs steps 2
-through 4 after that turn ends. This keeps the turn from waiting on its own termination. The owner
-settles success or failure of steps 2 through 4 on that incarnation's destroy terminal, and later
-destroy calls for the same incarnation join that terminal and receive its result, as the table above
-states. If a remaining step fails, the authority stays `Closing` and takes no new work, and releasing
+**A destroy called in either of these two turns returns once that incarnation's termination is accepted
+(the step 1 `Closing` CAS succeeded).** The owner runs steps 2 through 4 of a destroy that the call started
+after that turn ends.
+
+- An Actor's destroy of itself, called in its own handler turn
+- A destroy of an Actor in an Entry Spot, called in a Spot handler, timer, or lifecycle callback of that Entry Spot
+
+The remaining steps need that Actor's turn, and a lifecycle callback in progress for that Actor can need the
+[Entry Spot's Spot gate](../01-execution/02-handler-turn-and-execution-gate.en.md#execution-gate). A calling turn
+that waited for the end of the destroy would wait for its own end. The rule applies equally to the Entry Spot
+context's destroy and the Actor manager's `Destroy`. A destroy called outside these two turns waits for the
+destroy's terminal.
+
+The calling turn receives a step 1 failure. The owner settles success or failure of steps 2 through 4 on that
+incarnation's destroy terminal, and later destroy calls for the same incarnation made outside these two turns join
+that terminal and receive its result, as the table above states. If a remaining step fails, the authority stays `Closing` and takes no new work, and releasing
 the record follows [Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas).
 
 **If the step 1 `Closing` CAS fails, that destroy ends with that failure and the incarnation returns
@@ -773,6 +790,13 @@ Gate, Yield, Actor-claim, and self-request observations reference
   and the wrapper doesn't produce a timeout first while admission is pending.
 - Destroy accepts only the same generation and doesn't retarget to a new
   incarnation.
+- A destroy of an Actor in an Entry Spot, called in each of that Entry Spot's Spot handler, timer, and lifecycle
+  callback, returns when the `Closing` CAS succeeds. It returns even while another lifecycle callback for that Actor
+  waits for the same Spot gate, and that callback and the destroy terminal both finish after the calling turn ends.
+- If the `Closing` CAS fails, the call in that turn receives the same failure and the Actor keeps taking new work.
+- A destroy called outside the two turns returns at the terminal.
+- In the turn that started a destroy, `Create` for the same ActorId ends with `AlreadyExists`, and `GetOrCreate` ends
+  with `InvalidOperation` without waiting. `GetOrCreate` after that turn ends creates a new incarnation.
 
 ---
 
