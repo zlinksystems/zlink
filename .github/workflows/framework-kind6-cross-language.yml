@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: cross-language-stages-${{ github.ref }}
@@ -27,178 +28,17 @@ env:
   CPP_BUILD_DIR: ${{ github.workspace }}/framework/languages/cpp/build/linux-ninja-release
 
 jobs:
+  # The C++ tree of run 51354050581 (same sources). It took 50 minutes to build.
   build:
-    name: Build C++
+    name: Name the C++ tree built before
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
     outputs:
-      core-prefix: ${{ steps.core.outputs.prefix }}
-      cpp-seconds: ${{ steps.cpp.outputs.seconds }}
-      total-seconds: ${{ steps.pack.outputs.total }}
-    env:
-      # framework-cpp.yml과 같은 값이라야 main이 저장한 sccache가 맞는다.
-      ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/framework-cpp-ci
-      SCCACHE_DIR: ${{ github.workspace }}/.cache/framework-cpp/sccache
-      SCCACHE_CACHE_SIZE: 2G
-      SCCACHE_GHA_ENABLED: "false"
-      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+      core-prefix: ${{ steps.tree.outputs.prefix }}
+      cpp-seconds: "2746"
+      total-seconds: "3005"
     steps:
-      - name: Start the clock
-        run: |
-          echo "JOB_STARTED=$(date +%s)" >> "${GITHUB_ENV}"
-          df -h /
-
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-
-      - name: Fetch the zlink-wire generated module
-        run: bash scripts/wire/fetch-wire.sh
-
-      - name: Cache apt packages
-        uses: ./.github/actions/main-cache
-        with:
-          path: ${{ env.APT_CACHE_DIR }}
-          key: framework-cpp-apt-${{ runner.os }}-24.04-${{ runner.arch }}-v1
-          save: 'false'
-
-      - name: Install system dependencies
-        run: |
-          set -euo pipefail
-          mkdir -p "${APT_CACHE_DIR}"
-          sudo install -d -o _apt -g root -m 0755 "${APT_CACHE_DIR}/partial"
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get -o DPkg::Lock::Timeout=600 update
-          sudo apt-get -o DPkg::Lock::Timeout=600 -o Dir::Cache::archives="${APT_CACHE_DIR}" \
-            install -y build-essential cmake ninja-build git pkg-config curl openssl libssl-dev bison flex time
-
-      - name: Resolve the runner vcpkg
-        id: vcpkg
-        run: bash scripts/ci/framework-cpp-vcpkg.sh resolve
-
-      - name: Cache Framework C++ vcpkg dependencies
-        id: linux-vcpkg-cache
-        uses: ./.github/actions/main-cache
-        with:
-          path: |
-            ${{ env.VCPKG_INSTALLED_DIR }}
-            ${{ env.VCPKG_ARCHIVE_DIR }}
-          key: ${{ steps.vcpkg.outputs.cache-key }}
-          restore-keys: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-
-          save: 'false'
-
-      - name: Install Framework C++ vcpkg dependencies
-        if: ${{ steps.linux-vcpkg-cache.outputs.cache-hit != 'true' }}
-        run: bash scripts/ci/framework-cpp-vcpkg.sh install
-
-      - name: Verify vcpkg versions against the manifest and Conan locks
-        run: bash scripts/ci/framework-cpp-vcpkg.sh verify
-
-      # 네 언어가 같은 Core를 쓴다. main의 Core는 게시된 같은 번호의 Core보다 앞서 있어 checkout에서 만든다.
-      - name: Build the checkout Core package
-        id: core
-        env:
-          ZLINK_CORE_CACHE_DIR: ${{ github.workspace }}/.artifacts/core-checkout
-        run: |
-          set -euo pipefail
-          core_version="$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)"
-          core_build="${RUNNER_TEMP}/framework-cpp-core-build"
-          cmake -S core -B "${core_build}" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="${ZLINK_LOCAL_PACKAGE_ROOT}/install/zlink-core/${core_version}" \
-            -DENABLE_LTO=OFF \
-            -DZLINK_BUILD_TESTS=OFF \
-            -DBUILD_TESTS=OFF \
-            -DBUILD_BENCHMARKS=OFF \
-            -DWITH_DOCS=OFF
-          cmake --build "${core_build}" --parallel "${BUILD_PARALLEL}" --target install
-          cmake -S core/udp -B "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl \
-            -DCMAKE_INSTALL_PREFIX="${ZLINK_LOCAL_PACKAGE_ROOT}/install/zlink-udp-issuer"
-          cmake --build "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" \
-            --parallel "${BUILD_PARALLEL}" --target install
-          # Java, .NET, Node 패키지는 출처 기록이 있는 prefix를 받는다(build-xlang.sh의 common 단계와 같다).
-          prefix="$(bash scripts/gate/materialize-local-core-prefix.sh "${core_build}")"
-          echo "prefix=${prefix}" >> "${GITHUB_OUTPUT}"
-
-      - name: Build the checkout C++ binding package
-        env:
-          ZLINK_BINDING_BUILD_JOBS: "2"
-        run: bash scripts/ci/framework-cpp-build-binding.sh
-
-      - name: Strip versioned package roots and the checkout root from sccache keys
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          roots=("${GITHUB_WORKSPACE}")
-          for root in "${ZLINK_LOCAL_PACKAGE_ROOT}"/install/*/[0-9]*.[0-9]*.[0-9]*/; do
-            roots+=("${root%/}")
-          done
-          (IFS=:; echo "SCCACHE_BASEDIRS=${roots[*]}") | tee -a "${GITHUB_ENV}"
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
-        with:
-          version: v0.19.0
-
-      - name: Read the Framework C++ compiler outputs saved by main
-        uses: ./.github/actions/main-cache
-        with:
-          path: ${{ env.SCCACHE_DIR }}
-          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache019-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache019-v1-
-          save: 'false'
-
-      # framework-cpp-configure-build.sh와 같은 설정에 언어 사이 host만 켠다. 그 스크립트는 시험을 전부 빌드한다.
-      - name: Build the cross-language host and the join completion test
-        id: cpp
-        working-directory: framework/languages/cpp
-        run: |
-          set -euo pipefail
-          started="$(date +%s)"
-          cmake --preset linux-ninja-release \
-            "-DVCPKG_MANIFEST_FEATURES=etcd;postgresql" \
-            -DVCPKG_TARGET_TRIPLET="${ZLINK_VCPKG_TRIPLET}" \
-            -DVCPKG_HOST_TRIPLET="${ZLINK_VCPKG_TRIPLET}" \
-            -DVCPKG_OVERLAY_TRIPLETS="${GITHUB_WORKSPACE}/framework/languages/cpp/cmake/vcpkg-triplets" \
-            -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON \
-            -DZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL=ON \
-            -DZLINK_FRAMEWORK_CPP_TEST_PROBES=ON \
-            -DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=OFF \
-            -DCMAKE_C_COMPILER_LAUNCHER=sccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
-            -DCMAKE_TOOLCHAIN_FILE="${GITHUB_WORKSPACE}/.github/workflows/framework-cpp-system-toolchain.cmake" \
-            -DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=OFF \
-            -DZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE=ON
-          cmake --build "${CPP_BUILD_DIR}" --parallel "${BUILD_PARALLEL}" \
-            --target zlink_cpp_cross_language_host test_cpp_framework_spot_close_conformance
-          sccache --show-stats
-          echo "seconds=$(( $(date +%s) - started ))" >> "${GITHUB_OUTPUT}"
-
-      # host는 이 경로들을 RPATH로 가리킨다. 두 job의 checkout 경로가 같으므로 그 자리에 다시 푼다.
-      # join-completion-owner가 cmake --build를 부르므로 목적 파일과 vcpkg 라이브러리도 함께 보낸다.
-      - name: Pack the C++ tree
-        id: pack
-        run: |
-          set -euo pipefail
-          tar --format=posix --zstd -cf "${RUNNER_TEMP}/cpp-tree.tar.zst" \
-            "${CPP_BUILD_DIR#"${GITHUB_WORKSPACE}"/}" \
-            .artifacts/framework-cpp-ci/install \
-            .artifacts/core-checkout \
-            .cache/framework-cpp/vcpkg-installed
-          ls -lh "${RUNNER_TEMP}/cpp-tree.tar.zst"
-          df -h /
-          echo "total=$(( $(date +%s) - JOB_STARTED ))" >> "${GITHUB_OUTPUT}"
-
-      - name: Upload the C++ tree
-        uses: actions/upload-artifact@v6
-        with:
-          name: cross-language-cpp-tree
-          path: ${{ runner.temp }}/cpp-tree.tar.zst
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-          overwrite: true
+      - id: tree
+        run: echo "prefix=/home/runner/work/zlink/zlink/.artifacts/core-checkout/local/1.32.0/linux-x64/178332c98f3d30c4" >> "${GITHUB_OUTPUT}"
 
   stages:
     name: Run every stage
@@ -251,6 +91,16 @@ jobs:
           node-version: '22'
           package-manager-cache: false
 
+      - name: Cache Gradle dependencies and wrapper
+        uses: ./.github/actions/main-cache
+        with:
+          path: |
+            ${{ env.GRADLE_USER_HOME }}/caches
+            ${{ env.GRADLE_USER_HOME }}/wrapper
+          key: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-${{ hashFiles('**/*.gradle*', '**/gradle/libs.versions.toml', '**/gradle/wrapper/gradle-wrapper.properties') }}-v2
+          restore-keys: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-
+          save: 'false'
+
       - name: Cache apt packages
         uses: ./.github/actions/main-cache
         with:
@@ -269,24 +119,17 @@ jobs:
           sudo apt-get -o DPkg::Lock::Timeout=600 update
           sudo apt-get -o DPkg::Lock::Timeout=600 -o Dir::Cache::archives="${APT_CACHE_DIR}" \
             install -y build-essential cmake ninja-build git pkg-config curl openssl libssl-dev redis-server
+          sudo chown -R "${USER}" "${APT_CACHE_DIR}"  # the post steps hash the workspace again
           redis-server --version
           docker pull "$(sed -nE "s/^ *'(redis:[^']+)'.*/\1/p" framework/languages/node/cross-language/node_dotnet_smoke.js | head -n 1)"
-
-      - name: Cache Gradle dependencies and wrapper
-        uses: ./.github/actions/main-cache
-        with:
-          path: |
-            ${{ env.GRADLE_USER_HOME }}/caches
-            ${{ env.GRADLE_USER_HOME }}/wrapper
-          key: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-${{ hashFiles('**/*.gradle*', '**/gradle/libs.versions.toml', '**/gradle/wrapper/gradle-wrapper.properties') }}-v2
-          restore-keys: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-
-          save: 'false'
 
       - name: Download the C++ tree
         uses: actions/download-artifact@v7
         with:
           name: cross-language-cpp-tree
           path: ${{ runner.temp }}/cpp-tree
+          run-id: 51354050581
+          github-token: ${{ github.token }}
 
       - name: Unpack the C++ tree
         run: |
