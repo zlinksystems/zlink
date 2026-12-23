@@ -373,6 +373,9 @@ void configuration ()
     invalid = options ();
     invalid.spot_address = "[0:0:0:0:0:0:0:1]:4321";
     reject (std::move (invalid), "startup rejected a noncanonical IPv6 address");
+    invalid = options ();
+    invalid.spot_address = "[fe80::1%1]:7000";
+    reject (std::move (invalid), "startup rejected an IPv6 address with a scope");
     reject (options (), "startup rejected a missing authentication packet name", false);
     invalid = options ();
     invalid.previous_key.reset ();

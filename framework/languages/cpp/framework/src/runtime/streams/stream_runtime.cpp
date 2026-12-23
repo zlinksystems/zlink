@@ -646,8 +646,8 @@ task_t<void> dispatch_packet_session (
             return stream_packet_flow_event (message_flow_outcome_t::dispatched, header);
         });
     }
-    return dispatch_packet_session_callback (session, std::move (stream), state,
-                                             std::move (packet), std::move (authentication));
+    return dispatch_packet_session_callback (session, std::move (stream), state, std::move (packet),
+                                             std::move (authentication));
 }
 
 void configure_stream_dispatch_executor ()
@@ -1053,6 +1053,8 @@ static void check_stream_disconnected (const stream_state_t &state)
       shutdown ? "STREAM listener is shutting down" : "STREAM session is disconnected");
 }
 
+// Every write of the session passes here: its own and the pushes of its bound Actors, whose binding
+// is published before the bind has finished.
 task_t<void> stream_runtime_t::submit_stream_write (
   const stream_t &stream,
   const stream_header_t &submitted_header,
@@ -1061,6 +1063,11 @@ task_t<void> stream_runtime_t::submit_stream_write (
   runtime::stateful::stream_push_diagnostics_t *push_diagnostics)
 {
     const auto &state = stream._state;
+    if (submitted_header.unreliable && awaiting_connect_token_bind (*state)) {
+        if (state->count_stale_unreliable)
+            state->count_stale_unreliable ();
+        return task_t<void> (result_t<void>::success ());
+    }
     check_stream_shutdown (*state);
     check_stream_disconnected (*state);
     std::shared_ptr<stream_state_t::transport_writer_t> writer;
@@ -1101,11 +1108,6 @@ stream_runtime_t::stream_submitter (std::shared_ptr<stream_state_t> state,
 {
     return [state = std::move (state), admission_reply = std::move (admission_reply)] (
              const stream_header_t &header, const zlink::message_t &payload) {
-        if (header.unreliable && awaiting_connect_token_bind (*state)) {
-            if (state->count_stale_unreliable)
-                state->count_stale_unreliable ();
-            return task_t<void> (result_t<void>::success ());
-        }
         return submit_stream_write (stream_t (state), header, payload, admission_reply, nullptr);
     };
 }

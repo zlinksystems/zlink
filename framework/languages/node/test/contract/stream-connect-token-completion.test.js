@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const { ZLinkStreamMessageKind } = require('../../packages/framework/dist/internal');
 const deferred = require('./helpers/deferred.cjs');
 const {
   actor,
@@ -123,6 +124,97 @@ for (const ending of [
     }
   );
 }
+
+for (const failedFirst of [true, false]) {
+  test(
+    `a caught bind failure ${failedFirst ? 'before' : 'after'} a successful bind keeps the authentication`,
+    { skip: nativeSkip },
+    async (t) => {
+      const { connect, results } = fixture(t);
+      const token = issue();
+      let refuse = false;
+      const peer = connect(
+        async (context) => {
+          assert.ok(context.connectTokens.tryVerify(token, clientId));
+          if (!failedFirst) await context.actors.bind(actor('kept'));
+          refuse = true;
+          await assert.rejects(context.actors.bind(actor('refused')), /binding failed/);
+          refuse = false;
+          if (failedFirst) await context.actors.bind(actor('kept'));
+        },
+        {
+          async bindActor() {
+            if (refuse) throw new Error('binding failed');
+          }
+        }
+      );
+      await peer.dispatch();
+      assert.deepEqual(peer.errors, []);
+      assert.ok(peer.context.actors.find('kept'));
+      assert.equal(peer.context.actors.find('refused'), undefined);
+      const later = connect(async (context) => {
+        assert.equal(context.connectTokens.tryVerify(token, clientId), undefined);
+      });
+      await later.dispatch();
+      assert.deepEqual(later.errors, []);
+      assert.deepEqual(results, ['accepted', 'spent']);
+    }
+  );
+}
+
+// The relay ends when the Actor has the request, before the Actor answers it.
+test(
+  'an Error reply of the Actor to the relayed request does not reject the authentication',
+  { skip: nativeSkip },
+  async (t) => {
+    const { connect, bindingRuntime, relayedReplies } = fixture(t, {
+      actorRequest: async () => {
+        throw new Error('Actor rejected the login');
+      }
+    });
+    const token = issue();
+    const peer = connect(async (context, dispatch, payload) => {
+      assert.ok(context.connectTokens.tryVerify(token, clientId));
+      const player = await context.actors.bind(actor('player'));
+      await player.relay(dispatch, payload);
+    });
+    await peer.dispatch();
+    await Promise.all(relayedReplies);
+    assert.deepEqual(peer.errors, []);
+    assert.deepEqual(
+      peer.replies.map(({ header }) => header.kind),
+      [ZLinkStreamMessageKind.Error]
+    );
+    await pushFrom(bindingRuntime, 'player');
+    assert.deepEqual(peer.actorPushes, ['reliable', 'unreliable']);
+    const later = connect(async (context) => {
+      assert.equal(context.connectTokens.tryVerify(token, clientId), undefined);
+    });
+    await later.dispatch();
+    assert.deepEqual(later.errors, []);
+  }
+);
+
+test(
+  'an unreliable Actor push before its bind is recorded is dropped',
+  { skip: nativeSkip },
+  async (t) => {
+    const { connect, bindingRuntime, drops } = fixture(t, {
+      onBindingPublished: () => pushFrom(bindingRuntime, 'early')
+    });
+    const peer = connect(async (context) => {
+      assert.ok(context.connectTokens.tryVerify(issue(), clientId));
+      await context.actors.bind(actor('early'));
+    });
+    await peer.dispatch();
+    assert.deepEqual(peer.errors, []);
+    assert.deepEqual(peer.actorPushes, ['reliable']);
+    assert.deepEqual(drops, ['stale_binding']);
+    await pushFrom(bindingRuntime, 'early');
+    assert.deepEqual(peer.actorPushes, ['reliable', 'reliable', 'unreliable']);
+    assert.deepEqual(drops, ['stale_binding']);
+  }
+);
 
 async function pushFrom(bindingRuntime, actorId) {
   for (const channel of [undefined, 9]) {

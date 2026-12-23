@@ -290,6 +290,11 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         return true;
     }
 
+    /// <summary>
+    ///     Every unreliable send of this session passes here: the session's own and the pushes of
+    ///     its bound Actors, whose binding is published before the bind has finished. A push has no
+    ///     <paramref name="header" />, and its own path traces it.
+    /// </summary>
     internal async ValueTask<ZLinkOneWaySubmitResult> SubmitAsync(
         Message payload,
         ZlinkStreamHeader? header,
@@ -297,6 +302,12 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         ushort bindingGeneration
     )
     {
+        if (unreliableChannel is not null && _connectTokens.AwaitingBind)
+        {
+            payload.Dispose();
+            ZLinkRuntimeMetrics.RecordUnreliableStreamDrop("stale_binding");
+            return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
+        }
         try
         {
             await Transport
@@ -308,7 +319,6 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
                     bindingGeneration
                 )
                 .ConfigureAwait(false);
-            return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
         }
         catch (ZlinkSubmitException error)
         {
@@ -322,12 +332,13 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
                 innerException: error
             );
         }
+        if (header is not null)
+            TraceWritten(header);
+        return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
     }
 
     internal void TraceWritten(ZlinkStreamHeader header)
     {
-        if (IsAuthenticationDispatch && header.Kind == ZlinkStreamMessageKind.Error)
-            _connectTokens.ErrorReplied();
         var outcome = header.Kind is ZlinkStreamMessageKind.Response or ZlinkStreamMessageKind.Error
             ? ZLinkMessageFlowOutcome.Replied
             : ZLinkMessageFlowOutcome.Sent;

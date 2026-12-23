@@ -374,8 +374,7 @@ test('oversized unreliable Send preserves the Core error for session and bound s
   for (const [name, call] of [
     ['session', new DefaultZLinkSessionSendCall({
       stream,
-      createJsonSendFrame: frames.createJsonSendFrame.bind(frames),
-      tokenLifecycle: { dropUnreliable: () => false }
+      createJsonSendFrame: frames.createJsonSendFrame.bind(frames)
     }, message)],
     ['bound session', new DefaultZLinkBoundSessionSendCall(service, actor.actorId, message)]
   ]) {

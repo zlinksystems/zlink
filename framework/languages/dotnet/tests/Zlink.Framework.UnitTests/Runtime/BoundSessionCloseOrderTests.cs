@@ -324,13 +324,13 @@ public sealed class BoundSessionCloseOrderTests
         }
     }
 
-    // The first connection binds the Actor and its handler then throws. With replaced, another
-    // connection binds the same Actor before that.
+    // How the handler ends decides the authentication. The first connection binds the Actor and its
+    // handler then throws. With replaced, another connection binds the same Actor before that.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     [Trait("native", "true")]
-    public async Task ConnectTokenFailedAuthenticationUndoesOnlyItsOwnBind(bool replaced)
+    public async Task ConnectTokenAuthenticationFollowsItsHandler(bool replaced)
     {
         var key = "test-only UDP issuer fixture key"u8.ToArray();
         const ulong protocol = 0x11223344556677;
@@ -423,7 +423,7 @@ public sealed class BoundSessionCloseOrderTests
 
             await SendRawRequestAsync(
                 first.GetStream(),
-                new DTokenAttempt(token, Fail: false),
+                new DTokenAttempt(token, Fail: false, CatchFailedBind: true),
                 3,
                 deadline.Token
             );
@@ -432,6 +432,43 @@ public sealed class BoundSessionCloseOrderTests
                 await ReadUntilAsync(first, ZlinkStreamMessageKind.Response)
             );
             await AssertPushArrivesAsync(first);
+
+            // The caught bind failure did not decide the authentication: its token is spent.
+            await AssertSpentAsync(token);
+
+            // The Actor has no handler for the relayed request, so its Error reply answers the
+            // client. The session handler still ends normally and the authentication succeeds.
+            var relayedToken = Issue();
+            using var relayed = new TcpClient();
+            await relayed.ConnectAsync(endpoint.Host, endpoint.Port, deadline.Token);
+            await SendRawRequestAsync(
+                relayed.GetStream(),
+                new DTokenAttempt(relayedToken, Fail: false, Relay: true),
+                1,
+                deadline.Token
+            );
+            await ReadUntilAsync(relayed, ZlinkStreamMessageKind.Error);
+            // The session handles this request after the authentication has ended.
+            await SendRawRequestAsync(relayed.GetStream(), new Pong(), 2, deadline.Token);
+            await ReadUntilAsync(relayed, ZlinkStreamMessageKind.Response);
+            await AssertPushArrivesAsync(relayed);
+            await AssertSpentAsync(relayedToken);
+
+            async Task AssertSpentAsync(byte[] used)
+            {
+                using var replay = new TcpClient();
+                await replay.ConnectAsync(endpoint.Host, endpoint.Port, deadline.Token);
+                await SendRawRequestAsync(
+                    replay.GetStream(),
+                    new DTokenAttempt(used, Fail: false),
+                    1,
+                    deadline.Token
+                );
+                Assert.Equal(
+                    [ZlinkStreamMessageKind.Error],
+                    await ReadUntilAsync(replay, ZlinkStreamMessageKind.Error)
+                );
+            }
 
             byte[] Issue() =>
                 ZLinkUdpConnectTokenIssuer.Issue(
@@ -947,7 +984,12 @@ public sealed class DTokenSession(IZLinkSessionContext context) : IZLinkSession
     }
 }
 
-public sealed record DTokenAttempt(byte[] Token, bool Fail);
+public sealed record DTokenAttempt(
+    byte[] Token,
+    bool Fail,
+    bool CatchFailedBind = false,
+    bool Relay = false
+);
 
 public sealed class DFailedTokenSession(IZLinkSessionContext context) : IZLinkSession
 {
@@ -992,7 +1034,16 @@ public sealed class DFailedTokenSession(IZLinkSessionContext context) : IZLinkSe
                     ZLinkFrameworkErrorKind.Rejected,
                     "Authentication failed."
                 );
-            await Context.Actors.BindAsync(_actor, ct);
+            if (attempt.CatchFailedBind)
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    Context.Actors.BindAsync(_actor, new CancellationToken(canceled: true)).AsTask()
+                );
+            var bound = await Context.Actors.BindAsync(_actor, ct);
+            if (attempt.Relay)
+            {
+                await bound.RelayAsync(message);
+                return;
+            }
             if (attempt.Fail)
             {
                 Bound.TrySetResult();

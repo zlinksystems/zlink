@@ -10,6 +10,7 @@ import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
+import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
@@ -33,6 +35,7 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
     private final ZLinkStreamCodec defaultCodec;
     private final ZLinkRelayMetadataPolicy metadataPolicy;
     private final ZLinkSessionActorsRuntime.ActorSlot actorSlot;
+    private final BooleanSupplier awaitingAuthenticatedBind;
     private Consumer<ZLinkBackendActorRef> rebindListener = ignored -> {};
 
     ZLinkBoundSessionRuntime(
@@ -45,7 +48,8 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
             ZLinkActor actor,
             ZLinkSessionActorsRuntime.ActorSlot actorSlot,
             ZLinkStreamCodec defaultCodec,
-            ZLinkRelayMetadataPolicy metadataPolicy) {
+            ZLinkRelayMetadataPolicy metadataPolicy,
+            BooleanSupplier awaitingAuthenticatedBind) {
         this.stream = stream;
         this.spotNode = spotNode;
         this.sessionRid = sessionRid;
@@ -57,6 +61,7 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
         this.defaultCodec = defaultCodec == null ? ZLinkStreamCodec.JSON : defaultCodec;
         this.metadataPolicy =
                 metadataPolicy == null ? ZLinkRelayMetadataPolicy.EMPTY : metadataPolicy;
+        this.awaitingAuthenticatedBind = awaitingAuthenticatedBind;
     }
 
     ZLinkInternalSpotNode spotNode() {
@@ -145,7 +150,8 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                 encoded.payload().getFirst(),
                 options,
                 actorSlot,
-                metadataPolicy);
+                metadataPolicy,
+                awaitingAuthenticatedBind);
     }
 
     @Override
@@ -167,7 +173,8 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
         private ZLinkBoundSessionSendOptions options;
         private final ZLinkSessionActorsRuntime.ActorSlot actorSlot;
         private final ZLinkRelayMetadataPolicy metadataPolicy;
-        private final AtomicBoolean submitGate;
+        private final BooleanSupplier awaitingAuthenticatedBind;
+        private final AtomicBoolean submitGate = new AtomicBoolean();
 
         SendCall(
                 ZLinkBackendStreamSocket stream,
@@ -178,7 +185,7 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                 ZLinkBoundSessionSendOptions options,
                 ZLinkSessionActorsRuntime.ActorSlot actorSlot,
                 ZLinkRelayMetadataPolicy metadataPolicy,
-                AtomicBoolean submitGate) {
+                BooleanSupplier awaitingAuthenticatedBind) {
             this.stream = stream;
             this.sessionRid = sessionRid;
             this.actorRuntime = actorRuntime;
@@ -187,28 +194,7 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
             this.options = options;
             this.actorSlot = actorSlot;
             this.metadataPolicy = metadataPolicy;
-            this.submitGate = submitGate;
-        }
-
-        SendCall(
-                ZLinkBackendStreamSocket stream,
-                RoutingId sessionRid,
-                ZLinkActorRuntime actorRuntime,
-                ZLinkActor actor,
-                Message payload,
-                ZLinkBoundSessionSendOptions options,
-                ZLinkSessionActorsRuntime.ActorSlot actorSlot,
-                ZLinkRelayMetadataPolicy metadataPolicy) {
-            this(
-                    stream,
-                    sessionRid,
-                    actorRuntime,
-                    actor,
-                    payload,
-                    options,
-                    actorSlot,
-                    metadataPolicy,
-                    new AtomicBoolean());
+            this.awaitingAuthenticatedBind = awaitingAuthenticatedBind;
         }
 
         @Override
@@ -237,6 +223,11 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                 if (authorityFailure != null) {
                     payload.close();
                     return CompletableFuture.failedFuture(authorityFailure);
+                }
+                if (channel >= 0 && awaitingAuthenticatedBind.getAsBoolean()) {
+                    payload.close();
+                    ZLinkRuntimeMetrics.recordUnreliableStreamDrop("stale_binding");
+                    return CompletableFuture.completedFuture(null);
                 }
                 ZLinkStreamHeader header = metadataPolicy.actorToSession(selected).header();
                 if (actorSlot.number() != 0) {

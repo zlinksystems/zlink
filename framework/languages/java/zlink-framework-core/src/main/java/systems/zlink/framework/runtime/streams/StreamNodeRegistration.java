@@ -448,22 +448,7 @@ public final class StreamNodeRegistration {
 
         if (host.startsWith("[") && host.endsWith("]")) {
             String literal = host.substring(1, host.length() - 1);
-            if (!NetUtil.isValidIpV6Address(literal)) return false;
-            int scope = literal.indexOf('%');
-            if (scope >= 0) {
-                String id = literal.substring(scope + 1);
-                try {
-                    long scopeId = Long.parseUnsignedLong(id);
-                    if (scopeId == 0
-                            || scopeId > 0xffff_ffffL
-                            || !id.equals(Long.toString(scopeId))) {
-                        return false;
-                    }
-                } catch (NumberFormatException ignored) {
-                    return false;
-                }
-                literal = literal.substring(0, scope);
-            }
+            if (!NetUtil.isValidIpV6Address(literal) || literal.contains("%")) return false;
             return literal.equals(NetUtil.toAddressString(NetUtil.getByName(literal), true));
         }
         byte[] ip =

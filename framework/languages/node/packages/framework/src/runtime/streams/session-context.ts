@@ -559,14 +559,14 @@ class DefaultZLinkSessionActors implements ZLinkSessionActors {
     return await this.context.tokenLifecycle.bind((accept) => {
       throwIfAborted(signal);
       return this.runtime.bind(this.context, actor, signal, accept);
-    }, signal);
+    });
   }
 
   async bindOrGet(actor: ActorRef, signal?: AbortSignal): Promise<ZLinkSessionActor> {
     return await this.context.tokenLifecycle.bind((accept) => {
       throwIfAborted(signal);
       return this.runtime.bindOrGet(this.context, actor, signal, accept);
-    }, signal);
+    });
   }
 
   find(actorId: string): ZLinkSessionActor | undefined {

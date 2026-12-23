@@ -74,18 +74,9 @@ internal abstract class ZLinkSessionStreamCallBase<TMessage>(
         {
             throw ZLinkManagedStream.InvalidUnreliable(error);
         }
-        if (unreliableChannel is not null && context.TokenLifecycle.AwaitingBind)
-        {
-            frame.Dispose();
-            ZLinkRuntimeMetrics.RecordUnreliableStreamDrop("stale_binding");
-            return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
-        }
-        var result = await context
+        return await context
             .SubmitAsync(frame, header, unreliableChannel, bindingGeneration: 0)
             .ConfigureAwait(false);
-        if (result.Status == ZLinkOneWaySubmitStatus.Submitted)
-            context.TraceWritten(header);
-        return result;
     }
 
     protected abstract ZlinkStreamHeader CreateHeader(

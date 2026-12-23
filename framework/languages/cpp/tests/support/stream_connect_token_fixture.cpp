@@ -256,10 +256,10 @@ fixture_t::~fixture_t ()
     detail::shutdown_stream_dispatch_executor ();
 }
 
-stream_t fixture_t::open ()
+stream_t fixture_t::open (std::function<void ()> count_stale)
 {
     auto stream = _runtime.open_session (node_name, {}, _verification);
-    _runtime.attach_unreliable_receive (stream, {});
+    _runtime.attach_unreliable_receive (stream, std::move (count_stale));
     auto manager = std::make_unique<session_actor_manager_t> (gateway.manager ());
     detail::session_actor_manager_access_t::attach (*manager, stream);
     _managers.push_back (std::move (manager));

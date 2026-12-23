@@ -105,6 +105,43 @@ task_t<void> bind_actor (stream_t &active, token_t token, actor_ref_t actor)
     co_await active.actors ().bind (actor).async ();
 }
 
+task_t<void> bind_after_caught_failure (
+  stream_t &active, token_t token, actor_ref_t refused, actor_ref_t kept, fixture_t &fixture)
+{
+    require (active.connect_tokens ().try_verify (token, client_id).has_value (),
+             "token accepted for two Actor binds");
+    fixture.gateway.on_bound_session ([] (const actor_ref_t &) {
+        return result_t<void>::failure (framework_error_kind_t::unavailable, "Test bind failure");
+    });
+    bool failed = false;
+    try {
+        co_await active.actors ().bind (std::move (refused)).async ();
+    }
+    catch (const framework_exception_t &) {
+        failed = true;
+    }
+    fixture.gateway.on_bound_session ({});
+    require (failed, "first Actor bind failed");
+    co_await active.actors ().bind (std::move (kept)).async ();
+}
+
+// A relay ends with an exception when the Actor answers with an error.
+task_t<void> bind_then_relay (stream_t &active, token_t token, actor_ref_t actor, bool catch_error)
+{
+    require (active.connect_tokens ().try_verify (token, client_id).has_value (),
+             "token accepted for the relayed request");
+    auto bound = co_await active.actors ().bind (std::move (actor)).async ();
+    try {
+        co_await bound.relay (message_t::from (std::string ("login")));
+    }
+    catch (const framework_exception_t &) {
+        if (!catch_error)
+            throw;
+        co_return;
+    }
+    throw std::runtime_error ("Relay hid the Actor error");
+}
+
 task_t<void> bind_then_fail (stream_t &active,
                              token_t token,
                              actor_ref_t actor,
@@ -166,6 +203,94 @@ void test_failed_bind_undone (fixture_t &fixture, bool taken_over)
     fixture.dispatch (first, succeeding).result ().value ();
     require (fixture.actor_pushes_written (first, actor),
              "same token binds the Actor again on the same connection");
+}
+
+bool accepted_elsewhere (fixture_t &fixture, const token_t &token)
+{
+    auto other = fixture.open ();
+    bool accepted = false;
+    session_t session;
+    session.handle = [&] (stream_t &active, const session_message_context_t &, const message_t &) {
+        accepted = active.connect_tokens ().try_verify (token, client_id).has_value ();
+        return task_t<void> (result_t<void>::success ());
+    };
+    fixture.dispatch (other, session).result ().value ();
+    return accepted;
+}
+
+void test_caught_bind_failure (fixture_t &fixture)
+{
+    const auto token = issue ();
+    const auto refused = fixture.actor ();
+    const auto kept = fixture.actor ();
+    auto stream = fixture.open ();
+    session_t session;
+    session.handle = [&] (stream_t &active, const session_message_context_t &, const message_t &) {
+        return bind_after_caught_failure (active, token, refused, kept, fixture);
+    };
+    fixture.dispatch (stream, session).result ().value ();
+    const auto bound = stream.actors ().bound ();
+    require (bound.size () == 1 && bound.front ().actor_id () == kept.actor_id ().value (),
+             "only the Actor whose bind succeeded stays bound");
+    require (fixture.actor_pushes_written (stream, kept), "bound Actor pushes to the connection");
+    require (!accepted_elsewhere (fixture, token),
+             "caught bind failure did not reject the authentication");
+}
+
+// How the handler ends decides the authentication, not the Actor's error.
+void test_relayed_error (fixture_t &fixture, bool catch_error)
+{
+    fixture.gateway.on_relay ([] (const actor_ref_t &, actor_context_t,
+                                  const detail::stream_header_t &, const zlink::message_t &,
+                                  std::optional<detail::bound_session_relay_source_t>,
+                                  std::chrono::milliseconds) {
+        return request_task_t<std::optional<zlink::message_t>> (
+          result_t<std::optional<zlink::message_t>>::failure (framework_error_kind_t::rejected,
+                                                              "Actor rejected the login"));
+    });
+    const auto token = issue ();
+    const auto actor = fixture.actor ();
+    auto stream = fixture.open ();
+    session_t session;
+    session.handle = [&] (stream_t &active, const session_message_context_t &, const message_t &) {
+        return bind_then_relay (active, token, actor, catch_error);
+    };
+    const auto result = fixture.dispatch (stream, session).result ();
+    fixture.gateway.on_relay ({});
+    require (static_cast<bool> (result) == catch_error, "handler decides what the error means");
+    require (fixture.actor_pushes_written (stream, actor) == catch_error,
+             "Actor stays bound only when the handler ended normally");
+    require (accepted_elsewhere (fixture, token) != catch_error,
+             "token is spent only when the handler ended normally");
+}
+
+// The binding is published before the finished bind is recorded.
+void test_push_before_bind_recorded (fixture_t &fixture)
+{
+    const auto token = issue ();
+    const auto actor = fixture.actor ();
+    unsigned dropped = 0;
+    auto stream = fixture.open ([&dropped] { ++dropped; });
+    std::optional<task_t<void>> push;
+    fixture.gateway.on_bound_session ([&] (const actor_ref_t &) {
+        push.emplace (fixture.gateway.actor_context (actor)
+                        .bound_session ()
+                        .send (std::string ("early"))
+                        .unreliable (0)
+                        .async ());
+        return result_t<void>::success ();
+    });
+    session_t session;
+    session.handle = [&] (stream_t &active, const session_message_context_t &, const message_t &) {
+        return bind_actor (active, token, actor);
+    };
+    fixture.dispatch (stream, session).result ().value ();
+    fixture.gateway.on_bound_session ({});
+    require (push.has_value (), "Actor pushed while its bind was finishing");
+    std::move (*push).result ().value ();
+    require (dropped == 1, "unreliable Actor push before the recorded bind is dropped and counted");
+    require (fixture.actor_pushes_written (stream, actor), "Actor pushes arrive after the bind");
+    require (dropped == 1, "no Actor push is dropped after the bind");
 }
 
 void test_late_bind_undone (fixture_t &fixture)
@@ -247,6 +372,10 @@ void completion ()
     test_failed_bind_undone (fixture, false);
     test_failed_bind_undone (fixture, true);
     test_late_bind_undone (fixture);
+    test_caught_bind_failure (fixture);
+    test_relayed_error (fixture, false);
+    test_relayed_error (fixture, true);
+    test_push_before_bind_recorded (fixture);
 }
 
 } // namespace zlink::framework::test::stream_connect_tokens

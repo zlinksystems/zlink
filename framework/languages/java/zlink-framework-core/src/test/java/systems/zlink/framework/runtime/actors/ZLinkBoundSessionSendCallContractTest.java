@@ -589,7 +589,8 @@ final class ZLinkBoundSessionSendCallContractTest {
                             actor,
                             new ZLinkSessionActorsRuntime.ActorSlot(0, 0),
                             ZLinkStreamCodec.RAW,
-                            ZLinkRelayMetadataPolicy.EMPTY);
+                            ZLinkRelayMetadataPolicy.EMPTY,
+                            () -> false);
 
             actors.destroyFromEntrySpot(ref.nodeRid(), actor)
                     .toCompletableFuture()
@@ -651,7 +652,8 @@ final class ZLinkBoundSessionSendCallContractTest {
                             actor,
                             new ZLinkSessionActorsRuntime.ActorSlot(0, 0),
                             ZLinkStreamCodec.RAW,
-                            ZLinkRelayMetadataPolicy.EMPTY);
+                            ZLinkRelayMetadataPolicy.EMPTY,
+                            () -> false);
 
             actors.destroyFromEntrySpot(ref.nodeRid(), actor)
                     .toCompletableFuture()
@@ -1118,7 +1120,8 @@ final class ZLinkBoundSessionSendCallContractTest {
                                                 actor,
                                                 new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                                                 ZLinkStreamCodec.RAW,
-                                                ZLinkRelayMetadataPolicy.EMPTY));
+                                                ZLinkRelayMetadataPolicy.EMPTY,
+                                                () -> false));
                                 return actors.bindNativeSession(
                                                 actor,
                                                 node,

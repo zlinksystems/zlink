@@ -27,6 +27,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOpe
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorUnbindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
+import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
@@ -49,6 +50,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
@@ -548,7 +550,8 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                         null,
                         new ZLinkSessionActorsRuntime.ActorSlot(0, 0),
                         ZLinkStreamCodec.JSON,
-                        ZLinkRelayMetadataPolicy.EMPTY);
+                        ZLinkRelayMetadataPolicy.EMPTY,
+                        () -> false);
 
         CompletionStage<Void> submission = runtime.send("payload").submit();
 
@@ -587,10 +590,47 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                         null,
                         new ZLinkSessionActorsRuntime.ActorSlot(7, 1),
                         ZLinkStreamCodec.JSON,
-                        ZLinkRelayMetadataPolicy.EMPTY);
+                        ZLinkRelayMetadataPolicy.EMPTY,
+                        () -> false);
         runtime.send("payload").unreliable(7).submit().toCompletableFuture().join();
         assertEquals(1, unreliableSubmissions.get());
         assertEquals(0, otherSubmissions.get());
+    }
+
+    @Test
+    void unreliableBoundSessionSendIsDroppedUntilTheAuthenticatedBind() {
+        var awaitingBind = new AtomicBoolean(true);
+        var submissions = new AtomicInteger();
+        var stream =
+                streamProxy(
+                        (method, args) -> {
+                            submissions.incrementAndGet();
+                            return CompletableFuture.completedFuture(null);
+                        });
+        var runtime =
+                new ZLinkBoundSessionRuntime(
+                        stream,
+                        null,
+                        SESSION,
+                        "actor-1",
+                        new RawSerializer(),
+                        null,
+                        null,
+                        new ZLinkSessionActorsRuntime.ActorSlot(7, 1),
+                        ZLinkStreamCodec.JSON,
+                        ZLinkRelayMetadataPolicy.EMPTY,
+                        awaitingBind::get);
+        try (var metrics = ZLinkRuntimeMetricProbe.install()) {
+            runtime.send("payload").unreliable(7).submit().toCompletableFuture().join();
+            assertEquals(0, submissions.get());
+            assertEquals(1, metrics.count("zlink.stream.unreliable.dropped"));
+            runtime.send("payload").submit().toCompletableFuture().join();
+            assertEquals(1, submissions.get());
+            awaitingBind.set(false);
+            runtime.send("payload").unreliable(7).submit().toCompletableFuture().join();
+            assertEquals(2, submissions.get());
+            assertEquals(1, metrics.count("zlink.stream.unreliable.dropped"));
+        }
     }
 
     static Stream<Arguments> unreliableSubmitFailures() {
@@ -633,7 +673,8 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                         null,
                         new ZLinkSessionActorsRuntime.ActorSlot(7, udpGeneration),
                         ZLinkStreamCodec.JSON,
-                        ZLinkRelayMetadataPolicy.EMPTY);
+                        ZLinkRelayMetadataPolicy.EMPTY,
+                        () -> false);
         var call = runtime.send("payload").unreliable(200);
         var failure =
                 assertThrows(

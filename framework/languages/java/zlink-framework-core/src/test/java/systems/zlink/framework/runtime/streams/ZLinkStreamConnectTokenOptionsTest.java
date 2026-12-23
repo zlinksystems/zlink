@@ -37,6 +37,7 @@ final class ZLinkStreamConnectTokenOptionsTest {
                         options(key, null, "127.0.0.1:0"),
                         options(key, null, "127.0.0.1:040001"),
                         options(key, null, "[2001:0DB8:0:0:0:0:0:1]:40001"),
+                        options(key, null, "[fe80::1%1]:7000"),
                         new ZLinkConnectTokenVerificationOptions(
                                 true, key, null, OptionalLong.empty(), SPOT))) {
             var error =

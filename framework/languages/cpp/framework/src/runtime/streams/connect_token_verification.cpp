@@ -52,7 +52,8 @@ bool canonical_spot_address (std::string_view text)
     const auto ip = ipv6 ? host.substr (1, host.size () - 2) : host;
     boost::system::error_code error;
     const auto address = boost::asio::ip::make_address (ip, error);
-    return !error && address.is_v6 () == ipv6 && address.to_string () == ip;
+    return !error && ip.find ('%') == ip.npos && address.is_v6 () == ipv6
+           && address.to_string () == ip;
 }
 
 } // namespace

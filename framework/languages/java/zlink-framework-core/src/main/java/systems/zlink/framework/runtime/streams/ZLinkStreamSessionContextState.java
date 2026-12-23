@@ -158,7 +158,9 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
                                                 || shutdownForced.getAsBoolean());
         if (actors instanceof ZLinkSessionActorsRuntime relayRuntime) {
             relayRuntime.observeReplyAcceptance(this::replyAccepted);
-            if (connectTokens != null) relayRuntime.guardAuthenticationBind(connectTokens::bind);
+            if (connectTokens != null) {
+                relayRuntime.guardAuthentication(connectTokens::bind, connectTokens::awaitingBind);
+            }
         }
     }
 
@@ -633,7 +635,6 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
     }
 
     CompletionStage<Void> sendErrorReply(ZLinkStreamHeader requestHeader, Throwable error) {
-        if (connectTokens != null) connectTokens.reject(requestHeader);
         try (Message payload = Message.from(ZLinkStreamErrorPayload.encode(error))) {
             ZLinkStreamHeader replyHeader =
                     ZLinkStreamHeader.createErrorResponse(

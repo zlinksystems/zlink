@@ -172,8 +172,7 @@ public sealed partial class SessionActorCoordinatorTests
         Assert.True(second.TokenLifecycle.AwaitingBind);
         FinishConnectTokenBind(second);
         Assert.False(second.TokenLifecycle.AwaitingBind);
-        second.TokenLifecycle.ErrorReplied();
-        FinishConnectTokenAuthentication(second, true);
+        FinishConnectTokenAuthentication(second, false);
         Assert.True(second.TokenLifecycle.AwaitingBind);
         second.ExitDispatch();
         secondAdmission.Release();
@@ -247,17 +246,10 @@ public sealed partial class SessionActorCoordinatorTests
 
     [Fact]
     [Trait("native", "true")]
-    public void ConnectTokenErrorReplyDoesNotRejectTheNextAuthentication()
+    public void ConnectTokenSecondBindMayFinishAfterItsSuccessfulAuthentication()
     {
         var clock = new TestClock();
         var context = ConnectTokenContext(ConnectTokenNode(clock));
-        var rejected = StartConnectTokenAuthentication(context);
-        Assert.False(context.ConnectTokens.TryVerify(new byte[2048], ConnectTokenClient, out _));
-        context.TokenLifecycle.ErrorReplied();
-        FinishConnectTokenAuthentication(context, false);
-        context.ExitDispatch();
-        rejected.Release();
-
         var accepted = StartConnectTokenAuthentication(context);
         Assert.True(
             context.ConnectTokens.TryVerify(IssueConnectToken(clock), ConnectTokenClient, out _)
@@ -268,8 +260,84 @@ public sealed partial class SessionActorCoordinatorTests
         context.ExitDispatch();
         accepted.Release();
         Assert.False(context.TokenLifecycle.AwaitingBind);
-        // A second bind of the successful authentication may finish after it.
         Assert.True(context.TokenLifecycle.TryBound(late));
+    }
+
+    // The binding is in the table before the finished bind is recorded, so an Actor push can already
+    // find the session.
+    [Fact]
+    [Trait("native", "true")]
+    public async Task ConnectTokenDropsUnreliableActorPushBeforeTheBindIsRecorded()
+    {
+        var clock = new TestClock();
+        var runtime = CreateRuntime();
+        var socket = new UnreliableRecordingStreamSocket();
+        var stream = new ZLinkManagedStream(
+            socket,
+            RoutingId.From("early-push-session"),
+            new ZLinkCodecRegistryBuilder()
+        );
+        stream.UpdateAddresses("tcp://127.0.0.1:41001", "tcp://127.0.0.1:41002");
+        var context = new ZLinkSessionContext(
+            runtime,
+            stream,
+            new TestSessionHandlerRegistry(),
+            static () => ValueTask.CompletedTask,
+            static _ => ValueTask.CompletedTask,
+            connectTokenVerification: ConnectTokenNode(clock),
+            streamNodeName: "token-test"
+        );
+        var admission = StartConnectTokenAuthentication(context);
+        Assert.True(
+            context.ConnectTokens.TryVerify(IssueConnectToken(clock), ConnectTokenClient, out _)
+        );
+        Assert.True(context.TokenLifecycle.TryAuthorizeBind(out var reservation));
+        var actor = new ActorRef("actor-early-push", 7, "actors", RoutingId.From("actor-node"));
+        _ = await BindWithDescriptorFixtureAsync(context, actor, CancellationToken.None);
+        Assert.True(runtime.TryGetSessionActorBinding(actor.ActorId, context, out var binding));
+        var drops = 0;
+        using var metrics = new MeterListener();
+        metrics.InstrumentPublished = (instrument, listener) =>
+        {
+            if (instrument.Name == "zlink.stream.unreliable.dropped")
+                listener.EnableMeasurementEvents(instrument);
+        };
+        metrics.SetMeasurementEventCallback<long>(
+            (_, count, _, _) => Interlocked.Add(ref drops, checked((int)count))
+        );
+        metrics.Start();
+
+        await PushAsync(4);
+        Assert.Empty(socket.Submissions);
+        Assert.Equal(1, Volatile.Read(ref drops));
+        await PushAsync(null);
+        Assert.False(Assert.Single(socket.Submissions).Unreliable);
+
+        Assert.True(context.TokenLifecycle.TryBound(reservation));
+        await PushAsync(4);
+        Assert.Equal(
+            new[] { false, true },
+            socket.Submissions.Select(static submission => submission.Unreliable)
+        );
+        Assert.Equal(1, Volatile.Read(ref drops));
+        context.ExitDispatch();
+        admission.Release();
+
+        async Task PushAsync(byte? channel) =>
+            await runtime.AdmitBoundSessionSendAsync(
+                actor.NodeRid,
+                BoundSessionSendFixture.Record(
+                    actor.ActorId,
+                    actor.ObjectGeneration,
+                    actor.NodeRid,
+                    1,
+                    binding.AuthorityOwnerGeneration,
+                    binding.OwnerLeaseGeneration,
+                    binding.BindingGeneration,
+                    channel
+                ),
+                ActorFrame([1])
+            );
     }
 
     [Fact]

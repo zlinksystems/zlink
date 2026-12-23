@@ -65,6 +65,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                     Supplier<CompletionStage<ZLinkSessionActor>>,
                     CompletionStage<ZLinkSessionActor>>
             authenticationBindGuard;
+    private BooleanSupplier awaitingAuthenticatedBind = () -> false;
     private final ZLinkBackendStreamSocket stream;
 
     private ZLinkSessionDisconnected disconnectIdentity(long generation) {
@@ -154,12 +155,22 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         CompletionStage<Void> submit(LongFunction<CompletionStage<Void>> operation);
     }
 
-    public void guardAuthenticationBind(
+    public void guardAuthentication(
             Function<
                             Supplier<CompletionStage<ZLinkSessionActor>>,
                             CompletionStage<ZLinkSessionActor>>
-                    guard) {
-        authenticationBindGuard = Objects.requireNonNull(guard, "guard");
+                    bindGuard,
+            BooleanSupplier awaitingBind) {
+        authenticationBindGuard = Objects.requireNonNull(bindGuard, "bindGuard");
+        awaitingAuthenticatedBind = Objects.requireNonNull(awaitingBind, "awaitingBind");
+    }
+
+    /**
+     * True until the verified token has bound an Actor. A binding is published before its bind has
+     * finished, so an Actor can push before that.
+     */
+    public boolean awaitingAuthenticatedBind() {
+        return awaitingAuthenticatedBind.getAsBoolean();
     }
 
     public void observeReplyAcceptance(java.util.function.Consumer<ZLinkStreamHeader> observer) {
@@ -771,7 +782,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                         actor,
                                                         actorSlot,
                                                         defaultCodec,
-                                                        metadataPolicy);
+                                                        metadataPolicy,
+                                                        this::awaitingAuthenticatedBind);
                                         RoutingId sourceNodeRid =
                                                 nativeSessionRelayAttached && spotNode != null
                                                         ? spotNode.routingId()

@@ -238,6 +238,7 @@ internal static partial class ZLinkFrameworkRegistrationValidator
                 || tokens.SpotAddress is null
                 || !System.Net.IPEndPoint.TryParse(tokens.SpotAddress, out var spot)
                 || spot.Port == 0
+                || tokens.SpotAddress.Contains('%')
                 || !StringComparer.Ordinal.Equals(spot.ToString(), tokens.SpotAddress)
             )
                 throw new ZLinkConfigurationException(

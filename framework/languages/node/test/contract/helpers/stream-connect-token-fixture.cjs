@@ -10,6 +10,9 @@ const {
   normalizeStreamAuthenticationAdmission
 } = require('../../../packages/framework/dist/contracts/Configuration/RegistrationNormalizers');
 const {
+  ZLinkActorPacketRelay
+} = require('../../../packages/framework/dist/runtime/host/actor-packet-relay');
+const {
   ConnectTokenRecord,
   ConnectTokenVerification
 } = require('../../../packages/framework/dist/runtime/streams/connect-token-verification');
@@ -46,7 +49,13 @@ function issue({
   return issuer.issue(protocol, id, address, userData, lifetime, key);
 }
 
-function fixture(t, { enabled = true, startedAt = Date.now() } = {}) {
+// `actorRequest` answers the requests that a session handler relays to its bound Actor;
+// `relayedReplies` settle once those answers are sent. `onBindingPublished` runs while the bind of a
+// published binding has not finished.
+function fixture(
+  t,
+  { enabled = true, startedAt = Date.now(), actorRequest, onBindingPublished } = {}
+) {
   const results = [];
   const drops = [];
   const metrics = {
@@ -69,7 +78,22 @@ function fixture(t, { enabled = true, startedAt = Date.now() } = {}) {
   const authenticationAdmission = new ZLinkAuthenticationAdmission(
     normalizeStreamAuthenticationAdmission({ authenticationPacketName: 'Join' })
   );
-  const bindingRuntime = new framework.ZLinkStreamBindingRuntime();
+  const relayedReplies = [];
+  const actorPackets = new ZLinkActorPacketRelay({
+    streamBindingRuntime: () => bindingRuntime,
+    actorManager: () => ({ getState: () => ({}) }),
+    spotNodeRuntime: () => ({
+      meshNode() {},
+      async dispatchEntryActorPacket(_origin, _actorId, _parts, _reply, _target, _ref, terminal) {
+        terminal(await actorRequest());
+      }
+    }),
+    detachedTaskRunner: { runDetached: (_name, task) => void relayedReplies.push(task()) }
+  });
+  const bindingRuntime = new framework.ZLinkStreamBindingRuntime({
+    relay: actorRequest && ((...args) => actorPackets.relayActorPacket(...args)),
+    confirmRemoteActorSessionBinding: onBindingPublished
+  });
 
   function connect(handler, { bindActor = async () => {}, localAddr = 'tcp://local' } = {}) {
     const errors = [];
@@ -102,7 +126,7 @@ function fixture(t, { enabled = true, startedAt = Date.now() } = {}) {
         authenticationAdmission,
         sessionFactory: (context) => ({
           context,
-          onDispatch: (dispatch) => handler(context, dispatch)
+          onDispatch: (dispatch, payload) => handler(context, dispatch, payload)
         }),
         onError: (error) => errors.push(error)
       },
@@ -141,7 +165,7 @@ function fixture(t, { enabled = true, startedAt = Date.now() } = {}) {
       }
     };
   }
-  return { bindingRuntime, connect, results, drops };
+  return { bindingRuntime, connect, results, drops, relayedReplies };
 }
 let nextSessionId = 0;
 

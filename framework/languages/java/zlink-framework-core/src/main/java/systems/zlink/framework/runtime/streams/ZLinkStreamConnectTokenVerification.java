@@ -251,12 +251,6 @@ final class ZLinkStreamConnectTokenVerification {
                             ZLinkFrameworkErrorKind.INVALID_OPERATION, "Authentication failed."));
         }
 
-        void reject(ZLinkStreamHeader header) {
-            synchronized (record) {
-                if (active != null && active.header == header) active.rejected = true;
-            }
-        }
-
         /**
          * Ends the authentication. A successful one consumes its token. A failed one returns its
          * reservation: the caller undoes the binds and then calls {@link #release}, so the token
@@ -268,11 +262,7 @@ final class ZLinkStreamConnectTokenVerification {
 
                 Authentication completed = active;
                 Reservation reservation = completed.reservation;
-                if (reservation != null
-                        && succeeded
-                        && completed.bound
-                        && !completed.rejected
-                        && !closed.getAsBoolean()) {
+                if (reservation != null && succeeded && completed.bound && !closed.getAsBoolean()) {
                     consumed = true;
                     reservation = null;
                 } else {
@@ -286,8 +276,7 @@ final class ZLinkStreamConnectTokenVerification {
         /** Lets the token of a failed authentication be used again. */
         void release(Reservation reservation) {
             synchronized (record) {
-                if (reservation != null
-                        && record.tokens.get(reservation.hash()) == reservation) {
+                if (reservation != null && record.tokens.get(reservation.hash()) == reservation) {
                     record.tokens.remove(reservation.hash());
                     record.byExpiry.remove(reservation);
                 }
@@ -318,7 +307,6 @@ final class ZLinkStreamConnectTokenVerification {
         private final ZLinkStreamHeader header;
         private Reservation reservation;
         private volatile boolean bound;
-        private boolean rejected;
         private boolean failed;
 
         Authentication(ZLinkStreamHeader header) {

@@ -40,7 +40,6 @@ internal sealed class ZLinkSessionConnectTokens(
     // ends cannot leave a failed session bound.
     private AuthenticationState _state = AuthenticationState.Unverified;
     private int _closed;
-    private int _errorReply;
 
     internal bool Enabled => verification is not null;
 
@@ -172,8 +171,6 @@ internal sealed class ZLinkSessionConnectTokens(
         return true;
     }
 
-    internal void ErrorReplied() => Volatile.Write(ref _errorReply, 1);
-
     /// <summary>
     ///     Ends the authentication. A successful one consumes its token. True after a failed one:
     ///     the caller undoes its binds and then calls <see cref="Release" />, so the token cannot
@@ -181,8 +178,6 @@ internal sealed class ZLinkSessionConnectTokens(
     /// </summary>
     internal bool FinishAuthentication(bool handlerSucceeded)
     {
-        // An error reply belongs to this authentication even when it reserved no token.
-        var rejected = Interlocked.Exchange(ref _errorReply, 0) != 0;
         while (true)
         {
             var state = Volatile.Read(ref _state);
@@ -190,7 +185,6 @@ internal sealed class ZLinkSessionConnectTokens(
                 return false;
             if (
                 handlerSucceeded
-                && !rejected
                 && state.Phase == AuthenticationPhase.Bound
                 && Volatile.Read(ref _closed) == 0
             )

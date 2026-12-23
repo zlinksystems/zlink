@@ -139,8 +139,7 @@ peer 연결의 종료를 요청한다. 성공 시 이 입력 슬롯도 소비된
 
 STREAM은 `udp://host:port`에도 bind한다. wire는 QUIC v1(RFC 9000)과 DATAGRAM 확장(RFC 9221)이다. QUIC 연결 하나가 STREAM 연결 하나이고 routing ID 하나를 받는다.
 UDP는 PACKET 수신 모드에서만 쓴다. RAW mode에서 `udp://`를 bind하면 endpoint side effect 없이
-`ZLINK_BIND_NOT_SUPPORTED`+`ENOTSUP`이다. 접속 토큰의 형식·검증·소비는 Framework가 소유한다(Framework UDP 전송 스펙 zlink-docs
-`zlink/draft/framework/server/02-udp-transport.md` §3). Core는 토큰을 열지 않는다.
+`ZLINK_BIND_NOT_SUPPORTED`+`ENOTSUP`이다. 접속 토큰의 형식·검증·소비는 Framework의 [접속 토큰 검증](../../../../../framework/doc/framework/common/spec/server/04-session/04-connect-token.ko.md)이 정한다. Core는 토큰을 열지 않는다.
 
 - **bind 전 설정:** `udp://` bind는 같은 socket의 `ZLINK_OPT_TLS_CERT`·`ZLINK_OPT_TLS_KEY`([소켓 공통 option](README.ko.md))를 QUIC TLS 1.3에 쓴다.
   인증서·키가 없으면 `udp://` bind는 `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`이다. ALPN은 고정 문자열 `zlink-stream/1`이고 설정하지 않는다. 0-RTT와 resumption은 쓰지 않는다.
@@ -154,7 +153,7 @@ UDP는 PACKET 수신 모드에서만 쓴다. RAW mode에서 `udp://`를 bind하�
   끊기면 `ZLINK_EVENT_DISCONNECTED`이다. 상대가 DATAGRAM(`max_datagram_frame_size`)을 광고하지 않으면 핸드셰이크 실패이고
   routing ID 없는 `ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL`(errno `EPROTO`)이다. ALPN이 다른 접속은 QUIC 계층이 연결을 만들기 전에
   거절하므로 서버 Core 이벤트가 없고, 상대는 핸드셰이크 실패를 받는다. client 인증서 검증을 켠 경우의 실패는 TLS와 같이 `ZLINK_EVENT_HANDSHAKE_FAILED_AUTH`(`EACCES`)이다.
-  접속 토큰 거절은 Core 이벤트가 아니다 — Framework가 인증 실패로 그 routing ID를 끊는다(TLS·WSS와 같음).
+  접속 토큰 거절은 Core 이벤트가 아니다. 검증에 실패해도 Framework는 연결을 끊지 않는다(TLS·WSS와 같음).
 - **종료:** 연결이 닫혀 route가 회수되면 그 routing ID로의 새 신뢰 송신(`zlink_send_rid`)은 TCP와 같이 `ZLINK_SUBMIT_NOT_CONNECTED`+`EHOSTUNREACH`이다
   ([socket README](README.ko.md)의 "STREAM RID에 route 없음" 행). 새 비신뢰 송신은 아래 표의 `ENOTCONN`이고 대기 중인 비신뢰 건은 버린다. 이미 받은 신뢰 송신은 `ZLINK_OPT_LINGER`를 따른다.
   `zlink_close`는 지금처럼 바로 돌아오고, `zlink_ctx_term`은 모든 `udp://` 연결의 QUIC 종료 완료 뒤 돌아온다. LINGER가 유한하면 그 시간이 지나 남은 연결을 조용히 닫는다.

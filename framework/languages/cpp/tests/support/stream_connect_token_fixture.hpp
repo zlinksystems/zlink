@@ -62,7 +62,8 @@ class fixture_t
     explicit fixture_t (bool enabled = true, std::optional<logger_t<>> logger = {});
     ~fixture_t ();
 
-    stream_t open ();
+    // count_stale runs once for every unreliable message that the session drops.
+    stream_t open (std::function<void ()> count_stale = {});
     actor_ref_t actor ();
     task_t<void> dispatch (stream_t &stream,
                            session_t &session,

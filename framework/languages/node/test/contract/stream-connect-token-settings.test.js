@@ -83,6 +83,7 @@ for (const [name, options, authentication] of [
   ['missing Spot address', { spotAddress: undefined }],
   ['DNS Spot address', { spotAddress: 'localhost:7' }],
   ['noncanonical Spot address', { spotAddress: '[0:0:0:0:0:0:0:1]:7' }],
+  ['scoped Spot address', { spotAddress: '[fe80::1%1]:7000' }],
   ['zero Spot port', { spotAddress: '127.0.0.1:0' }],
   ['missing authentication packet name', {}, null]
 ]) {

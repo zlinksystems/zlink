@@ -146,8 +146,7 @@ for the complete result mapping.
 
 STREAM also binds `udp://host:port`. The wire is QUIC v1 (RFC 9000) with the DATAGRAM extension (RFC 9221). One QUIC connection is one STREAM connection with one routing ID.
 UDP is used only in the PACKET receive mode. Binding `udp://` in RAW mode fails with `ZLINK_BIND_NOT_SUPPORTED`+`ENOTSUP`
-without endpoint side effects. The connect token's format, verification and consumption belong to the Framework (Framework UDP transport spec, zlink-docs
-`zlink/draft/framework/server/02-udp-transport.md` §3). Core never opens the token.
+without endpoint side effects. The Framework's [Connect Token Verification](../../../../../framework/doc/framework/common/spec/server/04-session/04-connect-token.en.md) defines the connect token's format, verification and consumption. Core never opens the token.
 
 - **Setup before bind:** a `udp://` bind uses the same socket's `ZLINK_OPT_TLS_CERT` and `ZLINK_OPT_TLS_KEY` ([socket common options](README.en.md)) for QUIC TLS 1.3.
   Without a certificate and key, a `udp://` bind fails with `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`. ALPN is the fixed string `zlink-stream/1` and is not configurable. 0-RTT and resumption are not used.
@@ -162,7 +161,7 @@ without endpoint side effects. The connect token's format, verification and cons
   a closed connection raises `ZLINK_EVENT_DISCONNECTED`. If the peer does not advertise DATAGRAM (`max_datagram_frame_size`), the handshake fails
   with `ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL` (errno `EPROTO`) without a routing ID. A connection attempt with a different ALPN is
   refused by the QUIC layer before a connection exists, so the server raises no Core event; the peer sees a handshake failure. With client certificate verification enabled, a verification failure is `ZLINK_EVENT_HANDSHAKE_FAILED_AUTH` (`EACCES`), as for TLS.
-  A rejected connect token is not a Core event: the Framework closes that routing ID as an authentication failure (as for TLS and WSS).
+  A rejected connect token is not a Core event. The Framework does not close the connection when verification fails (as for TLS and WSS).
 - **Close:** once a connection is closed and its route is reclaimed, a new reliable send (`zlink_send_rid`) to its routing ID fails with
   `ZLINK_SUBMIT_NOT_CONNECTED`+`EHOSTUNREACH`, as for TCP (the "STREAM RID has no route" row of the [socket README](README.en.md)). A new unreliable
   send fails with `ENOTCONN` per the table below, and pending unreliable messages are dropped. Reliable sends already accepted follow `ZLINK_OPT_LINGER`.

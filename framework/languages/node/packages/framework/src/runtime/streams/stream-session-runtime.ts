@@ -289,7 +289,8 @@ export class ZLinkStreamSessionRuntime {
         this.context.tokenLifecycle.close();
         this.completeAuthenticationRequests();
       },
-      options.diagnosticLease
+      options.diagnosticLease,
+      () => this.context.tokenLifecycle.dropUnreliable()
     );
     this.context = options.bindingRuntime.createSessionContext(
       this.stream,

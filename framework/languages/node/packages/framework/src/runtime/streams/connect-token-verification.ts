@@ -200,10 +200,7 @@ export class SessionConnectTokens implements ZLinkConnectTokens {
   }
 
   /** `accept` tells whether the finished bind stands; a bind it refuses must be undone. */
-  async bind<T>(
-    bind: (accept: () => boolean) => Promise<T>,
-    signal?: AbortSignal
-  ): Promise<T> {
+  async bind<T>(bind: (accept: () => boolean) => Promise<T>): Promise<T> {
     if (this.verification === undefined) return bind(() => true);
     const authentication = this.authentication;
     if (
@@ -219,18 +216,14 @@ export class SessionConnectTokens implements ZLinkConnectTokens {
     }
     // An authenticated connection binds without a reservation of its own.
     if (this.authenticated || authentication === undefined) return bind(() => true);
-    try {
-      return await bind(() => {
-        if (this.authentication === authentication && authentication.outcome !== 'failed') {
-          authentication.outcome = signal?.aborted === true ? 'failed' : 'bound';
-        }
-        // An authentication that has ended keeps the outcome that decided it.
-        return this.authentication === authentication || authentication.outcome === 'bound';
-      });
-    } catch (error) {
-      if (this.authentication === authentication) authentication.outcome = 'failed';
-      throw error;
-    }
+    // A bind that fails leaves the outcome to the other binds of this authentication.
+    return bind(() => {
+      if (this.authentication === authentication && authentication.outcome === 'unbound') {
+        authentication.outcome = 'bound';
+      }
+      // An authentication that has ended keeps the outcome that decided it.
+      return this.authentication === authentication || authentication.outcome === 'bound';
+    });
   }
 
   /**
