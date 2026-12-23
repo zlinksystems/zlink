@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Spots;
@@ -184,7 +185,7 @@ internal sealed class ZLinkUserSpotOperationTarget(
                 && terminal.Result == RequestResult.InternalError
                 && terminal.FailureCode == Pb.FrameworkErrorCode.SpotCreateFailed
             )
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(
+                ExceptionDispatchInfo.Throw(
                     ZLinkCreationApplicationException.UnwrapPrimary(exception)
                 );
             return terminal;
@@ -238,54 +239,63 @@ internal sealed class ZLinkUserSpotOperationTarget(
                 node.MeshStatus().LifecycleGeneration
             )
         );
-        ZLinkObjectCommitResult committed;
+        ZLinkObjectCommitResult.Committed? committed = null;
+        ExceptionDispatchInfo? failure = null;
         try
         {
-            committed = await authorityStore
-                .CommitAsync(
+            committed =
+                await authorityStore
+                    .CommitAsync(
+                        reservation,
+                        readyPayload,
+                        DateTimeOffset.FromUnixTimeMilliseconds(
+                            checked((long)operation.DeadlineUnixMs)
+                        ),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false) as ZLinkObjectCommitResult.Committed;
+        }
+        catch (Exception exception)
+        {
+            failure = ExceptionDispatchInfo.Capture(exception);
+        }
+        if (committed is not null)
+            await ConcludeAsync(committed.Snapshot).ConfigureAwait(false);
+        else
+        {
+            var settled = await catalog
+                .Runtime.SettleCreationAsync(
+                    authorityStore,
                     reservation,
-                    readyPayload,
-                    DateTimeOffset.FromUnixTimeMilliseconds(
-                        checked((long)operation.DeadlineUnixMs)
-                    ),
-                    cancellationToken
+                    operationId,
+                    outcome => ConcludeAsync(outcome?.Committed)
                 )
+                .WaitAsync(cancellationToken)
                 .ConfigureAwait(false);
+            if (settled.Terminal is { } retainedTerminal)
+                return ReadTerminal(operation, retainedTerminal);
+            if (settled.Committed is null)
+            {
+                failure?.Throw();
+                throw Moving(operation.SpotId);
+            }
         }
-        catch
-        {
-            await catalog.DiscardReservedAsync(prepared).ConfigureAwait(false);
-            await authorityStore
-                .AbortAsync(reservation, CancellationToken.None)
-                .ConfigureAwait(false);
-            throw;
-        }
-        if (
-            committed
-            is not (ZLinkObjectCommitResult.Committed or ZLinkObjectCommitResult.AlreadyCommitted)
-        )
-        {
-            await catalog.DiscardReservedAsync(prepared).ConfigureAwait(false);
-            await authorityStore
-                .AbortAsync(reservation, CancellationToken.None)
-                .ConfigureAwait(false);
-            throw Moving(operation.SpotId);
-        }
-        await catalog
-            .PublishReservedAsync(
-                prepared,
-                operation.StableType,
-                operation.Reservation.ObjectGeneration,
-                operation.Reservation.AuthorityOwnerGeneration,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
 
         return SuccessCreate(
             prepared.Existing ? UserSpotCreateResult.Existing : UserSpotCreateResult.Created,
             operation,
             prepared.Response?.Reply
         );
+
+        async ValueTask ConcludeAsync(ZLinkAuthoritySnapshot? authority)
+        {
+            if (authority is null)
+                await catalog.DiscardReservedAsync(prepared).ConfigureAwait(false);
+            else
+                await catalog
+                    .PublishReservedAsync(prepared, operation.StableType, authority)
+                    .ConfigureAwait(false);
+        }
     }
 
     public async ValueTask<UserSpotOperationTerminal> CloseAsync(

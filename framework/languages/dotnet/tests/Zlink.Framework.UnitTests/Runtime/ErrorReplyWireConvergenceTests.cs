@@ -154,8 +154,7 @@ public sealed class ErrorReplyWireConvergenceTests
     {
         var parts = ZLinkSpotReplyEnvelope.EncodeErrorParts(
             "play",
-            "Move",
-            "corr-1",
+            RequestHeader("Move", "corr-1"),
             new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.NotFound,
                 "No SPOT route request handler is registered."
@@ -182,8 +181,7 @@ public sealed class ErrorReplyWireConvergenceTests
     {
         var parts = ZLinkSpotReplyEnvelope.EncodeErrorParts(
             "play",
-            "Move",
-            "corr-1",
+            RequestHeader("Move", "corr-1"),
             new ZLinkFrameworkException(ZLinkFrameworkErrorKind.NotFound, "order was not found")
         );
         try
@@ -208,14 +206,14 @@ public sealed class ErrorReplyWireConvergenceTests
     {
         var parts = ZLinkSpotReplyEnvelope.EncodeErrorParts(
             "play",
-            "$zlink.actor-join",
-            "corr-1",
+            RequestHeader("$zlink.actor-join", "corr-1"),
             new InvalidOperationException("join failed"),
             forceFrameworkOrigin: true
         );
         try
         {
             var header = ZLinkEnvelopeCodec.DecodeHeader(parts);
+            Assert.Equal("internal_failure", header.ErrorCode);
             Assert.Equal("framework", header.Metadata!["zlink.origin"]);
         }
         finally
@@ -311,8 +309,7 @@ public sealed class ErrorReplyWireConvergenceTests
         {
             var parts = ZLinkSpotReplyEnvelope.EncodeErrorParts(
                 "play",
-                "Move",
-                "corr-1",
+                RequestHeader("Move", "corr-1"),
                 new ZLinkFrameworkException(kind, $"failed with {kind}")
             );
             try
@@ -454,4 +451,17 @@ public sealed class ErrorReplyWireConvergenceTests
             ),
         ];
     }
+
+    private static ZLinkEnvelopeHeader RequestHeader(string messageName, string correlationId) =>
+        new(
+            ZLinkMessageKind.Request,
+            "play",
+            messageName,
+            ZLinkEnvelopeCodec.DefaultContentType,
+            correlationId,
+            null,
+            null,
+            null,
+            null
+        );
 }

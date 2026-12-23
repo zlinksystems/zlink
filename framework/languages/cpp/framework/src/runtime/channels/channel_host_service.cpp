@@ -54,7 +54,21 @@ namespace
 {
 constexpr std::size_t channel_handler_worker_limit = 8;
 constexpr std::chrono::milliseconds channel_poll_interval{50};
-constexpr std::chrono::milliseconds channel_worker_idle_timeout{100};
+std::size_t channel_handler_workers (zlink::context_t *context = nullptr)
+{
+    auto io_threads = ::zlink::framework::runtime::default_core_io_thread_count ();
+    if (context) {
+        try {
+            const auto configured = context->options ().io_threads ().value ();
+            if (configured > 0)
+                io_threads = static_cast<std::size_t> (configured);
+        }
+        catch (...) {
+        }
+    }
+    return ::zlink::framework::runtime::default_channel_handler_worker_count (
+      ::zlink::framework::runtime::available_processor_count (), io_threads);
+}
 void report_dispatch_failure (const detail::channel_runtime_t &runtime,
                               const std::string &channel_name,
                               const messaging::message_parts_t &parts,
@@ -93,14 +107,16 @@ class channel_host_service_t::server_loop_t
   public:
     friend struct manual_channel_server_test_access_t;
 
-    static std::unique_ptr<offload_executor_t> make_handler_executor ()
+    static std::unique_ptr<offload_executor_t>
+    make_handler_executor (zlink::context_t *core_context = nullptr)
     {
-        const auto workers = static_cast<std::size_t> (
-          std::max (1u, ::zlink::framework::runtime::available_processor_count ()));
+        const auto workers = std::min<std::size_t> (channel_handler_workers (core_context),
+                                                    channel_handler_worker_limit);
         return std::make_unique<offload_executor_t> (
           // Include the former standalone receiver in this executor's budget.
-          1, 1 + std::min<std::size_t> (workers, channel_handler_worker_limit),
-          channel_worker_idle_timeout, "zlink-channel-server");
+          1, 1 + workers, ::zlink::framework::runtime::default_worker_idle_timeout,
+          "zlink-channel-server", workers,
+          ::zlink::framework::runtime::default_application_worker_budget ());
     }
 
     server_loop_t (message_bus_t bus,
@@ -762,12 +778,13 @@ class channel_host_service_t::subscriber_loop_t
         detail::apply_common_channel_socket_options (*_subscriber, _capability);
         fanout::apply_fanout_subscriptions (*_subscriber, _capability.subscription_topics);
         apply_runtime_connections ();
-        const auto hardware_workers = static_cast<std::size_t> (
-          std::max (1u, ::zlink::framework::runtime::available_processor_count ()));
+        const auto hardware_workers = channel_handler_workers (_context.get ());
         const auto max_handler_workers = std::max<std::size_t> (
           1, std::min<std::size_t> (hardware_workers, channel_handler_worker_limit));
         _handler_executor = std::make_unique<offload_executor_t> (
-          0, max_handler_workers, channel_worker_idle_timeout, "zlink-channel-subscriber");
+          0, max_handler_workers, ::zlink::framework::runtime::default_worker_idle_timeout,
+          "zlink-channel-subscriber", max_handler_workers,
+          ::zlink::framework::runtime::default_application_worker_budget ());
         _poller.add (*_subscriber, zlink::poll_event_flag_t::pollin, 1);
     }
 
@@ -838,16 +855,17 @@ class channel_host_service_t::subscriber_loop_t
         auto shared_parts =
           std::make_shared<zlink::framework::runtime::messaging::message_parts_t> (
             std::move (parts));
-        auto work = [this, shared_parts, application_job, received_at] () mutable {
+        auto work = [this, shared_parts, application_job = std::move (application_job),
+                     received_at] () mutable {
             _runtime.runtime_failures ()->capture ([&] {
                 auto scope = detail::service_scope_t::create (
                   *_services, detail::service_scope_kind_t::handler_invocation);
                 auto pending = _dispatcher.dispatch_server_message_in_handler (
                   _channel_name, std::move (*shared_parts), *_services, *_serializers, *_handlers,
-                  [application_job] { application_job->release_for_handler_entry (); },
+                  [job = std::move (application_job)] { job->release_for_handler_entry (); },
                   std::move (scope), _handler_executor.get (),
-                  [this, application_job] (const result_t<messaging::message_parts_t> &result,
-                                           const messaging::message_parts_t &parts) {
+                  [this] (const result_t<messaging::message_parts_t> &result,
+                          const messaging::message_parts_t &parts) {
                       if (!result)
                           report_dispatch_failure (_runtime, _channel_name, parts,
                                                    result.exception ());
@@ -946,7 +964,7 @@ task_t<void> channel_host_service_t::start (service_provider_t &services)
                 continue;
             auto loop = std::make_unique<server_loop_t> (
               _bus, channel, services, *_serializers, *_handlers, _stop, _application_jobs,
-              _server_owners, server_loop_t::make_handler_executor ());
+              _server_owners, server_loop_t::make_handler_executor (_core_context.get ()));
             auto *raw = loop.get ();
             _loops.push_back (std::move (loop));
             raw->start ();

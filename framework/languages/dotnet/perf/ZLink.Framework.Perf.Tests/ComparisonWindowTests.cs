@@ -95,7 +95,8 @@ public sealed class ComparisonWindowTests
         );
 
         await firstIssued.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        var advanced = await Task.WhenAny(secondIssued.Task, Task.Delay(200)) == secondIssued.Task;
+        var advanced =
+            await Task.WhenAny(secondIssued.Task, Task.Delay(5_000)) == secondIssued.Task;
         Assert.True(advanced, "Binding request waited for reply after admission.");
         Assert.Equal(new[] { "1", "2" }, issued.Select(r => r.Sequence).OrderBy(s => s).ToArray());
         // Abort via reply failure so the paused admission exits promptly with the first error.

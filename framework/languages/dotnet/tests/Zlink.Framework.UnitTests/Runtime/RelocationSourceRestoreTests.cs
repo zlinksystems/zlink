@@ -557,6 +557,11 @@ public sealed partial class RelocationBehaviorConformanceTests
                 events.IndexOf("completionCallbackFinished") < events.IndexOf("savedWorkAdmitted")
             );
             Assert.Single(trace.JoinCompletions);
+            await WaitForRecordedActorAuthorityAsync(
+                source.Runtime,
+                new ZLinkProviderLocationRepository(store),
+                actorId
+            );
             if (replayable)
             {
                 Assert.Equal(1, injected);

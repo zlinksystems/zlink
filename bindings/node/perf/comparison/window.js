@@ -56,6 +56,11 @@ async function runWindow({
   const start = ticks();
   const end = start + durationNs;
   const deadline = end + drainNs;
+  const cpuStart = process.cpuUsage();
+  // Read when the duration ends, before the drain, like the Framework's ProcessSampler.
+  const cpuUsed = delay(Number(durationNs / nsPerMs)).then(() =>
+    process.cpuUsage(cpuStart),
+  );
   // The first failure ends the window at once instead of hiding behind the drain deadline.
   const failure = new Promise((_, reject) => {
     fail = (error) => {
@@ -163,6 +168,7 @@ async function runWindow({
     await withDeadline(Promise.race([drained, failure]), deadline);
   }
   if (failed) await failure;
+  const cpu = await cpuUsed;
   return {
     submitted,
     peak,
@@ -170,6 +176,7 @@ async function runWindow({
       completed,
       appliedHwmBytes,
       measuredSeconds: seconds(end - start),
+      sourceCpuSeconds: (cpu.user + cpu.system) / 1e6,
       metrics: {
         "load.inflight.max": String(peak),
         "load.inflight.mean": Number(depthArea) / Number(end - start),

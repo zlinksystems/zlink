@@ -27,10 +27,43 @@ internal sealed record ZLinkStandaloneActorRelocationProgress(
 internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
     IZLinkLocationRepository authorityStore,
     IZLinkRelocationRepository relocationStore,
-    ZLinkStandaloneActorRelocationTargetFence? targetFence = null
+    ZLinkStandaloneActorRelocationTargetFence? targetFence = null,
+    ZLinkLocationLifecycle? locations = null
 )
 {
     private const int MaxConflictRetries = 8;
+
+    // Dispatch opens before the last phase is written, and an Actor with open dispatch is selected
+    // for preservation when an outage is observed. Each stored phase is recorded, so its record
+    // still matches the Store.
+    private ValueTask<ZLinkAuthorityCompareExchangeResult> WriteAsync(
+        ZLinkAuthorityKey key,
+        string expectedStoreVersion,
+        ZLinkAuthorityMutation mutation,
+        CancellationToken cancellationToken
+    ) =>
+        locations is null
+            ? authorityStore.CompareExchangeAuthorityAsync(
+                key,
+                expectedStoreVersion,
+                mutation,
+                cancellationToken
+            )
+            : locations.CompareExchangeAuthorityAsync(
+                authorityStore,
+                key,
+                expectedStoreVersion,
+                mutation,
+                cancellationToken
+            );
+
+    private ValueTask<ZLinkAuthorityReadResult> ReadBackAsync(
+        ZLinkAuthorityKey key,
+        CancellationToken cancellationToken
+    ) =>
+        locations is null
+            ? authorityStore.ReadAuthorityAsync(key, cancellationToken)
+            : locations.ReadBackAuthorityAsync(authorityStore, key, cancellationToken);
 
     internal ValueTask<ZLinkStandaloneActorRelocationProgress> ReadAsync(
         ZLinkRelocationEnvelope identity,
@@ -90,8 +123,7 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                     Phase = next,
                 }
                 : null;
-            var exchanged = await authorityStore
-                .CompareExchangeAuthorityAsync(
+            var exchanged = await WriteAsync(
                     identity.Participants.Single().AuthorityKey,
                     current.Authority.StoreVersion,
                     new ZLinkAuthorityMutation.Put(
@@ -148,8 +180,7 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
             {
                 try
                 {
-                    var completed = await authorityStore
-                        .CompareExchangeAuthorityAsync(
+                    var completed = await WriteAsync(
                             key,
                             authority.StoreVersion,
                             new ZLinkAuthorityMutation.Put(
@@ -198,8 +229,7 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                 ZLinkAuthorityCompareExchangeResult direct;
                 try
                 {
-                    direct = await authorityStore
-                        .CompareExchangeAuthorityAsync(
+                    direct = await WriteAsync(
                             key,
                             authority.StoreVersion,
                             new ZLinkAuthorityMutation.Put(
@@ -218,9 +248,7 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                 catch (Exception error)
                     when (ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken))
                 {
-                    var read = await authorityStore
-                        .ReadAuthorityAsync(key, cancellationToken)
-                        .ConfigureAwait(false);
+                    var read = await ReadBackAsync(key, cancellationToken).ConfigureAwait(false);
                     if (
                         read is not ZLinkAuthorityReadResult.Found observed
                         || observed.Snapshot.ObjectGeneration != authority.ObjectGeneration
@@ -266,8 +294,7 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                 );
             var relocationReference =
                 current.Canonical?.RelocationReference ?? publication.Reference;
-            var exchanged = await authorityStore
-                .CompareExchangeAuthorityAsync(
+            var exchanged = await WriteAsync(
                     key,
                     authority.StoreVersion,
                     new ZLinkAuthorityMutation.Put(

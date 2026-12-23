@@ -917,6 +917,9 @@ baseline과 별도 결과를 만들며, 한 실행에서 언어 하나와 mode �
 - **Kotlin의 source와 target은 Kotlin 프로그램이고, 두 process가 같은 Java binding 빌드를 쓴다.**
   Kotlin에는 별도 binding이 없고, Kotlin Framework도 Java Framework core와 Java binding 위에서
   동작하기 때문이다(`zlink-framework-kotlin`의 `api(project(":zlink-framework-core"))`).
+- **준비 시간은 더 늘려도 처리량이 달라지지 않을 만큼 길게 둔다.** .NET·Java·Kotlin의 Framework는 준비 2초로는
+  JIT가 끝나지 않아 12초까지 처리량이 1.4~1.8배로 올랐고, binding은 거의 그대로였다. 준비가 짧으면 비율에
+  JIT 비용이 섞인다. 다섯 언어와 두 측정이 같은 값을 쓴다.
 - **Request는 reply를 기다리지 않고 다음 request를 낸다(§4.3).** Reply를 기다리면 동시 미완료 수가 logical
   stream 수에 묶여, 처리 능력 대신 harness가 정한 동시 수를 재게 되기 때문이다. 동시 미완료 수는 두
   측정의 admission과 완료 속도가 정하므로 서로 다를 수 있다. 측정 구간의 최댓값과 시간 가중 평균을 두
@@ -936,6 +939,9 @@ baseline과 별도 결과를 만들며, 한 실행에서 언어 하나와 mode �
   시작한다(§4.3).** 동시에 admission을 기다리는 call은 logical stream 수까지 존재한다. Source 전체를 한
   loop로 돌며 call마다 admission을 기다리면 동시 수가 1이 되어, 한쪽만 그렇게 하면 제출 방식의 차이가
   결과에 섞이기 때문이다.
+- **Binding source는 logical stream 수만큼 메시지를 낼 때마다 완료를 한 번 꺼낸다.** 낼 메시지가 없을 때만
+  꺼내면, admission이 바로 끝나는 동안에는 끝난 reply가 Core HWM에 막힐 때까지 쌓여 완료로 세어지지 않는다.
+  메시지마다 꺼내면 그 비용이 binding 쪽에만 더해진다.
 - **Target은 두 측정 모두 받은 operation마다 identity와 전체 payload를 검증하고 request에만 같은
   identity·payload의 echo를 돌려준다.** Request·reply 표현은 §12·§15.2의 `PerfEchoRequest`·`PerfEchoReply`
   JSON이며, binding target은 그 언어 Framework 기본 serializer와 같은 JSON 엔진으로 decode·encode한다.
@@ -944,6 +950,37 @@ baseline과 별도 결과를 만들며, 한 실행에서 언어 하나와 mode �
   같은 초를 지정해도 처리량이 같은 구간을 재지 않기 때문이다.
 - **Target process의 CPU는 두 측정 모두 기록하되 포화를 이유로 셀을 무효로 하지 않는다.** Target도
   측정 대상이기 때문이다.
+
+Binding target은 아래 두 구조 가운데 언어와 mode마다 정해 둔 하나로 돈다. Framework는 받은 메시지를 여러
+스레드에서 처리한다. Binding target이 한 스레드로만 처리하면 그 스레드가 먼저 가득 차서, 두 측정의 차이에
+Framework 계층의 비용과 스레드를 나눈 효과가 섞이기 때문이다.
+
+| `targetHandling` | 받기 | Decode·검증·reply |
+|---|---|---|
+| `receive-thread` | 스레드 하나 | 받은 스레드가 이어서 한다 |
+| `workers` | 스레드 하나 | process가 쓸 수 있는 CPU 수만큼의 처리 스레드가 나눠 한다 |
+
+- **구조는 `bindings/perf/comparison/target_handling.json`이 정한다.** 비교 측정 전에 언어와 mode마다 두 구조를
+  짝지어 재고, `workers` ÷ `receive-thread`의 가운데 값이 0.95 이상이면 `workers`, 그보다 작으면
+  `receive-thread`를 적는다. Framework와 같은 모양인 `workers`를 기본으로 두고, 그것이 뚜렷하게 느릴 때만
+  `receive-thread`를 쓴다. 비교 측정은 적은 값으로만 한다. 비교 측정의 결과를 보고 구조를 고르면 우연히 높게
+  나온 값을 고르게 되기 때문이다. Node.js는 두 측정 모두 JavaScript 스레드 하나에서 처리하므로 이 파일에 없다.
+- **`workers`에서 받았지만 처리가 끝나지 않은 메시지는 처리 스레드마다 128개까지다.** Framework의 기본
+  Application job queue 한도와 같다. 한도에 닿으면 받기를 멈춰 나머지를 Core HWM에 맡긴다. 한도가 없으면
+  send에서 처리 속도가 아니라 받는 속도를 재게 된다.
+- **처리 스레드 수를 Framework의 worker 수에 맞추지 않는다.** Framework가 그 수를 줄여 느려졌을 때 binding도
+  함께 느려져 회귀가 보이지 않기 때문이다.
+- **C++은 `workers`일 때 source도 reply의 decode·검증을 CPU 수만큼의 스레드로 나눈다.** 스레드 하나가 메시지를
+  내고 reply까지 검증하면 그 스레드가 가득 차기 때문이다. 메시지를 내는 스레드는 그대로 하나다. 결과에
+  `sourceWorkers`를 기록한다(`receive-thread`와 send면 0). 다른 언어의 source는 두 구조에서 같다. Java와 Kotlin은
+  나눌 필요가 없다. Binding이 이미 메시지를 내는 스레드가 아닌 스레드에서 reply를 완료하기 때문이다.
+- **Warmup과 measured의 경계는 받은 메시지를 모두 처리한 뒤에 넘어간다.** 앞 구간의 메시지가 뒤 구간의 규칙으로
+  검증되거나 뒤 구간의 수에 들어가지 않는다.
+
+Binding 결과에는 `targetHandling`, `targetWorkers`(`receive-thread`면 0), `targetQueueLimit`(`receive-thread`면
+null)과 `cpuSecondsPerOperation`의 `source`·`target`을 기록한다. `cpuSecondsPerOperation`은 측정 구간에 그
+process가 쓴 CPU 초를 그 구간에 끝낸 메시지 수로 나눈 값이다. 처리량이 어느 process에서 막히는지 보는 데
+쓴다. Source가 CPU를 다 쓰는 셀에서는 target의 구조를 바꿔도 처리량이 거의 달라지지 않는다.
 
 `--binding-result` 파일에는 `transport`=`DEALER-ROUTER`, `runId`, `cellId`, `language`, `mode`, `payloadSize`,
 `concurrency`, `warmupSeconds`, `durationSeconds`, `completionBoundary`(`send-admission` 또는
@@ -1160,9 +1197,12 @@ perf-results/<run-id>/
             `-- logs/
                 |-- client-<index>.log
                 |-- server-<role>-<instance>.log
+                |-- <process>-hang.txt
                 `-- message-flow-<role>-<instance>.log
 ```
 
+`<process>-hang.txt`는 종료 신호를 받고 5초 안에 끝나지 않은 process에만 생긴다. 강제로 끄기 전의 스레드 상태와,
+gdb를 쓸 수 있으면 native stack을 적는다. JVM server의 Java stack은 그 process의 log에 남는다.
 Sequence 파일은 PS만 생성한다. 일반 measured에서는 message-flow 파일을 만들기 위해 tracing을
 추가로 켜지 않는다. 진단 실행은 §21에 따라 표준 성능 결과와 분리한다.
 `variant`는 `<mode>-<terminal>-<topology>-s<spotCount>-n<subscriberCount>-<configHash>`다.

@@ -27,6 +27,15 @@ public final class ZLinkSuspendInvocationContext {
             Object serialExecutionTurn,
             ApplicationExecution applicationExecution) {}
 
+    public static boolean isEmpty() {
+        return ENTRY_SPOT_DISPATCH.get() == null
+                && SPOT_OUTBOUND.get() == null
+                && ACTOR_DISPATCH.get() == null
+                && DEFERRED_ACTOR_JOIN.get() == null
+                && SERIAL_EXECUTION_TURN.get() == null
+                && APPLICATION_EXECUTION.get() == null;
+    }
+
     public static Snapshot snapshot() {
         return new Snapshot(
                 ENTRY_SPOT_DISPATCH.get(),
@@ -88,6 +97,24 @@ public final class ZLinkSuspendInvocationContext {
 
     public static Scope enterSerialExecutionTurn(Object turn) {
         return enter(SERIAL_EXECUTION_TURN, turn);
+    }
+
+    /**
+     * Replaces the current serial execution turn without allocating a {@link Scope}. Restore with
+     * {@link #restoreSerialExecutionTurn(Object)} in a {@code finally} block.
+     */
+    public static Object swapSerialExecutionTurn(Object turn) {
+        Object previous = SERIAL_EXECUTION_TURN.get();
+        SERIAL_EXECUTION_TURN.set(turn);
+        return previous;
+    }
+
+    /**
+     * Restores the value returned by {@link #swapSerialExecutionTurn(Object)} without removing the
+     * {@code ThreadLocalMap} slot.
+     */
+    public static void restoreSerialExecutionTurn(Object previous) {
+        SERIAL_EXECUTION_TURN.set(previous);
     }
 
     public static Scope enterApplicationExecution(ApplicationExecution execution) {

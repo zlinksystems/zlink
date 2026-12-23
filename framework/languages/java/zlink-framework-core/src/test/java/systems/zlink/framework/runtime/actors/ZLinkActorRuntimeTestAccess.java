@@ -8,6 +8,9 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 
+import java.util.concurrent.CompletionStage;
+import java.util.function.Supplier;
+
 /** Test-only access to package-owned actor runtime state. */
 public final class ZLinkActorRuntimeTestAccess {
     private ZLinkActorRuntimeTestAccess() {}
@@ -41,6 +44,14 @@ public final class ZLinkActorRuntimeTestAccess {
 
     public static ZLinkStateLane dispatchLane(ZLinkActorRuntime runtime) {
         return runtime.dispatches.stateLane;
+    }
+
+    /** Runs the operation as this Actor's turn without queueing it. */
+    public static CompletionStage<Void> runTurn(
+            ZLinkActorRuntime runtime, String actorId, Supplier<CompletionStage<Void>> operation) {
+        return runtime.dispatches
+                .prepareAsync(actorId)
+                .thenCompose(turn -> runtime.dispatches.runTurn(turn, operation));
     }
 
     public static ZLinkActorJoinRelocationPort actorJoinRelocationPort(ZLinkActorRuntime runtime) {

@@ -1123,26 +1123,28 @@ public sealed class MeshApplicationWorkerTests
     }
 
     // While the pump is live, its receive turn may hold a transient supply
-    // reservation (reserve, non-blocking receive, release in finally) when a
-    // handler-start signal arrives. A permit still held once the pump is idle
-    // fails the bounded wait, so the check keeps its meaning.
+    // reservation (reserve, non-blocking receive, release in finally), also for
+    // a liveness probe. The check judges the values it waited for and does not
+    // read them again. A permit still held once the pump is idle fails the
+    // bounded wait, so the check keeps its meaning.
     private static async Task AssertNoPermitsInUseAsync(
         ZLinkApplicationJobQueue jobs,
         Func<ulong>? pendingApplicationMessages = null
     )
     {
         var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (
-            (
-                jobs.GetStatus().PermitsInUse != 0UL
-                || (pendingApplicationMessages?.Invoke() ?? 0UL) != 0UL
-            )
-            && DateTime.UtcNow < deadline
-        )
+        ulong permits;
+        ulong pending;
+        do
+        {
+            permits = jobs.GetStatus().PermitsInUse;
+            pending = pendingApplicationMessages?.Invoke() ?? 0UL;
+            if (permits == 0UL && pending == 0UL)
+                return;
             await Task.Delay(1);
-        Assert.Equal(0UL, jobs.GetStatus().PermitsInUse);
-        if (pendingApplicationMessages is not null)
-            Assert.Equal(0UL, pendingApplicationMessages());
+        } while (DateTime.UtcNow < deadline);
+        Assert.Equal(0UL, permits);
+        Assert.Equal(0UL, pending);
     }
 
     private static TaskCompletionSource Signal() =>

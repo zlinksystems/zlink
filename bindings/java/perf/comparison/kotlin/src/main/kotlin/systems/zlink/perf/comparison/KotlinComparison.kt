@@ -33,6 +33,7 @@ private data class Window(
     val completed: Long,
     val seconds: Double,
     val appliedHwm: Long,
+    val cpuSeconds: Double,
     val metrics: Map<String, Any>,
 )
 
@@ -44,15 +45,17 @@ internal data class PendingOperation(
 internal data class WindowResult(val completed: Long, val peak: Int, val metrics: Map<String, Any>)
 
 fun main(args: Array<String>) {
+    val runIdIndex = if (args.size == 5) 2 else 7
     require(
-        (args.size == 4 || args.size == 9) &&
-            args[args.size - 2].isNotBlank() &&
-            args.last().isNotBlank()
+        (args.size == 5 || args.size == 9) &&
+            args[runIdIndex].isNotBlank() &&
+            args[runIdIndex + 1].isNotBlank()
     ) {
-        "expected target or source workload arguments with run and cell IDs"
+        "expected target workload arguments with run and cell IDs and a handling, " +
+            "or source workload arguments with run and cell IDs"
     }
     when (args.size) {
-        4 -> runRouterPeer(args[0], args[1].toInt(), args[2], args[3])
+        5 -> runRouterPeer(args[0], args[1].toInt(), args[2], args[3], args[4])
         else ->
             runBlocking {
                 runSource(
@@ -129,6 +132,7 @@ private suspend fun runSource(
                             suspend fun window(phase: String, span: Int): Window {
                                 val start = System.nanoTime()
                                 val end = start + Duration.ofSeconds(span.toLong()).toNanos()
+                                val cpuSeconds = Comparison.cpuSecondsUntil(end)
                                 val appliedHwm =
                                     context.coreHwmBudgetSnapshot().totalAppliedHwmBytes()
                                 val isRequest = mode == "request"
@@ -171,6 +175,7 @@ private suspend fun runSource(
                                     result.completed,
                                     (end - start) / 1e9,
                                     appliedHwm,
+                                    cpuSeconds.await(),
                                     result.metrics,
                                 )
                             }
@@ -178,8 +183,7 @@ private suspend fun runSource(
                             barrier("!start $runId $streams")
                             window("warmup", warmup)
                             barrier("!reset ${submitted.get()}")
-                            val (completed, measuredSeconds, appliedHwm, metrics) =
-                                window("measured", duration)
+                            val measured = window("measured", duration)
                             barrier("!stop ${submitted.get()}")
                             Comparison.print(
                                 Comparison.sourceResult(
@@ -190,12 +194,13 @@ private suspend fun runSource(
                                     duration,
                                     timeoutMs,
                                     submitted.get(),
-                                    completed,
+                                    measured.completed,
                                     peak,
-                                    measuredSeconds,
+                                    measured.seconds,
                                     socket.options().sendHwm(),
-                                    appliedHwm,
-                                    metrics,
+                                    measured.appliedHwm,
+                                    measured.cpuSeconds,
+                                    measured.metrics,
                                 )
                             )
                         } finally {
@@ -298,7 +303,8 @@ internal suspend fun runWindow(
                     } else {
                         val terminal =
                             try {
-                                pending.admitted.thenApply { clock() }.await()
+                                pending.admitted.await()
+                                clock()
                             } catch (error: Throwable) {
                                 depth.complete(issued, clock())
                                 recordFailure(error)

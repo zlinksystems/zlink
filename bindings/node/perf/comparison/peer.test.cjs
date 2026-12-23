@@ -84,9 +84,17 @@ function operation(patch = {}) {
 }
 
 for (const [patch, reason] of [
+  [{ runId: "wrong" }, /invalid request identity/],
+  [{ cellId: "wrong" }, /invalid request identity/],
+  [{ resetSeq: "1" }, /invalid request identity/],
+  [{ phase: "measured" }, /invalid request identity/],
+  [{ sequence: "2" }, /invalid request identity/],
   [{ sentTicks: "-0" }, /invalid request payload or fields/],
   [{ clientId: undefined }, /invalid stream identity/],
-  [{ correlationId: "wrong" }, /correlationId mismatch/],
+  [{ correlationId: "wrong" }, /invalid request identity/],
+  [{ clockDomainId: "" }, /invalid request payload or fields/],
+  [{ returnSpotId: "spot" }, /invalid request payload or fields/],
+  [{ returnChannel: "channel" }, /invalid request payload or fields/],
   [
     { payload: payloadPattern(1024).replace(/^./, "A") },
     /invalid request payload/,

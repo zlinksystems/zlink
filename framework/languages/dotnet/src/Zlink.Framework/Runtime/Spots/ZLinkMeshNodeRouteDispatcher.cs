@@ -405,6 +405,28 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
             return;
         }
 
+        if (
+            !scope.TryDecode(
+                received.ApplicationPayloadView,
+                descriptor.MessageType,
+                header.ContentType,
+                _codecs,
+                _dispatchErrors,
+                ZLinkDispatchErrorAction.ReplyError,
+                "node route request",
+                out var message,
+                out var decodeError
+            )
+        )
+        {
+            await ReplyErrorAsync(received, header, decodeError!, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        // Decoding a raw Message copies it, so this turn owns the copy until the reply is
+        // written. The reply may be the request itself.
+        using var ownedRequest = message as Message;
         ZLinkRouteHandlerReply reply;
         try
         {
@@ -414,7 +436,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                     _meshName.Value,
                     sourceRid,
                     header,
-                    received.ApplicationPayloadView,
+                    message,
                     cancellationToken,
                     received.Metadata,
                     received.ReceivedAt
@@ -428,22 +450,15 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
             return;
         }
 
-        try
-        {
-            await ReplyResponseAsync(
-                    received,
-                    header,
-                    reply.Message,
-                    reply.MessageType,
-                    cancellationToken,
-                    descriptor.ReplyHeader
-                )
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            reply.OwnedRequest?.Dispose();
-        }
+        await ReplyResponseAsync(
+                received,
+                header,
+                reply.Message,
+                reply.MessageType,
+                cancellationToken,
+                descriptor.ReplyHeader
+            )
+            .ConfigureAwait(false);
         scope.Trace(_dispatchErrors, ZLinkMessageFlowOutcome.Replied);
     }
 

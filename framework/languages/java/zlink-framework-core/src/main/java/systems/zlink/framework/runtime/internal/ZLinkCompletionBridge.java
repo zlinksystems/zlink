@@ -130,6 +130,15 @@ public final class ZLinkCompletionBridge {
             return FORWARDER.compareAndSet(this, null, waiter);
         }
 
+        /**
+         * Attaches a framework- or binding-owned waiter future directly so failure or cancellation
+         * settles it before public completion without allocating a dependent stage. Callers must
+         * not pass user-supplied stages here.
+         */
+        protected final boolean forwardOwnedWaiter(CompletableFuture<?> waiter) {
+            return forwardTo(waiter);
+        }
+
         /** Settles the owned waiter before a separately dispatched terminal is published. */
         public final void cancelForwardedWaiter() {
             if (forwarder instanceof CompletableFuture<?> waiter

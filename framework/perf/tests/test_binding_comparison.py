@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "framework/perf/runner"))
 from results import BOUNDS, aggregate, attach_binding_comparison, read_binding_result, write_json
 import runner
+from scenarios import STREAM_COMPARISON_WARMUP_SECONDS as WARMUP_SECONDS
 
 TOOLS = ROOT / "bindings/perf/comparison"
 RUN_ID = "matched-run"
@@ -49,14 +50,15 @@ class BindingComparisonTests(unittest.TestCase):
                       "runtimeSha256": {str(p): driver.sha256(p) for p in (self.binary, self.core)}}
         self.sidecar.write_text(json.dumps(self.build))
 
-    def args(self, mode="send", language="cpp", peer=None, missing=None):
+    def args(self, mode="send", language="cpp", peer=None, missing=None, handling=None):
         return driver.parse_args([
             "--language", language, "--launcher", str(self.binary), "--peer-binary", str(peer or self.binary),
             "--binary", str(self.binary), "--build-provenance", str(self.sidecar),
             "--mode", mode, "--payload-size", "1024", "--concurrency", "2",
-            "--warmup-seconds", "2", "--duration-seconds", "5", "--output", str(self.output),
+            "--warmup-seconds", str(WARMUP_SECONDS), "--duration-seconds", "5", "--output", str(self.output),
             *(["--run-id", RUN_ID] if missing != "runId" else []),
             *(["--cell-id", CELL_ID] if missing != "cellId" else []),
+            *(["--target-handling", handling] if handling else []),
         ])
 
     def runtime(self):
@@ -72,14 +74,14 @@ class BindingComparisonTests(unittest.TestCase):
     def test_framework_rejects_mismatched_identity_before_build(self):
         result = self.result()
         config = {"runId": RUN_ID, "cellId": CELL_ID, "workload": {
-            "payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": 2, "durationSeconds": 5,
+            "payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": WARMUP_SECONDS, "durationSeconds": 5,
         }}
         output = self.folder / "framework"
         argv = [
             "single", "--language", "cpp", "--perf-dir", str(self.folder),
             "--scenario", "stream-clientserver-comparison", "--mode", "send",
             "--logical-streams", "2", "--payload-size", "1024",
-            "--warmup-seconds", "2", "--duration-seconds", "5",
+            "--warmup-seconds", str(WARMUP_SECONDS), "--duration-seconds", "5",
             "--run-id", RUN_ID, "--binding-result", str(self.output),
             "--output", str(output),
         ]
@@ -102,7 +104,7 @@ class BindingComparisonTests(unittest.TestCase):
         hashes = {"server": [observation["provenance"]["source"]["loadedCoreSha256"]]}
         config = {"language": "cpp", "runId": RUN_ID, "cellId": CELL_ID, "configHash": "h",
                   "scenario": "stream-clientserver-comparison", "mode": "send",
-                  "workload": {"payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": 2,
+                  "workload": {"payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": WARMUP_SECONDS,
                                "durationSeconds": 5}, "topology": "clientserver"}
         metrics = {"messages.sent": "1", "messages.completed": "1", "messages.failed": "0",
                    "messages.timeout": "0", "messages.cancelled": "0", "messages.inflightAtEnd": "0",
@@ -156,7 +158,7 @@ class BindingComparisonTests(unittest.TestCase):
         common = ["single", "--language", "cpp", "--perf-dir", str(self.folder),
                   "--scenario", "stream-clientserver-comparison", "--mode", "send",
                   "--logical-streams", "2", "--payload-size", "1024",
-                  "--warmup-seconds", "2", "--duration-seconds", "5"]
+                  "--warmup-seconds", str(WARMUP_SECONDS), "--duration-seconds", "5"]
         self.assertTrue(runner.options(common + ["--defer-binding-comparison"]).defer_binding_comparison)
         for argv in (common, common + ["--defer-binding-comparison", "--binding-result", str(self.output)],
                      ["single", "--language", "cpp", "--perf-dir", str(self.folder),
@@ -166,7 +168,7 @@ class BindingComparisonTests(unittest.TestCase):
 
     def test_prebuilt_runs_existing_outputs_and_records_it(self):
         config = {"runId": RUN_ID, "cellId": CELL_ID, "workload": {
-            "payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": 2, "durationSeconds": 5,
+            "payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": WARMUP_SECONDS, "durationSeconds": 5,
         }}
         self.output.write_text(json.dumps(self.result()))
         for prebuilt in (False, True):
@@ -175,7 +177,7 @@ class BindingComparisonTests(unittest.TestCase):
                 "single", "--language", "cpp", "--perf-dir", str(self.folder),
                 "--scenario", "stream-clientserver-comparison", "--mode", "send",
                 "--logical-streams", "2", "--payload-size", "1024",
-                "--warmup-seconds", "2", "--duration-seconds", "5",
+                "--warmup-seconds", str(WARMUP_SECONDS), "--duration-seconds", "5",
                 "--run-id", RUN_ID, "--binding-result", str(self.output),
                 "--package-source", "local", "--output", str(output),
             ] + ["--prebuilt"] * prebuilt
@@ -201,7 +203,7 @@ class BindingComparisonTests(unittest.TestCase):
         argv = [
             "single", "--language", "cpp", "--perf-dir", str(self.folder),
             "--scenario", "stream-clientserver-comparison", "--mode", "send",
-            "--warmup-seconds", "2", "--duration-seconds", "5",
+            "--warmup-seconds", str(WARMUP_SECONDS), "--duration-seconds", "5",
             "--run-id", RUN_ID, "--binding-result", str(self.output), "--prebuilt",
         ]
         errors = io.StringIO()
@@ -209,18 +211,50 @@ class BindingComparisonTests(unittest.TestCase):
             runner.options(argv)
         self.assertIn("--prebuilt requires --package-source local", errors.getvalue())
 
-    def test_binding_processes_receive_framework_identity(self):
-        args = self.args()
+    def launched(self, args):
+        """The target command, then the source command."""
         source, target = Mock(), Mock()
         source.poll.return_value = target.poll.return_value = 0
         source.returncode = target.returncode = 0
         source.communicate.return_value = target.communicate.return_value = (b"{}", None)
-        ready = {"loadedCoreFile": str(self.core), "loadedBindingFile": str(self.binary)}
+        ready = {"endpoint": "tcp://127.0.0.1:9999"}
         with patch.object(driver.subprocess, "Popen", side_effect=[target, source]) as popen, \
-                patch.object(driver, "ready_record", side_effect=[ready | {"endpoint": "tcp://127.0.0.1:9999"}, ready]):
-            driver.run(args, self.build, self.folder / "source.json", self.folder / "target.json")
-        for call in popen.call_args_list:
-            self.assertEqual(call.args[0][-2:], [RUN_ID, CELL_ID])
+                patch.object(driver, "ready_record", return_value=ready), \
+                patch.object(driver, "runtime_provenance", return_value={"loadedBindingSha256": "same"}):
+            artifacts = Path(tempfile.mkdtemp(dir=self.folder))
+            driver.run(args, self.build, artifacts / "source.json", artifacts / "target.json")
+        return [call.args[0] for call in popen.call_args_list]
+
+    def test_binding_processes_receive_framework_identity(self):
+        target, source = self.launched(self.args())
+        self.assertEqual(target[3:5], [RUN_ID, CELL_ID])
+        self.assertEqual(source[-3:-1], [RUN_ID, CELL_ID])
+
+    def test_only_listed_sources_receive_the_handling(self):
+        for language in driver.LANGUAGES:
+            for handling in driver.TARGET_HANDLINGS if language in driver.SOURCE_HANDLING_LANGUAGES else (None,):
+                with self.subTest(language=language, handling=handling):
+                    _, source = self.launched(self.args("request", language=language, handling=handling))
+                    last = [RUN_ID, CELL_ID] if handling is None else [RUN_ID, CELL_ID, handling]
+                    self.assertEqual(source[-len(last):], last)
+
+    def test_target_receives_the_requested_or_configured_handling(self):
+        for mode in ("send", "request"):
+            configured = json.loads(driver.TARGET_HANDLING_FILE.read_text())["dotnet"][mode]
+            for requested, expected in ((None, configured), *((h, h) for h in driver.TARGET_HANDLINGS)):
+                with self.subTest(mode=mode, requested=requested):
+                    target, source = self.launched(self.args(mode, language="dotnet", handling=requested))
+                    self.assertEqual(target[1:], [mode, "1024", RUN_ID, CELL_ID, expected])
+                    self.assertEqual(source[-2:], [RUN_ID, CELL_ID])
+
+    def test_language_without_configured_handling_gets_no_argument(self):
+        listed = json.loads(driver.TARGET_HANDLING_FILE.read_text())
+        for language in set(driver.LANGUAGES) - set(listed):
+            with self.subTest(language=language):
+                target, _ = self.launched(self.args(language=language))
+                self.assertEqual(target[-4:], ["send", "1024", RUN_ID, CELL_ID])
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    self.args(language=language, handling="workers")
 
     def test_preview_uses_cell_configuration_and_creates_no_run(self):
         output = self.folder / "framework"
@@ -228,7 +262,7 @@ class BindingComparisonTests(unittest.TestCase):
             "single", "--language", "cpp", "--perf-dir", str(self.folder),
             "--scenario", "stream-clientserver-comparison", "--mode", "send",
             "--logical-streams", "2", "--payload-size", "1024",
-            "--warmup-seconds", "2", "--duration-seconds", "5",
+            "--warmup-seconds", str(WARMUP_SECONDS), "--duration-seconds", "5",
             "--run-id", RUN_ID, "--print-cell-identity", "--output", str(output),
         ]
         env = dict.fromkeys(("cpuModel", "effectiveProcessorCount", "cpuQuota", "cpuset",
@@ -247,12 +281,18 @@ class BindingComparisonTests(unittest.TestCase):
         build.assert_not_called()
         self.assertFalse(output.exists())
 
-    def result(self, mode="send", language="cpp", **changes):
+    HANDLED = {
+        "receive-thread": {"targetHandling": "receive-thread", "targetWorkers": 0, "targetQueueLimit": None},
+        "workers": {"targetHandling": "workers", "targetWorkers": 4, "targetQueueLimit": 512},
+    }
+
+    def result(self, mode="send", language="cpp", handling=None, **changes):
+        args = self.args(mode, language=language, handling=handling)
         source = self.folder / "source.json"
         target = self.folder / "target.json"
         observation = {
             "mode": mode, "payloadSize": 1024, "concurrency": 2,
-            "warmupSeconds": 2, "durationSeconds": 5, "measuredSeconds": 4.8,
+            "warmupSeconds": WARMUP_SECONDS, "durationSeconds": 5, "measuredSeconds": 4.8,
             "completed": 24, "submitted": 25, "errors": 0,
             "sendHwmBytes": HWM_FIELDS["sourceSendHwmBytes"],
             "appliedHwmBytes": HWM_FIELDS["sourceAppliedHwmBytes"],
@@ -265,16 +305,20 @@ class BindingComparisonTests(unittest.TestCase):
                    "peerFramesPerSecond": 24 / 5.01, "peerBytesPerSecond": 24576 / 5.01,
                    "sendHwmBytes": HWM_FIELDS["targetSendHwmBytes"],
                    "appliedHwmBytes": HWM_FIELDS["targetAppliedHwmBytes"]}
+        observation["sourceCpuSeconds"] = 6.0
+        if args.target_handling is not None:
+            metrics |= self.HANDLED[args.target_handling]
+        if language in driver.SOURCE_HANDLING_LANGUAGES:
+            observation["sourceWorkers"] = 4 if (args.target_handling, mode) == ("workers", "request") else 0
         source.write_text(json.dumps(observation | changes.get("source", {})))
         target.write_text(json.dumps(metrics | changes.get("target", {})))
         runtime = self.runtime()
-        return driver.result_from_artifacts(
-            self.args(mode, language=language), ["comparison"], source, target, runtime, runtime)
+        return driver.result_from_artifacts(args, ["comparison"], source, target, runtime, runtime)
 
     def read(self, result):
         self.output.write_text(json.dumps(result))
         return read_binding_result(self.output, "cpp", result["mode"], {
-            "payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": 2, "durationSeconds": 5,
+            "payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": WARMUP_SECONDS, "durationSeconds": 5,
         })
 
     def test_measured_seconds_and_role_artifact_hashes(self):
@@ -295,6 +339,46 @@ class BindingComparisonTests(unittest.TestCase):
                 self.assertEqual(provenance["artifactSha256"], driver.sha256(Path(provenance["sourceFile"])))
                 self.assertEqual(provenance["loadedBindingSha256"], driver.sha256(self.binary))
                 self.assertEqual(provenance["loadedCoreSha256"], driver.sha256(self.core))
+
+    def test_target_handling_and_cpu_per_operation_are_recorded(self):
+        for handling, fields in self.HANDLED.items():
+            with self.subTest(handling=handling):
+                result = self.result(language="dotnet", handling=handling)
+                self.assertEqual({key: result[key] for key in fields}, fields)
+                self.assertAlmostEqual(result["cpuSecondsPerOperation"]["source"], 6.0 / 24)
+                self.assertAlmostEqual(result["cpuSecondsPerOperation"]["target"], 1.1 * 5.01 / 24)
+        unlisted = self.result(language="node")
+        for key in self.HANDLED["workers"]:
+            self.assertNotIn(key, unlisted)
+        self.assertAlmostEqual(unlisted["cpuSecondsPerOperation"]["source"], 6.0 / 24)
+
+    def test_wrong_target_handling_or_cpu_record_rejected(self):
+        for handling, changes, error in (
+            ("workers", {"target": self.HANDLED["receive-thread"]}, "targetHandling"),
+            ("workers", {"target": {"targetWorkers": 0}}, "targetWorkers"),
+            ("workers", {"target": {"targetQueueLimit": None}}, "targetQueueLimit"),
+            ("receive-thread", {"target": {"targetWorkers": 1}}, "targetWorkers"),
+            ("receive-thread", {"target": {"targetQueueLimit": 128}}, "targetQueueLimit"),
+            ("workers", {"source": {"sourceCpuSeconds": None}}, "sourceCpuSeconds"),
+            ("workers", {"source": {"sourceCpuSeconds": -1}}, "sourceCpuSeconds"),
+            ("workers", {"target": {"peerFramesReceived": 0}}, "peerFramesReceived"),
+        ):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, error):
+                self.result(language="dotnet", handling=handling, **changes)
+        # A missing limit must not read as the null of receive-thread.
+        with patch.dict(self.HANDLED, {"receive-thread": {"targetHandling": "receive-thread", "targetWorkers": 0}}), \
+                self.assertRaisesRegex(KeyError, "targetQueueLimit"):
+            self.result(language="dotnet", handling="receive-thread")
+
+    def test_source_workers_are_recorded_only_for_listed_sources(self):
+        for handling, mode, workers in (("workers", "request", 4), ("workers", "send", 0),
+                                        ("receive-thread", "request", 0), ("receive-thread", "send", 0)):
+            with self.subTest(handling=handling, mode=mode):
+                self.assertEqual(self.result(mode, handling=handling)["sourceWorkers"], workers)
+                for wrong in (None, -1, True, 1.0, 0 if workers else 1):
+                    with self.assertRaisesRegex(ValueError, "sourceWorkers"):
+                        self.result(mode, handling=handling, source={"sourceWorkers": wrong})
+        self.assertNotIn("sourceWorkers", self.result("request", language="dotnet"))
 
     def test_missing_hwm_fields_rejected(self):
         for key in HWM_FIELDS:
@@ -378,7 +462,7 @@ class BindingComparisonTests(unittest.TestCase):
             "mode": mode,
             "payloadSize": 1024,
             "concurrency": concurrency,
-            "warmupSeconds": 2,
+            "warmupSeconds": WARMUP_SECONDS,
             "durationSeconds": 5,
             "completionBoundary": "typed-echo" if mode == "request" else "send-admission",
             "unit": "operations/s",
@@ -689,14 +773,14 @@ class BindingComparisonTests(unittest.TestCase):
             scripts = [peer, client]
             launcher_check = (
                 "script = sys.argv.pop(1)\n"
-                f"assert script == ({str(peer)!r} if len(sys.argv) == 5 else {str(client)!r})\n"
+                f"assert script == ({str(peer)!r} if len(sys.argv) < 8 else {str(client)!r})\n"
             )
         self.binary.write_text(
             "#!/usr/bin/env python3\n"
             "import sys\n"
             + launcher_check
-            + "target = len(sys.argv) == 5\n"
-            + f"assert sys.argv[-2:] == {[RUN_ID, CELL_ID]!r}\n"
+            + "target = len(sys.argv) < 8\n"
+            + f"assert (sys.argv[3:5] if target else sys.argv[8:10]) == {[RUN_ID, CELL_ID]!r}\n"
             + f"print({json.dumps(target_ready)!r} if target else {json.dumps(ready)!r}, flush=True)\n"
             "if not target:\n"
             "    assert sys.stdin.readline() == 'START\\n'\n"

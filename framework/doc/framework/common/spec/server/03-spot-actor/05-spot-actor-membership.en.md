@@ -111,7 +111,9 @@ carrying the `SpotRef` being closed, owner generation/`StoreVersion`, and target
 lifecycle. The target checks active Actor membership and relocation state
 before admission.
 
-1. The runtime fixes the global key, stable type, optional Mesh/placement,
+1. If a record of the same ID remains, the decision in
+   [Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas) comes first. The steps below start from
+   `Missing`. The runtime fixes the global key, stable type, optional Mesh/placement,
    and durable creation input, then selects a positive-node-wide-weight
    candidate satisfying role, type capability, and typed population
    capacity.

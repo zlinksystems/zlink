@@ -199,12 +199,7 @@ internal sealed class ZLinkSpotRouteDispatcher(
                 }
                 catch (Exception ex)
                 {
-                    replyParts = ZLinkSpotReplyEnvelope.EncodeErrorParts(
-                        channelName,
-                        descriptor.MessageName,
-                        header.CorrelationId,
-                        ex
-                    );
+                    replyParts = ZLinkSpotReplyEnvelope.EncodeErrorParts(channelName, header, ex);
                     scope.DispatchFailure(dispatchErrors, ZLinkDispatchErrorAction.ReplyError, ex);
                 }
 
@@ -251,12 +246,7 @@ internal sealed class ZLinkSpotRouteDispatcher(
         CancellationToken cancellationToken
     )
     {
-        var replyParts = ZLinkSpotReplyEnvelope.EncodeErrorParts(
-            channelName,
-            header.MessageName,
-            header.CorrelationId,
-            exception
-        );
+        var replyParts = ZLinkSpotReplyEnvelope.EncodeErrorParts(channelName, header, exception);
         return SubmitReplyAsync(received, replyParts, cancellationToken);
     }
 
