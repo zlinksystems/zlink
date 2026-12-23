@@ -87,6 +87,7 @@ import java.util.logging.SimpleFormatter;
 final class ChannelMessagingTest {
     private static final long ASYNC_TIMEOUT_SECONDS = 2;
     private static final Duration RAW_REPLY_TIMEOUT = Duration.ofSeconds(2);
+    private static final Duration RAW_REPLY_POLL = Duration.ofMillis(10);
     private static final AtomicReference<CountDownLatch> FANOUT_LATCH = new AtomicReference<>();
     private static final AtomicReference<String> FANOUT_MESSAGE = new AtomicReference<>();
     private static final AtomicReference<String> FANOUT_TOPIC = new AtomicReference<>();
@@ -2097,7 +2098,8 @@ final class ChannelMessagingTest {
         CompletableFuture<ZLinkBackendReceived> pending =
                 dealer.request(parts, RAW_REPLY_TIMEOUT, null).toCompletableFuture();
         while (!pending.isDone()) {
-            if (dealer.waitForReadable(RAW_REPLY_TIMEOUT)) {
+            // The reply ends on another thread, which does not wake this wait.
+            if (dealer.waitForReadable(RAW_REPLY_POLL)) {
                 try (var control = dealer.recv(ZLinkBackendRecvMode.DONT_WAIT)) {
                     // This raw fixture has no application DATA consumer.
                 }

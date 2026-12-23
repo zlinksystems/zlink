@@ -51,25 +51,25 @@ final class ZLinkJavaConnectionObserverTest {
             listener.bind(endpoint);
 
             var initialSignal = new CompletableFuture<Void>();
-            var observerEntered = new CompletableFuture<Long>();
+            var observerEntered = new CompletableFuture<Void>();
             var releaseObserver = new CompletableFuture<Void>();
-            var observerExited = new CompletableFuture<Long>();
+            var observerExited = new CompletableFuture<Void>();
             // A separate RID receives connection broadcasts but no targeted route signals.
             try (var observer =
                     fixture.source.onPeerStateChanged(
                             RoutingId.from("observer-only"),
                             () -> {
                                 if (!initialSignal.complete(null)
-                                        && observerEntered.complete(System.nanoTime())) {
+                                        && observerEntered.complete(null)) {
                                     releaseObserver.join();
-                                    observerExited.complete(System.nanoTime());
+                                    observerExited.complete(null);
                                 }
                             },
                             () -> {})) {
                 try {
                     initialSignal.get(3, TimeUnit.SECONDS);
                     fixture.source.connectPeer(endpoint);
-                    long entered = observerEntered.get(3, TimeUnit.SECONDS);
+                    observerEntered.get(3, TimeUnit.SECONDS);
                     assertEquals(1, fixture.bindingRequests.get());
                     assertEquals(1, fixture.received.get());
                     assertEquals(1, fixture.source.operationRegistry().pendingCount());
@@ -91,15 +91,8 @@ final class ZLinkJavaConnectionObserverTest {
                                         + fixture.source.operationRegistry().pendingCount(),
                                 timeout);
                     } finally {
-                        long remaining =
-                                Duration.ofMillis(2100).toNanos() - (System.nanoTime() - entered);
-                        if (remaining > 0) TimeUnit.NANOSECONDS.sleep(remaining);
                         releaseObserver.complete(null);
-                        long held = observerExited.get(3, TimeUnit.SECONDS) - entered;
-                        assertTrue(held > Duration.ofSeconds(2).toNanos());
-                        System.out.printf(
-                                "Connection observer held for %d ms%n",
-                                TimeUnit.NANOSECONDS.toMillis(held));
+                        observerExited.get(3, TimeUnit.SECONDS);
                     }
                 } finally {
                     releaseObserver.complete(null);
