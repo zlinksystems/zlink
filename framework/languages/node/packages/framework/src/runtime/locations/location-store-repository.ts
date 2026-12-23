@@ -24,7 +24,6 @@ import {
   standaloneActorOwnerChange
 } from './authority-relocation-record';
 import { selectRelocationRepresentativeAuthorityKey } from './authority-key-codec';
-import { requireDisabledCreationPolicy } from './ended-authority-creation-policy';
 import { cleanupDiscardedAuthority } from './discarded-authority-cleanup';
 import { sameAuthorityIncarnation, type ZLinkDiscardedAuthorityFence } from './lifecycle-runtime';
 import { validateAuthorityMutation } from './in-memory-authority-store';
@@ -1973,39 +1972,19 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             (readySpot === undefined ||
               (readySpot.kind === creation.key.kind &&
                 readySpot.stableType === creation.intent.stableType &&
-                readySpot.spotId === creation.key.globalId &&
-                readySpot.activationRecovery === undefined))));
+                readySpot.spotId === creation.key.globalId))));
       const descriptorKey = meshKey(
         snapshot.allocation.descriptor.meshName,
         snapshot.allocation.descriptor.rid
       );
       const descriptorRead = this.provider.read(descriptorKey, signal);
-      const leaseRead = this.provider.read(leaseKey, signal).then(async (read) => {
+      const leaseRead = this.provider.read(leaseKey, signal).then((read) => {
         const ownerLive = sameLiveOwner(read, snapshot);
-        let targetCondition: ZLinkStoreCondition | undefined;
-        if (releaseCandidate && !ownerLive && creation !== undefined && !actorClosing) {
-          const targetKey = meshKey(creation.target.meshName, creation.target.nodeRid);
-          const sameDescriptor = targetKey.value === descriptorKey.value;
-          const targetRead = await (sameDescriptor
-            ? descriptorRead
-            : this.provider.read(targetKey, signal));
-          requireDisabledCreationPolicy(
-            snapshot.allocation,
-            creation.target.nodeLifecycleGeneration,
-            targetRead.kind === 'found'
-              ? reviveMeshDescriptor(
-                  decodeCanonicalDescriptorRecord<ZLinkMeshNodeDescriptor>(targetRead.value.bytes)
-                    .descriptor
-                )
-              : undefined
-          );
-          if (!sameDescriptor) targetCondition = conditionFor(targetKey, targetRead);
-        }
         const ownerReleaseAllowed =
           releaseCandidate &&
           !ownerLive &&
           (actorClosing || this.ownerLeaseReleaseDelay.allowsAuthority(owner));
-        return { read, ownerLive, ownerReleaseAllowed, targetCondition };
+        return { read, ownerLive, ownerReleaseAllowed };
       });
       const memberObservations = leaseRead.then(async (leaseObservation) => {
         if (
@@ -2116,8 +2095,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         { kind: 'version', key: rowKey, expected: current.value.version },
         conditionFor(descriptorKey, descriptor)
       ];
-      if (leaseObservation.targetCondition !== undefined)
-        conditions.push(leaseObservation.targetCondition);
       const mutations: ZLinkStoreWriteRequest['mutations'][number][] = [
         { kind: 'delete', key: rowKey }
       ];
@@ -2355,6 +2332,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         conditions.push({ kind: 'missing', key: requestKey });
         mutations.push({ kind: 'put', key: requestKey, bytes });
       }
+      request.onReserving?.();
       const result = await this.provider.write({ conditions, mutations }, signal);
       if (result.kind === 'conflict') {
         // The normal write checks marker absence in its own batch.
