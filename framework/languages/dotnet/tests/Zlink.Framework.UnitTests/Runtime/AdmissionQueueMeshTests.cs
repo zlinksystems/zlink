@@ -288,7 +288,12 @@ public sealed class AdmissionQueueMeshTests
                                     },
                             body.RootElement.GetRawText()
                         );
-                        if (delivery.Name == ZlinkStreamHeaderCodec.AdmissionTicketName)
+                        // The enqueue Response has no name and carries a ticket or a position.
+                        var hasTicket =
+                            delivery.Kind == ZlinkStreamMessageKind.Response
+                                ? body.RootElement.TryGetProperty("ticket", out _)
+                                : delivery.Name == ZlinkStreamHeaderCodec.AdmissionTicketName;
+                        if (hasTicket)
                             ticket = body.RootElement.GetProperty("ticket").GetString();
                         else
                             RecordPosition(delivery.Kind, body.RootElement);
