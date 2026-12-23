@@ -1,13 +1,16 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/actor_gateway_cases.hpp"
+#include "../support/test_exit_code.hpp"
 #include <zlink/framework/contracts/dispatch/execution.hpp>
 #include <zlink/framework/contracts/dispatch/task.hpp>
 #include <iostream>
 #include <string>
 #include <string_view>
 
-int main (int argc, char **argv)
+namespace
+{
+int run (int argc, char **argv)
 {
     using namespace zlink::framework::test::actor_gateway;
 
@@ -436,7 +439,7 @@ int main (int argc, char **argv)
     if (source_cleanup_failures () != 0)
         return 1;
     const auto fail_case = [] (const char *name, int raw, int code) {
-        std::cerr << "actor_gateway failed case=" << name << " raw=" << raw << " exit=" << code
+        std::cerr << "actor_gateway failed case=" << name << " raw=" << raw << " result=" << code
                   << '\n';
         return code;
     };
@@ -670,4 +673,10 @@ int main (int argc, char **argv)
     const auto route = route_update_preserves_object_generation ();
     return route == 0 ? 0
                       : fail_case ("route_update_preserves_object_generation", route, 40 + route);
+}
+} // namespace
+
+int main (int argc, char **argv)
+{
+    return zlink::framework::test::exit_code (run (argc, argv));
 }

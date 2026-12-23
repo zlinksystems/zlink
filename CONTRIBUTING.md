@@ -117,9 +117,7 @@ ZLINK_CORE_SOURCE=local bash bindings/python/tests/run_tests.sh
   (`.github/workflows/nightly-stress.yml`). The one-worker C++ job also runs the etcd Location
   Store 4×4 cross-language conformance. Failures found there are treated as defects that
   parallel, real-clock runs exposed only rarely, and a passing rerun does not close them.
-- Known load flakes: `test_single_lane_flow_snapshot_accounting` (rare immediate failure in
-  the parallel suite, judged by one standalone rerun) and C++ binding test exit 86/134 right
-  after a relink (one rerun).
+- Known load flake: C++ binding test exit 86/134 right after a relink (one rerun).
 
 ## 6. Gate before every commit
 

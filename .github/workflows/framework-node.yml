@@ -127,8 +127,10 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
+
+      # The checkout has only its own commit; private-member-access.test.js compares a file with main.
+      - name: Fetch main for the private access comparison
+        run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
