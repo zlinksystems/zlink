@@ -59,7 +59,7 @@ macro(zlink_check_pthread_setaffinity)
 
 int main(int argc, char *argv [])
 {
-    cpu_set_t test; 
+    cpu_set_t test;
     pthread_setaffinity_np (pthread_self(), sizeof(cpu_set_t), &test);
     return 0;
 }
@@ -72,7 +72,7 @@ macro(zlink_check_noexcept)
   message(STATUS "Checking whether noexcept is supported")
   check_cxx_source_compiles(
 "
-struct X 
+struct X
 {
     X(int i) noexcept {}
 };
