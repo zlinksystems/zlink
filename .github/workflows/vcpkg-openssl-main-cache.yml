@@ -1,0 +1,40 @@
+name: vcpkg OpenSSL main cache
+
+# The only place that saves the entries of .github/actions/vcpkg-openssl. Run it on main
+# after the hosted Windows image changes; until then the Windows jobs may build OpenSSL
+# themselves (6-9 minutes).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  warm-cache:
+    name: ${{ matrix.triplet }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # framework-dotnet.yml and framework-node.yml
+        triplet: [x64-windows, x64-windows-static-md]
+    runs-on: ${{ vars.ZLINK_WINDOWS_RUNNER && fromJSON(vars.ZLINK_WINDOWS_RUNNER) || 'windows-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/actions
+          persist-credentials: false
+
+      - name: Install OpenSSL
+        id: openssl
+        uses: ./.github/actions/vcpkg-openssl
+        with:
+          triplet: ${{ matrix.triplet }}
+
+      # Not .github/actions/main-cache: inside another composite action its post step loses
+      # the path and saves nothing.
+      - name: Save the OpenSSL package
+        if: github.ref == 'refs/heads/main' && steps.openssl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ steps.openssl.outputs.path }}
+          key: ${{ steps.openssl.outputs.key }}
