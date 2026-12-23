@@ -6,16 +6,18 @@ namespace Systems.Zlink;
 
 public static partial class ZlinkPoll
 {
-    [ThreadStatic] private static ZlinkPollItemUnix[]? _unixItems;
+    private static readonly Func<IZlinkSocket, IntPtr> SocketHandle =
+        static socket => SocketInterop.RequireSocket(socket, "sockets").Handle;
 
-    [ThreadStatic] private static ZlinkPollItemWindows[]? _windowsItems;
+    private static readonly Func<ISocketMonitor, IntPtr> MonitorHandle =
+        static monitor => SocketInterop.RequireMonitor(monitor, "monitors").Handle;
 
     private static int PollCore(IReadOnlyList<IZlinkSocket> sockets,
         int timeoutMs)
     {
         if (sockets == null)
             throw new ArgumentNullException(nameof(sockets));
-        return PollSocketsCore(sockets, null, default, timeoutMs,
+        return PollSourcesCore(sockets, SocketHandle, null, default, timeoutMs,
             writeRevents: false);
     }
 
@@ -25,7 +27,7 @@ public static partial class ZlinkPoll
     {
         if (sockets == null)
             throw new ArgumentNullException(nameof(sockets));
-        return PollSocketsCore(sockets, events, revents, timeoutMs,
+        return PollSourcesCore(sockets, SocketHandle, events, revents, timeoutMs,
             writeRevents: true);
     }
 
@@ -34,7 +36,7 @@ public static partial class ZlinkPoll
     {
         if (monitors == null)
             throw new ArgumentNullException(nameof(monitors));
-        return PollMonitorsCore(monitors, null, default, timeoutMs,
+        return PollSourcesCore(monitors, MonitorHandle, null, default, timeoutMs,
             writeRevents: false);
     }
 
@@ -44,84 +46,38 @@ public static partial class ZlinkPoll
     {
         if (monitors == null)
             throw new ArgumentNullException(nameof(monitors));
-        return PollMonitorsCore(monitors, events, revents, timeoutMs,
+        return PollSourcesCore(monitors, MonitorHandle, events, revents, timeoutMs,
             writeRevents: true);
     }
 
-    private static int PollSocketsCore(IReadOnlyList<IZlinkSocket> sockets,
-        IReadOnlyList<PollEventFlags>? events, Span<PollEventFlags> revents,
-        int timeoutMs, bool writeRevents)
+    private static int PollSourcesCore<TSource>(IReadOnlyList<TSource> sources,
+        Func<TSource, IntPtr> handleOf, IReadOnlyList<PollEventFlags>? events,
+        Span<PollEventFlags> revents, int timeoutMs, bool writeRevents)
     {
-        var count = sockets.Count;
+        var count = sources.Count;
         ValidatePollBuffers(count, events, revents, writeRevents);
         if (count <= 0)
             return 0;
 
         long boundedTimeoutMs = Math.Max(0, timeoutMs);
-        if (OperatingSystem.IsWindows())
-        {
-            var items = EnsureWindowsCapacity(count);
-            for (var i = 0; i < count; i++)
-            {
-                items[i].Socket = SocketInterop
-                    .RequireSocket(sockets[i], nameof(sockets)).Handle;
-                items[i].Fd = 0;
-                items[i].Events = (short)(events == null
-                    ? PollEventFlags.PollIn
-                    : events[i]);
-                items[i].Revents = 0;
-            }
-
-            var rc = NativeMethods.zlink_poll(items, count, boundedTimeoutMs,
-                out var windowsErrorOut);
-            if (rc < 0)
-                throw ZlinkException.CreateConfigException((ConfigResult)windowsErrorOut);
-            if (writeRevents)
-                for (var i = 0; i < count; i++)
-                    revents[i] = (PollEventFlags)items[i].Revents;
-            return rc;
-        }
-
-        var unixItems = EnsureUnixCapacity(count);
-        for (var i = 0; i < count; i++)
-        {
-            unixItems[i].Socket = SocketInterop
-                .RequireSocket(sockets[i], nameof(sockets)).Handle;
-            unixItems[i].Fd = 0;
-            unixItems[i].Events = (short)(events == null
-                ? PollEventFlags.PollIn
-                : events[i]);
-            unixItems[i].Revents = 0;
-        }
-
-        var unixRc = NativeMethods.zlink_poll(unixItems, count,
-            boundedTimeoutMs, out var errorOut);
-        if (unixRc < 0)
-            throw ZlinkException.CreateConfigException((ConfigResult)errorOut);
-        if (writeRevents)
-            for (var i = 0; i < count; i++)
-                revents[i] = (PollEventFlags)unixItems[i].Revents;
-        return unixRc;
+        return OperatingSystem.IsWindows()
+            ? PollWindows(sources, handleOf, count, events, revents,
+                boundedTimeoutMs, writeRevents)
+            : PollUnix(sources, handleOf, count, events, revents,
+                boundedTimeoutMs, writeRevents);
     }
 
-    private static int PollMonitorsCore(
-        IReadOnlyList<ISocketMonitor> monitors,
+    private static int PollWindows<TSource>(IReadOnlyList<TSource> sources,
+        Func<TSource, IntPtr> handleOf, int count,
         IReadOnlyList<PollEventFlags>? events, Span<PollEventFlags> revents,
-        int timeoutMs, bool writeRevents)
+        long timeoutMs, bool writeRevents)
     {
-        var count = monitors.Count;
-        ValidatePollBuffers(count, events, revents, writeRevents);
-        if (count <= 0)
-            return 0;
-
-        long boundedTimeoutMs = Math.Max(0, timeoutMs);
-        if (OperatingSystem.IsWindows())
+        var items = ThreadItems<ZlinkPollItemWindows>.Take(count);
+        try
         {
-            var items = EnsureWindowsCapacity(count);
             for (var i = 0; i < count; i++)
             {
-                items[i].Socket = SocketInterop.RequireMonitor(monitors[i],
-                    nameof(monitors)).Handle;
+                items[i].Socket = handleOf(sources[i]);
                 items[i].Fd = 0;
                 items[i].Events = (short)(events == null
                     ? PollEventFlags.PollIn
@@ -129,36 +85,52 @@ public static partial class ZlinkPoll
                 items[i].Revents = 0;
             }
 
-            var rc = NativeMethods.zlink_poll(items, count, boundedTimeoutMs,
-                out var windowsErrorOut);
+            var rc = NativeMethods.zlink_poll(items, count, timeoutMs,
+                out var error);
             if (rc < 0)
-                throw ZlinkException.CreateConfigException((ConfigResult)windowsErrorOut);
+                throw ZlinkException.CreateConfigException((ConfigResult)error);
             if (writeRevents)
                 for (var i = 0; i < count; i++)
                     revents[i] = (PollEventFlags)items[i].Revents;
             return rc;
         }
-
-        var unixItems = EnsureUnixCapacity(count);
-        for (var i = 0; i < count; i++)
+        finally
         {
-            unixItems[i].Socket = SocketInterop.RequireMonitor(monitors[i],
-                nameof(monitors)).Handle;
-            unixItems[i].Fd = 0;
-            unixItems[i].Events = (short)(events == null
-                ? PollEventFlags.PollIn
-                : events[i]);
-            unixItems[i].Revents = 0;
+            ThreadItems<ZlinkPollItemWindows>.Return(items);
         }
+    }
 
-        var unixRc = NativeMethods.zlink_poll(unixItems, count,
-            boundedTimeoutMs, out var errorOut);
-        if (unixRc < 0)
-            throw ZlinkException.CreateConfigException((ConfigResult)errorOut);
-        if (writeRevents)
+    private static int PollUnix<TSource>(IReadOnlyList<TSource> sources,
+        Func<TSource, IntPtr> handleOf, int count,
+        IReadOnlyList<PollEventFlags>? events, Span<PollEventFlags> revents,
+        long timeoutMs, bool writeRevents)
+    {
+        var items = ThreadItems<ZlinkPollItemUnix>.Take(count);
+        try
+        {
             for (var i = 0; i < count; i++)
-                revents[i] = (PollEventFlags)unixItems[i].Revents;
-        return unixRc;
+            {
+                items[i].Socket = handleOf(sources[i]);
+                items[i].Fd = 0;
+                items[i].Events = (short)(events == null
+                    ? PollEventFlags.PollIn
+                    : events[i]);
+                items[i].Revents = 0;
+            }
+
+            var rc = NativeMethods.zlink_poll(items, count, timeoutMs,
+                out var error);
+            if (rc < 0)
+                throw ZlinkException.CreateConfigException((ConfigResult)error);
+            if (writeRevents)
+                for (var i = 0; i < count; i++)
+                    revents[i] = (PollEventFlags)items[i].Revents;
+            return rc;
+        }
+        finally
+        {
+            ThreadItems<ZlinkPollItemUnix>.Return(items);
+        }
     }
 
     private static void ValidatePollBuffers(int count,
@@ -173,17 +145,27 @@ public static partial class ZlinkPoll
                 nameof(revents));
     }
 
-    private static ZlinkPollItemUnix[] EnsureUnixCapacity(int count)
+    /// <summary>
+    /// The native poll items a thread reuses. The lists given to Poll are application
+    /// code and may poll again while the outer call fills its items, so the array leaves
+    /// the field while it is lent and a nested call gets its own.
+    /// </summary>
+    private static class ThreadItems<TItem> where TItem : struct
     {
-        if (_unixItems == null || _unixItems.Length < count)
-            _unixItems = new ZlinkPollItemUnix[count];
-        return _unixItems;
-    }
+        [ThreadStatic] private static TItem[]? _items;
 
-    private static ZlinkPollItemWindows[] EnsureWindowsCapacity(int count)
-    {
-        if (_windowsItems == null || _windowsItems.Length < count)
-            _windowsItems = new ZlinkPollItemWindows[count];
-        return _windowsItems;
+        internal static TItem[] Take(int count)
+        {
+            var items = _items;
+            _items = null;
+            return items != null && items.Length >= count
+                ? items
+                : new TItem[count];
+        }
+
+        internal static void Return(TItem[] items)
+        {
+            _items = items;
+        }
     }
 }

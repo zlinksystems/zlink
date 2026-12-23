@@ -46,6 +46,7 @@ using namespace std::chrono_literals;
 namespace zf = zlink::framework;
 
 constexpr const char *mesh_name = "spot-close-mesh";
+constexpr const char *annex_mesh_name = "spot-close-mesh-annex";
 constexpr const char *node_name = "spot-close-node";
 constexpr const char *queued_request_flow_id = "019fc5b9-9df3-786b-bb69-d55358f6d48b";
 
@@ -63,7 +64,9 @@ struct observation_t
     int handler_calls = 0;
     int factory_calls = 0;
     int joins_admitted = 0;
+    // Only the watched Spot fails: from its returned task, or before it returns one.
     bool on_closing_throws = false;
+    bool on_closing_throws_directly = false;
     // OnClosing waits until the scenario releases it, so the act observes a
     // Spot whose Close has committed Closing.
     bool on_closing_blocks = false;
@@ -348,6 +351,20 @@ class close_room_spot_t final : public zf::spot_t<member_actor_t>
     zf::task_t<void> on_closing (const zf::spot_closing_context_t &context,
                                  std::stop_token cleanup) override
     {
+        {
+            std::lock_guard lock (current ().mutex);
+            if (current ().on_closing_throws_directly
+                && std::string (_context.spot_id ()) == current ().watched_spot) {
+                ++current ().on_closing_calls;
+                throw std::runtime_error ("fixture OnClosing failure");
+            }
+        }
+        return close_room (context, cleanup);
+    }
+
+  private:
+    zf::task_t<void> close_room (const zf::spot_closing_context_t &context, std::stop_token cleanup)
+    {
         bool fail = false;
         bool blocks = false;
         {
@@ -361,9 +378,12 @@ class close_room_spot_t final : public zf::spot_t<member_actor_t>
             ++current ().on_closing_calls;
             current ().order.push_back ("onClosing");
             current ().timer_calls_on_closing = current ().timer_calls;
-            fail = current ().on_closing_throws;
+            fail = current ().on_closing_throws
+                   && std::string (_context.spot_id ()) == current ().watched_spot;
             blocks = current ().on_closing_blocks;
         }
+        if (current ().lifecycle_close_probe)
+            co_await current ().lifecycle_close_probe (_context, "closing");
         std::stop_callback cleanup_observer (cleanup, [observation = &current (), &context] {
             observation->cleanup_seen_in_callback.store (true);
             observation->cleanup_context_preserved.store (
@@ -379,7 +399,6 @@ class close_room_spot_t final : public zf::spot_t<member_actor_t>
         co_return;
     }
 
-  private:
     zf::spot_context_t _context;
 };
 

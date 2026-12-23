@@ -78,79 +78,10 @@ internal sealed class ZLinkRouteHandlerInvoker(
         string routerChannelId,
         RoutingId sourceRid,
         ZLinkEnvelopeHeader header,
-        IReadOnlyList<Message> parts,
-        CancellationToken cancellationToken,
-        ZLinkMessageMetadata? metadata = null,
-        DateTimeOffset? receivedAt = null
-    )
-    {
-        var message = ZLinkEnvelopeCodec.DecodeBody(
-            parts,
-            descriptor.MessageType,
-            header.ContentType,
-            codecs
-        );
-        return await InvokeRequestAsync(
-                descriptor,
-                routerChannelId,
-                sourceRid,
-                header,
-                message,
-                cancellationToken,
-                metadata,
-                receivedAt
-            )
-            .ConfigureAwait(false);
-    }
-
-    internal async ValueTask<ZLinkRouteHandlerReply> InvokeRequestAsync(
-        ZLinkRouteHandlerDescriptor descriptor,
-        string routerChannelId,
-        RoutingId sourceRid,
-        ZLinkEnvelopeHeader header,
-        ZLinkMultipartPayloadView parts,
-        CancellationToken cancellationToken,
-        ZLinkMessageMetadata? metadata = null,
-        DateTimeOffset? receivedAt = null
-    )
-    {
-        var message = ZLinkEnvelopeCodec.DecodeBody(
-            parts,
-            descriptor.MessageType,
-            header.ContentType,
-            codecs
-        );
-        try
-        {
-            var reply = await InvokeRequestAsync(
-                    descriptor,
-                    routerChannelId,
-                    sourceRid,
-                    header,
-                    message,
-                    cancellationToken,
-                    metadata,
-                    receivedAt
-                )
-                .ConfigureAwait(false);
-            return reply with { OwnedRequest = message as Message };
-        }
-        catch
-        {
-            (message as Message)?.Dispose();
-            throw;
-        }
-    }
-
-    private async ValueTask<ZLinkRouteHandlerReply> InvokeRequestAsync(
-        ZLinkRouteHandlerDescriptor descriptor,
-        string routerChannelId,
-        RoutingId sourceRid,
-        ZLinkEnvelopeHeader header,
         object? message,
         CancellationToken cancellationToken,
-        ZLinkMessageMetadata? metadata,
-        DateTimeOffset? receivedAt
+        ZLinkMessageMetadata? metadata = null,
+        DateTimeOffset? receivedAt = null
     )
     {
         var context = new ZLinkRouteMessageContext(
@@ -176,14 +107,13 @@ internal sealed class ZLinkRouteHandlerInvoker(
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Rejected,
                 $"A handler filter rejected '{header.MessageName}'."
-            );
+            )
+            {
+                Origin = ZLinkErrorOrigin.Framework,
+            };
 
         return new ZLinkRouteHandlerReply(dispatch.Value, descriptor.ReplyType);
     }
 }
 
-internal readonly record struct ZLinkRouteHandlerReply(
-    object? Message,
-    Type? MessageType,
-    Message? OwnedRequest = null
-);
+internal readonly record struct ZLinkRouteHandlerReply(object? Message, Type? MessageType);
