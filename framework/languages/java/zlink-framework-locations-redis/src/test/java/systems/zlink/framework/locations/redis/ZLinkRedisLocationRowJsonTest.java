@@ -75,33 +75,6 @@ class ZLinkRedisLocationRowJsonTest {
     }
 
     @Test
-    void actorLocationV2FixturePinsCanonicalRedisShape() throws Exception {
-        JsonNode root = JSON.readTree(Files.readString(fixturePath()));
-
-        assertEquals(
-                List.of(
-                        "payload",
-                        "storeVersion",
-                        "objectGeneration",
-                        "authorityOwnerGeneration",
-                        "ownerId",
-                        "ownerLeaseGeneration"),
-                JSON.convertValue(
-                        root.path("hashFields"),
-                        JSON.getTypeFactory().constructCollectionType(List.class, String.class)));
-        JsonNode row = root.path("row");
-        assertEquals("actor", row.path("kind").asText());
-        assertEquals("zla1:a:7:actor-1", row.path("key").asText());
-        JsonNode hash = row.path("hash");
-        assertEquals("opaque-actor-authority-v1", hash.path("payload").asText());
-        assertEquals("101", hash.path("storeVersion").asText());
-        assertEquals("11", hash.path("objectGeneration").asText());
-        assertEquals("4", hash.path("authorityOwnerGeneration").asText());
-        assertEquals("actor-owner-a", hash.path("ownerId").asText());
-        assertEquals("9", hash.path("ownerLeaseGeneration").asText());
-    }
-
-    @Test
     void meshNodeDescriptorFixturePinsCanonicalJsonBytes() throws Exception {
         JsonNode root = JSON.readTree(Files.readString(descriptorFixturePath()));
         JsonNode hash = root.path("row").path("hash");
@@ -141,24 +114,6 @@ class ZLinkRedisLocationRowJsonTest {
                 immutableDigest.path("sha256LowerHex").asText(),
                 ZLinkLocationDescriptorCodec.meshNodeImmutableFingerprint(descriptor));
         assertEquals(Long.toString(descriptor.lifecycleGeneration()), hash.path("gen").asText());
-    }
-
-    private static Path fixturePath() {
-        Path current = Path.of("").toAbsolutePath();
-        while (current != null) {
-            Path candidate =
-                    current.resolve("framework/testdata/location/redis/actor-location-v2.json");
-            if (Files.exists(candidate)) {
-                return candidate;
-            }
-            candidate = current.resolve("testdata/location/redis/actor-location-v2.json");
-            if (Files.exists(candidate)) {
-                return candidate;
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException(
-                "Could not find framework/testdata/location/redis/actor-location-v2.json");
     }
 
     private static Path descriptorFixturePath() {

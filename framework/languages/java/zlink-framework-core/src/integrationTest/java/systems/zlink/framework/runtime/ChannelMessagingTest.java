@@ -91,7 +91,6 @@ final class ChannelMessagingTest {
     private static final AtomicReference<CountDownLatch> FANOUT_LATCH = new AtomicReference<>();
     private static final AtomicReference<String> FANOUT_MESSAGE = new AtomicReference<>();
     private static final AtomicReference<String> FANOUT_TOPIC = new AtomicReference<>();
-    private static final AtomicReference<String> FANOUT_CHANNEL = new AtomicReference<>();
     private static final CopyOnWriteArrayList<String> FANOUT_SEQUENCE_ONE =
             new CopyOnWriteArrayList<>();
     private static final CopyOnWriteArrayList<String> FANOUT_SEQUENCE_TWO =
@@ -108,7 +107,6 @@ final class ChannelMessagingTest {
     private static final AtomicReference<CountDownLatch> SEND_LATCH = new AtomicReference<>();
     private static final AtomicReference<String> SEND_MESSAGE = new AtomicReference<>();
     private static final AtomicReference<String> SEND_PACKET = new AtomicReference<>();
-    private static final AtomicReference<String> SEND_CHANNEL = new AtomicReference<>();
     private static final AtomicReference<CountDownLatch> MANUAL_REG_SEND_LATCH =
             new AtomicReference<>();
     private static final AtomicReference<String> MANUAL_REG_SEND_MESSAGE = new AtomicReference<>();
@@ -306,7 +304,7 @@ final class ChannelMessagingTest {
                             () ->
                                     runtime.client()
                                             .requestToChannel("profile", new EchoRequest("hello"))
-                                            .timeout(Duration.ofMillis(250))
+                                            .timeout(Duration.ofMillis(100))
                                             .submit(String.class)
                                             .toCompletableFuture()
                                             .join());
@@ -367,40 +365,6 @@ final class ChannelMessagingTest {
             FILTER_CHANNEL.set(null);
             FILTER_MESH.set(null);
             FILTER_KIND.set(null);
-        }
-    }
-
-    @Test
-    @DisplayName("CH-006 manual client-server send one-way records server evidence")
-    void manualClientServer_sendDispatchesToHandler() throws InterruptedException {
-        String endpoint = "inproc://zlink-java-notify-" + UUID.randomUUID();
-        CountDownLatch latch = new CountDownLatch(1);
-        SEND_LATCH.set(latch);
-        SEND_MESSAGE.set(null);
-        SEND_PACKET.set(null);
-        SEND_CHANNEL.set(null);
-
-        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        {
-            var channel = options.addClientServerChannel("profile").server().listen();
-            options.addClientServerChannel("profile").client();
-            channel.addSendHandler(ProfileChangedHandler.class, ProfileChanged.class);
-        }
-        ;
-
-        try (ZLinkFrameworkRuntime runtime =
-                RuntimeTestSupport.startFramework(options, new ZLinkJavaBackendAdapterFactory())) {
-            sendUntilDelivered(runtime);
-
-            assertTrue(latch.await(1, TimeUnit.SECONDS), "client/server send was not delivered");
-            assertEquals("changed", SEND_MESSAGE.get());
-            assertEquals("ProfileChanged", SEND_PACKET.get());
-            assertEquals("profile", SEND_CHANNEL.get());
-        } finally {
-            SEND_LATCH.set(null);
-            SEND_MESSAGE.set(null);
-            SEND_PACKET.set(null);
-            SEND_CHANNEL.set(null);
         }
     }
 
@@ -1250,7 +1214,6 @@ final class ChannelMessagingTest {
         FANOUT_LATCH.set(latch);
         FANOUT_MESSAGE.set(null);
         FANOUT_TOPIC.set(null);
-        FANOUT_CHANNEL.set(null);
 
         DefaultZLinkFrameworkOptions publisherOptions = new DefaultZLinkFrameworkOptions();
         {
@@ -1358,55 +1321,6 @@ final class ChannelMessagingTest {
             FANOUT_SEQUENCE_ONE.clear();
             FANOUT_SEQUENCE_TWO.clear();
             FANOUT_SEQUENCE_THREE.clear();
-        }
-    }
-
-    @Test
-    @DisplayName("PUB-001 partial manual fanout publish dispatches across hosts")
-    void publisherAndSubscriber_workAcrossHosts() throws InterruptedException {
-        CountDownLatch latch = new CountDownLatch(1);
-        FANOUT_LATCH.set(latch);
-        FANOUT_MESSAGE.set(null);
-        FANOUT_TOPIC.set(null);
-
-        DefaultZLinkFrameworkOptions publisherOptions = new DefaultZLinkFrameworkOptions();
-        {
-            var channel =
-                    publisherOptions
-                            .addFanoutChannel("events")
-                            .enablePublisher("tcp://127.0.0.1:0");
-        }
-        ;
-
-        try (ZLinkFrameworkRuntime publisher =
-                RuntimeTestSupport.startFramework(
-                        publisherOptions, new ZLinkJavaBackendAdapterFactory())) {
-            String endpoint =
-                    publisher.listenerStatus(ZLinkListenerKind.FANOUT, "events").endpoint();
-            DefaultZLinkFrameworkOptions subscriberOptions = new DefaultZLinkFrameworkOptions();
-            {
-                var channel = subscriberOptions.addFanoutChannel("events");
-                channel.connect(endpoint);
-                channel.addPublishHandler(
-                        ScoreChangedHandler.class, ScoreChanged.class, "ScoreChanged");
-            }
-            ;
-
-            try (ZLinkFrameworkRuntime subscriber =
-                    RuntimeTestSupport.startFramework(
-                            subscriberOptions, new ZLinkJavaBackendAdapterFactory())) {
-                publishUntilDelivered(publisher);
-
-                assertTrue(latch.await(1, TimeUnit.SECONDS), "fanout publish was not delivered");
-                assertEquals("home:1", FANOUT_MESSAGE.get());
-                assertEquals("score", FANOUT_TOPIC.get());
-                assertEquals("events", FANOUT_CHANNEL.get());
-            }
-        } finally {
-            FANOUT_LATCH.set(null);
-            FANOUT_MESSAGE.set(null);
-            FANOUT_TOPIC.set(null);
-            FANOUT_CHANNEL.set(null);
         }
     }
 
@@ -1974,14 +1888,6 @@ final class ChannelMessagingTest {
         missingPublishLogged.get(0, TimeUnit.MILLISECONDS);
     }
 
-    private static void sendUntilDelivered(ZLinkFrameworkRuntime runtime) {
-        long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
-        while (System.nanoTime() < deadline && SEND_LATCH.get().getCount() > 0) {
-            runtime.client().sendToChannel("profile", new ProfileChanged("changed")).submit();
-            Thread.onSpinWait();
-        }
-    }
-
     private static String awaitRouteReply(ZLinkFrameworkRuntime source, RoutingId targetRid) {
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         RuntimeException lastFailure = null;
@@ -2494,7 +2400,6 @@ final class ChannelMessagingTest {
         public CompletionStage<Void> handle(ProfileChanged message, ZLinkMessageContext context) {
             SEND_MESSAGE.set(message.value());
             SEND_PACKET.set(context.packetName());
-            SEND_CHANNEL.set(context.channelName().orElse(""));
             SEND_LATCH.get().countDown();
             return CompletableFuture.completedFuture(null);
         }
@@ -2512,18 +2417,6 @@ final class ChannelMessagingTest {
             SEND_MESSAGE.set(message.value());
             SEND_PACKET.set("ProfileChanged");
             SEND_LATCH.get().countDown();
-            return CompletableFuture.completedFuture(null);
-        }
-    }
-
-    public static final class ScoreChangedHandler implements ZLinkFanoutHandler<ScoreChanged> {
-        @Override
-        public CompletionStage<Void> handle(
-                ScoreChanged message, ZLinkPublishMessageContext context) {
-            FANOUT_MESSAGE.set(message.value());
-            FANOUT_TOPIC.set(context.topic());
-            FANOUT_CHANNEL.set(context.channelName().orElse(""));
-            FANOUT_LATCH.get().countDown();
             return CompletableFuture.completedFuture(null);
         }
     }

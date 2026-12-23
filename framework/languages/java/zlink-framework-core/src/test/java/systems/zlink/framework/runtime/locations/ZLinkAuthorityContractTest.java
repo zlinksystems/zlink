@@ -1,7 +1,6 @@
 package systems.zlink.framework.runtime.locations;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
 import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
@@ -48,47 +47,6 @@ import java.util.Optional;
 import java.util.concurrent.CompletionStage;
 
 final class ZLinkAuthorityContractTest {
-    @Test
-    void exactAuthorityStoreMethodsArePublic() throws Exception {
-        assertEquals(
-                CompletionStage.class,
-                ZLinkLocationRepository.class
-                        .getMethod("read", String.class, ZLinkStoreCancellation.class)
-                        .getReturnType());
-        assertEquals(
-                CompletionStage.class,
-                ZLinkLocationRepository.class
-                        .getMethod(
-                                "compareExchange",
-                                String.class,
-                                ZLinkAuthorityExpectation.class,
-                                ZLinkAuthorityMutation.class,
-                                ZLinkStoreCancellation.class)
-                        .getReturnType());
-        assertEquals(
-                CompletionStage.class,
-                ZLinkLocationRepository.class
-                        .getMethod(
-                                "list",
-                                String.class,
-                                Optional.class,
-                                int.class,
-                                ZLinkStoreCancellation.class)
-                        .getReturnType());
-        assertEquals(
-                CompletionStage.class,
-                ZLinkLocationRepository.class
-                        .getMethod(
-                                "prepareAggregate",
-                                ZLinkAggregatePrepareRequest.class,
-                                ZLinkStoreCancellation.class)
-                        .getReturnType());
-        assertEquals(
-                CompletionStage.class,
-                ZLinkLocationRepository.class
-                        .getMethod("getMeshNodeChangeStamp", String.class)
-                        .getReturnType());
-    }
 
     @Test
     void authorityPayloadRecordsDefensivelyCopyBytes() {

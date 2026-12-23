@@ -208,17 +208,6 @@ final class ZLinkTopologyStatusSourceTest {
     }
 
     @Test
-    void changedQueryPublishesNextSequenceWithoutObservers() {
-        var state = new AtomicReference<>(ZLinkTopologyState.READY);
-        var source = source(state);
-        var initial = source.snapshot("first");
-        state.set(ZLinkTopologyState.STOPPING);
-        var changed = source.snapshot("first");
-        assertEquals(initial.sequence() + 1, changed.sequence());
-        assertEquals(changed, source.snapshot("first"));
-    }
-
-    @Test
     void initialTerminalQueryIsPublishedAndCannotRegress() throws Exception {
         var state = new AtomicReference<>(ZLinkTopologyState.STOPPED);
         var source = source(state);

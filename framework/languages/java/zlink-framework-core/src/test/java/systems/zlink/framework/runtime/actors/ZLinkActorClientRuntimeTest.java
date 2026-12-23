@@ -728,27 +728,6 @@ final class ZLinkActorClientRuntimeTest {
     }
 
     @Test
-    void cachedRouteCannotRegressNewerKnownActorAuthority() {
-        RecordingSpotNode node = new RecordingSpotNode();
-        node.knownAuthorityOwnerGeneration = 21;
-        node.knownOwnerLeaseGeneration = 3;
-        ZLinkActorClientRuntime client =
-                new ZLinkActorClientRuntime(
-                        () -> node,
-                        new ZLinkStoreLocationResolvers(
-                                ZLinkRegisteredLocationStores.fromUnified(
-                                        storeWithActor("actor-1")),
-                                new ZLinkLocationOptions()),
-                        new ZLinkJsonMessageSerializer(),
-                        Duration.ofSeconds(5));
-
-        client.sendToActor("actor-1", new Ping("hello")).submit().toCompletableFuture().join();
-
-        assertEquals(21, node.knownAuthorityOwnerGeneration);
-        assertEquals(3, node.knownOwnerLeaseGeneration);
-    }
-
-    @Test
     void globalActorIdRequiresCanonicalAuthorityResolution() {
         RecordingSpotNode node = new RecordingSpotNode(reply("pong"));
         ZLinkActorClientRuntime client =

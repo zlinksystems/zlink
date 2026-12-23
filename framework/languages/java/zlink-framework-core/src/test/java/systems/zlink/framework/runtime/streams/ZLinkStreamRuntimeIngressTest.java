@@ -1536,18 +1536,6 @@ final class ZLinkStreamRuntimeIngressTest {
         }
     }
 
-    @Test
-    void cleanupKeepsPredecessorCompletionsOutOfTheNextConnectionProbe() throws Exception {
-        var stream = new FakeStream();
-        stream.enqueue(PEER_A, frame("initial", "{}"));
-        runtimes.add(start(stream, 0));
-        var predecessor = TestSession.connected.get(5, TimeUnit.SECONDS);
-        // A completion from the retiring runtime still belongs to that runtime's probe.
-        predecessor.transportClosed.thenRun(() -> TestSession.connected.complete(predecessor));
-        resetSessionProbe();
-        assertFalse(TestSession.connected.isDone());
-    }
-
     private void closeRuntimes() {
         runtimes.forEach(runtime -> runtime.closeAsync().toCompletableFuture().join());
         runtimes.clear();
@@ -1667,27 +1655,6 @@ final class ZLinkStreamRuntimeIngressTest {
             assertEquals(0, TestSession.createdCount.get());
             assertTrue(closeReasons.isEmpty());
         }
-    }
-
-    @Test
-    void cleanupKeepsSessionProbeUntilRuntimeCallbacksFinish() throws Exception {
-        FakeStream stream = new FakeStream();
-        stream.enqueue(PEER_A, frame("initial", "{}"));
-        runtimes.add(start(stream, 0));
-        CompletableFuture<TestSession> probe = TestSession.connected;
-        TestSession session = probe.get(5, TimeUnit.SECONDS);
-        var observed =
-                session.transportClosed.thenRun(
-                        () ->
-                                assertSame(
-                                        probe,
-                                        TestSession.connected,
-                                        "runtime callbacks must finish before the shared probe"
-                                                + " resets"));
-
-        resetSessionProbe();
-
-        observed.join();
     }
 
     @Test

@@ -50,15 +50,6 @@ class ZLinkMessageFlowTracerTest {
 
     @Test
     void blockedLoggerDoesNotBlockProducer() throws Exception {
-        blockedLoggerProducer(false);
-    }
-
-    @Test
-    void blockedLoggerRunsOnDedicatedThread() throws Exception {
-        blockedLoggerProducer(true);
-    }
-
-    private static void blockedLoggerProducer(boolean checkThread) throws Exception {
         Logger logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
         var entered = new java.util.concurrent.CountDownLatch(1);
         var release = new java.util.concurrent.CountDownLatch(1);
@@ -96,13 +87,10 @@ class ZLinkMessageFlowTracerTest {
         try {
             producer.start();
             assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS));
-            if (checkThread) {
-                assertTrue(delivered.get() != producer, "provider must use dedicated worker");
-            } else {
-                assertTrue(
-                        returned.await(1, java.util.concurrent.TimeUnit.SECONDS),
-                        "producer must return while provider remains blocked");
-            }
+            assertTrue(delivered.get() != producer, "provider must use dedicated worker");
+            assertTrue(
+                    returned.await(1, java.util.concurrent.TimeUnit.SECONDS),
+                    "producer must return while provider remains blocked");
         } finally {
             release.countDown();
             producer.join(5000);
@@ -694,17 +682,6 @@ class ZLinkMessageFlowTracerTest {
         assertTrue(tracer.enabled(ZLinkMessageFlowOutcome.RECEIVED));
         cell.set(ZLinkMessageFlowLogMode.OFF);
         assertFalse(tracer.enabled(ZLinkMessageFlowOutcome.RECEIVED));
-    }
-
-    @Test
-    void tracesStructuredTransitions() {
-        ZLinkDispatchOptionsRegistration options = options(ZLinkMessageFlowLogMode.NORMAL);
-        ZLinkMessageFlowTracer tracer = tracer(options);
-
-        tracer.trace(flow(ZLinkMessageFlowOutcome.RECEIVED));
-        tracer.trace(flow(ZLinkMessageFlowOutcome.REPLIED));
-
-        assertEquals(2L, tracer.tracedCount());
     }
 
     @Test

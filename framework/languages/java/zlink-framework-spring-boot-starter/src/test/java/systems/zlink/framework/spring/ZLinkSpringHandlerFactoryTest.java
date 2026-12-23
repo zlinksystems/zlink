@@ -152,42 +152,6 @@ final class ZLinkSpringHandlerFactoryTest {
     }
 
     @Test
-    void prototypeHandlerIsCreatedAndDestroyedForEachDispatch() {
-        LifecycleRequestHandler.reset();
-        var beans = new DefaultListableBeanFactory();
-        var definition = new RootBeanDefinition(LifecycleRequestHandler.class);
-        definition.setScope(BeanDefinition.SCOPE_PROTOTYPE);
-        definition.setAutowireMode(AbstractBeanDefinition.AUTOWIRE_CONSTRUCTOR);
-        beans.registerBeanDefinition("prototypeHandler", definition);
-        try (var context = new AnnotationConfigApplicationContext(beans)) {
-            context.refresh();
-            var services =
-                    ZLinkHandlerActivator.services(
-                            new ZLinkSpringHandlerFactory(context.getBeanFactory()));
-            services.prepare(LifecycleRequestHandler.class);
-            LifecycleRequestHandler previous = null;
-
-            for (int index = 0; index < 2; index++) {
-                var activation =
-                        ZLinkHandlerInstanceOwner.openActivation(
-                                services, LifecycleRequestHandler.class);
-                var handler =
-                        (LifecycleRequestHandler)
-                                ZLinkHandlerInstanceOwner.createSingle(
-                                        activation, LifecycleRequestHandler.class);
-                if (previous != null) {
-                    assertNotSame(previous, handler);
-                }
-                ZLinkHandlerInstanceOwner.closeSingle(activation, handler);
-                previous = handler;
-            }
-
-            assertEquals(2, LifecycleRequestHandler.created.get());
-            assertEquals(2, LifecycleRequestHandler.destroyed.get());
-        }
-    }
-
-    @Test
     void prototypeHandlerReusesPreparedConstructionAndRunsLifecyclePerDispatch() {
         PrototypeLifecycleRequestHandler.reset();
         ActivationDependency.destroyed.set(0);

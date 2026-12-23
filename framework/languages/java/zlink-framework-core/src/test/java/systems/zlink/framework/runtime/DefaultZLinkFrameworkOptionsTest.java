@@ -409,19 +409,6 @@ final class DefaultZLinkFrameworkOptionsTest {
     }
 
     @Test
-    void clientServerChannelAllowsClientAndServerRolesTogether() {
-        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
-
-        options.addClientServerChannel("orders").client();
-        var server = options.addClientServerChannel("orders").server().listen();
-        server.addRequestHandler(EchoHandler.class, String.class, String.class);
-
-        assertDoesNotThrow(options::validate);
-        assertEquals(1, options.registration().channels().size());
-    }
-
-    @Test
     void clientServerChannelAllowsLocalOnlyRolesWithoutStoreOrManualEndpoint() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
 

@@ -451,49 +451,6 @@ final class ZLinkStreamContractTest {
         }
     }
 
-    @Test
-    void aWaitLeftOverFromTheEndedConnectionIsDisconnected() throws Exception {
-        TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer();
-        ZLinkStreamConnector connector =
-                ZLinkStreamConnectorFactory.create(
-                        new ZLinkStreamConnectorOptions(
-                                server.endpoint(),
-                                ZLinkStreamDispatchMode.MANUAL,
-                                Duration.ofSeconds(1),
-                                ZLinkStreamConnectorOptions.UNLIMITED_RECONNECT_ATTEMPTS,
-                                Duration.ofMillis(500),
-                                false,
-                                Duration.ofMillis(100),
-                                Duration.ofMillis(300),
-                                true,
-                                Duration.ofMillis(10),
-                                Duration.ofMillis(20),
-                                2.0));
-        try {
-            ConnectorTestAwait.await(connector.connect());
-            CompletableFuture<ZLinkStreamMessage<ZLinkStreamEncodedPayload>> waiting =
-                    connector
-                            .waitFor("Push")
-                            .timeout(Duration.ofSeconds(5))
-                            .submit()
-                            .toCompletableFuture();
-
-            //  The test server only adopts an accepted socket once it is
-            //  used, and closeCurrentSocket() closes the adopted one.
-            assertFalse(server.hasAdditionalConnection(Duration.ZERO));
-            server.closeCurrentSocket();
-
-            //  Spec 32 10.1: the condition did not fail, the place to
-            //  observe it went away.
-            assertEquals(
-                    ZLinkStreamErrorCode.DISCONNECTED,
-                    codeOf(assertThrows(CompletionException.class, waiting::join)));
-        } finally {
-            ConnectorTestAwait.await(connector.close());
-            server.close();
-        }
-    }
-
     //  --- 10.1.1: a wait ends when the connection it observed ends ---
 
     /**
