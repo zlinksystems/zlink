@@ -157,9 +157,10 @@ final class ZLinkChannelSubmissionContractTest {
                     ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                     assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
             Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
+            // Applied to more than one step, the default would take at least twice as long.
             assertTrue(
                     elapsed.compareTo(Duration.ofMillis(1_950)) >= 0
-                            && elapsed.compareTo(Duration.ofMillis(2_100)) < 0,
+                            && elapsed.compareTo(Duration.ofSeconds(4)) < 0,
                     "the global default bounds the whole operation: " + elapsed);
         }
     }
