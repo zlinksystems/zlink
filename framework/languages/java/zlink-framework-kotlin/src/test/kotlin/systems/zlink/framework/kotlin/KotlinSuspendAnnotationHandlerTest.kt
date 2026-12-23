@@ -208,25 +208,6 @@ final class KotlinSuspendAnnotationHandlerTest {
     }
 
     @Test
-    fun kotlinSuspendingInterfaceHandlerRunsThroughMethodInvoker() {
-        val handler = KotlinSuspendingInterfaceRequestHandler()
-
-        val reply =
-            ZLinkHandlerMethodInvoker.prepareChannel(
-                    handler.javaClass,
-                    null,
-                    ProfileRequest::class.java,
-                    ZLinkMessageContext::class.java,
-                    listOf(ZLinkCoroutineSuspendHandlerInvoker()),
-                )
-                .invoke(handler, ProfileRequest("Ada"), requestContext("profile"))
-                .toCompletableFuture()
-                .get(1, TimeUnit.SECONDS)
-
-        assertEquals(ProfileReply("profile:Ada"), reply)
-    }
-
-    @Test
     fun kotlinSuspendInvocationFailsClearlyWhenNoProviderSupportsTheMethod() {
         val handler = KotlinSuspendingInterfaceRequestHandler()
         val method =

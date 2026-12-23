@@ -1,0 +1,57 @@
+/* SPDX-License-Identifier: Elastic-2.0 */
+#pragma once
+
+#include "runtime/spots/spot_runtime.hpp"
+#include <chrono>
+#include <memory>
+#include <optional>
+#include <string>
+#include <typeinfo>
+#include <utility>
+#include <vector>
+
+namespace zlink::framework::detail
+{
+struct spot_node_runtime_test_access_t
+{
+    static void filter (const spot_node_builder_state_t &state,
+                        std::vector<runtime::stateful::object_inventory_t> &inventory)
+    {
+        spot_node_runtime_t::filter_local_actor_inventory_on_lane (state, inventory);
+    }
+
+    static task_t<void> replay (spot_node_runtime_t &runtime,
+                                actor_ref_t actor,
+                                std::vector<handoff_packet_t> packets,
+                                service_provider_t services)
+    {
+        return runtime.replay_actor_handoff_batch (std::move (actor), std::move (packets),
+                                                   std::move (services), "canonical-replay", false,
+                                                   {});
+    }
+
+    // Completes with whether the Actor authority was committed.
+    static task_t<bool>
+    commit_membership (spot_node_runtime_t &runtime,
+                       std::string key,
+                       spot_context_t &context,
+                       const actor_ref_t &actor,
+                       std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt)
+    {
+        bool committed = false;
+        spot_actor_admission_callbacks_t callbacks;
+        co_await runtime.commit_accepted_actor_join (key, context, actor, typeid (int), nullptr,
+                                                     callbacks, false, {}, {}, committed, deadline);
+        co_return committed;
+    }
+
+    static task_t<void> create (spot_node_runtime_t &node,
+                                std::shared_ptr<spot_serial_executor_t::preparation_t> preparation,
+                                std::shared_ptr<runtime::serial_execution_queue_t> queue)
+    {
+        (void) co_await node.create_spot_context ("preparing", spot_id_t ("cancelled"), {}, 1, {},
+                                                  {}, 1, queue, nullptr, preparation);
+        co_return;
+    }
+};
+} // namespace zlink::framework::detail

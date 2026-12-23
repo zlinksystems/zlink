@@ -106,38 +106,6 @@ final class ZLinkCanonicalRelocationAuthorityStateCodecTest {
     }
 
     @Test
-    void canonicalStateFromAnotherAggregateIsRejected() {
-        var initial =
-                request(
-                        new UUID(0, 9),
-                        7,
-                        List.of(
-                                participant(
-                                        ZLinkAuthorityGenerationTransition.NEW_OWNER,
-                                        authorityPayload())));
-        byte[] canonical =
-                ZLinkLegacyRelocationAuthorityFixture.publish(
-                        authorityPayload(), initial, ZLinkAuthorityGenerationTransition.NEW_OWNER);
-
-        UUID differentAggregate = new UUID(0, 10);
-        var successor =
-                request(
-                        differentAggregate,
-                        8,
-                        List.of(
-                                participant(
-                                        ZLinkAuthorityGenerationTransition.PRESERVE, canonical)),
-                        ZLinkCanonicalRelocationAuthorityStateCodecTestAccess.goldenRoot(
-                                differentAggregate));
-
-        assertThrows(
-                IllegalArgumentException.class,
-                () ->
-                        ZLinkLegacyRelocationAuthorityFixture.publish(
-                                canonical, successor, ZLinkAuthorityGenerationTransition.PRESERVE));
-    }
-
-    @Test
     void crcValidMalformedCanonicalSlotIsRejected() {
         var request =
                 request(

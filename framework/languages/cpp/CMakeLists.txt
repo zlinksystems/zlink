@@ -557,9 +557,8 @@ target_link_libraries(zlink_framework PRIVATE yyjson::yyjson)
 target_compile_definitions(zlink_framework
   PRIVATE ZLINK_JSON_PROFILE_ENGINE_NS=framework_engine
   INTERFACE ZLINK_JSON_PROFILE_ENGINE_FRAMEWORK)
-target_link_libraries(zlink_framework
-  PRIVATE protobuf::libprotobuf
-  INTERFACE $<BUILD_INTERFACE:protobuf::libprotobuf>)
+# The installed package exports Protobuf too (common/spec/server/languages/cpp/interfaces/01-common-runtime).
+target_link_libraries(zlink_framework PUBLIC protobuf::libprotobuf)
 # Applications own the SDK, reader and exporter for the supplied Metrics API provider.
 target_link_libraries(zlink_framework PUBLIC opentelemetry-cpp::api)
 if(WIN32)
@@ -1271,14 +1270,15 @@ endif()
 
 set(ZLINK_FRAMEWORK_CPP_CONFIG_IMPLEMENTATION_DEPENDENCIES "find_dependency(opentelemetry-cpp CONFIG COMPONENTS api)\n")
 set(ZLINK_HTTP_CLIENT_CONFIG_IMPLEMENTATION_DEPENDENCIES "")
+# The exported framework target names zlink::udp_issuer in shared builds too. Windows consumers
+# copy the DLLs of $<TARGET_RUNTIME_DLLS>, which leaves out a target that is not defined.
+if(TARGET zlink::udp_issuer)
+  string(APPEND ZLINK_FRAMEWORK_CPP_CONFIG_IMPLEMENTATION_DEPENDENCIES
+    "find_dependency(zlink_udp_issuer CONFIG)\n")
+endif()
 if(NOT ZLINK_FRAMEWORK_CPP_SHARED)
-  set(_zlink_framework_export_udp_issuer_dependency "")
-  if(TARGET zlink::udp_issuer)
-    set(_zlink_framework_export_udp_issuer_dependency "find_dependency(zlink_udp_issuer CONFIG)\n")
-  endif()
   string(CONCAT ZLINK_FRAMEWORK_CPP_CONFIG_IMPLEMENTATION_DEPENDENCIES
     "${ZLINK_FRAMEWORK_CPP_CONFIG_IMPLEMENTATION_DEPENDENCIES}"
-    "${_zlink_framework_export_udp_issuer_dependency}"
     "find_dependency(yyjson CONFIG)\n"
     "${ZLINK_HTTP_CLIENT_EXPORT_OPENSSL_DEPENDENCY}\n"
     "${ZLINK_FRAMEWORK_REDIS_EXPORT_DEPENDENCIES}"
@@ -3803,7 +3803,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       tests/support/actor_maintenance_join_location_store_fixtures.cpp
       tests/support/actor_maintenance_join_native_fixture.cpp
       tests/support/actor_maintenance_join_placement.cpp
-      tests/support/actor_maintenance_join_replay_access.cpp
       tests/support/actor_maintenance_join_stream_fixture.cpp
       tests/support/actor_maintenance_join_suffix_fixture.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_reincarnate_conformance.cpp
@@ -5063,7 +5062,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
       list(APPEND _zlink_framework_static_archives "$<TARGET_FILE_NAME:zlink_framework_locations_postgresql>")
     endif()
-    if(NOT ZLINK_FRAMEWORK_CPP_SHARED AND TARGET zlink::udp_issuer)
+    if(TARGET zlink::udp_issuer)
       set(_zlink_framework_exports_udp_issuer ON)
     else()
       set(_zlink_framework_exports_udp_issuer OFF)

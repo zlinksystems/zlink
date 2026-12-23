@@ -40,45 +40,10 @@
 #include <typeinfo>
 #include <vector>
 #include "../support/instance_spot_activation_deadline_fixture.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
+#include "../support/in_memory_location_repository_test_access.hpp"
 
 using namespace framework_instance_spot_activation_fixture;
-
-namespace zlink::framework::runtime::host
-{
-struct public_host_runtime_test_access_t
-{
-    static bool expire_activation (public_host_runtime_t &host, const std::string &spot_id)
-    {
-        const auto operation =
-          host._lifecycle_configuration_lane
-            .run ([&] { return host._instance_spot_activation_admissions.at (spot_id); })
-            .get ();
-        return operation->admission.complete (
-          result_t<public_host_runtime_t::instance_activation_admission_t>::failure (
-            framework_error_kind_t::deadline_exceeded, "Activation admission expired"));
-    }
-
-    static task_t<void> activate (public_host_runtime_t &host,
-                                  protocol::instance_activation_recovery_t command,
-                                  std::function<void (instance_spot_activation_result_t)> done)
-    {
-        return host.dispatch_instance_spot_activation (std::move (command), {}, std::move (done));
-    }
-};
-} // namespace zlink::framework::runtime::host
-
-namespace zlink::framework::runtime
-{
-struct in_memory_location_repository_test_access_t
-{
-    static void seed (in_memory_location_repository_t &store,
-                      const authority_key_t &key,
-                      const authority_snapshot_t &record)
-    {
-        store._lane.run_sync ([&] { store._authorities.insert_or_assign (key.value, record); });
-    }
-};
-} // namespace zlink::framework::runtime
 
 TEST (InstanceSpotActivationFailureTerminal, UnreadableActiveAuthorityIsDataLost)
 {

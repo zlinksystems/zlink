@@ -15,23 +15,13 @@
 #include "../support/actor_authority_fixture.hpp"
 #include "../support/cpp_source_root.hpp"
 #include "../support/stateful_object_sync.hpp"
+#include "../support/provider_location_repository_test_access.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <set>
 #include <filesystem>
 #include <fstream>
-
-namespace zlink::framework::runtime
-{
-struct provider_location_repository_test_access_t
-{
-    static store_key_t key_aggregate (std::string_view suffix)
-    {
-        return provider_location_repository_t::key_aggregate (suffix);
-    }
-};
-} // namespace zlink::framework::runtime
 
 namespace
 {

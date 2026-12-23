@@ -10,6 +10,7 @@
 #include "runtime/locations/provider_location_repository.hpp"
 #include "../support/location_aggregate_fixture.hpp"
 #include "../support/scope_exit.hpp"
+#include "../support/provider_location_repository_test_access.hpp"
 
 #include <gtest/gtest.h>
 
@@ -19,17 +20,6 @@
 #include <set>
 #include <stop_token>
 #include <type_traits>
-
-namespace zlink::framework::runtime
-{
-struct provider_location_repository_test_access_t
-{
-    static store_key_t key_authority (std::string_view value)
-    {
-        return provider_location_repository_t::key_authority (value);
-    }
-};
-} // namespace zlink::framework::runtime
 
 namespace
 {

@@ -2,6 +2,8 @@
 #include "../support/spot_authority_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/runtime_metric_contract.hpp"
+#include "../support/state_lane_test_access.hpp"
+#include "../support/stateful_object_runtime_test_access.hpp"
 #include "runtime/diagnostics/runtime_metrics.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
@@ -18,41 +20,6 @@
 #include <latch>
 #include <string_view>
 #include <thread>
-
-namespace zlink::framework::runtime
-{
-struct state_lane_test_access_t
-{
-    static bool has_pending_work (state_lane_t &lane)
-    {
-        const std::lock_guard lock (lane._mailbox_mutex);
-        return !lane._mailbox.empty ();
-    }
-};
-} // namespace zlink::framework::runtime
-
-namespace zlink::framework::runtime::stateful
-{
-struct stateful_object_runtime_test_access_t
-{
-    static state_lane_t &lane (stateful_object_runtime_t &objects) { return objects._lane; }
-
-    static std::promise<void> hold_lane (stateful_object_runtime_t &objects)
-    {
-        std::promise<void> release;
-        std::promise<void> entered;
-        auto held = release.get_future ().share ();
-        auto running = entered.get_future ();
-        if (!objects._lane.try_post ([held, &entered] {
-                entered.set_value ();
-                held.wait ();
-            }))
-            throw std::runtime_error ("object lane is closed");
-        running.wait ();
-        return release;
-    }
-};
-} // namespace zlink::framework::runtime::stateful
 
 using namespace zlink::framework;
 using namespace zlink::framework::runtime;
