@@ -311,7 +311,7 @@ public sealed class PerCallAllocationTests
     [Fact]
     public void Measures_a_window_larger_than_the_gen0_budget()
     {
-        // 32 MB: more than the gen0 budget on every CI machine (6 MB on macOS, 16 MB on Linux).
+        // 32 MB: several times the gen0 budget the macOS CI machines showed (6 MB).
         const int calls = 512;
         var before = GC.GetAllocatedBytesForCurrentThread();
         _sink = new byte[64 * 1024];
