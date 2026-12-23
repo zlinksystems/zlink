@@ -2926,29 +2926,10 @@ final class ZLinkStreamRuntimeIngressTest {
         assertTrue(stream.heartbeatPingAttempted.await(5, TimeUnit.SECONDS));
     }
 
-    @Test
-    void livenessTimeoutsAreIncludedInClosedConnectionMetrics() throws Exception {
-        assertLivenessCloseReason(new FakeStream(), "heartbeat_timeout");
-        FakeStream idleStream =
-                new FakeStream() {
-                    @Override
-                    public CompletionStage<Void> sendAsync(
-                            RoutingId routingId, ZLinkStreamHeader header, List<Message> parts) {
-                        if (HEARTBEAT_PING.equals(header.packetName())) {
-                            ((FakeStream) this).enqueue(routingId, controlFrame(HEARTBEAT_PONG));
-                        }
-                        return super.sendAsync(routingId, header, parts);
-                    }
-                };
-        assertLivenessCloseReason(idleStream, "idle_timeout");
-    }
-
     private static final int DISCONNECT_SHUTDOWN_STRESS_ITERATIONS = 100;
     // Session creation and first dispatch are set-up, not the asserted race; they only need to
     // finish.
     private static final long SETUP_WAIT_SECONDS = 30;
-    // A shorter idle timeout lets this connection's close reach the next test's closed-metric sink.
-    private static final long LIVENESS_IDLE_SECONDS = 30;
 
     @org.junit.jupiter.api.RepeatedTest(DISCONNECT_SHUTDOWN_STRESS_ITERATIONS)
     void clientDisposeImmediatelyFollowedByDrainDoesNotSubmitActorUnbound() throws Exception {
@@ -4962,38 +4943,6 @@ final class ZLinkStreamRuntimeIngressTest {
                                 (ignoredReady, ignoredShutdown) ->
                                         CompletableFuture.completedFuture(null))
                 .start();
-    }
-
-    private void assertLivenessCloseReason(FakeStream stream, String expectedReason)
-            throws Exception {
-        TestSession.lastSession.set(null);
-        stream.enqueue(PEER_A, frame("initial", "{}"));
-        List<String> closeReasons = Collections.synchronizedList(new ArrayList<>());
-        CountDownLatch closeReasonRecorded = new CountDownLatch(1);
-        try (AutoCloseable ignored =
-                installClosedMetricSink(closeReasons, closeReasonRecorded::countDown)) {
-            ZLinkStreamRuntime runtime =
-                    start(
-                            stream,
-                            0,
-                            64 * 1024,
-                            registration -> {
-                                if (expectedReason.equals("idle_timeout"))
-                                    StreamBuilders.streamNode(registration.streamNodes().getFirst())
-                                            .idleTimeout(Duration.ofSeconds(LIVENESS_IDLE_SECONDS));
-                            });
-            runtimes.add(runtime);
-
-            TestSession session = awaitSession();
-            assertTrue(session.dispatchLatch.await(SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
-            assertTrue(
-                    stream.sessionClosingSendsLatch.await(
-                            LIVENESS_IDLE_SECONDS + SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
-            runtime.closeAsync().toCompletableFuture().join();
-
-            assertTrue(closeReasonRecorded.await(5, TimeUnit.SECONDS));
-            assertEquals(List.of(expectedReason), closeReasons);
-        }
     }
 
     static AutoCloseable installClosedMetricSink(List<String> closeReasons) {

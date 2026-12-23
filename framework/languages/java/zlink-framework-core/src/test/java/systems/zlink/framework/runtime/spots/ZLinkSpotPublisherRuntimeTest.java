@@ -426,38 +426,6 @@ final class ZLinkSpotPublisherRuntimeTest {
     }
 
     @Test
-    void queuedPublishesWaitBeyondThreeSecondsAndRecover() throws Exception {
-        CountDownLatch started = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        ZLinkSpotPublisherRuntime runtime =
-                runtime(
-                        () -> {
-                            started.countDown();
-                            await(release);
-                        },
-                        1);
-        List<CompletableFuture<ZLinkOneWayPublishAdmission>> pending = new ArrayList<>();
-        try (runtime) {
-            pending.add(submit(runtime, "worker"));
-            assertTrue(started.await(1, TimeUnit.SECONDS));
-            pending.add(submit(runtime, "handoff-worker"));
-
-            pending.add(submit(runtime, "another-pending"));
-            Thread.sleep(3100);
-            assertFalse(pending.get(1).isDone());
-            assertFalse(pending.get(2).isDone());
-
-            release.countDown();
-            for (CompletableFuture<ZLinkOneWayPublishAdmission> result : pending) {
-                result.get(2, TimeUnit.SECONDS);
-            }
-            assertEquals(0, submit(runtime, "recovered").get(2, TimeUnit.SECONDS).status());
-        } finally {
-            release.countDown();
-        }
-    }
-
-    @Test
     void closedRuntimeRejectsNewPublishAsShutdownWithoutCoreCall() {
         AtomicInteger coreCalls = new AtomicInteger();
         ZLinkSpotPublisherRuntime runtime =

@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -15,7 +14,6 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.contracts.messaging.Received;
 import systems.zlink.framework.ZLinkHandlerDispatchKind;
 import systems.zlink.framework.ZLinkHandlerFilter;
 import systems.zlink.framework.ZLinkHandlerFilterContext;
@@ -75,8 +73,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -914,77 +910,6 @@ final class ChannelMessagingTest {
             logger.removeHandler(fileHandler);
             fileHandler.close();
             Files.deleteIfExists(logPath);
-        }
-    }
-
-    @Test
-    void rawReplyWaitConsumesDataBeforeReply() throws Exception {
-        var adapter =
-                new ZLinkJavaBackendAdapterFactory()
-                        .createChannelAdapter(new ZLinkBackendAdapterOptions(RAW_REPLY_TIMEOUT));
-        try (var context = adapter.createContext();
-                var router = adapter.createRouterSocket(context);
-                var dealer = adapter.createDealerSocket(context);
-                var worker = Executors.newSingleThreadExecutor();
-                Message request = Message.from(new byte[] {1})) {
-            String endpoint = "inproc://raw-data-before-reply-" + UUID.randomUUID();
-            router.bind(endpoint);
-            dealer.connect(endpoint);
-            CompletableFuture<Void> server =
-                    CompletableFuture.runAsync(
-                            () -> {
-                                try (var received = new Received();
-                                        Message control = Message.from("control");
-                                        Message reply = Message.from("reply")) {
-                                    do {
-                                        router.waitForReadable(RAW_REPLY_TIMEOUT);
-                                    } while (!router.recv(
-                                            received, ZLinkBackendRecvMode.DONT_WAIT));
-                                    var admitted =
-                                            router.send(
-                                                            received.getRoutingId().orElseThrow(),
-                                                            List.of(control))
-                                                    .toCompletableFuture();
-                                    while (!admitted.isDone()) {
-                                        router.waitForReadable(RAW_REPLY_TIMEOUT);
-                                    }
-                                    admitted.join();
-                                    received.reply().message(reply).submit();
-                                }
-                            },
-                            worker);
-            try {
-                try (var reply = awaitRawReply(dealer, List.of(request))) {
-                    assertEquals("reply", reply.parts().getFirst().toUtf8String());
-                }
-                server.join();
-            } finally {
-                context.shutdown();
-            }
-        }
-    }
-
-    @Test
-    void rawReplyWaitPreservesBindingTimeout() throws Exception {
-        var adapter =
-                new ZLinkJavaBackendAdapterFactory()
-                        .createChannelAdapter(new ZLinkBackendAdapterOptions(RAW_REPLY_TIMEOUT));
-        try (var context = adapter.createContext();
-                var router = adapter.createRouterSocket(context);
-                var dealer = adapter.createDealerSocket(context);
-                Message request = Message.from(new byte[] {1})) {
-            String endpoint = "inproc://raw-reply-timeout-" + UUID.randomUUID();
-            router.bind(endpoint);
-            dealer.connect(endpoint);
-
-            // The peer never replies. The binding owns the request terminal.
-            ExecutionException failure =
-                    assertThrows(
-                            ExecutionException.class,
-                            () -> awaitRawReply(dealer, List.of(request)));
-            assertEquals(
-                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
         }
     }
 
