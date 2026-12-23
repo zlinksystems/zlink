@@ -15,6 +15,8 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 ### Fixed
 
 - A ROUTER or DEALER receive that already holds the first part of a complete record now returns the whole record even when its connection ends during the call (#56).
+- The TCP keepalive options (`ZLINK_OPT_TCP_KEEPALIVE`, `_IDLE`, `_CNT`, `_INTVL`) take effect in the macOS arm64 package. Since 1.31.0 that package was built on an Intel machine, where the build could not run its feature probes and left the keepalive code out, so setting the options succeeded but did nothing. The probes now only compile, so the result no longer depends on the build machine (#799).
+- `ZLINK_OPT_BINDTODEVICE` works in the macOS arm64 package. For the same reason it was refused with `ENOTSUP` since 1.31.0 (#799).
 
 ### Changed
 

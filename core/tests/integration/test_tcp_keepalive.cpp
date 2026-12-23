@@ -102,7 +102,8 @@ static void assert_keepalive_untouched (int fd_)
 }
 #endif
 
-//  The options reach both the accepted and the connecting socket
+//  The options reach both the accepted and the connecting socket. Windows cannot read the values
+//  back, so there this only checks that a connection with the options set still works.
 void test_keepalive_options_on_both_ends ()
 {
     void *server = test_context_socket (ZLINK_SOCKET_PAIR);
