@@ -309,6 +309,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, ResolverPreservesPendingCreationAuth
     ASSERT_TRUE (address);
     ASSERT_TRUE (address.value ());
     EXPECT_EQ ("creating-version", address.value ()->store_version);
+    ASSERT_TRUE (address.value ()->stable_type);
     EXPECT_EQ ("player-quest", *address.value ()->stable_type);
     EXPECT_EQ (fw::runtime::user_spot_authority_state_t::creating,
                address.value ()->authority_state);
