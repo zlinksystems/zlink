@@ -220,9 +220,6 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         CancellationToken cancellationToken = default
     )
     {
-        if (await _lane.RunAsync(() => _actors.ContainsKey(actorId)).ConfigureAwait(false))
-            return;
-
         var read = await runtime
             .Store.ReadAuthorityAsync(
                 ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId.Value),
@@ -274,8 +271,13 @@ internal sealed class ZLinkActorOwnershipCoordinator(
             {
                 if (_actors.TryGetValue(actorId, out var tracked))
                 {
+                    // The source keeps tracking an Actor that moved away. When the Actor returns,
+                    // or its ID was created again elsewhere, tracking starts again.
+                    if (tracked.Snapshot.HasOlderOwnershipThan(snapshot))
+                        return false;
                     if (
-                        tracked.Snapshot.ObjectGeneration == actorRef.ObjectGeneration
+                        tracked.Snapshot.HasSameOwnership(snapshot)
+                        && tracked.Snapshot.ObjectGeneration == actorRef.ObjectGeneration
                         && tracked.Payload.NodeRid == actorRef.NodeRid
                         && string.Equals(
                             tracked.Payload.StableType,
@@ -383,185 +385,6 @@ internal sealed class ZLinkActorOwnershipCoordinator(
             spotGeneration,
             cancellationToken,
             expectedActorRef
-        );
-
-    internal async ValueTask AdvanceTransferredActorAuthorityPhaseAsync(
-        ZLinkActorId actorId,
-        ActorRef actorRef,
-        Guid relocationId,
-        ZLinkActorRelocationAuthorityPhase expected,
-        ZLinkActorRelocationAuthorityPhase next,
-        CancellationToken cancellationToken = default
-    )
-    {
-        if ((byte)next != (byte)expected + 1)
-            throw new ArgumentOutOfRangeException(
-                nameof(next),
-                "Actor relocation authority phases must advance one step."
-            );
-        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId.Value);
-        while (true)
-        {
-            var read = await runtime
-                .Store.ReadAuthorityAsync(key, cancellationToken)
-                .ConfigureAwait(false);
-            if (
-                read is not ZLinkAuthorityReadResult.Found found
-                || found.Snapshot.ObjectGeneration != actorRef.ObjectGeneration
-                || !TryDecodeRelocationPhase(
-                    found.Snapshot.Payload,
-                    out var phase,
-                    out var publication
-                )
-                || phase.RelocationId != relocationId
-            )
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"Actor '{actorId}' relocation authority fence changed.",
-                    ZLinkRetryAdvice.RetryAfterBackoff
-                );
-            if (phase.Phase == next)
-                return;
-            if (phase.Phase != expected)
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"Actor '{actorId}' relocation phase cannot advance from '{phase.Phase}' to '{next}'."
-                );
-
-            var nextPhase = phase with { Phase = next };
-            var nextPayload = EncodeRelocationPhase(nextPhase, publication);
-            var result = await runtime
-                .Store.CompareExchangeAuthorityAsync(
-                    key,
-                    found.Snapshot.StoreVersion,
-                    new ZLinkAuthorityMutation.Put(
-                        nextPayload,
-                        ZLinkAuthorityGenerationTransition.Preserve,
-                        null,
-                        null
-                    ),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            if (result is ZLinkAuthorityCompareExchangeResult.Stored stored)
-            {
-                await UpdateTrackedSnapshotAsync(actorId, stored.Snapshot).ConfigureAwait(false);
-                return;
-            }
-            if (result is not ZLinkAuthorityCompareExchangeResult.Conflict)
-                throw new InvalidOperationException(
-                    "Authority Store rejected an Actor relocation phase transition."
-                );
-        }
-    }
-
-    internal ValueTask AdvanceTransferredActorAuthorityPhaseAsync(
-        string actorId,
-        ActorRef actorRef,
-        Guid relocationId,
-        ZLinkActorRelocationAuthorityPhase expected,
-        ZLinkActorRelocationAuthorityPhase next,
-        CancellationToken cancellationToken = default
-    ) =>
-        AdvanceTransferredActorAuthorityPhaseAsync(
-            ZLinkActorId.FromBoundary(actorId, nameof(actorId)),
-            actorRef,
-            relocationId,
-            expected,
-            next,
-            cancellationToken
-        );
-
-    internal async ValueTask NormalizeTransferredActorAuthorityAsync(
-        ZLinkActorId actorId,
-        ActorRef actorRef,
-        Guid relocationId,
-        CancellationToken cancellationToken = default
-    )
-    {
-        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId.Value);
-        while (true)
-        {
-            var read = await runtime
-                .Store.ReadAuthorityAsync(key, cancellationToken)
-                .ConfigureAwait(false);
-            if (
-                read is not ZLinkAuthorityReadResult.Found found
-                || found.Snapshot.ObjectGeneration != actorRef.ObjectGeneration
-            )
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"Actor '{actorId}' relocation authority disappeared before normalization.",
-                    ZLinkRetryAdvice.RetryAfterBackoff
-                );
-            if (
-                !TryDecodeRelocationPhase(
-                    found.Snapshot.Payload,
-                    out var phase,
-                    out var publication
-                )
-            )
-            {
-                if (ZLinkActorAuthorityPayloadCodec.TryDecode(found.Snapshot.Payload.Span, out _))
-                    return;
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"Actor '{actorId}' authority is not a completed relocation."
-                );
-            }
-            if (
-                phase.RelocationId != relocationId
-                || phase.Phase != ZLinkActorRelocationAuthorityPhase.Steady
-            )
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"Actor '{actorId}' relocation is not steady."
-                );
-
-            var normalized = publication is null
-                ? phase.ApplicationPayload
-                : ZLinkRelocationAuthorityPayloadCodec.Encode(
-                    publication with
-                    {
-                        ApplicationPayload = phase.ApplicationPayload,
-                    }
-                );
-            var result = await runtime
-                .Store.CompareExchangeAuthorityAsync(
-                    key,
-                    found.Snapshot.StoreVersion,
-                    new ZLinkAuthorityMutation.Put(
-                        normalized,
-                        ZLinkAuthorityGenerationTransition.Preserve,
-                        null,
-                        null
-                    ),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            if (result is ZLinkAuthorityCompareExchangeResult.Stored stored)
-            {
-                await UpdateTrackedSnapshotAsync(actorId, stored.Snapshot).ConfigureAwait(false);
-                return;
-            }
-            if (result is not ZLinkAuthorityCompareExchangeResult.Conflict)
-                throw new InvalidOperationException(
-                    "Authority Store rejected Actor steady normalization."
-                );
-        }
-    }
-
-    internal ValueTask NormalizeTransferredActorAuthorityAsync(
-        string actorId,
-        ActorRef actorRef,
-        Guid relocationId,
-        CancellationToken cancellationToken = default
-    ) =>
-        NormalizeTransferredActorAuthorityAsync(
-            ZLinkActorId.FromBoundary(actorId, nameof(actorId)),
-            actorRef,
-            relocationId,
-            cancellationToken
         );
 
     internal async ValueTask<(
@@ -1004,7 +827,10 @@ internal sealed class ZLinkActorOwnershipCoordinator(
     ) =>
         _lane.RunAsync(() =>
         {
-            if (_actors.TryGetValue(actorId, out var current))
+            if (
+                _actors.TryGetValue(actorId, out var current)
+                && current.Snapshot.HasSameOwnership(snapshot)
+            )
             {
                 current.Snapshot = snapshot;
                 current.Payload = payload;
@@ -1012,7 +838,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
             }
 
             var tracked = new TrackedActor(snapshot, payload, deactivate);
-            _actors.Add(actorId, tracked);
+            _actors[actorId] = tracked;
             _trackedActors.Add(tracked);
         });
 
@@ -2031,37 +1857,6 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         return ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(payload.Span, out phase);
     }
 
-    private static ReadOnlyMemory<byte> EncodeRelocationPhase(
-        ZLinkActorRelocationAuthorityPayload phase,
-        ZLinkRelocationAuthorityPayload? publication
-    )
-    {
-        var encoded = ZLinkActorRelocationAuthorityPayloadCodec.Encode(phase);
-        if (publication?.IsCanonical == true)
-            throw new InvalidOperationException(
-                "Canonical Actor phase mutations must use the relocation progress coordinator."
-            );
-        return publication is null
-            ? encoded
-            : ZLinkRelocationAuthorityPayloadCodec.Encode(
-                publication with
-                {
-                    ApplicationPayload = encoded,
-                }
-            );
-    }
-
-    internal ValueTask CaptureRecoveryAuthoritiesAsync(ZLinkStoreOutageEpisode episode) =>
-        _lane.RunAsync(() =>
-        {
-            foreach (var actor in episode.Executions.OfType<ZLinkActorRuntimeState>())
-                if (
-                    _actors.TryGetValue(actor.RuntimeActorId, out var tracked)
-                    && actor.NativeActorRef?.Generation == tracked.Snapshot.ObjectGeneration
-                )
-                    tracked.PreservedSnapshot = tracked.Snapshot;
-        });
-
     internal ValueTask<ZLinkAuthoritySnapshot?> ReadPreservedAuthorityAsync(
         ZLinkActorRuntimeState actor
     )
@@ -2070,7 +1865,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         return _lane.RunAsync(() =>
             _actors.TryGetValue(actor.RuntimeActorId, out var tracked)
             && generation == tracked.Snapshot.ObjectGeneration
-                ? tracked.PreservedSnapshot ?? tracked.Snapshot
+                ? tracked.Snapshot
                 : null
         );
     }
@@ -2089,13 +1884,87 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                 _actors.Remove(actor.RuntimeActorId);
         });
 
+    /// <summary>
+    /// Writes an Actor authority and records the stored snapshot as one step of the Actor's write
+    /// gate. Relocation normalization runs after dispatch opens, so a membership write of the same
+    /// row can otherwise be recorded between that write and its record.
+    /// </summary>
+    internal ValueTask<ZLinkAuthorityCompareExchangeResult> CompareExchangeAuthorityAsync(
+        IZLinkLocationRepository store,
+        ZLinkAuthorityKey key,
+        string expectedStoreVersion,
+        ZLinkAuthorityMutation mutation,
+        CancellationToken cancellationToken
+    ) =>
+        RecordInWriteGateAsync(
+            key,
+            () =>
+                store.CompareExchangeAuthorityAsync(
+                    key,
+                    expectedStoreVersion,
+                    mutation,
+                    cancellationToken
+                ),
+            static result => (result as ZLinkAuthorityCompareExchangeResult.Stored)?.Snapshot,
+            cancellationToken
+        );
+
+    /// <summary>
+    /// Reads back a write whose reply was lost, under the same gate, so the recorded snapshot is
+    /// the latest write of this host.
+    /// </summary>
+    internal ValueTask<ZLinkAuthorityReadResult> ReadBackAuthorityAsync(
+        IZLinkLocationRepository store,
+        ZLinkAuthorityKey key,
+        CancellationToken cancellationToken
+    ) =>
+        RecordInWriteGateAsync(
+            key,
+            () => store.ReadAuthorityAsync(key, cancellationToken),
+            static result => (result as ZLinkAuthorityReadResult.Found)?.Snapshot,
+            cancellationToken
+        );
+
+    private async ValueTask<TResult> RecordInWriteGateAsync<TResult>(
+        ZLinkAuthorityKey key,
+        Func<ValueTask<TResult>> operation,
+        Func<TResult, ZLinkAuthoritySnapshot?> recorded,
+        CancellationToken cancellationToken
+    )
+    {
+        var actorId = ZLinkActorId.FromBoundary(
+            ZLinkAuthorityKeyCodec.DecodeActor(key),
+            nameof(key)
+        );
+        var tracked = await _lane
+            .RunAsync(() => _actors.GetValueOrDefault(actorId))
+            .ConfigureAwait(false);
+        if (tracked is null)
+            return await operation().ConfigureAwait(false);
+        await tracked.WriteGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var result = await operation().ConfigureAwait(false);
+            if (recorded(result) is { } snapshot)
+                await UpdateTrackedSnapshotAsync(actorId, snapshot).ConfigureAwait(false);
+            return result;
+        }
+        finally
+        {
+            tracked.WriteGate.Release();
+        }
+    }
+
     internal ValueTask UpdateTrackedSnapshotAsync(
         ZLinkActorId actorId,
         ZLinkAuthoritySnapshot snapshot
     ) =>
         _lane.RunAsync(() =>
         {
-            if (_actors.TryGetValue(actorId, out var tracked))
+            if (
+                _actors.TryGetValue(actorId, out var tracked)
+                && tracked.Snapshot.HasSameOwnership(snapshot)
+            )
             {
                 tracked.Snapshot = snapshot;
                 if (
@@ -2144,7 +2013,6 @@ internal sealed class ZLinkActorOwnershipCoordinator(
     )
     {
         public ZLinkAuthoritySnapshot Snapshot { get; set; } = snapshot;
-        public ZLinkAuthoritySnapshot? PreservedSnapshot { get; set; }
 
         public ZLinkActorAuthorityPayload Payload { get; set; } = payload;
 
