@@ -261,11 +261,8 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
             }
             const expectedCodecCalls =
               codec === 'malformed' ||
-              coreOwnedTerminal ||
-              (clientServerImmediateOk &&
-                (terminal === 'cancel' ||
-                  terminal === 'queued-cancel' ||
-                  terminal === 'onAdmitted-failure'))
+              // A ClientServer request that already ended closes its late reply without decoding it.
+              (boundary === 'ClientServer' && early)
                 ? 0
                 : 1;
             assert.equal(observedCodecs, expectedCodecCalls);

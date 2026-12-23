@@ -37,7 +37,7 @@ import {
   ZLinkRuntimeMessageFlowOutcome as ZLinkMessageFlowOutcome,
   type ZLinkRuntimeMessageFlowResult
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
-import { isRemoteChannelErrorReply, requestTerminalResult } from './channel-outbound-operations';
+import { isRemoteChannelErrorReply, requestTerminalResult } from './channel-request-terminal';
 import { OperationKind } from '../foundation/service-runtime-contracts';
 import { ServiceStaleGenerationError } from '../foundation/service-stateful-registry';
 import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
