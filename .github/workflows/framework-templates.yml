@@ -168,10 +168,17 @@ jobs:
 
       - name: Build the Java Maven file repository
         if: matrix.package == 'java'
-        working-directory: framework/languages/java
         shell: bash
+        env:
+          ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/wsl
         run: |
           set -euo pipefail
+          # Gradle resolves the binding only from the local package repository.
+          bash scripts/ci/java-published-binding.sh "${ZLINK_LOCAL_PACKAGE_ROOT}/maven"
+          # Maven Central refuses some hosted runners (429); ask its mirror first.
+          mkdir -p "${HOME}/.gradle/init.d"
+          cp scripts/ci/gradle/ci-mirror.gradle "${HOME}/.gradle/init.d/ci-mirror.gradle"
+          cd framework/languages/java
           mkdir -p "${PACKAGES_DIR}/maven"
           # Without MAVEN_REPOSITORY_URL the release repository is GitHub Packages
           # (GITHUB_REPOSITORY is set); a file URL keeps every module in one local repository.
