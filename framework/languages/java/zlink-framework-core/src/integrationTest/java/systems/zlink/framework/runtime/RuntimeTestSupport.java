@@ -38,15 +38,7 @@ final class RuntimeTestSupport {
                                 null,
                                 construction);
         try {
-            ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime).toCompletableFuture().join();
-            if (!runtime.isReady()) {
-                ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)
-                        .toCompletableFuture()
-                        .join();
-            }
-            if (!runtime.isReady()) {
-                throw new AssertionError("Fixed RID host did not become ready");
-            }
+            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
             return runtime;
         } catch (RuntimeException | Error failure) {
             runtime.close();

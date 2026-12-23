@@ -1285,21 +1285,14 @@ final class ZLinkSpotCloseConformanceTest {
         return created.spot();
     }
 
-    private static ZLinkFrameworkRuntime startReady(DefaultZLinkFrameworkOptions options)
-            throws Exception {
+    private static ZLinkFrameworkRuntime startReady(DefaultZLinkFrameworkOptions options) {
         ZLinkFrameworkRuntime runtime =
                 ZLinkFrameworkRuntimeTestAccess.start(
                         options, new ZLinkJavaBackendAdapterFactory());
         try {
-            ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
-                    .toCompletableFuture()
-                    .get(WAIT_SECONDS, TimeUnit.SECONDS);
-            assertTrue(
-                    ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)
-                            .toCompletableFuture()
-                            .get(WAIT_SECONDS, TimeUnit.SECONDS));
+            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
             return runtime;
-        } catch (Exception | Error failure) {
+        } catch (RuntimeException | Error failure) {
             runtime.close();
             throw failure;
         }

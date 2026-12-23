@@ -254,6 +254,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                 throws Exception {
             var options = hostOptions();
             targetHost = ZLinkFrameworkRuntimeTestAccess.start(options);
+            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(targetHost);
             ZLinkSpotRuntime targetSpots =
                     systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(
                             targetHost);
