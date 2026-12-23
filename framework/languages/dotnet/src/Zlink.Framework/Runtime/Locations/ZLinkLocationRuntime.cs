@@ -194,15 +194,6 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
 
     internal ZLinkLocationRuntimeHealth GetHealthSnapshot() => Volatile.Read(ref _health);
 
-    /// <summary>Raised when a write for a row this owner believed it owned
-    /// came back IgnoredStale. The argument is the canonical location key.</summary>
-    internal event Action<ZLinkLocationKind, string>? OwnershipLost;
-
-    internal void NotifyAuthorityOwnershipLost(ZLinkLocationKind kind, ZLinkAuthorityKey key)
-    {
-        OwnershipLost?.Invoke(kind, key.Value);
-    }
-
     internal event Action<ZLinkOwnerLeaseRenewal>? OwnerLeaseRenewed;
 
     internal event Action? OwnerLeaseRenewalFailed;
@@ -727,21 +718,15 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             // so Redis receives the write timestamp.
             UpdatedAt = _time.GetUtcNow(),
         };
-        var result = await ExecuteLocationWriteAsync(
-                () =>
-                    ZLinkDescriptorPublicationUnconfirmedException.WriteAsync(
-                        token => _store.UpdateMeshNodeAsync(stamped, intent, token),
-                        _options.OwnerLeaseRenewTimeout,
-                        cancellationToken,
-                        _time
-                    ),
-                ZLinkLocationKind.MeshNode,
-                ZLinkLocationKeyCodec.EncodeMeshNodeKey(
-                    new ZLinkMeshNodeDescriptorKey(descriptor.MeshName, descriptor.Rid)
+        return await GuardStoreWriteAsync(() =>
+                ZLinkDescriptorPublicationUnconfirmedException.WriteAsync(
+                    token => _store.UpdateMeshNodeAsync(stamped, intent, token),
+                    _options.OwnerLeaseRenewTimeout,
+                    cancellationToken,
+                    _time
                 )
             )
             .ConfigureAwait(false);
-        return result;
     }
 
     internal async ValueTask<ZLinkLocationWriteResult> RemoveDescriptorAsync(
@@ -749,10 +734,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         CancellationToken cancellationToken = default
     )
     {
-        return await ExecuteRemoveAsync(
-                () => _store.RemoveMeshNodeAsync(key, OwnerToken, cancellationToken),
-                ZLinkLocationKind.MeshNode,
-                ZLinkLocationKeyCodec.EncodeMeshNodeKey(key)
+        return await ExecuteRemoveAsync(() =>
+                _store.RemoveMeshNodeAsync(key, OwnerToken, cancellationToken)
             )
             .ConfigureAwait(false);
     }
@@ -779,10 +762,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             if (token is null)
                 return;
 
-            _ = await ExecuteRemoveAsync(
-                    () => _store.RemoveMeshNodeAsync(key, token.Value, cancellationToken),
-                    ZLinkLocationKind.MeshNode,
-                    ZLinkLocationKeyCodec.EncodeMeshNodeKey(key)
+            _ = await ExecuteRemoveAsync(() =>
+                    _store.RemoveMeshNodeAsync(key, token.Value, cancellationToken)
                 )
                 .ConfigureAwait(false);
         }
@@ -1572,9 +1553,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     }
 
     private async ValueTask<ZLinkLocationWriteResult> ExecuteRemoveAsync(
-        Func<ValueTask<ZLinkLocationWriteStatus>> remove,
-        ZLinkLocationKind kind,
-        string canonicalKey
+        Func<ValueTask<ZLinkLocationWriteStatus>> remove
     )
     {
         ZLinkLocationWriteStatus status;
@@ -1589,32 +1568,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             throw;
         }
 
-        var result = new ZLinkLocationWriteResult(status, 0, default);
-        NotifyIfStale(result, kind, canonicalKey);
-        return result;
-    }
-
-    private async ValueTask<ZLinkLocationWriteResult> ExecuteLocationWriteAsync(
-        Func<ValueTask<ZLinkLocationWriteResult>> write,
-        ZLinkLocationKind kind,
-        string canonicalKey
-    )
-    {
-        var result = await GuardStoreWriteAsync(write).ConfigureAwait(false);
-        NotifyIfStale(result, kind, canonicalKey);
-        return result;
-    }
-
-    private void NotifyIfStale(
-        ZLinkLocationWriteResult result,
-        ZLinkLocationKind kind,
-        string canonicalKey
-    )
-    {
-        if (result.Status == ZLinkLocationWriteStatus.IgnoredStale)
-        {
-            OwnershipLost?.Invoke(kind, canonicalKey);
-        }
+        return new ZLinkLocationWriteResult(status, 0, default);
     }
 
     private static async ValueTask<T> ObserveStoreAsync<T>(
