@@ -27,9 +27,10 @@ struct client_server_location_runtime_test_access_t
     }
 
     // Drains on the calling thread.
-    static task_t<void> drain (client_server_location_runtime_t &runtime,
-                               std::shared_ptr<raw_client_server_server_t> owner,
-                               std::string channel)
+    static boost::asio::awaitable<result_t<void>>
+    drain (client_server_location_runtime_t &runtime,
+           std::shared_ptr<raw_client_server_server_t> owner,
+           std::string channel)
     {
         return runtime.drain_server_owner (std::move (owner), std::move (channel));
     }
