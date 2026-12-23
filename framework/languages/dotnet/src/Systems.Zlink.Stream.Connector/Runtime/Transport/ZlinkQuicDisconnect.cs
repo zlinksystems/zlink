@@ -9,7 +9,7 @@ internal sealed class ZlinkQuicDisconnect(ZlinkQuicDisconnectReason reason, bool
 {
     internal ZlinkQuicDisconnectReason Reason => reason;
 
-    // UDP transport spec §5.1 (6). A session-closing message is handled by the receive dispatcher.
+    // A session-closing message is handled by the receive dispatcher.
     internal (ZlinkStreamErrorCode? Code, ZlinkStreamCloseReason? CloseReason) Outcome =>
         (reason, connected) switch
         {

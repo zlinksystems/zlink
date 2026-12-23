@@ -186,7 +186,7 @@ struct message_t
     }
 };
 
-// Core S1 fixture contract: PACKET receive mode, PEM TLS options and an
+// Core fixture contract: PACKET receive mode, PEM TLS options and an
 // ephemeral bind. A Core build without the QUIC transport cannot bind udp://.
 struct stream_listener_t
 {

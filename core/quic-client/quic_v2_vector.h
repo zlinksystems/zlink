@@ -11,8 +11,8 @@ enum
     v2_packet_prefix = 6,
     v2_token_bytes = 2048,
     v2_header_size = 3,
-    /* UNRELIABLE_BODY_MAX in zlink_quic_client.c and 02-udp-transport.md §3.4
-     * cap the DATAGRAM header plus body at 890 bytes before any lower path limit. */
+    /* UNRELIABLE_BODY_MAX in zlink_quic_client.c caps the DATAGRAM header plus body at
+     * 890 bytes before any lower path limit. */
     v2_max_payload = 890,
     /* Exercise a small DATAGRAM echo as well as the maximum-size echo. */
     v2_small_datagram_payload = 64,

@@ -3,31 +3,67 @@ name: UDP Linux tests
 on:
   pull_request:
     paths: &udp_paths
+      # This workflow and the actions its jobs build with: pinned OpenSSL and the MSVC environment.
       - ".github/workflows/udp-linux.yml"
-      - "core/src/runtime/transports/udp/**"
-      - "core/src/runtime/sockets/**"
-      - "core/builds/cmake/msquic.cmake"
+      - ".github/actions/quic-openssl-linux/**"
+      - ".github/actions/msvc-env/**"
+      # QUIC libraries: msquic in the server, ngtcp2 in the client, and the files that build them.
       - "core/third_party/msquic/**"
+      - "core/third_party/ngtcp2/**"
+      - "core/builds/cmake/msquic.cmake"
+      - "core/builds/cmake/ngtcp2.cmake"
+      # The QUIC client and the connect-token issuer, with their tests and build scripts.
       - "core/quic-client/**"
       - "core/connect-token/**"
-      - "framework/languages/cpp/connector/**"
-      - "framework/languages/cpp/cmake/**"
-      - "framework/languages/cpp/tests/**"
-      - "framework/languages/cpp/CMakeLists.txt"
-      - "framework/languages/cpp/framework/src/runtime/streams/**"
-      - "core/tests/integration/stream_quic_listener_fixture.hpp"
-      - "core/tests/certs/gen/**"
-      - ".github/actions/msvc-env/**"
-      - ".github/actions/quic-openssl-linux/**"
-      - "core/tests/integration/test_stream_quic_*.cpp"
-      - "core/tests/testutil.*"
-      - "core/tests/test_platform.hpp.in"
-      - "core/tests/CMakeLists.txt"
+      # The server build switch ZLINK_WITH_QUIC_SERVER and the QUIC sources and libraries it adds.
       - "core/CMakeLists.txt"
-      - "core/src/runtime/utils/**"
-      - "core/src/runtime/core/address.hpp"
-      - "core/tests/unittest/unittest_windows_fdpair.cpp.in"
+      - "core/builds/cmake/platform.hpp.in"
+      # The QUIC listener and the STREAM socket that owns its connections.
+      - "core/src/runtime/transports/udp/**"
+      - "core/src/runtime/sockets/stream/**"
+      # The other Core files with ZLINK_WITH_QUIC_SERVER code: udp:// bind, options, QUIC commands.
+      - "core/src/api/core/zlink_option_mapping.cpp"
+      - "core/src/api/socket/socket_message_handler_api.cpp"
+      - "core/src/runtime/core/command.hpp"
+      - "core/src/runtime/core/object.*"
+      - "core/src/runtime/core/options.*"
+      - "core/src/runtime/core/options_core_socket.cpp"
+      - "core/src/runtime/core/session_base.hpp"
+      - "core/src/runtime/core/session_base_pipe_io.cpp"
+      - "core/src/runtime/sockets/common/socket_base.hpp"
+      - "core/src/runtime/sockets/common/socket_base_endpoint.cpp"
+      - "core/src/runtime/sockets/common/socket_base_endpoint_factory.cpp"
+      - "core/src/runtime/sockets/common/socket_base_monitor.cpp"
+      # The Windows header order that msquic.h needs.
+      - "core/src/runtime/utils/windows.hpp"
+      # The QUIC and udp:// tests with their registration, fixtures and certificates.
+      - "core/tests/CMakeLists.txt"
+      - "core/tests/test_platform.hpp.in"
+      - "core/tests/testutil*"
+      - "core/tests/certs/gen/**"
+      - "core/tests/integration/*stream_quic_*"
+      - "core/tests/integration/test_stream_udp_contract.cpp"
+      - "core/tests/integration/test_stream_unreliable_queue.cpp"
+      # The C++ stream connector, the CMake modules it includes, and its QUIC tests.
+      - "framework/languages/cpp/connector/**"
+      - "framework/languages/cpp/cmake/Findlz4.cmake"
+      - "framework/languages/cpp/cmake/zlink-cpp-boost.cmake"
+      - "framework/languages/cpp/cmake/zlink-cpp-project-defaults.cmake"
+      - "framework/languages/cpp/cmake/zlink-cpp-shared-library.cmake"
+      - "framework/languages/cpp/cmake/zlink-test-certificate.cmake"
+      - "framework/languages/cpp/cmake/zlink_stream_connector_cppConfig.cmake.in"
+      - "framework/languages/cpp/tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_quic*"
+      # C++ Framework connect tokens: the target that registers the QUIC tests, the public options,
+      # the STREAM host that verifies a token, the Actor bind that commits it, and the tests.
+      - "framework/languages/cpp/CMakeLists.txt"
+      - "framework/languages/cpp/framework/include/zlink/framework/contracts/configuration/framework_options.hpp"
+      - "framework/languages/cpp/framework/include/zlink/framework/contracts/streams/stream.hpp"
+      - "framework/languages/cpp/framework/src/runtime/streams/**"
+      - "framework/languages/cpp/framework/src/runtime/actors/actor_gateway_session_manager.cpp"
+      - "framework/languages/cpp/tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_connect_token*"
+      - "framework/languages/cpp/tests/support/stream_connect_token_fixture.*"
   push:
+    branches: [main]
     paths: *udp_paths
   workflow_dispatch:
     inputs:
@@ -111,7 +147,7 @@ jobs:
           ctest --test-dir build-quic-client --no-tests=error --output-on-failure
           core/quic-client/check-symbols.sh nm build-quic-client/libzlink_quic_client.a \
             build-quic-client/libzlink_quic_client.so "${QUIC_OPENSSL_PREFIX}/lib/libssl.a"
-      - name: Build S1 Core listener for client interop
+      - name: Build the Core listener for client interop
         run: |
           cmake -S core -B build-quic-interop -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DENABLE_LTO=OFF -DZLINK_BUILD_TESTS=ON -DBUILD_TESTS=ON \
@@ -121,7 +157,7 @@ jobs:
             -DZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY="${PWD}/build-quic-client/libzlink_quic_client_interop_seams.so"
           cmake --build build-quic-interop --parallel 4 --target \
             libzlink test_zlink_quic_client_interop test_zlink_quic_client_datagram_seams test_zlink_quic_client_lifetime
-      - name: Run client interop against S1 Core
+      - name: Run client interop against Core
         run: |
           ctest --test-dir build-quic-interop --no-tests=error --output-on-failure -R '^test_zlink_quic_client_(interop|datagram_seams|lifetime|receive_bounds|unpolled_status)$'
       - name: Build and test the C++ QUIC connector
@@ -322,7 +358,7 @@ jobs:
           grep -Fx '# skipped 0' "${RUNNER_TEMP}/framework-quic-node.tap"
 
   quic-client-windows:
-    name: Windows x64 QUIC client and S1 V2 interop
+    name: Windows x64 QUIC client and Core V2 interop
     # WSL2 Ubuntu installed on windows-2025 (run 49058893410); windows-2022 failed (run 49057422694).
     runs-on: windows-2025
     timeout-minutes: 60
@@ -374,9 +410,9 @@ jobs:
         run: ./core/quic-client/run-v2-windows.ps1 -Step CTest
       - name: Install Ubuntu on WSL2
         run: ./core/quic-client/run-v2-windows.ps1 -Step InstallWsl
-      - name: Build S1 Core listener in WSL2
-        run: ./core/quic-client/run-v2-windows.ps1 -Step BuildS1
-      - name: Run ten native V2 trials against S1 Core
+      - name: Build the Core listener in WSL2
+        run: ./core/quic-client/run-v2-windows.ps1 -Step BuildServer
+      - name: Run ten native V2 trials against Core
         run: ./core/quic-client/run-v2-windows.ps1 -Step Interop
 
   quic-server-windows:
@@ -410,7 +446,7 @@ jobs:
           cmake --build $build --parallel 4 --target libzlink libzlink-static
           if (!(Test-Path "$build/bin/zlinkquic.dll")) { throw 'Missing build-tree zlinkquic.dll' }
           cmake --install $build --prefix $prefix
-      - name: Build and run native S1 Core tests
+      - name: Build and run native Core tests
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $build = "$env:RUNNER_TEMP/quic-core"
@@ -421,13 +457,13 @@ jobs:
           $registered = (ctest --test-dir $build --show-only=json-v1 -R $filter |
             ConvertFrom-Json).tests.name
           if (@($registered).Count -ne $tests.Count -or (Compare-Object $tests $registered)) {
-            throw "Missing or duplicate native S1 registration: $registered"
+            throw "Missing or duplicate native Core registration: $registered"
           }
           ctest --test-dir $build --no-tests=error --output-on-failure -R $filter
       - name: Build Windows native V2 client
         run: ./core/quic-client/run-v2-windows.ps1 -Step BuildClient
       - name: Build and test the C++ QUIC connector through the Windows DLL
-        # #85 S3 (PM 7682624265): the Windows DLL import path and missing-pem run only here.
+        # #85: the Windows DLL import path and missing-pem run only here.
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $core = "$env:RUNNER_TEMP/quic-core"
@@ -458,13 +494,15 @@ jobs:
             'test_cpp_stream_connector_quic_unreliable_disconnected',
             'test_cpp_stream_connector_quic_missing_pem',
             'test_cpp_stream_connector_quic_close_pending',
-            'test_cpp_stream_connector_quic_packet_round_trip')
-          $registered = (ctest --test-dir $build --show-only=json-v1 -R '^test_cpp_stream_connector_quic_' |
+            'test_cpp_stream_connector_quic_packet_round_trip',
+            'test_cpp_stream_connector_udp_fallback_unanswered')
+          $filter = '^test_cpp_stream_connector_(quic|udp_fallback)_'
+          $registered = (ctest --test-dir $build --show-only=json-v1 -R $filter |
             ConvertFrom-Json).tests.name
           if (Compare-Object ($expected | Sort-Object) (@($registered) | Sort-Object)) {
             throw "Unexpected connector QUIC registration: $registered"
           }
-          ctest --test-dir $build --no-tests=error --output-on-failure -R '^test_cpp_stream_connector_quic_'
+          ctest --test-dir $build --no-tests=error --output-on-failure -R $filter
       - name: Run ten native Windows V2 trials with reconnect
         run: |
           ./core/quic-client/run-v2-windows.ps1 -Step NativeInterop `
@@ -473,10 +511,10 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           $controls = @{
-            WrongToken = @('Connect token bytes differ', 'S1 fixture exit code 1\b')
+            WrongToken = @('Connect token bytes differ', 'Core fixture exit code 1\b')
             WrongCA = @('Client event reason 1\b', 'native client exit code 1\b')
             WrongSAN = @('Client event reason 1\b', 'native client exit code 1\b')
-            ReadyTimeout = @('ready file withheld', 'timed out waiting for UDP port', 'Stopped Trial 1 S1 fixture')
+            ReadyTimeout = @('ready file withheld', 'timed out waiting for UDP port', 'Stopped Trial 1 Core fixture')
           }
           foreach ($case in $controls.Keys) {
             $log = & pwsh -NoProfile -File ./core/quic-client/run-v2-windows.ps1 -Step NativeInterop `

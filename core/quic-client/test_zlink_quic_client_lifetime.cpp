@@ -298,7 +298,7 @@ void run_core_listener ()
 {
     core_listener_t listener;
     const auto port = listener.open ();
-    printf ("S1 %u %s\n", port, listener.certificates.ca_cert.c_str ());
+    printf ("Core %u %s\n", port, listener.certificates.ca_cert.c_str ());
     fflush (stdout);
     // The driver closes stdin after its instrumented client process exits.
     pollfd parent = {STDIN_FILENO, POLLIN, 0};

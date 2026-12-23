@@ -217,9 +217,9 @@ V8의 ASan 및 TSan 실행에는 각각 별도 빌드 디렉터리에서 같은 
 
 | V8 클라이언트 항목 | 범위 |
 | --- | --- |
-| 송신 중 닫기 | MsQuic 시험 클라이언트 경로 — 제품 클라이언트(S2) 미시험 |
-| 다른 스레드에서 핸들 해제 | MsQuic 시험 클라이언트 경로 — 제품 클라이언트(S2) 미시험 |
-| 백그라운드 전환 흉내 | MsQuic 시험 클라이언트 경로 — 제품 클라이언트(S2) 미시험. 종료 이후 제출을 멈추고 해제를 다른 스레드로 넘기는 동작을 확인한다. |
+| 송신 중 닫기 | MsQuic 시험 클라이언트 경로 — 제품 클라이언트 미시험 |
+| 다른 스레드에서 핸들 해제 | MsQuic 시험 클라이언트 경로 — 제품 클라이언트 미시험 |
+| 백그라운드 전환 흉내 | MsQuic 시험 클라이언트 경로 — 제품 클라이언트 미시험. 종료 이후 제출을 멈추고 해제를 다른 스레드로 넘기는 동작을 확인한다. |
 
 V9는 두 호스트에서 `--transport quic` 또는 `--transport tls`를 동일하게 지정한다.
 TLS 클라이언트에도 `--cert cert.pem`을 준다. 두 전송에서 같은 `--frame`(기본 16384),
@@ -242,7 +242,7 @@ RCVHWM을 기록한다. 공개 STREAM 모니터에서 RID별 수신 큐 점유�
 - `sample`은 단계·주기별 READY 경로 수와 공개 QUIC 카운터를 기록한다.
   Linux 프로세스 계측 열은 `FDs`, `RSS_KiB`, `VmHWM_KiB`이며,
   Windows에서는 `Handles`, `WorkingSet_KiB`, `PeakWorkingSet_KiB`다.
-  QUIC V9에서 설계 §2.13 제안식 `N × (64 KiB + 64 KiB + 21 KiB)`를 비교 기준으로 둔다.
+  QUIC V9에서 `N × (64 KiB + 64 KiB + 21 KiB)`를 비교 기준으로 둔다.
   서버 설정 예산은 `N × (QUIC 수신 창 + QUIC 수신 창 / 2 + RCVHWM + SNDHWM + 21 KiB)`다.
   수신 창의 절반(128 KiB 창에서 64 KiB)은 MsQuic이 버퍼를 확장할 때 외부 참조가 남아 보류하는 이전 chunk의 예산이다.
   제품 서버의 MsQuic 설정 핸들은 공개되지 않으므로 `quic_receive_window`에 [제품의 128 KiB 상수](../src/runtime/transports/udp/quic_listener.cpp#L28)를 복사했다는 표시를 남긴다.

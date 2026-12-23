@@ -48,7 +48,7 @@ on:
         type: boolean
         default: false
       windows_test_regex:
-        # Flaky closing rule (supervisor guide 5, 2026-11-30): repeat one Windows test under its own CI conditions.
+        # To close a flaky test, repeat one Windows test under its own CI conditions.
         description: Windows only - run just the ctest tests matching this regex instead of the unit and contract labels.
         required: false
         type: string
@@ -137,7 +137,7 @@ jobs:
       # translation units take up to about 5.6 GB each, so the self-hosted value
       # runs a hosted runner out of memory and GitHub loses the runner (#5177).
       # A self-hosted machine also runs other work; its earlyoom killed cc1plus
-      # when the job's -j did not fit the memory left (ws2, 12-11). Cap the
+      # when the job's -j did not fit the memory left. Cap the
       # self-hosted value at one compile per 3 GiB available when the job starts.
       - name: Choose build parallelism for this runner
         shell: bash

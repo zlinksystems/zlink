@@ -133,7 +133,7 @@ public sealed class BoundSessionCloseOrderTests
         yield return ["udp", "wss"];
     }
 
-    // 02-udp-transport.md:87,115: one consumption record per server instance, so a token
+    // One consumption record per server instance, so a token
     // committed on one STREAM node is spent on every node of the same Spot address and key.
     [SkippableTheory]
     [MemberData(nameof(TokenNodePairs))]

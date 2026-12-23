@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Run the staged Android native tests and the S1 V2 suite from Windows."""
+"""Run the staged Android native tests and the V2 suite against Core from Windows."""
 
 import argparse
 from contextlib import ExitStack
@@ -39,11 +39,11 @@ def ready_port(server, path):
             if line.endswith("\n") and port.isdecimal() and 0 < int(port) <= 65535:
                 return int(port)
         time.sleep(0.05)
-    raise RuntimeError("S1 fixture did not publish its UDP port")
+    raise RuntimeError("The Core fixture did not publish its UDP port")
 
 
 def forward_trial(client, listener, upstream, endpoint):
-    # One Android peer and a connected socket for the one S1 listener.
+    # One Android peer and a connected socket for the one Core listener.
     peer = None
     deadline = time.monotonic() + 35
     while client.poll() is None and time.monotonic() < deadline:
@@ -107,8 +107,8 @@ def run_trial(trial, adb, wsl, args, directory, tag, certs, ready, ready_wsl):
             except subprocess.TimeoutExpired as error:
                 server.kill()
                 server.wait(timeout=5)
-                raise RuntimeError("S1 fixture did not exit within 50 seconds; killed its WSL launcher") from error
-    print(f"V2 {trial}/10 client_exit={client_exit} s1_exit={server_exit}", flush=True)
+                raise RuntimeError("The Core fixture did not exit within 50 seconds; killed its WSL launcher") from error
+    print(f"V2 {trial}/10 client_exit={client_exit} server_exit={server_exit}", flush=True)
     if client_exit or server_exit:
         raise RuntimeError(f"V2 trial {trial} failed through the Windows UDP relay at {endpoint}")
 
@@ -124,7 +124,7 @@ def main():
                         help="Windows relay IPv4 as seen from Android (10.0.2.2 for an emulator, LAN IPv4 for USB)")
     parser.add_argument("--relay-port", type=int, default=0, help="Windows UDP port (default: pick a free port)")
     parser.add_argument("--package", required=True, type=Path, help="build-android.sh package directory")
-    parser.add_argument("--distro", required=True, help="WSL distribution running the Linux S1 fixture")
+    parser.add_argument("--distro", required=True, help="WSL distribution running the Linux Core fixture")
     parser.add_argument("--wsl-address", required=True, help="Windows-reachable WSL IPv4 address")
     parser.add_argument("--fixture", required=True, help="Absolute Linux path to test_zlink_quic_v2_server")
     args = parser.parse_args()

@@ -66,7 +66,7 @@ void wire (bool tls)
 
 void shared_record ()
 {
-    // One server instance keeps one consumption record (02-udp-transport.md:87,115): a TLS node
+    // One server instance keeps one consumption record: a TLS node
     // and a WSS node with the same Spot address, key and protocol ID share a pending reservation.
     dispatch_executor_t executor;
     task_completion_source_t<void> reserved;

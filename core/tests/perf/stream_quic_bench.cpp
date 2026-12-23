@@ -90,7 +90,7 @@ constexpr uint64_t udp_receive_io_block_bytes = 1744;
 // The guaranteed bound comes from MsQuic's own limits (connection receive
 // queue max(10, ConnFlowControlWindow >> 10) plus one 53-datagram batch, a
 // 100-datagram processing batch and 45 key-pending datagrams: 325 blocks per
-// connection once the global window matches the listener's, #85 V9 notes);
+// connection once the global window matches the listener's, #85);
 // it is several times larger and would not catch a regression.
 constexpr uint64_t udp_receive_io_blocks_per_connection = 41;
 constexpr uint64_t udp_receive_io_bytes_per_connection =

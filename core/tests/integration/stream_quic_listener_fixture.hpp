@@ -51,6 +51,6 @@ inline zlink_monitor_event_t wait_for_server_event (void *monitor_,
         TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA, result);
         msleep (1);
     } while (clock::now () < end);
-    TEST_FAIL_MESSAGE ("Expected S1 STREAM monitor event");
+    TEST_FAIL_MESSAGE ("Expected Core STREAM monitor event");
     return event;
 }

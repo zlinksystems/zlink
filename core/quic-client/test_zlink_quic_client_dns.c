@@ -17,7 +17,9 @@
     } \
 } while (0)
 
-enum { PROMPT_MS = 200, WAIT_MS = 3000, DEFAULT_TIMEOUT_MS = 30000 };
+/* WAIT_MS only ends a hung test. It stays below the DNS timeout, so a call that needs the
+ * held lookup cannot finish inside it. */
+enum { WAIT_MS = 3000, DEFAULT_TIMEOUT_MS = 30000 };
 static const char blocked_host[] = "blocked.invalid";
 static quic_platform_mutex lock = QUIC_PLATFORM_MUTEX_INITIALIZER;
 static quic_platform_cond changed = QUIC_PLATFORM_COND_INITIALIZER;
@@ -177,16 +179,15 @@ static void destroy_during_lookup(void)
     CHECK(wait_flag(&lookups[0].entered, WAIT_MS));
     quic_platform_thread thread;
     CHECK(quic_platform_thread_create(&thread, destroy, &client));
-    const bool prompt = wait_flag(&destroyed, PROMPT_MS);
-    if (prompt) {
+    const bool returned_before_release = wait_flag(&destroyed, WAIT_MS);
+    if (returned_before_release) {
         CHECK(client == NULL);
         zlink_quic_event event;
         CHECK(zlink_quic_client_poll(stale, &event, 1) == (size_t)-1 && errno == EFAULT);
     }
     release_lookup(0, true);
     quic_platform_thread_join(thread);
-    fprintf(stderr, "destroy returned within %d ms with DNS held=%d\n", PROMPT_MS, prompt);
-    CHECK(prompt);
+    CHECK(returned_before_release);
     wait_for_lookup_cleanup(1);
     CHECK(atomic_load(&udp_opens) == 0);
 #ifdef _WIN32
@@ -224,8 +225,8 @@ static void close_during_lookup(void)
     CHECK(wait_flag(&lookups[0].entered, WAIT_MS));
     CHECK(zlink_quic_client_close(client) == 0);
     zlink_quic_event events[2];
-    size_t count = wait_events(client, events, PROMPT_MS);
-    fprintf(stderr, "events within %d ms with DNS held=%zu\n", PROMPT_MS, count);
+    const size_t count = wait_events(client, events, WAIT_MS);
+    fprintf(stderr, "events before releasing DNS=%zu\n", count);
     release_lookup(0, false);
     if (count == 0) {
         const size_t late = wait_events(client, events, WAIT_MS);

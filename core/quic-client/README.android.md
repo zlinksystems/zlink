@@ -25,10 +25,10 @@ The build checks that every LOAD segment in the library and native test
 executables has at least 16 KiB alignment. It runs the shared C ABI symbol
 check on the library. Applications supply a PEM CA file.
 
-Build the Linux S1 fixture from the same checkout:
+Build the Linux Core fixture from the same checkout:
 
 ```sh
-bash core/quic-client/build-v2-s1.sh "$PWD" /path/to/s1 /path/to/linux-openssl
+bash core/quic-client/build-v2-server.sh "$PWD" /path/to/server /path/to/linux-openssl
 ```
 
 ## Windows host and 16 KiB emulator
@@ -50,7 +50,7 @@ The harness selects the package ABI from ADB, checks the kernel page size,
 and checks the CTest list against the build's test count before staging the
 tests. It runs the native tests and ten V2 trials and reports native exit
 status and tagged logcat output. Both device types use the same Windows
-UDP relay to reach the S1 listener in WSL. The emulator reaches the relay
+UDP relay to reach the Core listener in WSL. The emulator reaches the relay
 on the host loopback through `10.0.2.2`.
 
 ## USB arm64-v8a device with a 4 KiB kernel

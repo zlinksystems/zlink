@@ -188,7 +188,7 @@ if(WIN32)
 endif()
 
 if(WIN32 OR ANDROID)
-  # The remote S1 fixture and its port are managed by the V2 runner.
+  # The remote Core fixture and its port are managed by the V2 runner.
   set(unity_dir "${CMAKE_CURRENT_SOURCE_DIR}/../external/unity")
   add_executable(test_zlink_quic_v2_client test_zlink_quic_v2_client.c "${unity_dir}/unity.c")
   target_include_directories(test_zlink_quic_v2_client PRIVATE "${unity_dir}")

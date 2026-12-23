@@ -1184,8 +1184,8 @@ jobs:
         run: |
           bash scripts/dev/release-check.sh --write core "${{ needs.read-versions.outputs.libzlink_version }}"
 
-      # Repository settings do not let Actions open pull requests, and no App secret is kept for it
-      # (PM decision, 12-14). The job pushes the branch and leaves the PR to the release bot.
+      # Repository settings do not let Actions open pull requests, and no App secret is kept for it.
+      # The job pushes the branch and leaves the PR to the release bot.
       - name: Push the recipe branch for a PR to main
         env:
           VERSION: ${{ needs.read-versions.outputs.libzlink_version }}

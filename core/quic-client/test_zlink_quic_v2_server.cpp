@@ -109,7 +109,7 @@ void test_cross_platform_v2 ()
     const char *port = std::strrchr (endpoint, ':');
     TEST_ASSERT_NOT_NULL (port);
     TEST_ASSERT_GREATER_THAN_INT (0, std::atoi (port + 1));
-    std::printf ("S1 listening on %s (trial %u)\n", endpoint, trial);
+    std::printf ("Core listening on %s (trial %u)\n", endpoint, trial);
 
     publish_ready_port (ready_path, port + 1);
     exchange_with_client ();

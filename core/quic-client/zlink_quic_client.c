@@ -1640,7 +1640,7 @@ int zlink_quic_client_wait(zlink_quic_client *client, uint32_t timeout_ms)
     quic_platform_mutex_lock(&state->mutex);
     int error = 0;
     /* An overlapping call fails with EBUSY and leaves the wait state alone:
-     * the restored budget belongs to the waiter (§5.1 (5)). */
+     * the restored budget belongs to the waiter. */
     const bool overlapped = state->event_waiting;
     if (overlapped) {
         error = EBUSY;

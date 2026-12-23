@@ -332,7 +332,7 @@ add_subdirectory(core)
 add_subdirectory(e2e-client)
 
 set(ZLINK_STREAM_CONNECTOR_QUIC_TEST_CORE_LIBRARY "" CACHE FILEPATH
-  "S1 Core library for the standalone connector QUIC tests")
+  "Core library for the standalone connector QUIC tests")
 if(ZLINK_STREAM_CONNECTOR_WITH_QUIC AND
     ((TARGET zlink::cpp AND ZLINK_FRAMEWORK_CPP_BUILD_TESTS) OR
      ZLINK_STREAM_CONNECTOR_QUIC_TEST_CORE_LIBRARY))

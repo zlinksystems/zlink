@@ -26,4 +26,4 @@ cmake -S "$source_dir/core" -B "$build_dir/core" -G Ninja -DCMAKE_BUILD_TYPE=Rel
   -DBUILD_BENCHMARKS=OFF -DWITH_DOCS=OFF \
   -DZLINK_WITH_QUIC_SERVER=ON -DZLINK_QUIC_OPENSSL_ROOT="$openssl_prefix"
 cmake --build "$build_dir/core" --parallel 4 --target test_zlink_quic_v2_server
-echo "WSL S1 fixture configure/build: $((SECONDS - start)) s"
+echo "WSL Core fixture configure/build: $((SECONDS - start)) s"

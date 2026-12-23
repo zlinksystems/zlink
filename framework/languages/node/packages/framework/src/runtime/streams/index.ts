@@ -301,7 +301,7 @@ export class ZLinkStreamRuntimeManager {
           });
     const streamAdapter = this.options.backendAdapterFactory.createStreamAdapter();
     const monitoringAdapter = this.options.backendAdapterFactory.createMonitoringAdapter();
-    // One connect token consumption record per server instance (02-udp-transport.md:87,115):
+    // One connect token consumption record per server instance:
     // nodes with the same Spot address, key and protocol share it.
     const connectTokenRecords = new Map<string, ConnectTokenRecord>();
     for (const [nodeName, streamNode] of streamNodes) {

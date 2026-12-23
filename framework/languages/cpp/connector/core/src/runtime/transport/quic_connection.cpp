@@ -466,7 +466,7 @@ std::optional<int> quic_disconnect_reason (const boost::system::error_code &erro
 quic_failure_t classify_quic_failure (int reason) noexcept
 {
     const auto &mapping = reason_for (reason);
-    // UDP draft §7(2). The connect attempt retains this classification for S4.
+    // These four failures never start a secure fallback.
     const bool eligible = reason != ZLINK_QUIC_CERT_VERIFY_FAILED
                           && reason != ZLINK_QUIC_ALPN_MISMATCH && reason != ZLINK_QUIC_NO_DATAGRAM
                           && reason != ZLINK_QUIC_REFUSED;

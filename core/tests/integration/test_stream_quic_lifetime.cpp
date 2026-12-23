@@ -716,8 +716,8 @@ void test_exit_without_context_term ()
     TEST_ASSERT_EQUAL_INT (0, run_test_child (exit_child_arg, handshake_ivl));
 }
 
-// The 128 KiB receive window is the #85 supervisor decision (design v3 §2.13,
-// issue #85 body of 12-11), not a spec number: the window must hold at least
+// The 128 KiB receive window was chosen in #85 and is not a spec number: the
+// window must hold at least
 // two maximum frames of 65,536 B. The zero bytes below decode as empty PACKET
 // frames (header_size 0, body_size 0 are valid, 08-stream.ko.md:254-255), so
 // the server keeps the connection and only flow control is under test.

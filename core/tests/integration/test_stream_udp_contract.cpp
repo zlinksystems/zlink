@@ -136,7 +136,7 @@ void test_disabled_udp_send ()
     test_context_socket_close_zero_linger (stream);
 }
 
-//  #85 S6: the 0.36.0 UDP options were removed from the public enum. Their
+//  #85: the 0.36.0 UDP options were removed from the public enum. Their
 //  former numbers are unknown STREAM options in every build: set and get fail
 //  with INVALID_ARGUMENT even when errno was 0 before the call.
 void test_removed_udp_options ()

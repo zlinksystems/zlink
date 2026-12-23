@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('OpenSSL', 'BuildClient', 'CTest', 'InstallWsl', 'BuildS1', 'Interop', 'NativeInterop')]
+    [ValidateSet('OpenSSL', 'BuildClient', 'CTest', 'InstallWsl', 'BuildServer', 'Interop', 'NativeInterop')]
     [string] $Step,
     [string] $WindowsOpenSSL = $env:QUIC_OPENSSL_PREFIX,
     [string] $ClientBuildDir = (Join-Path $env:RUNNER_TEMP 'quic-v2-client'),
@@ -120,7 +120,7 @@ function Invoke-Trial([int] $Trial, [string] $Address, [string] $RunDir,
     $failure = $null
     try {
         $serverTimer = [Diagnostics.Stopwatch]::StartNew()
-        $server = Start-V2Child $executable $serverArgs "Trial $Trial S1 fixture"
+        $server = Start-V2Child $executable $serverArgs "Trial $Trial Core fixture"
         if ($InteropCase -eq 'ReadyTimeout') {
             $null = Wait-V2Port $server $publish 15000
             $port = Wait-V2Port $server $ready 3000 $publish
@@ -162,7 +162,7 @@ function Invoke-Trial([int] $Trial, [string] $Address, [string] $RunDir,
             }
         }
         if ($server) {
-            Invoke-Cleanup "Trial $Trial S1 fixture cleanup" ([ref] $failure) {
+            Invoke-Cleanup "Trial $Trial Core fixture cleanup" ([ref] $failure) {
                 Close-V2Child $server (!$Native)
             }
         }
@@ -229,14 +229,14 @@ try {
             wsl.exe --install -d $distro --no-launch --web-download
             wsl.exe @wsl uname -a
         }
-        BuildS1 {
+        BuildServer {
             $source = ConvertTo-WslPath $repo
             $buildArgs = @($source, $WslBuildDir)
             if ($WslOpenSSL) { $buildArgs += $WslOpenSSL }
             $guestEnv = @("QUIC_OPENSSL_VERSION=$env:QUIC_OPENSSL_VERSION",
                           "QUIC_OPENSSL_SHA256=$env:QUIC_OPENSSL_SHA256",
                           "QUIC_OPENSSL_URL=$env:QUIC_OPENSSL_URL")
-            wsl.exe @wsl env @guestEnv bash "$source/core/quic-client/build-v2-s1.sh" @buildArgs
+            wsl.exe @wsl env @guestEnv bash "$source/core/quic-client/build-v2-server.sh" @buildArgs
         }
         { $_ -in @('Interop', 'NativeInterop') } {
             $native = $_ -eq 'NativeInterop'

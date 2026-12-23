@@ -647,7 +647,7 @@ static void test_send_budget_before_wait(void)
 
 /* An overlapping wait that fails with EBUSY between the ACK's wake and the
  * waiter's predicate check must not consume the restored budget; otherwise
- * the waiter sleeps to its deadline (PM review #278). */
+ * the waiter sleeps to its deadline. */
 static void test_overlapped_wait_keeps_send_budget(void)
 {
     zlink_quic_client *client = zlink_quic_client_create(&valid);
@@ -953,7 +953,7 @@ static void test_unreliable_receive(void)
 
 static void test_unreliable_receive_queue_full(void)
 {
-    /* §5.1 (8): the 4,096-slot unreliable event queue drops and counts the
+    /* The 4,096-slot unreliable event queue drops and counts the
      * next DATAGRAM while the app has not polled. */
     zlink_quic_client *client = zlink_quic_client_create(&valid);
     CHECK(client);

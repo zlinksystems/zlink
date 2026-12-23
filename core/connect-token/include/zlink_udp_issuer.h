@@ -26,7 +26,7 @@ extern "C" {
 #define ZLINK_UDP_TOKEN_KEY_BYTES 32
 #define ZLINK_UDP_TOKEN_USER_DATA_MAX_BYTES 256
 #define ZLINK_UDP_TOKEN_SERVERS_MAX 1
-/* Fixed maximum token lifetime (docs 02-udp-transport.md:101,112). */
+/* Fixed maximum token lifetime. */
 #define ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS 60
 
 enum zlink_udp_issue_result_code {
