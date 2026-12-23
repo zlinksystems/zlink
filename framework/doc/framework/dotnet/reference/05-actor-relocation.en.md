@@ -109,9 +109,8 @@ a `CancellationToken`.
 `null` if there is no current User Spot membership. `DestroyAsync` returns `false` if that
 incarnation does not exist, completes with `InvalidOperation` if the generation differs, and
 `Unavailable` while a pre-commit seal is in progress.
-When an Entry Spot callback, handler, or timer destroys an Actor in that Entry Spot, or an Actor destroys itself in its
-own handler, `DestroyAsync` returns once the Actor is recorded as being destroyed. Anywhere else, it returns when the
-cleanup is done ([Actor model §6.8](../../common/spec/server/03-spot-actor/04-actor-model.en.md#68-termination-and-destroy)).
+Wherever you call it, `DestroyAsync` returns once the Actor is recorded as being destroyed and does not wait for the remaining
+cleanup ([Actor model §6.8](../../common/spec/server/03-spot-actor/04-actor-model.en.md#68-termination-and-destroy)).
 
 **When to use it.** Use it when a point-in-time existence·membership check or an explicit
 termination is needed.

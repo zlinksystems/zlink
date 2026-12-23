@@ -306,6 +306,10 @@ void test_two_thread_park_wake_never_loses_a_slot ()
 }
 } // namespace
 
+// MSVC has no weak symbols, so Unity does not provide these there.
+void setUp () {}
+void tearDown () {}
+
 int main ()
 {
     setup_test_environment ();

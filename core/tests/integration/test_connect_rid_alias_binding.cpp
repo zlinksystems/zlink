@@ -82,7 +82,7 @@ void alias_survives_reconnect_directed_route ()
       zlink_set_option (client, ZLINK_OPT_SNDTIMEO, &sndtimeo, sizeof (sndtimeo)));
 
     char endpoint[MAX_SOCKET_STRING];
-    test_bind (server, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
+    test_bind_own_port (server, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
 
     TEST_ASSERT_SUCCESS_ERRNO (zlink_set_router_option (
       client, ZLINK_ROUTER_OPT_CONNECT_ROUTING_ID, "ALIAS1", 6));

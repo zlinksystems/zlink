@@ -528,6 +528,13 @@ void test_context_socket_mark_closed (void *socket_);
 // transport URI.
 void test_bind (void *socket_, const char *bind_address_, char *my_endpoint_, size_t len_);
 
+// Like test_bind, for a test that releases the port and binds it again, or that
+// connects to it while nobody listens. A released port that the system picked can
+// go to another test meanwhile, so this one replaces the wildcard port of
+// bind_address_ ("tcp://127.0.0.1:*") with a port below the range that systems pick
+// from, and every test process has its own ports there.
+void test_bind_own_port (void *socket_, const char *bind_address_, char *my_endpoint_, size_t len_);
+
 // Binds to a tcp endpoint using the ipv4 or ipv6 loopback wildcard address.
 void bind_loopback (void *socket_, int ipv6_, char *my_endpoint_, size_t len_);
 
