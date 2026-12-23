@@ -14,6 +14,12 @@ import java.time.Instant;
 
 /** Records events in the test JVM so worker termination cannot synthesize an end event. */
 public final class TestEventsListener implements TestExecutionListener {
+    // A test task can run in several JVMs; each has its own file.
+    private static final Path EVENTS =
+            Path.of(
+                    System.getProperty("zlink.test.events.dir"),
+                    "worker-" + System.getProperty("org.gradle.test.worker") + ".log");
+
     @Override
     public void executionStarted(TestIdentifier test) {
         record("STARTED", test, "");
@@ -43,7 +49,7 @@ public final class TestEventsListener implements TestExecutionListener {
                         + "\n";
         try {
             Files.write(
-                    Path.of(System.getProperty("zlink.test.events.file")),
+                    EVENTS,
                     line.getBytes(StandardCharsets.UTF_8),
                     StandardOpenOption.CREATE,
                     StandardOpenOption.APPEND);
