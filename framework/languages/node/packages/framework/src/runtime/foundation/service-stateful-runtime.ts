@@ -301,6 +301,8 @@ export interface ServiceCanonicalActorJoinCandidate {
 export interface ServiceSessionOwnerToken {
   readonly ownerId: string;
   readonly leaseGeneration: bigint;
+  /** Local only: the lease this host held right before, while the current one is valid (§5). */
+  readonly previousLeaseGeneration?: bigint;
 }
 
 /** The descriptor source of the Session owner identity (§4). */
@@ -316,16 +318,16 @@ export interface ServiceSessionOwnerDescriptors {
 }
 
 /** The four values of one Session owner identity (§4). */
-export interface ServiceSessionOwnerIdentity {
+export interface ServiceSessionOwnerIdentity extends ServiceSessionOwnerToken {
   readonly nodeRid: string;
   readonly nodeGeneration: bigint;
-  readonly ownerId: string;
-  readonly leaseGeneration: bigint;
 }
 
 /**
  * The receiving Session owner compares the identity carried by command 42,
- * 51 or 54 with its current values exactly (§4).
+ * 51 or 54 with its current values exactly (§4). The Actor owner learns a
+ * replaced lease only from its next discovery, so the lease this lifecycle
+ * held right before the current one names the same owner too (§5).
  */
 export function sessionOwnerFenceMatches(
   local: ServiceSessionOwnerIdentity,
@@ -341,7 +343,8 @@ export function sessionOwnerFenceMatches(
     routingIdsEqual(fence.sessionOwnerNodeRid, local.nodeRid) &&
     fence.sessionOwnerNodeGeneration === local.nodeGeneration &&
     fence.sessionOwnerId === local.ownerId &&
-    fence.sessionOwnerLeaseGeneration === local.leaseGeneration
+    (fence.sessionOwnerLeaseGeneration === local.leaseGeneration ||
+      fence.sessionOwnerLeaseGeneration === local.previousLeaseGeneration)
   );
 }
 
@@ -670,12 +673,7 @@ export class ServiceStatefulRuntime {
     const token = this.sessionOwnerDescriptors?.local();
     return token === undefined
       ? undefined
-      : {
-          nodeRid: this.nodeRid,
-          nodeGeneration: this.nodeGeneration,
-          ownerId: token.ownerId,
-          leaseGeneration: token.leaseGeneration
-        };
+      : { nodeRid: this.nodeRid, nodeGeneration: this.nodeGeneration, ...token };
   }
 
   /**
@@ -2463,6 +2461,8 @@ export class ServiceStatefulRuntime {
   }
 
   sessionBindings(sessionRid: string): readonly ServiceStreamSessionBinding[] {
+    // This host owns these Sessions: their lease is its current one, not the one at bind (§5).
+    const currentLease = this.sessionOwnerDescriptors?.local()?.leaseGeneration;
     return [...this.sessionDeliveries.values()]
       .map((value) => value.binding)
       .filter((binding) => routingIdsEqual(binding.sessionRid, sessionRid))
@@ -2472,7 +2472,7 @@ export class ServiceStatefulRuntime {
           ...binding,
           sessionOwnerNodeGeneration: owner.nodeGeneration,
           sessionOwnerId: owner.ownerId,
-          sessionOwnerLeaseGeneration: owner.leaseGeneration
+          sessionOwnerLeaseGeneration: currentLease ?? owner.leaseGeneration
         };
       });
   }
@@ -6890,7 +6890,7 @@ function sessionDeliveryKey(
   );
 }
 
-/** Matches the binding only. sessionOwnerFenceMatches fences the lease against the current token. */
+/** Matches the binding only. sessionOwnerFenceMatches fences the lease. */
 function exactRetiredDelivery(
   binding: ServiceSessionBinding,
   retired: ServiceRetiredBoundSessionRouteFence

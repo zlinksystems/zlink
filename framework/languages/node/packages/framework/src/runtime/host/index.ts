@@ -919,6 +919,8 @@ export class ZLinkFrameworkRuntimeHost
       locationStore: () => this.locationOwner.currentStores?.locationStore,
       shutdownSignal: () => this.executionState?.abortController.signal,
       currentOwner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
+      previousOwnerLeaseGeneration: () =>
+        this.locationOwner.currentRuntime?.previousOwnerLeaseGeneration,
       liveDescriptors: (meshName, signal) =>
         this.locationOwner.currentRuntime?.listLiveMeshNodes(meshName, signal) ??
         Promise.resolve([]),

@@ -2602,10 +2602,13 @@ async function retainedHosts(t, fencingMarginMs = 1) {
         storeAdvanceMs += 36_500;
         await renewLeases(otherHosts);
       }
+      // An expired lease vouches for no earlier one.
+      assert.equal(runtime.previousOwnerLeaseGeneration, undefined);
       await this.renew(node);
       const token = runtime.currentOwnerToken;
       assert.equal(token.ownerId, ownerId);
       assert.ok(token.leaseGeneration > leaseGeneration);
+      assert.equal(runtime.previousOwnerLeaseGeneration, leaseGeneration);
       if (others.length !== 0) {
         // The others dropped this host when its lease expired. They find it again.
         for (const host of [node, ...others]) await this.poll(host);
@@ -2792,32 +2795,39 @@ test(
 );
 
 for (const sessionHost of ['node', 'gateway'])
-  for (const action of ['closes', 'moves with']) {
-    const name = `an Actor ${action} its Session on ${sessionHost}`;
-    test(`recovery with a replaced token: ${name}`, { timeout: 15_000 }, async (t) => {
-      const hosts = await retainedHosts(t, REPLACED_TOKEN_MARGIN_MS);
-      const node = await hosts.start('node', { sessions: sessionHost === 'node' });
-      await hosts.populate(node, 'entry');
-      const others = [];
-      if (sessionHost !== 'node') others.push(await hosts.start(sessionHost, { sessions: true }));
-      if (action !== 'closes') others.push(await hosts.start('target'));
-      if (others.length !== 0) await hosts.connect(node, ...others);
-      const owner = sessionHost === 'node' ? node : others[0];
-      const { closed } = await hosts.bindSession(owner, 'entry');
-      await hosts.replaceToken(owner, {
-        others: [node, ...others].filter((host) => host !== owner)
+  for (const action of ['closes', 'moves with'])
+    for (const discovered of [false, true]) {
+      const when = discovered ? 'after two tokens and a discovery' : 'before discovery';
+      const name = `an Actor ${action} its Session on ${sessionHost} ${when}`;
+      test(`recovery with a replaced token: ${name}`, { timeout: 15_000 }, async (t) => {
+        const hosts = await retainedHosts(t, REPLACED_TOKEN_MARGIN_MS);
+        const node = await hosts.start('node', { sessions: sessionHost === 'node' });
+        await hosts.populate(node, 'entry');
+        const others = [];
+        if (sessionHost !== 'node') others.push(await hosts.start(sessionHost, { sessions: true }));
+        if (action !== 'closes') others.push(await hosts.start('target'));
+        if (others.length !== 0) await hosts.connect(node, ...others);
+        const owner = sessionHost === 'node' ? node : others[0];
+        const { closed } = await hosts.bindSession(owner, 'entry');
+        const replace = () =>
+          hosts.replaceToken(owner, {
+            others: [node, ...others].filter((host) => host !== owner)
+          });
+        // Until its scheduled discovery the Actor owner sends the lease of the bind. The Session owner
+        // accepts it right after one replacement; after two, only the discovered lease is accepted.
+        if (!discovered) t.mock.method(hosts.stateful(node), 'refreshSessionOwnerLeases', () => {});
+        await replace();
+        if (discovered) await replace();
+        await hosts.poll(node);
+        if (action === 'closes') {
+          await hosts.dropSession(node, 'entry');
+          await closed;
+        } else {
+          await hosts.createRoom(others.at(-1), 'remote', 'Remote');
+          await hosts.join(node, 'entry', 'remote');
+        }
       });
-      // The Actor owner takes the new Session fence from its scheduled discovery.
-      await hosts.poll(node);
-      if (action === 'closes') {
-        await hosts.dropSession(node, 'entry');
-        await closed;
-        return;
-      }
-      await hosts.createRoom(others.at(-1), 'remote', 'Remote');
-      await hosts.join(node, 'entry', 'remote');
-    });
-  }
+    }
 
 for (const release of ['answered', 'unanswered']) {
   const name = `recovery replaces an expired token after a relocation whose ${release} release was stored`;

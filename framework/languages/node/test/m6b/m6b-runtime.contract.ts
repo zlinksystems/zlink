@@ -5641,26 +5641,55 @@ test('a Node Actor owner stores the Session owner descriptor identity at bind an
     );
     assert.equal(closed, 1);
 
-    // §5: the Session owner replaced its token. Its fence stays exact, so the Actor owner first
-    // takes the new lease from the live descriptor of that owner.
-    tokens.set('session-node', { ownerId: 'session-host-7f3a', leaseGeneration: 8n });
+    // §5: the Session owner replaces its token. The Actor owner still sends the lease of the bind
+    // until its next discovery, and the Session owner accepts it as the one it held right before.
+    const replaceSessionToken = (leaseGeneration: bigint): void => {
+      const { ownerId, leaseGeneration: previousLeaseGeneration } = tokens.get('session-node')!;
+      tokens.set('session-node', { ownerId, leaseGeneration, previousLeaseGeneration });
+    };
     const closeBound = async () =>
       (await actorRuntime.closeBoundSession(actor, actorBinding.bindingGeneration, 1_000).promise)
         .terminalResult;
+    replaceSessionToken(8n);
+    assert.equal(await closeBound(), RequestResult.Ok);
+    assert.equal(closed, 2);
+    // The Session owner's own binding reports its current lease.
+    assert.equal(sessionRuntime.sessionBindings('session-a')[0]?.sessionOwnerLeaseGeneration, 8n);
+
+    // After a second replacement that lease is two tokens old: commands 54 and 51 are refused.
+    replaceSessionToken(11n);
     assert.notEqual(await closeBound(), RequestResult.Ok);
-    assert.equal(closed, 1);
+    assert.equal(closed, 2);
+    await ingresses.get('session-node')!({
+      command: M6bServiceWireCommand.boundSessionReplaced,
+      sourceRoutingId: 'actor-node',
+      parts: [
+        encodeBoundSessionReplacedHeader(actorRoute, {
+          sessionOwnerNodeRid: 'session-node',
+          sessionOwnerNodeGeneration: 5n,
+          sessionOwnerId: 'session-host-7f3a',
+          sessionOwnerLeaseGeneration: 6n,
+          sessionRid: 'session-a',
+          retiredBindingGeneration: actorBinding.bindingGeneration
+        })
+      ]
+    });
+    assert.deepEqual(replaced, []);
+    // So the Actor owner must take the new lease from the live descriptor of that owner.
     actorRuntime.refreshSessionOwnerLeases([
       {
         rid: 'session-node' as never,
         lifecycleGeneration: 5n,
         ownerId: 'session-host-7f3a',
-        leaseGeneration: 8n
+        leaseGeneration: 11n
       }
     ]);
     assert.equal(await closeBound(), RequestResult.Ok);
-    assert.equal(closed, 2);
+    assert.equal(closed, 3);
 
-    // Command 51 to the retired Session owner echoes the same stored identity.
+    // Command 51 to the retired Session owner echoes the same stored identity, which is accepted
+    // right after another replacement too.
+    replaceSessionToken(13n);
     const rebound = await nextSessionRuntime.bindSession(
       'session-b',
       actor,
@@ -5671,7 +5700,7 @@ test('a Node Actor owner stores the Session owner descriptor identity at bind an
     for (let turn = 0; turn < 10 && replaced.length === 0; turn += 1) {
       await new Promise((resolve) => setImmediate(resolve));
     }
-    assert.deepEqual(replaced, [{ ownerId: 'session-host-7f3a', lease: 8n }]);
+    assert.deepEqual(replaced, [{ ownerId: 'session-host-7f3a', lease: 11n }]);
   } finally {
     nextSessionRuntime.close();
     sessionRuntime.close();

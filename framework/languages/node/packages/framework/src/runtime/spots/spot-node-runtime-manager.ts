@@ -333,7 +333,13 @@ export class ZLinkSpotNodeRuntimeManager {
       // host's own descriptor or from a peer descriptor that passed the
       // Location runtime §4.1 owner lease check.
       node.setSessionOwnerDescriptors?.({
-        local: () => this.locationAutoConnect?.runtime.currentOwnerToken,
+        local: () => {
+          const runtime = this.locationAutoConnect?.runtime;
+          const token = runtime?.currentOwnerToken;
+          return token === undefined
+            ? undefined
+            : { ...token, previousLeaseGeneration: runtime?.previousOwnerLeaseGeneration };
+        },
         peer: async (peerRid, peerGeneration) => {
           const location = this.locationAutoConnect;
           if (location === undefined) return undefined;
