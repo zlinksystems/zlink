@@ -174,7 +174,17 @@ export class ZLinkAggregateInventoryStore {
   constructor(
     private readonly provider: ZLinkLocationStore,
     private readonly localAggregateState?: (fence: ZLinkAggregateFence) => string | undefined,
-    private readonly deleteLocalAggregate?: (fence: ZLinkAggregateFence) => void
+    private readonly deleteLocalAggregate?: (fence: ZLinkAggregateFence) => void,
+    /**
+     * Clears the markers of a terminal aggregate. False means that a marker can remain.
+     * `entries` is absent after a partial deletion.
+     */
+    private readonly clearMarkers?: (
+      fence: ZLinkAggregateFence,
+      committedRecord: Uint8Array | undefined,
+      entries: readonly InventoryEntry[] | undefined,
+      signal?: AbortSignal
+    ) => Promise<boolean>
   ) {}
 
   async deleteIfAggregateMissing(fence: ZLinkAggregateFence, signal?: AbortSignal): Promise<void> {
@@ -234,6 +244,7 @@ export class ZLinkAggregateInventoryStore {
     }
 
     const root = rows.get(inventoryRootKey.value);
+    let entries: readonly InventoryEntry[] | undefined;
     if (state !== undefined && (root !== undefined || claimed)) {
       try {
         if (root === undefined) throw missingInventoryValue(fence, inventoryRootKey);
@@ -242,7 +253,7 @@ export class ZLinkAggregateInventoryStore {
         }
         // Validate the exact versions that the conditional deletes will use.
         let validatedRecords = 0;
-        const entries = await this.readInventory(
+        entries = await this.readInventory(
           fence,
           async (key) => {
             signal?.throwIfAborted();
@@ -279,6 +290,18 @@ export class ZLinkAggregateInventoryStore {
       }
     }
     if (claimed) return;
+    // A marker is unreadable without its aggregate record and, once committed, its inventory.
+    if (
+      terminalCleanupState !== undefined &&
+      recordRead?.kind === 'found' &&
+      (await this.clearMarkers?.(
+        fence,
+        terminalCleanupState === 'committed' ? recordRead.value.bytes : undefined,
+        entries,
+        signal
+      )) === false
+    )
+      return;
 
     rows.delete(inventoryRootKey.value);
     const children = [...rows.values()];

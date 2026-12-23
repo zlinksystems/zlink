@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
+import systems.zlink.contracts.eventing.MonitorEventFlags;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.eventing.PollEventFlags;
 import systems.zlink.contracts.eventing.PollEvents;
@@ -97,7 +98,7 @@ class ZLinkClientServerProtocolTest {
                             Optional.of(syntheticRid),
                             "tcp://127.0.0.1:9000",
                             "tcp://127.0.0.1:50001",
-                            0,
+                            MonitorEventFlags.CONNECTION_READY_EDGE.mask(),
                             0L,
                             10L));
             assertEquals("tcp://127.0.0.1:50001", serverState.senderAddress(syntheticRid));
@@ -107,7 +108,7 @@ class ZLinkClientServerProtocolTest {
                             Optional.of(syntheticRid),
                             "tcp://127.0.0.1:9000",
                             "tcp://127.0.0.1:50002",
-                            0,
+                            MonitorEventFlags.CONNECTION_READY_EDGE.mask(),
                             0L,
                             11L));
             assertEquals("tcp://127.0.0.1:50002", serverState.senderAddress(syntheticRid));
