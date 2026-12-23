@@ -80,6 +80,7 @@ export {
 } from './runtime/channels/handler-filter-scope';
 export {
   registerHandlerInstanceScopeFactory as registerIntegrationHandlerInstanceScopeFactory,
+  handlerInstanceCleanup as integrationHandlerCleanup,
   disposeOwnedInstance as disposeIntegrationHandler,
   disposeOwnedInstances as disposeIntegrationHandlers
 } from './runtime/handlers/handler-instance-scope';

@@ -82,13 +82,13 @@ test('Nest startup rejects a missing required dependency from metadata', async (
   Reflect.defineMetadata('design:paramtypes', [Dependency], RequiredSpot);
   const context = await metadataContext([]);
   try {
-    assert.throws(() =>
-      createRuntimeHost(
-        registration(RequiredSpot),
-        context.get(ModuleRef),
-        context.get(DiscoveryService)
-      )
+    const runtime = createRuntimeHost(
+      registration(RequiredSpot),
+      context.get(ModuleRef),
+      context.get(DiscoveryService)
     );
+    await assert.rejects(runtime.onModuleInit());
+    await runtime.shutdown();
   } finally {
     await context.close();
   }
