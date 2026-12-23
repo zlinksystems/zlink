@@ -141,8 +141,6 @@ self-check와 정리를 모두 담당한다 — Redis를 미리 실행할 필요
 
 ## 검증
 
-examples-smoke는 이 블록을 그대로 실행한다.
-
 각 runner는 성공하면 표준 출력 마지막 줄에 `PASS <Sample>`을 기록하고 종료 코드 `0`으로 끝난다.
 
 ```
