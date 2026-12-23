@@ -7,7 +7,7 @@
 #include "../support/stateful_ingress_fixture.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "../support/m6b_cases.hpp"
-#include "../support/m6b_host_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/m6b_task.hpp"
 #include "../support/m6b_mesh_fixture.hpp"
 #include "../support/m6b_stateful_fixture.hpp"

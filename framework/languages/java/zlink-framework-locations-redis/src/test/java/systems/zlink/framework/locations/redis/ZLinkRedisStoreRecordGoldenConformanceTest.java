@@ -73,9 +73,7 @@ import java.util.concurrent.CompletionException;
 
 /**
  * Drives the PRODUCTION Redis write/read path (not a from-scratch decoder) against {@code
- * golden/store-record-v1.json} (checklist C-4, item 5). This complements {@code
- * ZLinkStoreRecordGoldenTest} in zlink-framework-core, which verifies the fixture bytes are
- * internally self-consistent but never touches a real store implementation.
+ * golden/store-record-v1.json} (checklist C-4, item 5).
  *
  * <p>Version and expiresAtMs are runtime-generated (a random version token, a wall-clock expiry) so
  * the full record cannot be byte-pinned against the fixture's synthetic values the way the

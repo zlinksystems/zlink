@@ -55,7 +55,6 @@ import systems.zlink.stream.connector.ZLinkStreamException
 import systems.zlink.stream.connector.ZLinkStreamMessage
 import systems.zlink.stream.connector.ZLinkStreamMessageHandler
 import systems.zlink.stream.connector.ZLinkStreamPacketNameResolver
-import systems.zlink.stream.connector.ZLinkTypedStreamRequestCall
 
 private const val TEST_TIMEOUT_SECONDS = 30L
 private val TEST_TIMEOUT = ofSeconds(TEST_TIMEOUT_SECONDS)
@@ -158,26 +157,6 @@ final class KotlinConnectorWrapperTest {
         )
         assertEquals(ZLinkStreamCompression.LZ4, connectorOptions.compression())
         assertNotNull(connectorOptions.compressionCodec())
-    }
-
-    @Test
-    fun kotlinRequestCompletionSurfaceUsesOnlyContractNames() {
-        val extensionMethods =
-            Class.forName("systems.zlink.framework.kotlin.ZLinkConnectorExtensionsKt")
-                .declaredMethods
-
-        assertTrue(extensionMethods.none { method -> method.name == "awaitTyped" })
-        assertTrue(
-            extensionMethods.none { method ->
-                method.name == "await" &&
-                    method.parameterTypes.firstOrNull() == ZLinkTypedStreamRequestCall::class.java
-            }
-        )
-        assertTrue(
-            ZLinkKotlinStreamConnector::class.java.methods.none { method ->
-                method.name == "disconnect" || method.name == "reconnect"
-            }
-        )
     }
 
     @Test

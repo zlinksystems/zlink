@@ -219,49 +219,6 @@ final class ZLinkCompletionBridgeTest {
         }
     }
 
-    @Test
-    void cancellationReachesEachPendingWaiter() {
-        var caller = new CompletableFuture<String>();
-        var admission = new CompletableFuture<Void>();
-        var reply = new CompletableFuture<String>();
-        ZLinkCompletionBridge.forwardCancellation(caller, admission, reply);
-
-        assertTrue(caller.cancel(false));
-        assertTrue(admission.isCancelled());
-        assertTrue(reply.isCancelled());
-    }
-
-    @Test
-    void normalCompletionKeepsWaiterActive() {
-        var caller = new CompletableFuture<String>();
-        var waiter = new CompletableFuture<String>();
-        ZLinkCompletionBridge.forwardCancellation(caller, waiter);
-
-        assertTrue(caller.complete("done"));
-        assertFalse(waiter.isCancelled());
-    }
-
-    @Test
-    void cancellationRunsForwardingAction() {
-        var caller = new CompletableFuture<String>();
-        var forwarded = new AtomicInteger();
-        ZLinkCompletionBridge.forwardCancellation(caller, forwarded::incrementAndGet);
-
-        assertTrue(caller.cancel(false));
-        assertEquals(1, forwarded.get());
-    }
-
-    @Test
-    void lateResultIsDiscardedAfterCancellation() {
-        var caller = new CompletableFuture<String>();
-        var discarded = new AtomicReference<String>();
-        assertTrue(caller.cancel(false));
-
-        ZLinkCompletionBridge.completeOrDiscard(caller, "late", discarded::set);
-
-        assertEquals("late", discarded.get());
-    }
-
     private static final class CountFuture<T> extends CompletableFuture<T> {
         int observers, futures;
         BiConsumer<? super T, ? super Throwable> callback;
@@ -335,7 +292,8 @@ final class ZLinkCompletionBridgeTest {
         assertTrue(discard[0] == 1, "late discarded once");
         var e = new CompletableFuture<String>();
         e.cancel(false);
-        ZLinkCompletionBridge.completeOrDiscard(e, "cancelled", v -> discard[0]++);
+        ZLinkCompletionBridge.completeOrDiscard(
+                e, "cancelled", v -> discard[0] += v.equals("cancelled") ? 1 : 0);
         assertTrue(discard[0] == 2, "cancelled result discarded");
         // Caller isolation: cancellation of one bridge does not cancel an unrelated bridge.
         var x = new CompletableFuture<String>();

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "../support/actor_maintenance_join_host_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/scope_exit.hpp"

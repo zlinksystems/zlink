@@ -3,7 +3,7 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_native_fixture.hpp"
-#include "../support/actor_maintenance_join_host_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
