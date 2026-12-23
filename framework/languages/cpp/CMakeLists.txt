@@ -225,6 +225,7 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/foundation/operation_registry.cpp
   framework/src/runtime/dispatch/coroutine_executor.cpp
   framework/src/runtime/dispatch/offload_executor.cpp
+  framework/src/runtime/execution/actor_execution_context.cpp
   framework/src/runtime/execution/state_lane.cpp
   framework/src/runtime/messaging/call_facade_runtime.cpp
   framework/src/runtime/messaging/logical_multicast_runtime.cpp
@@ -302,9 +303,9 @@ function(zlink_framework_cpp_configure_msvc_target target_name)
   endif()
 endfunction()
 
-if(ZLINK_FRAMEWORK_CPP_SHARED AND APPLE)
+if(APPLE)
   # Xcode 16.4's libc++ keeps C++20 stop_token behind this switch. Apply it
-  # before creating the object libraries and export it to archive consumers.
+  # before creating the object libraries and export it to consumers.
   add_compile_options(-fexperimental-library)
   add_link_options(-fexperimental-library)
 endif()
@@ -531,7 +532,7 @@ add_library(zlink::framework ALIAS zlink_framework)
 set_target_properties(zlink_framework PROPERTIES EXPORT_NAME framework)
 zlink_framework_cpp_configure_shared_library(zlink_framework)
 target_compile_features(zlink_framework PUBLIC cxx_std_20)
-if(ZLINK_FRAMEWORK_CPP_SHARED AND APPLE)
+if(APPLE)
   target_compile_options(zlink_framework INTERFACE -fexperimental-library)
   target_link_options(zlink_framework INTERFACE -fexperimental-library)
 endif()
