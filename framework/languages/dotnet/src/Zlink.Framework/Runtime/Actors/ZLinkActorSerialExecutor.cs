@@ -509,8 +509,10 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
             _owner = owner;
             _cancellationToken = cancellationToken;
             CountsAsPendingRequest = countsAsPendingRequest;
+            // Created inside a mailbox lane turn. A captured context would mark the callback as
+            // still on that lane, and the callback enters the lane to return the accepted turn.
             if (cancellationToken.CanBeCanceled)
-                _registration = cancellationToken.Register(
+                _registration = cancellationToken.UnsafeRegister(
                     static state => ((Waiter)state!).Cancel(),
                     this
                 );

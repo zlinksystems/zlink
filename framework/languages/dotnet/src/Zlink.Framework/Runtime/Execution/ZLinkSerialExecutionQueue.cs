@@ -227,7 +227,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                 static (state, cancellation) =>
                 {
                     var (queue, posted) = ((ZLinkSerialExecutionQueue, ZLinkSerialWorkItem))state!;
-                    queue.CancelBeforeStart(posted, cancellation);
+                    queue.CancelWithoutJoining(posted, cancellation);
                 },
                 (this, item)
             )
@@ -241,9 +241,21 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 // The wait can observe the same cancellation before the callback above ran.
-                CancelBeforeStart(item, cancellationToken);
+                CancelWithoutJoining(item, cancellationToken);
                 throw;
             }
+    }
+
+    // Returning a Spot's execution claim can wait for a relocation to open, which includes a Store
+    // write. The thread that cancels fixes the result here but does not wait for that return.
+    private void CancelWithoutJoining(ZLinkSerialWorkItem item, CancellationToken cancellation)
+    {
+        if (item.TryCancelBeforeStart(cancellation))
+            ThreadPool.UnsafeQueueUserWorkItem(
+                static entry => _ = entry.Queue.WithdrawAsync(entry.Item),
+                (Queue: this, Item: item),
+                preferLocal: false
+            );
     }
 
     // The result is fixed here once. The withdrawal then returns the item's reservations.

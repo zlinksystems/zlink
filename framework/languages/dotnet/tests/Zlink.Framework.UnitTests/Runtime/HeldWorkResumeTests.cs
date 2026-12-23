@@ -567,6 +567,76 @@ public sealed class HeldWorkResumeTests
         await host.ConfirmAllAsync();
         await host.FlushMemberQueuesAsync();
         Assert.Equal(0, host.Calls);
+        await AssertMailboxIsIdleAsync(host.Actor._dispatchMailbox);
+    }
+
+    public enum WaiterKind
+    {
+        Application,
+        Lifecycle,
+
+        // A deferred Join whose handler failed discards its reserved barrier.
+        Barrier,
+    }
+
+    // A cancelled waiter returns its accepted turn as well as its place in the queue, with and
+    // without a pause. A turn that stayed counted would keep a returning Actor out.
+    [Theory]
+    [InlineData(WaiterKind.Application, false)]
+    [InlineData(WaiterKind.Application, true)]
+    [InlineData(WaiterKind.Lifecycle, false)]
+    [InlineData(WaiterKind.Lifecycle, true)]
+    [InlineData(WaiterKind.Barrier, false)]
+    public async Task CancelledWaiterLeavesTheMailboxIdle(WaiterKind kind, bool paused)
+    {
+        var status = ZLinkObjectExecutionStatus.Allowed;
+        await using var mailbox = new ZLinkActorSerialExecutor { ExecutionAllowed = () => status };
+        using var cancel = new CancellationTokenSource();
+        var running = await mailbox.EnterAsync(CancellationToken.None);
+        try
+        {
+            if (kind == WaiterKind.Barrier)
+                mailbox.ReserveBarrier().Discard();
+            else
+            {
+                if (paused)
+                    status = ZLinkObjectExecutionStatus.Paused;
+                Task<ZLinkActorSerialExecutor.Turn> waiting;
+                using (ZLinkFrameworkRuntime.EnterAcceptedOperation(NewOperation()))
+                    waiting = (
+                        kind == WaiterKind.Lifecycle
+                            ? mailbox.EnterLifecycleAsync(cancel.Token, runsCallback: true)
+                            : mailbox.EnterAsync(cancel.Token, countAsPendingRequest: true)
+                    ).AsTask();
+                // The pause alone holds the waiter once the running turn has ended.
+                if (paused)
+                    running.Dispose();
+                cancel.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    waiting.WaitAsync(Limit)
+                );
+            }
+            running.Dispose();
+
+            Assert.Equal(0, mailbox.PendingRequestCount);
+            await AssertMailboxIsIdleAsync(mailbox);
+        }
+        finally
+        {
+            // An unfinished turn or held work would keep the mailbox from draining at disposal.
+            running.Dispose();
+            status = ZLinkObjectExecutionStatus.Allowed;
+            mailbox.NotifyReadiness();
+        }
+    }
+
+    // Only an idle mailbox reopens for an Actor that comes back.
+    private static async Task AssertMailboxIsIdleAsync(ZLinkActorSerialExecutor mailbox)
+    {
+        var closing = mailbox.CloseAdmissionAndReserveLifecycleBarrier();
+        using (await closing.ClaimAsync().AsTask().WaitAsync(Limit)) { }
+        await closing.Completion.WaitAsync(Limit);
+        Assert.True(mailbox.TryReopenAdmissionForIncomingHandoff());
     }
 
     // The Spot's Actor lane takes the accepted work during the pause.
