@@ -1242,16 +1242,6 @@ public sealed class LocationResolverTests
             await Task.Delay(10, cancellation.Token);
     }
 
-    private static ZLinkFrameworkRegistration PlayRegistration()
-    {
-        var registration = new ZLinkFrameworkRegistration();
-        registration.SpotNodes.Add(
-            "play",
-            new ZLinkSpotNodeRegistration { SpotNodeName = "play", SpotMeshChannelName = "play" }
-        );
-        return registration;
-    }
-
     private static async Task<ResolverFixture> FixtureAsync()
     {
         var time = new ManualTimeProvider();

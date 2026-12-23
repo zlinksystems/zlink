@@ -11525,10 +11525,14 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             node,
             entrySpotType: typeof(LocalJoinProbeEntrySpot)
         );
+        var calls = 0;
         runtime.Services.GetRequiredService<LocalEntryJoinProbe>().Handler = _ =>
-            ValueTask.FromException<ZLinkSpotActorJoinResult>(
+        {
+            calls++;
+            return ValueTask.FromException<ZLinkSpotActorJoinResult>(
                 new InvalidOperationException("admission failed")
             );
+        };
         try
         {
             var actor = RegisterProbeActor(runtime, actorRef);
@@ -11541,71 +11545,9 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             );
 
             Assert.IsType<ZLinkActorJoinResult.Accepted>(result);
+            Assert.Equal(0, calls);
             Assert.Single(node.CreatedActors);
             Assert.Empty(node.DestroyedActors);
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Fact]
-    public async Task LocalEntrySpotJoin_IgnoresConcreteOnActorJoinCancellation()
-    {
-        var node = new CapturingSpotNode();
-        ConfigureNotConnectedEntryJoin(node);
-        var (runtime, actorRef) = await CreateStartedRuntimeAsync(
-            node,
-            entrySpotType: typeof(LocalJoinProbeEntrySpot)
-        );
-        runtime.Services.GetRequiredService<LocalEntryJoinProbe>().Handler = _ =>
-            ValueTask.FromCanceled<ZLinkSpotActorJoinResult>(new CancellationToken(canceled: true));
-        try
-        {
-            var actor = RegisterProbeActor(runtime, actorRef);
-
-            var result = await runtime.JoinActorEntrySpotAsync(
-                RoutingId.From("entry-node"),
-                actor,
-                ZLinkMessage.Empty,
-                CancellationToken.None
-            );
-
-            Assert.IsType<ZLinkActorJoinResult.Accepted>(result);
-            Assert.Single(node.CreatedActors);
-            Assert.Empty(node.DestroyedActors);
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Fact]
-    public async Task LocalEntrySpotJoin_DoesNotEnterConcreteCleanupOnRejection()
-    {
-        var node = new CapturingSpotNode();
-        ConfigureNotConnectedEntryJoin(node);
-        var attempts = 0;
-        node.DestroyHandler = (_, _) =>
-            Interlocked.Increment(ref attempts) == 1
-                ? ValueTask.FromException(new InvalidOperationException("destroy failed"))
-                : ValueTask.CompletedTask;
-        var (runtime, actorRef) = await CreateStartedRuntimeAsync(node);
-        try
-        {
-            var actor = RegisterProbeActor(runtime, actorRef);
-
-            var result = await runtime.JoinActorEntrySpotAsync(
-                RoutingId.From("entry-node"),
-                actor,
-                ZLinkMessage.Empty,
-                CancellationToken.None
-            );
-
-            Assert.IsType<ZLinkActorJoinResult.Accepted>(result);
-            Assert.Equal(0, Volatile.Read(ref attempts));
         }
         finally
         {
@@ -17246,8 +17188,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
 
         public void SetPubBind(string endpoint) { }
 
-        public void SetMailboxBudgets(ulong messageBudget, ulong byteBudget) { }
-
         public void ApplyRouterSocketConfig(ZLinkSocketConfig config)
         {
             RouterHighWaterMark = config.SendHighWaterMark;
@@ -17478,8 +17418,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         public bool DrainingPublished { get; private set; }
 
         public void PublishDraining() => DrainingPublished = true;
-
-        public void SetMaxMessageSize(long value) { }
 
         public void Start()
         {

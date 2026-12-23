@@ -911,11 +911,6 @@ internal static class AuthorityLocationTestFixture
         string actorId
     ) => store.ReadAuthorityAsync(ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId));
 
-    internal static ValueTask<ZLinkAuthorityReadResult> ReadSpotAsync(
-        IZLinkLocationRepository store,
-        string spotId
-    ) => store.ReadAuthorityAsync(ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId));
-
     private static async ValueTask<ZLinkLocationOwnerToken> RequireOwnerAsync(
         IZLinkLocationRepository store,
         string ownerId
