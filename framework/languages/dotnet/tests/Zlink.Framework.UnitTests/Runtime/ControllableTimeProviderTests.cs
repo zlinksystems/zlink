@@ -11,9 +11,9 @@ public sealed class ControllableTimeProviderTests
         var dueTime = TimeSpan.FromSeconds(1);
         var clock = new ControllableTimeProvider();
 
-        // Every creation counts down all waits, so workers that overlap even briefly count on
-        // the same wait at the same time. The workers never wait for each other: a rendezvous
-        // per timer costs a context switch when the machine has no free core.
+        // Every creation counts down all waits, so workers that run at the same time keep
+        // counting on the same waits. The workers never wait for each other: a rendezvous per
+        // timer took over 30 s when the machine had no free core.
         var waits = Enumerable
             .Range(0, waitCount)
             .Select(_ =>
