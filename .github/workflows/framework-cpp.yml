@@ -288,6 +288,17 @@ jobs:
           port="$((4300 + $(printf %s "${RUNNER_NAME}" | cksum | cut -d' ' -f1) % 1000))"
           echo "SCCACHE_SERVER_PORT=${port}" >> "${GITHUB_ENV}"
 
+      # A self-hosted machine keeps every run's compiler outputs on its own disk, outside
+      # the checkout that actions/checkout cleans. Branch runs and failed runs keep theirs
+      # too, and the machine's runners share them. Hosted runners use the GitHub cache below.
+      - name: Keep compiler outputs on this machine's disk
+        if: ${{ !inputs.skip_tests && runner.environment == 'self-hosted' }}
+        run: |
+          set -euo pipefail
+          dir="${HOME}/.cache/zlink/ci-sccache"
+          mkdir -p "${dir}"
+          { echo "SCCACHE_DIR=${dir}"; echo "SCCACHE_CACHE_SIZE=10G"; } | tee -a "${GITHUB_ENV}"
+
       # The cache key hashes absolute paths. A version bump moves the checkout packages'
       # install/<package>/<version> roots, and every translation unit that includes their
       # headers then misses even when the headers are unchanged (#6699, sccache 0.19:
@@ -316,7 +327,7 @@ jobs:
         run: bash scripts/ci/setup-sccache.sh
 
       - name: Cache Framework C++ compiler outputs
-        if: ${{ !inputs.skip_tests }}
+        if: ${{ !inputs.skip_tests && runner.environment == 'github-hosted' }}
         uses: ./.github/actions/main-cache
         with:
           path: ${{ env.SCCACHE_DIR }}
