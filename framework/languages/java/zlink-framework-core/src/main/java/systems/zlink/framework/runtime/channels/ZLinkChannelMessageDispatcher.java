@@ -25,7 +25,6 @@ import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
-import java.util.function.Supplier;
 
 final class ZLinkChannelMessageDispatcher {
     private final ZLinkChannelDispatchRegistry registry;
@@ -78,6 +77,50 @@ final class ZLinkChannelMessageDispatcher {
      * rejected/closed (in which case {@code received} is already closed and the caller abandons
      * {@code permit}).
      */
+    ZLinkApplicationExecutionScheduler.ChannelRecord stageClientServerRaw(
+            String channelName, Received received, ZLinkApplicationJobQueue.Permit permit) {
+        ZLinkApplicationExecutionScheduler.Owner owner = registry.clientServerQueue(channelName);
+        ZLinkClientServerServerState serverState = serverStates.apply(channelName);
+        if (owner != null) {
+            var record =
+                    registry.stageClientServer(
+                            serverState,
+                            received,
+                            permit,
+                            r -> executeClientServerRaw(channelName, r),
+                            (r, current, failure) ->
+                                    handleClientServerFailure(channelName, r, current, failure));
+            if (record != null) {
+                return record;
+            }
+        }
+        try (received) {
+            replyClientServerShutdownIfReplyable(channelName, received);
+        }
+        return null;
+    }
+
+    int flushClientServerBatch(
+            String channelName,
+            java.util.List<ZLinkApplicationExecutionScheduler.ChannelRecord> batch) {
+        return registry.flushClientServerBatch(
+                registry.clientServerQueue(channelName),
+                batch,
+                record -> rejectStagedClientServer(channelName, record));
+    }
+
+    private void rejectStagedClientServer(
+            String channelName, ZLinkApplicationExecutionScheduler.ChannelRecord record) {
+        try {
+            Received current = record.received();
+            if (current != null) {
+                replyClientServerShutdownIfReplyable(channelName, current);
+            }
+        } finally {
+            record.finish(null);
+        }
+    }
+
     boolean dispatchClientServerRaw(
             String channelName, Received received, ZLinkApplicationJobQueue.Permit permit) {
         ZLinkApplicationExecutionScheduler.Owner owner = registry.clientServerQueue(channelName);
@@ -235,7 +278,7 @@ final class ZLinkChannelMessageDispatcher {
                 failure);
     }
 
-    private CompletionStage<Void> executeClientServerRaw(
+    CompletionStage<Void> executeClientServerRaw(
             String channelName, ZLinkApplicationExecutionScheduler.ChannelRecord record) {
         Received received = record.received();
         boolean captureFlow = flow.captureEnabled();
@@ -318,9 +361,9 @@ final class ZLinkChannelMessageDispatcher {
             }
             ZLinkClientServerServerState serverState = serverStates.apply(channelName);
             RoutingId senderRidObj = received.getRoutingId().orElseThrow();
-            String sourceRid = senderRidObj.toString();
             String messageChannel = packet.header().channelName();
             if (!channelName.equals(messageChannel)) {
+                String sourceRid = senderRidObj.toString();
                 String senderAddress =
                         serverState == null
                                 ? ZLinkClientServerServerState.UNKNOWN_ADDRESS
@@ -367,6 +410,7 @@ final class ZLinkChannelMessageDispatcher {
                             ? headerKind == ZLinkChannelEnvelope.KIND_REQUEST
                             : headerKind == ZLinkChannelEnvelope.KIND_COMMAND;
             if (!validKind) {
+                String sourceRid = senderRidObj.toString();
                 ZLinkFrameworkException protocolError =
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
@@ -431,54 +475,44 @@ final class ZLinkChannelMessageDispatcher {
                         channelName,
                         null,
                         0L);
-                return invokeStarted(
-                                () ->
-                                        invoker.executeHandler(
-                                                () ->
-                                                        invoker.invokeSendHandler(
-                                                                channelName,
-                                                                registration,
-                                                                packet.payload(),
-                                                                packet.header().metadata(),
-                                                                contentType,
-                                                                null,
-                                                                flow.enabled(
-                                                                                ZLinkMessageFlowOutcome
-                                                                                        .DISPATCHED)
-                                                                        ? () ->
-                                                                                traceFlow(
-                                                                                        ZLinkMessageFlowOutcome
-                                                                                                .DISPATCHED,
-                                                                                        ZLinkDispatchMessageKind
-                                                                                                .SEND,
-                                                                                        packetName,
-                                                                                        channelName,
-                                                                                        null,
-                                                                                        0L)
-                                                                        : null)))
-                        .handle(
-                                (ignored, error) -> {
-                                    if (error != null) {
-                                        errors.report(
-                                                ZLinkDispatchErrorSurface.CHANNEL,
-                                                ZLinkDispatchMessageKind.SEND,
-                                                ZLinkChannelDispatchReporter.reasonFrom(error),
-                                                ZLinkDispatchErrorAction.DROP,
-                                                packetName,
-                                                channelName,
-                                                null,
-                                                error);
-                                    } else {
-                                        traceFlow(
-                                                ZLinkMessageFlowOutcome.COMPLETED,
-                                                ZLinkDispatchMessageKind.SEND,
-                                                packetName,
-                                                channelName,
-                                                null,
-                                                0L);
-                                    }
-                                    return null;
-                                });
+                CompletionStage<Void> stage;
+                try {
+                    stage =
+                            invoker.finishExecuteHandler(
+                                    invoker.invokeSendHandler(
+                                            channelName,
+                                            registration,
+                                            packet.payload(),
+                                            packet.header().metadata(),
+                                            contentType,
+                                            null,
+                                            flow.enabled(ZLinkMessageFlowOutcome.DISPATCHED)
+                                                    ? () ->
+                                                            traceFlow(
+                                                                    ZLinkMessageFlowOutcome
+                                                                            .DISPATCHED,
+                                                                    ZLinkDispatchMessageKind.SEND,
+                                                                    packetName,
+                                                                    channelName,
+                                                                    null,
+                                                                    0L)
+                                                    : null));
+                } catch (RuntimeException error) {
+                    stage = CompletableFuture.failedFuture(error);
+                }
+                if (ZLinkChannelHandlerInvoker.isSucceededExactFuture(stage)) {
+                    try {
+                        finishClientServerSend(packetName, channelName, null);
+                        return COMPLETED;
+                    } catch (Throwable failure) {
+                        return CompletableFuture.failedFuture(failure);
+                    }
+                }
+                return stage.handle(
+                        (ignored, error) -> {
+                            finishClientServerSend(packetName, channelName, error);
+                            return null;
+                        });
             }
             ChannelRequestHandlerRegistration registration =
                     registry.requestHandler(channelName, packetName);
@@ -505,107 +539,64 @@ final class ZLinkChannelMessageDispatcher {
                     channelName,
                     null,
                     0L);
-            return invoker.executeHandler(
-                            () ->
-                                    invoker.invokeRequestHandler(
-                                            channelName,
-                                            registration,
-                                            packet.payload(),
-                                            packet.header().metadata(),
-                                            contentType,
-                                            null,
-                                            flow.enabled(ZLinkMessageFlowOutcome.DISPATCHED)
-                                                    ? () ->
-                                                            traceFlow(
-                                                                    ZLinkMessageFlowOutcome
-                                                                            .DISPATCHED,
-                                                                    ZLinkDispatchMessageKind
-                                                                            .REQUEST,
-                                                                    packetName,
-                                                                    channelName,
-                                                                    null,
-                                                                    0L)
-                                                    : null))
-                    .handle(
-                            (reply, error) -> {
-                                if (!record.tryBeginReply()) {
-                                    if (error != null) {
-                                        errors.report(
-                                                ZLinkDispatchErrorSurface.CHANNEL,
-                                                ZLinkDispatchMessageKind.REQUEST,
-                                                ZLinkChannelDispatchReporter.reasonFrom(error),
-                                                ZLinkDispatchErrorAction.DROP,
-                                                packetName,
-                                                channelName,
-                                                null,
-                                                error);
-                                    }
-                                    return null;
-                                }
-                                if (error != null) {
-                                    errors.replyError(
-                                            received,
-                                            ZLinkDispatchErrorSurface.CHANNEL,
-                                            ZLinkDispatchMessageKind.REQUEST,
-                                            ZLinkChannelDispatchReporter.reasonFrom(error),
-                                            packetName,
-                                            channelName,
-                                            null,
-                                            packet.header(),
-                                            error);
-                                } else {
-                                    try {
-                                        errors.replyRegisteredPayloadAndClose(
-                                                received,
-                                                packet.header(),
-                                                reply,
-                                                registration.channelEnvelopeNames(),
-                                                registration.envelopeNames(),
-                                                ZLinkDispatchErrorSurface.CHANNEL);
-                                        traceFlow(
-                                                ZLinkMessageFlowOutcome.REPLIED,
-                                                ZLinkDispatchMessageKind.REQUEST,
-                                                packetName,
-                                                channelName,
-                                                null,
-                                                0L);
-                                    } catch (RuntimeException | Error replyFailure) {
-                                        if (isMessageTooLarge(replyFailure)
-                                                && packet.header().canCorrelateReply()) {
-                                            try {
-                                                errors.replyError(
-                                                        received,
-                                                        ZLinkDispatchErrorSurface.CHANNEL,
-                                                        ZLinkDispatchMessageKind.REQUEST,
-                                                        ZLinkDispatchErrorReason
-                                                                .PAYLOAD_ENCODE_FAILED,
-                                                        packetName,
-                                                        channelName,
-                                                        sourceRid,
-                                                        packet.header(),
-                                                        new ZLinkFrameworkException(
-                                                                ZLinkFrameworkErrorKind.REJECTED,
-                                                                "server reply exceeded maximum"
-                                                                        + " message size",
-                                                                replyFailure));
-                                                return null;
-                                            } catch (RuntimeException | Error errorReplyFailure) {
-                                                replyFailure.addSuppressed(errorReplyFailure);
-                                            }
-                                        }
-                                        errors.report(
-                                                ZLinkDispatchErrorSurface.CHANNEL,
-                                                ZLinkDispatchMessageKind.REQUEST,
-                                                ZLinkDispatchErrorReason.REPLY_PATH_MISSING,
-                                                ZLinkDispatchErrorAction.DROP,
-                                                packetName,
-                                                channelName,
-                                                sourceRid,
-                                                replyFailure);
-                                    }
-                                }
-                                return null;
-                            });
+            CompletionStage<
+                            systems.zlink.framework.runtime.internal.service
+                                    .ZLinkFrameworkMultipartView>
+                    stage;
+            try {
+                stage =
+                        invoker.finishExecuteHandler(
+                                invoker.invokeRequestHandler(
+                                        channelName,
+                                        registration,
+                                        packet.payload(),
+                                        packet.header().metadata(),
+                                        contentType,
+                                        null,
+                                        flow.enabled(ZLinkMessageFlowOutcome.DISPATCHED)
+                                                ? () ->
+                                                        traceFlow(
+                                                                ZLinkMessageFlowOutcome.DISPATCHED,
+                                                                ZLinkDispatchMessageKind.REQUEST,
+                                                                packetName,
+                                                                channelName,
+                                                                null,
+                                                                0L)
+                                                : null));
+            } catch (RuntimeException error) {
+                stage = CompletableFuture.failedFuture(error);
+            }
+            if (ZLinkChannelHandlerInvoker.isSucceededExactFuture(stage)) {
+                try {
+                    finishClientServerRequest(
+                            record,
+                            received,
+                            packet,
+                            registration,
+                            senderRidObj,
+                            packetName,
+                            channelName,
+                            stage.toCompletableFuture().resultNow(),
+                            null);
+                    return COMPLETED;
+                } catch (Throwable failure) {
+                    return CompletableFuture.failedFuture(failure);
+                }
+            }
+            return stage.handle(
+                    (reply, error) -> {
+                        finishClientServerRequest(
+                                record,
+                                received,
+                                packet,
+                                registration,
+                                senderRidObj,
+                                packetName,
+                                channelName,
+                                reply,
+                                error);
+                        return null;
+                    });
         } finally {
             flowScope.close();
         }
@@ -678,40 +669,43 @@ final class ZLinkChannelMessageDispatcher {
             try {
                 registry.enqueueChannel(
                         registry.publishQueue(channelName),
-                        () ->
-                                invokeStarted(
-                                                () ->
-                                                        invoker.executeHandler(
-                                                                () ->
-                                                                        invoker
-                                                                                .invokePublishHandler(
-                                                                                        channelName,
-                                                                                        registration,
-                                                                                        topic,
-                                                                                        payload
-                                                                                                .dataBuffer(),
-                                                                                        contentType)))
-                                        .whenComplete(
-                                                (ignored, error) -> {
-                                                    if (error != null) {
-                                                        errors.report(
-                                                                ZLinkDispatchErrorSurface
-                                                                        .CLASSIC_FANOUT,
-                                                                ZLinkDispatchMessageKind.PUBLISH,
-                                                                ZLinkChannelDispatchReporter
-                                                                        .reasonFrom(error),
-                                                                ZLinkDispatchErrorAction.DROP,
-                                                                packetName,
-                                                                channelName,
-                                                                topic,
-                                                                null,
-                                                                error);
-                                                    }
-                                                })
-                                        .whenComplete(
-                                                (ignored, error) -> {
-                                                    payload.close();
-                                                }),
+                        () -> {
+                            CompletionStage<Void> publishStage;
+                            try {
+                                publishStage =
+                                        invoker.finishExecuteHandler(
+                                                invoker.invokePublishHandler(
+                                                        channelName,
+                                                        registration,
+                                                        topic,
+                                                        payload.dataBuffer(),
+                                                        contentType));
+                            } catch (RuntimeException error) {
+                                publishStage = CompletableFuture.failedFuture(error);
+                            }
+                            return publishStage
+                                    .whenComplete(
+                                            (ignored, error) -> {
+                                                if (error != null) {
+                                                    errors.report(
+                                                            ZLinkDispatchErrorSurface
+                                                                    .CLASSIC_FANOUT,
+                                                            ZLinkDispatchMessageKind.PUBLISH,
+                                                            ZLinkChannelDispatchReporter.reasonFrom(
+                                                                    error),
+                                                            ZLinkDispatchErrorAction.DROP,
+                                                            packetName,
+                                                            channelName,
+                                                            topic,
+                                                            null,
+                                                            error);
+                                                }
+                                            })
+                                    .whenComplete(
+                                            (ignored, error) -> {
+                                                payload.close();
+                                            });
+                        },
                         admission);
                 ZLinkChannelDispatchReporter.onAdmissionRejected(admission, payload::close, null);
             } catch (RuntimeException error) {
@@ -735,8 +729,112 @@ final class ZLinkChannelMessageDispatcher {
         return false;
     }
 
-    private static <T> CompletionStage<T> invokeStarted(Supplier<CompletionStage<T>> invocation) {
-        return invocation.get();
+    private void finishClientServerSend(String packetName, String channelName, Throwable error) {
+        if (error != null) {
+            errors.report(
+                    ZLinkDispatchErrorSurface.CHANNEL,
+                    ZLinkDispatchMessageKind.SEND,
+                    ZLinkChannelDispatchReporter.reasonFrom(error),
+                    ZLinkDispatchErrorAction.DROP,
+                    packetName,
+                    channelName,
+                    null,
+                    error);
+        } else {
+            traceFlow(
+                    ZLinkMessageFlowOutcome.COMPLETED,
+                    ZLinkDispatchMessageKind.SEND,
+                    packetName,
+                    channelName,
+                    null,
+                    0L);
+        }
+    }
+
+    private void finishClientServerRequest(
+            ZLinkApplicationExecutionScheduler.ChannelRecord record,
+            Received received,
+            ZLinkChannelEnvelope.ChannelRecord packet,
+            ChannelRequestHandlerRegistration registration,
+            RoutingId senderRidObj,
+            String packetName,
+            String channelName,
+            systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView reply,
+            Throwable error) {
+        if (!record.tryBeginReply()) {
+            if (error != null) {
+                errors.report(
+                        ZLinkDispatchErrorSurface.CHANNEL,
+                        ZLinkDispatchMessageKind.REQUEST,
+                        ZLinkChannelDispatchReporter.reasonFrom(error),
+                        ZLinkDispatchErrorAction.DROP,
+                        packetName,
+                        channelName,
+                        null,
+                        error);
+            }
+            return;
+        }
+        if (error != null) {
+            errors.replyError(
+                    received,
+                    ZLinkDispatchErrorSurface.CHANNEL,
+                    ZLinkDispatchMessageKind.REQUEST,
+                    ZLinkChannelDispatchReporter.reasonFrom(error),
+                    packetName,
+                    channelName,
+                    null,
+                    packet.header(),
+                    error);
+            return;
+        }
+        try {
+            errors.replyRegisteredPayloadAndClose(
+                    received,
+                    packet.header(),
+                    reply,
+                    registration.channelEnvelopeNames(),
+                    registration.envelopeNames(),
+                    ZLinkDispatchErrorSurface.CHANNEL);
+            traceFlow(
+                    ZLinkMessageFlowOutcome.REPLIED,
+                    ZLinkDispatchMessageKind.REQUEST,
+                    packetName,
+                    channelName,
+                    null,
+                    0L);
+        } catch (RuntimeException | Error replyFailure) {
+            String sourceRid = senderRidObj.toString();
+            if (isMessageTooLarge(replyFailure) && packet.header().canCorrelateReply()) {
+                try {
+                    errors.replyError(
+                            received,
+                            ZLinkDispatchErrorSurface.CHANNEL,
+                            ZLinkDispatchMessageKind.REQUEST,
+                            ZLinkDispatchErrorReason.PAYLOAD_ENCODE_FAILED,
+                            packetName,
+                            channelName,
+                            sourceRid,
+                            packet.header(),
+                            new ZLinkFrameworkException(
+                                    ZLinkFrameworkErrorKind.REJECTED,
+                                    "server reply exceeded maximum message size",
+                                    replyFailure));
+                    return;
+                } catch (RuntimeException | Error errorReplyFailure) {
+                    replyFailure.addSuppressed(errorReplyFailure);
+                }
+            }
+            errors.report(
+                    ZLinkDispatchErrorSurface.CHANNEL,
+                    ZLinkDispatchMessageKind.REQUEST,
+                    ZLinkDispatchErrorReason.REPLY_PATH_MISSING,
+                    ZLinkDispatchErrorAction.DROP,
+                    packetName,
+                    channelName,
+                    sourceRid,
+                    replyFailure);
+        }
     }
 
     private void traceReceivedRequest(String channelName, String packetName, long requestSeq) {

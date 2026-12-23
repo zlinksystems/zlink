@@ -460,26 +460,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             LongSupplier nanoTime,
             ZLinkFlowContext.State ambientFlow,
             BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
-        return new ZLinkCompletionBridge.CancellationFuture<>(null) {
-            @Override
-            protected void beforeCompletion(Throwable failure) {
-                recordRequestMetric(metric, startedNanos, nanoTime, failure);
-                if (terminalHook == null) {
-                    return;
-                }
-                try (var ignored =
-                        ambientFlow == null
-                                ? ZLinkFlowContext.suppress()
-                                : ZLinkFlowContext.enter(ambientFlow)) {
-                    terminalHook.accept(this, failure);
-                } catch (RuntimeException hookFailure) {
-                    LOGGER.log(
-                            Level.WARNING,
-                            "ClientServer immediate terminal hook failed",
-                            hookFailure);
-                }
-            }
-        };
+        return new ImmediateRequestState<>(
+                null, metric, startedNanos, nanoTime, ambientFlow, terminalHook);
     }
 
     private <TReply> ZLinkRequestStage<TReply> observeImmediateRequest(
@@ -490,17 +472,82 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             ZLinkFlowContext.State ambientFlow,
             BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
         CompletionStage<List<Message>> bindingReply = submission.reply();
-        CompletableFuture<TReply> caller =
-                newImmediateCaller(metric, startedNanos, nanoTime, ambientFlow, terminalHook);
-        ZLinkCompletionBridge.forwardCancellation(caller, bindingReply);
-        bindingReply.whenComplete(
-                (replyParts, error) ->
-                        ZLinkServiceCompletionDispatcher.execute(
-                                () ->
-                                        deliverImmediateReply(
-                                                caller, replyParts, error, decoder, ambientFlow)));
+        ImmediateRequestState<TReply> caller =
+                new ImmediateRequestState<>(
+                        decoder, metric, startedNanos, nanoTime, ambientFlow, terminalHook);
+        caller.forwardBindingReply(bindingReply);
+        bindingReply.whenComplete(caller);
         return ZLinkRequestStages.observeImmediatelyAdmitted(
                 ZLinkSerialExecutionQueue.manageCurrent(caller));
+    }
+
+    private static final class ImmediateRequestState<TReply>
+            extends ZLinkCompletionBridge.CancellationFuture<TReply>
+            implements BiConsumer<List<Message>, Throwable>, Runnable {
+        private final Function<List<Message>, TReply> decoder;
+        private final ZLinkRequestMetrics.Series metric;
+        private final long startedNanos;
+        private final LongSupplier nanoTime;
+        private final ZLinkFlowContext.State ambientFlow;
+        private final BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook;
+        private List<Message> replyParts;
+        private Throwable replyError;
+
+        private ImmediateRequestState(
+                Function<List<Message>, TReply> decoder,
+                ZLinkRequestMetrics.Series metric,
+                long startedNanos,
+                LongSupplier nanoTime,
+                ZLinkFlowContext.State ambientFlow,
+                BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
+            super(null);
+            this.decoder = decoder;
+            this.metric = metric;
+            this.startedNanos = startedNanos;
+            this.nanoTime = nanoTime;
+            this.ambientFlow = ambientFlow;
+            this.terminalHook = terminalHook;
+        }
+
+        private void forwardBindingReply(CompletionStage<?> bindingReply) {
+            if (!(bindingReply instanceof CompletableFuture<?> future
+                    && forwardOwnedWaiter(future))) {
+                ZLinkCompletionBridge.forwardCancellation(this, bindingReply);
+            }
+        }
+
+        @Override
+        protected void beforeCompletion(Throwable failure) {
+            recordRequestMetric(metric, startedNanos, nanoTime, failure);
+            if (terminalHook == null) {
+                return;
+            }
+            try (var ignored =
+                    ambientFlow == null
+                            ? ZLinkFlowContext.suppress()
+                            : ZLinkFlowContext.enter(ambientFlow)) {
+                terminalHook.accept(this, failure);
+            } catch (RuntimeException hookFailure) {
+                LOGGER.log(
+                        Level.WARNING, "ClientServer immediate terminal hook failed", hookFailure);
+            }
+        }
+
+        @Override
+        public void accept(List<Message> replyParts, Throwable error) {
+            this.replyParts = replyParts;
+            this.replyError = error;
+            ZLinkServiceCompletionDispatcher.execute(this);
+        }
+
+        @Override
+        public void run() {
+            List<Message> parts = replyParts;
+            Throwable error = replyError;
+            replyParts = null;
+            replyError = null;
+            deliverImmediateReply(this, parts, error, decoder, ambientFlow);
+        }
     }
 
     static <TReply> void deliverImmediateReply(

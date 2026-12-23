@@ -63,6 +63,8 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
     location_runtime_t runtime (store (), options, "discard-owner");
     lease_access::clock (runtime, [&] { return clock_now.load (); });
     claim (runtime);
+    // As below: finish the claim's reply row scan before the Store is closed to new work.
+    lease_access::wait_reply_renewal (runtime);
     location_lifecycle_t lifecycle (runtime);
     auto builder =
       test::runtime_failure_fixture<detail::mesh_node_builder_state_t> ("discard-mesh");
@@ -461,6 +463,9 @@ TEST_P (StoreOutageRetention, CacheIntervalRefusesNewStoreWork)
                                     "admission-owner-" + std::to_string (retained));
         lease_access::clock (runtime, [&] { return clock_now.load (); });
         claim (runtime);
+        // The accepted claim hands a reply row scan to the infrastructure executor. Finish it before
+        // the interval so every forbidden call counted below comes from new Store work.
+        lease_access::wait_reply_renewal (runtime);
         test::manual_internal_scheduler_t scheduler;
         auto bound = std::make_shared<serial_execution_queue_t> (scheduler);
         bound->set_execution_policy (runtime.execution_policy ());

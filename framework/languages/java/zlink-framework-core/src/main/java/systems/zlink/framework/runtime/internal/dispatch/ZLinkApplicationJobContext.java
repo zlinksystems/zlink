@@ -17,6 +17,7 @@ public final class ZLinkApplicationJobContext {
     // removing the entry: a later get() on this thread then finds the slot and allocates nothing.
     private static final Scope CLEAR = () -> CURRENT.set(null);
     private static final Scope NOOP = () -> {};
+    private static final Object NO_SWAP = new Object();
 
     private ZLinkApplicationJobContext() {}
 
@@ -35,6 +36,27 @@ public final class ZLinkApplicationJobContext {
             return NOOP;
         }
         return enter((Object) directPermit);
+    }
+
+    /**
+     * Installs a pre-owned direct permit without allocating a {@link Scope} or {@code State}.
+     * Restore the returned token with {@link #restore(Object)} in a {@code finally} block.
+     */
+    public static Object swapDirectPermit(DirectPermit directPermit) {
+        Objects.requireNonNull(directPermit, "directPermit");
+        if (directPermit.currentPermit() == null) {
+            return NO_SWAP;
+        }
+        Object previous = CURRENT.get();
+        CURRENT.set(directPermit);
+        return previous;
+    }
+
+    /** Restores the token returned by {@link #swapDirectPermit(DirectPermit)}. */
+    public static void restore(Object previous) {
+        if (previous != NO_SWAP) {
+            CURRENT.set(previous);
+        }
     }
 
     /** Returns the reservation currently carried by this Framework turn. */

@@ -80,6 +80,9 @@
         <Compile Include="Runtime/EntrySpotActorDispatchTests.CreationTerminals.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionSendAdmission.cs"/>
         <Compile Include="Runtime/ActorCreateLateStoreReplyTests.cs"/>
+        <Compile Include="Runtime/ActorRecreateAfterLeaseLossTests.cs"/>
+        <Compile Include="Runtime/CreationCommitSettlementTests.cs"/>
+        <Compile Include="Runtime/EntrySpotActorDispatchTests.FailedSpotPublication.cs"/>
         <Compile Include="AssemblyInfo.cs"/>
         <Compile Include="Support/PerCallAllocation.cs"/>
         <Compile Include="Support/MessageFinalizerProbe.cs"/>
@@ -222,6 +225,7 @@
         <Compile Include="Runtime/ControllableTimeProviderTests.cs"/>
         <Compile Include="Runtime/CapacityMonitoringProjectionTests.cs"/>
         <Compile Include="Runtime/CustomSerializerEnvelopeTests.cs"/>
+        <Compile Include="Runtime/MessagePackCodecReentrancyTests.cs"/>
         <Compile Include="Runtime/EncodedPayloadOwnershipTests.cs"/>
         <Compile Include="Runtime/DrainCoordinatorTests.cs"/>
         <Compile Include="Runtime/DurableAuthorityGoldenConformanceTests.cs"/>
@@ -281,6 +285,7 @@
         <Compile Include="../Common/LocationContentionFixture.cs" Link="Common/LocationContentionFixture.cs"/>
         <Compile Include="Runtime/InMemoryLocationCreationContentionTests.cs"/>
         <Compile Include="Runtime/LocationLifecycleTests.cs"/>
+        <Compile Include="Runtime/LocationLifecycleTests.ActorIncarnation.cs"/>
         <Compile Include="Runtime/LayeringConvergenceTests.cs"/>
         <Compile Include="Runtime/LocationResolverTests.cs"/>
         <Compile Include="Runtime/ActorRouteCacheConfirmationTests.cs"/>

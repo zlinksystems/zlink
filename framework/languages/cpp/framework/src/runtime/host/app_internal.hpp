@@ -77,7 +77,8 @@ class app_state_t
                                 std::vector<hosted_service_t *> &started);
     static task_t<void> enter_serving_after_publication (std::shared_ptr<app_state_access_t> access,
                                                          task_t<bool> published);
-    void close_framework_resources (service_provider_t &provider) noexcept;
+    void close_framework_resources (service_provider_t &provider,
+                                    bool shutdown_coroutine_executor = true) noexcept;
     void stop_hosted_services (const std::vector<hosted_service_t *> &started) noexcept;
 
     template <typename TResult>

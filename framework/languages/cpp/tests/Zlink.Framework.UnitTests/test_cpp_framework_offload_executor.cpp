@@ -3,12 +3,18 @@
 #undef NDEBUG
 #endif
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/handlers/handler_registry_runtime.hpp"
+#include "runtime/streams/stream_runtime.hpp"
+#include "runtime/utils/available_processor_count.hpp"
 #include "allocation_counter.hpp"
 
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <future>
+#include <mutex>
+#include <source_location>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -60,22 +66,48 @@ struct offload_executor_test_access_t
             if (worker->assignment)
                 worker->ready.notify_one ();
     }
+    // Puts a thread that ends with `release` in place of the retired worker's own thread, so the
+    // join of that worker blocks. Blocking the worker's own exit instead would need a thread_local
+    // destructor, and Windows starts no other thread while one of those runs.
+    static void hold_retired_worker_join (offload_executor_t &executor,
+                                          std::shared_future<void> release)
+    {
+        std::thread finished ([release] { release.wait (); });
+        {
+            std::lock_guard lock (executor._mutex);
+            assert (executor._workers.size () == executor._live_workers + 1);
+            executor._workers.back ()->thread.swap (finished);
+        }
+        finished.join ();
+    }
 };
 }
 
 namespace
 {
-template <typename Predicate> void await (Predicate predicate)
+// Names the waiting line: every case shares these helpers and one process.
+void require_in_time (bool in_time, const std::source_location &caller)
+{
+    if (in_time)
+        return;
+    std::fprintf (stderr, "await timed out at line %u in %s\n",
+                  static_cast<unsigned> (caller.line ()), caller.function_name ());
+    std::fflush (stderr);
+    assert (in_time);
+}
+template <typename Predicate>
+void await (Predicate predicate, std::source_location caller = std::source_location::current ())
 {
     const auto deadline = std::chrono::steady_clock::now () + 5s;
     while (!predicate ()) {
-        assert (std::chrono::steady_clock::now () < deadline);
+        require_in_time (std::chrono::steady_clock::now () < deadline, caller);
         std::this_thread::yield ();
     }
 }
-template <typename T> void await (std::future<T> &future)
+template <typename T>
+void await (std::future<T> &future, std::source_location caller = std::source_location::current ())
 {
-    assert (future.wait_for (5s) == std::future_status::ready);
+    require_in_time (future.wait_for (5s) == std::future_status::ready, caller);
     future.get ();
 }
 struct test_role_t final : rt::offload_executor_t::role_t
@@ -165,6 +197,119 @@ void deferred_wake_scope_wakes_on_exception_unwind ()
     }
     await (ran_future);
     executor.drain ();
+}
+
+void deferred_batch_never_starts_more_than_its_parallelism_limit ()
+{
+    constexpr std::size_t limit = 2;
+    rt::offload_executor_t executor (0, 8, 0ms, "zlink-test-batch", limit);
+    std::promise<void> release;
+    auto released = release.get_future ().share ();
+    std::atomic_int entered{0};
+    {
+        wake_scope_t scope (executor);
+        for (int index = 0; index != 7; ++index)
+            assert (executor.try_submit_internal ([&] {
+                ++entered;
+                released.wait ();
+            }));
+        assert (executor.live_worker_count () <= limit);
+    }
+    await ([&] { return entered.load () == static_cast<int> (limit); });
+    assert (executor.live_worker_count () <= limit);
+    release.set_value ();
+    executor.drain ();
+}
+
+#ifdef ZLINK_TEST_WRAP_NOTIFY_ONE
+void deferred_batch_wakes_at_most_max_batch_parallelism_workers ()
+{
+    constexpr std::size_t limit = 2;
+    rt::offload_executor_t executor (4, 4, 0ms, "zlink-test-s2-wake", limit);
+    await ([&] { return rt::offload_executor_test_access_t::idle (executor) == 4; });
+    std::promise<void> release;
+    auto released = release.get_future ().share ();
+    std::atomic_int entered{0};
+    const auto before = notify_one_calls.load ();
+    {
+        wake_scope_t scope (executor);
+        for (int index = 0; index != 6; ++index)
+            assert (executor.try_submit_internal ([&] {
+                ++entered;
+                released.wait ();
+            }));
+    }
+    await ([&] { return entered.load () == static_cast<int> (limit); });
+    const auto woken = notify_one_calls.load () - before;
+    assert (woken == static_cast<int> (limit));
+    release.set_value ();
+    executor.drain ();
+}
+#endif
+
+void production_pools_respect_s1_s2_s3_defaults ()
+{
+    const auto expected_workers = rt::default_channel_handler_worker_count ();
+
+    const auto handler_executor = zlink::framework::detail::handler_invocation_executor ();
+    assert (handler_executor != nullptr);
+    assert (handler_executor->max_worker_count () == expected_workers);
+    assert (handler_executor->idle_timeout () == rt::default_worker_idle_timeout);
+    assert (handler_executor->idle_timeout () >= 1s);
+    assert (handler_executor->max_batch_parallelism () == expected_workers);
+    assert (handler_executor->shared_budget () == rt::default_application_worker_budget ());
+
+    zlink::framework::detail::configure_stream_dispatch_executor ();
+    const auto stream_executor = zlink::framework::detail::stream_dispatch_executor_for_batch ();
+    assert (stream_executor != nullptr);
+    assert (stream_executor->max_worker_count () == expected_workers);
+    assert (stream_executor->idle_timeout () == rt::default_worker_idle_timeout);
+    assert (stream_executor->idle_timeout () >= 1s);
+    assert (stream_executor->max_batch_parallelism () == expected_workers);
+    assert (stream_executor->shared_budget () == rt::default_application_worker_budget ());
+    zlink::framework::detail::shutdown_stream_dispatch_executor ();
+}
+
+void shared_budget_coordinates_multiple_pools_with_floor_two ()
+{
+    auto budget = std::make_shared<rt::shared_worker_budget_t> (4);
+    rt::offload_executor_t pool_a (0, 6, 30s, "zlink-test-a", 6, budget);
+    rt::offload_executor_t pool_b (0, 6, 30s, "zlink-test-b", 6, budget);
+
+    std::promise<void> release_a, release_b;
+    auto wait_a = release_a.get_future ().share ();
+    auto wait_b = release_b.get_future ().share ();
+    std::atomic_int entered_a{0}, entered_b{0};
+
+    for (int i = 0; i < 4; ++i) {
+        assert (pool_a.try_submit_internal ([&] {
+            ++entered_a;
+            wait_a.wait ();
+        }));
+    }
+    await ([&] { return entered_a.load () == 4; });
+    assert (pool_a.live_worker_count () == 4);
+    assert (budget->claimed () == 4);
+
+    // Budget is saturated by pool_a; pool_b still gets its S1 floor of 2 workers
+    // and must not spawn workers 3..4 while pool_a holds the shared budget.
+    for (int i = 0; i < 4; ++i) {
+        assert (pool_b.try_submit_internal ([&] {
+            ++entered_b;
+            wait_b.wait ();
+        }));
+    }
+    await ([&] { return entered_b.load () == 2; });
+    assert (pool_b.live_worker_count () == 2);
+    assert (budget->claimed () == 6);
+
+    release_a.set_value ();
+    pool_a.drain ();
+    assert (budget->claimed () == 2);
+
+    release_b.set_value ();
+    pool_b.drain ();
+    assert (budget->claimed () == 0);
 }
 
 void internal_submission_does_not_allocate_a_callable_wrapper ()
@@ -763,6 +908,129 @@ void receive_role_exception_terminates ()
     assert (WIFEXITED (status) && WEXITSTATUS (status) == 73);
 #endif
 }
+
+void retired_worker_join_does_not_block_mutex ()
+{
+    rt::offload_executor_t executor (1, 2, 20ms);
+    std::atomic_int entered{0};
+    std::promise<void> release_idle;
+    auto release_idle_future = release_idle.get_future ().share ();
+    std::promise<void> release_busy;
+    auto release_busy_future = release_busy.get_future ().share ();
+    for (const auto &release : {release_idle_future, release_busy_future}) {
+        assert (executor.try_submit ([&entered, release] {
+            entered.fetch_add (1, std::memory_order_acq_rel);
+            release.wait ();
+        }));
+    }
+    await ([&] { return entered.load (std::memory_order_acquire) == 2; });
+    assert (executor.live_worker_count () == 2);
+    release_idle.set_value ();
+    await ([&] { return executor.live_worker_count () == 1; });
+
+    std::promise<void> release_join;
+    rt::offload_executor_test_access_t::hold_retired_worker_join (
+      executor, release_join.get_future ().share ());
+
+    // The other worker has been busy all along, so this submission starts a worker and joins the
+    // retired one.
+    std::thread submitter (
+      [&] { assert (executor.try_submit ([&] { release_busy_future.wait (); })); });
+
+    // The new worker is counted before the join, so its count is visible only through a free mutex.
+    std::promise<void> counted;
+    auto counted_future = counted.get_future ();
+    std::atomic_bool observing{true};
+    std::thread observer ([&] {
+        while (executor.live_worker_count () != 2) {
+            if (!observing.load (std::memory_order_acquire))
+                return;
+            std::this_thread::yield ();
+        }
+        counted.set_value ();
+    });
+    const bool mutex_was_free = counted_future.wait_for (5s) == std::future_status::ready;
+    observing.store (false, std::memory_order_release);
+
+    release_join.set_value ();
+    submitter.join ();
+    observer.join ();
+    release_busy.set_value ();
+    executor.drain ();
+
+    assert (mutex_was_free && "live_worker_count() blocked while retired worker join() waited");
+}
+
+void default_worker_budget_respects_s1_invariant ()
+{
+    constexpr std::array<std::size_t, 4> io_thread_counts{1, 2, 4, 8};
+    constexpr std::array<std::size_t, 7> cpu_counts{1, 2, 4, 7, 8, 12, 32};
+    for (const auto core_io_threads : io_thread_counts) {
+        for (const auto cpus : cpu_counts) {
+            const auto expected_cap =
+              std::max<std::size_t> (2, cpus > core_io_threads ? cpus - core_io_threads : 0);
+            const auto budget = rt::default_framework_worker_budget (cpus, core_io_threads);
+            const auto completion = rt::default_completion_worker_count (cpus, core_io_threads);
+            const auto channel = rt::default_channel_handler_worker_count (cpus, core_io_threads);
+            assert (budget <= expected_cap);
+            assert (completion >= 2);
+            assert (channel >= 2);
+            if (budget >= 4)
+                assert (completion + channel == budget);
+            else
+                assert (completion + channel == 4);
+        }
+    }
+}
+
+void dispatch_pending_respects_max_batch_parallelism ()
+{
+    constexpr std::size_t worker_count = 8;
+    constexpr std::size_t max_parallel = 2;
+    constexpr std::size_t item_count = 32;
+
+    rt::offload_executor_t executor (worker_count, worker_count, 0ms, "s2-batch-cap", max_parallel);
+    std::atomic_size_t in_flight{0};
+    std::atomic_size_t peak_in_flight{0};
+    std::atomic_size_t executed{0};
+
+    for (std::size_t i = 0; i < item_count; ++i) {
+        assert (executor.try_submit_internal ([&] {
+            const std::size_t current = in_flight.fetch_add (1, std::memory_order_acq_rel) + 1;
+            std::size_t prev = peak_in_flight.load (std::memory_order_relaxed);
+            while (
+              current > prev
+              && !peak_in_flight.compare_exchange_weak (prev, current, std::memory_order_relaxed)) {
+            }
+            std::this_thread::sleep_for (1ms);
+            in_flight.fetch_sub (1, std::memory_order_acq_rel);
+            executed.fetch_add (1, std::memory_order_relaxed);
+        }));
+    }
+    await ([&] { return executed.load () == item_count; });
+    executor.drain ();
+
+    assert (executed.load () == item_count);
+    assert (peak_in_flight.load (std::memory_order_relaxed) <= max_parallel);
+}
+
+void retained_work_does_not_starve_max_batch_parallelism ()
+{
+    rt::offload_executor_t executor (4, 4, 0ms, "s2-retained", 2);
+    auto retained_a = executor.retain_internal_work ();
+    auto retained_b = executor.retain_internal_work ();
+
+    std::atomic_size_t completed{0};
+    for (int i = 0; i < 4; ++i) {
+        assert (executor.try_submit_internal (
+          [&] { completed.fetch_add (1, std::memory_order_release); }));
+    }
+    await ([&] { return completed.load (std::memory_order_acquire) == 4; });
+
+    retained_b.reset ();
+    retained_a.reset ();
+    executor.drain ();
+}
 } // namespace
 
 int main ()
@@ -784,10 +1052,20 @@ int main ()
     concurrent_waits_and_claims_lose_no_wake ();
     a_drain_claims_the_items_behind_blocked_continuations ();
     deferred_wake_scope_wakes_on_exception_unwind ();
+    deferred_batch_never_starts_more_than_its_parallelism_limit ();
+#ifdef ZLINK_TEST_WRAP_NOTIFY_ONE
+    deferred_batch_wakes_at_most_max_batch_parallelism_workers ();
+#endif
+    production_pools_respect_s1_s2_s3_defaults ();
+    shared_budget_coordinates_multiple_pools_with_floor_two ();
     internal_submission_does_not_allocate_a_callable_wrapper ();
     cancellable_work_preserves_stop_and_exception_isolation ();
     application_drain_waits_for_work_capture_destruction ();
     receive_role_exception_terminates ();
     roles_precede_application_queue ();
     empty_role_list_preserves_retirement_and_internal_drain ();
+    retired_worker_join_does_not_block_mutex ();
+    default_worker_budget_respects_s1_invariant ();
+    dispatch_pending_respects_max_batch_parallelism ();
+    retained_work_does_not_starve_max_batch_parallelism ();
 }

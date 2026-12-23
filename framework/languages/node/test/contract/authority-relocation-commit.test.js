@@ -107,6 +107,39 @@ for (const [name, makeStore] of [
   ],
   ['Provider', (provider) => new ZLinkLocationStoreRepository(provider)]
 ]) {
+  for (const settlement of ['commitAggregate', 'abortAggregate'])
+    test(`${name} marks every member only until ${settlement}`, async () => {
+      const store = makeStore(new ZLinkInMemoryProviderLocationStore());
+      const owner = async (ownerId, leaseGeneration) =>
+        store instanceof ZLinkInMemoryAuthorityStore
+          ? { ownerId, leaseGeneration }
+          : (await store.claimOwnerLease(ownerId, 60_000)).token;
+      const { request, fence, representativeAuthorityKey } = await prepareRelocation(
+        store,
+        await owner('source-owner', 1n),
+        await owner('target-owner', 2n)
+      );
+      const markers = async () => {
+        const read = [];
+        for (const { authorityKey } of request.participants)
+          read.push((await store.readAuthority(authorityKey)).aggregateMarker);
+        const listed = (await store.listAuthorities('zla1:s:', undefined, 10)).items;
+        return [...read, ...listed.map(({ snapshot }) => snapshot.aggregateMarker)];
+      };
+      const marker = {
+        aggregateId: request.aggregateId.value,
+        aggregateGeneration: request.aggregateGeneration
+      };
+      assert.deepEqual(await markers(), Array(4).fill(marker));
+      await store[settlement](
+        fence,
+        undefined,
+        request.participants[0].relocation.target.attemptGeneration,
+        representativeAuthorityKey
+      );
+      assert.deepEqual(await markers(), Array(4).fill(undefined));
+    });
+
   test(`${name} aggregate representative attempt replacement fences the previous commit`, async () => {
     const provider = name === 'Provider' ? new ZLinkInMemoryProviderLocationStore() : undefined;
     const store = makeStore(provider);

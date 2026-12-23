@@ -3,32 +3,53 @@ package systems.zlink.perf.comparison;
 
 import static systems.zlink.perf.comparison.Comparison.JSON;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
-
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.eventing.PollEventFlags;
 import systems.zlink.contracts.eventing.PollEvents;
 import systems.zlink.contracts.eventing.Poller;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.RequestSubmission;
 import systems.zlink.contracts.sockets.DealerSocket;
 import systems.zlink.perf.comparison.Comparison.EchoReply;
+import systems.zlink.perf.comparison.Comparison.StreamRequest;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.time.Duration;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.LongSupplier;
 
 public final class JavaComparison {
     private static final String CLOCK = "binding-java-monotonic";
     private static final Duration POLL_WAIT = Duration.ofMillis(10);
 
-    private record Window(
-            long completed, double seconds, long appliedHwm, InflightWindow inflight) {}
+    record Window(
+            long submitted,
+            long completed,
+            int peak,
+            double seconds,
+            long appliedHwm,
+            InflightWindow inflight) {}
+
+    record PendingOperation(
+            CompletionStage<Void> admitted, CompletionStage<List<Message>> reply) {}
+
+    @FunctionalInterface
+    interface OperationSubmitter {
+        PendingOperation submit(byte[] body, Duration timeout);
+    }
+
+    @FunctionalInterface
+    interface EventWaiter {
+        void await(Duration wait, long deadline);
+    }
+
+    private record Settled(long issued, CompletableFuture<Long> future) {}
 
     private final String mode;
     private final int size;
@@ -37,9 +58,10 @@ public final class JavaComparison {
     private final String runId;
     private final String cellId;
     private final long[] sequences;
-    private final ObjectNode[] streamRequests;
+    private final StreamRequest[] streamRequests;
     private long submitted;
     private int peak;
+    private double windowCpuSeconds;
 
     private JavaComparison(
             String mode, int size, int streams, int timeout, String runId, String cellId) {
@@ -50,7 +72,7 @@ public final class JavaComparison {
         this.runId = runId;
         this.cellId = cellId;
         sequences = new long[streams];
-        streamRequests = new ObjectNode[streams];
+        streamRequests = new StreamRequest[streams];
         for (int stream = 0; stream < streams; stream++) {
             streamRequests[stream] =
                     Comparison.streamRequest(runId, cellId, stream, CLOCK, payload);
@@ -58,14 +80,16 @@ public final class JavaComparison {
     }
 
     public static void main(String[] args) throws Exception {
-        if ((args.length != 4 && args.length != 9)
-                || args[args.length - 2].isBlank()
-                || args[args.length - 1].isBlank()) {
+        int runIdIndex = args.length == 5 ? 2 : 7;
+        if ((args.length != 5 && args.length != 9)
+                || args[runIdIndex].isBlank()
+                || args[runIdIndex + 1].isBlank()) {
             throw new IllegalArgumentException(
-                    "expected target or source workload arguments with run and cell IDs");
+                    "expected target workload arguments with run and cell IDs and a handling, "
+                            + "or source workload arguments with run and cell IDs");
         }
-        if (args.length == 4) {
-            JavaRouterPeer.run(args[0], Integer.parseInt(args[1]), args[2], args[3]);
+        if (args.length == 5) {
+            JavaRouterPeer.run(args[0], Integer.parseInt(args[1]), args[2], args[3], args[4]);
         } else {
             new JavaComparison(
                             args[0],
@@ -107,6 +131,7 @@ public final class JavaComparison {
                             measured.seconds,
                             socket.options().sendHwm(),
                             measured.appliedHwm,
+                            windowCpuSeconds,
                             measured.inflight.metrics()));
         }
     }
@@ -130,8 +155,13 @@ public final class JavaComparison {
         }
     }
 
+    private static RequestSubmission submitRequest(
+            DealerSocket socket, Message message, Duration timeout) {
+        return socket.request().message(message).timeout(timeout).submit();
+    }
+
     private CompletableFuture<List<Message>> request(DealerSocket socket, Message message) {
-        var pending = socket.request().message(message).timeout(timeout).submit();
+        var pending = submitRequest(socket, message, timeout);
         return pending.admitted()
                 .toCompletableFuture()
                 .thenCombine(pending.reply(), (ignored, parts) -> parts);
@@ -145,83 +175,159 @@ public final class JavaComparison {
             String phase,
             int duration)
             throws Exception {
-        var ready = new ArrayDeque<Integer>();
-        var settled = new java.util.concurrent.ConcurrentLinkedQueue<Integer>();
-        var running =
-                new ArrayList<CompletableFuture<Long>>(Collections.nCopies(sequences.length, null));
-        for (int stream = 0; stream < sequences.length; stream++) ready.add(stream);
         long start = System.nanoTime();
         long end = start + Duration.ofSeconds(duration).toNanos();
+        var cpuSeconds = Comparison.cpuSecondsUntil(end);
         long appliedHwm = context.coreHwmBudgetSnapshot().totalAppliedHwmBytes();
+        boolean isRequest = mode.equals("request");
+        OperationSubmitter submitter =
+                (body, limit) -> {
+                    try (var message = Message.from(body)) {
+                        if (isRequest) {
+                            var pending = submitRequest(socket, message, limit);
+                            return new PendingOperation(pending.admitted(), pending.reply());
+                        }
+                        return new PendingOperation(
+                                socket.send().message(message).submit().admitted(), null);
+                    }
+                };
+        EventWaiter waiter =
+                (wait, deadline) -> {
+                    if (System.nanoTime() >= deadline)
+                        throw new IllegalStateException("comparison drain timed out");
+                    poller.wait(events, wait);
+                };
+        Window result =
+                runWindow(
+                        cellId,
+                        phase,
+                        start,
+                        end,
+                        timeout,
+                        appliedHwm,
+                        streamRequests,
+                        sequences,
+                        submitter,
+                        waiter,
+                        System::nanoTime);
+        submitted += result.submitted;
+        peak = Math.max(peak, result.peak);
+        windowCpuSeconds = cpuSeconds.join();
+        return result;
+    }
+
+    static Window runWindow(
+            String cellId,
+            String phase,
+            long start,
+            long end,
+            Duration timeout,
+            long appliedHwm,
+            StreamRequest[] streamRequests,
+            long[] sequences,
+            OperationSubmitter submitter,
+            EventWaiter waiter,
+            LongSupplier clock)
+            throws Exception {
+        var ready = new ArrayDeque<Integer>();
+        // Newly admitted slots wait for the next outer iteration, which settles operations first.
+        var admitted = new ConcurrentLinkedQueue<Integer>();
+        var replies = new ConcurrentLinkedQueue<Settled>();
+        for (int stream = 0; stream < sequences.length; stream++) ready.add(stream);
         var inflight = new InflightWindow(start, end);
         long completed = 0;
+        long windowSubmitted = 0;
         int active = 0;
-        for (int stream = 0; stream < streamRequests.length; stream++) {
-            Comparison.setPhase(streamRequests[stream], phase);
+        int windowPeak = 0;
+        // Completions arrive only through the poller, so it runs once per submitsPerPoll messages.
+        int submitsPerPoll = sequences.length;
+        int submitsSincePoll = 0;
+        for (StreamRequest request : streamRequests) {
+            Comparison.setPhase(request, phase);
         }
-        while (System.nanoTime() < end || active > 0) {
-            Integer stream;
-            while ((stream = settled.poll()) != null) {
-                long terminal = running.set(stream, null).join();
+        while (clock.getAsLong() < end || active > 0) {
+            // A send settles before it releases its slot, so taking the slots first means every slot in
+            // ready has its previous send already counted below. The other order counts a stream twice.
+            Integer released;
+            while ((released = admitted.poll()) != null) {
+                ready.add(released);
+            }
+            Settled done;
+            while ((done = replies.poll()) != null) {
+                long terminal = done.future.join();
                 if (terminal < end) completed++;
-                inflight.change(-1, terminal);
+                inflight.complete(done.issued, terminal);
                 active--;
-                ready.add(stream);
             }
-            while (!ready.isEmpty() && System.nanoTime() < end) {
+            while (submitsSincePoll < submitsPerPoll
+                    && !ready.isEmpty()
+                    && clock.getAsLong() < end) {
                 int slot = ready.remove();
-                long issued = System.nanoTime();
-                ObjectNode dto = streamRequests[slot];
+                long issued = clock.getAsLong();
+                StreamRequest dto = streamRequests[slot];
                 String serial = Long.toUnsignedString(++sequences[slot]);
-                try (var message =
-                        Message.from(
-                                Comparison.encodeOperation(
-                                        dto, cellId, phase, slot, serial, issued))) {
-                    CompletableFuture<Long> terminal;
-                    if (mode.equals("request")) {
-                        terminal =
-                                request(socket, message)
-                                        .thenApply(
-                                                parts -> {
-                                                    try {
-                                                        if (parts.size() != 1)
-                                                            throw new IllegalStateException(
-                                                                    "expected one reply part");
-                                                        EchoReply echo =
-                                                                JSON.readValue(
-                                                                        parts.getFirst().data(),
-                                                                        EchoReply.class);
-                                                        Comparison.validateReply(dto, echo);
-                                                        return System.nanoTime();
-                                                    } catch (java.io.IOException error) {
-                                                        throw new java.io.UncheckedIOException(
-                                                                error);
-                                                    } finally {
-                                                        parts.forEach(Message::close);
-                                                    }
-                                                });
-                    } else {
-                        terminal =
-                                socket.send()
-                                        .message(message)
-                                        .submit()
-                                        .admitted()
-                                        .thenApply(ignored -> System.nanoTime())
-                                        .toCompletableFuture();
-                    }
-                    running.set(slot, terminal);
-                    terminal.whenComplete((ignored, error) -> settled.add(slot));
+                byte[] body =
+                        Comparison.encodeOperation(dto, cellId, phase, slot, serial, issued);
+                // Capture per-operation identity before admission can release the reused request DTO.
+                String expectedCorrelation = dto.correlationId;
+                PendingOperation pending = submitter.submit(body, timeout);
+                if (pending.reply != null) {
+                    CompletableFuture<Long> reply =
+                            pending.reply
+                                    .thenApply(
+                                            parts -> {
+                                                try {
+                                                    if (parts.size() != 1)
+                                                        throw new IllegalStateException(
+                                                                "expected one reply part");
+                                                    EchoReply echo =
+                                                            JSON.readValue(
+                                                                    parts.getFirst().data(),
+                                                                    EchoReply.class);
+                                                    Comparison.validateReply(
+                                                            dto, serial, expectedCorrelation, echo);
+                                                    return clock.getAsLong();
+                                                } catch (java.io.IOException error) {
+                                                    throw new java.io.UncheckedIOException(error);
+                                                } finally {
+                                                    parts.forEach(Message::close);
+                                                }
+                                            })
+                                    .toCompletableFuture();
+                    var settled = new Settled(issued, reply);
+                    reply.whenComplete((ignored, error) -> replies.add(settled));
+                    pending.admitted.handle(
+                            (ignored, error) -> {
+                                admitted.add(slot);
+                                return null;
+                            });
+                } else {
+                    CompletableFuture<Long> terminal =
+                            pending.admitted
+                                    .thenApply(ignored -> clock.getAsLong())
+                                    .toCompletableFuture();
+                    var settled = new Settled(issued, terminal);
+                    // One callback keeps the order: separate callbacks of one future may run in any order.
+                    terminal.whenComplete(
+                            (ignored, error) -> {
+                                replies.add(settled);
+                                admitted.add(slot);
+                            });
                 }
-                inflight.change(1, issued);
-                peak = Math.max(peak, ++active);
-                submitted++;
+                inflight.begin(issued);
+                windowPeak = Math.max(windowPeak, ++active);
+                windowSubmitted++;
+                submitsSincePoll++;
             }
-            if (active > 0 && settled.isEmpty()) {
-                if (System.nanoTime() >= end + timeout.toNanos())
-                    throw new IllegalStateException("comparison drain timed out");
-                poller.wait(events, POLL_WAIT);
+            boolean pollDue = submitsSincePoll == submitsPerPoll;
+            boolean canSubmit = !ready.isEmpty() && clock.getAsLong() < end;
+            boolean idle = active > 0 && !canSubmit && replies.isEmpty() && admitted.isEmpty();
+            if (pollDue || idle) {
+                waiter.await(idle ? POLL_WAIT : Duration.ZERO, end + timeout.toNanos());
+                submitsSincePoll = 0;
             }
         }
-        return new Window(completed, (end - start) / 1e9, appliedHwm, inflight);
+        return new Window(
+                windowSubmitted, completed, windowPeak, (end - start) / 1e9, appliedHwm, inflight);
     }
 }

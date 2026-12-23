@@ -153,6 +153,19 @@ jobs:
             echo "BUILD_PARALLEL=${parallel}" >> "${GITHUB_ENV}"
           fi
 
+      # A WSL runner inherits the Windows PATH. CMake looks through every entry for each
+      # tool and package it does not find, and each lookup crosses to the Windows host:
+      # one missing package took 4.8 s with those entries and 0.1 s without. When the host
+      # was busy, the configure that test_cpp_framework_tooling_contract runs took minutes.
+      - name: Drop the Windows entries from a WSL runner's PATH
+        if: ${{ !inputs.skip_tests && runner.environment == 'self-hosted' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -qi microsoft /proc/version || exit 0
+          linux_path="$(tr ':' '\n' <<< "${PATH}" | grep -v '^/mnt/' | paste -sd: -)"
+          echo "PATH=${linux_path}" >> "${GITHUB_ENV}"
+
       - name: Confirm unchanged language
         if: ${{ inputs.skip_tests }}
         run: echo "No changed cpp paths; tests are not required."

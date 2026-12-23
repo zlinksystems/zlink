@@ -21,6 +21,7 @@ import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
+import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalActorReply;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.binding.ZLinkRelocationRawSessionFixture;
@@ -1277,8 +1278,10 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                             (record, terminal) -> {
                                                 var operation = replay.apply(record, terminal);
                                                 return () ->
-                                                        actorRuntime.runActorDispatchTurn(
-                                                                request.actorId(), operation);
+                                                        ZLinkActorRuntimeTestAccess.runTurn(
+                                                                actorRuntime,
+                                                                request.actorId(),
+                                                                operation);
                                             },
                                             jobs))
                     .whenComplete(

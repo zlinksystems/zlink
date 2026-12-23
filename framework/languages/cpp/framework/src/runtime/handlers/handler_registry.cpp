@@ -11,6 +11,7 @@
 #include "runtime/handlers/handler_registry_runtime.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <exception>
@@ -328,8 +329,11 @@ std::shared_ptr<runtime::offload_executor_t> handler_invocation_executor ()
               runtime::infrastructure_executor ();
             runtime::offload_executor_t application{
               0,
-              std::max<std::size_t> (1, ::zlink::framework::runtime::available_processor_count ()),
-              std::chrono::milliseconds (100), "zlink-handler"};
+              ::zlink::framework::runtime::default_channel_handler_worker_count (),
+              ::zlink::framework::runtime::default_worker_idle_timeout,
+              "zlink-handler",
+              ::zlink::framework::runtime::default_channel_handler_worker_count (),
+              ::zlink::framework::runtime::default_application_worker_budget ()};
         };
         auto resources = std::make_shared<execution_resources_t> ();
         handler_invocation_executor_ref () =
@@ -554,13 +558,42 @@ result_t<zlink::message_t> normalize_handler_outcome (result_t<zlink::message_t>
     }
 }
 
+// Everything a filtered dispatch still needs while a filter is suspended. A filter may return while
+// a next() it did not await is still running on another thread, so the handler entry and an outcome
+// without entry take the callback through one exchange; only the first of them receives it. Such a
+// filter already ends in an error, and that error may be published while the entry that won the
+// exchange is still calling back. A filter that awaits next() never overlaps the two.
+struct filtered_invocation_t
+{
+    filtered_invocation_t (const service_provider_t &invocation_services,
+                           zlink::message_t &&incoming_message,
+                           detail::inbound_message_context_t &&incoming_inbound) :
+        services (invocation_services),
+        message (std::move (incoming_message)),
+        inbound (std::move (incoming_inbound))
+    {
+    }
+
+    std::function<void ()> take_entry () noexcept
+    {
+        auto *owned = _entry.exchange (nullptr, std::memory_order_acq_rel);
+        return owned ? std::exchange (*owned, {}) : std::function<void ()>{};
+    }
+
+    service_provider_t services;
+    zlink::message_t message;
+    detail::inbound_message_context_t inbound;
+
+  private:
+    std::atomic<std::function<void ()> *> _entry{&inbound.before_application_handler};
+};
+
 task_t<zlink::message_t> await_handler_outcome (
-  const handler_registry_t *registry,
   const handler_descriptor_t *descriptor,
   task_t<zlink::message_t> pending,
-  std::function<void (const handler_descriptor_t &, const framework_exception_t &)> emit)
+  std::function<void (const handler_descriptor_t &, const framework_exception_t &)> emit,
+  std::shared_ptr<filtered_invocation_t> filtered = {})
 {
-    (void) registry;
     std::optional<result_t<zlink::message_t>> outcome;
     try {
         outcome.emplace (result_t<zlink::message_t>::success (co_await pending));
@@ -572,6 +605,9 @@ task_t<zlink::message_t> await_handler_outcome (
         outcome.emplace (result_t<zlink::message_t>::failure (
           framework_error_kind_t::internal_failure, "handler threw an exception"));
     }
+    // The frame outlives the published result, so an entry that never happened is settled here.
+    if (filtered)
+        filtered->take_entry ();
     if (!*outcome && outcome->error () != nullptr)
         emit (*descriptor, *outcome->error ());
     co_return std::move (*outcome);
@@ -595,27 +631,26 @@ handler_registry_t::invoke_on_handler_executor (std::string channel_name,
     detail::resolve_inbound_context_in_place (inbound, entry->descriptor, channel_name,
                                               packet_name);
     if (!_state->filters->empty ()) {
-        auto keep_services = std::make_shared<service_provider_t> (services);
-        auto keep_message = std::make_shared<zlink::message_t> (std::move (message));
-        auto keep_inbound =
-          std::make_shared<detail::inbound_message_context_t> (std::move (inbound));
+        auto filtered = std::make_shared<filtered_invocation_t> (services, std::move (message),
+                                                                 std::move (inbound));
         auto pending = invoke_filters_async (
-          dispatch_kind_for (entry->descriptor.kind), *keep_services, serializers,
-          keep_inbound->message, [keep_services, &serializers, entry, keep_message, keep_inbound] {
-              if (keep_inbound->before_application_handler) {
-                  auto before = std::exchange (keep_inbound->before_application_handler, {});
+          dispatch_kind_for (entry->descriptor.kind), filtered->services, serializers,
+          filtered->inbound.message, [filtered, &serializers, entry] {
+              if (auto before = filtered->take_entry ())
                   before ();
-              }
-              return entry->invoker (*keep_services, serializers, *keep_message, *keep_inbound);
+              return entry->invoker (filtered->services, serializers, filtered->message,
+                                     filtered->inbound);
           });
         if (!pending.await_ready ()) {
             return await_handler_outcome (
-              this, &entry->descriptor, std::move (pending),
+              &entry->descriptor, std::move (pending),
               [this] (const handler_descriptor_t &desc, const framework_exception_t &err) {
                   emit_failure (desc, err);
-              });
+              },
+              std::move (filtered));
         }
         auto outcome = normalize_handler_outcome (std::move (pending).result ());
+        filtered->take_entry ();
         if (!outcome && outcome.error () != nullptr)
             emit_failure (entry->descriptor, *outcome.error ());
         return task_t<zlink::message_t> (std::move (outcome));
@@ -631,7 +666,7 @@ handler_registry_t::invoke_on_handler_executor (std::string channel_name,
         auto pending = entry->invoker (services, serializers, message, inbound);
         if (!pending.await_ready ()) {
             return await_handler_outcome (
-              this, &entry->descriptor, std::move (pending),
+              &entry->descriptor, std::move (pending),
               [this] (const handler_descriptor_t &desc, const framework_exception_t &err) {
                   emit_failure (desc, err);
               });

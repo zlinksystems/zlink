@@ -87,7 +87,9 @@ function fixture() {
   return { ...state, state, entered, requests, snapshots, events, scheduled, order, connectAttempts, reconciler, loop };
 }
 
-test('publication yields the event loop and queued snapshots keep their order', async () => {
+test('publication yields the event loop and queued snapshots keep their order', async (t) => {
+  // A publication also ends at the renew timeout; with its timer stopped only the Store ends it.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture();
   const starting = f.loop.start();
   await f.entered.promise;

@@ -10,16 +10,19 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
+#include "runtime/host/hosted_service_lifecycle.hpp"
 #include <zlink/stream_connector.hpp>
 #include <zlink/framework.hpp>
 #include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
 #include <exception>
+#include <functional>
 #include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -419,6 +422,138 @@ void actor_handler_closes_physical_session (bool remote, bool join)
     EXPECT_FALSE (absent);
     EXPECT_EQ (fw::framework_error_kind_t::invalid_operation, absent.error_kind ());
 }
+struct held_reply_t
+{
+    std::promise<void> connected;
+    std::promise<void> entered;
+    fw::task_completion_source_t<void> release;
+    std::promise<bool> replied;
+};
+
+class held_reply_session_t final : public fw::packet_stream_session_t
+{
+  public:
+    explicit held_reply_session_t (std::shared_ptr<held_reply_t> held) : _held (std::move (held)) {}
+    fw::task_t<void> on_connected (fw::stream_t &) override
+    {
+        _held->connected.set_value ();
+        co_return;
+    }
+    fw::task_t<void> on_disconnected (fw::stream_t &) override { co_return; }
+    fw::task_t<void> on_error (fw::stream_t &, const fw::stream_error_t &) override { co_return; }
+    fw::task_t<void> on_packet (fw::stream_t &stream,
+                                const fw::session_message_context_t &,
+                                const fw::message_t &payload) override
+    {
+        _held->entered.set_value ();
+        co_await _held->release.task ();
+        bool replied = true;
+        try {
+            co_await stream.reply_packet (payload).async ();
+        }
+        catch (const std::exception &) {
+            replied = false;
+        }
+        _held->replied.set_value (replied);
+    }
+
+  private:
+    std::shared_ptr<held_reply_t> _held;
+};
+
+class accepted_work_probe_t final : public fw::hosted_service_t,
+                                    public fw::runtime::hosted_service_lifecycle_t
+{
+  public:
+    using settled_t = std::function<bool (std::chrono::steady_clock::time_point)>;
+    explicit accepted_work_probe_t (settled_t settled) : _settled (std::move (settled)) {}
+    fw::task_t<void> start (fw::service_provider_t &) override { co_return; }
+    void stop () noexcept override {}
+    bool wait_for_accepted_callbacks_until (
+      std::chrono::steady_clock::time_point deadline) noexcept override
+    {
+        return _settled (deadline);
+    }
+
+  private:
+    settled_t _settled;
+};
+
+// A session handler is still running when shutdown has already checked the service it
+// waits for. The session stays open until the handler ends and its reply is sent.
+TEST (BoundSessionDisconnect, HostShutdownDrainsSessionAfterItsHandlerReplies)
+{
+    const auto held = std::make_shared<held_reply_t> ();
+    auto connected = held->connected.get_future ();
+    auto entered = held->entered.get_future ();
+    const auto replied = held->replied.get_future ().share ();
+    std::optional<zlink::stream_connector::connector_t> client;
+    std::future<bool> response;
+    auto app = fw::app_t::create ();
+    app.advanced ().services ().add_factory<held_reply_session_t> (
+      [held] (fw::service_provider_t &) { return std::make_unique<held_reply_session_t> (held); },
+      fw::service_lifetime_t::scoped);
+    app.add_zlink_framework ()
+      .add_stream_node ("held-reply")
+      .bind ("tcp://127.0.0.1:0")
+      .register_session<held_reply_session_t> ();
+    app.add_hosted_service (std::make_unique<accepted_work_probe_t> ([&] (auto deadline) {
+        if (!response.valid ())
+            return true;
+        held->release.complete (fw::result_t<void>::success ());
+        return replied.wait_until (deadline) == std::future_status::ready;
+    }));
+    app.add_hosted_service (std::make_unique<accepted_work_probe_t> ([&] (auto deadline) {
+        if (!client || response.valid ())
+            return true;
+        response = std::async (std::launch::async, [&] {
+            const auto result = client
+                                  ->request (zlink::stream_connector::packet_t{
+                                    .name = "held-reply",
+                                    .codec = zlink::stream_connector::codec_t::raw,
+                                    .payload = {1, 2, 3}})
+                                  .timeout (wait_budget)
+                                  .submit<std::vector<std::uint8_t>> ();
+            return static_cast<bool> (result);
+        });
+        return entered.wait_until (deadline) == std::future_status::ready;
+    }));
+
+    std::jthread running ([&] { app.run (0, nullptr); });
+    struct stop_on_exit_t
+    {
+        fw::app_t &app;
+        held_reply_t &held;
+        ~stop_on_exit_t ()
+        {
+            held.release.complete (fw::result_t<void>::success ());
+            app.request_stop ();
+        }
+    } guard{app, *held};
+    const auto ready_deadline = std::chrono::steady_clock::now () + wait_budget;
+    while (!app.is_ready () && std::chrono::steady_clock::now () < ready_deadline)
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    ASSERT_TRUE (app.is_ready ());
+    auto services = app.advanced ().services ().build_provider ();
+    zlink::stream_connector::connector_options_t options;
+    options.endpoint = services.get_required<fw::framework_runtime_t> ()
+                         .listener_status (fw::listener_kind_t::stream, "held-reply")
+                         .endpoint;
+    options.reconnect.enabled = false;
+    client.emplace (zlink::stream_connector::connector_factory_t::create (options));
+    ASSERT_TRUE (client->connect ());
+    ASSERT_EQ (connected.wait_for (wait_budget), std::future_status::ready);
+
+    const auto terminal = app.shutdown (wait_budget).result ();
+    ASSERT_TRUE (terminal);
+    EXPECT_EQ (terminal.value (), fw::termination_result_t{});
+    ASSERT_TRUE (response.valid ());
+    // A handler whose session closed first may never end, so do not wait for it.
+    EXPECT_TRUE (replied.wait_for (std::chrono::seconds (0)) == std::future_status::ready
+                 && replied.get ());
+    EXPECT_TRUE (response.get ());
+}
+
 TEST (BoundSessionClose, EntryLocal)
 {
     actor_handler_closes_physical_session (false, false);

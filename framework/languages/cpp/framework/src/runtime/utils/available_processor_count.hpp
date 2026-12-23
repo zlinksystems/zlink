@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstddef>
+#include <chrono>
 #include <thread>
 
 #if defined(__linux__)
@@ -15,6 +17,8 @@
 
 namespace zlink::framework::runtime
 {
+
+inline constexpr std::chrono::seconds default_worker_idle_timeout{30};
 
 inline unsigned available_processor_count () noexcept
 {
@@ -31,6 +35,36 @@ inline unsigned available_processor_count () noexcept
         return (std::max) (1u, static_cast<unsigned> (std::popcount (process_mask)));
 #endif
     return (std::max) (1u, std::thread::hardware_concurrency ());
+}
+
+inline constexpr std::size_t default_core_io_thread_count () noexcept
+{
+    return 4; // ZLINK_IO_THREADS_DFLT
+}
+
+inline std::size_t default_framework_worker_budget (
+  std::size_t available_cpus = available_processor_count (),
+  std::size_t core_io_threads = default_core_io_thread_count ()) noexcept
+{
+    return (std::max) (std::size_t{2},
+                       available_cpus > core_io_threads ? available_cpus - core_io_threads : 0);
+}
+
+inline std::size_t default_completion_worker_count (
+  std::size_t available_cpus = available_processor_count (),
+  std::size_t core_io_threads = default_core_io_thread_count ()) noexcept
+{
+    const auto budget = default_framework_worker_budget (available_cpus, core_io_threads);
+    return (std::max) (std::size_t{2}, budget / 2);
+}
+
+inline std::size_t default_channel_handler_worker_count (
+  std::size_t available_cpus = available_processor_count (),
+  std::size_t core_io_threads = default_core_io_thread_count ()) noexcept
+{
+    const auto budget = default_framework_worker_budget (available_cpus, core_io_threads);
+    const auto completion = default_completion_worker_count (available_cpus, core_io_threads);
+    return (std::max) (std::size_t{2}, budget > completion ? budget - completion : std::size_t{0});
 }
 
 } // namespace zlink::framework::runtime

@@ -1,5 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
+using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -139,5 +142,139 @@ public sealed partial class RelocationBehaviorConformanceTests
                     Assert.IsType<ZLinkFrameworkException>(error).Kind
                 )
         );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ActorCreatedAgainElsewhereCanMoveToTheHostThatStillTracksTheOldOne(
+        bool remoteJoin
+    )
+    {
+        const string mesh = RelocationBehaviorHost.MeshName;
+        const string returnSpotType = "behavior-return";
+        var actorId = $"recreated-actor-{Guid.NewGuid():N}";
+        var returnSpotId = $"return-spot-{Guid.NewGuid():N}";
+        var trace = new RelocationBehaviorTrace
+        {
+            CaptureNodes = ["source", "target"],
+            RestoreNodes = ["target", "source"],
+            ExpectedDeliveryNode = "source",
+        };
+        trace.ReleaseJoinHandler.SetResult();
+        trace.ReleaseSourceLeave.SetResult();
+        trace.ReleaseTargetLifecycle.SetResult();
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var repository = new ZLinkProviderLocationRepository(store);
+        var relocations = new SynchronizedRelocationStore();
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            store,
+            relocations,
+            registerTargetSpot: true,
+            spotType: returnSpotType
+        );
+        await WaitUntilAsync(() => source.Runtime.IsOwnerAdmissionOpen, RecordTimeout);
+        var first = await CreateActorAsync(source);
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            store,
+            relocations,
+            registerTargetSpot: true
+        );
+        await WaitUntilAsync(
+            () =>
+                target.Runtime.IsOwnerAdmissionOpen
+                && source.Runtime.GetMeshNodeRuntime(mesh).Node.Status().ActivePeerCount == 1
+                && target.Runtime.GetMeshNodeRuntime(mesh).Node.Status().ActivePeerCount == 1,
+            RecordTimeout
+        );
+        if (remoteJoin)
+            await source
+                .Services.GetRequiredService<IZLinkSpotManager>()
+                .GetOrCreate(returnSpotId, returnSpotType)
+                .InMesh(mesh)
+                .Request(ZLinkMessage.Empty)
+                .Timeout(RecordTimeout)
+                .Async();
+
+        await RelocateAsync(source, target);
+        Assert.True(target.Runtime.TryGetActorState(actorId, out var moved));
+        Assert.True(
+            await target
+                .Services.GetRequiredService<IZLinkActorManager>()
+                .DestroyAsync(moved.NativeActorRef!.Value.ToNative(mesh))
+        );
+        // The second Actor with this ID is created on the target only.
+        source
+            .Services.GetRequiredService<IZLinkRouteMeshRuntimeOptions>()
+            .Mesh(mesh)
+            .PlacementWeight = 0;
+        await WaitUntilAsync(
+            async () => (await ReadDescriptorAsync(source)).PlacementWeight == 0,
+            RecordTimeout
+        );
+        var second = await CreateActorAsync(target);
+        Assert.True(first.ObjectGeneration < second.ObjectGeneration);
+
+        if (remoteJoin)
+        {
+            await target
+                .Services.GetRequiredService<IZLinkActorClient>()
+                .RequestToActor(actorId, new BeginBehaviorJoin(returnSpotId))
+                .Timeout(RecordTimeout)
+                .Async<BehaviorAck>();
+            await WaitUntilAsync(() => !trace.JoinCompletions.IsEmpty, RecordTimeout);
+            Assert.IsType<ZLinkActorJoinCompletion.Accepted>(
+                Assert.Single(trace.JoinCompletions).Completion
+            );
+        }
+        else
+            await RelocateAsync(target, source);
+
+        await source
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new BehaviorWork("direct"))
+            .Timeout(RecordTimeout)
+            .Async<BehaviorAck>();
+        await WaitForRecordedActorAuthorityAsync(source.Runtime, repository, actorId);
+
+        async Task<ActorRef> CreateActorAsync(RelocationBehaviorHost host)
+        {
+            var created = Assert.IsType<ZLinkActorCreateResult.Created>(
+                await host
+                    .Services.GetRequiredService<IZLinkActorManager>()
+                    .GetOrCreate(actorId, RelocationBehaviorHost.ActorType)
+                    .InMesh(mesh)
+                    .Request(new BehaviorCreate(7))
+                    .Timeout(RecordTimeout)
+                    .Async()
+            );
+            Assert.Equal(host.LocalNodeRid, created.Actor.NodeRid);
+            return created.Actor;
+        }
+
+        async Task<ZLinkMeshNodeDescriptor> ReadDescriptorAsync(RelocationBehaviorHost host) =>
+            Assert.Single(
+                (await repository.ListMeshNodesAsync(mesh, new ZLinkPageRequest(100))).Items,
+                descriptor => descriptor.Rid == host.LocalNodeRid
+            );
+
+        async Task RelocateAsync(RelocationBehaviorHost from, RelocationBehaviorHost to)
+        {
+            Assert.True(from.Runtime.TryGetActorState(actorId, out var actor));
+            Assert.Equal(
+                ZLinkStandaloneActorRelocationResult.Committed,
+                await from.Runtime.StandaloneActorRelocationRuntime.RelocateSourceAsync(
+                    actor,
+                    await ReadDescriptorAsync(to),
+                    DateTimeOffset.UtcNow + RecordTimeout,
+                    CancellationToken.None
+                )
+            );
+            await WaitForSteadyActorAuthorityAsync(store, actorId);
+        }
     }
 }

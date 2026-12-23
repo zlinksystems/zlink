@@ -1,7 +1,6 @@
 import { resolveRequestCallArguments } from '../messaging/request-call-arguments';
 import type { Type } from '../../contracts/Common/CoreTypes';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
-import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
 import {
   createZLinkRequest,
   mapZLinkRequestReply,
@@ -373,9 +372,7 @@ export class DefaultZLinkRouteClient implements ZLinkRouteClient {
       const defaultRequestTimeoutMs =
         (resolved.kind === 'client-server'
           ? resolved.channel.requestTimeoutMs
-          : resolved.mesh.requestTimeoutMs) ??
-        this.registration.requestTimeoutMs ??
-        DEFAULT_REQUEST_TIMEOUT_MS;
+          : resolved.mesh.requestTimeoutMs) ?? this.registration.requestTimeoutMs;
       prepared =
         resolved.kind === 'route-mesh'
           ? {
@@ -466,7 +463,7 @@ export class DefaultZLinkRouteClient implements ZLinkRouteClient {
           }),
           identityRequestReply
         ),
-      this.registration.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+      this.registration.requestTimeoutMs,
       request,
       this.admission
     );
@@ -476,8 +473,7 @@ export class DefaultZLinkRouteClient implements ZLinkRouteClient {
     return (
       this.registration.spotNodes.get(meshName)?.requestTimeoutMs ??
       this.registration.routeChannelOptions.get(meshName)?.requestTimeoutMs ??
-      this.registration.requestTimeoutMs ??
-      DEFAULT_REQUEST_TIMEOUT_MS
+      this.registration.requestTimeoutMs
     );
   }
 
@@ -525,7 +521,7 @@ export class DefaultZLinkRouteClient implements ZLinkRouteClient {
         : route?.kind === 'route-mesh'
           ? route.matches[0]?.mesh.requestTimeoutMs
           : undefined;
-    return timeoutMs ?? this.registration.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    return timeoutMs ?? this.registration.requestTimeoutMs;
   }
 
   private requireTransport(): ZLinkRouteClientTransport {
@@ -688,7 +684,7 @@ class DefaultZLinkRequestCall implements ZLinkChannelRequestCall {
   constructor(
     private readonly validate: () => void,
     private readonly submitter: ZLinkRequestSubmitter,
-    private readonly defaultRequestTimeoutMs: number | undefined,
+    private readonly defaultRequestTimeoutMs: number,
     private readonly message: unknown,
     private readonly admission?: ZLinkRuntimeAdmissionGate
   ) {}

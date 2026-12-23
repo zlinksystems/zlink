@@ -26,7 +26,10 @@ endif()
 
 # Header-only harness shared by every role and the client (§6.1 Shared, ServerSupport).
 add_library(perf_shared INTERFACE)
-target_include_directories(perf_shared INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+# The binding comparison runner and this one share one ready queue, so its cost is the same on both sides (§11.4).
+target_include_directories(perf_shared INTERFACE
+  "${CMAKE_CURRENT_SOURCE_DIR}/shared"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../../../bindings/cpp/perf/common")
 target_compile_features(perf_shared INTERFACE cxx_std_20)
 # One owner of the histogram bounds: the schema file the common runner also reads (§15.3).
 target_compile_definitions(perf_shared INTERFACE

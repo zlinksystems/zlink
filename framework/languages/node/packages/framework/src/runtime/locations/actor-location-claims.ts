@@ -11,7 +11,8 @@ import type { ZLinkAuthoritySnapshot } from './internal-location-contracts';
 import type { ZLinkLocationOwnerToken } from '../../contracts/Locations/Writes';
 import { ZLinkSpotKind } from '../../contracts/Spots';
 import { ZLinkLocationKeyCodec } from './key-codec';
-import { encodeAuthorityKey } from './authority-key-codec';
+import { decodeAuthorityKey, encodeAuthorityKey } from './authority-key-codec';
+import { OwnAuthorityWrites } from './own-authority-writes';
 import { routingIdsEqual } from '../routing-id';
 import {
   decodeActorAuthorityIdentity,
@@ -42,6 +43,7 @@ export interface ZLinkActorClaimActivation<TActor> {
 export class ZLinkActorLocationClaims {
   private readonly actors = new Map<string, TrackedActor>();
   private readonly executionKeys = new WeakMap<object, string>();
+  readonly writes?: OwnAuthorityWrites;
 
   constructor(
     private readonly runtime: IZLinkLocationLifecycleRuntime,
@@ -49,7 +51,12 @@ export class ZLinkActorLocationClaims {
     private readonly entryMeshName: string,
     private readonly authorityStore?: ZLinkAuthorityStore,
     private readonly observeActorAuthorityVersion?: (actorId: string, storeVersion: string) => void
-  ) {}
+  ) {
+    if (authorityStore !== undefined)
+      this.writes = new OwnAuthorityWrites(authorityStore, (key, stored) =>
+        this.recordAuthorityWrite(decodeAuthorityKey(key).globalId, stored)
+      );
+  }
 
   async executeClaimThenActivate<TActor>(
     actorType: string,
@@ -220,8 +227,9 @@ export class ZLinkActorLocationClaims {
   ): Promise<void> {
     const actorId = actorRef.actorId;
     const store = this.authorityStore;
+    const writes = this.writes;
     const owner = this.runtime.currentOwnerToken;
-    if (store === undefined || owner === undefined) {
+    if (store === undefined || writes === undefined || owner === undefined) {
       throw new Error('Actor membership commit requires Location Store authority and owner.');
     }
     const key = encodeAuthorityKey('actor', actorId);
@@ -254,7 +262,7 @@ export class ZLinkActorLocationClaims {
         `Actor '${actorId}' membership authority identity does not match.`
       );
     }
-    const result = await store.compareExchangeAuthority(
+    const result = await writes.write(
       key,
       current.storeVersion,
       {
@@ -281,12 +289,12 @@ export class ZLinkActorLocationClaims {
         `Actor '${actorId}' membership commit was rejected with status ${result.kind}.`
       );
     }
-    this.confirmAuthority(actorId, { ...result, kind: 'snapshot' });
   }
 
   async beginClosing(actorRef: ActorRef): Promise<void> {
     const store = this.authorityStore;
-    if (store === undefined) return;
+    const writes = this.writes;
+    if (store === undefined || writes === undefined) return;
     const owner = this.runtime.currentOwnerToken;
     const key = encodeAuthorityKey('actor', actorRef.actorId);
     const current = await store.readAuthority(key);
@@ -308,7 +316,7 @@ export class ZLinkActorLocationClaims {
       );
     }
     const payload = encodeActorAuthorityIdentity({ ...identity, state: 'closing' });
-    const result = await store.compareExchangeAuthority(key, current.storeVersion, {
+    const result = await writes.write(key, current.storeVersion, {
       kind: 'put',
       generationTransition: 'preserve',
       payload
@@ -321,11 +329,6 @@ export class ZLinkActorLocationClaims {
         `Actor '${actorRef.actorId}' Closing CAS failed with status ${result.kind}.`
       );
     }
-    this.confirmAuthority(actorRef.actorId, {
-      ...current,
-      payload,
-      storeVersion: result.storeVersion
-    });
   }
 
   async release(_actorType: string, actorId: string, actorRef?: ActorRef): Promise<void> {
@@ -363,19 +366,25 @@ export class ZLinkActorLocationClaims {
     return tracked === undefined ? undefined : { ...tracked.row };
   }
 
-  confirmAuthority(
-    actorId: string,
-    authority: ZLinkAuthoritySnapshot,
-    expectedStoreVersion?: string
-  ): void {
+  recordAuthorityWrite(actorId: string, stored: ZLinkAuthoritySnapshot): void {
     const tracked = this.actors.get(
       ZLinkLocationKeyCodec.encodeActorKey({ meshName: this.entryMeshName, actorId })
     );
-    if (
-      expectedStoreVersion !== undefined &&
-      tracked?.authority?.storeVersion.value !== expectedStoreVersion
+    const authority = tracked?.authority;
+    if (authority === undefined)
+      this.observeActorAuthorityVersion?.(actorId, stored.storeVersion.value);
+    else if (
+      authority.objectGeneration === stored.objectGeneration &&
+      authority.authorityOwnerGeneration === stored.authorityOwnerGeneration &&
+      authority.ownerId === stored.ownerId
     )
-      return;
+      this.confirmAuthority(actorId, stored);
+  }
+
+  confirmAuthority(actorId: string, authority: ZLinkAuthoritySnapshot): void {
+    const tracked = this.actors.get(
+      ZLinkLocationKeyCodec.encodeActorKey({ meshName: this.entryMeshName, actorId })
+    );
     if (tracked !== undefined) tracked.authority = authority;
     else {
       const identity = decodeActorAuthorityIdentity(authority.payload, authority.objectGeneration);
@@ -488,13 +497,20 @@ export class ZLinkActorLocationClaims {
     ownerToken: ZLinkLocationOwnerToken | undefined
   ): Promise<void> {
     const store = this.authorityStore;
-    if (store === undefined || actorRef === undefined || ownerToken === undefined) return;
+    const writes = this.writes;
+    if (
+      store === undefined ||
+      writes === undefined ||
+      actorRef === undefined ||
+      ownerToken === undefined
+    )
+      return;
 
     const key = encodeAuthorityKey('actor', actorId);
     const current = await store.readAuthority(key);
     if (!matchesActorAuthority(current, actorRef, ownerToken)) return;
 
-    let result = await store.compareExchangeAuthority(key, current.storeVersion, {
+    let result = await writes.write(key, current.storeVersion, {
       kind: 'delete'
     });
     if (
@@ -502,7 +518,7 @@ export class ZLinkActorLocationClaims {
       result.current.kind === 'snapshot' &&
       matchesActorAuthority(result.current, actorRef, ownerToken)
     ) {
-      result = await store.compareExchangeAuthority(key, result.current.storeVersion, {
+      result = await writes.write(key, result.current.storeVersion, {
         kind: 'delete'
       });
     }
