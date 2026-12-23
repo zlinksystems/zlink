@@ -162,18 +162,29 @@ struct location_runtime_test_access_t
         pending.result ().value ();
     }
 
-    template <typename Now>
-    static std::chrono::milliseconds first_heartbeat_delay (location_runtime_t &runtime, Now now)
+    // Runs the heartbeat on the given clock. The wait before each renewal receives the
+    // remaining time and returns false to stop.
+    template <typename Now, typename Wait>
+    static void run_heartbeat (location_runtime_t &runtime, Now now, Wait wait)
     {
         const auto claim_started_at = now ();
         runtime.renew_owner_lease_once ();
         auto heartbeat = std::make_shared<location_runtime_t::heartbeat_owner_t> ();
-        auto delay = std::chrono::milliseconds::zero ();
         runtime.heartbeat_loop (heartbeat, claim_started_at, now,
                                 [&] (auto &, auto &, auto remaining, auto, auto...) {
-                                    delay = remaining;
-                                    heartbeat->stop.store (true, std::memory_order_release);
+                                    if (!wait (remaining))
+                                        heartbeat->stop.store (true, std::memory_order_release);
                                 });
+    }
+
+    template <typename Now>
+    static std::chrono::milliseconds first_heartbeat_delay (location_runtime_t &runtime, Now now)
+    {
+        auto delay = std::chrono::milliseconds::zero ();
+        run_heartbeat (runtime, now, [&] (std::chrono::milliseconds remaining) {
+            delay = remaining;
+            return false;
+        });
         return delay;
     }
     static std::size_t pending_store_operations (location_runtime_t &runtime)
