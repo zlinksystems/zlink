@@ -618,6 +618,8 @@ public sealed class HeldWorkResumeTests
             }
             running.Dispose();
 
+            // A paused gate refuses the closing barrier as a new operation.
+            status = ZLinkObjectExecutionStatus.Allowed;
             // The queue can return the count after the caller saw its cancellation, so read it once
             // the closing barrier has run behind the cancelled waiter.
             await AssertMailboxIsIdleAsync(mailbox);
