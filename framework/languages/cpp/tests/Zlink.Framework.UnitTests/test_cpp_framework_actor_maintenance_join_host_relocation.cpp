@@ -97,12 +97,13 @@ TEST (ActorMaintenanceJoin, HostShutdownClosesOccupiedUserSpot)
 
 TEST (ActorMaintenanceJoin, RelocationPublishesSafeToShutdown)
 {
+    constexpr auto follow_duration = 1s;
     auto evidence_owner = std::make_shared<observations_t> ();
     auto &evidence = *evidence_owner;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
-    configure (source, evidence_owner, first_rid, store, relocations, source_follow_duration);
+    configure (source, evidence_owner, first_rid, store, relocations, follow_duration);
     source.start ();
     ASSERT_TRUE (ready (source));
     auto services = source.app.advanced ().services ().build_provider ();
@@ -111,7 +112,7 @@ TEST (ActorMaintenanceJoin, RelocationPublishesSafeToShutdown)
                    .timeout (wait_budget)
                    .async ()
                    .result ());
-    configure (target, evidence_owner, second_rid, store, relocations, source_follow_duration);
+    configure (target, evidence_owner, second_rid, store, relocations, follow_duration);
     target.start ();
     ASSERT_TRUE (ready (target));
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> ()));
@@ -137,7 +138,6 @@ TEST (ActorMaintenanceJoin, RelocationPublishesSafeToShutdown)
         .value ();
     ASSERT_EQ (relocated.outcome, fw::relocation_outcome_t::relocated)
       << "reason=" << static_cast<int> (relocated.reason);
-    EXPECT_FALSE (runtime.status ().safe_to_shutdown);
     std::unique_lock lock (mutex);
     EXPECT_TRUE (changed.wait_for (lock, wait_budget, [&] {
         return std::ranges::any_of (statuses, [] (const auto &status) {
@@ -149,9 +149,11 @@ TEST (ActorMaintenanceJoin, RelocationPublishesSafeToShutdown)
     EXPECT_TRUE (runtime.status ().safe_to_shutdown);
     {
         std::lock_guard status_lock (mutex);
+        // A slow host can end Message Follow before this thread reads the status, so the
+        // completed relocation that is not yet safe is taken from the published order.
         const auto unsafe = std::ranges::find_if (statuses, [] (const auto &status) {
             return status.state == fw::framework_runtime_state_t::relocated
-                   && !status.safe_to_shutdown;
+                   && status.relocation_result && !status.safe_to_shutdown;
         });
         const auto safe = std::ranges::find_if (statuses, [] (const auto &status) {
             return status.state == fw::framework_runtime_state_t::relocated
@@ -260,7 +262,7 @@ TEST_P (ActorHostRelocation, AfterRemoteActorJoin)
                    second_rid);
     }
     if (GetParam ()) {
-        entry_options.mesh (mesh_name).placement_weight (entry_weight);
+        ASSERT_TRUE (set_published_placement_weight (entry_services, entry_weight, &services));
     } else {
         configure (target, evidence_owner, "join-third", store, relocations, source_follow_duration,
                    0, true);
@@ -363,7 +365,7 @@ TEST_P (ActorHostRelocation, ExistingSessionRelaysAfterRelocation)
     ASSERT_EQ (client.view (), std::optional<int>{joined_instance})
       << "joined Actor did not reply on the existing Session";
     if (GetParam ()) {
-        entry_options.mesh (mesh_name).placement_weight (entry_weight);
+        ASSERT_TRUE (set_published_placement_weight (entry_services, entry_weight, &services));
     } else {
         configure (target, evidence_owner, "join-third", store, relocations, source_follow_duration,
                    0, true);

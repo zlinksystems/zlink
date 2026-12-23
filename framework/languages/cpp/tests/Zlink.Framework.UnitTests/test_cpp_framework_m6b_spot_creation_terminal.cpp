@@ -1351,9 +1351,10 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     check_released (store_error, store_error_reservation);
 
     auto [late_spot, late_spot_reservation] = prepare_create ("callback-accepts-after-deadline", 7);
+    // The request must still reach the target callback before this deadline.
     late_spot.deadline_unix_ms =
       static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
-                                    std::chrono::system_clock::now ().time_since_epoch () + 1s)
+                                    std::chrono::system_clock::now ().time_since_epoch () + 500ms)
                                     .count ());
     assert (late_spot_reservation.creating.pending_creation);
     assert (store->read_creation_request (*late_spot_reservation.creating.pending_creation)
