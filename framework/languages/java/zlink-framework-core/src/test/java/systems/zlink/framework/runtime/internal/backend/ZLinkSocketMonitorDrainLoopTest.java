@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 final class ZLinkSocketMonitorDrainLoopTest {
-    private static final Duration NATIVE_WAIT = Duration.ofSeconds(2);
+    private static final Duration NATIVE_WAIT = Duration.ofSeconds(1);
     private static final Duration PROGRESS_TIMEOUT = Duration.ofMillis(500);
     private static final Duration LOOP_JOIN_TIMEOUT = Duration.ofSeconds(3);
 

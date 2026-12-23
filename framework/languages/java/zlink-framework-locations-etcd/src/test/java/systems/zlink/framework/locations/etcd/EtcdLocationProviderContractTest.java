@@ -2,20 +2,34 @@ package systems.zlink.framework.locations.etcd;
 
 import io.grpc.stub.StreamObserver;
 
+import org.junit.jupiter.api.Test;
+
 import systems.zlink.framework.locations.contract.LocationProviderContract;
 import systems.zlink.framework.locations.contract.WriteResponseHold;
 import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.Rpc.TxnResponse;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 final class EtcdLocationProviderContractTest extends LocationProviderContract {
+    private Duration operationTimeout = Duration.ofSeconds(5);
+
+    // The Store reports the held response as lost when its operation timeout ends.
+    @Test
+    @Override
+    protected void unknownCommitReconstruction() throws Exception {
+        operationTimeout = Duration.ofMillis(500);
+        super.unknownCommitReconstruction();
+    }
+
     @Override
     protected Fixture openLocation() throws Exception {
         var server = new EtcdTestServer();
-        var store = new ZLinkEtcdLocationStore(server.options());
+        var store =
+                new ZLinkEtcdLocationStore(server.options().setOperationTimeout(operationTimeout));
         return new Fixture() {
             @Override
             public ZLinkEtcdLocationStore store() {

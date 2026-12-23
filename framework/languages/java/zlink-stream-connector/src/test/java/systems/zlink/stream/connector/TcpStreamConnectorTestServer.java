@@ -185,6 +185,11 @@ final class TcpStreamConnectorTestServer implements Closeable {
 
     boolean hasAdditionalConnection(Duration window) {
         socket();
+        return hasUnusedConnection(window);
+    }
+
+    /** Reports an accepted connection that no call has used yet, and leaves it unused. */
+    boolean hasUnusedConnection(Duration window) {
         try {
             Socket additional = accepted.poll(window.toMillis(), TimeUnit.MILLISECONDS);
             if (additional == null) {

@@ -28,7 +28,7 @@ public final class ZLinkBlockedCarriers {
     public static final int CARRIERS = 2;
 
     /** Carriers stay held this long after the deadline. */
-    public static final Duration HOLD = Duration.ofSeconds(3);
+    public static final Duration HOLD = Duration.ofSeconds(1);
 
     private static final Duration CHILD_LIMIT = Duration.ofSeconds(90);
 

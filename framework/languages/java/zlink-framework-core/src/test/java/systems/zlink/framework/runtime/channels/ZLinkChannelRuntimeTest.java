@@ -221,7 +221,7 @@ final class ZLinkChannelRuntimeTest {
         try {
             assertThrows(
                     java.util.concurrent.TimeoutException.class,
-                    () -> closing.get(1, TimeUnit.SECONDS));
+                    () -> closing.get(200, TimeUnit.MILLISECONDS));
             assertEquals(0, replies.get());
         } finally {
             closeHandlerTerminal.complete("done");

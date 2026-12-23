@@ -99,6 +99,7 @@ final class ZLinkRemoteSpotFirstRequestTest {
             ZLinkInMemoryLocationStore locations, String rid, boolean server) {
         var options = new DefaultZLinkFrameworkOptions();
         options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
+        options.configureLocations().setPollingInterval(Duration.ofMillis(20));
         options.addLocationStore(locations);
         var mesh =
                 options.addRouteMesh("first-request")
