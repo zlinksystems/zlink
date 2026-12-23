@@ -352,8 +352,8 @@ Destroy는 exact ActorRef의 incarnation만 종료한다.
 
 **검증 질문:** Current ref destroy는 true, 정리가 끝난 뒤의 반복은 false, recreate 뒤 old ref는 `InvalidOperation`인가.
 
-- 시작 조건: Current ActorRef를 저장한다.
-- 절차: Same ref로 destroy하고 `Find`가 그 Actor를 찾지 못하며 disconnected·정리 evidence가 끝난 것을 확인한 뒤 same ref로 다시
+- 시작 조건: Entry Spot에 있는 Ready Actor의 current ActorRef를 저장한다. 같은 ActorId를 만드는 다른 요청은 없다.
+- 절차: Same ref로 destroy한다. Owner가 그 Actor의 authority와 registry entry를 제거한 evidence를 확인한 뒤 same ref로 다시
   destroy한다. 같은 ActorId를 `GetOrCreate`로 recreate한 뒤 old ref로 다시 destroy한다.
 - 검증: Results는 true, false, `InvalidOperation` 순서이며 recreated Actor는 request를 처리한다.
 - 세부 동작: [Failover policy §4.1](../spec/server/05-location-relocation/06-failure-failover-policy.ko.md)을

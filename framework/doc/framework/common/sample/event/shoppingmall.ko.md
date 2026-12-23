@@ -396,7 +396,8 @@ message OrderFailedEvent {
 
 Request/reply의 timeout, cancellation과 route 오류는 성공 응답으로 바꾸지 않는다. `Send`와
 `Request`의 공통 terminal 결과는 [Framework error model](../../spec/server/00-foundation/07-framework-error-model.ko.md)을
-따르며, sample은 실패한 operation을 다른 owner에 자동 재제출하지 않는다. `CommerceApi`의 한 번 더 요청은 [§7.1](#71-주문-시작과-성공-처리)이 정한다.
+따르며, Framework는 실패한 operation을 다른 owner에 자동 재제출하지 않는다. `CommerceApi`가 새 request를 보내는 조건은
+[§7.1](#71-주문-시작과-성공-처리)이 정한다.
 
 ### 6.3 상태와 event 순서
 
@@ -507,7 +508,7 @@ projection 반영 전에 process가 중단된 경우, 재개 명령은 terminal 
 이 표는 [failure/failover policy](../../spec/server/05-location-relocation/06-failure-failover-policy.ko.md)의 범위를 sample에
 적용한 것이다. `InstanceSpot`은 Missing object의 생성 시점을 정하지만, Ready owner 장애 뒤
 authority를 자동 release하거나 다른 node에서 event stream을 복원하는 기능을 추가하지 않는다.
-실패한 request는 새 owner에 자동 재제출하지 않는다. 별도 production failover가 필요하면 authority
+Framework는 실패한 request를 새 owner에 자동 재제출하지 않으며, `CommerceApi`가 새 request를 보내는 조건은 §7.1이 정한다. 별도 production failover가 필요하면 authority
 release, fencing, event와 external effect recovery를 먼저 public contract로 설계해야 한다.
 
 ## 8. 구현 구조
@@ -587,8 +588,8 @@ CommerceApi의 public order API로 제한한다. pending mapping, 중단 fixture
     `OrderStartedEvent`가 생성되지 않는지 확인한다.
 15. caller 설정, message field와 reservation에 owner `NodeRid`, physical endpoint 또는 fixed node
     선택이 들어 있지 않은지 확인한다.
-16. `OrderWorkflow` 하나를 비우는 동안 새 주문을 계속 시작하고 비운 직후 projection을 다시 만들어, 모두 성공하고 주문마다
-    `OrderStartedEvent`가 하나인지 확인한다.
+16. 다른 `OrderWorkflow`가 새 주문을 받을 수 있는 상태에서 하나를 비우는 동안 새 주문을 계속 시작하고, 비운 직후 projection을
+    다시 만든다. 모두 성공하고 주문마다 `OrderStartedEvent`가 하나이며, 거절된 request마다 한 번만 더 요청했는지 확인한다.
 
 재고·결제 seed는 `CommerceStateStore`에 runner가 넣는다. 성공 seed, 재고 부족 seed와 결제 거절
 seed는 서로 다른 test data를 사용하고, 같은 `ReservationId`·`PaymentId` 재요청이 최초 결과를

@@ -477,8 +477,8 @@ Game 종료 뒤 player Actor cleanup은 별도 순서로 실행한다.
    Spot `onJoinedActor`를 호출한다.
 6. Entry Spot `onJoinedActor` 또는 Entry Spot handler는 actor의 destroy 표시를 확인하고
    Entry Spot context의 `destroyActor`를 호출한다.
-7. `destroyActor`는 `onLeaveActor`나 다른 lifecycle callback을 호출하지 않고 actor 객체,
-   native actor ref, framework registry, bound session binding을 정리한다.
+7. `destroyActor`는 actor를 없애기로 확정된 때에 돌아온다. actor 객체, native actor ref, framework registry, bound
+   session binding의 정리는 그 뒤에 이어지며, `onLeaveActor`나 다른 lifecycle callback은 호출하지 않는다.
 8. 같은 actor에 대한 중복 destroy나 destroy 중 재진입은 성공 no-op이어야 하며,
    lifecycle callback을 다시 호출하면 안 된다.
 
@@ -496,7 +496,8 @@ Game 종료 뒤 player Actor cleanup은 별도 순서로 실행한다.
    실행되어도 같은 결과로 수렴하도록 idempotent하게 처리한다.
 4. Framework가 Actor를 Entry Spot으로 이동시키고 join callback을 호출한다.
 5. Entry Spot은 표시를 확인한 뒤 public destroy operation을 호출한다.
-6. Destroy는 Actor registry, native ref와 binding을 정리하지만 leave callback을 추가로 호출하지 않는다.
+6. Destroy는 확정된 때에 돌아오고, Actor registry, native ref와 binding의 정리는 그 뒤에 이어진다. Leave callback을 추가로
+   호출하지 않는다.
 
 이 흐름은 Entry Spot context가 현재 보유한 Actor instance를 받는 destroy operation을 사용한다. 호출자는
 exact `ActorRef` destroy의 `false` 결과를 이 operation의 반환값으로 기대하지 않는다. 언어별 exact

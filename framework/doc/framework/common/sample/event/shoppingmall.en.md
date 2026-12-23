@@ -410,8 +410,8 @@ message OrderFailedEvent {
 
 A request/reply's timeout, cancellation, and route error are not turned into a success response. The
 common terminal result of `Send` and `Request` follows the [Framework Error Model](../../spec/server/00-foundation/07-framework-error-model.en.md),
-and the sample doesn't automatically resubmit a failed operation to a different owner.
-[§7.1](#71-order-start-and-success-processing) defines when `CommerceApi` requests once more.
+and the Framework doesn't automatically resubmit a failed operation to a different owner.
+[§7.1](#71-order-start-and-success-processing) defines when `CommerceApi` sends a new request.
 
 ### 6.3 State And Event Order
 
@@ -533,7 +533,8 @@ same state.
 This table applies the scope of the [Failure/Failover Policy](../../spec/server/05-location-relocation/06-failure-failover-policy.en.md)
 to the sample. `InstanceSpot` decides the creation moment of a missing object, but doesn't add a
 feature that automatically releases authority or restores the event stream on a different node after
-a Ready owner failure. A failed request isn't automatically resubmitted to a new owner. If a separate
+a Ready owner failure. The Framework doesn't automatically resubmit a failed
+request to a new owner; §7.1 defines when `CommerceApi` sends a new request. If a separate
 production failover is needed, authority release, fencing, and event/external-effect recovery must
 first be designed as a public contract.
 
@@ -619,8 +620,9 @@ runner separately observes the event stream and external effects.
     and confirm neither an empty order nor an `OrderStartedEvent` is created.
 15. Confirm the caller configuration, message fields, and reservation contain no owner `NodeRid`,
     physical endpoint, or fixed-node selection.
-16. While one `OrderWorkflow` drains, keep starting new orders, and rebuild a projection right after the drain. Confirm
-    they all succeed and each order has exactly one `OrderStartedEvent`.
+16. With the other `OrderWorkflow` able to accept new orders, keep starting orders while one drains, and rebuild a
+    projection right after the drain. Confirm they all succeed, each order has exactly one `OrderStartedEvent`, and each
+    refused request was repeated only once.
 
 The runner puts the inventory/payment seeds into `CommerceStateStore`. The success seed, the
 insufficient-inventory seed, and the payment-rejection seed use different test data, and a

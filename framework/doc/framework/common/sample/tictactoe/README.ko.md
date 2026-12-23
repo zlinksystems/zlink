@@ -22,8 +22,8 @@ relocation 뒤 완료되는 pending request의 recovery record를 보관한다. 
 admission, board, turn, win/draw 판정과 actor destroy 정책을 소유한다.
 
 범위는 room creation부터 시작한다. Host와 guest가 한 판을 완료하고 observer가 Wins 100 milestone을
-확인한 뒤, 두 player가 각각 `LeaveGameMsg`를 보내고 Runner가 두 Actor가 각각 Entry Spot에서
-destroy되었음을 확인하면 끝난다. 다음 기능은 제외한다.
+확인한 뒤, 두 player가 각각 `LeaveGameMsg`를 보내고 Runner가 두 Actor를 각각 Entry Spot에서
+없애기로 확정된 것을 확인하면 끝난다. 다음 기능은 제외한다.
 
 - 실제 account provider, ranking과 persistent match history
 - 자동 peer discovery와 service registry
@@ -398,7 +398,7 @@ member이면 Room Spot handler는 membership을 바꾸지 않고 current session
 State를 확인한 뒤 host와 guest는 각각 `LeaveGameMsg`를 보낸다. Room Spot은 message를 보낸 Actor에
 destroy 표시를 남기고 public leave를 호출한다. Framework가 Actor를 Entry Spot으로 이동시키면 Entry
 Spot이 `destroyActor`를 호출한다. `LeaveGameMsg`는 one-way이므로 client의 send 완료만으로 destroy가
-시작됐다고 판단하지 않는다. Runner는 각 Actor에서 Room leave callback이 실행되고 Entry Spot에서 없애기로
+확정됐다고 판단하지 않는다. Runner는 각 Actor에서 Room leave callback이 실행되고 Entry Spot에서 없애기로
 확정됐는지 별도로 확인한다. `destroyActor`는 확정된 때에 돌아오며 남은 정리는 기다리지 않는다
 ([Actor 모델 §6.8](../../spec/server/03-spot-actor/04-actor-model.ko.md#68-종료와-destroy)).
 
@@ -494,7 +494,7 @@ entrySpotRegistry.register(PlayerWinMilestoneHandler)
     ActorRef를 bind하면 같은 RoomId의 `JoinGameMsg`를 다시 보낸다. Current session으로 받은
     `JoinGameNotify`의 `GameState`가 이전 최종 state와 같은지 확인한다.
 11. Host와 guest가 각각 one-way `LeaveGameMsg`를 보낸다. Runner는 각 Actor가 Room에서 leave하고
-    Entry Spot으로 이동한 뒤 destroy되었는지 확인한다.
+    Entry Spot으로 이동한 뒤 없애기로 확정됐는지 확인한다.
 12. response와 push에 NodeRid, ActorRef, endpoint route가 포함되지 않는지 확인한다.
 13. push 대기는 connector public wait interface와 bounded timeout을 사용한다.
 

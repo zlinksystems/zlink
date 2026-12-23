@@ -25,7 +25,7 @@ turn, win/draw judgment, and the actor-destroy policy.
 
 The scope starts with room creation. It ends after the host and guest complete a game, the observer
 confirms the Wins 100 milestone, the two players each send `LeaveGameMsg`, and the runner confirms
-that both Actors were destroyed at their Entry Spots. The following features are excluded.
+that the destroy of both Actors was accepted at their Entry Spots. The following features are excluded.
 
 - An actual account provider, ranking, and persistent match history
 - Automatic peer discovery and a service registry
@@ -80,7 +80,7 @@ endpoint and RID, using generation `0` or treating the RID as the security ident
 | join | The room owner judges whether the join payload's `PlayerInfo.Level` is at least `RequiredLevel`. | Sample policy |
 | multicast | The milestone is a publish, and publish completion isn't used as the game result. | Framework + Sample |
 | disconnect | On a physical stream disconnect, the Framework runs the disconnected lifecycle callback at each bound Actor's current Spot and cleans up the binding. It doesn't start leave, change membership, or destroy the Actor. | Framework lifecycle |
-| verification | The client checks response, notification, and milestone payloads, while the runner confirms that each Actor was destroyed. | Sample self-check |
+| verification | The client checks response, notification, and milestone payloads, while the runner confirms that the destroy of each Actor was accepted. | Sample self-check |
 
 ### 2.3 Choice Criteria Versus Bingo
 
@@ -520,7 +520,7 @@ TicTacToe, just like the other languages.
     Actor and binds its exact ActorRef, send `JoinGameMsg` again with the same RoomId. Confirm the
     `GameState` in `JoinGameNotify` pushed to the current session matches the previous final state.
 11. Have the host and guest each send one-way `LeaveGameMsg`. Confirm through the runner that each
-    Actor left the Room, moved to an Entry Spot, and was then destroyed.
+    Actor left the Room, moved to an Entry Spot, and then had its destroy accepted.
 12. Confirm the response and push contain no NodeRid, ActorRef, or endpoint route.
 13. Waiting for a push uses the connector's public wait interface and a bounded timeout.
 

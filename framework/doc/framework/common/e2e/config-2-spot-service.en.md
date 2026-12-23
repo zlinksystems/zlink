@@ -402,9 +402,10 @@ Destroy ends only the incarnation of the exact ActorRef.
 **Verification question:** Is the current-ref destroy true, a repeat after the cleanup ends false, and does
 the old ref after recreate become `InvalidOperation`?
 
-- Starting condition: The current ActorRef is saved.
-- Procedure: Destroy is called with the ref. After `Find` no longer returns the Actor and the evidence of its
-  cleanup is complete, destroy is called again with the same ref. The same ActorId is recreated with
+- Starting condition: The current ActorRef of a Ready Actor in the Entry Spot is saved. No other request creates
+  the same ActorId.
+- Procedure: Destroy is called with the ref. After the evidence that the owner removed the Actor's authority and
+  registry entry, destroy is called again with the same ref. The same ActorId is recreated with
   `GetOrCreate`, then destroy is called again with the old ref.
 - Verification: The results are true, false, `InvalidOperation` in order, and the recreated Actor
   processes requests.
