@@ -1,4 +1,8 @@
-"""Checks which jobs PR Verify runs for a change, and that each job lists the scripts it calls."""
+"""Checks which jobs PR Verify runs for a change, and that each job lists the scripts it calls.
+
+It follows shell scripts, actions and workflows. What a Python or PowerShell script, a build or a test
+reads is not followed: JOBS has to name it.
+"""
 
 import os
 import posixpath
@@ -17,8 +21,12 @@ WORKFLOW = ".github/workflows/pr-verify.yml"
 WINDOWS_CONTRACT = "bindings/tools/verify-windows-x64-contract.ps1"
 TRACKED = set(subprocess.run(["git", "ls-files", "-z"], cwd=REPO, check=True, capture_output=True,
                              encoding="utf-8").stdout.split("\0")[:-1])
-# local_core_runtime.sh calls this only for ZLINK_CORE_SOURCE=release; the jobs use the Core they build.
-NOT_CALLED = {"scripts/local-package/core/fetch-release.sh"}
+NOT_CALLED = {
+    # local_core_runtime.sh calls this only for ZLINK_CORE_SOURCE=release; the jobs use the Core they build.
+    "scripts/local-package/core/fetch-release.sh",
+    # The license check names this file as an exception; the scripts job runs that check on every change.
+    "framework/languages/cpp/cmake/typed-json-allocations.cmake",
+}
 CORE = {"core", "core-static", "core-bindings"}
 
 
@@ -72,7 +80,7 @@ class ListTest(unittest.TestCase):
     def test_the_workflow_selects_exactly_the_listed_jobs(self):
         jobs = workflow_jobs()
         selected = {job: re.search(r"^    if: needs\.changes\.outputs\.(\w+) == 'true'$", text, re.M)
-                    for job, text in jobs.items() if re.search(r"^    if: ", text, re.M)}
+                    for job, text in jobs.items() if re.search(r"^    if: needs", text, re.M)}
         outputs = {job: job.replace("-", "_") for job in selection.JOBS}
         self.assertEqual(outputs, {job: match and match[1] for job, match in selected.items()})
         for output in outputs.values():

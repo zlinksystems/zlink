@@ -84,13 +84,15 @@ jobs:
   scripts:
     name: CI and release script tests
     needs: changes
+    # Also when the selection failed: these checks do not depend on it.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-          # The whitespace check needs the merge base, not old file contents.
+          # The whitespace check needs the merge base and only the contents of the changed files.
           filter: blob:none
 
       - name: Release check script
@@ -108,10 +110,14 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_pr_verify_select.py
 
+      - name: Framework license headers
+        if: ${{ !cancelled() }}
+        run: bash scripts/dev/check-spdx-licenses.sh
+
       - name: Whitespace check
         if: ${{ !cancelled() }}
         env:
-          BASE: ${{ needs.changes.outputs.base }}
+          BASE: ${{ needs.changes.outputs.base || 'main' }}
         run: git diff --check "$(git merge-base HEAD "origin/${BASE}")"
 
   framework-format:

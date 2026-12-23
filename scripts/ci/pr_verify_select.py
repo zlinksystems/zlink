@@ -56,7 +56,7 @@ JOBS = {
         r"framework/wire\.lock$",
         # Documents and inventories that the unit and contract tests read.
         r"framework/doc/contract-inventory/",
-        r"framework/doc/framework/(spec|common/spec/server/languages/kotlin/interfaces)/",
+        r"framework/doc/framework/(java|spec|common/spec/server/languages/kotlin/interfaces)/",
         r"framework/doc/framework/common/spec/server/00-foundation/06-framework-api\.ko\.md$",
         r"framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion\.ko\.md$",
         r"framework/doc/framework/common/spec/server/03-spot-actor/03-mesh-node\.ko\.md$",
@@ -70,10 +70,13 @@ JOBS = {
     ),
     # format.sh adds the roots it formats.
     "framework-format": (
-        # The license check reads all of framework/, which also holds the formatter settings.
-        # Documents have no license header.
-        r"framework/(?!doc/).*(?<!\.md)$",
+        # Formatter settings outside those roots.
+        r"framework/languages/(.*/)?\.(clang-format|csharpier\w+|prettier\w+)$",
+        r"framework/languages/dotnet/\.config/dotnet-tools\.json$",
+        r"framework/languages/node/package(-lock)?\.json$",
+        r"framework/wire\.lock$",
         r"scripts/ci/apt-drop-microsoft-source\.sh$",
+        # The scripts job checks the licenses of every change.
         r"scripts/dev/check-spdx-licenses\.sh$",
         r"scripts/wire/fetch-wire\.sh$",
         r"\.github/workflows/framework-format\.yml$",
