@@ -5,38 +5,20 @@ name: PR Verify
 # framework .NET·Node는 framework-dotnet.yml·framework-node.yml이 이미 PR을 받는다.
 # framework C++은 hiredis·redis++ 소스 빌드와 cpp binding package가 선행이라 별도로 낸다.
 #
-# GitHub의 paths 필터는 workflow 단위라 job별로 다르게 줄 수 없다. union을 필터로 두고
-# changes job이 base와의 diff로 어느 job을 돌릴지 정한다. 외부 action을 쓰지 않는다.
+# scripts/ci/pr_verify_select.py가 base와의 diff로 어느 job을 돌릴지 정한다. GitHub의 paths
+# 필터는 workflow 단위라 job별로 다르게 줄 수 없으므로 trigger에 경로 목록을 두지 않는다.
 
 on:
 #   pull_request:
 #     branches:
 #       - main
-#     # 운영 코드만. 문서·계획·bench·sample은 이 워크플로우를 시작하지 않는다.
-#     paths:
-#       - ".github/workflows/**"
-#       - "scripts/ci/**"
-#       - "scripts/dev/**"
-#       - "VERSION"
-#       - "core/include/**"
-#       - "core/src/**"
-#       - "core/tests/**"
-#       - "core/CMakeLists.txt"
-#       - "core/cmake/**"
-#       - "bindings/c/**"
-#       - "bindings/cpp/**"
-#       - "bindings/java/**"
-#       - "bindings/python/**"
-#       - "bindings/tools/**"
-#       # mirror 대조 대상. go·rust는 헤더 미러만 본다.
-#       - "bindings/go/include/**"
-#       - "bindings/rust/include/**"
-#       - "framework/languages/java/**"
-#       - "framework/runtime/**"
-#       # Terminator inventory and §16 source affect both JVM and .NET contract gates.
-#       - "framework/doc/contract-inventory/terminators.json"
-#       - "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md"
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run every job instead of the ones that use a changed file.
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -85,37 +67,8 @@ jobs:
         id: select
         env:
           BASE: ${{ steps.base.outputs.base }}
-          EVENT: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          if [ "${EVENT}" != "pull_request" ]; then
-            # 손으로 돌릴 때는 전부 돈다.
-            printf 'core=true\nframework_java=true\nwindows_x64_contract=true\nframework_format=true\n' >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-          git fetch --no-tags --depth=200 origin "${BASE}"
-          changed_file="${RUNNER_TEMP}/pr-verify-changed.txt"
-          git diff --name-only "origin/${BASE}...HEAD" > "${changed_file}"
-          printf '변경 파일:\n'
-          cat "${changed_file}"
-          emit() {
-            # 목록을 파일로 받아 grep이 직접 읽는다. printf | grep -q는 grep이 첫
-            # 매치에서 즉시 종료해 printf가 SIGPIPE로 죽고, pipefail이 그 종료코드를
-            # 파이프라인 상태로 채택해 매치가 있어도 이 if가 조용히 false로 흐른다
-            # (issue #403).
-            if grep -qE "$2" "${changed_file}"; then
-              echo "$1=true" >> "${GITHUB_OUTPUT}"
-            else
-              echo "$1=false" >> "${GITHUB_OUTPUT}"
-            fi
-          }
-          emit core '^(VERSION|core/|bindings/(c|cpp|python|tools)/|bindings/(go|rust)/include/|\.github/workflows/pr-verify\.yml)'
-          # Terminator inventory and §16 source changes run both language gates.
-          emit framework_java '^(VERSION|core/|bindings/(java|tools)/|framework/languages/java/|framework/runtime/|framework/doc/contract-inventory/terminators\.json|framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion\.ko\.md|\.github/workflows/pr-verify\.yml)'
-          # format.sh owns the formatted roots; this job only adds the two workflow files.
-          format_roots=$(bash scripts/format/format.sh --print-roots-regex)
-          emit framework_format "${format_roots}|^\.github/workflows/(pr-verify|framework-format)\.yml"
-          emit windows_x64_contract '^(VERSION|core/builds/windows/.*\.ps1$|bindings/(cpp|dotnet|java|node|tools)/|framework/languages/(cpp|dotnet|java|node)/|framework/doc/contract-inventory/terminators\.json|framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion\.ko\.md|scripts/(local-package/.*\.ps1|gate/rebuild-dev\.ps1)|\.github/workflows/pr-verify\.yml)'
+          FULL: ${{ inputs.full }}
+        run: python3 scripts/ci/pr_verify_select.py --base "${BASE}" --ref "${GITHUB_REF}" --full "${FULL}"
 
   # Builds nothing, so it runs without selecting on the changed files.
   scripts:
@@ -135,6 +88,10 @@ jobs:
       - name: Actions cache prune script
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_actions_cache_prune.py
+
+      - name: PR Verify job selection script
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/test_pr_verify_select.py
 
   framework-format:
     name: Framework source format
