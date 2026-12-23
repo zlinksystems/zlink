@@ -167,6 +167,53 @@ public sealed class EndedOwnerRecreationTests
         Assert.Equal(0, world.Created("other-instance"));
     }
 
+    /// <summary>
+    /// The ID exists, so it is not NotFound; the node that takes the Spot is the one that releases
+    /// its record.
+    /// </summary>
+    [Fact]
+    public async Task An_intent_without_a_node_for_the_type_leaves_the_record_as_it_is()
+    {
+        await using var world = new EndedOwnerWorld("recreate");
+        var session = await world.StartAsync(clientOnly: true);
+        var killed = await world.StartAsync();
+        await killed.CreateAsync("instance");
+        var left = await world.ReadAsync("instance");
+        await killed.KillAsync();
+        await world.AdvanceAsync(
+            session.Options.OwnerLeaseTtl + session.Options.OwnerLeaseFencingMargin * 3
+        );
+
+        await session.AssertUnavailableAsync("instance");
+
+        Assert.Equal(left.StoreVersion, (await world.ReadAsync("instance")).StoreVersion);
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.NotFound,
+            await session.IntentFailureAsync("another-id", EndedOwnerHost.DeskType)
+        );
+    }
+
+    /// <summary>§4.2: the kind of the record is compared as well, also after its owner ended.</summary>
+    [Fact]
+    public async Task An_intent_for_the_id_of_a_User_Spot_is_a_type_mismatch()
+    {
+        await using var world = new EndedOwnerWorld("perActor");
+        var killed = await world.StartAsync();
+        await killed.CreateAsync("spot");
+        var left = await world.ReadAsync("spot");
+        await AssertTypeMismatchAsync(killed);
+        await killed.KillAsync();
+        var next = await world.StartAsync();
+        await world.AdvanceAsync(
+            next.Options.OwnerLeaseTtl + next.Options.OwnerLeaseFencingMargin * 3
+        );
+
+        await AssertTypeMismatchAsync(next);
+
+        Assert.Equal(left.StoreVersion, (await world.ReadAsync("spot")).StoreVersion);
+        Assert.Equal(1, world.Created("spot"));
+    }
+
     private const string TypeOfNoNode = "a-type-of-no-node";
 
     private static async Task AssertTypeMismatchAsync(EndedOwnerHost host)

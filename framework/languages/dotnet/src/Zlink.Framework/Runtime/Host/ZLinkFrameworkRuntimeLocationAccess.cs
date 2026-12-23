@@ -56,8 +56,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 key,
                 (this, rows, address),
                 static (row, state) =>
-                    row.SpotKind == ZLinkSpotKind.Instance
-                    && NamesAnotherType(state.Address, row.SpotType)
+                    NamesAnotherObject(state.Address, row)
                         ? null
                         : state.Runtime.CompleteInstanceSpotResolution(
                             state.Rows,
@@ -185,6 +184,10 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkAuthoritySnapshot? snapshot
     )
     {
+        if (snapshot?.Allocation.ObjectKind == ZLinkPlacementObjectKind.UserSpot)
+            throw StoredTypeMismatch(address);
+        if (row is not null && NamesAnotherObject(address, row))
+            throw StoredTypeMismatch(address);
         if (
             kind == ZLinkLocationResolutionKind.KnownUnavailable
             && address.PendingCreationTarget is null
@@ -227,9 +230,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                     source.Registration.SpotMeshChannelName ?? source.Registration.SpotNodeName,
             };
         }
-        if (row is null || row.SpotKind != ZLinkSpotKind.Instance)
+        if (row is null)
             return (address, null);
-        RequireStoredType(address, row.SpotType);
         return (
             address,
             new ZLinkResolvedSpotHandle(
@@ -256,18 +258,28 @@ internal sealed partial class ZLinkFrameworkRuntime
         !string.IsNullOrEmpty(address.InstanceSpotType)
         && !string.Equals(storedType, address.InstanceSpotType, StringComparison.Ordinal);
 
+    private static bool NamesAnotherObject(
+        InstanceSpotIntentAddress address,
+        ZLinkResolvedSpotLocation row
+    ) => row.SpotKind != ZLinkSpotKind.Instance || NamesAnotherType(address, row.SpotType);
+
     /// <summary>
-    /// A record decides the type before any candidate is looked for
-    /// (spec 03-spot-actor/06-spot-address-messaging §4.1).
+    /// A record decides the kind and the type before a Mesh or a candidate is looked for
+    /// (spec 03-spot-actor/06-spot-address-messaging §4.1, §4.2).
     /// </summary>
     private static void RequireStoredType(InstanceSpotIntentAddress address, string storedType)
     {
         if (NamesAnotherType(address, storedType))
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.TypeMismatch,
-                $"Instance Spot '{address.SpotId}' is not registered as '{address.InstanceSpotType}'."
-            );
+            throw StoredTypeMismatch(address);
     }
+
+    private static ZLinkFrameworkException StoredTypeMismatch(InstanceSpotIntentAddress address) =>
+        new(
+            ZLinkFrameworkErrorKind.TypeMismatch,
+            string.IsNullOrEmpty(address.InstanceSpotType)
+                ? $"Spot '{address.SpotId}' is not an Instance Spot."
+                : $"Instance Spot '{address.SpotId}' is not registered as '{address.InstanceSpotType}'."
+        );
 
     private void ThrowIfSpotResolutionShuttingDown(OperationCanceledException? cancellation = null)
     {
@@ -368,8 +380,11 @@ internal sealed partial class ZLinkFrameworkRuntime
             address.PendingCreationTarget is null
             && !types.Contains(stableType, StringComparer.Ordinal)
         )
+            // The ID of an ended record exists, so it is not NotFound (§4.1).
             throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.NotFound,
+                address.EndedAllocation is null
+                    ? ZLinkFrameworkErrorKind.NotFound
+                    : ZLinkFrameworkErrorKind.Unavailable,
                 $"Mesh '{address.MeshName}' does not serve Instance Spot type '{stableType}'."
             );
         address = address with { InstanceSpotType = stableType };
@@ -533,7 +548,12 @@ internal sealed partial class ZLinkFrameworkRuntime
                 ? ended.Capacity
                 : null;
         return candidate.PlacementWeight > 0
-            && HasSpace(candidate.Capacity.Spots, returned?.Spots ?? 0)
+            && HasSpace(
+                candidate.Capacity.Spots.Active,
+                candidate.Capacity.Spots.Reserved,
+                candidate.Capacity.Spots.Limit,
+                returned?.Spots ?? 0
+            )
             && candidate.ObjectCapabilities.Any(capability =>
                 capability.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
                 && string.Equals(capability.StableType, stableType, StringComparison.Ordinal)
@@ -542,13 +562,14 @@ internal sealed partial class ZLinkFrameworkRuntime
                 capacity.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
                 && string.Equals(capacity.StableType, stableType, StringComparison.Ordinal)
                 && HasSpace(
-                    new(capacity.Active, capacity.Reserved, capacity.Limit),
+                    capacity.Active,
+                    capacity.Reserved,
+                    capacity.Limit,
                     returned?.SpotType is { } type && type.StableType == stableType ? type.Count : 0
                 )
             );
 
-        static bool HasSpace(ZLinkPopulationCapacity capacity, int returned) =>
-            capacity.Limit == 0
-            || capacity.Active + (long)capacity.Reserved - returned < capacity.Limit;
+        static bool HasSpace(int active, int reserved, int limit, int returned) =>
+            limit == 0 || active + (long)reserved - returned < limit;
     }
 }
