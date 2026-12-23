@@ -71,7 +71,7 @@ void test_aggregate_lost_session_seal_aborts_confirmed_participant (test_context
     session_owner.bind_delay_owner (delays);
     source.configure_relocation_runtime (authority, roots, aggregates);
     // Keep the confirmed seal alive past the coordinator's wait for the second reply.
-    const auto seal_wait = 1s;
+    const auto seal_wait = 500ms;
     source.configure_spot_route_fence_resolver ({}, detail::default_owner_lease_fencing_margin (),
                                                 seal_wait);
     std::atomic<unsigned> session_controls{0};
@@ -293,6 +293,10 @@ void test_application_relocation_remote_production_path (test_context_t &test,
     session_owner.bind_delay_owner (delays);
     source.configure_relocation_runtime (authority, roots);
     target.configure_relocation_runtime (authority, roots);
+    const auto lost_seal_wait = 500ms;
+    if (lose_first_seal)
+        source.configure_spot_route_fence_resolver (
+          {}, detail::default_owner_lease_fencing_margin (), lost_seal_wait);
     std::optional<detail::bound_session_relocation_route_t> bound_session_route;
     framework::task_completion_source_t<std::optional<detail::bound_session_relocation_route_t>>
       first_route_resolution;
@@ -353,14 +357,12 @@ void test_application_relocation_remote_production_path (test_context_t &test,
     std::promise<void> order_marker_received;
     auto marker_received = order_marker_received.get_future ();
     std::atomic<unsigned> seal_submissions{0};
-    std::chrono::steady_clock::time_point seal_received;
+    std::chrono::steady_clock::time_point route_resolved;
     std::chrono::steady_clock::time_point relocation_finished;
     session_owner.configure_session_route_owner (
       [&] () -> std::optional<framework::location_owner_token_t> {
-          if (lose_first_seal && seal_submissions.fetch_add (1) == 0) {
-              seal_received = std::chrono::steady_clock::now ();
+          if (lose_first_seal && seal_submissions.fetch_add (1) == 0)
               return std::nullopt;
-          }
           const auto inventory =
             target.native_node ().objects ().inventory_async ().result ().value ();
           const auto active =
@@ -613,6 +615,8 @@ void test_application_relocation_remote_production_path (test_context_t &test,
             std::this_thread::yield ();
         test.require (route_started.wait_for (0s) == std::future_status::ready,
                       "production relocation must reach Session route resolution");
+        // Command 42 follows this resolution, so its reply deadline cannot start earlier.
+        route_resolved = std::chrono::steady_clock::now ();
         first_route_resolution.complete (
           framework::result_t<std::optional<detail::bound_session_relocation_route_t>>::success (
             *bound_session_route));
@@ -790,8 +794,7 @@ void test_application_relocation_remote_production_path (test_context_t &test,
         session_owner_dispatch.join ();
         test.require (seal_submissions == 1, "command 42 must be submitted once");
         test.require (result.terminal != relocation_terminal_t::completed
-                        && relocation_finished - seal_received
-                             >= detail::default_session_relocation_seal_timeout - 200ms,
+                        && relocation_finished - route_resolved >= lost_seal_wait - 50ms,
                       "unanswered command 42 must fail at the seal wait deadline");
         test.require (source_relocation_gate == relocation_gate_snapshot_t{}
                         && source.native_node ().objects ().find (object_kind_t::actor,

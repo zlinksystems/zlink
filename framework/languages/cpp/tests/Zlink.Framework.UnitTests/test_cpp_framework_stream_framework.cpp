@@ -55,6 +55,7 @@
 #include <boost/asio/ssl.hpp>
 #endif
 #include "../support/stream_framework_cases.hpp"
+#include "../support/test_exit_code.hpp"
 
 using namespace zlink::framework::test::stream_framework;
 
@@ -65,7 +66,9 @@ int stream_startup_shutdown_cases ();
 } // namespace zlink::framework::test::stream_framework
 #endif
 
-int main (int argc, char **argv)
+namespace
+{
+int run (int argc, char **argv)
 {
     zlink::framework::completion_owner_t completion_owner;
     if (argc == 2 && std::string_view (argv[1]) == "--session-creation-failure-tcp")
@@ -186,4 +189,10 @@ int main (int argc, char **argv)
         return 0;
 
     return stream_dispatch_cases (metric_provider);
+}
+} // namespace
+
+int main (int argc, char **argv)
+{
+    return zlink::framework::test::exit_code (run (argc, argv));
 }

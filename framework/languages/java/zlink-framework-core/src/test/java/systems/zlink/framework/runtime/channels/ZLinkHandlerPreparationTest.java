@@ -279,13 +279,6 @@ final class ZLinkHandlerPreparationTest {
     }
 
     @Test
-    void configuredRegistrationSelectsInvocationDuringConstruction() {
-        var declaration =
-                new ChannelRouteSendHandlerRegistration(Handler.class, String.class, "message");
-        assertNotNull(declaration.invocation());
-    }
-
-    @Test
     void declaredPrimitivePayloadBindsItsBoxedInvocationValue() {
         var registration =
                 new ChannelRequestHandlerRegistration(
@@ -340,6 +333,9 @@ final class ZLinkHandlerPreparationTest {
                 new ChannelRouteSendHandlerRegistration(
                         Handler.class, String.class, null, java.util.List.of());
         assertNotNull(registration.invocation().method());
+        assertNotNull(
+                new ChannelRouteSendHandlerRegistration(Handler.class, String.class, "message")
+                        .invocation());
         assertSame(
                 registration.invocation().method(),
                 registration.withPacketName("message").invocation().method());

@@ -282,7 +282,7 @@ bool verify_remote_actor_create_target_owns_completion ()
     const actor_id_t late_actor_id ("actor-late-accept");
     const auto late_key = runtime::actor_authority_key (late_actor_id.value ());
     const auto late_creation = actors.get_or_create (late_actor_id, "remote-create-actor")
-                                 .timeout (std::chrono::seconds (2))
+                                 .timeout (std::chrono::milliseconds (500))
                                  .async ();
     const bool entered =
       wait_until ([&] { return late_callback_started.load (); }, std::chrono::seconds (2));

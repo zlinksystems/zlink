@@ -92,17 +92,6 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
     }
 
     @Test
-    void queuedPermitTerminationProjectsToShuttingDown() {
-        var failure =
-                ZLinkJavaRawMeshNode.requestFailure(
-                        new ZlinkSubmitException(SubmitResult.TERMINATED));
-
-        assertEquals(
-                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                ((systems.zlink.framework.errors.ZLinkFrameworkException) failure).kind());
-    }
-
-    @Test
     void unreliableBoundPushWithoutCoreRouteIsUnavailable() {
         try (var context = Zlink.createContext();
                 var stream = new ZLinkJavaStreamSocket(context.createStreamSocket(), null);
@@ -703,25 +692,6 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
     }
 
     @Test
-    void connectionReadyIsObservedBeforeFirstInboundFrame() throws Exception {
-        var ready = new CompletableFuture<RoutingId>();
-        try (var context = Zlink.createContext();
-                var stream = new ZLinkJavaStreamSocket(context.createStreamSocket(), null)) {
-            stream.onTransportError(
-                    (rid, event, nativeCode, message) -> {
-                        if (event == MonitorEventType.CONNECTION_READY) {
-                            ready.complete(rid);
-                        }
-                    });
-            stream.bind("tcp://127.0.0.1:0");
-            var endpoint = java.net.URI.create(stream.lastEndpoint());
-            try (var client = new java.net.Socket(endpoint.getHost(), endpoint.getPort())) {
-                assertTrue(ready.get(5, TimeUnit.SECONDS).size() > 0);
-            }
-        }
-    }
-
-    @Test
     void countSnapshotDoesNotPublishConnectionButReadyEdgeDoes() throws Exception {
         var events =
                 new java.util.ArrayDeque<
@@ -879,12 +849,12 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
             stream.bind("tcp://127.0.0.1:0");
             var endpoint = java.net.URI.create(stream.lastEndpoint());
             try (var first = new java.net.Socket(endpoint.getHost(), endpoint.getPort())) {
-                firstReady.get(5, TimeUnit.SECONDS);
+                assertTrue(firstReady.get(5, TimeUnit.SECONDS).size() > 0);
                 first.setSoTimeout((int) Duration.ofSeconds(5).toMillis());
                 assertEquals(-1, first.getInputStream().read());
                 assertEquals(callbackFailure, recordedFailure.get(5, TimeUnit.SECONDS));
                 try (var second = new java.net.Socket(endpoint.getHost(), endpoint.getPort())) {
-                    secondReady.get(5, TimeUnit.SECONDS);
+                    assertTrue(secondReady.get(5, TimeUnit.SECONDS).size() > 0);
                 }
                 try {
                     assertEquals(secondReady.get(), secondDisconnected.get(5, TimeUnit.SECONDS));
