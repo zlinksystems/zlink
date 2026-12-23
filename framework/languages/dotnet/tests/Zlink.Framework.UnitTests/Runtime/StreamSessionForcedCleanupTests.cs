@@ -4909,10 +4909,10 @@ public sealed partial class StreamSessionForcedCleanupTests
         )
         {
             _source.SetCancellationToken(cancellationToken);
+            // A packet sent on this signal wakes the registered wait; it cannot shorten its timeout.
+            var wait = _source.WaitAsync([], isReadable() ? TimeSpan.Zero : timeout);
             onWaitStarted?.Invoke();
-            await _source
-                .WaitAsync([], isReadable() ? TimeSpan.Zero : timeout)
-                .ConfigureAwait(false);
+            await wait.ConfigureAwait(false);
             onReceiveTurn?.Invoke();
             return isReadable()
                 ? ZLinkBackendSocketReadiness.Readable
