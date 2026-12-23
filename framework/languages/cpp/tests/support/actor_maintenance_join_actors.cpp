@@ -427,13 +427,16 @@ fw::task_t<void> room_t::on_actor_joined (actor_t &actor)
         // before the kernel accepts it.
         const auto sends_accepted = std::make_shared<fw::task_completion_source_t<void>> ();
         observations->joined_sends_watch =
-          std::jthread ([node, accepted, sends_accepted,
-                         released = observations->callbacks_released.get_token ()] {
-              sends_accepted->complete (
-                wait_kernel_accepted (*node, accepted, released)
-                  ? fw::result_t<void>::success ()
-                  : fw::result_t<void>::failure (fw::framework_error_kind_t::deadline_exceeded,
-                                                 "the kernel did not accept the joined sends"));
+          std::jthread ([node = node, accepted, sends_accepted,
+                         released = observations->callbacks_released.get_token ()] () mutable {
+              const bool reached = wait_kernel_accepted (*node, accepted, released);
+              // The node's observer owns the observations, which own this thread: were this the
+              // last reference, the thread would join itself.
+              node.reset ();
+              sends_accepted->complete (reached ? fw::result_t<void>::success ()
+                                                : fw::result_t<void>::failure (
+                                                    fw::framework_error_kind_t::deadline_exceeded,
+                                                    "the kernel did not accept the joined sends"));
           });
         co_await sends_accepted->task ();
     }
