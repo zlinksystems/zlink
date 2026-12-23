@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.binding;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -31,6 +30,7 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 import systems.zlink.runtime.framework.FrameworkStreamOperations;
 import systems.zlink.runtime.nativeapi.InternalAccess;
 import systems.zlink.runtime.nativeapi.NativeMessage;
@@ -1277,12 +1277,12 @@ final class ZLinkStreamEgressAdmissionOrderTest {
         return slot == 0 ? header : header.withActorSlot(slot);
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void pendingAdmissionOnOnePeerDoesNotHoldAnotherPeersBindOrClose() throws Exception {
         exerciseUnrelatedPeerProgress(false);
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void expiredCloseWaitDoesNotHoldAnotherPeersBindOrClose() throws Exception {
         exerciseUnrelatedPeerProgress(true);
     }
@@ -1351,7 +1351,7 @@ final class ZLinkStreamEgressAdmissionOrderTest {
         }
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void physicalCloseWaitsForPreviouslyRegisteredCoreAdmission() throws Exception {
         var admitted = new CompletableFuture<Void>();
         var observed = new CopyOnWriteArrayList<String>();
@@ -1472,7 +1472,7 @@ final class ZLinkStreamEgressAdmissionOrderTest {
         }
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void expiredQueuedCloseDoesNotDisconnectAfterAdmissionCompletes() throws Exception {
         var admitted = new CompletableFuture<Void>();
         var callerWait = new CompletableFuture<Void>();
@@ -1539,12 +1539,12 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                         });
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void rawClientReceivesReplyBeforeEof() throws Exception {
         exercise(false);
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void rawClientReceivesPushBeforeEof() throws Exception {
         exercise(true);
     }

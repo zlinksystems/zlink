@@ -633,6 +633,8 @@ jobs:
     name: Build and stage Java framework packages
     runs-on: ubuntu-24.04
     needs: [resolve, check-mirror-access, build-java-udp-issuer-windows]
+    env:
+      ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/wsl
     steps:
       - uses: actions/checkout@v5
 
@@ -667,6 +669,9 @@ jobs:
             echo "zlink.udpIssuerWinX64Dir=${RUNNER_TEMP}/java-win-x64-udp-issuer"
             echo "zlink.requireUdpIssuer=true"
           } >> "${HOME}/.gradle/gradle.properties"
+          # Maven Central refuses some hosted runners (429); ask its mirror first.
+          mkdir -p "${HOME}/.gradle/init.d"
+          cp scripts/ci/gradle/ci-mirror.gradle "${HOME}/.gradle/init.d/ci-mirror.gradle"
 
       # zlink-stream-connector's JavaNodeStreamInteropTest drives the Node
       # stream-connector (packages/stream-connector/dist) with `node`, so the
@@ -692,6 +697,10 @@ jobs:
           done
           echo "::error::@zlink-systems/zlink@${version} tarball is not available on npm after 45 minutes" >&2
           exit 1
+
+      # Gradle resolves the binding only from the local package repository.
+      - name: Materialize the published Java binding
+        run: bash scripts/ci/java-published-binding.sh "${ZLINK_LOCAL_PACKAGE_ROOT}/maven"
 
       # The Node workspace build below generates code from zlink-wire, so fetch it first.
       - name: Fetch zlink-wire

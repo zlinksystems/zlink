@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import static systems.zlink.framework.testsupport.ZLinkStreamTestFrames.readSkippingHeartbeatPings;
 
-import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.RepetitionInfo;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -26,6 +25,7 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.streams.ZLinkSessionActor;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.testsupport.ZLinkStreamTestFrames.Frame;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 import systems.zlink.runtime.framework.FrameworkStreamOperations;
 import systems.zlink.stream.connector.*;
 
@@ -55,7 +55,7 @@ final class ZLinkSessionActorRebindStreamOrderTest {
     private static final String OLD_SLOT_PROBE = "old-slot-probe";
     private static final String UNSLOTTED_PROBE = "unslotted-probe";
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void sendsUnboundBeforeReplacementBoundAndPush(RepetitionInfo repetition) throws Exception {
         var ready = new LinkedBlockingQueue<RoutingId>();
         verifyRebind(new CompletableFuture<>(), ready, repetition);

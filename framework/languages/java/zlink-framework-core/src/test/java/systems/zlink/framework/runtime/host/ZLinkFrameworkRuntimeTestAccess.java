@@ -405,6 +405,31 @@ public final class ZLinkFrameworkRuntimeTestAccess {
         return runtime.renewOwnerLeaseOnce();
     }
 
+    /**
+     * Brings a started fixed RID host to Serving. Startup completes with the first claim recorded
+     * inside its MeshNode §3.3 release wait, so with a fencing margin of nanoseconds one renewal
+     * finishes the claim without waiting for the renew interval. Returns the host, or closes it
+     * when it does not get to Serving.
+     */
+    public static ZLinkFrameworkRuntime awaitServingByRenewal(ZLinkFrameworkRuntime runtime) {
+        try {
+            joinWithin(startupCompletion(runtime));
+            if (!runtime.isReady()) {
+                assertTrue(
+                        joinWithin(renewOwnerLeaseOnce(runtime)), "Owner lease renewal must apply");
+            }
+            assertTrue(runtime.isReady(), "Fixed RID host must be Serving after one renewal");
+            return runtime;
+        } catch (RuntimeException | Error failure) {
+            runtime.close();
+            throw failure;
+        }
+    }
+
+    private static <T> T joinWithin(CompletionStage<T> stage) {
+        return stage.toCompletableFuture().copy().orTimeout(30, TimeUnit.SECONDS).join();
+    }
+
     public static ZLinkFrameworkRuntime start(
             DefaultZLinkFrameworkOptions options,
             ZLinkBackendAdapterProvider backendProvider,

@@ -59,6 +59,7 @@ import systems.zlink.framework.spots.ZLinkTimerOptions;
 import systems.zlink.framework.spots.ZLinkTimerOverrunPolicy;
 import systems.zlink.framework.spots.ZLinkTimerTick;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -1925,7 +1926,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void fiveThousandRetainedExecutionsHaveConstantChecksAndSingleCollection() {
         for (boolean provider : new boolean[] {false, true}) {
             try (var f = new Fixture(provider, true)) {

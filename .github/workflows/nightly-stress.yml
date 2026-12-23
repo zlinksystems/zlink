@@ -24,12 +24,14 @@ jobs:
     with:
       concurrency_key: nightly-stress-framework-dotnet
       single_worker: true
+      full: true
 
   framework-java:
     name: Framework Java one-worker tests
     uses: ./.github/workflows/framework-java.yml
     with:
       concurrency_key: nightly-stress-framework-java
+      full: true
       single_worker: true
 
   framework-node:
@@ -41,8 +43,8 @@ jobs:
 
   cpp-sanitizers:
     name: C++ Core and Framework ASan plus UBSan
-    # Same runner selection as framework-cpp.yml: the hosted image needed over
-    # 100 minutes for 355 of the 556 Framework sanitizer build steps.
+    # A repository variable (a JSON label list) can name a self-hosted runner: the hosted
+    # image needed over 100 minutes for 355 of the 556 Framework sanitizer build steps.
     runs-on: ${{ vars.ZLINK_CPP_LINUX_RUNNER && fromJSON(vars.ZLINK_CPP_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 300
     env:
