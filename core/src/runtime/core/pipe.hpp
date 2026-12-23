@@ -712,8 +712,17 @@ class pipe_t ZLINK_FINAL : public object_t,
     // the record's byte admission.
     bool write_message_unlocked (const msg_t *msg_,
                                  pipe_write_mode_t write_mode_,
-                                 pipe_message_admission_t *admission_out_ = NULL,
-                                 const uint64_t *max_message_bytes_snapshot_ = NULL);
+                                 pipe_message_admission_t *admission_out_ = NULL);
+    //  Queues every part of a record that this owner turn already admitted and
+    //  publishes its ledger once. It decides nothing and cannot fail.
+    void write_admitted_record_unlocked (const msg_t *parts_,
+                                         size_t part_count_,
+                                         uint64_t record_bytes_);
+    void commit_outbound_message_unlocked (uint64_t bytes_written_,
+                                           uint64_t message_bytes_,
+                                           bool counts_message_);
+    //  Test observation point after one frame of a message entered the queue.
+    void observe_write_commit (bool more_);
     pipe_message_admission_t write_state_admission_unlocked () const;
     bool remote_flow_blocked_unlocked () const;
     bool write_state_ready_unlocked (
@@ -954,6 +963,10 @@ class pipe_t ZLINK_FINAL : public object_t,
     {
         return _test_outbound_provisional_publish_count.load (
           std::memory_order_acquire);
+    }
+    uint64_t test_outbound_ledger_publish_count () const
+    {
+        return _outbound_ledger_sequence.load (std::memory_order_acquire) / 2;
     }
     void test_snapshot_outbound_queue_accounting (
       const pipe_t *reader_, uint64_t *provisional_out_,
