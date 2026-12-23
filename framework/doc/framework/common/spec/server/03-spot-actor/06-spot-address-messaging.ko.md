@@ -320,12 +320,14 @@ Terminal call은 별도 check와 send로 나누지 않고 다음 순서로 resol
    [Location runtime §4.1](../05-location-relocation/01-location-runtime.ko.md#41-대상-descriptor의-owner-lease-검증)이
    정한다. `InMesh`를 생략했고 후보가 0개이면 `NotConfigured`, 둘 이상이면
    `InvalidOperation`이다.
-5. stable type을 명시하면 해당 capability를 가진 serving node만 후보로 사용한다. 해당 type을
-   제공하는 node가 없으면 `NotFound`다.
+5. authority가 Missing이고 stable type을 명시하면 해당 capability를 가진 serving node만 후보로 사용한다.
+   해당 type을 제공하는 node가 없으면 `NotFound`다.
 6. stable type을 생략하면 선택한 Mesh의 serving descriptor에 등록된 distinct Instance type을
    계산한다. 하나면 자동 선택하고, 0개이면 `NotFound`, 둘 이상이면 required type을 생략한
    `InvalidOperation`이다.
-7. 선택한 stable type을 제공하면서 더 받을 수 있는 node가 없으면 `Unavailable`이다.
+7. 선택한 stable type을 제공하면서 더 받을 수 있는 node가 없으면 `Unavailable`이다. Owner lease가 무효인
+   Ready에서는 저장된 stable type이 선택한 type이다. 그 type을 제공하는 node가 하나도 없어도 `NotFound`가
+   아니라 `Unavailable`이다.
 8. Source는 다음 값을 하나의 activation envelope에 넣어 target으로 보낸다 — global Spot ID,
    선택한 Mesh·stable type과 target descriptor fence, source node RID·lifecycle
    generation·optional source Spot ID, operation identity·reply correlation·deadline, command

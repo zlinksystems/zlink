@@ -377,14 +377,15 @@ performs resolve and activation in the following order.
    [Location runtime §4.1](../05-location-relocation/01-location-runtime.en.md#41-validating-a-target-descriptors-owner-lease)
    defines the criteria. If `InMesh` is omitted and there are 0 candidates,
    `NotConfigured`; with two or more, `InvalidOperation`.
-5. If stable type is specified, only uses serving nodes with that
+5. If authority is Missing and stable type is specified, only uses serving nodes with that
    capability as candidates. If no node provides that type, `NotFound`.
 6. If stable type is omitted, computes the distinct Instance types
    registered in the selected Mesh's serving descriptor. If exactly one,
    auto-selects it; with 0, `NotFound`; with two or more, `InvalidOperation`
    for omitting the required type.
 7. If no node providing the selected stable type can take any more,
-   `Unavailable`.
+   `Unavailable`. For Ready with an invalid owner lease, the stored stable type is the selected
+   type. Even when no node provides that type, the result is `Unavailable`, not `NotFound`.
 8. The source puts the following values into one activation envelope and
    sends it to the target — the global Spot ID, the selected Mesh/stable
    type and target descriptor fence, source node RID/lifecycle
