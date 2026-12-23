@@ -16,7 +16,7 @@ int run ()
 }
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     return zlink::framework::test::exit_code (run ());
 }

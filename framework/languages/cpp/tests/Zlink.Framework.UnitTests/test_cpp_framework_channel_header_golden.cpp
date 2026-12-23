@@ -80,7 +80,7 @@ std::vector<bool> tracing_modes (const json &fixture)
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     std::ifstream input (zlink::framework::test::wire_golden ("channel-header-v1.json"));
     assert (input.good ());
@@ -192,4 +192,5 @@ int main ()
         }
     }
     assert (all_passed);
+    return 0;
 }

@@ -361,4 +361,5 @@ int main (int argc, char **argv)
         std::cerr << "FAIL " << error.what () << '\n';
         return 1;
     }
+    return 0;
 }

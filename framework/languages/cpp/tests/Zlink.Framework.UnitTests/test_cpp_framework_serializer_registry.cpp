@@ -171,7 +171,7 @@ const nlohmann::json &payload_ownership_fixture ()
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     namespace fw = zlink::framework;
     fw::serializer_registry_t marker_serializers;

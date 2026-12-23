@@ -50,7 +50,7 @@ void check (bool passed, const json_t &fixture)
 
 } // namespace
 
-int main (int argc, char *argv[])
+int main (int argc, char **argv)
 {
     try {
         const auto fixture = json_t::parse (
@@ -106,4 +106,5 @@ int main (int argc, char *argv[])
         std::cerr << "FAIL " << error.what () << '\n';
         return 1;
     }
+    return 0;
 }

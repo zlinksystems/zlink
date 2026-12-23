@@ -7,7 +7,7 @@
 
 #include <atomic>
 
-int main ()
+int main (int, char **)
 {
     zlink::framework::runtime::framework_runtime_t runtime (
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ());

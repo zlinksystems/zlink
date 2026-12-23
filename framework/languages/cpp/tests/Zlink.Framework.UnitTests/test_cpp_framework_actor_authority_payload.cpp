@@ -198,7 +198,7 @@ actor_authority_payload_t actor_payload ()
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     const std::vector<std::byte> corrupt{std::byte{0x42}};
     bool rejected_corrupt = false;
@@ -365,4 +365,5 @@ int main ()
         legacy_user_spot_bytes.push_back (
           static_cast<std::byte> (static_cast<unsigned char> (byte)));
     assert (!decode_ready_user_spot_authority_payload (legacy_user_spot_bytes));
+    return 0;
 }

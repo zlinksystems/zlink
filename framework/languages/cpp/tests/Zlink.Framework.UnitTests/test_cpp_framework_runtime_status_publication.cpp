@@ -67,7 +67,7 @@ bool same_publication (Runtime &runtime, const std::string &name, fw::topology_s
 }
 }
 
-int main ()
+int main (int, char **)
 {
     namespace fw = zlink::framework;
     auto app = fw::app_t::create ();
@@ -183,4 +183,5 @@ int main ()
         return 8;
     }
     std::cout << "registered topology status before start, while starting and after stop passed\n";
+    return 0;
 }

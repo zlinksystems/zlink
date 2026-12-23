@@ -748,6 +748,11 @@ function(zlink_framework_cpp_add_test)
   if(TARGET "${command_target}")
     zlink_framework_cpp_enable_test_assertions("${command_target}")
     zlink_framework_cpp_enable_test_unused_result_errors("${command_target}")
+    # A test of a shared executable stays in the command as the name to run.
+    get_target_property(test_program "${command_target}" ZLINK_TEST_PROGRAM)
+    if(test_program)
+      list(PREPEND ZLINK_TEST_COMMAND "${test_program}")
+    endif()
   endif()
   add_test(NAME "${ZLINK_TEST_NAME}" COMMAND ${ZLINK_TEST_COMMAND})
   set(test_environment ${ZLINK_TEST_ENVIRONMENT})
@@ -1334,6 +1339,31 @@ endif()
 
 if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS OR ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   find_package(opentelemetry-cpp CONFIG REQUIRED COMPONENTS sdk)
+
+  find_package(GTest QUIET)
+  if(NOT GTest_FOUND)
+    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+    set(BUILD_GMOCK ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+      googletest
+      URL https://github.com/google/googletest/archive/refs/tags/v1.14.0.zip
+      DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(googletest)
+  endif()
+  if(TARGET gtest AND NOT TARGET GTest::gtest)
+    add_library(GTest::gtest ALIAS gtest)
+  endif()
+  if(TARGET gmock AND NOT TARGET GTest::gmock)
+    add_library(GTest::gmock ALIAS gmock)
+  endif()
+  include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-cpp-test-programs.cmake")
+
+  zlink_framework_cpp_add_shared_test_sources(zlink_cpp_framework_m6c_authority_fixture
+    tests/support/m6c_public_authority_fixture.cpp)
+  target_link_libraries(zlink_cpp_framework_m6c_authority_fixture PRIVATE zlink::framework)
+  target_include_directories(zlink_cpp_framework_m6c_authority_fixture PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
 endif()
 
 if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
@@ -1399,7 +1429,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   add_test(NAME test_cpp_framework_typed_json_message_pack COMMAND test_cpp_framework_typed_json_message_pack)
   set_tests_properties(test_cpp_framework_typed_json_message_pack PROPERTIES LABELS "framework-unit;protocol;unit" TIMEOUT 30)
 
-  add_executable(test_cpp_framework_typed_json
+  zlink_framework_cpp_add_test_program(test_cpp_framework_typed_json
     tests/Zlink.Framework.UnitTests/test_cpp_framework_typed_json.cpp)
   target_link_libraries(test_cpp_framework_typed_json PRIVATE zlink_framework zlink::stream_connector)
   zlink_framework_cpp_add_test(NAME test_cpp_framework_typed_json
@@ -1469,7 +1499,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     TIER unit
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_service_wire_codec
+  zlink_framework_cpp_add_test_program(test_cpp_framework_service_wire_codec
     tests/Zlink.Framework.UnitTests/test_cpp_framework_service_wire_codec.cpp)
   target_sources(test_cpp_framework_service_wire_codec PRIVATE
     tests/Zlink.Framework.UnitTests/test_cpp_framework_service_wire_codec_controls.cpp
@@ -1505,7 +1535,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-foundation;protocol"
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_client_server_wire
+  zlink_framework_cpp_add_test_program(test_cpp_framework_client_server_wire
     tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_wire.cpp)
   target_include_directories(test_cpp_framework_client_server_wire PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
@@ -1522,7 +1552,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     TIER unit
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_instance_spot_service_record
+  zlink_framework_cpp_add_test_program(test_cpp_framework_instance_spot_service_record
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_service_record.cpp)
   target_include_directories(test_cpp_framework_instance_spot_service_record PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
@@ -1538,7 +1568,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     TIER unit
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_service_wire_proto_roundtrip
+  zlink_framework_cpp_add_test_program(test_cpp_framework_service_wire_proto_roundtrip
     tests/Zlink.Framework.UnitTests/test_cpp_framework_service_wire_proto_roundtrip.cpp)
   target_compile_features(test_cpp_framework_service_wire_proto_roundtrip PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_service_wire_proto_roundtrip PRIVATE
@@ -1569,7 +1599,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-foundation;protocol"
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_authority_key_codec
+  zlink_framework_cpp_add_test_program(test_cpp_framework_authority_key_codec
     tests/Zlink.Framework.UnitTests/test_cpp_framework_authority_key_codec.cpp)
   target_compile_features(test_cpp_framework_authority_key_codec PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_authority_key_codec PRIVATE
@@ -1584,7 +1614,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-foundation;protocol"
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_relocation_envelope_golden
+  zlink_framework_cpp_add_test_program(test_cpp_framework_relocation_envelope_golden
     tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_envelope_golden.cpp)
   target_compile_features(test_cpp_framework_relocation_envelope_golden PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_relocation_envelope_golden PRIVATE
@@ -1604,7 +1634,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-foundation;protocol"
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_authority_record_data_lost
+  zlink_framework_cpp_add_test_program(test_cpp_framework_authority_record_data_lost
     tests/Zlink.Framework.UnitTests/test_cpp_framework_authority_record_data_lost.cpp)
   target_include_directories(test_cpp_framework_authority_record_data_lost PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
@@ -1618,7 +1648,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     TIER unit
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_actor_authority_payload
+  zlink_framework_cpp_add_test_program(test_cpp_framework_actor_authority_payload
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_authority_payload.cpp)
   target_compile_features(test_cpp_framework_actor_authority_payload PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_actor_authority_payload PRIVATE
@@ -1634,7 +1664,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     TIER unit
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_store_record_golden
+  zlink_framework_cpp_add_test_program(test_cpp_framework_store_record_golden
     tests/Zlink.Framework.UnitTests/test_cpp_framework_store_record_golden.cpp)
   target_compile_features(test_cpp_framework_store_record_golden PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_store_record_golden PRIVATE
@@ -1854,7 +1884,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-regression"
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_mesh_shutdown_seal
+  zlink_framework_cpp_add_test_program(test_cpp_framework_mesh_shutdown_seal
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_shutdown_seal.cpp)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(test_cpp_framework_close_failure
@@ -1948,7 +1978,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-m6-runtime;stateful"
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_reply_submit_claim
+  zlink_framework_cpp_add_test_program(test_cpp_framework_reply_submit_claim
     tests/Zlink.Framework.UnitTests/test_cpp_framework_reply_submit_claim.cpp)
   target_compile_features(test_cpp_framework_reply_submit_claim PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_reply_submit_claim PRIVATE
@@ -1968,7 +1998,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-m6-runtime;stateful;reply;claim"
     TIMEOUT 10)
 
-  add_executable(test_cpp_framework_m6c_runtime
+  zlink_framework_cpp_add_test_program(test_cpp_framework_m6c_runtime
     tests/Zlink.Framework.UnitTests/test_cpp_framework_m6c_actor_leave.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_m6c_aggregate_relocation.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_m6c_application_backlog.cpp
@@ -1994,7 +2024,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_m6c_target_cutover.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_m6c_target_shutdown.cpp
     tests/support/m6c_memory_authority_fixture.cpp
-    tests/support/m6c_public_authority_fixture.cpp
     tests/support/m6c_relocation_store_fixture.cpp
     tests/support/m6c_spot_turn.cpp
     tests/support/m6c_stateful_fixture.cpp
@@ -2030,7 +2059,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-m6-runtime;relocation;stream-session"
     TIMEOUT 15)
 
-  add_executable(test_cpp_framework_instance_spot_relocation
+  zlink_framework_cpp_add_test_program(test_cpp_framework_instance_spot_relocation
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_relocation.cpp)
   target_compile_features(test_cpp_framework_instance_spot_relocation PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_instance_spot_relocation PRIVATE
@@ -2047,7 +2076,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-m6-runtime;relocation"
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_instance_spot_request_identity
+  zlink_framework_cpp_add_test_program(test_cpp_framework_instance_spot_request_identity
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_request_identity.cpp)
   target_compile_features(test_cpp_framework_instance_spot_request_identity PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_instance_spot_request_identity PRIVATE
@@ -2061,7 +2090,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-m6-runtime;relocation"
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_route_mesh_placement_conformance
+  zlink_framework_cpp_add_test_program(test_cpp_framework_route_mesh_placement_conformance
     tests/Zlink.Framework.UnitTests/test_cpp_framework_route_mesh_placement_conformance.cpp)
   target_compile_features(test_cpp_framework_route_mesh_placement_conformance PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_route_mesh_placement_conformance PRIVATE
@@ -2077,7 +2106,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-m6-runtime"
     TIMEOUT 120)
 
-  add_executable(test_cpp_framework_activation_admission
+  zlink_framework_cpp_add_test_program(test_cpp_framework_activation_admission
     tests/Zlink.Framework.UnitTests/test_cpp_framework_activation_admission.cpp)
   target_compile_features(test_cpp_framework_activation_admission PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_activation_admission PRIVATE
@@ -2092,7 +2121,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-m6-runtime"
     TIMEOUT 60)
 
-  add_executable(test_cpp_framework_optional_location_store
+  zlink_framework_cpp_add_test_program(test_cpp_framework_optional_location_store
     tests/Zlink.Framework.UnitTests/test_cpp_framework_optional_location_store.cpp)
   target_compile_features(test_cpp_framework_optional_location_store PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_optional_location_store PRIVATE
@@ -2104,7 +2133,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit"
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_host_lifecycle
+  zlink_framework_cpp_add_test_program(test_cpp_framework_host_lifecycle
     tests/Zlink.Framework.UnitTests/test_cpp_framework_host_lifecycle_actor_create.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_host_lifecycle_descriptor_recovery.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_host_lifecycle_deferred_services.cpp
@@ -2145,7 +2174,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-contract;relocation"
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_host_startup_failure
+  zlink_framework_cpp_add_test_program(test_cpp_framework_host_startup_failure
     tests/Zlink.Framework.UnitTests/test_cpp_framework_host_startup_failure.cpp)
   target_compile_features(test_cpp_framework_host_startup_failure PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_host_startup_failure PRIVATE
@@ -2167,7 +2196,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
 endif()
 
 if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
-  add_executable(test_cpp_framework_closed_raw_message
+  zlink_framework_cpp_add_test_program(test_cpp_framework_closed_raw_message
     tests/Zlink.Framework.UnitTests/test_cpp_framework_closed_raw_message.cpp)
   target_include_directories(test_cpp_framework_closed_raw_message PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src)
@@ -2273,41 +2302,18 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     LABELS "framework-contract"
     TIMEOUT 10)
 
-  find_package(GTest QUIET)
-  if(NOT GTest_FOUND)
-    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
-    set(BUILD_GMOCK ON CACHE BOOL "" FORCE)
-    FetchContent_Declare(
-      googletest
-      URL https://github.com/google/googletest/archive/refs/tags/v1.14.0.zip
-      DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-    FetchContent_MakeAvailable(googletest)
-  endif()
-  if(TARGET gtest AND NOT TARGET GTest::gtest)
-    add_library(GTest::gtest ALIAS gtest)
-  endif()
-  if(TARGET gmock AND NOT TARGET GTest::gmock)
-    add_library(GTest::gmock ALIAS gmock)
-  endif()
-  function(target_link_zlink_test_harness target_name)
-    # gmock.dll embeds GoogleTest on Windows; resolve registrations, mock failures
-    # and the runner through that same library before the standalone gtest import.
-    target_link_libraries(${target_name} PRIVATE GTest::gmock GTest::gtest)
-    zlink_enable_coverage(${target_name})
-  endfunction()
-
-  # For targets whose TEST macros supply every case and that define no main of
-  # their own. See tests/support/zlink_test_main.cpp for why a packaged
-  # gtest_main or gmock_main cannot be borrowed here.
-  function(target_use_zlink_gtest_main target_name)
-    target_sources(${target_name} PRIVATE
-      ${ZLINK_FRAMEWORK_CPP_DIR}/tests/support/zlink_test_main.cpp)
-    target_link_zlink_test_harness(${target_name})
-  endfunction()
-
+  # add_zlink_framework_test(<name> <source> <labels> [<tier>] [COUNT_ALLOCATIONS | STANDALONE])
+  # STANDALONE keeps add_executable(); cmake/zlink-cpp-test-programs.cmake lists the reasons.
   function(add_zlink_framework_test target_name source_file labels)
-    set(tier "${ARGV3}")
-    add_executable(${target_name} ${source_file})
+    cmake_parse_arguments(PARSE_ARGV 3 test "COUNT_ALLOCATIONS;STANDALONE" "" "")
+    set(tier "${test_UNPARSED_ARGUMENTS}")
+    if(test_STANDALONE)
+      add_executable(${target_name} ${source_file})
+    elseif(test_COUNT_ALLOCATIONS)
+      zlink_framework_cpp_add_test_program(${target_name} COUNT_ALLOCATIONS ${source_file})
+    else()
+      zlink_framework_cpp_add_test_program(${target_name} ${source_file})
+    endif()
     zlink_framework_cpp_add_boost_headers(${target_name})
     target_link_libraries(${target_name} PRIVATE zlink::framework)
     target_link_zlink_test_harness(${target_name})
@@ -2347,7 +2353,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR})
   add_dependencies(test_cpp_framework_spot_host_relocation zlink_framework_service_wire_proto)
   target_link_libraries(test_cpp_framework_spot_host_relocation PRIVATE opentelemetry-cpp::metrics)
-  target_compile_definitions(test_cpp_framework_spot_host_relocation PRIVATE ZLINK_TEST_CHECK_CORE_CONTEXTS)
+  set_property(TEST test_cpp_framework_spot_host_relocation APPEND PROPERTY
+    ENVIRONMENT "ZLINK_TEST_CHECK_CORE_CONTEXTS=1")
   set_tests_properties(test_cpp_framework_spot_host_relocation PROPERTIES
     RESOURCE_LOCK zlink_cpp_heavy_runtime)
 
@@ -2358,14 +2365,21 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_spotwide_target_admission PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
 
+  zlink_framework_cpp_add_shared_test_sources(zlink_cpp_framework_actor_join_fixture
+    tests/support/actor_maintenance_join_actors.cpp
+    tests/support/actor_maintenance_join_host_fixture.cpp
+    tests/support/actor_maintenance_join_placement.cpp)
+  zlink_framework_cpp_add_boost_headers(zlink_cpp_framework_actor_join_fixture)
+  target_link_libraries(zlink_cpp_framework_actor_join_fixture PRIVATE zlink::framework)
+  target_link_zlink_test_harness(zlink_cpp_framework_actor_join_fixture)
+  target_include_directories(zlink_cpp_framework_actor_join_fixture PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_DIR}/tests/support
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   add_zlink_framework_test(test_cpp_framework_actor_join_relocation_policy
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_join_relocation_policy.cpp
     "framework-unit;framework-contract;actor;relocation" contract)
   target_use_zlink_gtest_main(test_cpp_framework_actor_join_relocation_policy)
-  target_sources(test_cpp_framework_actor_join_relocation_policy PRIVATE
-    tests/support/actor_maintenance_join_actors.cpp
-    tests/support/actor_maintenance_join_host_fixture.cpp
-    tests/support/actor_maintenance_join_placement.cpp)
   target_include_directories(test_cpp_framework_actor_join_relocation_policy PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   set_property(TEST test_cpp_framework_actor_join_relocation_policy APPEND PROPERTY
@@ -2727,10 +2741,15 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       test_cpp_framework_client_server_single_dealer_transport
       test_cpp_framework_client_server_single_dealer_server
       test_cpp_framework_client_server_single_dealer_topology)
+    set(_cs_sd_options)
+    if(_cs_sd_target STREQUAL "test_cpp_framework_client_server_single_dealer_transport")
+      set(_cs_sd_options COUNT_ALLOCATIONS)
+    endif()
     add_zlink_framework_test(
       ${_cs_sd_target}
       tests/Zlink.Framework.UnitTests/${_cs_sd_target}.cpp
-      "framework-unit;framework-regression;framework-client-server;framework-monitoring")
+      "framework-unit;framework-regression;framework-client-server;framework-monitoring"
+      ${_cs_sd_options})
     target_use_zlink_gtest_main(${_cs_sd_target})
     target_include_directories(${_cs_sd_target} PRIVATE
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
@@ -2739,9 +2758,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       zlink_framework_service_wire_proto
       zlink_framework_channel_header_proto)
   endforeach()
-  target_sources(test_cpp_framework_client_server_single_dealer_transport PRIVATE
-    tests/support/allocation_counter.cpp)
-  add_executable(test_cpp_framework_client_server_manual_snapshot
+  zlink_framework_cpp_add_test_program(test_cpp_framework_client_server_manual_snapshot
     tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_manual_snapshot.cpp)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_client_server_manual_snapshot)
   target_link_libraries(test_cpp_framework_client_server_manual_snapshot PRIVATE zlink::framework)
@@ -2819,7 +2836,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_zlink_framework_test(
     test_cpp_framework_actor_gateway
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_gateway_main.cpp
-    "framework-unit;framework-regression;framework-actor;stream")
+    "framework-unit;framework-regression;framework-actor;stream" COUNT_ALLOCATIONS)
   target_sources(test_cpp_framework_actor_gateway PRIVATE
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_gateway_actor_identity.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_gateway_actor_join_completion.cpp
@@ -2846,8 +2863,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_gateway_terminal_metrics.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_gateway_terminal_sdk.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_gateway_wire_contract.cpp
-    tests/support/actor_gateway_fixture.cpp
-    tests/support/allocation_counter.cpp)
+    tests/support/actor_gateway_fixture.cpp)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_actor_handoff_races
     COMMAND test_cpp_framework_actor_gateway --handoff-races
@@ -2979,7 +2995,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     add_zlink_framework_test(
       test_cpp_framework_actor_queue_cancel_reply_conversion_failure
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_gateway_terminal_metrics.cpp
-      "framework-unit;framework-regression;framework-actor" unit)
+      "framework-unit;framework-regression;framework-actor" unit STANDALONE)
     target_sources(test_cpp_framework_actor_queue_cancel_reply_conversion_failure PRIVATE
       tests/support/actor_gateway_fixture.cpp)
     target_include_directories(test_cpp_framework_actor_queue_cancel_reply_conversion_failure PRIVATE
@@ -3044,12 +3060,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_maintenance_failure
     tests/Zlink.Framework.UnitTests/test_cpp_framework_maintenance_failure.cpp
     "framework-unit;framework-contract;framework-actor;relocation"
-    unit)
+    unit COUNT_ALLOCATIONS)
   target_use_zlink_gtest_main(test_cpp_framework_maintenance_failure)
   target_include_directories(test_cpp_framework_maintenance_failure PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
-  target_sources(test_cpp_framework_maintenance_failure PRIVATE
-    tests/support/allocation_counter.cpp)
   add_zlink_framework_test(
     test_cpp_framework_relocation_seal_contract
     tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_seal_bound_session_wire.cpp
@@ -3146,7 +3160,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       TIMEOUT 30
       ENVIRONMENT "ZLINK_FRAMEWORK_HTTP_PERF_REQUIRED=1")
   endif()
-  add_executable(test_cpp_framework_entry_spot_admission_burst
+  zlink_framework_cpp_add_test_program(test_cpp_framework_entry_spot_admission_burst
     tests/Zlink.Framework.PerfTests/entry_spot_admission_burst.cpp)
   target_include_directories(test_cpp_framework_entry_spot_admission_burst PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/framework/src
@@ -3227,7 +3241,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_zlink_framework_test(
     test_cpp_framework_completion_allocations
     tests/Zlink.Framework.UnitTests/test_cpp_framework_completion_allocations.cpp
-    "framework-unit;framework-regression;async")
+    "framework-unit;framework-regression;async" COUNT_ALLOCATIONS)
   add_zlink_framework_test(
     test_cpp_framework_outside_runtime_resumption
     tests/Zlink.Framework.UnitTests/test_cpp_framework_outside_runtime_resumption.cpp
@@ -3250,7 +3264,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_zlink_framework_test(
     test_cpp_framework_receive_role_handoff
     tests/Zlink.Framework.UnitTests/test_cpp_framework_receive_role_handoff.cpp
-    "framework-unit;framework-contract;execution;resource" unit)
+    "framework-unit;framework-contract;execution;resource" unit STANDALONE)
   target_use_zlink_gtest_main(test_cpp_framework_receive_role_handoff)
   target_include_directories(test_cpp_framework_receive_role_handoff PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
@@ -3267,7 +3281,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_receive_role_completion
     tests/Zlink.Framework.UnitTests/test_cpp_framework_receive_role_completion.cpp
     "framework-unit;execution;operation;resource"
-    unit)
+    unit STANDALONE)
   target_include_directories(test_cpp_framework_receive_role_completion PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_receive_role_completion)
@@ -3289,7 +3303,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       test_cpp_framework_mailbox_owner_dispatch
       tests/Zlink.Framework.UnitTests/test_cpp_framework_mailbox_owner_dispatch.cpp
       "framework-unit;framework-regression;execution;resource"
-      unit)
+      unit STANDALONE)
     target_include_directories(test_cpp_framework_mailbox_owner_dispatch PRIVATE
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
     zlink_framework_cpp_add_boost_headers(test_cpp_framework_mailbox_owner_dispatch)
@@ -3337,7 +3351,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_use_zlink_gtest_main(test_cpp_framework_spot_timer_generation)
   target_include_directories(test_cpp_framework_spot_timer_generation PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
-  add_executable(test_cpp_framework_route_channel_request
+  zlink_framework_cpp_add_test_program(test_cpp_framework_route_channel_request
     tests/Zlink.Framework.UnitTests/test_cpp_framework_route_channel_request.cpp)
   target_use_zlink_gtest_main(test_cpp_framework_route_channel_request)
   target_link_libraries(test_cpp_framework_route_channel_request PRIVATE zlink::framework)
@@ -3356,9 +3370,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     LABELS "framework-unit;framework-contract;execution;spot"
     TIER unit
     TIMEOUT 30)
-  add_executable(test_cpp_framework_lane_getters
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_lane_getters.cpp
-    tests/support/allocation_counter.cpp)
+  zlink_framework_cpp_add_test_program(test_cpp_framework_lane_getters COUNT_ALLOCATIONS
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_lane_getters.cpp)
   target_use_zlink_gtest_main(test_cpp_framework_lane_getters)
   target_link_libraries(test_cpp_framework_lane_getters PRIVATE zlink::framework)
   target_include_directories(test_cpp_framework_lane_getters PRIVATE
@@ -3370,9 +3383,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     LABELS "framework-unit;framework-contract;framework-regression;execution"
     TIER unit
     TIMEOUT 30)
-  add_executable(test_cpp_framework_shared_infrastructure
+  zlink_framework_cpp_add_test_program(test_cpp_framework_shared_infrastructure
     tests/Zlink.Framework.UnitTests/test_cpp_framework_shared_infrastructure.cpp)
-  add_executable(test_cpp_framework_suspended_handler_worker
+  zlink_framework_cpp_add_test_program(test_cpp_framework_suspended_handler_worker
     tests/Zlink.Framework.UnitTests/test_cpp_framework_suspended_handler_worker.cpp)
   target_use_zlink_gtest_main(test_cpp_framework_suspended_handler_worker)
   target_link_libraries(test_cpp_framework_suspended_handler_worker PRIVATE zlink::framework)
@@ -3396,11 +3409,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     LABELS "framework-unit;framework-regression;execution"
     TIER unit
     TIMEOUT 30)
-  add_executable(test_cpp_framework_state_lane
+  zlink_framework_cpp_add_test_program(test_cpp_framework_state_lane COUNT_ALLOCATIONS
     tests/Zlink.Framework.UnitTests/test_cpp_framework_state_lane.cpp)
   target_use_zlink_gtest_main(test_cpp_framework_state_lane)
-  target_sources(test_cpp_framework_state_lane PRIVATE
-    tests/support/allocation_counter.cpp)
   target_link_libraries(test_cpp_framework_state_lane PRIVATE
     zlink::framework)
   target_include_directories(test_cpp_framework_state_lane PRIVATE
@@ -3412,7 +3423,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     COMMAND test_cpp_framework_state_lane
     LABELS "framework-unit;framework-regression;execution"
     TIMEOUT 30)
-  add_executable(test_cpp_framework_lane_roundtrip
+  zlink_framework_cpp_add_test_program(test_cpp_framework_lane_roundtrip
     tests/Zlink.Framework.UnitTests/test_cpp_framework_lane_roundtrip.cpp)
   target_use_zlink_gtest_main(test_cpp_framework_lane_roundtrip)
   target_link_libraries(test_cpp_framework_lane_roundtrip PRIVATE
@@ -3428,7 +3439,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_zlink_framework_test(
     test_cpp_framework_sync_submit
     tests/Zlink.Framework.UnitTests/test_cpp_framework_sync_submit.cpp
-    "framework-unit;framework-regression;execution;messaging")
+    "framework-unit;framework-regression;execution;messaging" STANDALONE)
   target_use_zlink_gtest_main(test_cpp_framework_sync_submit)
   add_zlink_framework_test(
     test_cpp_framework_host_context_hooks
@@ -3447,7 +3458,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_zlink_framework_test(
     test_cpp_framework_shared_serial_turn
     tests/Zlink.Framework.UnitTests/test_cpp_framework_shared_serial_turn.cpp
-    "framework-unit;framework-contract;framework-regression;execution;actor-join" contract)
+    "framework-unit;framework-contract;framework-regression;execution;actor-join" contract
+    STANDALONE)
   target_use_zlink_gtest_main(test_cpp_framework_shared_serial_turn)
   target_include_directories(test_cpp_framework_shared_serial_turn PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
@@ -3481,7 +3493,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_serializer_registry
     tests/Zlink.Framework.UnitTests/test_cpp_framework_serializer_registry.cpp
     "framework-unit;serializer")
-  add_executable(test_cpp_framework_location_key_codec
+  zlink_framework_cpp_add_test_program(test_cpp_framework_location_key_codec
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_key_codec.cpp)
   target_compile_features(test_cpp_framework_location_key_codec PRIVATE cxx_std_20)
   target_link_zlink_test_harness(test_cpp_framework_location_key_codec)
@@ -3496,11 +3508,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     COMMAND test_cpp_framework_location_key_codec
     LABELS "framework-unit;framework-regression;framework-location"
     TIMEOUT 30)
-  add_executable(test_cpp_framework_in_memory_location_store
+  zlink_framework_cpp_add_test_program(test_cpp_framework_in_memory_location_store
     tests/Zlink.Framework.UnitTests/test_cpp_framework_in_memory_location_store.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_standalone_actor_inventory.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_singleton_spot_inventory.cpp
-    tests/support/m6c_public_authority_fixture.cpp)
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_singleton_spot_inventory.cpp)
   target_compile_features(test_cpp_framework_in_memory_location_store PRIVATE cxx_std_20)
   target_link_zlink_test_harness(test_cpp_framework_in_memory_location_store)
   target_use_zlink_gtest_main(test_cpp_framework_in_memory_location_store)
@@ -3516,7 +3527,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     LABELS "framework-unit;framework-regression;framework-location"
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_mesh_node_renew
+  zlink_framework_cpp_add_test_program(test_cpp_framework_mesh_node_renew
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_renew.cpp)
   target_compile_features(test_cpp_framework_mesh_node_renew PRIVATE cxx_std_20)
   target_link_zlink_test_harness(test_cpp_framework_mesh_node_renew)
@@ -3531,7 +3542,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     TIER unit
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_authority_aggregate_relocation
+  zlink_framework_cpp_add_test_program(test_cpp_framework_authority_aggregate_relocation
     tests/Zlink.Framework.UnitTests/test_cpp_framework_authority_aggregate_relocation.cpp)
   target_use_zlink_gtest_main(test_cpp_framework_authority_aggregate_relocation)
   target_link_libraries(test_cpp_framework_authority_aggregate_relocation PRIVATE zlink::framework)
@@ -3545,7 +3556,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     TIER unit
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_relocation_completion
+  zlink_framework_cpp_add_test_program(test_cpp_framework_relocation_completion
     tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_completion.cpp)
   target_use_zlink_gtest_main(test_cpp_framework_relocation_completion)
   target_link_libraries(test_cpp_framework_relocation_completion PRIVATE zlink::framework)
@@ -3559,7 +3570,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     TIER unit
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_opaque_store_providers
+  zlink_framework_cpp_add_test_program(test_cpp_framework_opaque_store_providers
     tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_location_records.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_relocation_blobs.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_owner_lease_fences.cpp
@@ -3590,7 +3601,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     LABELS "framework-unit;framework-location;framework-regression"
     TIMEOUT 120)
 
-  add_executable(test_cpp_framework_location_store_format
+  zlink_framework_cpp_add_test_program(test_cpp_framework_location_store_format
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_store_format.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_store_legacy_aggregate.cpp)
   target_compile_features(test_cpp_framework_location_store_format PRIVATE cxx_std_20)
@@ -3606,7 +3617,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     LABELS "framework-unit;framework-location"
     TIMEOUT 60)
 
-  add_executable(test_cpp_framework_location_aggregate_inventory
+  zlink_framework_cpp_add_test_program(test_cpp_framework_location_aggregate_inventory
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_aggregate_inventory.cpp)
   target_compile_features(test_cpp_framework_location_aggregate_inventory PRIVATE cxx_std_20)
   target_link_zlink_test_harness(test_cpp_framework_location_aggregate_inventory)
@@ -3626,7 +3637,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     "framework-unit;framework-contract;framework-location" unit)
   target_use_zlink_gtest_main(test_cpp_framework_location_aggregate_preserved_owner)
 
-  add_executable(test_cpp_framework_location_aggregate_abort
+  zlink_framework_cpp_add_test_program(test_cpp_framework_location_aggregate_abort
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_aggregate_abort.cpp)
   target_compile_features(test_cpp_framework_location_aggregate_abort PRIVATE cxx_std_20)
   target_link_zlink_test_harness(test_cpp_framework_location_aggregate_abort)
@@ -3667,7 +3678,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       TIMEOUT 180)
   endif()
 
-  add_executable(test_cpp_framework_discarded_authority
+  zlink_framework_cpp_add_test_program(test_cpp_framework_discarded_authority
     tests/Zlink.Framework.UnitTests/test_cpp_framework_discarded_authority.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_owner_token_release_wait.cpp)
   target_compile_features(test_cpp_framework_discarded_authority PRIVATE cxx_std_20)
@@ -3684,7 +3695,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     TIER unit
     TIMEOUT 30)
 
-  add_executable(test_cpp_framework_location_runtime
+  zlink_framework_cpp_add_test_program(test_cpp_framework_location_runtime COUNT_ALLOCATIONS
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_destruction.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_auto_connect_publication.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_lease_heartbeat.cpp
@@ -3697,8 +3708,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_outage_recovery.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_outage_owner_loss.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_outage_publication.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_entry_spot_selection.cpp
-    tests/support/allocation_counter.cpp)
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_entry_spot_selection.cpp)
   target_compile_features(test_cpp_framework_location_runtime PRIVATE cxx_std_20)
   target_link_zlink_test_harness(test_cpp_framework_location_runtime)
   target_use_zlink_gtest_main(test_cpp_framework_location_runtime)
@@ -3714,7 +3724,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     COMMAND test_cpp_framework_location_runtime
     LABELS "framework-unit;framework-regression;framework-location"
     TIMEOUT 30)
-  add_executable(test_cpp_framework_location_lifecycle
+  zlink_framework_cpp_add_test_program(test_cpp_framework_location_lifecycle
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_lifecycle.cpp)
   target_compile_features(test_cpp_framework_location_lifecycle PRIVATE cxx_std_20)
   target_link_zlink_test_harness(test_cpp_framework_location_lifecycle)
@@ -3729,7 +3739,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     COMMAND test_cpp_framework_location_lifecycle
     LABELS "framework-unit;framework-regression;framework-location"
     TIMEOUT 30)
-  add_executable(test_cpp_framework_store_location_resolvers
+  zlink_framework_cpp_add_test_program(test_cpp_framework_store_location_resolvers
     tests/Zlink.Framework.UnitTests/test_cpp_framework_store_location_resolvers_ready_routes.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_store_location_resolvers_actor_routing.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_store_location_resolvers_runtime_queries.cpp
@@ -3759,7 +3769,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     PROPERTIES
       RESOURCE_LOCK zlink_cpp_heavy_runtime)
   if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
-    add_executable(test_cpp_framework_spot_close_conformance
+    zlink_framework_cpp_add_test_program(test_cpp_framework_spot_close_conformance
       tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_close_conformance_preparation.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_close_conformance.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_close_conformance_callback_cause.cpp
@@ -3797,12 +3807,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_canonical_replay.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_remote_entry_join_return.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_join_prepare_expiry.cpp
-      tests/support/actor_maintenance_join_actors.cpp
       tests/support/actor_maintenance_join_host_access.cpp
-      tests/support/actor_maintenance_join_host_fixture.cpp
       tests/support/actor_maintenance_join_location_store_fixtures.cpp
       tests/support/actor_maintenance_join_native_fixture.cpp
-      tests/support/actor_maintenance_join_placement.cpp
       tests/support/actor_maintenance_join_stream_fixture.cpp
       tests/support/actor_maintenance_join_suffix_fixture.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_reincarnate_conformance.cpp
@@ -3821,8 +3828,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
       ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
-    target_compile_definitions(test_cpp_framework_spot_close_conformance PRIVATE
-      ZLINK_TEST_CHECK_CORE_CONTEXTS)
     # Split the cases into GoogleTest shards, so unrelated cases cannot consume
     # the next case's execution budget under CPU load.
     set(spot_close_shards 8)
@@ -3834,6 +3839,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
         ENVIRONMENT
           GTEST_TOTAL_SHARDS=${spot_close_shards}
           GTEST_SHARD_INDEX=${shard}
+          ZLINK_TEST_CHECK_CORE_CONTEXTS=1
         LABELS "framework-unit;framework-regression;spot"
         TIMEOUT 120
         PROPERTIES
@@ -3847,8 +3853,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
         NAME test_cpp_framework_local_handoff_lifetime_memcheck
         COMMAND "${ZLINK_FRAMEWORK_CPP_VALGRIND_EXECUTABLE}"
           --tool=memcheck --leak-check=no --error-exitcode=99
-          $<TARGET_FILE:test_cpp_framework_spot_close_conformance>
+          $<TARGET_FILE:zlink_cpp_framework_tests>
+          test_cpp_framework_spot_close_conformance
           --gtest_filter=ActorMaintenanceJoin.LocalHandoffCancellationRetainsQueuedLaneInputs
+        ENVIRONMENT ZLINK_TEST_CHECK_CORE_CONTEXTS=1
         LABELS "framework-regression;spot"
         TIER unit
         TIMEOUT 30
@@ -3878,7 +3886,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     add_zlink_framework_test(
       test_cpp_framework_manual_ingress_wait
       tests/Zlink.Framework.UnitTests/test_cpp_framework_manual_ingress_wait.cpp
-      "framework-unit;framework-regression;framework-client-server;liveness")
+      "framework-unit;framework-regression;framework-client-server;liveness" STANDALONE)
     add_zlink_framework_test(
       test_cpp_framework_manual_source_threads
       tests/Zlink.Framework.UnitTests/test_cpp_framework_manual_source_threads.cpp
@@ -4009,7 +4017,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       test_cpp_framework_client_receive_pressure
       tests/Zlink.Framework.UnitTests/test_cpp_framework_client_receive_pressure.cpp
       "framework-unit;framework-contract;framework-client-server"
-      unit)
+      unit STANDALONE)
     target_use_zlink_gtest_main(test_cpp_framework_client_receive_pressure)
     target_include_directories(test_cpp_framework_client_receive_pressure PRIVATE
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
@@ -4029,7 +4037,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_zlink_framework_test(
     test_cpp_framework_instance_spot_activation
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_activation_admission_join.cpp
-    "framework-unit;framework-regression;spot;instance-activation")
+    "framework-unit;framework-regression;spot;instance-activation" STANDALONE)
   target_sources(test_cpp_framework_instance_spot_activation PRIVATE
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_activation_authority_follow.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_activation_deadline.cpp
@@ -4284,7 +4292,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     COMMAND test_cpp_framework_stream_framework --write-terminal-shutdown
     LABELS "framework-unit;stream;stream-session"
     TIMEOUT 30)
-  add_executable(test_cpp_framework_ws_shutdown
+  zlink_framework_cpp_add_test_program(test_cpp_framework_ws_shutdown
     tests/Zlink.Framework.UnitTests/test_cpp_framework_ws_shutdown.cpp)
   target_link_libraries(test_cpp_framework_ws_shutdown PRIVATE zlink::framework zlink::stream_connector)
   foreach(shutdown_case IN ITEMS force drain)
@@ -4343,7 +4351,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     "framework-unit;framework-contract;stream;liveness"
     unit)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_stream_liveness)
-  add_executable(test_cpp_framework_stream_liveness_under_ingress_pressure
+  zlink_framework_cpp_add_test_program(test_cpp_framework_stream_liveness_under_ingress_pressure
     tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_liveness_under_ingress_pressure.cpp)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_stream_liveness_under_ingress_pressure)
   target_include_directories(test_cpp_framework_stream_liveness_under_ingress_pressure PRIVATE
@@ -4371,7 +4379,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     endforeach()
   endforeach()
   if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
-    add_executable(test_cpp_framework_stream_liveness_reader_expiry
+    zlink_framework_cpp_add_test_program(test_cpp_framework_stream_liveness_reader_expiry
       tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_liveness_reader_expiry.cpp)
     zlink_framework_cpp_add_boost_headers(test_cpp_framework_stream_liveness_reader_expiry)
     target_include_directories(test_cpp_framework_stream_liveness_reader_expiry PRIVATE
@@ -4398,7 +4406,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_zlink_framework_test(
     test_cpp_framework_message_flow
     tests/Zlink.Framework.UnitTests/test_cpp_framework_message_flow.cpp
-    "framework-unit;framework-regression;framework-observability;diagnostics")
+    "framework-unit;framework-regression;framework-observability;diagnostics" COUNT_ALLOCATIONS)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_telemetry_retire_preserves_pending
     COMMAND test_cpp_framework_message_flow --retire-process
@@ -4421,8 +4429,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     # The case counts one failed stderr fallback, so stderr must reject writes.
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_telemetry_failed_fallback
-      COMMAND sh -c "exec \"$0\" --failed-fallback 2>/dev/full"
-        $<TARGET_FILE:test_cpp_framework_message_flow>
+      COMMAND sh -c "exec \"$0\" test_cpp_framework_message_flow --failed-fallback 2>/dev/full"
+        $<TARGET_FILE:zlink_cpp_framework_allocation_tests>
       LABELS "framework-unit;framework-contract;framework-observability;diagnostics"
       TIER contract
       TIMEOUT 30)
@@ -4460,13 +4468,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_zlink_framework_test(
     test_cpp_framework_telemetry_process_exit
     tests/Zlink.Framework.UnitTests/test_cpp_framework_telemetry_process_exit.cpp
-    "framework-unit;framework-regression;framework-observability;diagnostics")
+    "framework-unit;framework-regression;framework-observability;diagnostics" STANDALONE)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_telemetry_blocked_process_exit
     COMMAND test_cpp_framework_telemetry_process_exit --blocked-provider
     LABELS "framework-unit;framework-regression;framework-observability;diagnostics"
     TIMEOUT 30)
-  target_sources(test_cpp_framework_message_flow PRIVATE tests/support/allocation_counter.cpp)
   target_link_libraries(test_cpp_framework_message_flow PRIVATE opentelemetry-cpp::metrics)
   target_include_directories(test_cpp_framework_message_flow PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
@@ -4520,8 +4527,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_claim_dispatch_cost
     tests/Zlink.Framework.UnitTests/test_cpp_framework_claim_dispatch_cost.cpp
     "framework-unit;framework-contract;framework-regression;messaging"
-    "unit")
-  target_sources(test_cpp_framework_claim_dispatch_cost PRIVATE tests/support/allocation_counter.cpp)
+    "unit" COUNT_ALLOCATIONS)
   target_include_directories(test_cpp_framework_claim_dispatch_cost PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   add_zlink_framework_test(
@@ -4535,7 +4541,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_zlink_framework_test(
     test_cpp_framework_actor_header_allocations
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_header_allocations.cpp
-    "framework-unit;framework-regression;messaging;stream")
+    "framework-unit;framework-regression;messaging;stream" COUNT_ALLOCATIONS)
   add_zlink_framework_test(
     test_cpp_framework_actor_create_abort
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_create_abort.cpp
@@ -4544,22 +4550,18 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_use_zlink_gtest_main(test_cpp_framework_actor_header_allocations)
   target_include_directories(test_cpp_framework_actor_header_allocations PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
-  target_sources(test_cpp_framework_actor_header_allocations PRIVATE
-    tests/support/allocation_counter.cpp)
   add_zlink_framework_test(
     test_cpp_framework_envelope_allocations
     tests/Zlink.Framework.UnitTests/test_cpp_framework_envelope_allocations.cpp
-    "framework-unit;framework-regression;messaging")
+    "framework-unit;framework-regression;messaging" COUNT_ALLOCATIONS)
   target_use_zlink_gtest_main(test_cpp_framework_envelope_allocations)
-  target_sources(test_cpp_framework_envelope_allocations PRIVATE
-    tests/support/allocation_counter.cpp)
   target_include_directories(test_cpp_framework_envelope_allocations PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     add_zlink_framework_test(
       test_cpp_framework_raw_send_sync
       tests/Zlink.Framework.UnitTests/test_cpp_framework_raw_send_sync.cpp
-      "framework-unit;framework-regression;messaging;resource")
+      "framework-unit;framework-regression;messaging;resource" STANDALONE)
     target_sources(test_cpp_framework_raw_send_sync PRIVATE
       framework/src/runtime/mesh/raw_mesh_node_multicast.cpp
       framework/src/runtime/mesh/raw_mesh_node_replies.cpp
@@ -4573,8 +4575,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     target_link_libraries(test_cpp_framework_raw_send_sync PRIVATE protobuf::libprotobuf)
     target_link_options(test_cpp_framework_raw_send_sync PRIVATE "LINKER:--wrap=pthread_mutex_lock")
   endif()
-  target_sources(test_cpp_framework_completion_allocations PRIVATE
-    tests/support/allocation_counter.cpp)
   # Core entry points that tests/support/native_call_counter.cpp counts on Linux.
   # The C++ binding closes multipart send views with zlink_multipart_close (06b3c3dc6a).
   set(ZLINK_FRAMEWORK_CPP_NATIVE_CALL_WRAPS
@@ -4586,7 +4586,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       test_cpp_framework_receive_record
       tests/Zlink.Framework.UnitTests/test_cpp_framework_receive_record.cpp
       "framework-unit;framework-contract;framework-regression;messaging"
-      "unit")
+      "unit" STANDALONE)
     target_use_zlink_gtest_main(test_cpp_framework_receive_record)
     target_sources(test_cpp_framework_receive_record PRIVATE
       tests/support/native_call_counter.cpp
@@ -4618,34 +4618,26 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_zlink_framework_test(
     test_cpp_framework_mailbox_fifo_cost
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mailbox_fifo_cost.cpp
-    "framework-unit;framework-regression;messaging")
-  target_sources(test_cpp_framework_mailbox_fifo_cost PRIVATE
-    tests/support/allocation_counter.cpp)
+    "framework-unit;framework-regression;messaging" COUNT_ALLOCATIONS)
   target_include_directories(test_cpp_framework_mailbox_fifo_cost PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   add_zlink_framework_test(
     test_cpp_framework_local_enqueue_allocations
     tests/Zlink.Framework.UnitTests/test_cpp_framework_local_enqueue_allocations.cpp
-    "framework-unit;framework-regression;messaging")
+    "framework-unit;framework-regression;messaging" COUNT_ALLOCATIONS)
   target_use_zlink_gtest_main(test_cpp_framework_local_enqueue_allocations)
-  target_sources(test_cpp_framework_local_enqueue_allocations PRIVATE
-    tests/support/allocation_counter.cpp)
   target_include_directories(test_cpp_framework_local_enqueue_allocations PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   add_zlink_framework_test(
     test_cpp_framework_request_reply_cost
     tests/Zlink.Framework.UnitTests/test_cpp_framework_request_reply_cost.cpp
     "framework-unit;framework-contract;framework-regression;messaging"
-    "unit")
-  target_sources(test_cpp_framework_request_reply_cost PRIVATE
-    tests/support/allocation_counter.cpp)
+    "unit" COUNT_ALLOCATIONS)
   add_zlink_framework_test(
     test_cpp_framework_reply_codec_cost
     tests/Zlink.Framework.UnitTests/test_cpp_framework_reply_codec_cost.cpp
     "framework-unit;framework-contract;framework-regression;messaging"
-    "unit")
-  target_sources(test_cpp_framework_reply_codec_cost PRIVATE
-    tests/support/allocation_counter.cpp)
+    "unit" COUNT_ALLOCATIONS)
   target_include_directories(test_cpp_framework_reply_codec_cost PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR} ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   add_dependencies(test_cpp_framework_reply_codec_cost zlink_framework_service_wire_proto)
@@ -4654,9 +4646,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_management_cost
     tests/Zlink.Framework.UnitTests/test_cpp_framework_management_cost.cpp
     "framework-unit;framework-contract;framework-regression;messaging"
-    "unit")
-  target_sources(test_cpp_framework_management_cost PRIVATE
-    tests/support/allocation_counter.cpp)
+    "unit" COUNT_ALLOCATIONS)
   target_include_directories(test_cpp_framework_management_cost PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT ZLINK_FRAMEWORK_CPP_SHARED)
@@ -4664,7 +4654,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       test_cpp_framework_idle_receive_cost
       tests/Zlink.Framework.UnitTests/test_cpp_framework_idle_receive_cost.cpp
       "framework-unit;framework-contract;framework-regression;messaging"
-      "unit")
+      "unit" STANDALONE)
     target_include_directories(test_cpp_framework_idle_receive_cost PRIVATE
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
     target_link_options(test_cpp_framework_idle_receive_cost PRIVATE
@@ -4676,9 +4666,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_receive_dispatch_cost
     tests/Zlink.Framework.UnitTests/test_cpp_framework_receive_dispatch_cost.cpp
     "framework-unit;framework-contract;framework-regression;messaging"
-    "unit")
-  target_sources(test_cpp_framework_receive_dispatch_cost PRIVATE
-    tests/support/allocation_counter.cpp)
+    "unit" COUNT_ALLOCATIONS)
   target_include_directories(test_cpp_framework_receive_dispatch_cost PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_include_directories(test_cpp_framework_request_reply_cost PRIVATE
@@ -4687,10 +4675,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_request_encoder_allocations
     tests/Zlink.Framework.UnitTests/test_cpp_framework_request_encoder_allocations.cpp
     "framework-unit;framework-contract;framework-regression;messaging"
-    "unit")
+    "unit" COUNT_ALLOCATIONS)
   target_use_zlink_gtest_main(test_cpp_framework_request_encoder_allocations)
-  target_sources(test_cpp_framework_request_encoder_allocations PRIVATE
-    tests/support/allocation_counter.cpp)
   add_zlink_framework_test(test_cpp_framework_request_wire_identity
     tests/Zlink.Framework.UnitTests/test_cpp_framework_request_wire_identity.cpp
     "framework-unit;framework-contract;framework-regression;messaging" "unit")
@@ -4700,7 +4686,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT ZLINK_FRAMEWORK_CPP_SHARED)
     add_zlink_framework_test(test_cpp_framework_request_native_counts
       tests/Zlink.Framework.UnitTests/test_cpp_framework_request_native_counts.cpp
-      "framework-unit;framework-contract;framework-regression;messaging" "unit")
+      "framework-unit;framework-contract;framework-regression;messaging" "unit" STANDALONE)
     target_use_zlink_gtest_main(test_cpp_framework_request_native_counts)
     target_sources(test_cpp_framework_request_native_counts PRIVATE tests/support/native_call_counter.cpp)
     target_include_directories(test_cpp_framework_request_native_counts PRIVATE
@@ -4715,7 +4701,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     add_zlink_framework_test(
       test_cpp_framework_receive_allocations
       tests/Zlink.Framework.UnitTests/test_cpp_framework_receive_allocations.cpp
-      "framework-unit;framework-regression;messaging")
+      "framework-unit;framework-regression;messaging" STANDALONE)
     target_use_zlink_gtest_main(test_cpp_framework_receive_allocations)
     target_sources(test_cpp_framework_receive_allocations PRIVATE
       tests/support/allocation_counter.cpp)
@@ -4725,7 +4711,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       test_cpp_framework_request_call_allocations
       tests/Zlink.Framework.UnitTests/test_cpp_framework_request_call_allocations.cpp
       "framework-unit;framework-contract;framework-regression;messaging"
-      "unit")
+      "unit" STANDALONE)
     target_use_zlink_gtest_main(test_cpp_framework_request_call_allocations)
     if(UNIX AND NOT APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
       target_compile_definitions(test_cpp_framework_request_call_allocations PRIVATE
@@ -4753,23 +4739,19 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_request_snapshots
     tests/Zlink.Framework.UnitTests/test_cpp_framework_request_snapshots.cpp
     "framework-unit;framework-contract;framework-regression;messaging"
-    "unit")
+    "unit" COUNT_ALLOCATIONS)
   target_use_zlink_gtest_main(test_cpp_framework_request_snapshots)
-  target_sources(test_cpp_framework_request_snapshots PRIVATE
-    tests/support/allocation_counter.cpp)
   target_include_directories(test_cpp_framework_request_snapshots PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   add_zlink_framework_test(
     test_cpp_framework_ambient_scope_cost
     tests/Zlink.Framework.UnitTests/test_cpp_framework_ambient_scope_cost.cpp
     "framework-unit;framework-contract;framework-regression;messaging"
-    "unit")
-  target_sources(test_cpp_framework_ambient_scope_cost PRIVATE
-    tests/support/allocation_counter.cpp)
+    "unit" COUNT_ALLOCATIONS)
   add_zlink_framework_test(
     test_cpp_framework_send_allocations
     tests/Zlink.Framework.UnitTests/test_cpp_framework_send_allocations.cpp
-    "framework-unit;framework-regression;messaging")
+    "framework-unit;framework-regression;messaging" STANDALONE)
   target_use_zlink_gtest_main(test_cpp_framework_send_allocations)
   target_sources(test_cpp_framework_send_allocations PRIVATE
     tests/support/allocation_counter.cpp)
@@ -4786,9 +4768,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_zlink_framework_test(
     test_cpp_framework_request_observer_lifetime
     tests/Zlink.Framework.UnitTests/test_cpp_framework_request_observer_lifetime.cpp
-    "framework-unit;framework-regression;messaging" "unit")
-  target_sources(test_cpp_framework_request_observer_lifetime PRIVATE
-    tests/support/allocation_counter.cpp)
+    "framework-unit;framework-regression;messaging" "unit" COUNT_ALLOCATIONS)
   target_include_directories(test_cpp_framework_request_observer_lifetime PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_request_observer_lifetime)
@@ -4828,10 +4808,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_zlink_framework_test(
     test_cpp_framework_owner_inventory
     tests/Zlink.Framework.UnitTests/test_cpp_framework_owner_inventory.cpp
-    "framework-unit;framework-regression;messaging")
+    "framework-unit;framework-regression;messaging" COUNT_ALLOCATIONS)
   target_use_zlink_gtest_main(test_cpp_framework_owner_inventory)
-  target_sources(test_cpp_framework_owner_inventory PRIVATE
-    tests/support/allocation_counter.cpp)
   target_include_directories(test_cpp_framework_owner_inventory PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   add_zlink_framework_test(
@@ -4840,7 +4818,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     "framework-unit;framework-regression;messaging")
   target_include_directories(test_cpp_framework_messaging PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
-  add_executable(test_cpp_framework_channel_header_golden
+  zlink_framework_cpp_add_test_program(test_cpp_framework_channel_header_golden
     tests/Zlink.Framework.UnitTests/test_cpp_framework_channel_header_golden.cpp)
   target_include_directories(test_cpp_framework_channel_header_golden PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
@@ -4852,15 +4830,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     COMMAND test_cpp_framework_channel_header_golden
     LABELS "framework-unit;protocol;messaging"
     TIMEOUT 30)
-  add_executable(test_cpp_framework_gtest_harness
+  zlink_framework_cpp_add_test_program(test_cpp_framework_gtest_harness
     tests/Zlink.Framework.UnitTests/test_cpp_framework_gtest_harness.cpp)
-  add_executable(test_cpp_framework_route_payload_ownership
+  zlink_framework_cpp_add_test_program(test_cpp_framework_route_payload_ownership COUNT_ALLOCATIONS
     tests/Zlink.Framework.UnitTests/test_cpp_framework_route_payload_ownership.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_route_payload_relay.cpp)
   target_use_zlink_gtest_main(test_cpp_framework_route_payload_ownership)
   target_link_libraries(test_cpp_framework_route_payload_ownership PRIVATE zlink::framework)
-  target_sources(test_cpp_framework_route_payload_ownership PRIVATE
-    tests/support/allocation_counter.cpp)
   target_include_directories(test_cpp_framework_route_payload_ownership PRIVATE
     framework/src ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
     ${CMAKE_CURRENT_BINARY_DIR})
@@ -4891,6 +4867,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     COMMAND test_cpp_framework_gtest_harness
     LABELS "framework-unit;framework-regression;gtest"
     TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_test_program_selection
+    COMMAND ${CMAKE_COMMAND}
+      -DZLINK_TEST_PROGRAM_FILE=$<TARGET_FILE:zlink_cpp_framework_tests>
+      -P ${CMAKE_CURRENT_LIST_DIR}/tests/Zlink.Framework.ContractTests/verify_test_program_selection.cmake
+    LABELS "framework-contract;framework-tooling;gtest"
+    TIMEOUT 60)
   add_executable(test_cpp_framework_redis_blob_bound
     tests/Zlink.Framework.UnitTests/test_cpp_framework_redis_blob_bound.cpp
     extensions/framework-locations-redis/src/redis.cpp)
@@ -4991,9 +4974,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       TIER integration
       TIMEOUT 120)
   endif()
-  add_executable(test_cpp_provider_spi_in_memory
+  zlink_framework_cpp_add_test_program(test_cpp_provider_spi_in_memory
     tests/Zlink.Framework.UnitTests/test_cpp_provider_spi_in_memory.cpp)
   target_use_zlink_gtest_main(test_cpp_provider_spi_in_memory)
+  set_property(TARGET test_cpp_provider_spi_in_memory PROPERTY
+    ZLINK_TEST_CASE_FILES provider_spi_contract.hpp)
   target_link_libraries(test_cpp_provider_spi_in_memory PRIVATE zlink::framework)
   target_include_directories(test_cpp_provider_spi_in_memory PRIVATE framework/src)
   zlink_framework_cpp_add_boost_headers(test_cpp_provider_spi_in_memory)

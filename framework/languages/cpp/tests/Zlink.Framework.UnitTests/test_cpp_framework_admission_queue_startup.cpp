@@ -68,7 +68,7 @@ void run (const json_t &fixture)
 }
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     try {
         const auto fixture = json_t::parse (std::ifstream (
@@ -85,4 +85,5 @@ int main ()
         std::cerr << "FAIL " << error.what () << '\n';
         return 1;
     }
+    return 0;
 }

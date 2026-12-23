@@ -4,7 +4,7 @@
 
 #include <iostream>
 
-int main ()
+int main (int, char **)
 {
     const auto handoff_id = zlink::framework::detail::canonical_actor_join_handoff_id (
       {0x01, 0x02, 0x03}, "actor-1", 7, 8, 42);

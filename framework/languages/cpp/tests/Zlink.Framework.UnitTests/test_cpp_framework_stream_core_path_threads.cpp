@@ -91,7 +91,7 @@ class observer_t final : public fw::hosted_service_t
 };
 } // namespace
 
-int main ()
+int main (int, char **)
 {
 #if !defined(__linux__)
     return 0;

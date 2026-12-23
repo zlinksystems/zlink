@@ -193,7 +193,7 @@ void exercise (const json_t &fixture)
 }
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     fw::detail::configure_stream_dispatch_executor ();
     const auto shutdown = std::shared_ptr<void> (
@@ -218,4 +218,5 @@ int main ()
         std::cerr << "FAIL " << error.what () << '\n';
         return 1;
     }
+    return 0;
 }

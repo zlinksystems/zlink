@@ -368,7 +368,7 @@ void verify_crossed_admission_diagnostics ()
 }
 } // namespace
 
-int main ()
+int main (int, char **)
 {
 #ifdef _WIN32
     _putenv_s ("ZLINK_CPP_MESH_TRACE", "1");
@@ -385,4 +385,5 @@ int main ()
     verify_restart (false, false);
     verify_restart (false, true);
     verify_liveness_and_failed_update_preserve_draining ();
+    return 0;
 }
