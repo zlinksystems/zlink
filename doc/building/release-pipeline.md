@@ -75,7 +75,8 @@ so the order never inverts.
    `vcpkg/ports/zlink-framework` and `framework/languages/cpp/packaging/conan`. `conandata.yml` keeps
    only this release's entry. The archive is byte-for-byte reproducible from the commit and does not
    contain `packaging/`, so the recipe commit does not change the archive. `framework-release.yml`
-   runs the same command again on the tag and fails before publishing when the recipes change.
+   runs the same command again on the commit to release. When the recipes change, a publishing run fails before it
+   publishes, and a run that does not publish only warns.
 4. Conan and vcpkg (Core and binding C++): **after the release, the `sync-recipes` job updates
    `conandata.yml` and `portfile.cmake` with `release-check.sh --write` and pushes the
    `release-recipes/core-vX` branch**; the release bot opens that branch as a PR to `main`, because
@@ -106,6 +107,10 @@ binding on its registry (nuget.org, npm, Maven Central) to build.
 
 - **GitHub Release**: `softprops/action-gh-release` creates the per-tag release and uploads assets.
   Core release notes are extracted from the matching `core/CHANGELOG.md` section.
+  Release Framework C++ with a tag: a dispatch that publishes runs neither the tutorial check nor the example
+  repository upload. A publishing dispatch with one platform in `cpp_platform` only uploads that platform's
+  files and the source archive (each with its sha256) again to a release that is already public, and fails when
+  there is none.
 - **npm**: published with OIDC, no token (`npm publish --provenance --access public`). Every package
   needs a Trusted Publisher on npmjs.com (GitHub org `zlinksystems`, repo `zlink`, workflow filename):
   the binding uses `bindings-release.yml`, and the framework uses `framework-release.yml`.
@@ -136,7 +141,7 @@ nuget flat container after validation). The framework workflows and framework CI
 binding tarball/nupkg to return 200, once a minute for up to 45 minutes. nuget.org and the
 Framework's npm publishing skip versions that already exist, so re-dispatching the same version with
 `publish_registry=true` after a partial failure publishes only what is missing. Maven Central gets every
-artifact in one bundle, and the files of the C++ GitHub Release are replaced by the new ones.
+artifact in one bundle, and only the files of the C++ GitHub Release that are uploaded again are replaced.
 
 ## 6. Post-release checks
 
