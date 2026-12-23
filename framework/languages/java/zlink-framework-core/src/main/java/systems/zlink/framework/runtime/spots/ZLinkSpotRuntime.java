@@ -2550,6 +2550,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     public void attachActorRuntime(ZLinkActorRuntime actorRuntime) {
         actorRuntime.setActorDispatchTargetResolver(this::actorDispatchTargetFor);
+        actorRuntime.setCurrentDispatchTarget(this::currentActorDispatchTarget);
         actorRuntime.setActorTimerDisposer(this::closeActorTimers);
         actorRuntime.setActorJoinAuthorityStore(
                 frameworkRegistration.locations().storeInstance() == null
@@ -5502,26 +5503,27 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return actorSessions
                 .localActorAsync(actorId)
                 .thenApply(
-                        actor -> {
-                            if (actor.isEmpty()) {
+                        found -> {
+                            if (found.isEmpty()) {
                                 return new ZLinkActorDispatchTarget.ActivationSnapshot(null, null);
                             }
-                            Object surface = localActorSpotSurface(actor.orElseThrow());
-                            if (surface instanceof ZLinkSpot<?> spot
-                                    && spot.context() instanceof DefaultSpotContext context) {
-                                return new ZLinkActorDispatchTarget.ActivationSnapshot(
-                                        context.actorDispatchTarget(),
-                                        actor.orElseThrow().context());
-                            }
-                            if (surface instanceof ZLinkEntrySpot<?> entry
-                                    && entry.context() instanceof DefaultEntrySpotContext context) {
-                                return new ZLinkActorDispatchTarget.ActivationSnapshot(
-                                        context.actorDispatchTarget(),
-                                        actor.orElseThrow().context());
-                            }
+                            ZLinkActor actor = found.orElseThrow();
                             return new ZLinkActorDispatchTarget.ActivationSnapshot(
-                                    null, actor.orElseThrow().context());
+                                    currentActorDispatchTarget(actor), actor.context());
                         });
+    }
+
+    private ZLinkActorDispatchTarget currentActorDispatchTarget(ZLinkActor actor) {
+        Object surface = localActorSpotSurface(actor);
+        if (surface instanceof ZLinkSpot<?> spot
+                && spot.context() instanceof DefaultSpotContext context) {
+            return context.actorDispatchTarget();
+        }
+        if (surface instanceof ZLinkEntrySpot<?> entry
+                && entry.context() instanceof DefaultEntrySpotContext context) {
+            return context.actorDispatchTarget();
+        }
+        return null;
     }
 
     byte[] freezeActorTimerRelocationEnvelope(String actorId) {
@@ -7202,12 +7204,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 ZLinkSuspendInvocationContext.enterEntrySpotDispatch(entryContext)) {
             return operation.get();
         }
-    }
-
-    @Override
-    CompletionStage<Void> runActorTimerDispatch(
-            String actorId, Supplier<CompletionStage<Void>> operation) {
-        return actorSessions.runtime().runActorDispatchTurn(actorId, operation);
     }
 
     @Override
