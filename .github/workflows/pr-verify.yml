@@ -42,6 +42,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# The three Core jobs compile through sccache. Only a run on main saves its outputs, so dispatch this
+# workflow on main after a Core change is merged.
+env:
+  SCCACHE_DIR: ${{ github.workspace }}/.cache/sccache
+  SCCACHE_CACHE_SIZE: 1G
+  SCCACHE_GHA_ENABLED: "false"
+  SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+
 jobs:
   changes:
     name: Select checks
@@ -157,20 +165,38 @@ jobs:
         run: .\bindings\tools\verify-windows-x64-contract.ps1
 
   core:
-    name: Core ctest and binding smoke
+    name: Core ctest
     needs: changes
     if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-24.04
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          # The whitespace check needs the merge base, not old file contents.
+          filter: blob:none
 
       - name: Install build dependencies
         run: |
           bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build git pkg-config libssl-dev python3-venv
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+        with:
+          version: v0.19.0
+
+      - name: Cache compiler outputs
+        uses: ./.github/actions/main-cache
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: core-tests-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: core-tests-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-
+          save: 'false'
 
       # CONTRIBUTING §1의 명령과 같다. LTO는 끈다 — PR 검증은 동작을 보는 것이고
       # LTO 링크가 느리다. hotpath_gate는 valgrind가 있을 때만 등록되므로 여기서는
@@ -184,30 +210,28 @@ jobs:
             -DBUILD_TESTS=ON \
             -DBUILD_BENCHMARKS=OFF \
             -DWITH_DOCS=OFF
-          cmake --build core/build --parallel 2
+          cmake --build core/build --parallel "$(nproc)"
+          sccache --show-stats || true
 
-      # 릴리스 archive와 같은 설정(LTO 켬)으로 libzlink-static만 빌드해 공개 표면 검사를 돈다.
-      # 위 빌드는 LTO를 꺼서 이 회귀(#6772 yojimbo 노출)를 잡지 못한다.
-      - name: Verify static archive exports only the public C ABI
-        run: |
-          cmake -S core -B core/build-static-check \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_SHARED=OFF \
-            -DBUILD_STATIC=ON \
-            -DBUILD_TESTS=OFF \
-            -DZLINK_BUILD_TESTS=OFF \
-            -DBUILD_BENCHMARKS=OFF \
-            -DWITH_DOCS=OFF
-          cmake --build core/build-static-check --parallel 2 --target libzlink-static
-          bash core/tools/check_static_archive_exports.sh \
-            core/build-static-check/lib/libzlink.a core/src/libzlink.vers
+      - name: Save compiler outputs
+        uses: ./.github/actions/main-cache/save
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: core-tests-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       # CONTRIBUTING §6: 부하로 깨진 테스트는 단독 재실행 1회로 판정한다. 허용치를
       # 넓히거나 TIMEOUT을 늘리지 않는다. 재실행도 실패하면 그대로 red다.
       - name: ctest
         run: |
-          ctest --test-dir core/build -j2 --output-on-failure \
-            || ctest --test-dir core/build --rerun-failed --output-on-failure
+          ctest --test-dir core/build -j"$(nproc)" --output-on-failure --no-tests=error && exit 0
+          # A test that passes only when run again must stay visible.
+          log=core/build/Testing/Temporary/LastTestsFailed.log
+          [ -s "${log}" ] || { echo 'ctest failed without naming a failed test' >&2; exit 1; }
+          failed="$(cut -d: -f2 "${log}" | sort)"
+          echo "::warning::ctest failed first, now run again alone: ${failed//$'\n'/ }"
+          printf '### ctest: failed first, run again alone\n\n```\n%s\n```\n' "${failed}" >> "${GITHUB_STEP_SUMMARY}"
+          ctest --test-dir core/build --rerun-failed --output-on-failure --no-tests=error
+          echo 'All of them passed the second time.' >> "${GITHUB_STEP_SUMMARY}"
 
       # 러너에서만 나는 실패를 다음 조사가 쫓을 수 있게 환경을 남긴다.
       - name: Runner environment on failure
@@ -251,8 +275,108 @@ jobs:
           git fetch --no-tags --depth=200 origin "${BASE}"
           git diff --check "$(git merge-base HEAD "origin/${BASE}")"
 
+  core-static:
+    name: Core static archive surface
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build dependencies
+        run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build git pkg-config libssl-dev python3-venv
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+        with:
+          version: v0.19.0
+
+      - name: Cache compiler outputs
+        uses: ./.github/actions/main-cache
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: core-static-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: core-static-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-
+          save: 'false'
+
+      # 릴리스 archive와 같은 설정(LTO 켬)으로 libzlink-static만 빌드해 공개 표면 검사를 돈다.
+      # 위 빌드는 LTO를 꺼서 이 회귀(#6772 yojimbo 노출)를 잡지 못한다.
+      - name: Verify static archive exports only the public C ABI
+        run: |
+          cmake -S core -B core/build-static-check \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED=OFF \
+            -DBUILD_STATIC=ON \
+            -DBUILD_TESTS=OFF \
+            -DZLINK_BUILD_TESTS=OFF \
+            -DBUILD_BENCHMARKS=OFF \
+            -DWITH_DOCS=OFF
+          cmake --build core/build-static-check --parallel "$(nproc)" --target libzlink-static
+          bash core/tools/check_static_archive_exports.sh \
+            core/build-static-check/lib/libzlink.a core/src/libzlink.vers
+
+      - name: Save compiler outputs
+        uses: ./.github/actions/main-cache/save
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: core-static-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+  core-bindings:
+    name: Core C++ and Python binding smoke
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build dependencies
+        run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build git pkg-config libssl-dev python3-venv
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+        with:
+          version: v0.19.0
+
+      - name: Cache compiler outputs
+        uses: ./.github/actions/main-cache
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-
+          save: 'false'
+
+      # The same library the ctest job builds, without the tests.
+      - name: Build libzlink
+        run: |
+          cmake -S core -B core/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_LTO=OFF \
+            -DZLINK_BUILD_TESTS=OFF \
+            -DBUILD_TESTS=OFF \
+            -DBUILD_BENCHMARKS=OFF \
+            -DWITH_DOCS=OFF
+          cmake --build core/build --parallel "$(nproc)"
+
       - name: C++ binding smoke
         run: bash bindings/cpp/tests/run_tests.sh
+
+      - name: Save compiler outputs
+        uses: ./.github/actions/main-cache/save
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: core-bindings-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       # run_tests.sh는 이미 빌드된 native extension을 전제한다. in-place로 먼저 만든다.
       - name: Python binding smoke
