@@ -322,8 +322,7 @@ set_tests_properties(unittest_windows_fdpair PROPERTIES
 set(SERIAL_UNIT_TESTS
     unittest_core_receive_wake_paths # wake-up < 250 ms
     unittest_core_send_structure # each refused send < 50 ms
-    unittest_inproc_unbind_peer_async # unbind < 100 ms
-    unittest_submit_retry) # SNDTIMEO 40 ms ends < 200 ms
+    unittest_inproc_unbind_peer_async) # unbind < 100 ms
 set_tests_properties(${SERIAL_UNIT_TESTS} PROPERTIES
   RUN_SERIAL TRUE LABELS "unittest;serial")
 

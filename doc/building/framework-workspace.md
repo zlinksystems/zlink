@@ -11,8 +11,9 @@ These decisions were fixed on 2026-09-09; when the layout changes, update this d
 ## 1. What the default build includes and excludes
 
 The framework's default build, CI and release include only the **runtime libraries, unit tests and
-the `cross-language` e2e host**. The following two are excluded from the default and run only
-through their dedicated run scripts.
+the `cross-language` e2e host**. The following two are excluded from the default and run
+through their dedicated run scripts. The samples that a release workflow runs before it publishes are in the
+[release guide §4](release-pipeline.md#4-how-each-channel-works).
 
 | Target | Location | How to run |
 |---|---|---|

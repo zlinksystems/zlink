@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "testutil_unity.hpp"
 
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
 
 #ifdef _WIN32
 #include <direct.h>
@@ -293,6 +295,63 @@ void test_bind (void *socket_, const char *bind_address_, char *my_endpoint_, si
     TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (socket_, bind_address_));
     TEST_ASSERT_SUCCESS_ERRNO (
       zlink_get_option (socket_, ZLINK_OPT_LAST_ENDPOINT, my_endpoint_, &len_));
+}
+
+//  Linux picks ports from 32768 up, macOS and Windows from 49152 up. No other test
+//  or benchmark of this repository uses a fixed port in 12400..15499.
+static const int own_ports_first = 12400;
+static const int own_ports_per_process = 20;
+static const int own_ports_processes = 155;
+
+//  Returns the first port of a share that no other running process has. Keeping
+//  that port bound until the process ends is what marks the share as taken.
+static int claim_own_ports ()
+{
+#ifdef _WIN32
+    const int pid = _getpid ();
+#else
+    const int pid = getpid ();
+#endif
+    for (int i = 0; i < own_ports_processes; ++i) {
+        const int first = own_ports_first + (pid + i) % own_ports_processes * own_ports_per_process;
+        const fd_t mark = socket (AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        TEST_ASSERT_TRUE (mark != retired_fd);
+        struct sockaddr_in address;
+        memset (&address, 0, sizeof address);
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
+        address.sin_port = htons (static_cast<unsigned short> (first));
+        if (bind (mark, reinterpret_cast<struct sockaddr *> (&address), sizeof address) == 0)
+            return first;
+        close (mark);
+    }
+    TEST_FAIL_MESSAGE ("other processes have taken every share of the test ports");
+    return 0;
+}
+
+void test_bind_own_port (void *socket_, const char *bind_address_, char *my_endpoint_, size_t len_)
+{
+    static int first = 0;
+    static int used = 1;
+    if (first == 0)
+        first = claim_own_ports ();
+
+    std::string address (bind_address_);
+    TEST_ASSERT_TRUE_MESSAGE (!address.empty () && address[address.size () - 1] == '*',
+                              "the address must end with a wildcard port");
+    address.erase (address.size () - 1);
+    while (used < own_ports_per_process) {
+        const std::string endpoint = address + std::to_string (first + used++);
+        if (zlink_bind (socket_, endpoint.c_str ()) == ZLINK_BIND_OK) {
+            TEST_ASSERT_SUCCESS_ERRNO (
+              zlink_get_option (socket_, ZLINK_OPT_LAST_ENDPOINT, my_endpoint_, &len_));
+            return;
+        }
+        //  Another program has the port, or Windows reserved it.
+        TEST_ASSERT_TRUE_MESSAGE (zlink_errno () == EADDRINUSE || zlink_errno () == EACCES,
+                                  zlink_strerror (zlink_errno ()));
+    }
+    TEST_FAIL_MESSAGE ("this process has used all of its own test ports");
 }
 
 void bind_loopback (void *socket_, int ipv6_, char *my_endpoint_, size_t len_)

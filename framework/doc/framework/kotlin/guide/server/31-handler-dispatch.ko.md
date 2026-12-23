@@ -196,6 +196,9 @@ Kotlin Framework는 Java Framework의 내장 Protobuf codec을 그대로 사용�
 
 `.proto`로 DTO를 생성하고 typed messaging API에 생성 타입을 사용한다.
 
+**Protobuf 메시지는 메시지 자체로 보낸다.** 일반 record나 class의 필드에 넣어 보내면 보내는 쪽에서 바로 실패한다. JSON에
+담으면 Protobuf의 필드가 사라질 수 있기 때문이다. 다른 값과 함께 보내야 하면 그 값을 `.proto`의 메시지에 함께 정의한다.
+
 ## 4. Spot과 Actor의 handler 종류
 
 무엇을 받느냐에 따라 구현할 interface가 다르다. 어느 것이든 `configure()`에서 등록한

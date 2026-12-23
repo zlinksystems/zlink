@@ -329,9 +329,9 @@ earlier entry in the spot-instance category), but targets this Spot itself. `des
 (`ZLinkEntrySpotContext` only) destroys the Actor entirely — unlike `leaveActor`, it removes the
 Actor itself rather than releasing membership.
 
-**When `destroyActor` returns.** Called in an Entry Spot callback, handler, or timer, it returns once the Actor is
-confirmed as being destroyed. The remaining cleanup continues after that callback, handler, or timer ends, and its
-failure is not visible through this call. Do not create an Actor with the same ID again there: the Actor manager's
+**When `destroyActor` returns.** It returns once the Actor is recorded as being destroyed, wherever it is called. It does
+not wait for the remaining cleanup, whose failure is not visible through this call. Called in a callback, handler, or
+timer, the cleanup continues after that ends. Do not create an Actor with the same ID again there: the Actor manager's
 `create` fails at once with `ALREADY_EXISTS`, and `getOrCreate` with `INVALID_OPERATION`
 ([Actor model §6.8](../../common/spec/server/03-spot-actor/04-actor-model.en.md#68-termination-and-destroy)).
 
