@@ -336,7 +336,7 @@ jobs:
         shell: bash
         env:
           ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
-        run: bash ../../../scripts/ci/framework-java-samples.sh
+        run: bash ../../../scripts/ci/framework-java-samples.sh test
 
       # The group "all" is the whole platform, so it is checked for missing results and skipped tests here;
       # the other groups are checked together in framework-java-compare.
