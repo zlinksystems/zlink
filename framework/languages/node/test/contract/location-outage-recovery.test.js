@@ -2831,7 +2831,7 @@ async function retainedHosts(t, fencingMarginMs = 1) {
   class CellCount {
     async handle(spot) {
       const counted = count(spot);
-      await onCell?.();
+      await onCell?.(counted.object);
       return counted;
     }
   }
@@ -2949,7 +2949,7 @@ async function retainedHosts(t, fencingMarginMs = 1) {
     onClosing(callback) {
       onClosing = callback;
     },
-    /** Runs inside the turn that counts a Cell. */
+    /** Runs inside the turn that counts a Cell, with the identity of that Cell. */
     onCell(callback) {
       onCell = callback;
     },
@@ -3908,19 +3908,45 @@ for (const outage of [false, true])
     async (t) => {
       const hosts = await retainedHosts(t, REPLACED_TOKEN_MARGIN_MS);
       const node = await hosts.start('node');
-      let handled = 0;
-      hosts.onCell(async () => {
-        handled++;
-        assert.equal(await node.host.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
-        if (outage) await hosts.failRenewal(node);
-        await hosts.claimAfter(node, 73_000);
+      let stage = 'the first message reaches its handler';
+      let failure;
+      // A wait that never ends fails before the limit of the test, and says where it stopped.
+      const reached = async (condition) => {
+        const until = Date.now() + 10_000;
+        while (!condition()) {
+          if (failure !== undefined) throw failure;
+          assert.ok(Date.now() < until, `stopped while waiting: ${stage}`);
+          await new Promise(setImmediate);
+        }
+      };
+      const cells = [];
+      hosts.onCell(async (cell) => {
+        cells.push(cell);
+        try {
+          stage = 'the handler renews the owner lease';
+          assert.equal(await node.host.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
+          if (outage) {
+            stage = 'the handler observes the outage';
+            await hosts.failRenewal(node);
+          }
+          stage = 'the host claims another token while the handler runs';
+          await hosts.claimAfter(node, 73_000);
+          stage = 'the end of the first message discards its Spot';
+        } catch (error) {
+          failure = error;
+          throw error;
+        }
       });
-      // The clock passes the deadline of this request, so its reply does not matter here.
-      const request = hosts.countCell(node, 'cell').catch(() => undefined);
-      // The Cell is the first object of these hosts.
-      while (handled === 0 || hosts.decision(node, 1) !== 'lost') await new Promise(setImmediate);
-      await request;
-      assert.equal(handled, 1);
+      // The clock passes the deadline of this request, so it can end with its reply or without.
+      let ended = false;
+      const end = () => {
+        ended = true;
+      };
+      void hosts.countCell(node, 'cell').then(end, end);
+      await reached(() => cells.length !== 0 && hosts.decision(node, cells[0]) === 'lost');
+      stage = 'the request of the first message ends';
+      await reached(() => ended);
+      assert.equal(cells.length, 1);
     }
   );
 
