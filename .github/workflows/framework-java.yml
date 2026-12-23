@@ -132,17 +132,26 @@ jobs:
           CI_GRADLE_HOME: ${{ runner.temp }}/framework-java-gradle
         run: echo "GRADLE_USER_HOME=${CI_GRADLE_HOME}" >> "${GITHUB_ENV}"
 
+      # Computed once: the step that saves the cache runs after the build has filled the checkout.
+      - name: Compute the Gradle cache key
+        if: ${{ !inputs.skip_tests }}
+        id: gradle-key
+        shell: bash
+        env:
+          CACHE_KEY: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-${{ hashFiles('**/*.gradle*', '**/gradle/libs.versions.toml', '**/gradle/wrapper/gradle-wrapper.properties') }}-v1
+        run: echo "key=${CACHE_KEY}" >> "${GITHUB_OUTPUT}"
+
       - name: Cache Gradle dependencies and wrapper
+        id: gradle-cache
         if: ${{ !inputs.skip_tests && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: ./.github/actions/main-cache
         with:
           path: |
             ${{ env.GRADLE_USER_HOME }}/caches
             ${{ env.GRADLE_USER_HOME }}/wrapper
-          key: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-${{ hashFiles('**/*.gradle*', '**/gradle/libs.versions.toml', '**/gradle/wrapper/gradle-wrapper.properties') }}-v1
+          key: ${{ steps.gradle-key.outputs.key }}
           restore-keys: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-
-          # The groups of a platform share the key; the group with most modules saves it.
-          save: ${{ steps.plan.outputs.save-cache }}
+          save: 'false'
 
       - name: Install CI Gradle repository policy
         if: ${{ !inputs.skip_tests }}
@@ -276,6 +285,18 @@ jobs:
           ZLINK_CI_TEST_PROGRESS: "true"
           ZLINK_POSTGRESQL_FAILOVER_TEST: ${{ startsWith(matrix.target.name, 'linux-') && '1' || '0' }}
         run: bash ../../../scripts/ci/framework-java-test.sh "${{ matrix.target.name }}" "${{ matrix.group }}"
+
+      # The groups of a platform share the key; the group with most modules saves it, also when a
+      # test failed: the downloads and the compiled build scripts are complete either way.
+      - name: Save the Gradle cache
+        if: ${{ !inputs.skip_tests && !cancelled() && steps.plan.outputs.save-cache == 'true' }}
+        uses: ./.github/actions/main-cache/save
+        with:
+          path: |
+            ${{ env.GRADLE_USER_HOME }}/caches
+            ${{ env.GRADLE_USER_HOME }}/wrapper
+          key: ${{ steps.gradle-key.outputs.key }}
+          cache-hit: ${{ steps.gradle-cache.outputs.cache-hit }}
 
       - name: Upload Java test thread dumps
         if: ${{ !inputs.skip_tests && always() }}
