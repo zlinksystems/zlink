@@ -298,7 +298,7 @@ void test_router_handover_tcp_reconnect_different_endpoint ()
     void *server_monitor = open_monitor (server);
     char dropped_endpoint[MAX_SOCKET_STRING];
     char other_endpoint[MAX_SOCKET_STRING];
-    bind_loopback_ipv4 (server, dropped_endpoint, sizeof dropped_endpoint);
+    test_bind_own_port (server, "tcp://127.0.0.1:*", dropped_endpoint, sizeof dropped_endpoint);
     bind_loopback_ipv4 (server, other_endpoint, sizeof other_endpoint);
 
     void *client = new_socket (ZLINK_SOCKET_ROUTER, "same-client", 50);

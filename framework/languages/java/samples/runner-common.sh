@@ -99,9 +99,27 @@ zlink_sample_preserve_logs() {
   echo "Sample failure logs: ${preserved_dir}" >&2
 }
 
+# macOS ships bash 3.2, so this file uses no associative array, nameref, EPOCHREALTIME
+# or BASHPID, and never expands a possibly empty array under `set -u`.
+#
+# ROLE_LOGS lists the registered log names; ROLE_LOG_OFFSETS lists `<log name>=<first line of
+# the current process>`. Both are space separated.
 zlink_sample_init_framework_roles() {
   ZLINK_SAMPLE_FRAMEWORK_ROLE_LOGS=""
-  declare -gA ZLINK_SAMPLE_FRAMEWORK_ROLE_LOG_OFFSETS=()
+  ZLINK_SAMPLE_FRAMEWORK_ROLE_LOG_OFFSETS=""
+}
+
+# A role that was listed without being registered starts at line 1.
+zlink_sample_framework_role_first_line() {
+  local role_log="$1"
+  local entry
+  for entry in ${ZLINK_SAMPLE_FRAMEWORK_ROLE_LOG_OFFSETS:-}; do
+    if [[ "${entry%=*}" == "${role_log}" ]]; then
+      printf '%s\n' "${entry##*=}"
+      return 0
+    fi
+  done
+  printf '1\n'
 }
 
 zlink_sample_register_framework_role() {
@@ -112,21 +130,25 @@ zlink_sample_register_framework_role() {
     first_line=$(( $(wc -l <"${log_dir}/${role_log}") + 1 ))
   fi
   zlink_sample_unregister_framework_role "${role_log}"
-  ZLINK_SAMPLE_FRAMEWORK_ROLE_LOG_OFFSETS["${role_log}"]="${first_line}"
+  ZLINK_SAMPLE_FRAMEWORK_ROLE_LOG_OFFSETS="${ZLINK_SAMPLE_FRAMEWORK_ROLE_LOG_OFFSETS:+${ZLINK_SAMPLE_FRAMEWORK_ROLE_LOG_OFFSETS} }${role_log}=${first_line}"
   ZLINK_SAMPLE_FRAMEWORK_ROLE_LOGS="${ZLINK_SAMPLE_FRAMEWORK_ROLE_LOGS:+${ZLINK_SAMPLE_FRAMEWORK_ROLE_LOGS} }${role_log}"
 }
 
 zlink_sample_unregister_framework_role() {
   local role_log="$1"
-  local candidate
-  local -a active_logs=()
-  local -a retained_logs=()
-  read -r -a active_logs <<< "${ZLINK_SAMPLE_FRAMEWORK_ROLE_LOGS:-}"
-  for candidate in "${active_logs[@]}"; do
-    [[ "${candidate}" == "${role_log}" ]] || retained_logs+=("${candidate}")
+  local entry
+  local retained_logs=""
+  local retained_offsets=""
+  for entry in ${ZLINK_SAMPLE_FRAMEWORK_ROLE_LOGS:-}; do
+    [[ "${entry}" == "${role_log}" ]] \
+      || retained_logs="${retained_logs:+${retained_logs} }${entry}"
   done
-  ZLINK_SAMPLE_FRAMEWORK_ROLE_LOGS="${retained_logs[*]:-}"
-  unset "ZLINK_SAMPLE_FRAMEWORK_ROLE_LOG_OFFSETS[${role_log}]"
+  for entry in ${ZLINK_SAMPLE_FRAMEWORK_ROLE_LOG_OFFSETS:-}; do
+    [[ "${entry%=*}" == "${role_log}" ]] \
+      || retained_offsets="${retained_offsets:+${retained_offsets} }${entry}"
+  done
+  ZLINK_SAMPLE_FRAMEWORK_ROLE_LOGS="${retained_logs}"
+  ZLINK_SAMPLE_FRAMEWORK_ROLE_LOG_OFFSETS="${retained_offsets}"
 }
 
 zlink_sample_print_framework_failure_evidence() {
@@ -138,33 +160,31 @@ zlink_sample_print_framework_failure_evidence() {
   local first_line
   local -a role_logs=("$@")
   local -a evidence_role_logs=()
-  local -A seen_logs=()
+  # File names between newlines, a newline at both ends.
+  local seen_logs=$'\n'
   for role_log in "${role_logs[@]}"; do
     [[ -n "${role_log}" ]] || continue
-    if [[ -z "${seen_logs[$role_log]:-}" ]]; then
+    if [[ "${seen_logs}" != *$'\n'"${role_log}"$'\n'* ]]; then
       evidence_role_logs+=("${role_log}")
-      seen_logs["${role_log}"]=1
+      seen_logs="${seen_logs}${role_log}"$'\n'
     fi
   done
   while IFS= read -r -d '' log_file; do
     role_log="${log_file##*/}"
     case "${role_log}" in
-      *.err.log|client.log|runner.log|proxy-*.log)
+      *.err.log|client.log|runner.log)
         continue
         ;;
     esac
-    if [[ -z "${seen_logs[$role_log]:-}" ]]; then
+    if [[ "${seen_logs}" != *$'\n'"${role_log}"$'\n'* ]]; then
       evidence_role_logs+=("${role_log}")
-      seen_logs["${role_log}"]=1
+      seen_logs="${seen_logs}${role_log}"$'\n'
     fi
   done < <(find "${log_dir}" -maxdepth 1 -type f -name '*.log' -print0 | sort -z)
   for role_log in "${evidence_role_logs[@]}"; do
     node_name="${role_log%.log}"
     log_file="${log_dir}/${role_log}"
-    first_line=1
-    if declare -p ZLINK_SAMPLE_FRAMEWORK_ROLE_LOG_OFFSETS >/dev/null 2>&1; then
-      first_line="${ZLINK_SAMPLE_FRAMEWORK_ROLE_LOG_OFFSETS[$role_log]:-1}"
-    fi
+    first_line="$(zlink_sample_framework_role_first_line "${role_log}")"
     printf '=== Framework lifecycle failure evidence node=%s ===\n' "${node_name}"
     if [[ -f "${log_file}" ]]; then
       tail -n 200 "${log_file}" | awk -v prefix="[${node_name}] " '{ print prefix $0 }'
@@ -199,10 +219,8 @@ zlink_sample_verify_framework_termination() {
   fi
   for role_log in "${role_logs[@]}"; do
     local log_file="${log_dir}/${role_log}"
-    local first_line=1
-    if declare -p ZLINK_SAMPLE_FRAMEWORK_ROLE_LOG_OFFSETS >/dev/null 2>&1; then
-      first_line="${ZLINK_SAMPLE_FRAMEWORK_ROLE_LOG_OFFSETS[$role_log]:-1}"
-    fi
+    local first_line
+    first_line="$(zlink_sample_framework_role_first_line "${role_log}")"
     if [[ ! -f "${log_file}" ]]; then
       echo "Framework role log is missing: ${log_file}" >&2
       failed=1
@@ -237,10 +255,10 @@ zlink_sample_capture_node_thread_dump() {
 
 zlink_sample_wait_node_shutdown() {
   local name="$1" pid="$2" log_dir="$3" attempt
-  local shutdown_started_us=${EPOCHREALTIME/./} dump_captured=0
+  local shutdown_started=${SECONDS} dump_captured=0
   for attempt in $(seq 1 "${ZLINK_SAMPLE_CLEANUP_WAIT_ATTEMPTS:-900}"); do
     kill -0 "${pid}" >/dev/null 2>&1 || return 0
-    if (( !dump_captured && ${EPOCHREALTIME/./} - shutdown_started_us >= 20000000 )); then
+    if (( !dump_captured && SECONDS - shutdown_started >= 20 )); then
       zlink_sample_capture_node_thread_dump "${name}" "${pid}" "${log_dir}"
       dump_captured=1
     fi
@@ -254,17 +272,16 @@ cleanup() {
   local cleanup_status=0
   local force_killed=0
   local zlink_sample_log_dir="${log_dir:-${LOG_DIR:-}}"
-  local shutdown_started_us dump_captured=0
+  local shutdown_started dump_captured=0
   set +e
   zlink_sample_print_logs "${status}"
-  local pid_list_name=""
+  local -a zlink_sample_pids=()
   if declare -p pids >/dev/null 2>&1; then
-    pid_list_name="pids"
+    zlink_sample_pids=(${pids[@]+"${pids[@]}"})
   elif declare -p PIDS >/dev/null 2>&1; then
-    pid_list_name="PIDS"
+    zlink_sample_pids=(${PIDS[@]+"${PIDS[@]}"})
   fi
-  if [[ -n "${pid_list_name}" ]]; then
-    local -n zlink_sample_pids="${pid_list_name}"
+  if (( ${#zlink_sample_pids[@]} > 0 )); then
     for ((i=${#zlink_sample_pids[@]}-1; i>=0; i--)); do
       local pid="${zlink_sample_pids[$i]}"
       for child in $(zlink_sample_descendants "${pid}"); do
@@ -272,7 +289,7 @@ cleanup() {
       done
       kill "${pid}" >/dev/null 2>&1 || true
     done
-    shutdown_started_us=${EPOCHREALTIME/./}
+    shutdown_started=${SECONDS}
     local any_alive=1
     # Runtime drain uses the public 30-second deadline and may then finish its
     # bounded owner/resource cleanup. The default 90-second observation window
@@ -294,7 +311,7 @@ cleanup() {
       if [[ "${any_alive}" == "0" ]]; then
         break
       fi
-      if (( !dump_captured && ${EPOCHREALTIME/./} - shutdown_started_us >= 20000000 )) \
+      if (( !dump_captured && SECONDS - shutdown_started >= 20 )) \
           && declare -p node_pid >/dev/null 2>&1; then
         for name in "${!node_pid[@]}"; do
           zlink_sample_capture_node_thread_dump "${name}" "${node_pid[$name]}" \
@@ -619,15 +636,17 @@ zlink_redis_start_scoped() {
 
   local range_size=$((ZLINK_SAMPLE_REDIS_PORT_MAX - ZLINK_SAMPLE_REDIS_PORT_MIN + 1))
   local start_offset=$((RANDOM % range_size))
-  local offset host_port name create_output create_status container_id
+  local offset host_port name create_output create_status container_id shell_pid
   local start_output start_status running published_port
+  # The PID of this subshell; `$$` is the script's PID in every subshell.
+  shell_pid="$(exec sh -c 'echo "${PPID}"')"
   for ((offset=0; offset<range_size; offset++)); do
     host_port=$((ZLINK_SAMPLE_REDIS_PORT_MIN + (start_offset + offset) % range_size))
     if ! zlink_sample_reserve_ports_in_range 1 "${host_port}" "${host_port}" \
         >/dev/null 2>&1; then
       continue
     fi
-    name="${scope}-${run_id}-${BASHPID}-${RANDOM}-${host_port}"
+    name="${scope}-${run_id}-${shell_pid}-${RANDOM}-${host_port}"
 
     set +e
     create_output="$(timeout -k 2s "${docker_timeout_seconds}s" docker create \

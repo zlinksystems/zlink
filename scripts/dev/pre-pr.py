@@ -180,6 +180,7 @@ class Job:
             "inputs.single_worker": "false", "runner.temp": str(temp),
             "github.event_name == 'schedule' || inputs.single_worker": "false",
             "inputs.full && '1' || '0'": os.environ.get("ZLINK_TEST_FULL", "0"),
+            "(inputs.full || inputs.single_worker) && '1' || '0'": os.environ.get("ZLINK_TEST_FULL", "0"),
             "startsWith(matrix.target.name, 'linux-') && '1' || ''": "1",
             "matrix.target.name": "linux-x64",
             "matrix.target.core_platform": "linux-x64",

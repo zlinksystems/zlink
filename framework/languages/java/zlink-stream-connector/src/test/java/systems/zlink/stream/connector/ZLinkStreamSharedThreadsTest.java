@@ -86,6 +86,7 @@ class ZLinkStreamSharedThreadsTest {
                     ConnectorTestAwait.await(connector.connect());
                 }
                 assertTrue(connected.get().await(5, TimeUnit.SECONDS));
+                startSharedWorkers(2 * connectors.size());
                 ThreadSnapshot initial = ThreadSnapshot.capture();
                 for (int cycle = 1; cycle <= 4; cycle++) {
                     connected.set(new CountDownLatch(connectors.size()));
@@ -102,7 +103,9 @@ class ZLinkStreamSharedThreadsTest {
                             "reconnect must reuse HttpClient");
                     assertEquals(
                             initial.timers(), current.timers(), "reconnect must reuse scheduler");
-                    assertTrue(current.total() - initial.total() <= 16);
+                    assertTrue(
+                            current.total() - initial.total() <= 16,
+                            "reconnect must reuse threads: " + initial + " -> " + current);
                 }
                 ConnectorTestAwait.await(connectors.removeFirst().close());
                 connected.set(new CountDownLatch(connectors.size()));
@@ -156,6 +159,33 @@ class ZLinkStreamSharedThreadsTest {
                     ZLinkStreamConnectorFactory.create(options(server.endpoint(), false));
             connectors.add(connector);
             ConnectorTestAwait.await(connector.connect());
+        }
+    }
+
+    /**
+     * Brings the shared pool to {@code count} workers. Clients that reconnect together run their
+     * callbacks at the same time, and the pool adds a worker for each one that finds none idle. How
+     * many overlap depends on how the machine schedules them, so a baseline taken after connecting
+     * one by one would count that overlap as threads the reconnect failed to reuse. The count stays
+     * below one worker per reconnect of the whole test, so workers that never return still show.
+     */
+    private static void startSharedWorkers(int count) throws InterruptedException {
+        CountDownLatch running = new CountDownLatch(count);
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            for (int index = 0; index < count; index++)
+                ZLinkStreamExecutionResources.timeouts()
+                        .schedule(
+                                () -> {
+                                    running.countDown();
+                                    release.await();
+                                    return null;
+                                },
+                                0,
+                                TimeUnit.MILLISECONDS);
+            assertTrue(running.await(5, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
         }
     }
 

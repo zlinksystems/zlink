@@ -34,8 +34,7 @@ function Write-ZlinkSampleFrameworkFailureEvidence {
         Get-ChildItem -LiteralPath $LogDir -File -Filter "*.log" -ErrorAction SilentlyContinue |
             Where-Object {
                 $_.Name -notlike "*.err.log" -and
-                $_.BaseName -notin @("client", "runner") -and
-                $_.BaseName -notlike "proxy-*"
+                $_.BaseName -notin @("client", "runner")
             } |
             Sort-Object Name
     )

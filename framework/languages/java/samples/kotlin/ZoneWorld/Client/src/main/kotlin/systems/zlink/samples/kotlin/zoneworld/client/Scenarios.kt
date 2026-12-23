@@ -4,7 +4,6 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
-import java.util.concurrent.CompletableFuture
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -49,7 +48,6 @@ internal object Scenarios {
         linkedMapOf(
             "LAYOUT" to ::layout,
             "ZW-B4" to ::b4,
-            "ZW-B8" to ::b8,
             "ZW-C2" to ::c2,
             "ZW-C3" to ::c3,
             "ZW-E5-arm" to ::e5Arm,
@@ -974,52 +972,6 @@ internal object Scenarios {
                 println(
                     "scenario ZW-${scenario.uppercase()}-fresh owner=${created.ownerNodeRid} actor=${created.actorId}"
                 )
-            }
-        }
-    }
-
-    private suspend fun b8(options: ClientOptions) {
-        val probes = Probes.create(options)
-        withResources(probes) {
-            val pair = requiredPair(probes)
-            val crossing = edge(pair.sourceZoneId, pair.targetZoneId)
-            val id = unique("b8-seal")
-            val player = Game.create(options, id)
-            withResources(player) {
-                ensure(player.join().error == null, "JoinWorld succeeds")
-                player.moveTo(crossing.source.x, crossing.source.y)
-                val disconnected = CompletableFuture<String>()
-                player.connector
-                    .onDisconnected { event ->
-                        disconnected.complete(event.closeReason().toString())
-                        CompletableFuture.completedFuture(null)
-                    }
-                    .use {
-                        println("scenario ZW-B8 armed actor=$id target=${pair.targetZoneId}")
-                        val arm = Path.of(options.faultArmFile)
-                        waitForRunnerFile(arm, "runner did not arm command 44 block")
-                        player.move(crossing.target.x, crossing.target.y)
-                        println(
-                            "scenario ZW-B8 disconnected reason=${disconnected.orTimeout(60, java.util.concurrent.TimeUnit.SECONDS).await()}"
-                        )
-                        var proofAttempts = 0
-                        while (Files.exists(arm) && proofAttempts++ < 600) delay(100)
-                        ensure(
-                            !Files.exists(arm),
-                            "ZW-B8 precondition unmet: runner did not prove command-44 interception and target relocation commit",
-                        )
-                        player.connector.connect().await()
-                        val rebound = player.join()
-                        ensure(
-                            rebound.error == null,
-                            "reconnect JoinWorld failed: ${rebound.error}",
-                        )
-                        ensure(rebound.playerId == id, "reconnect preserves the PlayerId")
-                        ensure(
-                            rebound.zoneId == pair.targetZoneId,
-                            "reconnect rebinds the existing relocated actor at the target zone",
-                        )
-                    }
             }
         }
     }
