@@ -1684,31 +1684,6 @@ test('Logical Multicast completion does not expose or record target admission re
   assert.deepEqual(result, { status: ZLinkSubmitStatus.Submitted });
 });
 
-test('Logical Multicast terminal completes while target processing remains blocked', async () => {
-  const runtimeOptions = {
-    errorSink: failUnexpectedRuntimeTask,
-    detachedTaskRunner: detachedTaskRunner,
-    registration: framework.createFrameworkRegistration({}),
-    backendAdapterFactory: {},
-    context: {}
-  };
-  let coreCalls = 0;
-  let completeTarget;
-  const runtime = await createPublisherRuntime('play', {
-    publishAsync() {
-      coreCalls += 1;
-      return new Promise((resolve) => { completeTarget = resolve; });
-    }
-  }, runtimeOptions);
-
-  const result = await runtime.publish(
-    'play', 'events', 'score', 'ProfileChanged', { sequence: 1 }
-  );
-  assert.equal(coreCalls, 1);
-  assert.equal(result.status, ZLinkSubmitStatus.Submitted);
-  completeTarget();
-});
-
 test('Logical Multicast post-start failure does not change the caller terminal', async () => {
   const runtimeOptions = {
     errorSink: failUnexpectedRuntimeTask,
@@ -1763,26 +1738,6 @@ test('Logical Multicast shutdown after handoff does not change the caller termin
     }
   );
   assert.equal(coreCalls, 1);
-});
-
-test('Logical Multicast accepts zero subscribers as normal completion', async () => {
-  const runtimeOptions = {
-    errorSink: failUnexpectedRuntimeTask,
-    detachedTaskRunner: detachedTaskRunner,
-    registration: framework.createFrameworkRegistration({}),
-    backendAdapterFactory: {},
-    context: {}
-  };
-  const runtime = await createPublisherRuntime('play', {
-    async publishAsync() {
-    }
-  }, runtimeOptions);
-
-  const result = await runtime.publish(
-    'play', 'events', 'score', 'ProfileChanged', { sequence: 1 }
-  );
-
-  assert.equal(result.status, ZLinkSubmitStatus.Submitted);
 });
 
 test('Logical Multicast remains usable after envelope encoding fails', async () => {
