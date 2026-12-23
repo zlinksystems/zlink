@@ -299,7 +299,8 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
             hosts.Probe.Release();
         }
 
-        var outcome = await OutcomeAsync(request);
+        // The outer request has to be answered. Its answer names the result of the nested one.
+        var outcome = (await request.WaitAsync(Guard)).Value;
         var sent = await hosts.Probe.NestedSent.Task.WaitAsync(Guard);
         Assert.True(
             outcome == nestedResult.ToString() && sent == sentBeforeShutdown,
