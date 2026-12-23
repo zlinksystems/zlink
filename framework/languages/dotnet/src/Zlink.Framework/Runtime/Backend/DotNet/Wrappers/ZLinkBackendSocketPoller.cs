@@ -1,5 +1,6 @@
 using System.Threading.Tasks.Sources;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 
 namespace Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
@@ -83,8 +84,13 @@ internal sealed class ZLinkBackendSocketPoller
 
     public void Wake() => _source.Wake();
 
-    public ValueTask WaitForWakeAsync(CancellationToken cancellationToken) =>
-        _source.WaitForWakeAsync(cancellationToken);
+    public bool TryTakeBudget(
+        bool readable,
+        ZLinkApplicationJobQueue queue,
+        int maximum,
+        CancellationToken cancellationToken,
+        out ZLinkApplicationJobQueueReservation budget
+    ) => _source.TryTakeBudget(readable, queue, maximum, cancellationToken, out budget);
 
     public ValueTask ResumeAsync() => _source.ResumeAsync();
 

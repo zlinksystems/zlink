@@ -229,7 +229,7 @@ internal abstract class PressureSocket<T>(T inner)
     internal int FlowCalls { get; private set; }
     public CommonSocketOptions Options => inner.Options;
 
-    public void SetReceiveFlowState(ReceiveFlowState state)
+    public virtual void SetReceiveFlowState(ReceiveFlowState state)
     {
         FlowCalls++;
         inner.SetReceiveFlowState(state);

@@ -1445,7 +1445,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         time.Advance(TimeSpan.FromSeconds(5) - TimeSpan.FromSeconds(1));
         session.EnqueueConnected("tcp://duplicate-local", "duplicate-remote");
         time.Advance(TimeSpan.FromSeconds(1));
-        await session.AdvanceLivenessAsync(time.GetTimestamp(), confirmExpiry: true);
+        await session.AdvanceLivenessAsync(time.GetTimestamp());
         await socket.DisconnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
         AssertHeartbeatTimeoutFrame(socket.SentFrames.Last());
     }
@@ -1508,8 +1508,8 @@ public sealed partial class StreamSessionForcedCleanupTests
         {
             time.Advance(elapsed);
             var timestamp = time.GetTimestamp();
-            await early.AdvanceLivenessAsync(timestamp, confirmExpiry: true);
-            await late.AdvanceLivenessAsync(timestamp, confirmExpiry: true);
+            await early.AdvanceLivenessAsync(timestamp);
+            await late.AdvanceLivenessAsync(timestamp);
         }
 
         ValueTask<ZLinkStreamSessionRuntime> CreateSessionAsync(
@@ -4734,6 +4734,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         public Func<bool>? BeforeRecvPacket { get; set; }
         public Action? PollWaitStarted { get; set; }
         public Action? PollReceiveTurn { get; set; }
+        public Action? PermitWaitStarted { get; set; }
         public Action<RoutingId, byte[]>? FrameSent { get; set; }
 
         public bool AllPullsHadPermit => Volatile.Read(ref _pullWithoutPermit) == 0;
@@ -4767,7 +4768,8 @@ public sealed partial class StreamSessionForcedCleanupTests
                 _receivePoller = new TestStreamSocketPoller(
                     () => !_receivedPackets.IsEmpty,
                     () => PollWaitStarted?.Invoke(),
-                    () => PollReceiveTurn?.Invoke()
+                    () => PollReceiveTurn?.Invoke(),
+                    () => PermitWaitStarted?.Invoke()
                 )
             );
 
@@ -4920,11 +4922,15 @@ public sealed partial class StreamSessionForcedCleanupTests
     private sealed class TestStreamSocketPoller(
         Func<bool> isReadable,
         Action? onWaitStarted = null,
-        Action? onReceiveTurn = null
+        Action? onReceiveTurn = null,
+        Action? onPermitWait = null
     ) : IZLinkBackendSocketPoller
     {
         private readonly ZLinkProcessExecutionPool.ReceiveSource _source =
             ZLinkProcessExecutionPool.CreateReceiveSource();
+
+        // The native registration reports no ordinary data during a permit wait.
+        private bool IsReadable => !_source.AwaitsPermit && isReadable();
 
         public async ValueTask<ZLinkBackendSocketReadiness> WaitAsync(
             TimeSpan timeout,
@@ -4933,11 +4939,9 @@ public sealed partial class StreamSessionForcedCleanupTests
         {
             _source.SetCancellationToken(cancellationToken);
             onWaitStarted?.Invoke();
-            await _source
-                .WaitAsync([], isReadable() ? TimeSpan.Zero : timeout)
-                .ConfigureAwait(false);
+            await _source.WaitAsync([], IsReadable ? TimeSpan.Zero : timeout).ConfigureAwait(false);
             onReceiveTurn?.Invoke();
-            return isReadable()
+            return IsReadable
                 ? ZLinkBackendSocketReadiness.Readable
                 : ZLinkBackendSocketReadiness.None;
         }
@@ -4946,8 +4950,20 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         public void Wake() => _source.Wake();
 
-        public ValueTask WaitForWakeAsync(CancellationToken cancellationToken) =>
-            _source.WaitForWakeAsync(cancellationToken);
+        public bool TryTakeBudget(
+            bool readable,
+            ZLinkApplicationJobQueue queue,
+            int maximum,
+            CancellationToken cancellationToken,
+            out ZLinkApplicationJobQueueReservation budget
+        )
+        {
+            if (_source.TryTakeBudget(readable, queue, maximum, cancellationToken, out budget))
+                return true;
+            if (_source.AwaitsPermit)
+                onPermitWait?.Invoke();
+            return false;
+        }
 
         public ValueTask DisposeAsync() => _source.DisposeAsync();
     }

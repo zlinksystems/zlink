@@ -1,5 +1,3 @@
-using Zlink.Framework.Runtime.Dispatch;
-
 namespace Zlink.Framework.Runtime.Streams;
 
 internal enum ZLinkStreamLivenessDecision
@@ -30,22 +28,15 @@ internal sealed class ZLinkStreamSessionLiveness
 
         internal long PermitResumedAt => Volatile.Read(ref _permitResumedAt);
 
-        internal async ValueTask<ZLinkApplicationJobQueueLease> WaitForPermitAsync(
-            ValueTask<ZLinkApplicationJobQueueLease> permit
-        )
+        // While the reader waits for a permit no session's receive deadline runs.
+        internal void BeginPermitWait() => Volatile.Write(ref _permitResumedAt, WaitingForPermit);
+
+        internal bool EndPermitWait()
         {
-            var resumedAt = _permitResumedAt;
-            Volatile.Write(ref _permitResumedAt, WaitingForPermit);
-            try
-            {
-                var lease = await permit.ConfigureAwait(false);
-                resumedAt = time.GetTimestamp();
-                return lease;
-            }
-            finally
-            {
-                Volatile.Write(ref _permitResumedAt, resumedAt);
-            }
+            if (PermitResumedAt != WaitingForPermit)
+                return false;
+            Volatile.Write(ref _permitResumedAt, time.GetTimestamp());
+            return true;
         }
     }
 
@@ -92,8 +83,7 @@ internal sealed class ZLinkStreamSessionLiveness
 
     public (ZLinkStreamLivenessDecision Decision, TimeSpan Delay) Evaluate(
         long? connectedAt = null,
-        long? timestamp = null,
-        bool confirmExpiry = true
+        long? timestamp = null
     )
     {
         var now = timestamp ?? _time.GetTimestamp();
@@ -135,7 +125,7 @@ internal sealed class ZLinkStreamSessionLiveness
 
         TimeSpan InboundRemaining(long lastActivity, TimeSpan timeout)
         {
-            if (!confirmExpiry || timeout <= TimeSpan.Zero || resumedAt == WaitingForPermit)
+            if (timeout <= TimeSpan.Zero || resumedAt == WaitingForPermit)
                 return TimeSpan.MaxValue;
 
             var baseline = Math.Min(now, Math.Max(lastActivity, resumedAt));
