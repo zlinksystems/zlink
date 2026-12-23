@@ -151,15 +151,6 @@ worker_count=$(nproc)
 if [[ "${ZLINK_SINGLE_WORKER}" == "true" ]]; then
   worker_count=1
 fi
-dump_dir="${RUNNER_TEMP}/framework-java-thread-dumps/${platform}"
-mkdir -p "${dump_dir}"
-bash "${GITHUB_WORKSPACE}/scripts/ci/gradle-test-watchdog.sh" 3600 600 "${dump_dir}" &
-watchdog_pid=$!
-stop_watchdog() {
-  kill "${watchdog_pid}" 2>/dev/null || true
-  wait "${watchdog_pid}" 2>/dev/null || true
-}
-trap stop_watchdog EXIT
 gradle_args=(--no-daemon --max-workers="${worker_count}" -Pzlink.includeSamples=false)
 if [[ -n "${shard}" ]]; then
   gradle_args+=("-Pzlink.testShard=${shard}")
@@ -167,9 +158,12 @@ fi
 if [[ "${platform}" == linux-* ]]; then
   export ZLINK_REQUIRE_PG=1
 fi
-# --continue: a failing task must not hide the results of the others.
+# --continue: a failing task must not hide the results of the others. The longest test takes about a minute, so
+# ten minutes without a test event are a hang.
 status=0
-./gradlew "${gradle_args[@]}" --continue "${tasks[@]}" || status=$?
+bash "${GITHUB_WORKSPACE}/scripts/ci/gradle-test-watchdog.sh" 600 \
+  "${RUNNER_TEMP}/framework-java-thread-dumps/${platform}" \
+  ./gradlew "${gradle_args[@]}" --continue "${tasks[@]}" || status=$?
 # A task has results only when it compiled and got everything it downloads, so the Gradle home is
 # complete once every task has some, also when a test failed.
 ran_all=true

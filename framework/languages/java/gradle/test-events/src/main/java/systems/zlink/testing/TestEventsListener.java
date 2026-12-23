@@ -14,11 +14,12 @@ import java.time.Instant;
 
 /** Records events in the test JVM so worker termination cannot synthesize an end event. */
 public final class TestEventsListener implements TestExecutionListener {
-    // A test task can run in several JVMs; each has its own file.
+    // A test task can run in several JVMs. Each has its own file, and the name tells
+    // scripts/ci/gradle-test-watchdog.sh which process to look at.
     private static final Path EVENTS =
             Path.of(
                     System.getProperty("zlink.test.events.dir"),
-                    "worker-" + System.getProperty("org.gradle.test.worker") + ".log");
+                    ProcessHandle.current().pid() + ".log");
 
     @Override
     public void executionStarted(TestIdentifier test) {
