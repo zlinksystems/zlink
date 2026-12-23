@@ -118,10 +118,6 @@ jobs:
             echo "::error::unsupported trigger ${EVENT_NAME}"
             exit 1
           fi
-          if [ "${EVENT_NAME}" != "schedule" ] && [ -z "${ref}" ]; then
-            echo "::error::could not resolve a ref to export for trigger ${EVENT_NAME}"
-            exit 1
-          fi
           # Without a lane every example job is skipped and this call succeeds, which a release that
           # waits for the examples would take as a pass.
           if [ -n "${PACKAGES_ARTIFACT}" ] && [ "${chosen}" = "[]" ]; then

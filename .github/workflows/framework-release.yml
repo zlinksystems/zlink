@@ -137,7 +137,7 @@ jobs:
             # The build, the tests and the examples all take this commit, so a tag that moves while the
             # release runs cannot split them. Only a run that publishes needs the tag; without one it
             # may not exist yet.
-            cpp_commit="${GITHUB_SHA}"
+            cpp_commit="$(git rev-parse HEAD)"
             if [ "${GITHUB_EVENT_NAME}" = push ]; then
               cpp_release_ref="${GITHUB_REF_NAME}"
             elif [ "${publish_registry}" = true ]; then
