@@ -2,1199 +2,305 @@ name: Build libzlink Core Libraries
 
 on:
   workflow_dispatch:
-    inputs:
-      libzlink_version:
-        description: 'libzlink version to build (default: from VERSION file)'
-        required: false
-        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
-  ARTIFACT_RETENTION_DAYS: 30
+  APT_CACHE_DIR: ${{ github.workspace }}/.cache/framework-cpp/apt
+  ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/framework-cpp-ci
+  SCCACHE_DIR: ${{ github.workspace }}/.cache/framework-cpp/sccache
+  SCCACHE_CACHE_SIZE: 2G
+  SCCACHE_GHA_ENABLED: "false"
+  ZLINK_SCCACHE_LAUNCHER: sccache
+  # A compile whose sccache server stops answering mid-build compiles locally
+  # instead of failing the gate (#3810: the server can stop after the setup check).
+  SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
 
 jobs:
-  read-versions:
-    name: Read Version Information
+  tests:
+    name: Descriptor tests (${{ matrix.part }})
     runs-on: ubuntu-24.04
-    outputs:
-      libzlink_version: ${{ steps.versions.outputs.libzlink_version }}
-      libzlink_lib_suffix: ${{ steps.versions.outputs.libzlink_lib_suffix }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        # new: this product. base: the new golden cases with the product of BASE_COMMIT.
+        part: [new]
+    env:
+      BUILD_PARALLEL: "4"
+      BUILD_DIR: ${{ github.workspace }}/framework/languages/cpp/build/linux-ninja-release
+      LOGS: ${{ github.workspace }}/test-logs
+      BASE_COMMIT: 02f71a65f2e973760cff43791f244371c92c105a
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
 
-      - name: Read versions from VERSION file
-        id: versions
-        env:
-          INPUT_LIBZLINK_VERSION: ${{ inputs.libzlink_version }}
-        run: |
-          LIBZLINK_VERSION_MAJOR=$(grep '^LIBZLINK_VERSION_MAJOR=' VERSION | cut -d'=' -f2)
-          LIBZLINK_VERSION_MINOR=$(grep '^LIBZLINK_VERSION_MINOR=' VERSION | cut -d'=' -f2)
-          LIBZLINK_VERSION_PATCH=$(grep '^LIBZLINK_VERSION_PATCH=' VERSION | cut -d'=' -f2)
-          REPOSITORY_LIBZLINK_VERSION=$(grep '^LIBZLINK_VERSION=' VERSION | cut -d'=' -f2)
+      - name: Fetch the zlink-wire generated module
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
 
-          if ! [[ "${REPOSITORY_LIBZLINK_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "invalid LIBZLINK_VERSION in VERSION: ${REPOSITORY_LIBZLINK_VERSION}" >&2
-            exit 1
-          fi
-          COMPONENT_VERSION="${LIBZLINK_VERSION_MAJOR}.${LIBZLINK_VERSION_MINOR}.${LIBZLINK_VERSION_PATCH}"
-          if [[ "${COMPONENT_VERSION}" != "${REPOSITORY_LIBZLINK_VERSION}" ]]; then
-            echo "VERSION components ${COMPONENT_VERSION} do not match LIBZLINK_VERSION ${REPOSITORY_LIBZLINK_VERSION}" >&2
-            exit 1
-          fi
-
-          # An omitted manual input uses VERSION. A supplied input may only
-          # confirm that exact repository runtime version.
-          LIBZLINK_VERSION="${REPOSITORY_LIBZLINK_VERSION}"
-          if [[ -n "${INPUT_LIBZLINK_VERSION}" ]]; then
-            if ! [[ "${INPUT_LIBZLINK_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "invalid libzlink_version input: ${INPUT_LIBZLINK_VERSION}" >&2
-              exit 1
-            fi
-            if [[ "${INPUT_LIBZLINK_VERSION}" != "${REPOSITORY_LIBZLINK_VERSION}" ]]; then
-              echo "manual version ${INPUT_LIBZLINK_VERSION} does not match VERSION ${REPOSITORY_LIBZLINK_VERSION}" >&2
-              exit 1
-            fi
-          fi
-
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            if [[ ! "${GITHUB_REF_NAME}" =~ ^core/v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[1-9][0-9]*)?$ ]]; then
-              echo "invalid Core release tag: ${GITHUB_REF_NAME}" >&2
-              exit 1
-            fi
-            TAG_RUNTIME_VERSION="${BASH_REMATCH[1]}"
-            if [[ "${TAG_RUNTIME_VERSION}" != "${REPOSITORY_LIBZLINK_VERSION}" ]]; then
-              echo "tag runtime ${TAG_RUNTIME_VERSION} does not match VERSION ${REPOSITORY_LIBZLINK_VERSION}" >&2
-              exit 1
-            fi
-          fi
-
-          LIBZLINK_LIB_SUFFIX="${LIBZLINK_VERSION_MAJOR}_${LIBZLINK_VERSION_MINOR}_${LIBZLINK_VERSION_PATCH}"
-
-          echo "libzlink_version=${LIBZLINK_VERSION}" >> $GITHUB_OUTPUT
-          echo "libzlink_lib_suffix=${LIBZLINK_LIB_SUFFIX}" >> $GITHUB_OUTPUT
-
-          echo "Using libzlink version: ${LIBZLINK_VERSION}"
-          echo "Using windows lib suffix: ${LIBZLINK_LIB_SUFFIX}"
-
-  build-windows:
-    name: Build Windows x64
-    runs-on: windows-2022
-    needs: read-versions
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Setup MSVC environment
-        uses: ./.github/actions/msvc-env
+      - name: Cache apt packages
+        uses: ./.github/actions/main-cache
         with:
-          arch: x64
+          path: ${{ env.APT_CACHE_DIR }}
+          key: framework-cpp-apt-${{ runner.os }}-24.04-${{ runner.arch }}-v1
 
-      - name: Install OpenSSL
-        shell: pwsh
+      - name: Install system dependencies
         run: |
-          # OpenSSL 3 from the runner's vcpkg. The Chocolatey package moved to
-          # OpenSSL 4 and its installer URLs are removed upstream, while the
-          # Core archive and the .NET package ship libssl-3/libcrypto-3 DLLs.
-          & (Join-Path $env:VCPKG_INSTALLATION_ROOT "vcpkg.exe") install openssl:x64-windows
-          if ($LASTEXITCODE -ne 0) { throw "vcpkg install openssl failed with exit code $LASTEXITCODE" }
-          $opensslRoot = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed/x64-windows"
-          if (-not (Test-Path (Join-Path $opensslRoot "bin/libcrypto-3-x64.dll"))) {
-            throw "OpenSSL 3 DLLs not found under $opensslRoot/bin"
-          }
-          echo "OPENSSL_ROOT_DIR=$opensslRoot" >> $env:GITHUB_ENV
-          Write-Host "OpenSSL installed at $opensslRoot"
+          set -euo pipefail
+          mkdir -p "${APT_CACHE_DIR}"
+          sudo install -d -o _apt -g root -m 0755 "${APT_CACHE_DIR}/partial"
+          flock -w 900 /tmp/zlink-ci-apt.lock bash -c '
+            set -euo pipefail
+            bash scripts/ci/apt-drop-microsoft-source.sh
+            sudo apt-get -o DPkg::Lock::Timeout=600 update
+            # Core is built separately with system OpenSSL.
+            sudo apt-get -o DPkg::Lock::Timeout=600 \
+              -o Dir::Cache::archives="${APT_CACHE_DIR}" \
+              -o APT::Keep-Downloaded-Packages=true \
+              -o Binary::apt::APT::Keep-Downloaded-Packages=true \
+              install -y \
+                build-essential cmake ninja-build git pkg-config curl openssl libssl-dev bison flex time
+          '
 
-      - name: Verify Windows test configuration
-        shell: pwsh
-        run: |
-          cmake -S core -B build-win-x64-test-config `
-            -G "Visual Studio 17 2022" `
-            -A x64 `
-            -DBUILD_SHARED=ON `
-            -DBUILD_STATIC=ON `
-            -DBUILD_TESTS=ON `
-            -DBUILD_BENCHMARKS=OFF `
-            -DZLINK_CXX_STANDARD=17 `
-            -DWITH_TLS=ON `
-            -DOPENSSL_ROOT_DIR="$env:OPENSSL_ROOT_DIR"
-          cmake --build build-win-x64-test-config --config Release `
-            --target test_zmp_metadata test_asio_ws
-          $testBin = (Resolve-Path "build-win-x64-test-config\bin\Release").Path
-          $opensslBin = Join-Path $env:OPENSSL_ROOT_DIR "bin"
-          Get-ChildItem $opensslBin -Filter "*.dll" | ForEach-Object {
-            Copy-Item $_.FullName $testBin -Force
-          }
-          $env:PATH = "$testBin;$opensslBin;$env:PATH"
-          ctest --test-dir build-win-x64-test-config -C Release `
-            --output-on-failure `
-            -R '^(test_zmp_metadata|test_asio_ws)$'
+      - name: Resolve the runner vcpkg
+        id: vcpkg
+        run: bash scripts/ci/framework-cpp-vcpkg.sh resolve
 
-      - name: Build libzlink
-        shell: pwsh
-        run: |
-          $buildDir = "build-win-x64"
-          $distDir = "core\dist\windows-x64"
-          New-Item -ItemType Directory -Force -Path $buildDir
-          cd $buildDir
-          # core/CMakeLists.txt defaults WIN32 to installing the CMake
-          # package under <prefix>/CMake (no lib/cmake/zlink). Override it
-          # so every platform's archive has the same lib/cmake/zlink/*.cmake
-          # layout, matching vcpkg/ports/zlink/portfile.cmake:38 — the
-          # archive's own layout must not depend on which platform built it.
-          cmake ..\core `
-            -G "Visual Studio 17 2022" `
-            -A x64 `
-            -DCMAKE_BUILD_TYPE=Release `
-            -DBUILD_SHARED=ON `
-            -DBUILD_STATIC=ON `
-            -DBUILD_TESTS=OFF `
-            -DZLINK_CXX_STANDARD=17 `
-            -DOPENSSL_ROOT_DIR="$env:OPENSSL_ROOT_DIR" `
-            -DZLINK_CMAKECONFIG_INSTALL_DIR=lib/cmake/zlink
-          cmake --build . --config Release --parallel
-
-          New-Item -ItemType Directory -Force -Path "..\$distDir\bin", "..\$distDir\lib", "..\$distDir\include", "..\$distDir\lib\pkgconfig" | Out-Null
-          Copy-Item ".\bin\Release\zlink.dll" "..\$distDir\bin\zlink.dll" -Force
-          Copy-Item ".\lib\Release\zlink.lib" "..\$distDir\lib\zlink.lib" -Force
-          if (Test-Path ".\bin\Release\zlink.pdb") {
-            Copy-Item ".\bin\Release\zlink.pdb" "..\$distDir\bin\zlink.pdb" -Force
-          }
-          if (Test-Path ".\libzlink.pc") {
-            Copy-Item ".\libzlink.pc" "..\$distDir\lib\pkgconfig\libzlink.pc" -Force
-          }
-          Copy-Item "..\core\include\*.h" "..\$distDir\include\" -Force
-
-          # Merge the full `cmake --install` prefix (lib\cmake\zlink\*.cmake,
-          # the static archive, the complete include\ tree) into the
-          # archive. This is additive: robocopy merges directory contents
-          # without nesting, so it sits alongside the flat bin\zlink.dll /
-          # lib\zlink.lib / include\*.h files copied above, which existing
-          # consumers (fetch-release.sh, fetch-release.ps1, node/java
-          # prebuild downloads, framework CI) still read from those paths.
-          cmake --install . --config Release --prefix "$PWD\install"
-          robocopy ".\install" "..\$distDir" /E /NFL /NDL /NJH /NJS
-          if ($LASTEXITCODE -ge 8) {
-            throw "robocopy failed merging the install prefix into $distDir (exit $LASTEXITCODE)"
-          }
-          # robocopy returns 1 ("files copied") on ordinary success, not 0.
-          # GitHub Actions appends `exit $LASTEXITCODE` to every pwsh step,
-          # so left alone this fails the step even though nothing is wrong.
-          # Reset it now that the guard above has judged the real outcome.
-          $global:LASTEXITCODE = 0
-
-      - name: Build and stage the UDP client
-        shell: pwsh
-        run: |
-          cmake -S core/udp/unity/native -B build-win-x64/udp-client -G "Visual Studio 17 2022" -A x64
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build build-win-x64/udp-client --config Release --target zlink_udp_client --parallel
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --install build-win-x64/udp-client --config Release --prefix core/dist/windows-x64
-
-      # libzlink-static compiles its own sources directly on MSVC (see
-      # core/CMakeLists.txt's MSVC branch), not through the shared OBJECT
-      # library Linux/macOS use, and already has
-      # INTERPROCEDURAL_OPTIMIZATION OFF -- so MSVC /GL whole-program IL
-      # objects should never reach this .lib. This is a regression guard,
-      # not a fix for a known Windows break, matching the equivalent
-      # Linux/macOS checks added for issue #397.
-      #
-      # An earlier version of this check used a `dumpbin /disasm` line
-      # count, which is the wrong signal: Microsoft documents that dumpbin
-      # cannot disassemble a /GL object at all regardless of its content
-      # ("Only the /HEADERS DUMPBIN option is available for use on files
-      # produced with the /GL compiler option"), so that check would have
-      # been unreliable on a small archive even if it worked. What
-      # dumpbin does reliably report is the file's format: a /GL object
-      # is emitted in the special "anonymous object" COFF variant (an
-      # ANON_OBJ_HEADER, distinguished from a normal object by its
-      # version word), and `dumpbin /headers` prints exactly
-      # "File Type: ANONYMOUS OBJECT" for one. A resolved, ordinary COFF
-      # object (what INTERPROCEDURAL_OPTIMIZATION OFF should always
-      # produce here) never reports that. (No Windows toolchain available
-      # to run this locally; confirmed the anonymous-object format and
-      # this exact dumpbin string against Microsoft's own documentation
-      # and reference material instead of assuming.)
-      #
-      # Re-reviewed after CI run 34967905036 showed the Linux/macOS
-      # equivalents of this check both had to move from "is real code
-      # absent" to "is bytecode present" (a *fat* GCC/-ffat-lto-objects
-      # archive has real code but still fails to link cross-toolchain, so
-      # checking for real code was never sufficient there). MSVC has no
-      # documented fat-IL equivalent -- /GL's whole-program IL is either
-      # unresolved (ANONYMOUS OBJECT, checked below) or, after the final
-      # /LTCG link step, gone from the static archive entirely; there is
-      # no third form that carries both. So "is IL present" and "is real
-      # code present" are the same question here, unlike on GCC/clang,
-      # and this check did not need the same change.
-      - name: Verify static archive is portable object code, not LTO/GL-only IL
-        shell: pwsh
-        run: |
-          $distDir = "core\dist\windows-x64"
-          $staticLib = Get-ChildItem "$distDir\lib\libzlink*.lib" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $staticLib) {
-            throw "static archive not found under $distDir\lib\libzlink*.lib"
-          }
-          $headers = & dumpbin /headers $staticLib.FullName 2>&1 | Out-String
-          if ($headers -match "ANONYMOUS OBJECT") {
-            throw "$($staticLib.Name) has an ANONYMOUS OBJECT member -- MSVC /GL whole-program IL not resolved into real code (issue #397)"
-          }
-          Write-Host "OK: dumpbin /headers reports no ANONYMOUS OBJECT members in $($staticLib.Name)"
-
-      - name: Install Visual C++ Redistributable
-        shell: pwsh
-        run: |
-          # Check if UCRT is available
-          Write-Host "Checking for UCRT DLLs in System32..."
-          $ucrtDlls = Get-ChildItem "C:\Windows\System32\ucrtbase.dll" -ErrorAction SilentlyContinue
-          if ($ucrtDlls) {
-            Write-Host "ucrtbase.dll found in System32"
-          } else {
-            Write-Host "ucrtbase.dll NOT found - installing VC++ Redistributable"
-            # Download and install VC++ Redistributable
-            $url = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
-            $installer = "$env:TEMP\vc_redist.x64.exe"
-            Invoke-WebRequest -Uri $url -OutFile $installer
-            Start-Process -FilePath $installer -ArgumentList "/install", "/quiet", "/norestart" -Wait
-          }
-
-          # Also copy ucrtbase.dll to dist if available
-          $distDir = "core\dist\windows-x64"
-          $ucrtPath = "C:\Windows\System32\ucrtbase.dll"
-          if (Test-Path $ucrtPath) {
-            Copy-Item $ucrtPath "$distDir\bin\ucrtbase.dll" -Force
-            Write-Host "Copied ucrtbase.dll to $distDir"
-          }
-
-          $opensslBin = Join-Path $env:OPENSSL_ROOT_DIR "bin"
-          foreach ($dllPattern in @("libssl-*.dll", "libcrypto-*.dll")) {
-            Get-ChildItem $opensslBin -Filter $dllPattern -ErrorAction SilentlyContinue | ForEach-Object {
-              Copy-Item $_.FullName "$distDir\bin\" -Force
-              Write-Host "Copied $($_.Name) to $distDir\bin"
-            }
-          }
-
-      - name: Check DLL dependencies
-        shell: cmd
-        run: |
-          echo === zlink.dll dependencies ===
-          dumpbin /DEPENDENTS core\dist\windows-x64\bin\zlink.dll
-          echo.
-          echo === Files in dist ===
-          dir /s core\dist\windows-x64\
-        continue-on-error: true
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v6
+      - name: Cache Framework C++ vcpkg dependencies
+        id: linux-vcpkg-cache
+        uses: ./.github/actions/main-cache
         with:
-          name: libzlink-windows-x64
-          path: core/dist/windows-x64/
-          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+          path: |
+            ${{ env.VCPKG_INSTALLED_DIR }}
+            ${{ env.VCPKG_ARCHIVE_DIR }}
+          key: ${{ steps.vcpkg.outputs.cache-key }}
+          # An older cache restores the binary archives; vcpkg then builds only changed ports.
+          # The hosted image updates its vcpkg checkout often, so the fallback prefix
+          # stops before the revision that the exact key carries.
+          restore-keys: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-
 
-  build-linux:
-    name: Build Linux x64
-    # Deliberately a different GCC major version than the `verify` job
-    # below (ubuntu-24.04). libzlink.a is an LTO archive; linking it is
-    # only a real test of "does the distributed static archive link on a
-    # downstream toolchain" if that toolchain differs from the one that
-    # built it. Aligning these runners would make the find_package(CONFIG)
-    # static-link smoke in `verify` pass regardless of a real cross-
-    # toolchain break (issue #397 caught exactly this: libzlink.a built
-    # here under GCC 11.3 failed to link under GCC 13.1 in `verify`,
-    # because BUILD_STATIC still inherited global LTO). Do not "fix" this
-    # by matching the runners.
-    runs-on: ubuntu-22.04
-    needs: read-versions
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
+      - name: Install Framework C++ vcpkg dependencies
+        if: ${{ steps.linux-vcpkg-cache.outputs.cache-hit != 'true' }}
+        run: bash scripts/ci/framework-cpp-vcpkg.sh install
 
-      - name: Install build dependencies
+      - name: Verify vcpkg versions against the manifest and Conan locks
+        run: bash scripts/ci/framework-cpp-vcpkg.sh verify
+
+      - name: Build the checkout Core package
         run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            cmake \
-            git \
-            pkg-config \
-            libssl-dev
-
-      - name: Build libzlink and the UDP client, then test libzlink
-        run: |
-          chmod +x ./core/builds/linux/build.sh
-          ./core/builds/linux/build.sh x64 "ON"
-
-      # Functional smoke of the multi-socket C perf runners under the 0.16.0
-      # pull-completion contract (8 clients, 2 s, tcp, 4 KiB and 64 KiB). It
-      # judges completion and RESULT presence only, never throughput, so it is
-      # deterministic on a small runner; a stalled pattern fails within the
-      # timeout instead of hanging. Uses a no-LTO library build: the smoke is
-      # about behaviour, not instruction counts.
-      - name: Multi perf smoke (pull-completion contract)
-        run: |
-          cmake -S core -B core/build \
+          set -euo pipefail
+          core_version="$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)"
+          core_prefix="${ZLINK_LOCAL_PACKAGE_ROOT}/install/zlink-core/${core_version}"
+          cmake -S core -B "${RUNNER_TEMP}/framework-cpp-core-build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="${core_prefix}" \
             -DENABLE_LTO=OFF \
             -DZLINK_BUILD_TESTS=OFF \
             -DBUILD_TESTS=OFF \
             -DBUILD_BENCHMARKS=OFF \
             -DWITH_DOCS=OFF
-          cmake --build core/build --parallel 2 --target libzlink
-          ZLINK_CORE_SOURCE=local CCU=8 DUR=2 TIMEOUT=600 \
-            bash bindings/c/perf/ci_multi_smoke.sh
+          cmake --build "${RUNNER_TEMP}/framework-cpp-core-build" \
+            --parallel "${BUILD_PARALLEL}" --target install
+          # Core does not ship the UDP issuer; the Framework finds it as the
+          # zlink::udp_issuer package under the same local package root.
+          cmake -S core/udp -B "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl \
+            -DCMAKE_INSTALL_PREFIX="${ZLINK_LOCAL_PACKAGE_ROOT}/install/zlink-udp-issuer"
+          cmake --build "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" \
+            --parallel "${BUILD_PARALLEL}" --target install
 
-      - name: Build C binding perf targets and run binding tests
-        run: ZLINK_CORE_SOURCE=local nice -n 10 bash bindings/c/tests/run_tests.sh
-
-      - name: Verify WebSocket build without TLS
-        run: |
-          cmake -S core -B build-linux-x64-no-tls \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_SHARED=ON \
-            -DBUILD_STATIC=ON \
-            -DBUILD_TESTS=ON \
-            -DBUILD_BENCHMARKS=OFF \
-            -DWITH_DOCS=OFF \
-            -DWITH_TLS=OFF
-          cmake --build build-linux-x64-no-tls --parallel 2 \
-            --target libzlink test_capabilities test_asio_ws
-          if ldd build-linux-x64-no-tls/lib/libzlink.so | grep -E 'lib(ssl|crypto)'; then
-            echo "TLS-disabled libzlink unexpectedly links OpenSSL" >&2
-            exit 1
-          fi
-          ctest --test-dir build-linux-x64-no-tls --output-on-failure \
-            -R '^(test_capabilities|test_asio_ws)$'
-          cmake -S core -B build-linux-x64-static-only-no-tls \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_SHARED=OFF \
-            -DBUILD_STATIC=ON \
-            -DBUILD_TESTS=OFF \
-            -DBUILD_BENCHMARKS=OFF \
-            -DWITH_DOCS=OFF \
-            -DWITH_TLS=OFF
-          cmake --build build-linux-x64-static-only-no-tls --parallel 2 \
-            --target libzlink-static
-
-      - name: Verify build output
-        run: test -f core/dist/linux-x64/libzlink.so
-
-      # `nm`/`file`/`ar t` all read a GCC LTO object as an ordinary one --
-      # it keeps a real ELF symbol table for archiver bookkeeping
-      # regardless (issue #397; CI run 34948757858 shipped a
-      # bytecode-only libzlink.a that nm/file both read as fine).
-      #
-      # Two earlier versions of this check got the actual condition
-      # wrong:
-      # - Checking for an empty .text section flagged a false positive:
-      #   a translation unit with no function bodies (e.g.
-      #   src/runtime/utils/precompiled.cpp, just one #include)
-      #   legitimately has an empty .text with or without LTO
-      #   (CI run 34962128541, linux-arm64).
-      # - Checking for the `__gnu_lto_slim` marker symbol (GCC's own
-      #   marker for slim/bytecode-only LTO objects, present only when
-      #   there is no real code at all) missed a *fat* LTO object -- one
-      #   built with -ffat-lto-objects, containing real object code
-      #   alongside the bytecode. That seemed safe (the real code is
-      #   right there to link against) but is not: GCC's LTO linker
-      #   plugin reads any .gnu.lto_* section it finds and tries to
-      #   resolve it, real code sitting next to it or not, so a fat
-      #   archive fails to link cross-toolchain-version with the exact
-      #   same fatal error a slim one does (CI run 34967905036 reproduced
-      #   it against a fat archive that had already passed the
-      #   __gnu_lto_slim check). core/CMakeLists.txt no longer produces
-      #   fat objects for this reason -- libzlink-static always compiles
-      #   its own sources with LTO off -- but this check now verifies
-      #   that directly instead of trusting the CMake logic never
-      #   regresses: a distributed static archive must carry no
-      #   .gnu.lto_* section of any kind, fat or slim. `readelf -S`
-      #   reports section names directly.
-      #
-      # Verified all three ways this has gone wrong before, against real
-      # archives, not just the current one: a worktree at 7e39007c5b
-      # (bytecode-only/slim, the commit CI run 34948757858 broke on) --
-      # 152/154 members carry a .gnu.lto_* section, correctly caught; a
-      # worktree at 40781e1a56 forced down the -ffat-lto-objects path
-      # (fat) -- 152/154 members still carry .gnu.lto_* sections despite
-      # having real code too, also correctly caught, which is exactly
-      # what __gnu_lto_slim (0/154 on that same archive) missed; and the
-      # current archive (libzlink-static compiling its own sources, IPO
-      # off) -- 0/154. See this change's commit message for the exact
-      # commands.
-      - name: Verify static archive is portable object code, not LTO bytecode
-        run: |
-          set -euo pipefail
-          lib="$(pwd)/core/dist/linux-x64/lib/libzlink.a"
-          work="$(mktemp -d)"
-          (cd "$work" && ar x "$lib")
-          fail=0
-          for obj in "$work"/*.o; do
-            if readelf -S "$obj" | grep -q '\.gnu\.lto_'; then
-              echo "LTO bytecode present (fat or slim): $(basename "$obj")" >&2
-              fail=1
-            fi
-          done
-          rm -rf "$work"
-          if [ "$fail" -ne 0 ]; then
-            echo "libzlink.a has members carrying LTO bytecode -- GCC's LTO linker plugin will try to resolve it and fail across toolchain versions even if real object code sits alongside it (issue #397)." >&2
-            exit 1
-          fi
-          echo "OK: no libzlink.a member carries a .gnu.lto_* section."
-
-      # The shared library's version script keeps Core's vendored Boost out of
-      # a consumer's reach; libzlink.a had no equivalent and carried ~2,400
-      # Boost definitions as ordinary external symbols. A consumer that
-      # compiles its own Boost from different headers collapses the two onto
-      # one definition, and since boost::asio::io_context is 16 bytes in Boost
-      # 1.85 and 24 in 1.92, the first zlink_bind() then segfaults inside
-      # service_registry::do_use_service (issue #418). core/CMakeLists.txt
-      # gives the archive the same public surface as the shared library with a
-      # post-build step; this checks the shipped file rather than trusting that
-      # step, reading the allowed names from the same core/src/libzlink.vers.
-      #
-      # Verified in both directions on linux-x64 before it was added, against
-      # real archives: the pre-fix archive built at 10b6597c57 -- rejected,
-      # "exports 5490 symbol(s) outside the public C ABI ... (of which 2425
-      # name boost)"; the archive this build produces -- "OK: libzlink.a
-      # exports 99 symbols, all of them the public C ABI". The same two
-      # archives were then linked into one binary each with a Boost 1.92
-      # consumer: the first segfaulted in zlink_bind with the issue's exact
-      # stack, the second completed a TCP round trip. Windows is deliberately
-      # not checked the same way: its static .lib has the same exposure (3,616
-      # defined Boost symbols in the published 1.2.0
-      # libzlink-v143-mt-s-1_2_0.lib) but MSVC has no way to localize a symbol
-      # in a static library -- link.exe has no relocatable link, lib.exe has no
-      # visibility control, and the toolchain has no objcopy. The vcpkg port
-      # keeps building Core from source for Windows static triplets.
-      - name: Verify static archive exports only the public C ABI
-        run: |
-          set -euo pipefail
-          bash core/tools/check_static_archive_exports.sh \
-            "core/dist/linux-x64/lib/libzlink.a" \
-            core/src/libzlink.vers
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v6
-        with:
-          name: libzlink-linux-x64
-          path: core/dist/linux-x64/
-          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
-
-  build-linux-arm64:
-    name: Build Linux ARM64
-    runs-on: ubuntu-22.04-arm
-    needs: read-versions
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Install build dependencies
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            cmake \
-            git \
-            pkg-config \
-            libssl-dev
-
-      - name: Build libzlink and the UDP client, then test libzlink
-        run: |
-          chmod +x ./core/builds/linux/build.sh
-          ./core/builds/linux/build.sh arm64 "ON"
-
-      - name: Verify build output
-        run: test -f core/dist/linux-arm64/libzlink.so
-
-      # Same check as build-linux, same reason: this job's own CI run
-      # (34962128541) is what first exposed the "check for absence"
-      # false positive (empty .text on precompiled.cpp.o, a translation
-      # unit with no function bodies), and a later CI run (34967905036)
-      # showed that even the presence-based __gnu_lto_slim marker this
-      # check used next misses a *fat* LTO object (real code + bytecode
-      # together) -- GCC's LTO linker plugin still tries to resolve the
-      # bytecode and still fails cross-toolchain-version even though real
-      # code sits right next to it. See the identical, longer comment in
-      # build-linux for the full history and the three-archive
-      # verification (issue #397).
-      - name: Verify static archive is portable object code, not LTO bytecode
-        run: |
-          set -euo pipefail
-          lib="$(pwd)/core/dist/linux-arm64/lib/libzlink.a"
-          work="$(mktemp -d)"
-          (cd "$work" && ar x "$lib")
-          fail=0
-          for obj in "$work"/*.o; do
-            if readelf -S "$obj" | grep -q '\.gnu\.lto_'; then
-              echo "LTO bytecode present (fat or slim): $(basename "$obj")" >&2
-              fail=1
-            fi
-          done
-          rm -rf "$work"
-          if [ "$fail" -ne 0 ]; then
-            echo "libzlink.a has members carrying LTO bytecode -- GCC's LTO linker plugin will try to resolve it and fail across toolchain versions even if real object code sits alongside it (issue #397)." >&2
-            exit 1
-          fi
-          echo "OK: no libzlink.a member carries a .gnu.lto_* section."
-
-      # Same check as build-linux, same reason (issue #418): see the comment
-      # there for the failure it prevents and for the two directions it was
-      # verified in.
-      - name: Verify static archive exports only the public C ABI
-        run: |
-          set -euo pipefail
-          bash core/tools/check_static_archive_exports.sh \
-            "core/dist/linux-arm64/lib/libzlink.a" \
-            core/src/libzlink.vers
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v6
-        with:
-          name: libzlink-linux-arm64
-          path: core/dist/linux-arm64/
-          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
-
-  # GitHub-hosted arm64 macOS runners have not picked up jobs since 2026-12-10 ("not acquired"); the Intel label
-  # (macos-15-intel, x86_64, Xcode 16.4) is assigned and cannot execute arm64 binaries. So the macOS code paths
-  # are tested here on x86_64, and the arm64 package is cross built on the Intel runner (build-macos-arm64
-  # below) and only checked by architecture and symbols. arm64 execution tests (memory ordering etc.) stay with
-  # build-linux-arm64 (Linux ARM64). Return both jobs to macos-15 (arm64 build + tests) once it is assigned again.
-  test-macos-x86_64:
-    name: Test macOS x86_64 (Intel runner)
-    runs-on: macos-15-intel
-    needs: read-versions
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Install build dependencies
-        run: |
-          brew install \
-            cmake \
-            pkg-config \
-            openssl@3
-
-      - name: Build libzlink and the UDP client, then test libzlink
-        # MACOS_INTEL_BUILD_TEST_TIMEOUT: bounds build + ctest only, not the Homebrew install before
-        # it (83 min on a slow day, run 49138777834). Normal build + test is about 18 min (run
-        # 49116722160) and the slow day took 52 min, so 75 min ends a stalled test without failing
-        # a slow runner.
-        timeout-minutes: 75
-        run: |
-          # Intel Homebrew (x86_64) lives under /usr/local
-          export OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)
-          echo "Using OpenSSL from $OPENSSL_ROOT_DIR"
-          export CMAKE_PREFIX_PATH=$OPENSSL_ROOT_DIR
-          export LDFLAGS="-L$OPENSSL_ROOT_DIR/lib"
-          export CPPFLAGS="-I$OPENSSL_ROOT_DIR/include"
-          export PKG_CONFIG_PATH="$OPENSSL_ROOT_DIR/lib/pkgconfig"
-          export ZLINK_CTEST_EXCLUDE_REGEX='^(test_multi_dealer_dealer_benchmark_process|test_multi_pubsub_benchmark_process|test_multi_spot_benchmark_process|test_multi_stream_benchmark_process|test_single_pair_benchmark_process|test_single_spot_benchmark_process|test_reconnect_options|test_zmp_request_reply|test_stream_send_blocking_wakeup|test_stream_socket_recv_multiclient_ready_regression|test_stream_threadsafe_callback_queue_load|test_stream_threadsafe_recv_queue_load|test_stream_threadsafe_recv_queue_timed_window)$'
-          chmod +x ./core/builds/macos/build.sh
-          ./core/builds/macos/build.sh \
-            x86_64 \
-            "ON"
-
-  build-macos-arm64:
-    name: Build macOS ARM64 (Apple Silicon, cross build on the Intel runner)
-    # See test-macos-x86_64 above for why this runs on macos-15-intel; return to macos-15 once it is assigned again.
-    runs-on: macos-15-intel
-    needs: read-versions
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Install build dependencies
-        run: |
-          brew install \
-            cmake \
-            pkg-config
-
-      # The arm64 package links and bundles OpenSSL, which must be arm64; the
-      # Intel Homebrew OpenSSL (/usr/local) is x86_64 and cannot be linked into it.
-      # Build the pinned OpenSSL release from source for arm64. build.sh copies
-      # both libraries into lib/ and rewrites their install names to @loader_path.
-      - name: Build arm64 OpenSSL 3
-        run: |
-          set -euo pipefail
-          root="$RUNNER_TEMP/openssl-arm64"
-          rm -rf "$root"
-          mkdir -p "$root"
-          archive="$root/openssl-3.5.10.tar.gz"
-          checksum="$archive.sha256"
-          source_url="https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz"
-          curl -fsSL "$source_url" -o "$archive"
-          curl -fsSL "$source_url.sha256" -o "$checksum"
-          expected="$(awk '{print $1}' "$checksum")"
-          printf '%s  %s\n' "$expected" "$archive" | shasum -a 256 -c -
-          tar -xzf "$archive" -C "$root"
-          cd "$root/openssl-3.5.10"
-          prefix="$root/install"
-          ./Configure darwin64-arm64-cc shared no-tests no-docs --prefix="$prefix" --libdir=lib
-          make -j"$(sysctl -n hw.ncpu)"
-          make install_sw
-          test -f "$prefix/lib/libssl.3.dylib"
-          test -f "$prefix/lib/libcrypto.3.dylib"
-          test "$(lipo -archs "$prefix/lib/libssl.3.dylib")" = "arm64"
-          test "$(lipo -archs "$prefix/lib/libcrypto.3.dylib")" = "arm64"
-          echo "ZLINK_ARM64_OPENSSL_ROOT=$prefix" >> "$GITHUB_ENV"
-
-      - name: Cross build libzlink and the UDP client for arm64 (not run)
-        run: |
-          # build.sh refuses an OpenSSL whose arch is not arm64, and skips the
-          # tests and the clean-consumer run (an Intel host cannot execute arm64).
-          export OPENSSL_ROOT_DIR="$ZLINK_ARM64_OPENSSL_ROOT"
-          echo "Using arm64 OpenSSL from $OPENSSL_ROOT_DIR"
-          export CMAKE_PREFIX_PATH=$OPENSSL_ROOT_DIR
-          chmod +x ./core/builds/macos/build.sh
-          ./core/builds/macos/build.sh \
-            arm64 \
-            "OFF"
-
-      - name: Verify the packaged libraries are arm64
-        run: |
-          set -euo pipefail
-          test -f core/dist/macos-arm64/lib/libzlink.a
-          test -f core/dist/macos-arm64/lib/libzlink_udp_client.dylib
-          count=0
-          while IFS= read -r lib; do
-            archs="$(lipo -archs "$lib")"
-            echo "$lib: $archs"
-            [ "$archs" = "arm64" ] || { echo "::error::$lib is '$archs', expected arm64" >&2; exit 1; }
-            count=$((count + 1))
-          done < <(find core/dist/macos-arm64/lib -type f \( -name '*.dylib' -o -name 'libzlink.a' \))
-          # libzlink, libzlink_udp_client, libssl, libcrypto, libzlink.a
-          [ "$count" -ge 5 ] || { echo "::error::expected at least 5 arm64 libraries, found $count" >&2; exit 1; }
-          lipo -info core/dist/macos-arm64/libzlink.dylib
-
-      # Same class of problem as build-linux's check, and the same lesson
-      # from CI run 34967905036: check for bytecode being present at all,
-      # not for real code being absent -- a "fat" object with both would
-      # not save it, because whichever tool resolves the bytecode side
-      # does not first check whether it needs to. Two cases:
-      # - Plain -flto (no -ffat-lto-objects): clang's ".o" output is not
-      #   a Mach-O object at all, it is a raw LLVM bitcode file (see
-      #   https://llvm.org/docs/BitCodeFormat.html). `file` recognizes
-      #   the bitcode magic directly.
-      # - -ffat-lto-objects (not used by core/CMakeLists.txt for the
-      #   reason in its comment, but checked for directly here rather
-      #   than trusted): wraps real object code plus an embedded
-      #   __LLVM,__bitcode section in an actual Mach-O container (the
-      #   FatLTO design, https://discourse.llvm.org/t/rfc-ffat-lto-objects-support/63977)
-      #   -- `file` alone would call this a normal Mach-O object and miss
-      #   it, the same way __gnu_lto_slim missed a fat GCC object on
-      #   Linux. `otool -l` lists Mach-O sections by name, so check that
-      #   for the embedded-bitcode section too.
-      # An earlier version of this check used otool -l's __text section
-      # size instead, which has the same false-positive shape
-      # build-linux's original .text check did (empty is not unique to
-      # LTO -- and would not even apply to the raw-bitcode case, which
-      # has no Mach-O section table for otool to read in the first
-      # place). (No local macOS access to verify either branch against
-      # actual clang output; based on documented LLVM bitcode/FatLTO
-      # behavior rather than a guess about exact tool wording, matched
-      # case-insensitively to tolerate small phrasing differences across
-      # libmagic versions.)
-      - name: Verify static archive is portable object code, not LTO bytecode
-        run: |
-          set -euo pipefail
-          lib="$(pwd)/core/dist/macos-arm64/lib/libzlink.a"
-          work="$(mktemp -d)"
-          (cd "$work" && ar x "$lib")
-          fail=0
-          for obj in "$work"/*.o; do
-            if file "$obj" | grep -qi 'bitcode'; then
-              echo "LLVM-bitcode member (raw bitcode file, not Mach-O): $(basename "$obj") -- $(file "$obj")" >&2
-              fail=1
-            elif otool -l "$obj" 2>/dev/null | grep -qi '__bitcode'; then
-              echo "LLVM-bitcode member (fat Mach-O with an embedded __bitcode section): $(basename "$obj")" >&2
-              fail=1
-            fi
-          done
-          rm -rf "$work"
-          if [ "$fail" -ne 0 ]; then
-            echo "libzlink.a has members carrying LLVM bitcode, embedded or standalone -- it would only link reliably on the exact toolchain that built it (issue #397)." >&2
-            exit 1
-          fi
-          echo "OK: no libzlink.a member carries LLVM bitcode."
-
-      # Same check as build-linux, same reason (issue #418): see the comment
-      # there for the failure it prevents and for the two directions it was
-      # verified in.
-      - name: Verify static archive exports only the public C ABI
-        run: |
-          set -euo pipefail
-          bash core/tools/check_static_archive_exports.sh \
-            "core/dist/macos-arm64/lib/libzlink.a" \
-            core/src/libzlink.vers
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v6
-        with:
-          name: libzlink-macos-arm64
-          path: core/dist/macos-arm64/
-          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
-
-  build-ios:
-    name: Build iOS ARM64 UDP client
-    # GitHub-hosted arm64 macOS runners have not picked up jobs since 2026-12-10 ("not acquired"); the Intel
-    # label is assigned and builds the same arm64 iOS output with Xcode 16.4. Return to macos-15 once it is assigned again.
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Build, check ABI, and install the UDP client
-        run: |
-          sh core/udp/unity/native/build_ios.sh build-ios-client
-          cmake --install build-ios-client --prefix "$PWD/core/dist/ios-arm64"
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v6
-        with:
-          name: zlink-udp-client-ios-arm64
-          path: core/dist/ios-arm64/
-          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
-
-  build-android:
-    name: Build Android ARM64 UDP client
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Build, install, and check the UDP client ABI
-        run: |
-          set -euo pipefail
-          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          sh core/udp/unity/native/build_android.sh build-android-client
-          prefix="$PWD/core/dist/android-arm64"
-          cmake --install build-android-client --prefix "$prefix"
-          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" \
-            -D --defined-only -j "$prefix/lib/libzlink_udp_client.so" \
-            | LC_ALL=C sort > build-android-client/zlink_udp_client.exports
-          diff -u build-android-client/zlink_udp_client.symbols build-android-client/zlink_udp_client.exports
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v6
-        with:
-          name: zlink-udp-client-android-arm64
-          path: core/dist/android-arm64/
-          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
-
-  verify:
-    name: Verify Build Artifacts
-    # Deliberately a different GCC major version than `build-linux` above
-    # (ubuntu-22.04) — see the comment there. The find_package(CONFIG)
-    # static-link smoke below only proves the shipped libzlink.a links on
-    # a toolchain other than the one that built it if this runner actually
-    # differs. Do not align these to "fix" a CI flake.
-    runs-on: ubuntu-24.04
-    needs:
-      - read-versions
-      - build-windows
-      - build-linux
-      - build-linux-arm64
-      - test-macos-x86_64
-      - build-macos-arm64
-      - build-ios
-      - build-android
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          sparse-checkout: scripts/ci
-      - name: Download all artifacts
-        uses: actions/download-artifact@v7
-        with:
-          path: artifacts/
-
-      - name: Display artifact structure
-        run: |
-          echo "=== Artifact Structure ==="
-          find artifacts -type f -ls
-
-      - name: Generate SHA256 checksums
-        run: |
-          echo "=== SHA256 Checksums ==="
-          cd artifacts
-          find . -type f \( -name "*.dll" -o -name "*.so" -o -name "*.dylib" -o -name "*.a" -o -name "*.lib" -o -name "*.h" -o -name "*.cmake" \) -exec sha256sum {} \; | tee checksums.txt
-
-      - name: Verify public headers
-        run: |
-          for platform in windows-x64 linux-x64 linux-arm64 macos-arm64; do
-            for header in zlink.h zlink_enum.h zlink_errno.h zlink_udp_client.h; do
-              test -f "artifacts/libzlink-${platform}/include/${header}" || {
-                echo "missing public header: ${platform}/include/${header}" >&2
-                exit 1
-              }
-            done
-          done
-
-      - name: Verify UDP client libraries
-        run: |
-          set -euo pipefail
-          test -s artifacts/libzlink-windows-x64/bin/zlink_udp_client.dll
-          test -s artifacts/libzlink-windows-x64/lib/zlink_udp_client.lib
-          test -s artifacts/libzlink-linux-x64/lib/libzlink_udp_client.so
-          test -s artifacts/libzlink-linux-arm64/lib/libzlink_udp_client.so
-          test -s artifacts/libzlink-macos-arm64/lib/libzlink_udp_client.dylib
-          test -s artifacts/zlink-udp-client-ios-arm64/lib/libzlink_udp_client.a
-          test -s artifacts/zlink-udp-client-android-arm64/lib/libzlink_udp_client.so
-          for platform in ios-arm64 android-arm64; do
-            test -s "artifacts/zlink-udp-client-${platform}/include/zlink_udp_client.h"
-          done
-
-      # Every archive must carry a complete `make install` prefix, not just
-      # the flat runtime + headers: bindings/cpp/CMakeLists.txt requires
-      # find_package(zlink CONFIG), and vcpkg's default static triplet
-      # requires the static archive (issue #397).
-      - name: Verify install prefix (CMake package + static archive)
-        run: |
-          set -euo pipefail
-          for platform in windows-x64 linux-x64 linux-arm64 macos-arm64; do
-            root="artifacts/libzlink-${platform}"
-            for cmake_file in zlinkConfig.cmake zlinkConfigVersion.cmake; do
-              test -f "${root}/lib/cmake/zlink/${cmake_file}" || {
-                echo "missing CMake package file: ${platform}/lib/cmake/zlink/${cmake_file}" >&2
-                exit 1
-              }
-            done
-            if [ "$platform" = "windows-x64" ]; then
-              # The shared import library (lib/zlink.lib) is not the static
-              # archive: the static target keeps the "lib" OUTPUT_NAME
-              # prefix plus an MSVC toolset/runtime postfix, e.g.
-              # lib/libzlink-mt-s-1_2_0.lib.
-              find "${root}/lib" -maxdepth 1 -name 'libzlink*.lib' | grep -q . || {
-                echo "missing static archive: ${platform}/lib/libzlink*.lib" >&2
-                exit 1
-              }
-            else
-              test -f "${root}/lib/libzlink.a" || {
-                echo "missing static archive: ${platform}/lib/libzlink.a" >&2
-                exit 1
-              }
-            fi
-          done
-
-      # zlinkConfig.cmake calls find_dependency(OpenSSL) when the archive was
-      # built WITH_TLS (the default); the runner needs the dev headers to
-      # satisfy that, same as the build-linux job.
-      - name: Install verification dependencies
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake libssl-dev
-
-      # The other three platforms only prove the files exist above; this
-      # proves the linux-x64 archive is *usable* as a find_package(CONFIG)
-      # prefix the way bindings/cpp/CMakeLists.txt and vcpkg's zlink port
-      # consume it — configure, build and link a C program against both
-      # the libzlink and libzlink-static imported targets.
-      - name: Verify find_package(zlink CONFIG) against the packaged archive (linux-x64)
+      - name: Build the checkout C++ binding package
         env:
-          LIBZLINK_VERSION: ${{ needs.read-versions.outputs.libzlink_version }}
+          ZLINK_BINDING_BUILD_JOBS: "2"
+        run: bash scripts/ci/framework-cpp-build-binding.sh
+
+      - name: Give this runner its own sccache server
         run: |
           set -euo pipefail
-          prefix="$(mktemp -d)"
-          cp -a artifacts/libzlink-linux-x64/. "$prefix/"
+          port="$((4300 + $(printf %s "${RUNNER_NAME}" | cksum | cut -d' ' -f1) % 1000))"
+          echo "SCCACHE_SERVER_PORT=${port}" >> "${GITHUB_ENV}"
 
-          project="$(mktemp -d)"
-          cat > "$project/CMakeLists.txt" <<EOF
-          cmake_minimum_required(VERSION 3.16)
-          project(zlink_package_smoke C)
-          # zlinkTargets-release.cmake already declares
-          # IMPORTED_LINK_INTERFACE_LANGUAGES_RELEASE "CXX" on
-          # libzlink-static (Core is implemented in C++), but CMake can only
-          # act on that and route the final link through the C++ driver
-          # once a CXX compiler is available to the project. A plain
-          # project(... C) never enables one, so linking libzlink-static
-          # fails with undefined libstdc++ references until this is added.
-          # Every real consumer (bindings/cpp, vcpkg's zlink-cpp) is already
-          # a C++ project and enables CXX itself, so it never hits this.
-          enable_language(CXX)
-          find_package(zlink ${LIBZLINK_VERSION} EXACT CONFIG REQUIRED)
-          if(NOT TARGET libzlink)
-            message(FATAL_ERROR "libzlink (shared) target is missing")
-          endif()
-          if(NOT TARGET libzlink-static)
-            message(FATAL_ERROR "libzlink-static target is missing")
-          endif()
-          add_executable(consumer_shared main.c)
-          target_link_libraries(consumer_shared PRIVATE libzlink)
-          add_executable(consumer_static main.c)
-          target_link_libraries(consumer_static PRIVATE libzlink-static)
-          EOF
-          cat > "$project/main.c" <<'EOF'
-          #include <zlink.h>
-          int main(void) {
-            void *ctx = zlink_ctx_new();
-            return ctx ? 0 : 1;
-          }
-          EOF
-
-          cmake -S "$project" -B "$project/build" -DCMAKE_PREFIX_PATH="$prefix"
-          cmake --build "$project/build" --target consumer_shared consumer_static
-          LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$project/build/consumer_shared"
-          "$project/build/consumer_static"
-          echo "find_package(zlink CONFIG) smoke passed: shared + static both link and run"
-
-      - name: Build summary
+      - name: Strip versioned package roots and the checkout root from sccache keys
+        shell: bash
         run: |
-          echo "## Build Verification Summary" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**libzlink Version:** ${{ needs.read-versions.outputs.libzlink_version }}" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-
-          echo "### Built Platforms" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-
-          for platform in windows-x64 linux-x64 linux-arm64 macos-arm64; do
-            if [ -d "artifacts/libzlink-${platform}" ]; then
-              echo "- ✅ ${platform}" >> $GITHUB_STEP_SUMMARY
-              file_count=$(find "artifacts/libzlink-${platform}" -type f | wc -l)
-              echo "  - Files: ${file_count}" >> $GITHUB_STEP_SUMMARY
-            else
-              echo "- ❌ ${platform}" >> $GITHUB_STEP_SUMMARY
-            fi
+          set -euo pipefail
+          shopt -s nullglob
+          roots=("${GITHUB_WORKSPACE}")
+          for root in "${ZLINK_LOCAL_PACKAGE_ROOT}"/install/*/[0-9]*.[0-9]*.[0-9]*/; do
+            roots+=("${root%/}")
           done
-          for platform in ios-arm64 android-arm64; do
-            echo "- ✅ ${platform} (UDP client)" >> "$GITHUB_STEP_SUMMARY"
-          done
+          (IFS=:; echo "SCCACHE_BASEDIRS=${roots[*]}") | tee -a "${GITHUB_ENV}"
 
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Checksums" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
-          cat artifacts/checksums.txt >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+        with:
+          version: v0.19.0
 
-      - name: Upload checksums
+      - name: Cache Framework C++ compiler outputs
+        uses: ./.github/actions/main-cache
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache019-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache019-v1-
+
+      # Same configuration as the Framework C++ job, so the restored compiler outputs apply.
+      - name: Configure Framework C++
+        working-directory: framework/languages/cpp
+        run: |
+          set -euo pipefail
+          cmake --preset linux-ninja-release \
+            "-DVCPKG_MANIFEST_FEATURES=etcd;postgresql" \
+            -DVCPKG_TARGET_TRIPLET="${ZLINK_VCPKG_TRIPLET}" \
+            -DVCPKG_HOST_TRIPLET="${ZLINK_VCPKG_TRIPLET}" \
+            -DVCPKG_OVERLAY_TRIPLETS="${GITHUB_WORKSPACE}/framework/languages/cpp/cmake/vcpkg-triplets" \
+            -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON \
+            -DZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL=ON \
+            -DZLINK_FRAMEWORK_CPP_TEST_PROBES=ON \
+            -DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER="${ZLINK_SCCACHE_LAUNCHER}" \
+            -DCMAKE_CXX_COMPILER_LAUNCHER="${ZLINK_SCCACHE_LAUNCHER}" \
+            -DCMAKE_TOOLCHAIN_FILE="${GITHUB_WORKSPACE}/.github/workflows/framework-cpp-system-toolchain.cmake" \
+            -DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=OFF \
+            -DZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE=OFF
+          mkdir -p "${LOGS}"
+          { git rev-parse HEAD; nproc; grep MemTotal /proc/meminfo; } > "${LOGS}/environment.txt"
+
+
+      # Every compile error of the changed sources shows here, before the long build.
+      - name: Compile the golden test with its product
+        if: ${{ matrix.part == 'new' }}
+        run: |
+          set -euo pipefail
+          code=0
+          ninja -C "${BUILD_DIR}" -k 0 -j 4 test_cpp_framework_store_record_golden > "${LOGS}/build-golden.log" 2>&1 || code=$?
+          grep -E -A6 'error:|FAILED:' "${LOGS}/build-golden.log" | head -200 || true
+          tail -3 "${LOGS}/build-golden.log"
+          exit "${code}"
+
+      - name: Run the golden test
+        if: ${{ matrix.part == 'new' }}
+        run: |
+          set -euo pipefail
+          code=0
+          timeout -s KILL 60 "${BUILD_DIR}/test_cpp_framework_store_record_golden" > "${LOGS}/golden-new.log" 2>&1 || code=$?
+          cat "${LOGS}/golden-new.log"
+          echo "golden test, new product: exit=${code}, $(grep -c '^ok ' "${LOGS}/golden-new.log" || true) ok, $(grep -c '^FAIL ' "${LOGS}/golden-new.log" || true) failed" | tee -a "${LOGS}/summary.txt"
+          exit "${code}"
+
+      # The new cases must fail with the base product, and exactly these ones.
+      - name: Run the golden test with the base product
+        if: ${{ matrix.part == 'base' }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "${BASE_COMMIT}"
+          git checkout FETCH_HEAD -- framework/languages/cpp/framework
+          code=0
+          ninja -C "${BUILD_DIR}" -k 0 -j 4 test_cpp_framework_store_record_golden > "${LOGS}/build-golden.log" 2>&1 || code=$?
+          if [[ "${code}" != 0 ]]; then
+            grep -E -A6 'error:|FAILED:' "${LOGS}/build-golden.log" | head -200 || true
+            exit "${code}"
+          fi
+          timeout -s KILL 60 "${BUILD_DIR}/test_cpp_framework_store_record_golden" > "${LOGS}/golden-base.log" 2>&1 || code=$?
+          cat "${LOGS}/golden-base.log"
+          sort > "${RUNNER_TEMP}/expected.txt" <<'LIST'
+          clientServerDescriptor-normal read
+          clientServerDescriptor-normal renew
+          clientServerDescriptor-normal write
+          fanoutPublisherDescriptor-normal read
+          fanoutPublisherDescriptor-normal renew
+          fanoutPublisherDescriptor-normal write
+          meshNodeDescriptor-normal rejects a numeric descriptorRevision
+          meshNodeDescriptor-normal rejects a numeric leaseGeneration
+          meshNodeDescriptor-normal rejects a numeric lifecycleGeneration
+          meshNodeDescriptor-normal rejects a numeric updatedAtEpochMs
+          meshNodeDescriptor-normal rejects an unknown /objectCapabilities/0/objectKind
+          meshNodeDescriptor-normal rejects an unknown /objectCapabilities/0/policy
+          meshNodeDescriptor-normal rejects an unknown /objectRole
+          meshNodeDescriptor-normal rejects an unknown state
+          LIST
+          sed -n 's/^FAIL //p' "${LOGS}/golden-base.log" | sed -E 's/( \(the record was accepted\)|:.*)$//' | sort > "${RUNNER_TEMP}/failed.txt"
+          echo "golden test, base product: exit=${code}, $(wc -l < "${RUNNER_TEMP}/failed.txt") cases failed" | tee -a "${LOGS}/summary.txt"
+          [[ "${code}" == 1 ]] || { echo "::error::the golden test did not end with the case count"; exit 1; }
+          diff "${RUNNER_TEMP}/expected.txt" "${RUNNER_TEMP}/failed.txt"
+
+      # The tests that store or read these records, and the location, ClientServer and fanout tests.
+      - name: Choose the tests
+        if: ${{ matrix.part == 'new' }}
+        run: |
+          set -euo pipefail
+          cd "${BUILD_DIR}"
+          ctest -C Release --show-only=json-v1 > "${RUNNER_TEMP}/tests.json"
+          python3 - <<'PY'
+          import glob, json, os, re
+          tmp, logs, build = (os.environ[k] for k in ("RUNNER_TEMP", "LOGS", "BUILD_DIR"))
+          named = re.compile(r"client_server|fanout|location|descriptor|store_record_golden|opaque_store|mesh_node_renew"
+                             r"|startup_lease|authority|host_lifecycle|relocation_completion|target_contract|app_host")
+          # These need a PostgreSQL, etcd or Redis server; the Framework C++ job runs them.
+          server = re.compile(r"locations[-_](redis|etcd|postgresql)")
+          names, targets = [], set()
+          # The JSON has no command for a program that is not built yet; the generated test files have it.
+          programs = {}
+          for path in glob.glob("**/CTestTestfile.cmake", recursive=True):
+              for line in open(path):
+                  found = re.match(r'\s*add_test\((?:\[=*\[(.*?)\]=*\]|"?([^"\s]+)"?)\s+"([^"]*)"', line)
+                  if found:
+                      programs[found[1] or found[2]] = found[3]
+          for test in json.load(open(tmp + "/tests.json"))["tests"]:
+              labels = next((p["value"] for p in test.get("properties", []) if p["name"] == "LABELS"), [])
+              text = " ".join([test["name"], *labels])
+              if server.search(text) or not (named.search(test["name"])
+                                             or {"framework-location", "framework-client-server"} & set(labels)):
+                  continue
+              binary = programs[test["name"]]
+              if os.path.dirname(os.path.realpath(binary)) != os.path.realpath(build):
+                  print("not a test binary, left out:", test["name"])
+                  continue
+              names.append(test["name"])
+              targets.add(os.path.basename(binary))
+          assert "test_cpp_framework_store_record_golden" in names and len(names) > 20, names
+          open(logs + "/tests.txt", "w").write("\n".join(sorted(names)) + "\n")
+          open(logs + "/targets.txt", "w").write("\n".join(sorted(targets)) + "\n")
+          open(tmp + "/pattern.txt", "w").write("^(" + "|".join(map(re.escape, sorted(names))) + ")$")
+          print(len(names), "tests,", len(targets), "targets")
+          PY
+          cat "${LOGS}/tests.txt"
+
+      - name: Build the tests
+        id: build
+        if: ${{ matrix.part == 'new' }}
+        run: |
+          set -euo pipefail
+          mapfile -t targets < "${LOGS}/targets.txt"
+          code=0
+          ninja -C "${BUILD_DIR}" -k 0 -j 3 "${targets[@]}" > "${LOGS}/build-tests.log" 2>&1 || code=$?
+          grep -E -A6 'error:|FAILED:' "${LOGS}/build-tests.log" | head -200 || true
+          tail -3 "${LOGS}/build-tests.log"
+          echo "build the tests: exit=${code}" | tee -a "${LOGS}/summary.txt"
+          exit "${code}"
+
+      - name: Run the tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          cd "${BUILD_DIR}"
+          code=0
+          ctest -C Release -R "$(cat "${RUNNER_TEMP}/pattern.txt")" --no-tests=error --output-on-failure --timeout 600 \
+            > "${LOGS}/ctest.log" 2>&1 || code=$?
+          echo "location, ClientServer and fanout tests: exit=${code}" | tee -a "${LOGS}/summary.txt"
+          grep -E 'tests passed|\((Failed|Timeout|SEGFAULT|Subprocess aborted|Not Run)\)' "${LOGS}/ctest.log" | sort -u | tee -a "${LOGS}/summary.txt" || true
+          exit "${code}"
+
+      - name: Upload the logs
+        if: ${{ always() }}
         uses: actions/upload-artifact@v6
         with:
-          name: checksums
-          path: artifacts/checksums.txt
-          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+          name: descriptor-tests-${{ matrix.part }}
+          path: test-logs/
+          if-no-files-found: warn
+          retention-days: 14
 
-  release:
-    name: Create Release
-    runs-on: ubuntu-24.04
-    needs:
-      - read-versions
-      - verify
-    if: startsWith(github.ref, 'refs/tags/core/v')
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Fetch tags
-        run: git fetch --tags --force
-
-      - name: Download all artifacts
-        uses: actions/download-artifact@v7
-        with:
-          path: artifacts/
-
-      - name: Prepare release assets
-        run: |
-          cd artifacts
-          # Use recursive zip to handle subdirectories and avoid 'Nothing to do' error
-          zip -r libzlink-windows-x64.zip libzlink-windows-x64/
-          zip -r libzlink-linux-x64.zip libzlink-linux-x64/
-          zip -r libzlink-linux-arm64.zip libzlink-linux-arm64/
-          zip -r libzlink-macos-arm64.zip libzlink-macos-arm64/
-          tar -czf libzlink-windows-x64.tar.gz libzlink-windows-x64/
-          tar -czf libzlink-linux-x64.tar.gz libzlink-linux-x64/
-          tar -czf libzlink-linux-arm64.tar.gz libzlink-linux-arm64/
-          tar -czf libzlink-macos-arm64.tar.gz libzlink-macos-arm64/
-          tar -czf zlink-udp-client-ios-arm64.tar.gz zlink-udp-client-ios-arm64/
-          tar -czf zlink-udp-client-android-arm64.tar.gz zlink-udp-client-android-arm64/
-          ls -lh *.zip
-
-      - name: Create source tarball
-        run: |
-          VERSION="${{ needs.read-versions.outputs.libzlink_version }}"
-          TAG_NAME="${GITHUB_REF_NAME}"
-          TAR_NAME="zlink-${VERSION}-source.tar.gz"
-          git archive --format=tar.gz --output "${TAR_NAME}" "${TAG_NAME}"
-          ls -lh "${TAR_NAME}"
-
-      - name: Create release provenance
-        run: |
-          VERSION="${{ needs.read-versions.outputs.libzlink_version }}"
-          TAG_NAME="${GITHUB_REF_NAME}"
-          TAG_ENCODED="${TAG_NAME//\//%2F}"
-          SOURCE_ARCHIVE="zlink-${VERSION}-source.tar.gz"
-          SOURCE_SHA="$(git rev-parse "${TAG_NAME}^{commit}")"
-          CHECKSUMS_SHA="$(sha256sum artifacts/checksums/checksums.txt | awk '{print $1}')"
-          SOURCE_ARCHIVE_SHA="$(sha256sum "${SOURCE_ARCHIVE}" | awk '{print $1}')"
-          # Highest glibc symbol version the shipped Linux libraries require.
-          # readelf parses any architecture, so one runner can read both.
-          glibc_min() {
-            local lib="$1"
-            [ -f "$lib" ] || { echo "unknown"; return; }
-            readelf --dyn-syms --wide "$lib" \
-              | grep -o 'GLIBC_[0-9][0-9.]*' \
-              | sort -t. -k2,2n -k3,3n -u \
-              | tail -1 \
-              | sed 's/^GLIBC_//'
-          }
-          LINUX_X64_GLIBC="$(glibc_min artifacts/libzlink-linux-x64/libzlink.so)"
-          LINUX_ARM64_GLIBC="$(glibc_min artifacts/libzlink-linux-arm64/libzlink.so)"
-          {
-            echo "schema=1"
-            echo "tag=${TAG_NAME}"
-            echo "runtime_version=${VERSION}"
-            echo "source_sha=${SOURCE_SHA}"
-            echo "checksums_sha256=${CHECKSUMS_SHA}"
-            echo "source_archive=${SOURCE_ARCHIVE}"
-            echo "source_archive_sha256=${SOURCE_ARCHIVE_SHA}"
-            echo "asset_url=https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_ENCODED}/${SOURCE_ARCHIVE}"
-            echo "linux_x64_glibc_min=${LINUX_X64_GLIBC}"
-            echo "linux_arm64_glibc_min=${LINUX_ARM64_GLIBC}"
-          } > release-provenance.txt
-          cat release-provenance.txt
-
-      - name: Detect release channel
-        id: channel
-        run: |
-          if [[ "${GITHUB_REF_NAME}" == *"-rc."* ]]; then
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Compose release notes from core/CHANGELOG.md
-        env:
-          LIBZLINK_VERSION: ${{ needs.read-versions.outputs.libzlink_version }}
-        run: |
-          set -euo pipefail
-          {
-            echo "## Changes in ${LIBZLINK_VERSION}"
-            echo
-            if [ -f core/CHANGELOG.md ]; then
-              # Body of the "## [X.Y.Z]" section, up to the next "## " heading.
-              awk -v ver="${LIBZLINK_VERSION}" '
-                /^## / { in_section = (index($0, "## [" ver "]") == 1); next }
-                in_section { print }
-              ' core/CHANGELOG.md > changelog-section.txt
-              if grep -q "[^[:space:]]" changelog-section.txt; then
-                cat changelog-section.txt
-              else
-                echo "_No core/CHANGELOG.md section for ${LIBZLINK_VERSION}._"
-              fi
-              echo
-              echo "Full history: [core/CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/core/CHANGELOG.md)"
-              echo
-            fi
-            cat <<'STATIC'
-          ## libzlink Native Libraries (zlink)
-
-          **Version**: ${{ needs.read-versions.outputs.libzlink_version }}
-
-          ### Features
-          - **I/O Backend**: ASIO (Boost.Asio) for high-performance async I/O
-          - **TLS Support**: Native TLS transport (`tls://`) and WebSocket TLS (`wss://`)
-          - **WebSocket**: Full WebSocket support (`ws://`, `wss://`)
-          - **Optimizations**: Link-Time Optimization (LTO) enabled for production builds
-          - **Protocols**: tcp, ipc, inproc, ws, wss, tls
-          - **Socket Types**: PAIR, PUB/SUB, XPUB/XSUB, DEALER/ROUTER
-
-          ### Removed Features
-          - CURVE encryption (use TLS instead)
-          - REQ/REP, PUSH/PULL socket types
-          - TIPC, VMCI, PGM, NORM, UDP protocols
-          - Draft API socket types
-
-          ### Downloads
-          | Platform | File |
-          |----------|------|
-          | Windows x64 | `libzlink-windows-x64.zip` |
-          | Linux x64 | `libzlink-linux-x64.zip` |
-          | Linux ARM64 | `libzlink-linux-arm64.zip` |
-          | macOS ARM64 (Apple Silicon) | `libzlink-macos-arm64.zip` |
-          | iOS ARM64 (UDP client) | `zlink-udp-client-ios-arm64.tar.gz` |
-          | Android ARM64 (UDP client) | `zlink-udp-client-android-arm64.tar.gz` |
-
-          ### Package Contents
-          Each desktop archive contains:
-          - Native library (`.dll`/`.so`/`.dylib`)
-          - Core public headers and the UDP client library and header
-          - OpenSSL dependency required for TLS features
-
-          Each mobile archive contains the UDP client library and `include/zlink_udp_client.h`.
-
-          ### Verification
-          All builds have been tested with:
-          - Core automated unit and integration test suite
-          - Transport matrix tests (all socket patterns × all transports)
-          - TLS/WebSocket functionality
-          STATIC
-          } > release-notes.md
-          echo "--- release-notes.md ---"
-          cat release-notes.md
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          prerelease: ${{ steps.channel.outputs.prerelease }}
-          name: libzlink ${{ needs.read-versions.outputs.libzlink_version }}
-          body_path: release-notes.md
-          files: |
-            artifacts/libzlink-windows-x64.zip
-            artifacts/libzlink-linux-x64.zip
-            artifacts/libzlink-linux-arm64.zip
-            artifacts/libzlink-macos-arm64.zip
-            artifacts/libzlink-windows-x64.tar.gz
-            artifacts/libzlink-linux-x64.tar.gz
-            artifacts/libzlink-linux-arm64.tar.gz
-            artifacts/libzlink-macos-arm64.tar.gz
-            artifacts/zlink-udp-client-ios-arm64.tar.gz
-            artifacts/zlink-udp-client-android-arm64.tar.gz
-            artifacts/checksums/checksums.txt
-            zlink-${{ needs.read-versions.outputs.libzlink_version }}-source.tar.gz
-            release-provenance.txt
-          draft: false
-
-  sync-recipes:
-    name: Sync vcpkg/Conan recipes
-    runs-on: ubuntu-24.04
-    needs:
-      - read-versions
-      - release
-    if: startsWith(github.ref, 'refs/tags/core/v')
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout main
-        uses: actions/checkout@v5
-        with:
-          ref: main
-          fetch-depth: 0
-
-      # release-check.sh --write reuses validate_cpp()'s own target table
-      # (scripts/dev/release-check.sh), so this can never drift from what
-      # `release-check.sh core <version>` checks.
-      - name: Write vcpkg port and Conan recipe metadata
-        run: |
-          bash scripts/dev/release-check.sh --write core "${{ needs.read-versions.outputs.libzlink_version }}"
-
-      # Repository settings do not let Actions open pull requests, and no App secret is kept for it
-      # (PM decision, 12-14). The job pushes the branch and leaves the PR to the release bot.
-      - name: Push the recipe branch for a PR to main
-        env:
-          VERSION: ${{ needs.read-versions.outputs.libzlink_version }}
-        run: |
-          set -euo pipefail
-          if git diff --quiet -- vcpkg/ports/zlink core/packaging/conan; then
-            echo "No recipe changes for core ${VERSION}; nothing to push."
-            exit 0
-          fi
-          branch="release-recipes/core-v${VERSION}"
-          title="release: core ${VERSION} 레시피 갱신"
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout -b "${branch}"
-          git add vcpkg/ports/zlink core/packaging/conan
-          git commit -m "${title}"
-          git push --force origin "HEAD:${branch}"
-          echo "Open ${branch} as a PR to main (recipe update for core/v${VERSION})." >> "${GITHUB_STEP_SUMMARY}"
