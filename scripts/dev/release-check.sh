@@ -319,32 +319,17 @@ def validate_nuget():
         "<PackageLicenseFile>LICENSE</PackageLicenseFile>",
         "<PackageProjectUrl>https://github.com/zlinksystems/zlink</PackageProjectUrl>",
     )
-    expected_names = {
-        "Systems.Zlink.Stream.Connector",
-        "Zlink.Framework.AspNetCore",
-        "Zlink.Framework.Codecs.MessagePack",
-        "Zlink.Framework.Codecs.Protobuf",
-        "Zlink.Framework.Contracts",
-        "Zlink.Framework.Locations.Redis",
-        "Zlink.Framework.Locations.Etcd",
-        "Zlink.Framework.Locations.Postgresql",
-        "Zlink.Framework.Locations.Postgresql.Admin",
-        "Zlink.Framework.Provider.Abstractions",
-        "Zlink.Framework",
-        "Zlink.HttpClient",
-    }
+    workflow = ".github/workflows/release-dotnet.yml"
+    packages = listed_names(workflow, r"^  DOTNET_PACKAGES: >-\n((?:    \S+\n)+)")
+    unpublished = listed_names(workflow, r"^  DOTNET_PACKAGES_UNPUBLISHED:(.*)$")
     projects = []
-    source_root = root / "framework/languages/dotnet/src"
-    if source_root.is_dir():
-        for path in sorted(source_root.glob("*/*.csproj")):
-            source = text(path.relative_to(root).as_posix())
-            if "<IsPackable>true</IsPackable>" in source:
-                projects.append((path, source))
-    actual_names = {path.parent.name for path, _source in projects}
-    if actual_names != expected_names:
-        missing = sorted(expected_names - actual_names)
-        extra = sorted(actual_names - expected_names)
-        error(f"framework NuGet 배포 목록 불일치: 누락={missing}, 추가={extra}")
+    dependencies = {}
+    for path in sorted((root / "framework/languages/dotnet/src").glob("*/*.csproj")):
+        source = text(path.relative_to(root).as_posix())
+        if "<IsPackable>true</IsPackable>" in source:
+            projects.append((path, source))
+            dependencies[path.parent.name] = set(re.findall(r'<ProjectReference Include="\.\./([^/"]+)/', source))
+    check_published("NuGet", packages, unpublished, dependencies)
     network_sync = root / "plugins/network-sync/server/Server/Zlink.NetworkSync.Server.csproj"
     projects.append((network_sync, text(network_sync.relative_to(root).as_posix())))
     for path, source in projects:

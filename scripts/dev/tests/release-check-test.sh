@@ -178,7 +178,8 @@ EOF
 
     copy_manifests "$SOURCE_ROOT"/bindings/node/package.json \
         "$SOURCE_ROOT"/framework/languages/node/packages/*/package.json \
-        "$SOURCE_ROOT"/.github/workflows/framework-release.yml
+        "$SOURCE_ROOT"/.github/workflows/framework-release.yml \
+        "$SOURCE_ROOT"/.github/workflows/release-dotnet.yml
     printf '1.2.3\n' >"$TEST_ROOT/repo/framework/languages/unity/jspre.expected"
     cp "$TEST_ROOT/repo/framework/languages/unity/jspre.expected" \
         "$TEST_ROOT/repo/framework/languages/unity/jspre.actual"
@@ -386,6 +387,7 @@ published_list() {
 }
 node_list=.github/workflows/framework-release.yml
 java_list=framework/languages/java/scripts/upload-central-bundle.sh
+dotnet_list=.github/workflows/release-dotnet.yml
 published_list node "$node_list" 's/^    nestjs$/&\n    not-a-package/' "저장소에 없음: \\['not-a-package'\\]"
 published_list java "$java_list" 's/^  zlink-http-client$/&\n  zlink-not-a-module/' "저장소에 없음: \\['zlink-not-a-module'\\]"
 published_list node "$node_list" '/^    http-client$/d' "nestjs: 게시하지 않는 패키지에 의존함: \\['http-client'\\]"
@@ -395,6 +397,9 @@ published_list java "$java_list" 's/^artifact_ids=/renamed=/' '게시 목록을 
 published_list node "$node_list" '/^    nestjs$/d' "어느 게시 목록에도 없음: \\['nestjs'\\]"
 published_list java "$java_list" '/^  zlink-framework-testkit$/d' "어느 게시 목록에도 없음: \\['zlink-framework-testkit'\\]"
 published_list node "$node_list" 's/^(  NODE_PACKAGES_UNPUBLISHED:).*/\1 nestjs/' "모두 있음: \\['nestjs'\\]"
+published_list dotnet "$dotnet_list" '/^    Zlink\.Framework\.Contracts$/d' "Zlink\\.HttpClient: 게시하지 않는 패키지에 의존함: \\['Zlink\\.Framework\\.Contracts'\\]"
+published_list dotnet "$dotnet_list" 's/^(  DOTNET_PACKAGES_UNPUBLISHED:) \S+/\1/' "어느 게시 목록에도 없음: \\['Zlink\\.Framework\\.Locations\\.Postgresql'\\]"
+published_list dotnet "$dotnet_list" 's/^  DOTNET_PACKAGES: /  RENAMED: /' '게시 목록을 찾지 못함'
 assert_success '게시 목록을 되돌린 뒤의 검사 실패' release_check framework node 1.2.3
 pass '출시가 쓰는 두 목록을 읽고, 없는 이름, 잊은 패키지, 게시하지 않는 패키지에 기대는 패키지를 거부한다'
 

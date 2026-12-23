@@ -32,6 +32,22 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # The projects in framework/languages/dotnet/src that a framework release publishes.
+  # release-check.sh reads both lists and fails for a packable project that is in neither, so a
+  # new one cannot be forgotten.
+  DOTNET_PACKAGES: >-
+    Systems.Zlink.Stream.Connector
+    Zlink.Framework
+    Zlink.Framework.AspNetCore
+    Zlink.Framework.Codecs.MessagePack
+    Zlink.Framework.Codecs.Protobuf
+    Zlink.Framework.Contracts
+    Zlink.Framework.Locations.Etcd
+    Zlink.Framework.Locations.Redis
+    Zlink.Framework.Provider.Abstractions
+    Zlink.HttpClient
+  # Built and tested, but not published.
+  DOTNET_PACKAGES_UNPUBLISHED: Zlink.Framework.Locations.Postgresql Zlink.Framework.Locations.Postgresql.Admin
 
 jobs:
   resolve-dotnet-binding:
@@ -401,7 +417,7 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      # Every packable framework project is published together: the public
+      # Every project in DOTNET_PACKAGES is published together: the public
       # packages (Zlink.HttpClient, Zlink.Framework.AspNetCore,
       # Systems.Zlink.Stream.Connector) depend on Zlink.Framework and
       # Zlink.Framework.Contracts, so a partial push would leave consumers
@@ -443,11 +459,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist/framework-dotnet
-          for project in framework/languages/dotnet/src/*/*.csproj; do
-            if grep -q '<IsPackable>true</IsPackable>' "${project}"; then
-              dotnet pack "${project}" -c Release \
-                -p:PackageOutputPath="${GITHUB_WORKSPACE}/dist/framework-dotnet"
-            fi
+          for name in ${DOTNET_PACKAGES}; do
+            dotnet pack "framework/languages/dotnet/src/${name}/${name}.csproj" -c Release \
+              -p:PackageOutputPath="${GITHUB_WORKSPACE}/dist/framework-dotnet"
           done
           ls dist/framework-dotnet
           for package in dist/framework-dotnet/*.nupkg; do
