@@ -42,6 +42,7 @@ import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkStreamError;
 
 import java.time.Duration;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -313,13 +314,16 @@ final class NodesAndServicesTest {
             ActorRef actor = ((ZLinkActorCreateResult.Created) result).actor();
 
             assertEquals("player-1", actor.actorId());
-            assertTrue(
+            ZLinkActorCreateResult reused =
                     runtime.actorManager()
-                                    .getOrCreate("player-1", "player")
-                                    .submit()
-                                    .toCompletableFuture()
-                                    .join()
-                            instanceof ZLinkActorCreateResult.Existing);
+                            .getOrCreate("player-1", "player")
+                            .submit()
+                            .toCompletableFuture()
+                            .join();
+            assertEquals(new ZLinkActorCreateResult.Existing(actor), reused);
+            assertEquals(
+                    Optional.of(actor),
+                    runtime.actorManager().find("player-1").toCompletableFuture().join());
         }
     }
 

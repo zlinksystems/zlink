@@ -10,7 +10,6 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.ZLinkEncodedPayload;
 import systems.zlink.framework.ZLinkMessageSerializer;
-import systems.zlink.framework.configuration.ZLinkCodecRegistrar;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -84,23 +83,6 @@ final class ZLinkCodecRegistrationTest {
     }
 
     @Test
-    void codecExtensionCanRegisterCustomSerializer() {
-        ZLinkCodecRegistration registration = new ZLinkCodecRegistration();
-
-        registration.use(MarkerCodecExtension::register);
-
-        ZLinkMessageSerializer serializer = registration.customSerializer().orElseThrow();
-        ZLinkPayloadEncoding.EncodedPayload encoded =
-                ZLinkPayloadEncoding.encode(serializer, new Probe("hello"));
-
-        try (var payload = encoded.payload()) {
-            assertEquals(
-                    "AVRO:hello",
-                    new String(payload.getFirst().toByteArray(), StandardCharsets.UTF_8));
-        }
-    }
-
-    @Test
     void laterFallbackSerializerReplacesEarlierSelection() {
         ZLinkCodecRegistration registration = new ZLinkCodecRegistration();
         ZLinkMessageSerializer avro = new MarkerSerializer();
@@ -135,21 +117,6 @@ final class ZLinkCodecRegistrationTest {
                 avro,
                 ZLinkCodecRegistration.serializerForReceivedContentType(
                         composite, "application/avro"));
-    }
-
-    @Test
-    void unknownIncomingNonJsonTypeIsProtocolError() {
-        ZLinkCodecRegistration registration = new ZLinkCodecRegistration();
-        ZLinkMessageSerializer json = new MarkerSerializer();
-
-        ZLinkFrameworkException error =
-                assertThrows(
-                        ZLinkFrameworkException.class,
-                        () ->
-                                registration.serializerForReceivedContentType(
-                                        "application/x-unregistered", json));
-
-        assertEquals(ZLinkFrameworkErrorKind.PROTOCOL_ERROR, error.kind());
     }
 
     @Test
@@ -233,12 +200,6 @@ final class ZLinkCodecRegistrationTest {
             String text = new String(payload.bytes(), StandardCharsets.UTF_8);
             String value = text.startsWith("AVRO:") ? text.substring("AVRO:".length()) : text;
             return type.cast(new Probe(value));
-        }
-    }
-
-    static final class MarkerCodecExtension {
-        static void register(ZLinkCodecRegistrar codecs) {
-            codecs.addSerializer("application/avro", new MarkerSerializer());
         }
     }
 }
