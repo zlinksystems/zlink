@@ -903,8 +903,8 @@ int bind_registration_contract_vectors ()
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
-    std::ifstream input (zlink::framework::test::repository_root ()
-                         / "framework/runtime/protocol/fixtures/bind-registration-v1.json");
+    std::ifstream input (
+      zlink::framework::test::runtime_fixture ("protocol/fixtures/bind-registration-v1.json"));
     nlohmann::json fixture;
     input >> fixture;
     const auto number = [] (const nlohmann::json &value, const char *key) {

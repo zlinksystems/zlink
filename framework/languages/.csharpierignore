@@ -1,0 +1,23 @@
+# CSharpier formats XML project files too. Those are owned by sync-version.py and MSBuild
+# conventions, so only C# sources are formatted here.
+*.csproj
+*.props
+*.targets
+*.slnx
+*.config
+
+# The same names as source_excludes in scripts/format/format.sh.
+generated/
+obj/
+bin/
+build*/
+dist/
+node_modules/
+.gradle/
+*.g.cs
+*.generated.*
+*_generated.*
+*.pb.*
+*_pb.*
+*.msgpack.*
+*_msgpack.*

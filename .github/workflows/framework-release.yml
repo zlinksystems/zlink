@@ -915,7 +915,7 @@ jobs:
     permissions:
       contents: read
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix: ${{ fromJSON(needs.resolve.outputs.cpp_platforms) }}
     steps:
       - uses: actions/checkout@v5

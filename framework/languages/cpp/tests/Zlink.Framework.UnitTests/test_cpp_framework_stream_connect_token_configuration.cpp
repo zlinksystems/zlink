@@ -6,6 +6,7 @@
 #include "runtime_failure_fixture.hpp"
 #include "runtime/diagnostics/listener_status_registry.hpp"
 #include "runtime/streams/stream_host_service.hpp"
+#include "../support/cpp_source_root.hpp"
 #include <zlink/framework.hpp>
 #include <zlink/stream_connector.hpp>
 
@@ -79,8 +80,8 @@ class host_fixture_t
         if (websocket_peer)
             framework.add_stream_node (websocket_node_name)
               .bind ("wss://127.0.0.1:0")
-              .set_tls_server (ZLINK_FRAMEWORK_STREAM_TEST_CERT, ZLINK_FRAMEWORK_STREAM_TEST_KEY,
-                               false)
+              .set_tls_server (zlink::framework::test::tls_certificate_file (),
+                               zlink::framework::test::tls_private_key_file (), false)
               .set_connect_token_verification (verification)
               .set_authentication_packet_name (auth_packet)
               .register_session (websocket_session_name);
@@ -94,8 +95,8 @@ class host_fixture_t
         if (authentication_name)
             node.set_authentication_packet_name (auth_packet);
         if (tls)
-            node.set_tls_server (ZLINK_FRAMEWORK_STREAM_TEST_CERT, ZLINK_FRAMEWORK_STREAM_TEST_KEY,
-                                 false);
+            node.set_tls_server (zlink::framework::test::tls_certificate_file (),
+                                 zlink::framework::test::tls_private_key_file (), false);
         framework.apply ();
         detail::bind_stream_serializers (builder, _serializers);
         return detail::stream_runtime_t::from (builder);

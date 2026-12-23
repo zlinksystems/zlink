@@ -568,11 +568,19 @@ internal sealed class ZLinkClientServerDispatcher(
         Type? bodyType
     )
     {
-        _ = router;
         replyGate.TryInvoke(
             static state =>
             {
-                var (received, requestHeader, replyHeader, body, bodyType, codecs) = state;
+                var (
+                    replyGate,
+                    router,
+                    received,
+                    requestHeader,
+                    replyHeader,
+                    body,
+                    bodyType,
+                    codecs
+                ) = state;
                 if (received.ReplyToken is null)
                     return;
 
@@ -584,7 +592,8 @@ internal sealed class ZLinkClientServerDispatcher(
                 );
                 try
                 {
-                    received.Reply().Message(reply).Submit();
+                    if (replyGate.TryLimitSubmitWait(router))
+                        received.Reply().Message(reply).Submit();
                 }
                 catch (ZlinkSubmitException error) when (error.IsMessageTooLarge)
                 {
@@ -606,7 +615,8 @@ internal sealed class ZLinkClientServerDispatcher(
                     );
                     try
                     {
-                        received.Reply().Message(rejected).Submit();
+                        if (replyGate.TryLimitSubmitWait(router))
+                            received.Reply().Message(rejected).Submit();
                     }
                     catch (ZlinkSubmitException)
                     {
@@ -622,7 +632,7 @@ internal sealed class ZLinkClientServerDispatcher(
                     reply.Dispose();
                 }
             },
-            (received, requestHeader, replyHeader, body, bodyType, codecs)
+            (replyGate, router, received, requestHeader, replyHeader, body, bodyType, codecs)
         );
     }
 }

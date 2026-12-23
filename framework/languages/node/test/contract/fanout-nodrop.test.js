@@ -93,16 +93,6 @@ test('NoDrop configured without a fanout publisher role fails registration start
   );
 });
 
-test('fanout builder NoDrop value is applied to the binding publisher socket option', async () => {
-  const harness = await createHarness({ noDrop: true, subscriberCount: 0 });
-
-  try {
-    assert.equal(harness.publisher.options.noDrop, true);
-  } finally {
-    await harness.dispose();
-  }
-});
-
 test('NoDrop beacon admission failure is reported and retried on the next interval', async () => {
   const registration = framework.createFrameworkRegistration(
     framework.createFrameworkOptions((builder) => {

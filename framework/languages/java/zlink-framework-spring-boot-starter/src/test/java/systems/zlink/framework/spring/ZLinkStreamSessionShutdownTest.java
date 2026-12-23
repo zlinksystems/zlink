@@ -45,15 +45,19 @@ import java.util.concurrent.TimeoutException;
 final class ZLinkStreamSessionShutdownTest {
     private static final Duration DEADLINE = Duration.ofSeconds(2);
 
+    // The first WebSocket of a JVM also sets up the JDK HTTP client and TLS.
+    private static final Duration CONNECT_LIMIT = Duration.ofSeconds(10);
+
     @Test
     void deadlineStopsHostWhileConnectedCallbackIsPending() throws Exception {
+        var deadline = Duration.ofMillis(500);
         try (var fixture = new Fixture(false)) {
             fixture.pauseConnectorReceive();
             var lateSend = fixture.session.client().send(new ProbePacket("late"));
-            var shutdown = fixture.host.shutdown(DEADLINE).toCompletableFuture();
+            var shutdown = fixture.host.shutdown(deadline).toCompletableFuture();
             ZLinkFrameworkTerminationResult result;
             try {
-                result = shutdown.get(DEADLINE.toMillis() + 500, TimeUnit.MILLISECONDS);
+                result = shutdown.get(deadline.toMillis() + 500, TimeUnit.MILLISECONDS);
             } catch (TimeoutException failure) {
                 throw new AssertionError("Shutdown still pending after the host deadline", failure);
             }
@@ -218,7 +222,7 @@ final class ZLinkStreamSessionShutdownTest {
                                         ZLinkStreamDispatchMode.IMMEDIATE,
                                         DEADLINE,
                                         1,
-                                        DEADLINE,
+                                        CONNECT_LIMIT,
                                         false,
                                         DEADLINE,
                                         DEADLINE,

@@ -599,7 +599,8 @@ case "$platform" in
 esac
 
 # The Framework configs' consumer dependencies are exactly zlink, zlink_cpp,
-# Threads, nlohmann_json, Protobuf and the OpenTelemetry API (plus each other).
+# zlink_udp_issuer, Threads, nlohmann_json, Protobuf and the OpenTelemetry API (plus each
+# other). The framework library loads the issuer, which is our own.
 # Protobuf is public because the built-in codec takes the application's generated
 # messages (common/spec/server/languages/cpp/interfaces/01-common-runtime: the installed
 # package exports it). A new entry needs such a clause. No other third-party library the
@@ -609,7 +610,7 @@ for config in "$prefix"/lib/cmake/zlink_framework*/*Config.cmake \
     "$prefix"/lib/cmake/zlink_stream_connector_cpp/*Config.cmake; do
   while IFS= read -r dependency; do
     case "$dependency" in
-      zlink|zlink_cpp|Threads|nlohmann_json|Protobuf|opentelemetry-cpp|zlink_framework_cpp|zlink_http_client_cpp|zlink_stream_connector_cpp) ;;
+      zlink|zlink_cpp|zlink_udp_issuer|Threads|nlohmann_json|Protobuf|opentelemetry-cpp|zlink_framework_cpp|zlink_http_client_cpp|zlink_stream_connector_cpp) ;;
       *) echo "unexpected consumer dependency $dependency in $(basename "$config")" >&2; exit 1 ;;
     esac
   done < <(sed -n 's/^[[:space:]]*find_dependency(\([^ )]*\).*/\1/p' "$config")
@@ -628,6 +629,16 @@ while IFS= read -r target; do
     exit 1
   }
 done < <(grep -Eoh 'opentelemetry-cpp::[[:alnum:]_.:+-]+' "$prefix"/lib/cmake/zlink_*/*Targets*.cmake)
+
+# CMake reports an undefined target in a link interface, but silently drops one that a shared
+# library only loads at run time. Its DLL is then missing beside the consumer's program.
+while IFS= read -r target; do
+  grep -qhF "add_library($target " "$prefix"/lib/cmake/*/*Targets.cmake || {
+    echo "the package names $target as a run-time dependency and does not define it" >&2
+    exit 1
+  }
+done < <(sed -n 's/.*IMPORTED_LINK_DEPENDENT_LIBRARIES[A-Z_]* "\([^"]*\)".*/\1/p' \
+  "$prefix"/lib/cmake/*/*Targets*.cmake | tr ';' '\n' | sort -u)
 
 # Exercise consumer-instantiated JSON headers against each installed shared engine.
 # The consumer keeps default visibility so TLS ownership is tested across the DSO.
@@ -658,38 +669,50 @@ if [[ -n "${issuer_file:-}" ]]; then
     exit 1
   }
 fi
+# Build and run the quickstart against the unpacked archive, as a consumer does. The archive's own
+# paths reach 171 characters and MSVC opens at most 259, so it is unpacked near the top.
+archive_verify_dir="$(mktemp -d "$output_dir/.XXXXXX")"
+quickstart_pids=()
+end_quickstart() {
+  ((${#quickstart_pids[@]})) || return 0
+  kill "${quickstart_pids[@]}" 2>/dev/null || true
+  wait "${quickstart_pids[@]}" 2>/dev/null || true
+  quickstart_pids=()
+}
+trap 'end_quickstart; rm -rf "$work_dir" "$archive_verify_dir" || true' EXIT
+archive_prefix="$archive_verify_dir/$(basename "$prefix")"
+quickstart_build="$work_dir/quickstart-build"
+"$tar_command" -xzf "$archive" -C "$archive_verify_dir"
 if [[ "$platform" == macos-arm64 ]]; then
-  archive_verify_dir="$work_dir/archive-verify"
-  archive_prefix="$archive_verify_dir/$(basename "$prefix")"
-  quickstart_build="$work_dir/quickstart-build"
-  mkdir -p "$archive_verify_dir"
-  "$tar_command" -xzf "$archive" -C "$archive_verify_dir"
   while IFS= read -r binary; do
     codesign --verify --deep --strict "$binary"
   done < <(find "$archive_prefix/lib" -maxdepth 1 -type f -name '*.dylib' -print)
-  cmake -S "$source_dir/quickstart" -B "$quickstart_build" -G Ninja \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_CXX_COMPILER="$cxx_compiler" \
-    -DCMAKE_PREFIX_PATH="$archive_prefix" \
-    -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$archive_prefix/lib"
-  cmake --build "$quickstart_build" --parallel "$build_jobs"
-  "$archive_prefix/lib/quickstart_server" >"$work_dir/quickstart-server.log" 2>&1 &
-  quickstart_server_pid=$!
-  "$archive_prefix/lib/quickstart_client" >"$work_dir/quickstart-client.log" 2>&1 &
-  quickstart_client_pid=$!
-  quickstart_answer=""
-  for _ in $(seq 1 60); do
-    quickstart_answer="$(curl -sf http://127.0.0.1:5083/hello/world || true)"
-    [[ "$quickstart_answer" == *'"hello, world"'* ]] && break
-    sleep 1
-  done
-  kill "$quickstart_client_pid" "$quickstart_server_pid" 2>/dev/null || true
-  wait "$quickstart_client_pid" "$quickstart_server_pid" 2>/dev/null || true
-  if [[ "$quickstart_answer" != *'"hello, world"'* ]]; then
-    cat "$work_dir/quickstart-server.log" "$work_dir/quickstart-client.log" >&2
-    echo "quickstart failed against the unpacked macOS archive" >&2
-    exit 1
+fi
+cmake -S "$source_dir/quickstart" -B "$quickstart_build" -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER="$cxx_compiler" \
+  -DCMAKE_PREFIX_PATH="$archive_prefix" \
+  -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$archive_prefix/lib"
+cmake --build "$quickstart_build" --parallel "$build_jobs"
+"$archive_prefix/lib/quickstart_server" >"$work_dir/quickstart-server.log" 2>&1 &
+quickstart_pids+=($!)
+"$archive_prefix/lib/quickstart_client" >"$work_dir/quickstart-client.log" 2>&1 &
+quickstart_pids+=($!)
+quickstart_ok=0
+for _ in $(seq 1 60); do
+  # Another program on the port could answer too, so both processes must still be running.
+  if [[ "$(curl -sf --max-time 2 http://127.0.0.1:5083/hello/world || true)" == *'"hello, world"'* ]] &&
+    kill -0 "${quickstart_pids[0]}" && kill -0 "${quickstart_pids[1]}"; then
+    quickstart_ok=1
+    break
   fi
+  sleep 1
+done
+end_quickstart
+if ((!quickstart_ok)); then
+  cat "$work_dir/quickstart-server.log" "$work_dir/quickstart-client.log" >&2
+  echo "quickstart failed against the unpacked $platform archive" >&2
+  exit 1
 fi
 (
   cd "$output_dir"

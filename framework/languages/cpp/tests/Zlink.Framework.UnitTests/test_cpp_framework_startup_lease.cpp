@@ -340,6 +340,8 @@ TEST (ZLinkFrameworkStartupLease, PreparingUntilServingDescriptorIsStored)
     store->reject_fanout.store (true);
     auto app = app_t::create ();
     configure (app, store);
+    app.add_zlink_framework ().configure_locations ().owner_lease_renew_timeout =
+      std::chrono::milliseconds (500);
     app.add_zlink_framework ()
       .add_fanout_channel ("startup-fanout")
       .enable_publisher (0)
@@ -406,6 +408,8 @@ TEST (ZLinkFrameworkStartupLease, HostWithoutMeshAlsoWaitsForLeaseRecovery)
     auto store = std::make_shared<held_lease_repository_t> (held_lease_repository_t::mode_t::held);
     auto app = app_t::create ();
     configure (app, store, false);
+    app.add_zlink_framework ().configure_locations ().owner_lease_renew_timeout =
+      std::chrono::milliseconds (500);
     auto probe = std::make_unique<runtime_probe_t> ();
     auto runtime_future = probe->framework_runtime.get_future ();
     app.add_hosted_service (std::move (probe));

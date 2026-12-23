@@ -5,6 +5,7 @@
 #include "runtime/dispatch/host_capacity_runtime.hpp"
 #include <array>
 #include <limits>
+#include "../support/cpp_source_root.hpp"
 #include "../support/execution_cases.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/dispatch/receive_batch_budget.hpp"
@@ -34,21 +35,14 @@
 
 using zlink::framework::test::scope_exit_t;
 
-#ifndef ZLINK_SERIAL_EXECUTION_CONFORMANCE_PATH
-#error "serial execution conformance fixture path is required"
-#endif
-
-#ifndef ZLINK_RUNTIME_OBSERVATION_CONFORMANCE_PATH
-#error "runtime observation conformance fixture path is required"
-#endif
-
 namespace zlink::framework::test::execution
 {
 
 const nlohmann::json &serial_execution_fixture ()
 {
     static const auto fixture = [] {
-        std::ifstream input (ZLINK_SERIAL_EXECUTION_CONFORMANCE_PATH);
+        std::ifstream input (
+          zlink::framework::test::runtime_fixture ("conformance/serial-execution-v1.json"));
         if (!input)
             throw std::runtime_error ("serial execution conformance fixture could not be opened");
         return nlohmann::json::parse (input);
@@ -59,7 +53,8 @@ const nlohmann::json &serial_execution_fixture ()
 const nlohmann::json &runtime_observation_fixture ()
 {
     static const auto fixture = [] {
-        std::ifstream input (ZLINK_RUNTIME_OBSERVATION_CONFORMANCE_PATH);
+        std::ifstream input (
+          zlink::framework::test::runtime_fixture ("conformance/runtime-observation-v1.json"));
         if (!input)
             throw std::runtime_error (
               "runtime observation conformance fixture could not be opened");

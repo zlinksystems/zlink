@@ -1322,10 +1322,8 @@ class held_actor_authority_store_t final : public fw::location_store_t
 
 TEST (ActorRequestLookupDeadline, DeadlineIncludesPendingAuthorityReadAndPreventsLateSubmit)
 {
-    const auto root = zlink::framework::test::repository_root ();
-    const auto relative =
-      std::filesystem::path ("framework/runtime/conformance/actor-request-lookup-deadline-v1.json");
-    std::ifstream input (root / relative);
+    std::ifstream input (zlink::framework::test::runtime_fixture (
+      "conformance/actor-request-lookup-deadline-v1.json"));
     const auto fixture = nlohmann::json::parse (input);
     held_actor_authority_store_t opaque;
     rt::provider_location_repository_t repository (opaque);
