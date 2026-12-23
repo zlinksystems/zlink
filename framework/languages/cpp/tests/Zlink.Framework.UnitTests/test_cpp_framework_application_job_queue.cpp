@@ -19,6 +19,7 @@
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "../support/scope_exit.hpp"
 #include "../support/manual_internal_scheduler.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/execution/serial_application_record.hpp"
 
@@ -41,33 +42,6 @@
 #include <typeinfo>
 #include <utility>
 #include <vector>
-
-namespace zlink::framework::runtime::host
-{
-struct public_host_runtime_test_access_t
-{
-    static void close_completion_lane (public_host_runtime_t &host)
-    {
-        host._local_dispatch_completion_lane.close ();
-    }
-
-    static void admit_local (public_host_runtime_t &host,
-                             local_application_dispatch_t dispatch,
-                             std::shared_ptr<task_completion_source_t<void>> admitted = {})
-    {
-        host.admit_local_application (std::move (dispatch), {}, std::move (admitted));
-    }
-
-    static task_t<std::size_t> dispatch_claim (public_host_runtime_t &host,
-                                               std::shared_ptr<mesh::service_mailbox_claim_t> claim)
-    {
-        return host.dispatch_application_claim (
-          std::move (claim), [] (const auto &, const auto &record, auto, auto permit) {
-              handler_entry_t terminal (record.before_application_handler, std::move (permit));
-          });
-    }
-};
-} // namespace zlink::framework::runtime::host
 
 namespace
 {

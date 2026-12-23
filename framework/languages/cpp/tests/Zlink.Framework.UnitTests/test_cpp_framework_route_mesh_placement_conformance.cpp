@@ -14,6 +14,10 @@
 #include "../support/cpp_source_root.hpp"
 #include "../support/location_reclaim_clock.hpp"
 #include "../support/manual_deadlines.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
+#include "../support/state_lane_test_access.hpp"
+#include "../support/stateful_object_runtime_test_access.hpp"
+#include "../support/raw_mesh_node_owner_test_access.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
@@ -41,8 +45,6 @@
 #include <string>
 #include <thread>
 #include <latch>
-#include <map>
-#include <typeindex>
 #include <utility>
 #include <vector>
 
@@ -61,83 +63,6 @@ runtime::mesh_node_host_service_t *app_test_access_t::mesh_host (app_t &app)
     }
     return nullptr;
 }
-}
-
-namespace zlink::framework::runtime::host
-{
-struct public_host_runtime_test_access_t
-{
-    static void count_actor_create_requests (public_host_runtime_t &host,
-                                             std::shared_ptr<std::atomic<unsigned>> calls)
-    {
-        host._lifecycle_configuration_lane
-          .run_task ([&] {
-              host._actor_create_target =
-                [target = std::move (host._actor_create_target),
-                 calls = std::move (calls)] (const protocol::actor_create_header_t &request,
-                                             actor_create_operation_target_completion_t done) {
-                    ++*calls;
-                    target (request, std::move (done));
-                };
-          })
-          .result ()
-          .value ();
-    }
-};
-}
-
-namespace zlink::framework::runtime
-{
-struct state_lane_test_access_t
-{
-    static std::size_t pending (state_lane_t &lane)
-    {
-        std::lock_guard lock (lane._mailbox_mutex);
-        // Each lane submission site has one erased callable type. Maintenance
-        // submissions must not count toward the group of Actor operations.
-        std::map<std::type_index, std::size_t> groups;
-        std::size_t largest = 0;
-        for (const auto &item : lane._mailbox)
-            largest = std::max (largest, ++groups[std::type_index (item.work.target_type ())]);
-        return largest;
-    }
-};
-}
-
-namespace zlink::framework::runtime::stateful
-{
-struct stateful_object_runtime_test_access_t
-{
-    static runtime::state_lane_t &lane (stateful_object_runtime_t &objects)
-    {
-        return objects._lane;
-    }
-
-    static std::size_t reserved_actor_count_on_lane (stateful_object_runtime_t &objects)
-    {
-        std::size_t count = 0;
-        for (const auto &[key, object] : objects._objects) {
-            if (object.reference.kind == object_kind_t::actor
-                && object.reference.key.starts_with ("2610-actor-")
-                && object.state == object_state_t::creating
-                && objects._attempts.contains (object.attempt))
-                ++count;
-        }
-        return count;
-    }
-};
-}
-
-namespace zlink::framework::runtime::mesh
-{
-struct raw_mesh_node_owner_test_access_t
-{
-    static std::uint64_t next_reply_route_id (raw_mesh_node_owner_t &owner)
-    {
-        std::lock_guard lock (owner._lifecycle_mutex);
-        return owner._next_reply_route_id;
-    }
-};
 }
 
 namespace
@@ -1174,7 +1099,7 @@ bool actor_creation_releases_completion_workers (const nlohmann::json &lease)
     }
     const auto wait_pending = [&] {
         const auto deadline = std::chrono::steady_clock::now () + operation_timeout;
-        while (fw::runtime::state_lane_test_access_t::pending (lane) < workers) {
+        while (fw::runtime::state_lane_test_access_t::largest_pending_group (lane) < workers) {
             if (std::chrono::steady_clock::now () >= deadline)
                 return false;
             std::this_thread::yield ();

@@ -37,6 +37,10 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
         internal TaskCompletionSource Entered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        /// <summary>Whether the request a handler made left the client, once that is known.</summary>
+        internal TaskCompletionSource<bool> NestedSent { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         internal Task Released => _release.Task;
 
         internal void Release() => _release.TrySetResult();
@@ -60,16 +64,15 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
                 case "ask-own-host":
                     probe.Entered.TrySetResult();
                     await probe.Released.ConfigureAwait(false);
-                    var failure = await Record.ExceptionAsync(async () =>
-                        await services
-                            .GetRequiredService<IZLinkRouteClient>()
-                            .RequestToChannel(ChannelNameText, new WorkRequest("echo"))
-                            .Timeout(TimeSpan.FromSeconds(request.NestedTimeoutSeconds))
-                            .Async<WorkReply>()
-                    );
-                    return new WorkReply(
-                        (failure as ZLinkFrameworkException)?.Kind.ToString() ?? "answered"
-                    );
+                    var nested = services
+                        .GetRequiredService<IZLinkRouteClient>()
+                        .RequestToChannel(ChannelNameText, new WorkRequest("echo"))
+                        .Timeout(TimeSpan.FromSeconds(request.NestedTimeoutSeconds))
+                        .Async<WorkReply>();
+                    var sent = nested.Admitted.AsTask();
+                    await sent.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    probe.NestedSent.TrySetResult(sent.IsCompletedSuccessfully);
+                    return new WorkReply(await OutcomeAsync(nested.AsTask()));
                 case "fail":
                     throw new InvalidOperationException("handler failure");
                 default:
@@ -84,18 +87,18 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
     public async Task Shutdown_waits_for_the_reply_to_a_request_it_sent(bool sentLate)
     {
         await using var hosts = await Hosts.StartAsync(serverWeight: sentLate ? 0 : 100);
-        var request = hosts.RequestAsync("hold", LongDeadline);
+        var (request, sent) = hosts.Request("hold", LongDeadline);
         if (sentLate)
         {
             await WaitUntilAsync(() => hosts.Transport.DeadlineRegistrationCount == 1);
+            Assert.False(sent.IsCompleted);
             hosts.SetServerWeight(100);
         }
+        await sent.WaitAsync(Guard);
         await hosts.Probe.Entered.Task.WaitAsync(Guard);
 
         var shutdown = ShutDownAsync(hosts.Client, LongDeadline);
-        // A shutdown that ignores the request ends here and fails it. One that waits stays
-        // pending until the reply, however long this takes.
-        await Task.WhenAny(shutdown, Task.Delay(TimeSpan.FromSeconds(1)));
+        await GiveTimeToEndEarlyAsync(shutdown);
         hosts.Probe.Release();
 
         Assert.Equal("done", (await request.WaitAsync(Guard)).Value);
@@ -196,7 +199,10 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
         var pendingAtSubmit = false;
         await using var hosts = await Hosts.StartAsync(onRequest: () =>
         {
-            waitAtSubmit = transport!.WaitForSentRequestsAsync();
+            // The request that starts the hosts comes before the one under test.
+            if (transport is null)
+                return;
+            waitAtSubmit = transport.WaitForSentRequestsAsync();
             pendingAtSubmit = !waitAtSubmit.IsCompleted;
         });
         transport = hosts.Transport;
@@ -248,11 +254,12 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
         var loop = new ReceiveLoopHold();
         await using var hosts = await Hosts.StartInOneHostAsync(loop);
         loop.HoldNextRead();
-        var request = hosts.RequestAsync("echo", LongDeadline);
-        await loop.Held.WaitAsync(Guard);
+        var (request, sent) = hosts.Request("echo", LongDeadline);
+        await loop.WaitUntilHeldAsync(sent);
 
         var shutdown = ShutDownAsync(hosts.Client, LongDeadline);
         await WaitUntilAsync(() => hosts.ServerIdentity.IsDraining);
+        await GiveTimeToEndEarlyAsync(shutdown);
         loop.Release();
 
         Assert.Equal(ZLinkFrameworkErrorKind.Rejected, await FailureKindAsync(request));
@@ -280,7 +287,7 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
         {
             loop.HoldNextRead();
             hosts.Probe.Release();
-            await loop.Held.WaitAsync(Guard);
+            await loop.WaitUntilHeldAsync(hosts.Probe.NestedSent.Task);
             shutdown = ShutDownAsync(hosts.Client, LongDeadline);
             await WaitUntilAsync(() => hosts.ServerIdentity.IsDraining);
             loop.Release();
@@ -292,7 +299,13 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
             hosts.Probe.Release();
         }
 
-        Assert.Equal(nestedResult.ToString(), (await request.WaitAsync(Guard)).Value);
+        var outcome = await OutcomeAsync(request);
+        var sent = await hosts.Probe.NestedSent.Task.WaitAsync(Guard);
+        Assert.True(
+            outcome == nestedResult.ToString() && sent == sentBeforeShutdown,
+            $"The nested request ended with {outcome}; it was {(sent ? "sent" : "never sent")}, "
+                + $"and {hosts.Transport.DeadlineRegistrationCount} requests had to wait to be sent."
+        );
         Assert.Null(await shutdown.WaitAsync(Guard));
     }
 
@@ -303,45 +316,55 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
         await using var hosts = await Hosts.StartInOneHostAsync(loop);
         var jobs = hosts.ClientState.ApplicationJobQueue;
         loop.HoldNextRead();
-        var requests = Enumerable
+        var calls = Enumerable
             .Range(0, 3)
-            .Select(_ => hosts.RequestAsync("echo", LongDeadline))
+            .Select(_ => hosts.Request("echo", LongDeadline))
             .ToArray();
-        await loop.Held.WaitAsync(Guard);
-        Assert.Equal(0, hosts.Transport.DeadlineRegistrationCount);
+        await loop.WaitUntilHeldAsync(Task.WhenAll(calls.Select(static call => call.Sent)));
+        var requests = calls.Select(static call => call.Reply).ToArray();
 
         // Fill the queue, and stand in line for every permit the held loop will return.
         var taken = jobs.TryReserveBatch(int.MaxValue);
         var line = Enumerable
-            .Range(0, ZLinkReceiveBatchBudget.MaximumRecords)
+            .Range(0, (int)jobs.GetStatus().ReservedSupplyPermits - taken)
             .Select(_ =>
                 jobs.AcquireAsync(CancellationToken.None, ZLinkApplicationJobOrigin.Remote).AsTask()
             )
             .ToArray();
+        Assert.NotEmpty(line);
         var shutdown = ShutDownAsync(hosts.Client, LongDeadline);
         await WaitUntilAsync(() => hosts.ServerIdentity.IsDraining);
-        // The hold has to outlast the time budget of one read batch, which is 1 ms.
-        await Task.Delay(50);
+        // This also outlasts the time budget of the held read batch, which is 1 ms.
+        await GiveTimeToEndEarlyAsync(shutdown);
         loop.Release();
 
-        // The held read is over its time budget after one record.
-        Assert.Equal(ZLinkFrameworkErrorKind.Rejected, await FailureKindAsync(requests[0]));
-        Assert.All(requests[1..], static request => Assert.False(request.IsCompleted));
+        // Once the line has every permit, the loop has none left to read with. Over its time
+        // budget it read one request at most.
+        var permits = await Task.WhenAll(line).WaitAsync(Guard);
+        Assert.InRange(requests.Count(static request => !request.IsCompleted), 2, 3);
         Assert.False(shutdown.IsCompleted);
 
         jobs.ReleaseReserved(taken);
-        foreach (var permit in line)
-            (await permit.WaitAsync(Guard)).Dispose();
-        foreach (var request in requests[1..])
+        foreach (var permit in permits)
+            permit.Dispose();
+        foreach (var request in requests)
             Assert.Equal(ZLinkFrameworkErrorKind.Rejected, await FailureKindAsync(request));
         Assert.Null(await shutdown.WaitAsync(Guard));
     }
+
+    // A shutdown that ignores the request ends here and fails it. One that waits stays pending,
+    // however long this takes.
+    private static Task GiveTimeToEndEarlyAsync(Task shutdown) =>
+        Task.WhenAny(shutdown, Task.Delay(TimeSpan.FromSeconds(1)));
 
     private void Report(string label, long started, ZLinkDrainForceReason? reason) =>
         output.WriteLine(
             $"SHUTDOWN {label}: {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} ms, "
                 + $"reason {reason?.ToString() ?? "none"}"
         );
+
+    private static async Task<string> OutcomeAsync(Task<WorkReply> request) =>
+        (await FailureKindAsync(request))?.ToString() ?? (await request).Value;
 
     private static async Task<ZLinkFrameworkErrorKind?> FailureKindAsync(Task request) =>
         (
@@ -390,15 +413,28 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
     /// </summary>
     private sealed class ReceiveLoopHold : TimeProvider
     {
+        // The loop's own frame. The handlers it starts run below a lambda of the same method, whose
+        // frame has the method name but not after the type name.
+        private const string LoopFrame =
+            $"{nameof(ZLinkChannelReceiveLoop)}.{nameof(ZLinkChannelReceiveLoop.RunClientServerLoop)}(";
+
         private readonly TaskCompletionSource _held = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         private readonly ManualResetEventSlim _released = new(false);
         private int _armed;
 
-        internal Task Held => _held.Task;
-
         internal void HoldNextRead() => Volatile.Write(ref _armed, 1);
+
+        /// <summary>
+        /// Waits until the loop is held with <paramref name="sent"/> still unread. Being held alone
+        /// does not show that the request was sent.
+        /// </summary>
+        internal async Task WaitUntilHeldAsync(Task sent)
+        {
+            await sent.WaitAsync(Guard);
+            await _held.Task.WaitAsync(Guard);
+        }
 
         internal void Release()
         {
@@ -410,10 +446,7 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
         {
             if (
                 Volatile.Read(ref _armed) != 0
-                && Environment.StackTrace.Contains(
-                    nameof(ZLinkChannelReceiveLoop.RunClientServerLoop),
-                    StringComparison.Ordinal
-                )
+                && Environment.StackTrace.Contains(LoopFrame, StringComparison.Ordinal)
                 && Interlocked.Exchange(ref _armed, 0) != 0
             )
             {
@@ -494,6 +527,8 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
                 hosts.Transport.ReadyCount == 1
                 && hosts.Transport.SnapshotConnections().Single().Weight == serverWeight
             );
+            if (serverWeight != 0)
+                await hosts.WarmUpAsync();
             return hosts;
         }
 
@@ -512,6 +547,7 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
             var state = await StartRuntimeAsync(host);
             var hosts = new Hosts(host, host, probe, state, state, loop);
             await WaitUntilAsync(() => hosts.Transport.ReadyCount == 1);
+            await hosts.WarmUpAsync();
             return hosts;
         }
 
@@ -525,13 +561,29 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
             WorkRequest request,
             TimeSpan timeout,
             CancellationToken cancellationToken = default
-        ) =>
-            Client
+        ) => Request(request, timeout, cancellationToken).Reply;
+
+        internal (Task<WorkReply> Reply, Task Sent) Request(string step, TimeSpan timeout) =>
+            Request(new WorkRequest(step), timeout, CancellationToken.None);
+
+        private (Task<WorkReply> Reply, Task Sent) Request(
+            WorkRequest request,
+            TimeSpan timeout,
+            CancellationToken cancellationToken
+        )
+        {
+            var call = Client
                 .GetRequiredService<IZLinkRouteClient>()
                 .RequestToChannel(ChannelNameText, request)
                 .Timeout(timeout)
-                .Async<WorkReply>(cancellationToken)
-                .AsTask();
+                .Async<WorkReply>(cancellationToken);
+            return (call.AsTask(), call.Admitted.AsTask());
+        }
+
+        // Once one request was answered, the next one leaves at once instead of waiting for the
+        // connection to become writable.
+        private async Task WarmUpAsync() =>
+            await RequestAsync("echo", LongDeadline).WaitAsync(Guard);
 
         internal void SetServerWeight(int weight) =>
             _server

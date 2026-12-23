@@ -605,20 +605,19 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             entry
         );
 
-        _ = ObserveBackpressuredSubmissionAsync(
-            submission,
-            entry,
-            requestAdmission,
-            cancellationToken
-        );
-
-        // The request is out only once it is admitted. From then on it counts until the caller's
-        // own terminal: Core restarts the reply timeout at a late admission, so its reply can end
-        // after the request's deadline.
+        // The request is out only once it is admitted, and it is counted before the caller hears
+        // so. From then on it counts until the caller's own terminal: Core restarts the reply
+        // timeout at a late admission, so its reply can end after the request's deadline.
         await Task.WhenAny(submission.Admitted, completion).ConfigureAwait(false);
-        var sent = submission.Admitted.IsCompletedSuccessfully;
+        var sent = submission.Admitted.IsCompletedSuccessfully && entry.IsPending;
         if (sent)
+        {
             BeginSentRequest();
+            requestAdmission?.Complete();
+        }
+        // Started after the check above, so that until then only the caller's deadline,
+        // cancellation or shutdown can have ended the entry.
+        _ = ObserveBackpressuredSubmissionAsync(submission, entry, cancellationToken);
         try
         {
             return await completion.ConfigureAwait(false);
@@ -643,24 +642,9 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private async Task ObserveBackpressuredSubmissionAsync(
         RequestSubmission submission,
         ZLinkRequestDeadlineIndex.Entry entry,
-        ZLinkRequestAdmission? requestAdmission,
         CancellationToken cancellationToken
     )
     {
-        if (requestAdmission is not null)
-        {
-            try
-            {
-                await submission.Admitted.ConfigureAwait(false);
-                if (entry.IsPending)
-                    requestAdmission.Complete();
-            }
-            catch
-            {
-                // Failure will be observed via submission.Reply below.
-            }
-        }
-
         try
         {
             var reply = await submission.Reply.ConfigureAwait(false);

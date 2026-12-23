@@ -8,19 +8,12 @@
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime_failure_fixture.hpp"
+#include "../support/raw_mesh_node_owner_test_access.hpp"
 #include <cstdio>
 #include <array>
 #include <atomic>
 #include <optional>
 #include <thread>
-
-namespace zlink::framework::runtime::mesh
-{
-struct raw_mesh_node_owner_test_access_t
-{
-    static void close_registry (raw_mesh_node_owner_t &owner) { owner._operations->shutdown (); }
-};
-}
 
 namespace
 {

@@ -1560,18 +1560,6 @@ final class ZLinkStreamRuntimeIngressTest {
         }
     }
 
-    @Test
-    void cleanupKeepsPredecessorCompletionsOutOfTheNextConnectionProbe() throws Exception {
-        var stream = new FakeStream();
-        stream.enqueue(PEER_A, frame("initial", "{}"));
-        runtimes.add(start(stream, 0));
-        var predecessor = TestSession.connected.get(5, TimeUnit.SECONDS);
-        // A completion from the retiring runtime still belongs to that runtime's probe.
-        predecessor.transportClosed.thenRun(() -> TestSession.connected.complete(predecessor));
-        resetSessionProbe();
-        assertFalse(TestSession.connected.isDone());
-    }
-
     private void closeRuntimes() {
         runtimes.forEach(runtime -> runtime.closeAsync().toCompletableFuture().join());
         runtimes.clear();

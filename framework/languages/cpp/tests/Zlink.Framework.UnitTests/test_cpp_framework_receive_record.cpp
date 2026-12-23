@@ -6,6 +6,7 @@
 #include "runtime/protocol/service_record_codec.hpp"
 #include "../support/native_call_counter.hpp"
 #include "../support/allocation_counter.hpp"
+#include "../support/raw_mesh_node_owner_test_access.hpp"
 
 #include "service_wire_validator.generated.hpp"
 
@@ -34,14 +35,6 @@ namespace mesh = zlink::framework::runtime::mesh;
 namespace wire = zlink::framework::runtime::protocol;
 namespace backend = zlink::framework::detail::backend;
 using namespace std::chrono_literals;
-
-namespace zlink::framework::runtime::mesh
-{
-struct raw_mesh_node_owner_test_access_t
-{
-    static auto lease (raw_mesh_node_owner_t &node) { return node.lease_receive_port (); }
-};
-}
 
 namespace
 {

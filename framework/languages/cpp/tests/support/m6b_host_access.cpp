@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "m6b_host_access.hpp"
+#include "public_host_runtime_test_access.hpp"
 #include <memory>
 #include <utility>
 
