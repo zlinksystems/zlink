@@ -18,7 +18,6 @@
 #include "../support/raw_mesh_node_owner_test_access.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
 #include <zlink/Contracts/Core/context.hpp>
-#include <array>
 #include <atomic>
 #include <future>
 #include <filesystem>

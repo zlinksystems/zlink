@@ -29,7 +29,6 @@
 #include <functional>
 #include <future>
 #include <memory>
-#include <mutex>
 #include <thread>
 #include <tuple>
 #include <string>
