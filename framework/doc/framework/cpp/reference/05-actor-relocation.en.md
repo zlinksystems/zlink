@@ -112,7 +112,7 @@ returns `std::nullopt` if there is no current User Spot membership. `destroy` re
 the incarnation does not exist, completes with `invalid_operation` if the generation differs, and
 `unavailable` while a pre-commit seal is in progress.
 When an Entry Spot callback, handler, or timer destroys an Actor in that Entry Spot, or an Actor destroys itself in its
-own handler, `destroy` returns once the Actor is confirmed as being destroyed. Anywhere else, it returns when the
+own handler, `destroy` returns once the Actor is recorded as being destroyed. Anywhere else, it returns when the
 cleanup is done ([Actor model §6.8](../../common/spec/server/03-spot-actor/04-actor-model.en.md#68-termination-and-destroy)).
 
 **When to use.** Use this when you need to check current existence/membership, or explicitly

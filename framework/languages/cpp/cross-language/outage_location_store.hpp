@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "../tests/support/provider_location_repository_test_access.hpp"
 #include "location_store_observation.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
@@ -101,12 +102,12 @@ class outage_location_store_t final : public fw::location_store_t
         actor_key (runtime::actor_authority_key (actor_id)),
         target (target),
         mesh (std::move (mesh)),
-        node (std::move (node))
+        node (std::move (node)),
+        authority_store_key (
+          runtime::provider_location_repository_test_access_t::key_authority (actor_key.value))
     {
         cross_language::location_store_observation_t capture;
         runtime::provider_location_repository_t codecs (capture);
-        codecs.read_authority_core (actor_key).result ().value ();
-        authority_store_key = capture.observed_key;
         codecs
           .remove_mesh_node (
             fw::mesh_node_descriptor_key_t{this->mesh, zlink::routing_id_t::from (this->node)},
