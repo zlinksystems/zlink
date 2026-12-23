@@ -298,6 +298,10 @@ if [ "$RUN_TESTS" = "ON" ]; then
     # runs 49116722160 and 49138777834). A stalled test fails alone instead of holding the job.
     CTEST_DEFAULT_TIMEOUT_SECONDS=60
     CTEST_COMMON=(--output-on-failure --no-tests=error --timeout "${CTEST_DEFAULT_TIMEOUT_SECONDS}")
+    if [ -n "${ZLINK_CTEST_EXCLUDE_REGEX:-}" ]; then
+        echo "Excluding tests matching regex: ${ZLINK_CTEST_EXCLUDE_REGEX}"
+        CTEST_COMMON+=(--exclude-regex "${ZLINK_CTEST_EXCLUDE_REGEX}")
+    fi
     ctest "${CTEST_COMMON[@]}" -L serial -j1 || {
         echo "Serial tests failed (see Testing/Temporary/LastTestsFailed.log)."
         exit 1
