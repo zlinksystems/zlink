@@ -1922,7 +1922,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             if (application is null)
                 return false;
             item = application;
-            _applicationQueue.Remove(item, applicationPrevious);
+            UnlinkClaimedApplication(item, applicationPrevious);
             return true;
         }
         var lifecycleReady =
@@ -1948,10 +1948,19 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         }
 
         item = application!;
-        _applicationQueue.Remove(item, applicationPrevious);
+        UnlinkClaimedApplication(item, applicationPrevious);
         _consecutiveLifecycleTurns = 0;
         _lifecycleYieldDebt = false;
         return true;
+    }
+
+    // A shared consumer unlinks without the admission lock. It names the claimed record first, so
+    // a scan that no longer finds the record in the queue finds it here.
+    private void UnlinkClaimedApplication(ZLinkSerialWorkItem item, ZLinkSerialWorkItem? previous)
+    {
+        if (_sharedOwner is not null && item is { ReservationHeld: true, AcceptedState: not null })
+            Interlocked.Exchange(ref _active, item);
+        _applicationQueue.Remove(item, previous);
     }
 
     private bool HasRunnableLifecycle()
@@ -2031,6 +2040,27 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     {
         lock (_admissionGate)
             return HasPendingAcceptedStateUnderLock(predicate);
+    }
+
+    /// <summary>The accepted states of the records that have not ended, in FIFO order.</summary>
+    internal List<TState> SnapshotUnfinishedStates<TState>()
+        where TState : class
+    {
+        var states = new List<TState>();
+        lock (_admissionGate)
+        {
+            _ = HasPendingAcceptedStateUnderLock(state =>
+            {
+                if (state is TState accepted)
+                    states.Add(accepted);
+                return false;
+            });
+            // Pairs with UnlinkClaimedApplication: read the claim after the links.
+            Interlocked.MemoryBarrier();
+            if (_active?.AcceptedState is TState claimed && !states.Contains(claimed))
+                states.Insert(0, claimed);
+        }
+        return states;
     }
 
     // Spot messaging §7 step 3 under the admission lock: an accepted state

@@ -44,6 +44,7 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
                     state,
                     relocationSeal,
                     queueReservation,
+                    runtimeState.StartFrame,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -93,6 +94,7 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
                     state,
                     relocationSeal,
                     queueReservation,
+                    runtimeState.StartFrame,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -129,6 +131,7 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
         TState state,
         ZLinkSpotExecutionRelocationSeal? relocationSeal,
         ZLinkSpotRelocationActorQueueReservation? queueReservation,
+        Action start,
         CancellationToken cancellationToken
     ) =>
         // A validated replay reservation reaches this submitter only from
@@ -144,7 +147,7 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
                 state,
                 cancellationToken
             )
-        : serial.ExecuteActorAsync(actorId, dispatch, state, cancellationToken);
+        : serial.ExecuteActorAsync(actorId, dispatch, state, cancellationToken, start);
 
     private static async ValueTask DispatchAsync(
         ZLinkSpotActivation _,

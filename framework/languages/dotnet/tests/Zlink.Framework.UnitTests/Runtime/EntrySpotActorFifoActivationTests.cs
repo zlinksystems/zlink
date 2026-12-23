@@ -35,7 +35,7 @@ public sealed partial class EntrySpotActorDispatchTests
             var created = await runtime.GetOrCreateAsync<OwnedContextSpot>("owned-context-spot");
             var activation = GetSpotActivation(runtime, created.Spot.SpotId);
             state.JoinSpot(activation);
-            using var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
+            using var frames = ZLinkActorHandoffIngress.ReadFrames(
                 ZLinkApplicationJobOrigin.Remote,
                 runtime,
                 CreateActorRequestParts(
@@ -471,7 +471,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 new ZLinkEntrySpotActorInboundEndpoint(runtime),
                 "entry"
             );
-            var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
+            var frames = ZLinkActorHandoffIngress.ReadFrames(
                 ZLinkApplicationJobOrigin.Remote,
                 runtime,
                 CreateActorRequestParts(actorRef, packet, "owned", requestId: 0, flags: 0)
@@ -532,7 +532,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 "entry"
             );
             const string packet = "owned-missing-send";
-            var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
+            var frames = ZLinkActorHandoffIngress.ReadFrames(
                 ZLinkApplicationJobOrigin.Remote,
                 runtime,
                 CreateActorRequestParts(
