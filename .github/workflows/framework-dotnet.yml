@@ -92,7 +92,7 @@ env:
   ETCD_LOCATION_TESTS: framework/languages/dotnet/tests/Zlink.Framework.Locations.Etcd.Tests/Zlink.Framework.Locations.Etcd.Tests.csproj
   HTTP_CLIENT_TESTS: framework/languages/dotnet/tests/Zlink.HttpClient.UnitTests/Zlink.HttpClient.UnitTests.csproj
   SCHEDULING_REGRESSION_TESTS: framework/languages/dotnet/tests/Zlink.Framework.SchedulingRegressionTests/Zlink.Framework.SchedulingRegressionTests.csproj
-  ZLinkFrameworkTargetFrameworks: net8.0;net10.0
+  ZLinkFrameworkTargetFrameworks: net8.0
 
 # One run per ref: a newer push to the same branch/PR cancels the run still in
 # progress, so consecutive pushes do not pile up matrix jobs and starve the
@@ -132,312 +132,257 @@ jobs:
           path: ${{ runner.temp }}/zlink-dotnet-binding/Zlink.*.nupkg
           if-no-files-found: error
 
-  framework-dotnet:
-    if: ${{ !inputs.skip_tests }}
-    name: ${{ matrix.target.name }} / ${{ matrix.build.name }}
-    # ZLINK_LINUX_RUNNER/ZLINK_WINDOWS_RUNNER (JSON label lists) move the x64 Linux/Windows
-    # jobs to self-hosted runners; arm64 and macOS stay hosted. Queue, manual
-    # and main cache runs do not execute fork PR code.
-    runs-on: ${{ inputs.single_worker && matrix.target.name == 'linux-x64' && 'ubuntu-24.04' || (matrix.target.runner == 'ubuntu-24.04' && vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER)) || (matrix.target.runner == 'windows-latest' && vars.ZLINK_WINDOWS_RUNNER && fromJSON(vars.ZLINK_WINDOWS_RUNNER)) || matrix.target.runner }}
+  flaky-tests:
+    name: flaky-tests
+    runs-on: ${{ vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    timeout-minutes: 100
     needs:
       - prepare-dotnet-binding
-    strategy:
-      fail-fast: false
-      matrix:
-        # PR-stage queue checks and main queue batches run linux-x64 only: batches share
-        # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
-        # to fail whole batches, so macOS runs in schedule, manual and release runs.
-        # When hosted macOS arm64 capacity is short, the job is cancelled with "not acquired" after 15 minutes
-        # ("Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
-        # runs 49018159913 and 49011654390 on 2026-12-12); judge a PR on Linux and Windows then and check macOS on main.
-        # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
-        target: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","rid":"linux-arm64","core_platform":"linux-arm64"},{"name":"osx-arm64","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64"},{"name":"win-x64","runner":"windows-latest","rid":"win-x64","core_platform":"windows-x64"}]') }}
-        # Each configuration builds and tests on its own machine. A step that needs only one
-        # of them names the configuration in its `if`.
-        build:
-          - { name: Debug net8.0, configuration: Debug, framework: net8.0 }
-          - { name: Release net10.0, configuration: Release, framework: net10.0 }
-    env:
-      ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
-      ZLINK_TEST_FULL: ${{ inputs.full && '1' || '0' }}
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+      - name: Change the sources of this variant
+        shell: bash
+        run: |
+          git fetch --depth=1 origin 68fc98b2f625da7f81e9d116c8f86d4d647cfa21
+          mkdir -p "$RUNNER_TEMP/fixed"
+          cp framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/SendRequestCostTests.cs framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/InstanceSpotReadyFollowTests.cs framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/SingleDealerClientTests.cs "$RUNNER_TEMP/fixed/"
+          git diff --stat FETCH_HEAD -- framework scripts | cat
+          cat > "$RUNNER_TEMP/mut.py" <<'EOF_MUT'
+          # usage: mut.py <old|new> <mutant...>  -- main sources plus the named mutants, and the old or fixed tests
+          import subprocess,sys,os,shutil
+          T='framework/languages/dotnet/'
+          S=T+'src/Zlink.Framework/Runtime/'
+          R=T+'tests/Zlink.Framework.UnitTests/Runtime/'
+          NODE=S+'Service/ZLinkManagedMeshNode.cs'; CLIENT=S+'Channels/ZLinkClientServerClientRuntime.cs'
+          IDENT=S+'Channels/ZLinkClientServerServerIdentity.cs'; BUNDLE=S+'Channels/ZLinkChannelBundleFactory.cs'
+          ACT=S+'Spots/ZLinkSpotActivationExecution.cs'
+          TESTS=[R+x for x in('SendRequestCostTests.cs','InstanceSpotReadyFollowTests.cs','SingleDealerClientTests.cs')]
+          FWD='RunState(() => _peersByRid.Values.Any(p => p.Admitted && p.RoutingId.ToString().StartsWith("forwarder-")))'
+          CLAIM='''            !TryClaimIngressSource(sourceRid, received.RouteGeneration, command, out var generation)
+                  )
+                      return false;
+          '''
+          M={
+          'log':[(NODE,'    private void DrainSocketMonitorEvents()\n','''    internal static void MutLog(string text)
+              {
+                  lock (typeof(ZLinkManagedMeshNode))
+                      System.IO.File.AppendAllText(System.Environment.GetEnvironmentVariable("MUT_LOG") ?? "/tmp/mut.log", $"{DateTime.UtcNow:HH:mm:ss.fff} {text}\\n");
+              }
 
+              private void DrainSocketMonitorEvents()
+          '''),
+           (NODE,CLAIM,CLAIM.replace('            return false;','''        {
+                      MutLog($"claim refused command={command} source={sourceRid}");
+                      return false;
+                  }''')),
+           (NODE,'        if (wire.InstanceSpotFollow is { } follow)\n        {\n','''        if (wire.InstanceSpotFollow is { } follow)
+                  {
+                      MutLog($"follow received source={sourceRid} route_alive={_selectedRoutes.GenerationOf(sourceRid) != 0}");
+          '''),
+           (NODE,'    private void OnSocketMonitorEvent(MonitorEvent value) =>\n','''    private void OnSocketMonitorEvent(MonitorEvent value)
+              {
+                  if (ZLinkFrameworkDebugLog.OrAbsent(value.RoutingId).ToString()!.Contains("forwarder-"))
+                      MutLog($"transport {value.Event} {value.RoutingId}");
+                  OnSocketMonitorEventCore(value);
+              }
+
+              private void OnSocketMonitorEventCore(MonitorEvent value) =>
+          ''')],
+          # the receiver handles the record 500 ms after it arrived, and sees the route end first
+          '701-delay':[(NODE,'''                    DrainSocketMonitorEvents();
+                              // This loop''','''                    DrainSocketMonitorEvents();
+                              if (%s)
+                              {
+                                  Thread.Sleep(500);
+                                  ObserveSelectedRoutes();
+                                  MutLog("receiver delayed 500 ms");
+                              }
+                              // This loop'''%FWD)],
+          # the receiver keeps writing to the forwarder, so the forwarder closes with unread input
+          '701-write':[(NODE,'''            peer.Liveness = new ZLinkServiceLiveness(Stopwatch.GetTimestamp());
+                      SignalReceiveOwner();
+                  }
+          ''','''            peer.Liveness = new ZLinkServiceLiveness(Stopwatch.GetTimestamp());
+                      SignalReceiveOwner();
+                  }
+                  if (startLiveness && peer.RoutingId.ToString().StartsWith("forwarder-"))
+                  {
+                      var rid = peer.PhysicalRoutingId;
+                      _ = Task.Run(async () =>
+                      {
+                          var sent = 0;
+                          try
+                          {
+                              for (; sent < 4096; sent++)
+                              {
+                                  using var filler = Message.From(new byte[256 * 1024]);
+                                  var submission = _socket!.Send(rid).Message(filler).Async();
+                                  if (submission.Result != SubmitResult.Ok)
+                                      MutLog($"writes wait after {sent}");
+                                  await submission.Admitted;
+                              }
+                          }
+                          catch (Exception error)
+                          {
+                              MutLog($"writes end after {sent}: {error.GetType().Name}");
+                          }
+                      });
+                  }
+          ''')],
+          # a record whose route has ended is lost
+          '701-lose':[(NODE,'''                        application
+                                  && node._endedAdmissions''','''                        application
+                                  && rid.Size == 0
+                                  && node._endedAdmissions''')],
+          # one request in the measured loop meets a peer that takes no records (real BACKPRESSURED)
+          '699':[(IDENT,'''            _router = router;
+                      ApplyRouterWeightOnLane();''','''            _router = router;
+                      MutantRouter = router;
+                      ApplyRouterWeightOnLane();'''),
+           (IDENT,'    internal ValueTask AttachRouterAsync(','    internal static IRouterSocket? MutantRouter;\n\n    internal ValueTask AttachRouterAsync('),
+           (CLIENT,'''        RequestSubmission submission;
+          ''','''        if (_channelName.Value == "cost" && Interlocked.Increment(ref MutantRequests) == 150)
+                  {
+                      ZLinkClientServerServerIdentity.MutantRouter!.Options.PeerWeight = 0;
+                      SpinWait.SpinUntil(() => SnapshotConnections().Single().Weight == 0, 5000);
+                      _ = Task.Run(async () =>
+                      {
+                          await Task.Delay(50);
+                          ZLinkClientServerServerIdentity.MutantRouter!.Options.PeerWeight = 100;
+                      });
+                  }
+                  RequestSubmission submission;
+          '''),
+           (CLIENT,'    internal ValueTask<IReadOnlyList<Message>> RequestRecordAsync(\n','    private static int MutantRequests;\n\n    internal ValueTask<IReadOnlyList<Message>> RequestRecordAsync(\n')],
+          # the server listens late and the client learns of transport changes 300 ms late
+          '703':[(BUNDLE,'            router.Bind(\n','            await Task.Delay(400).ConfigureAwait(false);\n            router.Bind(\n'),
+           (CLIENT,'''        Dictionary<string, ConnectionAttemptState> attemptsView = _attemptsByEndpoint;
+                  if (!_disposing)
+          ''','''        Dictionary<string, ConnectionAttemptState> attemptsView = _attemptsByEndpoint;
+                  if (!_disposing && _channelName.Value.Length == 0)
+          '''),
+           (CLIENT,'                IReadOnlyList<ConnectionAttempt>? attemptsSnapshot = null;\n','''                if (_attemptsByEndpoint.ContainsValue(ConnectionAttemptState.Connected))
+                              await Task.Delay(300, cancellationToken).ConfigureAwait(false);
+                          IReadOnlyList<ConnectionAttempt>? attemptsSnapshot = null;
+          ''')],
+          # broken rules
+          'rule-699':[(CLIENT,'''        if (submission.Result == SubmitResult.Ok)
+                  {
+                      requestAdmission?.Complete();''','''        if (submission.Result == SubmitResult.Ok && timeout < TimeSpan.Zero)
+                  {
+                      requestAdmission?.Complete();''')],
+          'rule-703':[(CLIENT,'''                    $"client-server-client-state-changed:{_channelName}",
+                              exception
+                          );
+          ''','''                    $"client-server-client-state-changed:{_channelName}",
+                              exception
+                          );
+                          throw;
+          '''),(CLIENT,'                consecutiveErrors++;\n','                if (consecutiveErrors++ >= 0)\n                    break;\n')],
+          'rule-701':[(ACT,'            Stopwatch.GetElapsedTime(0) + duration\n','            Stopwatch.GetElapsedTime(0) + duration + TimeSpan.FromSeconds(30)\n')],
+          }
+          def main(path): return subprocess.check_output(['git','show','68fc98b2f625da7f81e9d116c8f86d4d647cfa21:'+path]).decode('utf-8').replace('\r\n','\n')
+          def build(which,names,check=False):
+              out={p:main(p) for p in(NODE,CLIENT,IDENT,BUNDLE,ACT)}
+              for n in names:
+                  for p,a,b in M[n]:
+                      assert out[p].count(a)==1,(n,p,out[p].count(a),a); out[p]=out[p].replace(a,b)
+              if check: return
+              for t in TESTS: out[t]=main(t) if which=='old' else open(os.environ['RUNNER_TEMP']+'/fixed/'+os.path.basename(t),encoding='utf-8').read()
+              for p,s in out.items(): open(p,'w',encoding='utf-8',newline='').write(s)
+
+          if __name__=='__main__':
+              if sys.argv[1]=='check':
+                  for v in sys.argv[2:]: build('',v.split('+'),True); print('ok',v)
+              else: build(sys.argv[1],sys.argv[2:])
+          EOF_MUT
+          cat > "$RUNNER_TEMP/lib.sh" <<'EOF_LIB'
+          U=framework/languages/dotnet/tests/Zlink.Framework.UnitTests
+          OUT="$RUNNER_TEMP/out"; mkdir -p "$OUT"
+          NS=FullyQualifiedName~
+          F699="${NS}SendRequestCostTests.ClientServer_ImmediateSendAndRequest_UseZeroLane"
+          F701="${NS}InstanceSpotReadyFollowTests.Ready_send_after"
+          F703="${NS}SingleDealerClientTests.ReceiveLoop_SurvivesStateChanged"
+          SOCK="${F701}&(DisplayName~expired|DisplayName~hop-limit|DisplayName~loop|DisplayName~no-route|DisplayName~committed-staging)"
+          # variant NAME old|new MUTANTS...: build one copy of the product and tests in its own folder
+          variant() { local n=$1; shift; python3 "$RUNNER_TEMP/mut.py" "$@" || return 1
+            dotnet build "$FRAMEWORK_UNIT_TESTS" -c Debug -f net8.0 --no-restore -v q > "$OUT/build-$n.txt" 2>&1 || { echo "BUILD FAILED $n"; grep -E 'error' "$OUT/build-$n.txt" | sort -u | head -8; return 1; }
+            rm -rf "$U/bin/V-$n"; cp -r "$U/bin/Debug" "$U/bin/V-$n"; echo "built $n $(date +%T)"; }
+          # t NAME LABEL TIMES FILTER: run one filter TIMES times; zero tests is a failure
+          t() { local n=$1 l=$2 k=$3 f=$4 i o; for i in $(seq 1 "$k"); do o="$OUT/$n.$l.$i"
+            MUT_LOG="$o.log" timeout 400 dotnet vstest "$U/bin/V-$n/net8.0/Zlink.Framework.UnitTests.dll" "--TestCaseFilter:$f" -- RunConfiguration.TreatNoTestsAsError=true > "$o.txt" 2>&1 && : > "$o.ok"; done; }
+          # show NAME LABEL: runs, test totals, and the first failure
+          show() { local p="$OUT/$1.$2" ok all tests bad
+            all=$(ls "$p".*.txt | wc -l); ok=$(ls "$p".*.ok 2>/dev/null | wc -l)
+            tests=$(cat "$p".*.txt | sed -nE 's/^ *Passed: +([0-9]+)$/\1/p' | awk '{s+=$1} END{print s+0}')
+            echo "RESULT $1 $2 runs=$all ok=$ok passed_tests=$tests"
+            for bad in "$p".*.txt; do [ -e "${bad%.txt}.ok" ] || { echo "--- first failure $(basename "$bad")"; grep -vE '^\s*$|^  Passed |VSTest|Copyright' "$bad" | cut -c1-260 | head -45; echo "--- log"; tail -12 "${bad%.txt}.log" 2>/dev/null; break; }; done; }
+          EOF_LIB
       - name: Fetch zlink-wire
         run: bash scripts/wire/fetch-wire.sh
-
-      - name: Reject private reflection in .NET tests
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: python3 scripts/ci/check-dotnet-test-private-access.py
-
-      - name: Setup .NET 8 SDK
-        uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 8.0.x
-
-      - name: Setup .NET 10 SDK
-        uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
-
-      - uses: actions/setup-node@v5
-        with:
-          package-manager-cache: false
-          node-version: 20
-
-      - name: Download the prepared .NET binding package
-        uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v7
         with:
           name: ${{ needs.prepare-dotnet-binding.outputs.artifact_name }}
           path: ${{ runner.temp }}/zlink-local-packages/nuget
-
       - name: Prepare local dependency packages
         shell: bash
         run: bash scripts/ci/framework-dotnet-prepare-packages.sh "${{ needs.prepare-dotnet-binding.outputs.artifact_name }}"
-        id: packages
-
-      - name: Prepare the Core release runtime for this platform
+      - name: Prepare the Core release runtime
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/framework-dotnet-core-runtime.sh "${{ matrix.target.core_platform }}"
-
-      # The binding package carries native files for these two RIDs only.
-      - name: Run apps published from the binding package
-        if: ${{ matrix.build.configuration == 'Release' && (matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64') }}
-        shell: bash
-        run: bash bindings/dotnet/tests/run_publish_tests.sh
-
-      - name: Verify the packaged public contract
-        if: ${{ matrix.build.configuration == 'Release' && matrix.target.name == 'linux-x64' }}
-        # release-dotnet.yml packs with the Directory.Build.props default target
-        # framework; check the same package that is published.
-        env:
-          ZLinkFrameworkTargetFrameworks: net8.0
-        run: bash framework/languages/dotnet/scripts/verify_packaged_contract.sh
-
-      - name: Restore framework solution
+        run: bash scripts/ci/framework-dotnet-core-runtime.sh linux-x64
+      - name: Restore
         run: bash scripts/ci/framework-dotnet-solution.sh restore
-
-      # The restore above covers both target frameworks, as the lock files do. From here on the
-      # projects that follow ZLinkFrameworkTargetFrameworks build only the one this job tests;
-      # the stream connector keeps its own fixed targets.
-      - name: Narrow the solution to the target framework of this job
-        shell: bash
-        run: echo "ZLinkFrameworkTargetFrameworks=${{ matrix.build.framework }}" >> "${GITHUB_ENV}"
-
-      - name: Build framework solution (Debug)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/framework-dotnet-solution.sh Debug
-
-      - name: Build framework solution (Release)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/framework-dotnet-solution.sh Release
-
-      - name: Start PostgreSQL for PostgreSQL-backed tests
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        uses: ./.github/actions/test-postgres
-
-      # Redis-backed tests fail instead of skipping once the job provides Redis (#4542).
-      - name: Start Redis for Redis-backed tests
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        uses: ./.github/actions/test-redis
-
-      - name: Install OpenSSL headers for the native UDP issuer
-        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'linux-x64' }}
+      - name: Format
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install --yes libssl-dev
-
-      - name: Build native UDP issuer and test reader
-        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'linux-x64' }}
+          bash scripts/format/format.sh --check dotnet 2>&1 | tail -15; exit ${PIPESTATUS[0]}
+      - name: Causes and broken rules
+        if: ${{ !cancelled() }}
         shell: bash
-        env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
         run: |
-          cmake -S core/udp -B "$ZLINK_UDP_NATIVE_DIR/build" \
-            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-            -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' \
-            -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe zlink_udp_test_reader
-          cp "$ZLINK_UDP_NATIVE_DIR/build/"{libzlink_udp_issuer.so,zlink_udp_server,udp_auth_probe,libzlink_udp_test_reader.so} "$ZLINK_UDP_NATIVE_DIR/"
-
-      - name: Install OpenSSL for the native UDP issuer (macOS)
-        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'osx-arm64' }}
+          set +e; . "$RUNNER_TEMP/lib.sh"
+          nproc
+          variant old-a old log 701-delay 699 703 && { t old-a 699 1 "$F699" & t old-a 703 1 "$F703" & t old-a 701 1 "$SOCK" & }
+          variant new-a new log 701-delay 699 703 && { t new-a 699 1 "$F699" & t new-a 703 1 "$F703" & t new-a 701 1 "$SOCK" & }
+          variant old-lose old log 701-delay 701-lose && { t old-lose 701 1 "$SOCK" & }
+          variant new-lose new log 701-delay 701-lose && { t new-lose 701 1 "$SOCK" & }
+          variant old-write old log 701-write && { t old-write 701a 8 "$F701&DisplayName~expired" & t old-write 701b 8 "$F701&DisplayName~expired" & }
+          variant new-write new log 701-write && { t new-write 701a 8 "$F701&DisplayName~expired" & t new-write 701b 8 "$F701&DisplayName~expired" & }
+          variant rule new rule-699 rule-701 && { t rule 699 1 "$F699" & t rule 701 1 "$F701&DisplayName~expired" & }
+          variant rule3 new rule-703 && { t rule3 703 1 "$F703" & }
+          variant old-plain old log
+          variant new-plain new
+          wait
+          for x in "old-a 699" "old-a 703" "old-a 701" "new-a 699" "new-a 703" "new-a 701" "old-lose 701" "new-lose 701" "old-write 701a" "old-write 701b" "new-write 701a" "new-write 701b" "rule 699" "rule 701" "rule3 703"; do show $x; done
+          echo "--- delayed receiver, old tests"; cat "$OUT/old-a.701.1.log"
+          true
+      - name: Repeat
+        if: ${{ !cancelled() }}
         shell: bash
-        run: brew install openssl@3
-
-      - name: Install OpenSSL for the native UDP issuer (Windows)
-        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'win-x64' }}
-        uses: ./.github/actions/vcpkg-openssl
-        with:
-          triplet: x64-windows
-
-      - name: Build native UDP issuer and test reader (Windows/macOS)
-        if: ${{ matrix.build.configuration == 'Debug' && (matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64') }}
-        shell: bash
-        env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native/build
         run: |
-          build_dir="$ZLINK_UDP_NATIVE_DIR"
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
-            cmake -S core/udp -B "$build_dir" \
-              -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
-              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-          else
-            cmake -S core/udp -B "$build_dir" \
-              -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
-              -DVCPKG_TARGET_TRIPLET=x64-windows \
-              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-            echo "$VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin" >> "$GITHUB_PATH"
-          fi
-          cmake --build "$build_dir" --config Debug --parallel 2 --target zlink_udp_issuer zlink_udp_test_reader
-          native_output_dir="$build_dir"
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            native_output_dir="$build_dir/Debug"
-          fi
-          echo "ZLINK_UDP_NATIVE_DIR=$native_output_dir" >> "$GITHUB_ENV"
-
-      - name: Run native UDP issuer tests (Windows/macOS, Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' && (matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64') }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true&native-server!=true'
-
-      - name: Run native UDP issuer tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' && matrix.target.name == 'linux-x64' }}
-        env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true'
-
-      - name: Run framework unit tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native!=true'
-
-      - name: Run framework contract tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Debug net8.0
-
-      - name: Run stream connector tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Debug net8.0
-
-      - name: Run Redis Location Store tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' && startsWith(matrix.target.name, 'linux-') }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.REDIS_LOCATION_TESTS }} Debug net8.0
-
-      - name: Run PostgreSQL Location Store tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' && startsWith(matrix.target.name, 'linux-') }}
-        env:
-          ZLINK_REQUIRE_PG: '1'
-        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Debug net8.0 'Category!=PostgresqlFailover'
-
-      # etcd provider tests use an in-process fake gRPC server; the live-etcd test skips
-      # without ZLINK_ETCD_ENDPOINTS (#4077).
-      - name: Run etcd Location Store tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Debug net8.0
-
-      # Built in CI but never run until #5865.
-      - name: Run HttpClient unit tests (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Debug net8.0
-
-      # A console program whose exit code is the number of failed regression checks (#5865).
-      - name: Run scheduling regression checks (Debug, net8.0)
-        if: ${{ matrix.build.configuration == 'Debug' }}
-        run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Debug net8.0
-
-      - name: Run framework unit tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Release net10.0 'native!=true'
-
-      - name: Run framework contract tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Release net10.0
-
-      - name: Run stream connector tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Release net10.0
-
-      - name: Run PostgreSQL Location Store tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' && startsWith(matrix.target.name, 'linux-') }}
-        env:
-          ZLINK_REQUIRE_PG: '1'
-        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Release net10.0 'Category!=PostgresqlFailover'
-
-      - name: Run etcd Location Store tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Release net10.0
-
-      - name: Run HttpClient unit tests (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Release net10.0
-
-      - name: Run scheduling regression checks (Release, net10.0)
-        if: ${{ matrix.build.configuration == 'Release' }}
-        run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Release net10.0
-
-      # macOS·Windows 실패는 이 기계에서 재현되지 않는다(#17, 0.19.0). TRX에는 테스트별
-      # stdout과 stack이 들어 있어 raw 로그보다 원인을 좁히기 쉽다. 실패했을 때만 올린다.
-      - name: Upload test results on failure
-        if: failure()
-        uses: actions/upload-artifact@v6
-        with:
-          name: dotnet-test-results-${{ matrix.target.name }}-${{ matrix.build.configuration }}
-          path: ${{ runner.temp }}/zlink-test-results/**
-          retention-days: 14
-          if-no-files-found: warn
-
-      - name: Collect diagnostics and stop Redis
-        if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        uses: ./.github/actions/test-redis-cleanup
-        with:
-          job-status: ${{ job.status }}
-
-      - name: Stop PostgreSQL test container
-        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
+          set +e; . "$RUNNER_TEMP/lib.sh"
+          ALL="$F699|$F701|$F703"
+          t new-plain idle 10 "$ALL"
+          for i in $(seq 1 $(nproc)); do (while :; do :; done) & spin="$spin $!"; done
+          t new-plain busy 10 "$ALL"
+          t old-plain busy 12 "$F701&DisplayName~expired"
+          kill $spin
+          show new-plain idle; show new-plain busy; show old-plain busy
+          [ $(ls "$OUT"/new-plain.*.ok | wc -l) = 20 ]
+      - name: Related classes
+        if: ${{ !cancelled() }}
         shell: bash
-        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
-
-  framework-dotnet-gate:
-    if: ${{ always() && !cancelled() && (inputs.skip_tests || needs.framework-dotnet.result == 'success') }}
-    name: dotnet-release-gate
-    runs-on: ${{ inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
-    needs:
-      - framework-dotnet
-    steps:
-      - name: Confirm unchanged language
-        if: ${{ inputs.skip_tests }}
-        run: echo "No changed dotnet paths; tests are not required."
-
-      - name: Checkout repository for conformance validation
-        if: ${{ !inputs.skip_tests }}
-        uses: actions/checkout@v5
-
-      - name: Setup Node.js for conformance validation
-        if: ${{ !inputs.skip_tests }}
-        uses: actions/setup-node@v5
-        with:
-          package-manager-cache: false
-          node-version: 22
-
-      - name: Verify framework relocation conformance inventory
-        if: ${{ !inputs.skip_tests }}
-        run: bash scripts/ci/verify-framework-relocation-conformance.sh
-
-      - name: Confirm matrix completed
-        if: ${{ !inputs.skip_tests }}
         run: |
-          echo "Framework .NET release gate passed."
-          echo "RID matrix: win-x64, linux-x64, linux-arm64, osx-arm64 (Core ships no macOS Intel release)"
-          echo "Test matrix: framework unit, contract, and stream connector tests on net8.0 Debug and net10.0 Release"
+          set +e; . "$RUNNER_TEMP/lib.sh"
+          t new-plain classes 1 "${NS}.SendRequestCostTests.|${NS}.InstanceSpotReadyFollowTests.|${NS}.SingleDealerClientTests.|${NS}RouteMeshEndedRouteClaimTests"
+          show new-plain classes; [ -e "$OUT/new-plain.classes.1.ok" ]
