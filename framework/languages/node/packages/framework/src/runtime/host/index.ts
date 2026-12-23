@@ -357,10 +357,8 @@ export class ZLinkFrameworkRuntimeHost
   };
   private telemetryLease = openTelemetryLease();
   private readonly diagnosticLease = () => this.telemetryLease;
-  private readonly recordAuthorityWrite: ZLinkLocationLifecycle['recordAuthorityWrite'] = (
-    key,
-    stored
-  ) => this.locationOwner.currentLifecycle?.recordAuthorityWrite(key, stored);
+  private readonly writeAuthority: ZLinkLocationLifecycle['writeAuthority'] = (...write) =>
+    this.locationOwner.currentLifecycle?.writeAuthority(...write);
   private dispatchErrorReporters = new WeakMap<
     ZLinkDispatchErrorSink,
     ZLinkDispatchErrorReporter
@@ -945,7 +943,11 @@ export class ZLinkFrameworkRuntimeHost
       trackInstanceSpot: (input) => this.locationOwner.currentLifecycle?.trackInstanceSpot(input),
       confirmAuthority: (key, authority) =>
         this.locationOwner.currentLifecycle?.confirmAuthority(key, authority),
-      recordAuthorityWrite: this.recordAuthorityWrite,
+      forgetSpotAuthority: (meshName, spotId) =>
+        this.locationOwner.currentLifecycle?.forgetSpotAuthority(meshName, spotId),
+      writeAuthority: this.writeAuthority,
+      readBackAuthority: (...read) =>
+        this.locationOwner.currentLifecycle?.readBackAuthority(...read),
       observeActorAuthorityVersion: (actorId, storeVersion) =>
         this.actorClientLocationResolver?.observeActorAuthorityVersion(actorId, storeVersion),
       runtimeEventPublisher: this.runtimeEventPublisher,
@@ -2191,7 +2193,7 @@ export class ZLinkFrameworkRuntimeHost
           meshName,
           owner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
           metrics: this.metrics,
-          recordAuthorityWrite: this.recordAuthorityWrite,
+          writeAuthority: this.writeAuthority,
           onReady: (target, route, authority) => {
             activationNode.registerInstanceIntent(target.stableType, route);
             const activation = spotManager?.activations.activationForClose(
@@ -2794,7 +2796,7 @@ export class ZLinkFrameworkRuntimeHost
           signal,
           record.target.expectedStoreVersion
         ),
-      recordAuthorityWrite: this.recordAuthorityWrite,
+      writeAuthority: this.writeAuthority,
       publishReadyRoute: (meshName, route, authority) => {
         this.locationOwner.currentLifecycle?.confirmAuthority(
           encodeAuthorityKey('user_spot', String(route.spot.spotId)),

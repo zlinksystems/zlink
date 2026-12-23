@@ -260,7 +260,7 @@ internal static class ZLinkEnvelopeReplyDecoder
 
 internal static class ZLinkEnvelopeErrorMapper
 {
-    public static Exception CreateException(
+    public static ZLinkFrameworkException CreateException(
         ZLinkEnvelopeHeader header,
         string fallbackMessage,
         string? errorMessageArgument = null
@@ -284,21 +284,9 @@ internal static class ZLinkEnvelopeErrorMapper
         var origin = ZLinkErrorOriginWire.RemoteReplyOrigin(header.Metadata);
         // Cross-language errorCode wire names are snake_case only; an unknown
         // name stays a protocol error.
-        if (ZLinkErrorWireNames.TryParse(header.ErrorCode, out var frameworkErrorKind))
-            return new ZLinkFrameworkException(frameworkErrorKind, message) { Origin = origin };
-
-        return header.ErrorCode switch
-        {
-            nameof(TaskCanceledException) => new TaskCanceledException(message),
-            nameof(OperationCanceledException) => new OperationCanceledException(message),
-            nameof(ZLinkActorHandoffRejectedException) => new ZLinkActorHandoffRejectedException(
-                message
-            ),
-            _ => new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ProtocolError, message)
-            {
-                Origin = origin,
-            },
-        };
+        if (!ZLinkErrorWireNames.TryParse(header.ErrorCode, out var kind))
+            kind = ZLinkFrameworkErrorKind.ProtocolError;
+        return new ZLinkFrameworkException(kind, message) { Origin = origin };
     }
 }
 

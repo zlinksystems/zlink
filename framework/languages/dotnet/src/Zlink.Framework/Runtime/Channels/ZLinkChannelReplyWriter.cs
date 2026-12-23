@@ -51,15 +51,16 @@ internal static class ZLinkChannelReplyWriter
         );
     }
 
+    // forceFrameworkOrigin marks the reply as framework-generated even when the
+    // caught exception carries no origin (internal infrastructure packets whose
+    // failures never come from an application handler).
     public static ZLinkEnvelopeHeader CreateErrorHeader(
         string channelName,
         ZLinkEnvelopeHeader request,
-        Exception exception
+        Exception exception,
+        bool forceFrameworkOrigin = false
     )
     {
-        var errorCode = exception is ZLinkFrameworkException frameworkException
-            ? ZLinkErrorWireNames.Name(frameworkException.Kind)
-            : exception.GetType().Name;
         return new ZLinkEnvelopeHeader(
             ZLinkMessageKind.Error,
             channelName,
@@ -68,13 +69,13 @@ internal static class ZLinkChannelReplyWriter
             request.CorrelationId,
             null,
             null,
-            errorCode,
+            ZLinkErrorWireNames.NameOf(exception),
             exception.Message
         )
         {
             // zlink.origin=framework marker for framework-generated errors only
             // (stale-route contract); application handler errors stay unmarked.
-            Metadata = ZLinkErrorOriginWire.ErrorReplyMetadata(exception),
+            Metadata = ZLinkErrorOriginWire.ErrorReplyMetadata(exception, forceFrameworkOrigin),
         };
     }
 

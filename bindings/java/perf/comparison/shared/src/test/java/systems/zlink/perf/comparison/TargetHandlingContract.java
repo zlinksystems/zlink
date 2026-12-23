@@ -117,7 +117,11 @@ abstract class TargetHandlingContract {
             session.expectOk("!reset " + warmup);
             for (int i = 0; i < measured; i++)
                 replies.add(session.request("measured", i % streams, 51 + i / streams));
-            session.expectOk("!stop " + (warmup + measured));
+            // The threads meet 500 times first, which takes long on a busy machine with many CPUs.
+            assertEquals(
+                    "OK",
+                    session.control("!stop " + (warmup + measured)).get(60, TimeUnit.SECONDS),
+                    "answer to !stop");
 
             var answered = new ConcurrentHashMap<String, Integer>();
             for (var reply : replies)

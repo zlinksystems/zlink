@@ -260,6 +260,10 @@ export class ZLinkLocationLifecycle {
     this.spotClaims.trackInstanceAuthority(input);
   }
 
+  forgetSpotAuthority(meshName: string, spotId: RoutingId): void {
+    this.spotClaims.forgetAuthority(meshName, spotId);
+  }
+
   async reclaimOwnerRows(publication?: Promise<void>, signal?: AbortSignal): Promise<void> {
     await this.runtime.reclaimOwnerAuthorities?.(publication, signal);
   }
@@ -277,13 +281,30 @@ export class ZLinkLocationLifecycle {
   }
 
   /**
-   * Records the snapshot that a confirmed authority write of this host left in the Store.
-   * Recovery compares its content, and its exact version when it replaces an expired token
-   * (location runtime §5.1), so every such write to a tracked object is recorded, including one
-   * that completes after an outage was observed.
-   * StoreVersion is opaque and cannot be ordered: a writer records before its next write to
-   * the same object.
+   * Writes an authority this host owns and records the stored result. Recovery compares its
+   * content, and its exact version when it replaces an expired token (location runtime §5.1), so
+   * every write to a tracked object goes through here.
    */
+  writeAuthority(
+    ...write: Parameters<ZLinkAuthorityStore['compareExchangeAuthority']>
+  ): ReturnType<ZLinkAuthorityStore['compareExchangeAuthority']> | undefined {
+    return this.ownWrites(write[0])?.write(...write);
+  }
+
+  /** Reads and records what an own write left in the Store when its reply was lost. */
+  readBackAuthority(
+    ...read: Parameters<ZLinkAuthorityStore['readAuthority']>
+  ): ReturnType<ZLinkAuthorityStore['readAuthority']> | undefined {
+    return this.ownWrites(read[0])?.readBack(...read);
+  }
+
+  private ownWrites(key: ZLinkAuthorityKey) {
+    return decodeAuthorityKey(key).kind === 'actor'
+      ? this.actorClaims.writes
+      : this.spotClaims.writes;
+  }
+
+  /** Records what the Store holds for a tracked object of the same owner and generations. */
   recordAuthorityWrite(key: ZLinkAuthorityKey, stored: ZLinkAuthoritySnapshot): void {
     const { kind, globalId } = decodeAuthorityKey(key);
     if (kind === 'actor') this.actorClaims.recordAuthorityWrite(globalId, stored);
@@ -307,7 +328,8 @@ export class ZLinkLocationLifecycle {
    * Confirms an object kept under its unexpired owner token: the Store must still hold the
    * authority content this host recorded. The version alone may differ, because the reply of an
    * own write was lost or the Store released an aborted aggregate marker. An own write can also
-   * land between the two reads, so a difference is final only when neither side moved.
+   * land between the two reads, so a difference is final only when neither side moved and no own
+   * write still waits for its reply.
    */
   private async confirmRetainedAuthority(
     reference: WeakRef<object>,
@@ -327,14 +349,16 @@ export class ZLinkLocationLifecycle {
       if (current.kind === 'snapshot' && sameAuthorityIncarnation(current, fence)) {
         if (isUnsettledRelocation(current, recorded)) return 'relocating';
         if (sameAuthorityContent(current, recorded)) {
-          // A record that moved during the read is at least as new as the read.
+          // An own write that replaced the record during this read left its own version. One that
+          // still waits for its reply will replace the version recorded here.
           if (recorded === previous && current.storeVersion.value !== recorded.storeVersion.value)
             this.recordAuthorityWrite(key, current);
           return 'recovered';
         }
       }
       const version = current.kind === 'snapshot' ? current.storeVersion.value : undefined;
-      if (!first && recorded === previous && version === observedVersion) return 'lost';
+      if (!first && recorded === previous && version === observedVersion)
+        return this.ownWrites(key)?.isPending(key) === true ? 'unconfirmed' : 'lost';
       if (!canContinue()) return 'unconfirmed';
       observedVersion = version;
     }

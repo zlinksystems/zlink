@@ -602,6 +602,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     }
     if (
       outage !== undefined &&
+      outage === this.storeOutage &&
       !outage.discarded &&
       [...outage.retained.values()].every((record) => record.phase === 'recovered')
     ) {
@@ -636,7 +637,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
           this.monotonicNowMs() + this.options.ownerLeaseRenewTimeoutMs <= outage.cutoffMs,
         signal
       );
-      if (outcome === 'unconfirmed') {
+      // A later outage judges the object again after its own renewal.
+      if (outcome === 'unconfirmed' || (outcome === 'relocating' && this.storeOutage !== outage)) {
         retained.phase = 'recovering';
         return;
       }
@@ -661,7 +663,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
         execution !== undefined &&
         !this.discardedExecutions.has(execution)
       ) {
-        if (
+        if (this.storeOutage !== outage) retained.phase = 'recovering';
+        else if (
           this.ownerToken?.ownerId === owner.ownerId &&
           this.ownerToken.leaseGeneration === owner.leaseGeneration
         ) {
@@ -1252,13 +1255,32 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
         2 * this.options.ownerLeaseFencingMarginMs
       : lease.admissionDeadlineMs;
     // A later successful lease owns the next episode; discarded incarnation fences remain separate.
+    // Renewing the same token starts it even while objects of the previous one are unconfirmed.
     const previous = this.storeOutage;
-    if (previous !== undefined && (!previous.discarded || cutoffMs <= previous.cutoffMs)) return;
+    if (previous !== undefined) {
+      const renewed =
+        lease.startedAtMs > previous.startedAtMs &&
+        lease.owner.leaseGeneration === previous.owner.leaseGeneration;
+      if (previous.discarded ? cutoffMs <= previous.cutoffMs : !renewed) return;
+    }
     const startedAtMs = this.monotonicNowMs();
     const retained = new Map<WeakRef<object>, ZLinkRetainedExecution>();
     const retainedByOwner = new WeakMap<object, ZLinkRetainedExecution>();
-    for (const [owner, execution] of [...this.executions].filter(([, entry]) =>
-      entry.steadyReady()
+    // An object that the previous episode has not confirmed keeps its unconfirmed record.
+    if (previous?.discarded === false)
+      for (const [reference, record] of previous.retained) {
+        const owner = reference.deref();
+        if (
+          owner === undefined ||
+          record.phase === 'recovered' ||
+          this.discardedExecutions.has(owner)
+        )
+          continue;
+        retained.set(reference, record);
+        retainedByOwner.set(owner, record);
+      }
+    for (const [owner, execution] of [...this.executions].filter(
+      ([owner, entry]) => !retainedByOwner.has(owner) && entry.steadyReady()
     )) {
       const reference = new WeakRef(owner);
       const record: ZLinkRetainedExecution = {
@@ -1333,6 +1355,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     }
     const outage = this.storeOutage;
     if (outage !== undefined) {
+      if (!renewal) this.retainForReplacement(outage);
       for (const retained of outage.retained.values())
         if (retained.phase === 'retained') retained.phase = 'recovering';
       // A completion applied at T cannot undo expiry even if its callback runs first.
@@ -1347,6 +1370,26 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       if (outage.retained.size > 0) return;
       this.storeOutage = undefined;
       this.scheduleOwnerDeadlines();
+    }
+  }
+
+  /**
+   * A new token requires a replacement of every authority under the old one. That includes an
+   * object that was relocating when the outage began and settled on this host since. At T it is
+   * too late for all of them.
+   */
+  private retainForReplacement(outage: NonNullable<ZLinkLocationRuntime['storeOutage']>): void {
+    for (const [owner, execution] of [...this.executions]) {
+      if (outage.discarded) this.discardSteadyExecution(owner);
+      else if (!outage.retainedByOwner.has(owner) && execution.steadyReady()) {
+        const reference = new WeakRef(owner);
+        const record: ZLinkRetainedExecution = {
+          recover: execution.captureRecovery?.(reference),
+          phase: 'recovering'
+        };
+        outage.retained.set(reference, record);
+        outage.retainedByOwner.set(owner, record);
+      }
     }
   }
 

@@ -71,7 +71,7 @@ export interface ZLinkInstanceActivationAuthorityOptions {
     route: ServiceInstanceRouteFence,
     authority: ZLinkAuthoritySnapshot
   ) => void;
-  readonly recordAuthorityWrite?: ZLinkLocationLifecycle['recordAuthorityWrite'];
+  readonly writeAuthority?: ZLinkLocationLifecycle['writeAuthority'];
 }
 
 export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceActivationAuthority {
@@ -437,28 +437,24 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     if (recovery === undefined) return routeFromSnapshot(current, decoded.spotId);
     let completed = current;
     if (recovery.replayCursor < recovery.inboxSequence) {
-      const cursorStored = await this.options.store.compareExchangeAuthority(
-        key,
-        current.storeVersion,
-        {
-          kind: 'put',
-          generationTransition: 'preserve',
-          payload: encodeServiceInstanceAuthorityPayload({
-            state: 'ready',
-            stableType: decoded.stableType,
-            spotId: decoded.spotId,
-            ownerId: decoded.ownerId,
-            ownerLeaseGeneration: decoded.ownerLeaseGeneration,
-            ownerMeshName: decoded.ownerMeshName,
-            ownerNodeRid: decoded.ownerNodeRid,
-            ownerNodeGeneration: decoded.ownerNodeGeneration,
-            activationRecovery: {
-              ...recovery,
-              replayCursor: recovery.inboxSequence
-            }
-          })
-        }
-      );
+      const cursorStored = await this.writeOwnedAuthority(key, current.storeVersion, {
+        kind: 'put',
+        generationTransition: 'preserve',
+        payload: encodeServiceInstanceAuthorityPayload({
+          state: 'ready',
+          stableType: decoded.stableType,
+          spotId: decoded.spotId,
+          ownerId: decoded.ownerId,
+          ownerLeaseGeneration: decoded.ownerLeaseGeneration,
+          ownerMeshName: decoded.ownerMeshName,
+          ownerNodeRid: decoded.ownerNodeRid,
+          ownerNodeGeneration: decoded.ownerNodeGeneration,
+          activationRecovery: {
+            ...recovery,
+            replayCursor: recovery.inboxSequence
+          }
+        })
+      });
       if (cursorStored.kind !== 'stored') {
         throw new Error(
           `Instance activation terminal completion record failed: ${cursorStored.kind}.`
@@ -466,7 +462,6 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       }
       const { kind: _, ...snapshot } = cursorStored;
       completed = { kind: 'snapshot', ...snapshot };
-      this.options.recordAuthorityWrite?.(key, completed);
     }
     const completedPayload = decodeServiceReadySpotAuthority(completed.payload);
     const completedRecovery = completedPayload?.activationRecovery;
@@ -477,7 +472,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     ) {
       throw new Error('Instance activation terminal completion was not durably recorded.');
     }
-    const stored = await this.options.store.compareExchangeAuthority(key, completed.storeVersion, {
+    const stored = await this.writeOwnedAuthority(key, completed.storeVersion, {
       kind: 'put',
       generationTransition: 'preserve',
       payload: encodeServiceInstanceAuthorityPayload({
@@ -494,10 +489,8 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     if (stored.kind !== 'stored') {
       throw new Error(`Instance activation inbox release failed: ${stored.kind}.`);
     }
-    const released: ZLinkAuthoritySnapshot = { ...stored, kind: 'snapshot' };
-    this.options.recordAuthorityWrite?.(key, released);
     await this.deleteOrphan(relocationBlobReference(recovery.reference));
-    return routeFromSnapshot(released);
+    return routeFromSnapshot({ ...stored, kind: 'snapshot' });
   }
 
   async abort(
@@ -523,6 +516,15 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     } else {
       throw new Error(`Instance activation abort failed: ${result.kind}.`);
     }
+  }
+
+  private writeOwnedAuthority(
+    ...write: Parameters<ZLinkAuthorityStore['compareExchangeAuthority']>
+  ): ReturnType<ZLinkAuthorityStore['compareExchangeAuthority']> {
+    return (
+      this.options.writeAuthority?.(...write) ??
+      this.options.store.compareExchangeAuthority(...write)
+    );
   }
 
   private requireOwner(): ZLinkLocationOwnerToken {

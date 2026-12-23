@@ -417,15 +417,15 @@ Start small, but split roles so the game can scale out from the beginning. ZLink
 #### Placing the `api` Role on a Single Server — Same-Process ClientServer Channel
 
 Even an app that starts on one server should not call external resources such as a database directly from inside a Spot handler.
-Register both `Client` and `Server` roles on a separate `clientServer` channel (for example, `api`) in the same process.
+Register both `Client` and `Server` roles on a separate `ClientServer` channel (for example, `api`) in the same process.
 This separates source structure and lifecycle by role, and lets you move the `api` role to another process or server later without changing caller code.
 
-- One process can register both `Client` and `Server` roles on the same `clientServer` channel ([ClientServer Channel Spec §2](../../../common/spec/server/02-channel-transport/03-client-server-channel.en.md#2-client-and-server-role-registration)).
+- One process can register both `Client` and `Server` roles on the same `ClientServer` channel ([ClientServer Channel Spec §2](../../../common/spec/server/02-channel-transport/03-client-server-channel.en.md#2-client-and-server-role-registration)).
 - The same-process `Server` is eligible with the same qualification as other candidates. By contrast, `routeMesh` excludes the calling node itself, so a single node cannot serve its own channel ([Channel Messaging Spec §3](../../../common/spec/server/02-channel-transport/02-channel-messaging.en.md#3-how-to-select-a-target--channelname-select-one-selection-order-weighted-round-robin)).
 - Spots call it with `RequestToChannel("api", …)`. `requestToNode` is a `routeMesh` node-direct call and is not used in this layout.
 - While the game is running, do not hold the Spot's execution turn while awaiting a reply inside a handler. Use the turn-releasing terminator (`Yield` / `yield`), or use a one-way send when no reply is needed ([The Execution Model §5](32-execution-model.en.md#5-serial-execution-and-thread-occupancy), [Timers and Workers §3](36-timer-worker.en.md#3-the-terminator-that-gives-the-turn-back)). Synchronous blocking terminators (see per-language names in the tabs below and [Submit and Completion §2](../../../common/spec/server/01-execution/01-submit-and-completion.en.md#2-completion-meaning-per-terminator-and-per-language-names)) fail with `InvalidOperation` inside a handler or Spot turn.
 - When binding an ephemeral port (`0`), registering a Location Store is the default way for `Client` to discover the same-process `Server` endpoint automatically. Without a Location Store, bind a fixed port and configure manual `connect("tcp://127.0.0.1:<port>")` on `Client`. Currently, .NET also connects directly to the same-process `Server` bound endpoint when no Location Store is configured.
-- Currently, same-process `clientServer` calls still traverse loopback TCP. `inproc` support is tracked in issue #507.
+- Currently, same-process `ClientServer` calls still traverse loopback TCP. `inproc` support is tracked in issue #507.
 
 ```ts
 const api = builder.addClientServerChannel('api');
