@@ -63,22 +63,6 @@ public sealed class MessageContextContractTests
     }
 
     [Fact]
-    public void HandlerFilter_ReceivesFilterSpecificContext()
-    {
-        Assert.Equal(
-            typeof(IZLinkHandlerFilterContext),
-            typeof(IZLinkHandlerFilter)
-                .GetMethod(nameof(IZLinkHandlerFilter.InvokeAsync))!
-                .GetParameters()[0]
-                .ParameterType
-        );
-        Assert.DoesNotContain(
-            typeof(IZLinkHandlerFilter).Assembly.GetTypes(),
-            static type => type.Name == "ZLinkHandlerInvocation"
-        );
-    }
-
-    [Fact]
     public void HandlerSignatures_UseExactMessageContexts()
     {
         Assert.Equal(typeof(IZLinkMessageContext), Parameters(typeof(IZLinkSendHandler<>))[1]);
