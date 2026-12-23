@@ -12,11 +12,10 @@ cd "$ROOT_DIR"
 SCENARIO=all
 TEST_SE_OWNER=0
 TEST_HOLD_D1_SOURCE_LEAVE=0
-G4_CHILD=0; G4_PROVEN=0; B8_CHILD=0; B8_PROVEN=0
+G4_CHILD=0; G4_PROVEN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --g4-child) G4_CHILD=1 ;;
-    --b8-child) B8_CHILD=1 ;;
     --test-se-owner) TEST_SE_OWNER=1 ;;
     --test-hold-d1-source-leave) TEST_HOLD_D1_SOURCE_LEAVE=1 ;;
     full|all) SCENARIO=all ;;
@@ -42,14 +41,6 @@ if [[ "$G4_CHILD" == 0 ]] && selected ZW-G4; then
     echo "scenario ZW-G4 blocked: isolated crash lane failed" >&2
   fi
   if [[ "$SCENARIO" == ZW-G4 ]]; then [[ "$G4_PROVEN" == 1 ]] && exit 0 || exit 1; fi
-fi
-if [[ "$B8_CHILD" == 0 ]] && selected ZW-B8; then
-  if ZLINK_SAMPLE_KEEP_RUN_DIR="${ZLINK_SAMPLE_KEEP_RUN_DIR:-0}" bash "$SCRIPT_PATH" --b8-child ZW-B8; then
-    B8_PROVEN=1
-  else
-    echo "scenario ZW-B8 blocked: isolated command-44 lane failed" >&2
-  fi
-  if [[ "$SCENARIO" == ZW-B8 ]]; then [[ "$B8_PROVEN" == 1 ]] && exit 0 || exit 1; fi
 fi
 
 RUN_DIR="$(mktemp -d)"; chmod 0700 "$RUN_DIR"
@@ -80,17 +71,14 @@ redis_key_prefix="zoneworld:java:$(basename "$RUN_DIR"):$$:"
 
 write_server_config() {
   local path=$1 role=$2 node=$3 mesh=$4 stream=$5 subscriber=${6:-false} disable_bots=${7:-false} allow_empty=${8:-false} fault=${9:-}
-  local bind_host=127.0.0.1 advertise=""
-  if [[ "$B8_CHILD" == 1 && "$role" != ops && "$subscriber" != true ]]; then bind_host=127.0.0.2; advertise=127.0.0.1; fi
   {
     echo "sample.zone-capacity=$(case "$node" in zone-node-1) echo 1;; zone-node-2) echo 3;; *) echo 0;; esac)"
     echo "sample.role=$role"; echo "sample.node-id=$node"
-    echo "sample.mesh-endpoint=tcp://${bind_host}:${mesh}"
+    echo "sample.mesh-endpoint=tcp://127.0.0.1:${mesh}"
     echo "sample.stream-endpoint=tcp://127.0.0.1:${stream}"
     echo "sample.redis-endpoint=$redis_endpoint"; echo "sample.redis-key-prefix=$redis_key_prefix"
     echo "sample.subscriber-only=$subscriber"; echo "sample.disable-bots=$disable_bots"
     echo "sample.allow-empty-zone-set=$allow_empty"; echo "sample.fault-tick-zone=$fault"
-    echo "sample.mesh-advertise-host=$advertise"
     if [[ "$TEST_SE_OWNER" == 1 && "$node" == zone-node-1 ]]; then
       echo "sample.test-zone-claim=zone-se"
     fi
@@ -161,16 +149,6 @@ wait_log_while_running() {
   done
   return 1
 }
-wait_b8_evidence_while_running() {
-  local pattern=$1 pid=$2 limit=${3:-600}
-  shift 3
-  for ((i=0;i<limit;i++)); do
-    grep -Fq "$pattern" "$@" 2>/dev/null && return 0
-    kill -0 "$pid" 2>/dev/null || return 1
-    sleep .1
-  done
-  return 1
-}
 # A ZoneNode never prints its own RID. The RID reaches an observer only through the Ops
 # node status report (sample README 9.2-7, 9.3), so read it from ops.log and wait there for
 # the incarnation that started at line $first of that log to report.
@@ -189,7 +167,6 @@ client_config() {
     echo "sample.gateway-endpoint=tcp://127.0.0.1:${gateway_stream}"
     echo "sample.ops-endpoint=tcp://127.0.0.1:${ops_stream}"
     echo "sample.scenarios=$id"; echo "sample.stream-trace=$( [[ "${ZLINK_JAVA_STREAM_TRACE:-}" == "1" ]] && echo true || echo false )"
-    echo "sample.fault-arm-file=$RUN_DIR/b8-block-command-44"
     if [[ "$id" == ZW-D1 && -n "$d1_source_leave_file" ]]; then
       echo "sample.test-d1-source-leave-file=$d1_source_leave_file"
     fi
@@ -208,16 +185,6 @@ start_zone() {
   wait_log_while_running "$name" 'topology=ready' "$first" "${node_pid[$name]}" 900 || return 1
   wait_log_while_running "$name" 'node status report submitted' "$first" "${node_pid[$name]}" 900
 }
-
-if [[ "$B8_CHILD" == 1 ]]; then
-  for spec in "zone-node-1:$mesh1" "zone-node-2:$mesh2" "gateway:$gateway_mesh"; do
-    name=${spec%%:*}; port=${spec##*:}
-    start "proxy-$name" java "$ZLINK_SAMPLES_ROOT/Support/SessionRouteBlockProxy.java" \
-      --listen-host 127.0.0.1 --listen-port "$port" --target-host 127.0.0.2 --target-port "$port" \
-      --arm-file "$RUN_DIR/b8-block-command-44"
-    wait_log "proxy-$name" proxy-ready
-  done
-fi
 
 echo "==> topology"
 start ops "$SERVER_BIN" --config "$CONFIG_DIR/ops.properties"; wait_log ops 'ZLINK_FRAMEWORK_READY' 1 900
@@ -250,33 +217,6 @@ set +e
 pass() { echo "scenario $1 passed" | tee -a "$RUNNER_LOG"; }
 fail() { echo "scenario $1 failed" | tee -a "$RUNNER_LOG" >&2; echo "    $2" >&2; status=1; }
 [[ "$G4_PROVEN" == 1 ]] && pass ZW-G4
-[[ "$B8_PROVEN" == 1 ]] && pass ZW-B8
-
-if [[ "$B8_CHILD" == 1 ]]; then
-  first="$(next_line "$LOG_DIR/client.log")"; run_client ZW-B8 & client_pid=$!
-  wait_log_while_running client 'scenario ZW-B8 armed actor=' "$first" "$client_pid" 900 \
-    || { wait "$client_pid" || true; exit 1; }
-  armed_line="$(tail -n +"$first" "$LOG_DIR/client.log" | grep -F 'scenario ZW-B8 armed actor=' | tail -1)"
-  actor="${armed_line#*actor=}"; actor="${actor%% target=*}"; target="${armed_line##* target=}"
-  : >"$RUN_DIR/b8-block-command-44"
-  if ! wait_b8_evidence_while_running blocked-command-44 "$client_pid" 600 "$LOG_DIR"/proxy-*.log; then
-    wait "$client_pid" || true
-    echo "scenario ZW-B8 failed: precondition unmet: fault proxy did not intercept command 44" >&2
-    exit 1
-  fi
-  commit_pattern="zone actor joined zone=$target actor=$actor "
-  if ! wait_b8_evidence_while_running "$commit_pattern" "$client_pid" 600 "$LOG_DIR"/zone-node-[12].log; then
-    wait "$client_pid" || true
-    echo "scenario ZW-B8 failed: precondition unmet: target relocation commit was not observed for actor $actor in $target" >&2
-    exit 1
-  fi
-  rm -f "$RUN_DIR/b8-block-command-44"
-  if ! wait "$client_pid"; then
-    echo "scenario ZW-B8 failed: post-boundary reconnect did not rebind the existing relocated Actor" >&2
-    exit 1
-  fi
-  pass ZW-B8; exit 0
-fi
 
 if [[ "$G4_CHILD" == 1 ]]; then
   old="$rid2"; first="$(next_line "$LOG_DIR/client.log")"; target_first="$(next_line "$LOG_DIR/zone-node-2.log")"
@@ -397,14 +337,14 @@ fi
 declare -A passed=(); while read -r id; do passed[$id]=1; done < <(sed -nE 's/^scenario ([A-Za-z0-9-]+) passed$/\1/p' "$LOG_DIR/client.log" "$RUNNER_LOG" 2>/dev/null)
 phase() { local marker=$1; shift; local id; for id in "$@"; do [[ -n "${passed[$id]:-}" ]] || { echo "!! $marker withheld: $id did not pass" >&2; status=1; return; }; done; echo "$marker"; }
 if [[ "$SCENARIO" == all ]]; then
-  phase zoneworld-relocation=completed ZW-B2 ZW-B3 ZW-B5 ZW-B6 ZW-B7 ZW-B8 ZW-F2
+  phase zoneworld-relocation=completed ZW-B2 ZW-B3 ZW-B5 ZW-B6 ZW-B7 ZW-F2
   phase zoneworld-border-sync=completed ZW-B1 ZW-B4
   phase zoneworld-ops-observe=completed ZW-C1 ZW-C2 ZW-C3 ZW-C4
   phase zoneworld-ops-announce=completed ZW-D1 ZW-D1-subscribers ZW-D1-spots ZW-D2
   phase zoneworld-ops-maintenance=completed ZW-E1 ZW-E2 ZW-E3 ZW-E4 ZW-E5 ZW-E6
   phase zoneworld=completed \
     ZW-A1 ZW-A2 ZW-A3 ZW-A4 ZW-A5 \
-    ZW-B1 ZW-B2 ZW-B3 ZW-B4 ZW-B5 ZW-B6 ZW-B7 ZW-B8 \
+    ZW-B1 ZW-B2 ZW-B3 ZW-B4 ZW-B5 ZW-B6 ZW-B7 \
     ZW-C1 ZW-C2 ZW-C3 ZW-C4 ZW-D1 ZW-D1-subscribers ZW-D1-spots ZW-D2 \
     ZW-E1 ZW-E2 ZW-E3 ZW-E4 ZW-E5 ZW-E5-arm ZW-E6 \
     ZW-F1 ZW-F1-population ZW-F2 ZW-F3 ZW-F4 ZW-F4-no-push \

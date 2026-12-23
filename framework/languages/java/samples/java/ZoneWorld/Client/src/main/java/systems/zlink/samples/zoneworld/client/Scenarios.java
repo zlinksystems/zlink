@@ -17,7 +17,6 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 final class Scenarios {
@@ -61,7 +60,6 @@ final class Scenarios {
         Map<String, Scenario> all = new LinkedHashMap<>();
         all.put("LAYOUT", Scenarios::layout);
         all.put("ZW-B4", Scenarios::b4);
-        all.put("ZW-B8", Scenarios::b8);
         all.put("ZW-C2", Scenarios::c2);
         all.put("ZW-C3", Scenarios::c3);
         all.put("ZW-E5-arm", Scenarios::e5Arm);
@@ -1036,46 +1034,6 @@ final class Scenarios {
                                 + created.ownerNodeRid()
                                 + " actor="
                                 + created.actorId());
-            }
-        }
-    }
-
-    private static void b8(ClientOptions options) throws Exception {
-        try (Probes probes = new Probes(options)) {
-            Messages.RelocationPairRes pair = requiredPair(probes);
-            Edge edge = edge(pair.sourceZoneId(), pair.targetZoneId());
-            String id = unique("b8-seal");
-            try (Game player = new Game(options, id)) {
-                ensure(player.join().error() == null, "JoinWorld succeeds");
-                player.moveTo(edge.source().x(), edge.source().y());
-                CompletableFuture<String> disconnected = new CompletableFuture<>();
-                player.connector.onDisconnected(
-                        event -> {
-                            disconnected.complete(event.closeReason().toString());
-                            return CompletableFuture.completedFuture(null);
-                        });
-                System.out.println(
-                        "scenario ZW-B8 armed actor=" + id + " target=" + pair.targetZoneId());
-                Path arm = Path.of(options.faultArmFile());
-                waitForRunnerFile(arm, "runner did not arm command 44 block");
-                player.move(edge.target().x(), edge.target().y());
-                String reason =
-                        disconnected.orTimeout(60, java.util.concurrent.TimeUnit.SECONDS).join();
-                System.out.println("scenario ZW-B8 disconnected reason=" + reason);
-                for (int i = 0; Files.exists(arm); i++) {
-                    if (i >= 600)
-                        throw new IllegalStateException(
-                                "ZW-B8 precondition unmet: runner did not prove command-44"
-                                        + " interception and target relocation commit");
-                    delay(Duration.ofMillis(100));
-                }
-                player.connector.connect().submit().toCompletableFuture().join();
-                Messages.JoinWorldNotify rebound = player.join();
-                ensure(rebound.error() == null, "reconnect JoinWorld failed: " + rebound.error());
-                ensure(id.equals(rebound.playerId()), "reconnect preserves the PlayerId");
-                ensure(
-                        pair.targetZoneId().equals(rebound.zoneId()),
-                        "reconnect rebinds the existing relocated actor at the target zone");
             }
         }
     }

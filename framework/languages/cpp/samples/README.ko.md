@@ -30,7 +30,8 @@ container를 정리한다. 샘플 코드가 다른 서버 역할을 같은 프�
 
 ## 전제 조건
 
-bash 블록은 Linux·macOS·WSL에서, PowerShell 블록은 Windows PowerShell 7에서 실행한다. `cmd`는 지원하지 않는다.
+bash 블록은 Linux·WSL에서, PowerShell 블록은 Windows PowerShell 7에서 실행한다. `cmd`는 지원하지 않는다.
+예제 스크립트는 macOS에서 확인하지 않았다.
 
 | 도구 | Windows | Linux · WSL |
 |---|---|---|
@@ -57,7 +58,7 @@ C++ binding, framework library, `nlohmann_json`이 들어 있어 사용자 환�
 
 ## 빌드
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 cmake -P bootstrap.cmake
@@ -83,7 +84,7 @@ cmake --build build --config Release --parallel
 20000–20099 중 빈 port)를 실행이 끝날 때 제거한다. Redis를 미리 시작할 필요는 없다. 아래 블록은
 각 sample을 차례로 실행한다.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 ./Bingo/run_sample.sh
@@ -132,7 +133,7 @@ client self-check가 확인한 항목들이 `<샘플>-…=verified` 꼴로 찍�
 
 아래 블록은 TicTacToe 하나로 이를 확인한다.
 
-**Linux · macOS · WSL — bash**
+**Linux · WSL — bash**
 
 ```bash title="linux"
 ./TicTacToe/run_sample.sh | tee tictactoe.log | tail -n 1 | grep -x 'tictactoe-placement=completed'

@@ -99,7 +99,6 @@ internal class ZoneStatusReporterLifecycleTest {
                 false,
                 false,
                 "",
-                "",
             ),
             runtime,
             NodeCensus(),

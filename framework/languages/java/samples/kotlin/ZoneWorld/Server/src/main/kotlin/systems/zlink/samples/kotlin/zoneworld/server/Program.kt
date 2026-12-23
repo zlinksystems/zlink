@@ -133,7 +133,6 @@ class Program {
                 .setRoutingIdPrefix(
                     if (topology.isRole("zone")) "zn" else "zoneworld-${topology.roleValue()}"
                 )
-        topology.meshAdvertiseHost?.takeIf { it.isNotBlank() }?.let(mesh::setAdvertiseHost)
         when (topology.roleValue()) {
             "gateway" -> {
                 mesh.objects().client()
