@@ -804,15 +804,13 @@ task_t<void> detail::session_actor_manager_access_t::disconnect_async (
         std::uint16_t slot;
         std::string actor_id;
         std::uint64_t token;
-        actor_ref_t actor;
-        actor_gateway_state_t::disconnect_dispatcher_t dispatcher;
-        std::shared_ptr<task_completion_source_t<void>> terminal;
-        bool notify;
+        queued_session_disconnect_t queued;
     };
     std::vector<issued_disconnect_t> issued;
     actor_gateway_state_t::bound_session_send_queues_t cancelled;
-    issued.reserve (bindings.size ());
+    std::chrono::steady_clock::time_point deadline;
     state->sync ([&] {
+        deadline = std::chrono::steady_clock::now () + state->session_disconnect_timeout;
         bindings = binding_context->actor_tokens;
         binding_context->actor_tokens.clear ();
         binding_context->ready_actors.clear ();
@@ -824,19 +822,20 @@ task_t<void> detail::session_actor_manager_access_t::disconnect_async (
         binding_context->stream.reset ();
         binding_context->stream_state.reset ();
         binding_context->native_binder = {};
-        binding_context->disconnect_snapshot = {};
-        binding_context->disconnect_cleanup = {};
+        const auto capture = std::exchange (binding_context->disconnect_snapshot, {});
+        const auto cleanup = std::exchange (binding_context->disconnect_cleanup, {});
 
+        issued.reserve (bindings.size ());
         for (const auto &[actor_id, token] : bindings) {
             const auto found = state->actors_by_id.find (actor_id);
             if (found == state->actors_by_id.end ()
                 || found->second.binding_session_id != session_id
                 || found->second.binding_token != token)
                 continue;
-            const bool notify = admit_actor_disconnect (found->second);
             state->take_bound_session_sends_on_lane (actor_id, cancelled);
-            issued.push_back ({found->second.actor_slot, actor_id, token, found->second.ref,
-                               state->disconnect_dispatcher, found->second.disconnected, notify});
+            issued.push_back (
+              {found->second.actor_slot, actor_id, token,
+               queue_session_disconnect_on_lane (state, found->second, capture, cleanup, reason)});
         }
     });
     actor_gateway_state_t::finish_bound_session_sends (cancelled, reason);
@@ -844,31 +843,28 @@ task_t<void> detail::session_actor_manager_access_t::disconnect_async (
         return std::tie (left.slot, left.actor_id, left.token)
                < std::tie (right.slot, right.actor_id, right.token);
     });
-    // Source admission precedes canonical removal; a concurrent logical call
-    // joins this identity's terminal even after close has removed its binding.
-    const auto snapshots = close ? close () : std::vector<runtime::stateful::stream_binding_t>{};
-    for (auto &notification : issued) {
-        auto &[slot, actor_id, token, actor, dispatcher, terminal, notify] = notification;
-        if (!notify)
-            continue;
-        std::optional<runtime::stateful::stream_binding_t> snapshot;
-        const auto canonical =
-          std::find_if (snapshots.begin (), snapshots.end (), [&] (const auto &binding) {
-              return binding.actor.key == actor_id && binding.binding_generation == token;
-          });
-        if (canonical != snapshots.end ())
-            snapshot = *canonical;
-        auto pending =
-          std::make_shared<task_t<void>> (complete_session_actor_disconnect_notification (
-            state, std::move (dispatcher), std::move (actor), {}, 0, std::move (snapshot)));
-        detail::observe_task_completion (
-          *pending,
-          [terminal, pending] (const result_t<void> &result) { terminal->complete (result); });
+    // Session-Actor binding §7: each notification waits only for its own binding's relays.
+    for (const auto &binding : issued) {
+        if (binding.queued.start)
+            start_session_relays (state, *binding.queued.start);
     }
-    for (const auto &notification : issued) {
-        (void) co_await runtime::await_result (notification.terminal->task ());
-        detail::actor_gateway_runtime_t (state).unbind_session_stream (
-          notification.actor_id, session_id, notification.token, reason);
+    for (const auto &binding : issued) {
+        auto &submitted = binding.queued.disconnect->submitted;
+        if (!co_await runtime::observe_until (submitted.task (), deadline))
+            submit_overdue_session_disconnect (state, {binding.actor_id, binding.token});
+        // Off the queue by now. Another thread may still be taking its
+        // snapshot, and the close below removes what that snapshot reads.
+        (void) co_await runtime::await_result (submitted.task ());
+    }
+    // A concurrent logical call joins this identity's terminal even after
+    // close has removed its binding.
+    if (close)
+        (void) close ();
+    for (const auto &binding : issued) {
+        (void) co_await runtime::observe_until (binding.queued.disconnect->terminal.task (),
+                                                deadline);
+        detail::actor_gateway_runtime_t (state).unbind_session_stream (binding.actor_id, session_id,
+                                                                       binding.token, reason);
     }
 }
 

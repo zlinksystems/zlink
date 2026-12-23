@@ -335,19 +335,17 @@ TEST (FrameworkRelocationSealContract, relay_drain_keeps_seal_until_native_submi
             co_return;
         };
     };
-    for (std::uint64_t sequence : {1u, 2u}) {
+    for (int held = 0; held != 2; ++held) {
         const auto accepted = owner->sessions ().admit_inbound (
-          connection.connection_id, binding.binding_generation, actor.key, sequence,
-          std::chrono::milliseconds{0}, retain);
+          connection.connection_id, binding.binding_generation, actor.key, retain);
         ASSERT_EQ (accepted.first, stateful::stateful_error_t::none);
         ASSERT_FALSE (accepted.second);
     }
     ASSERT_EQ (owner->sessions ().abort_barrier (seal.barrier), stateful::stateful_error_t::none);
     ASSERT_EQ (first.wait_for (std::chrono::seconds{2}), std::future_status::ready);
     EXPECT_TRUE (owner->sessions ().remote_route_sealed (actor.key));
-    const auto third =
-      owner->sessions ().admit_inbound (connection.connection_id, binding.binding_generation,
-                                        actor.key, 3, std::chrono::milliseconds{0}, retain);
+    const auto third = owner->sessions ().admit_inbound (
+      connection.connection_id, binding.binding_generation, actor.key, retain);
     ASSERT_EQ (third.first, stateful::stateful_error_t::none);
     EXPECT_FALSE (third.second);
     native_submission->complete (result_t<void>::success ());
@@ -394,9 +392,8 @@ TEST (FrameworkRelocationSealContract, terminal_hook_failure_does_not_veto_commi
                 co_return;
             };
         };
-        const auto accepted =
-          owner->sessions ().admit_inbound (connection.connection_id, binding.binding_generation,
-                                            actor.key, 1, std::chrono::milliseconds{0}, retain);
+        const auto accepted = owner->sessions ().admit_inbound (
+          connection.connection_id, binding.binding_generation, actor.key, retain);
         ASSERT_EQ (accepted.first, stateful::stateful_error_t::none);
         ASSERT_FALSE (accepted.second);
         const auto throwing_hook = [] (const stateful::stream_route_admission_t &) -> bool {
@@ -420,9 +417,8 @@ TEST (FrameworkRelocationSealContract, terminal_hook_failure_does_not_veto_commi
         }
         EXPECT_EQ (delivery.wait_for (std::chrono::seconds{2}), std::future_status::ready);
         // Empty FIFO release runs in the following registry lane turn.
-        const auto later =
-          owner->sessions ().admit_inbound (connection.connection_id, binding.binding_generation,
-                                            actor.key, 2, std::chrono::milliseconds{0}, retain);
+        const auto later = owner->sessions ().admit_inbound (
+          connection.connection_id, binding.binding_generation, actor.key, retain);
         EXPECT_EQ (later.first, stateful::stateful_error_t::none);
         if (later.second)
             EXPECT_EQ (owner->sessions ().complete_inbound (*later.second),
@@ -482,15 +478,15 @@ TEST (FrameworkRelocationSealContract, drain_failure_only_settles_failed_actor_w
               co_await failure->task ();
           };
     };
-    for (std::uint64_t sequence : {1u, 2u})
-        ASSERT_EQ (owner->sessions ()
-                     .admit_inbound (connection.connection_id, binding.binding_generation,
-                                     actor.key, sequence, std::chrono::milliseconds{0}, retain)
-                     .first,
-                   stateful::stateful_error_t::none);
+    for (int held = 0; held != 2; ++held)
+        ASSERT_EQ (
+          owner->sessions ()
+            .admit_inbound (connection.connection_id, binding.binding_generation, actor.key, retain)
+            .first,
+          stateful::stateful_error_t::none);
     ASSERT_EQ (owner->sessions ()
                  .admit_inbound (connection.connection_id, other.binding_generation,
-                                 other_actor.key, 1, std::chrono::milliseconds{0},
+                                 other_actor.key,
                                  [&] {
                                      return [owner, other_delivered] (
                                               std::optional<stateful::stream_dispatch_t> dispatch,
@@ -580,11 +576,11 @@ TEST (FrameworkRelocationSealContract,
             co_await completion->task ();
         };
     };
-    ASSERT_EQ (owner->sessions ()
-                 .admit_inbound (connection.connection_id, binding.binding_generation, actor.key, 1,
-                                 std::chrono::milliseconds{0}, retain)
-                 .first,
-               stateful::stateful_error_t::none);
+    ASSERT_EQ (
+      owner->sessions ()
+        .admit_inbound (connection.connection_id, binding.binding_generation, actor.key, retain)
+        .first,
+      stateful::stateful_error_t::none);
     ASSERT_TRUE (owner->sessions ().close (connection));
     // Existing observer throws here when no scheduler is installed; some schedulers swallow it.
     try {
@@ -621,29 +617,28 @@ TEST (FrameworkRelocationSealContract, old_drain_failure_preserves_new_binding_s
     const auto reported = std::make_shared<std::promise<void>> ();
     auto start = started->get_future ();
     auto report = reported->get_future ();
-    ASSERT_EQ (owner->sessions ()
-                 .admit_inbound (first_connection.connection_id, first_binding.binding_generation,
-                                 actor.key, 1, std::chrono::milliseconds{0},
-                                 [&] {
-                                     return
-                                       [owner, failure, started, reported] (
-                                         std::optional<stateful::stream_dispatch_t> dispatch,
-                                         message_flow_reason_t,
-                                         std::optional<result_t<void>> failed) -> task_t<void> {
-                                           if (failed) {
-                                               reported->set_value ();
-                                               co_return;
-                                           }
-                                           EXPECT_TRUE (dispatch);
-                                           if (!dispatch)
-                                               co_return;
-                                           (void) owner->sessions ().complete_inbound (*dispatch);
-                                           started->set_value ();
-                                           co_await failure->task ();
-                                       };
-                                 })
-                 .first,
-               stateful::stateful_error_t::none);
+    ASSERT_EQ (
+      owner->sessions ()
+        .admit_inbound (first_connection.connection_id, first_binding.binding_generation, actor.key,
+                        [&] {
+                            return [owner, failure, started, reported] (
+                                     std::optional<stateful::stream_dispatch_t> dispatch,
+                                     message_flow_reason_t,
+                                     std::optional<result_t<void>> failed) -> task_t<void> {
+                                if (failed) {
+                                    reported->set_value ();
+                                    co_return;
+                                }
+                                EXPECT_TRUE (dispatch);
+                                if (!dispatch)
+                                    co_return;
+                                (void) owner->sessions ().complete_inbound (*dispatch);
+                                started->set_value ();
+                                co_await failure->task ();
+                            };
+                        })
+        .first,
+      stateful::stateful_error_t::none);
     ASSERT_EQ (owner->sessions ().abort_barrier (first_seal.barrier),
                stateful::stateful_error_t::none);
     ASSERT_EQ (start.wait_for (std::chrono::seconds{2}), std::future_status::ready);
@@ -657,22 +652,22 @@ TEST (FrameworkRelocationSealContract, old_drain_failure_preserves_new_binding_s
     ASSERT_EQ (next_seal.error, stateful::stateful_error_t::none);
     const auto delivered = std::make_shared<std::promise<bool>> ();
     auto delivery = delivered->get_future ();
-    ASSERT_EQ (owner->sessions ()
-                 .admit_inbound (next_connection.connection_id, next_binding.binding_generation,
-                                 actor.key, 1, std::chrono::milliseconds{0},
-                                 [&] {
-                                     return [owner, delivered] (
-                                              std::optional<stateful::stream_dispatch_t> dispatch,
-                                              message_flow_reason_t,
-                                              std::optional<result_t<void>>) -> task_t<void> {
-                                         if (dispatch)
-                                             (void) owner->sessions ().complete_inbound (*dispatch);
-                                         delivered->set_value (dispatch.has_value ());
-                                         co_return;
-                                     };
-                                 })
-                 .first,
-               stateful::stateful_error_t::none);
+    ASSERT_EQ (
+      owner->sessions ()
+        .admit_inbound (next_connection.connection_id, next_binding.binding_generation, actor.key,
+                        [&] {
+                            return [owner,
+                                    delivered] (std::optional<stateful::stream_dispatch_t> dispatch,
+                                                message_flow_reason_t,
+                                                std::optional<result_t<void>>) -> task_t<void> {
+                                if (dispatch)
+                                    (void) owner->sessions ().complete_inbound (*dispatch);
+                                delivered->set_value (dispatch.has_value ());
+                                co_return;
+                            };
+                        })
+        .first,
+      stateful::stateful_error_t::none);
     failure->complete (
       result_t<void>::failure (framework_error_kind_t::unavailable, "old drain failed"));
     ASSERT_EQ (report.wait_for (std::chrono::seconds{2}), std::future_status::ready);

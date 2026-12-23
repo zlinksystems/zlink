@@ -91,13 +91,15 @@ int bound_session_relay_admission_is_exact_and_monotonic ()
     const auto [binding_error, binding] = sessions.bind (connection, owner, 7, 13);
     if (binding_error != stateful::stateful_error_t::none)
         return 12;
-    const auto [first_error, first] = sessions.admit_inbound (binding);
+    const auto [first_error, first] = sessions.admit_inbound (
+      binding.connection.connection_id, binding.binding_generation, binding.actor.key);
     if (first_error != stateful::stateful_error_t::none || !first || first->inbound_sequence != 1)
         return 13;
     if (sessions.complete_inbound (*first) != stateful::stateful_error_t::none
         || sessions.complete_inbound (*first) == stateful::stateful_error_t::none)
         return 14;
-    const auto [second_error, second] = sessions.admit_inbound (binding);
+    const auto [second_error, second] = sessions.admit_inbound (
+      binding.connection.connection_id, binding.binding_generation, binding.actor.key);
     if (second_error != stateful::stateful_error_t::none || !second
         || second->inbound_sequence != 2)
         return 15;
@@ -110,11 +112,14 @@ int bound_session_relay_admission_is_exact_and_monotonic ()
         || sessions.complete_inbound (*second) != stateful::stateful_error_t::none)
         return 16;
 
-    const auto [third_error, third] = sessions.admit_inbound (binding);
+    const auto [third_error, third] = sessions.admit_inbound (
+      binding.connection.connection_id, binding.binding_generation, binding.actor.key);
     const auto other_connection = sessions.open ("other-session", {}, session_owner, 7);
     const auto [other_binding_error, other_binding] =
       sessions.bind (other_connection, other_owner, 7, 13);
-    const auto [other_error, other] = sessions.admit_inbound (other_binding);
+    const auto [other_error, other] =
+      sessions.admit_inbound (other_binding.connection.connection_id,
+                              other_binding.binding_generation, other_binding.actor.key);
     if (third_error != stateful::stateful_error_t::none || !third || third->inbound_sequence != 3
         || other_binding_error != stateful::stateful_error_t::none
         || other_error != stateful::stateful_error_t::none || !other)
@@ -137,8 +142,10 @@ int bound_session_relay_admission_is_exact_and_monotonic ()
         return 20;
 
     // A later accepted ingress does not invalidate an earlier completion token.
-    const auto [fourth_error, fourth] = sessions.admit_inbound (binding);
-    const auto [fifth_error, fifth] = sessions.admit_inbound (binding);
+    const auto [fourth_error, fourth] = sessions.admit_inbound (
+      binding.connection.connection_id, binding.binding_generation, binding.actor.key);
+    const auto [fifth_error, fifth] = sessions.admit_inbound (
+      binding.connection.connection_id, binding.binding_generation, binding.actor.key);
     if (fourth_error != stateful::stateful_error_t::none || !fourth
         || fifth_error != stateful::stateful_error_t::none || !fifth
         || fourth->inbound_sequence != 4 || fifth->inbound_sequence != 5

@@ -40,6 +40,7 @@
 #include <exception>
 #include <functional>
 #include <limits>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -1201,10 +1202,6 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     task_t<bool> dispatch_bound_session_send (mesh::service_mailbox_record_t &record);
 
     host_options_t _options;
-    // A local admission can report a drop after the host is gone; its callbacks share
-    // this one immutable copy instead of copying the options for every record.
-    const std::shared_ptr<const dispatch_options_t> _local_drop_dispatch_options{
-      std::make_shared<const dispatch_options_t> (_options.mesh.dispatch)};
     instance_spot_metrics_t _instance_activation_metrics{_options.mesh.descriptor.mesh_name};
     std::function<bool ()> _flow_capture;
     detail::delay_owner_t *_delay_owner = nullptr;
@@ -1560,10 +1557,38 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
 
     mutable runtime::state_lane_t _local_dispatch_completion_lane;
     std::deque<mesh::service_mailbox_application_t> _local_application_dispatches;
+    /* Same-host jobs reach the mailbox in submission order, and this lane is
+     * the one place that decides it. A job is published at once while the line
+     * is empty and a permit is free; otherwise it joins the line. The line has
+     * at most one waiter in the host's job queue, and its permits serve the
+     * line from the front. */
+    struct local_request_admission_t;
+    struct local_admission_t
+    {
+        mesh::service_mailbox_application_t application;
+        std::shared_ptr<local_request_admission_t> request;
+        std::shared_ptr<task_completion_source_t<void>> admitted;
+        // False for a job whose handler-entry callback already owns its admission.
+        bool needs_permit = true;
+    };
+    struct local_request_admission_t
+    {
+        application_job_queue_t::request_permit_t permit;
+        // Set while the request stands in the line.
+        std::optional<std::list<local_admission_t>::iterator> place;
+    };
+    std::list<local_admission_t> _local_admissions;
+    // Engaged from registration until its grant or stop reaches this lane.
+    std::optional<application_job_queue_t::waiter_t> _local_supply_waiter;
+    // The mailbox can return a permit under its lock while it takes a job. A
+    // grant that comes back to this line then waits here for the publication.
+    bool _local_enqueueing = false;
+    application_job_queue_t::permit_batch_t _local_supply;
     relocation_gate_t _relocation_gate;
     native_spot_target_t _native_spot_target;
     mesh::service_mailbox_t::application_dispatch_t _relocation_resume;
-    void publish_local_application (mesh::service_mailbox_application_t dispatch);
+    // Leaves the original with the caller when the mailbox does not take it.
+    void publish_local_application (mesh::service_mailbox_application_t &original);
     task_t<void> ingest_cut_original (stateful::object_ref_t owner,
                                       mesh::service_mailbox_record_t original);
     // dispatch is the query of the shared original application, which stays read-only until
@@ -1574,12 +1599,23 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                               std::shared_ptr<const local_application_dispatch_t> application,
                               std::optional<mesh::request_source_t> source_original,
                               std::optional<mesh::service_mailbox_record_t> &original);
-    void
-    admit_local_application (local_application_dispatch_t dispatch,
-                             const std::shared_ptr<application_job_queue_t::waiter_t> &waiter = {},
-                             std::shared_ptr<task_completion_source_t<void>> admitted = {});
+    void admit_local_application (local_application_dispatch_t dispatch,
+                                  std::shared_ptr<local_request_admission_t> request = {},
+                                  std::shared_ptr<task_completion_source_t<void>> admitted = {});
+    void publish_local_admission (local_admission_t &admission,
+                                  application_job_queue_t::permit_t permit);
+    void advance_local_admissions (application_job_queue_t::permit_batch_t supply,
+                                   application_job_queue_t::permit_t permit);
+    application_job_queue_t::permit_batch_t request_local_supply ();
+    void receive_local_supply (std::optional<application_job_queue_t::permit_batch_t> supply);
+    void settle_local_supply (std::optional<application_job_queue_t::permit_batch_t> supply);
+    bool local_operation_ended (const receive_record_t &record) const;
+    void reject_local_admission (const local_admission_t &admission,
+                                 std::string_view reason) const noexcept;
+    void fail_local_admissions (std::string_view reason) noexcept;
+    void withdraw_local_request (local_request_admission_t &request);
     std::function<task_t<void> ()>
-    local_request_wait_cleanup (const std::shared_ptr<application_job_queue_t::waiter_t> &waiter);
+    local_request_wait_cleanup (std::shared_ptr<local_request_admission_t> request);
     task_t<void>
     enqueue_local_multicast (task_t<std::vector<stateful::object_ref_t>> target_snapshot,
                              std::string channel_name,

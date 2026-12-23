@@ -110,15 +110,28 @@ namespace zlink::framework::actor_gateway_detail
 inline constexpr std::uint16_t actor_binding_generation = 1;
 
 void require_valid_raw_message (const zlink::message_t &message);
-bool admit_actor_disconnect (detail::actor_record_t &record);
-task_t<void> complete_session_actor_disconnect_notification (
-  std::shared_ptr<detail::actor_gateway_state_t> state,
-  detail::actor_gateway_state_t::disconnect_dispatcher_t dispatcher,
-  actor_ref_t actor,
-  std::string session_id,
-  std::uint64_t binding_token,
-  std::optional<runtime::stateful::stream_binding_t> binding = std::nullopt,
-  std::function<task_t<void> (runtime::stateful::stream_binding_t)> cleanup = {});
+using session_relay_queue_key_t = detail::actor_gateway_state_t::session_relay_queue_key_t;
+
+struct queued_session_disconnect_t
+{
+    std::shared_ptr<detail::session_disconnect_t> disconnect;
+    // Set when the caller has to call start_session_relays after the lane turn.
+    std::optional<session_relay_queue_key_t> start;
+};
+/* The one way a disconnect reaches the Actor: behind the relays its binding
+ * queued. A binding disconnected before keeps its first notification. */
+queued_session_disconnect_t
+queue_session_disconnect_on_lane (const std::shared_ptr<detail::actor_gateway_state_t> &state,
+                                  detail::actor_record_t &record,
+                                  detail::session_disconnect_snapshot_t capture,
+                                  detail::session_disconnect_cleanup_t cleanup,
+                                  detail::bound_session_stop_reason_t reason);
+void start_session_relays (const std::shared_ptr<detail::actor_gateway_state_t> &state,
+                           const session_relay_queue_key_t &key);
+/* Ends the wait of one binding at the lifecycle deadline: refuses its relays
+ * that are still queued and submits its notification (§7). */
+void submit_overdue_session_disconnect (const std::shared_ptr<detail::actor_gateway_state_t> &state,
+                                        const session_relay_queue_key_t &key);
 
 void observe_bound_session_write (
   const std::shared_ptr<detail::actor_gateway_state_t> &state,
@@ -128,8 +141,8 @@ void observe_bound_session_write (
 actor_ref_t merge_actor_type (const actor_ref_t &candidate, const actor_ref_t &current);
 bool actor_types_compatible (const actor_ref_t &left, const actor_ref_t &right) noexcept;
 std::string join_completion_delivery_key (const actor_ref_t &actor_ref);
-std::shared_ptr<task_completion_source_t<void>>
-actor_disconnect_terminal (const std::shared_ptr<task_completion_source_t<void>> &current = {});
+std::shared_ptr<detail::session_disconnect_t>
+actor_disconnect_terminal (const std::shared_ptr<detail::session_disconnect_t> &current = {});
 void trace_detached_bound_session_send_failure (
   const std::shared_ptr<detail::actor_gateway_state_t> &state,
   const std::string &actor_id,

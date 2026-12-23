@@ -54,7 +54,8 @@ int reply_submission_precedes_close ()
           binding.binding_generation};
         const runtime::protocol::bound_session_close_t close{0, actor.key, actor.object_generation,
                                                              fence};
-        auto [admission, dispatch] = owner->sessions ().admit_inbound (binding);
+        auto [admission, dispatch] = owner->sessions ().admit_inbound (
+          binding.connection.connection_id, binding.binding_generation, binding.actor.key);
         if (admission != runtime::stateful::stateful_error_t::none || !dispatch)
             return 2;
 

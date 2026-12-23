@@ -468,6 +468,8 @@ public_host_runtime_t::public_host_runtime_t (host_options_t options) :
 public_host_runtime_t::~public_host_runtime_t ()
 {
     close ();
+    // A submission that raced close may have joined the line after it ended.
+    fail_local_admissions ("application owner closed before admission");
 }
 
 void public_host_runtime_t::configure_stateful_dispatch (
@@ -638,9 +640,19 @@ void public_host_runtime_t::close () noexcept
         _session_journal_terminals.clear ();
     });
     _sessions.drop_held_relays (message_flow_reason_t::shutdown);
+    // Closing the transport ends pending requests; none stands in the line by then.
+    _local_dispatch_completion_lane.run_sync ([&] {
+        fail_local_admissions ("application owner closed before admission");
+        advance_local_admissions ({}, {});
+    });
     _transport->close ();
     (void) _objects.retire_population_metrics_async ();
-    _local_dispatch_completion_lane.run_sync ([&] { _local_application_dispatches.clear (); });
+    _local_dispatch_completion_lane.run_sync ([&] {
+        // A job that joined during the close ends here; from now on none can join.
+        fail_local_admissions ("application owner closed before admission");
+        advance_local_admissions ({}, {});
+        _local_application_dispatches.clear ();
+    });
     _lifecycle_configuration_lane.run_sync ([&] {
         _completion_owner.reset ();
         _closing = false;
@@ -2223,7 +2235,8 @@ void public_host_runtime_t::signal_dispatch_activity () noexcept
     _transport->signal_activity ();
 }
 
-void public_host_runtime_t::publish_local_application (mesh::service_mailbox_application_t original)
+void public_host_runtime_t::publish_local_application (
+  mesh::service_mailbox_application_t &original)
 {
     auto &dispatch = *original;
     if (!_stateful_dispatch || !is_stateful_application (dispatch.record.kind)) {
@@ -2246,8 +2259,18 @@ void public_host_runtime_t::publish_local_application (mesh::service_mailbox_app
                                                                &_options.mesh.descriptor)});
     record.application_permit.emplace (std::move (dispatch.application_permit));
     record.application = std::move (original);
-    if (!_transport->mailbox ().try_enqueue (std::move (record)))
-        throw protocol::service_wire_error_t ("local application mailbox is closed");
+    try {
+        _local_enqueueing = true;
+        const bool accepted = _transport->mailbox ().try_enqueue (std::move (record));
+        _local_enqueueing = false;
+        if (!accepted)
+            throw protocol::service_wire_error_t ("local application mailbox is closed");
+    }
+    catch (...) {
+        _local_enqueueing = false;
+        original = std::move (record.application);
+        throw;
+    }
 }
 
 task_t<std::optional<stateful::object_ref_t>> public_host_runtime_t::accept_local_application (
@@ -2418,91 +2441,234 @@ task_t<void> public_host_runtime_t::enqueue_local_multicast (
 
 void public_host_runtime_t::admit_local_application (
   local_application_dispatch_t dispatch,
-  const std::shared_ptr<application_job_queue_t::waiter_t> &waiter,
+  std::shared_ptr<local_request_admission_t> request,
   std::shared_ptr<task_completion_source_t<void>> admitted)
 {
-    if (!_options.mesh.application_jobs || dispatch.record.before_application_handler
-        || dispatch.application_permit) {
-        publish_local_application (std::move (dispatch));
+    auto *const jobs = _options.mesh.application_jobs.get ();
+    // The handler-entry callback of a received original owns its admission, and
+    // a multicast target can bring the permit of its original.
+    const bool brings_permit = static_cast<bool> (dispatch.application_permit);
+    const bool entry_admitted =
+      !brings_permit && static_cast<bool> (dispatch.record.before_application_handler);
+    if (!jobs || (_local_admissions.empty () && (brings_permit || entry_admitted))) {
+        mesh::service_mailbox_application_t original (std::move (dispatch));
+        publish_local_application (original);
         if (admitted)
             admitted->complete (result_t<void>::success ());
         return;
     }
-    mesh::service_mailbox_application_t original (std::move (dispatch));
-    auto application = original.retain_mutable ();
-    auto pending = waiter ? waiter : std::make_shared<application_job_queue_t::waiter_t> ();
-    std::weak_ptr<public_host_runtime_t> weak = shared_from_this ();
-    auto register_supply = waiter ? &application_job_queue_t::register_request_supply
-                                  : &application_job_queue_t::register_supply;
-    auto registration = (_options.mesh.application_jobs.get ()->*register_supply) (
-      [weak, waiter = pending, application, dispatch_options = _local_drop_dispatch_options,
-       admitted] (std::optional<application_job_queue_t::permit_t> reserved) mutable {
-          auto waiting = std::move (waiter);
-          if (!reserved) {
-              report_local_admission_drop (*dispatch_options, *application,
-                                           static_cast<bool> (admitted),
-                                           "application queue stopped before admission");
-              if (admitted)
-                  admitted->complete (
-                    result_t<void>::failure (framework_error_kind_t::unavailable,
-                                             "application queue stopped before admission"));
-              return;
-          }
-          auto host = weak.lock ();
-          if (!host) {
-              report_local_admission_drop (*dispatch_options, *application,
-                                           static_cast<bool> (admitted),
-                                           "application owner closed before admission");
-              if (admitted)
-                  admitted->complete (
-                    result_t<void>::failure (framework_error_kind_t::unavailable,
-                                             "application owner closed before admission"));
-              return;
-          }
-          application->application_permit = std::move (*reserved);
-          auto publish = [weak, waiting, application, admitted, dispatch_options] () mutable {
-              auto host = weak.lock ();
-              if (!host || !host->_transport->started ()) {
-                  report_local_admission_drop (*dispatch_options, *application,
-                                               static_cast<bool> (admitted),
-                                               "application owner closed before admission");
-                  if (admitted)
-                      admitted->complete (
-                        result_t<void>::failure (framework_error_kind_t::unavailable,
-                                                 "application owner closed before admission"));
-                  return;
-              }
-              auto &dispatch = *application;
-              if (uses_local_operation_registry (dispatch.record.kind)
-                  && !host->_transport->operation_pending (dispatch.record.operation_id)) {
-                  if (admitted)
-                      admitted->complete (
-                        result_t<void>::failure (framework_error_kind_t::unavailable,
-                                                 "application operation ended before admission"));
-                  return;
-              }
-              dispatch.application_permit.mark_queued ();
-              mesh::service_mailbox_application_t original;
-              original.emplace (std::move (application));
-              host->publish_local_application (std::move (original));
-              host->_transport->signal_activity ();
-              if (admitted)
-                  admitted->complete (result_t<void>::success ());
-          };
-          if (host->_local_dispatch_completion_lane.is_on_lane ())
-              publish ();
-          else if (!host->_local_dispatch_completion_lane.try_post (std::move (publish))) {
-              report_local_admission_drop (*dispatch_options, *application,
-                                           static_cast<bool> (admitted),
-                                           "application admission lane closed");
-              if (admitted)
-                  admitted->complete (result_t<void>::failure (
-                    framework_error_kind_t::unavailable, "application admission lane closed"));
-          }
+    if (local_operation_ended (dispatch.record)) {
+        if (admitted)
+            admitted->complete (result_t<void>::failure (
+              framework_error_kind_t::unavailable, "application operation ended before admission"));
+        return;
+    }
+    if (_local_admissions.empty ()) {
+        if (auto permit = jobs->try_reserve_supply ()) {
+            // The submitting call signals the host after this turn.
+            local_admission_t admission{std::move (dispatch), std::move (request),
+                                        std::move (admitted)};
+            publish_local_admission (admission, std::move (*permit));
+            return;
+        }
+    }
+    if (!_transport->started ()) {
+        reject_local_admission ({std::move (dispatch), {}, std::move (admitted)},
+                                "application owner closed before admission");
+        return;
+    }
+    // A permit waiting behind the front could be the one the front needs.
+    auto brought = std::move (dispatch.application_permit);
+    auto &admission = _local_admissions.emplace_back (local_admission_t{
+      std::move (dispatch), std::move (request), std::move (admitted), !entry_admitted});
+    if (admission.request)
+        admission.request->place = std::prev (_local_admissions.end ());
+    jobs->add_local_waiting (1);
+    advance_local_admissions ({}, std::move (brought));
+}
+
+void public_host_runtime_t::publish_local_admission (local_admission_t &admission,
+                                                     application_job_queue_t::permit_t permit)
+{
+    if (!_transport->started ()) {
+        reject_local_admission (admission, "application owner closed before admission");
+        return;
+    }
+    auto &dispatch = *admission.application;
+    dispatch.application_permit = std::move (permit);
+    dispatch.application_permit.mark_queued ();
+    if (admission.request && dispatch.application_permit)
+        application_job_queue_t::request_permit_t::share (
+          {admission.request, &admission.request->permit}, dispatch.application_permit);
+    publish_local_application (admission.application);
+    if (admission.admitted)
+        admission.admitted->complete (result_t<void>::success ());
+}
+
+// Publishes the line from its front while it has permits. Runs on the lane. A
+// publication can return a permit or resume a caller that re-enters here; the
+// published job has left the line by then, so both continue at the same front.
+void public_host_runtime_t::advance_local_admissions (
+  application_job_queue_t::permit_batch_t supply, application_job_queue_t::permit_t permit)
+{
+    std::list<local_admission_t> leaving;
+    while (!_local_admissions.empty ()) {
+        if (_local_admissions.front ().needs_permit && !permit) {
+            if (!supply)
+                supply = request_local_supply ();
+            if (!supply)
+                return;
+            permit = supply.take ();
+        }
+        leaving.clear ();
+        leaving.splice (leaving.end (), _local_admissions, _local_admissions.begin ());
+        auto &admission = leaving.front ();
+        if (admission.request)
+            admission.request->place.reset ();
+        _options.mesh.application_jobs->add_local_waiting (-1);
+        if (local_operation_ended (admission.application->record)) {
+            if (admission.admitted)
+                admission.admitted->complete (
+                  result_t<void>::failure (framework_error_kind_t::unavailable,
+                                           "application operation ended before admission"));
+            continue;
+        }
+        try {
+            publish_local_admission (admission, admission.needs_permit
+                                                  ? std::move (permit)
+                                                  : application_job_queue_t::permit_t{});
+            // A permit can bring this turn long after the submitting call signaled.
+            _transport->signal_activity ();
+        }
+        catch (...) {
+            // The mailbox closed under this job. The jobs behind it still end.
+            if (admission.application)
+                reject_local_admission (admission, "application owner closed before admission");
+        }
+        if (_local_supply)
+            supply = std::exchange (_local_supply, {});
+    }
+    // An empty line leaves no waiter. A grant already on its way keeps the
+    // waiter engaged and serves whatever stands in the line when it arrives.
+    if (_local_supply_waiter)
+        (void) _local_supply_waiter->cancel ();
+}
+
+// Returns permits that are free now; otherwise the line has its one waiter.
+application_job_queue_t::permit_batch_t public_host_runtime_t::request_local_supply ()
+{
+    if (_local_supply_waiter)
+        return {};
+    auto &jobs = *_options.mesh.application_jobs;
+    auto registration = jobs.register_supply_batch (
+      [weak = weak_from_this ()] (std::optional<application_job_queue_t::permit_batch_t> supply) {
+          if (const auto host = weak.lock ())
+              host->receive_local_supply (std::move (supply));
       },
-      application_job_queue_t::origin_t::local);
-    *pending = std::move (registration.waiter);
-    _options.mesh.application_jobs->deliver_immediate (registration, *pending);
+      application_job_queue_t::origin_t::local_line,
+      static_cast<std::uint32_t> (
+        std::min (_local_admissions.size (), dispatch_limits::receive_batch_messages)));
+    if (registration.immediate) {
+        if (*registration.immediate)
+            return std::move (**registration.immediate);
+        fail_local_admissions ("application queue stopped before admission");
+        return {};
+    }
+    _local_supply_waiter.emplace (std::move (registration.waiter));
+    // Settles capacity that returned during registration. It can grant this
+    // waiter on the current turn and does not inspect the moved waiter.
+    jobs.deliver_immediate (registration, registration.waiter);
+    return {};
+}
+
+// The queue calls this on whichever thread returned a permit or stopped it.
+void public_host_runtime_t::receive_local_supply (
+  std::optional<application_job_queue_t::permit_batch_t> supply)
+{
+    if (_local_dispatch_completion_lane.is_on_lane ()) {
+        settle_local_supply (std::move (supply));
+        return;
+    }
+    // No turn runs on a closed lane, so its line ends here.
+    constexpr std::string_view closed = "application admission lane closed";
+    if (!supply) {
+        // The line ends before stop() returns, unless a grant is already on its way:
+        // that grant ends the line when it arrives.
+        try {
+            _local_dispatch_completion_lane.run_sync ([&] { settle_local_supply ({}); });
+        }
+        catch (...) {
+            fail_local_admissions (closed);
+        }
+        return;
+    }
+    auto granted = std::make_shared<application_job_queue_t::permit_batch_t> (std::move (*supply));
+    const auto weak = weak_from_this ();
+    if (!_local_dispatch_completion_lane.try_post (
+          [weak, granted] {
+              if (const auto host = weak.lock ())
+                  host->settle_local_supply (std::move (*granted));
+          },
+          [weak, closed] (std::exception_ptr) {
+              if (const auto host = weak.lock ())
+                  host->fail_local_admissions (closed);
+          }))
+        fail_local_admissions (closed);
+}
+
+void public_host_runtime_t::settle_local_supply (
+  std::optional<application_job_queue_t::permit_batch_t> supply)
+{
+    _local_supply_waiter.reset ();
+    if (!supply)
+        fail_local_admissions ("application queue stopped before admission");
+    else if (_local_enqueueing)
+        _local_supply = std::move (*supply);
+    else
+        advance_local_admissions (std::move (*supply), {});
+}
+
+bool public_host_runtime_t::local_operation_ended (const receive_record_t &record) const
+{
+    return uses_local_operation_registry (record.kind)
+           && !_transport->operation_pending (record.operation_id);
+}
+
+void public_host_runtime_t::reject_local_admission (const local_admission_t &admission,
+                                                    std::string_view reason) const noexcept
+{
+    report_local_admission_drop (_options.mesh.dispatch, *admission.application,
+                                 static_cast<bool> (admission.admitted), reason);
+    if (admission.admitted)
+        admission.admitted->complete (
+          result_t<void>::failure (framework_error_kind_t::unavailable, std::string (reason)));
+}
+
+void public_host_runtime_t::fail_local_admissions (std::string_view reason) noexcept
+{
+    const auto ended = std::exchange (_local_admissions, {});
+    // A result can resume a caller that withdraws another request of this line.
+    for (const auto &admission : ended) {
+        if (admission.request)
+            admission.request->place.reset ();
+        _options.mesh.application_jobs->add_local_waiting (-1);
+    }
+    for (const auto &admission : ended)
+        reject_local_admission (admission, reason);
+}
+
+// The caller's terminal takes its request out of the line, or returns the permit
+// of a request that was published but has not entered its handler.
+void public_host_runtime_t::withdraw_local_request (local_request_admission_t &request)
+{
+    const auto place = std::exchange (request.place, std::nullopt);
+    if (!place) {
+        request.permit.release ();
+        return;
+    }
+    _local_admissions.erase (*place);
+    _options.mesh.application_jobs->add_local_waiting (-1);
+    advance_local_admissions ({}, {});
 }
 
 } // namespace zlink::framework::runtime::host

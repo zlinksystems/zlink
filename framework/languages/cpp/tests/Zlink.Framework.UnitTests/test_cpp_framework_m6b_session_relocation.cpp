@@ -214,10 +214,13 @@ void verify_session_binding_and_terminal_once ()
     assert (sessions.is_current (binding));
     assert (sessions.is_current (second_binding));
     assert (authority_reads == 2);
-    const auto [dispatch_error, dispatch] = sessions.admit_inbound (binding);
+    const auto [dispatch_error, dispatch] = sessions.admit_inbound (
+      binding.connection.connection_id, binding.binding_generation, binding.actor.key);
     assert (dispatch_error == stateful::stateful_error_t::none);
     assert (dispatch && dispatch->inbound_sequence == 1);
-    const auto [second_dispatch_error, second_dispatch] = sessions.admit_inbound (second_binding);
+    const auto [second_dispatch_error, second_dispatch] =
+      sessions.admit_inbound (second_binding.connection.connection_id,
+                              second_binding.binding_generation, second_binding.actor.key);
     assert (second_dispatch_error == stateful::stateful_error_t::none);
     assert (second_dispatch && second_dispatch->inbound_sequence == 1);
     assert (authority_reads == 2);
@@ -231,7 +234,11 @@ void verify_session_binding_and_terminal_once ()
     assert (authority_reads == 3);
     assert (!sessions.is_current (binding));
     assert (sessions.is_current (replacement));
-    assert (sessions.admit_inbound (binding).first == stateful::stateful_error_t::conflict);
+    assert (sessions
+              .admit_inbound (binding.connection.connection_id, binding.binding_generation,
+                              binding.actor.key)
+              .first
+            == stateful::stateful_error_t::conflict);
 
     const auto [barrier_error, barrier] = sessions.try_seal_actor (actor);
     assert (barrier_error == stateful::stateful_error_t::none);
@@ -255,7 +262,11 @@ void verify_session_binding_and_terminal_once ()
     const auto reconnect = sessions.open ("stream-rid");
     assert (reconnect.connection_generation == connection.connection_generation + 1);
     assert (!sessions.is_current (binding));
-    assert (sessions.admit_inbound (binding).first == stateful::stateful_error_t::conflict);
+    assert (sessions
+              .admit_inbound (binding.connection.connection_id, binding.binding_generation,
+                              binding.actor.key)
+              .first
+            == stateful::stateful_error_t::conflict);
     assert (!sessions.is_current (second_binding));
 
     foundation::operation_registry_t operations;
@@ -297,10 +308,10 @@ void verify_session_ingress_sequence_is_scoped_by_actor_binding ()
     assert (bind_a_error == stateful::stateful_error_t::none);
     assert (bind_b_error == stateful::stateful_error_t::none);
 
-    const auto [admit_a_error, admitted_a] = sessions.admit_inbound (
-      connection.connection_id, binding_a.binding_generation, actor_a.key, 1, 0ms);
-    const auto [admit_b_error, admitted_b] = sessions.admit_inbound (
-      connection.connection_id, binding_b.binding_generation, actor_b.key, 1, 0ms);
+    const auto [admit_a_error, admitted_a] =
+      sessions.admit_inbound (connection.connection_id, binding_a.binding_generation, actor_a.key);
+    const auto [admit_b_error, admitted_b] =
+      sessions.admit_inbound (connection.connection_id, binding_b.binding_generation, actor_b.key);
     assert (admit_a_error == stateful::stateful_error_t::none);
     assert (admit_b_error == stateful::stateful_error_t::none);
     assert (admitted_a && admitted_a->inbound_sequence == 1);
@@ -309,8 +320,7 @@ void verify_session_ingress_sequence_is_scoped_by_actor_binding ()
     assert (sessions.complete_inbound (*admitted_b) == stateful::stateful_error_t::none);
 
     assert (
-      sessions
-        .admit_inbound (connection.connection_id, binding_a.binding_generation, actor_a.key, 1, 0ms)
+      sessions.admit_inbound (connection.connection_id, binding_b.binding_generation, actor_a.key)
         .first
       == stateful::stateful_error_t::conflict);
 
@@ -320,8 +330,8 @@ void verify_session_ingress_sequence_is_scoped_by_actor_binding ()
     assert (sealed_a.error == stateful::stateful_error_t::none);
     assert (sealed_a.last_accepted_sequence == 1);
 
-    const auto [admit_b_second_error, admitted_b_second] = sessions.admit_inbound (
-      connection.connection_id, binding_b.binding_generation, actor_b.key, 2, 0ms);
+    const auto [admit_b_second_error, admitted_b_second] =
+      sessions.admit_inbound (connection.connection_id, binding_b.binding_generation, actor_b.key);
     assert (admit_b_second_error == stateful::stateful_error_t::none);
     assert (admitted_b_second && admitted_b_second->inbound_sequence == 2);
     assert (sessions.complete_inbound (*admitted_b_second) == stateful::stateful_error_t::none);
@@ -336,8 +346,8 @@ void verify_session_ingress_sequence_is_scoped_by_actor_binding ()
     const auto [rebind_error, rebound_a] = sessions.bind (connection, actor_a, 11, 21);
     assert (rebind_error == stateful::stateful_error_t::none);
     assert (rebound_a.binding_generation > binding_a.binding_generation);
-    const auto [rebound_admit_error, rebound_admitted] = sessions.admit_inbound (
-      connection.connection_id, rebound_a.binding_generation, actor_a.key, 1, 0ms);
+    const auto [rebound_admit_error, rebound_admitted] =
+      sessions.admit_inbound (connection.connection_id, rebound_a.binding_generation, actor_a.key);
     assert (rebound_admit_error == stateful::stateful_error_t::none);
     assert (rebound_admitted && rebound_admitted->inbound_sequence == 1);
     assert (sessions.complete_inbound (*rebound_admitted) == stateful::stateful_error_t::none);
@@ -362,8 +372,8 @@ void verify_session_route_supports_repeated_relocation ()
     const auto [bind_error, binding] = sessions.bind (connection, source, 11, 21);
     assert (bind_error == stateful::stateful_error_t::none);
 
-    const auto [first_error, first] = sessions.admit_inbound (
-      connection.connection_id, binding.binding_generation, source.key, 1, 0ms);
+    const auto [first_error, first] =
+      sessions.admit_inbound (connection.connection_id, binding.binding_generation, source.key);
     assert (first_error == stateful::stateful_error_t::none);
     assert (first && first->inbound_sequence == 1);
     assert (sessions.complete_inbound (*first) == stateful::stateful_error_t::none);
@@ -384,8 +394,8 @@ void verify_session_route_supports_repeated_relocation ()
     assert (first_commit.binding->actor == remote);
     assert (!sessions.remote_route_sealed (source.key));
 
-    const auto [second_error, second] = sessions.admit_inbound (
-      connection.connection_id, binding.binding_generation, source.key, 2, 0ms);
+    const auto [second_error, second] =
+      sessions.admit_inbound (connection.connection_id, binding.binding_generation, source.key);
     assert (second_error == stateful::stateful_error_t::none);
     assert (second && second->inbound_sequence == 2);
     assert (sessions.complete_inbound (*second) == stateful::stateful_error_t::none);
@@ -557,7 +567,8 @@ void verify_same_node_session_seal_waits_for_active_ingress ()
     const auto [bind_error, binding] =
       local->sessions ().bind (connection, *actor_object, status.lifecycle_generation (), 23);
     assert (bind_error == stateful::stateful_error_t::none);
-    const auto [ingress_error, ingress] = local->sessions ().admit_inbound (binding);
+    const auto [ingress_error, ingress] = local->sessions ().admit_inbound (
+      binding.connection.connection_id, binding.binding_generation, binding.actor.key);
     assert (ingress_error == stateful::stateful_error_t::none);
     assert (ingress && ingress->inbound_sequence == 1);
 
@@ -878,7 +889,8 @@ void verify_configured_session_seal_timeout_closes_actual_owner ()
     const auto [bind_error, binding] =
       local->sessions ().bind (connection, *actor_object, status.lifecycle_generation (), 23);
     assert (bind_error == stateful::stateful_error_t::none);
-    const auto [ingress_error, ingress] = local->sessions ().admit_inbound (binding);
+    const auto [ingress_error, ingress] = local->sessions ().admit_inbound (
+      binding.connection.connection_id, binding.binding_generation, binding.actor.key);
     assert (ingress_error == stateful::stateful_error_t::none);
     assert (ingress);
 
@@ -924,8 +936,7 @@ void verify_configured_session_seal_timeout_closes_actual_owner ()
     std::atomic_int held_settlement_count{0};
     std::atomic_bool held_delivered{true};
     const auto [held_error, held_dispatch] = local->sessions ().admit_inbound (
-      binding.connection.connection_id, binding.binding_generation, actor_object->key,
-      ingress->inbound_sequence + 1, 0ms, [&] {
+      binding.connection.connection_id, binding.binding_generation, actor_object->key, [&] {
           return
             [&held_settlement_count, &held_delivered] (
               std::optional<stateful::stream_dispatch_t> delivered,

@@ -148,6 +148,10 @@ request_task_t<std::optional<zlink::message_t>> mesh_node_runtime_t::relay_appli
                                            std::string (header.packet_name ()), timeout);
     envelope.content_type = std::string (stream_content_type (header.codec ()));
     envelope.metadata = header.metadata ().values ();
+    if (bound_session_source)
+        envelope.metadata.insert_or_assign (
+          std::string (bound_session_relay_sequence_key),
+          std::to_string (bound_session_source->session_sequence));
     if (const auto correlation = header.correlation_id ())
         envelope.correlation_id = std::string (*correlation);
     if (const auto flow = header.flow_id ())

@@ -2403,6 +2403,22 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   set_tests_properties(test_cpp_framework_actor_join_relocation_policy PROPERTIES
     RESOURCE_LOCK zlink_cpp_heavy_runtime)
 
+  add_zlink_framework_test(test_cpp_framework_session_relay_order
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_session_relay_order.cpp
+    "framework-unit;framework-regression;actor;stream")
+  target_use_zlink_gtest_main(test_cpp_framework_session_relay_order)
+  target_sources(test_cpp_framework_session_relay_order PRIVATE
+    tests/support/actor_maintenance_join_actors.cpp
+    tests/support/actor_maintenance_join_host_fixture.cpp
+    tests/support/actor_maintenance_join_placement.cpp
+    tests/support/actor_maintenance_join_stream_fixture.cpp)
+  target_link_libraries(test_cpp_framework_session_relay_order PRIVATE zlink::stream_connector)
+  target_include_directories(test_cpp_framework_session_relay_order PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  set_tests_properties(test_cpp_framework_session_relay_order PROPERTIES
+    TIMEOUT 120
+    RESOURCE_LOCK zlink_cpp_heavy_runtime)
+
   if(ZLINK_FRAMEWORK_CPP_TEST_PROBES)
     add_zlink_framework_test(test_cpp_framework_actor_late_result
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_late_result.cpp
@@ -4111,6 +4127,21 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   endif()
   target_include_directories(test_cpp_framework_application_job_queue PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_zlink_framework_test(
+    test_cpp_framework_local_job_order
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_local_job_order.cpp
+    "framework-unit;framework-regression;execution;admission")
+  target_use_zlink_gtest_main(test_cpp_framework_local_job_order)
+  target_include_directories(test_cpp_framework_local_job_order PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_zlink_framework_test(
+    test_cpp_framework_local_relay_order
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_local_relay_order.cpp
+    "framework-unit;framework-regression;stream;stream-session;admission")
+  target_use_zlink_gtest_main(test_cpp_framework_local_relay_order)
+  target_include_directories(test_cpp_framework_local_relay_order PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  target_link_libraries(test_cpp_framework_local_relay_order PRIVATE zlink::stream_connector)
   add_zlink_framework_test(
     test_cpp_framework_spot_subscribe
     tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_subscribe.cpp

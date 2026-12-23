@@ -18,6 +18,7 @@
 #include <gtest/gtest.h>
 #include <atomic>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 #include <thread>
 
@@ -112,7 +113,8 @@ fw::tests::allocation_measurement_t measure_with_extra_allocation (TAction &&act
     });
 }
 
-std::shared_ptr<host::public_host_runtime_t> make_host ()
+std::shared_ptr<host::public_host_runtime_t>
+make_host (std::shared_ptr<fw::runtime::application_job_queue_t> jobs = {})
 {
     auto runtime = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
       .mesh = {.descriptor = {.mesh_name = "local-allocation",
@@ -120,6 +122,7 @@ std::shared_ptr<host::public_host_runtime_t> make_host ()
                               .lifecycle_generation = 1,
                               .descriptor_revision = 1,
                               .advertised_endpoint = "tcp://127.0.0.1:0"},
+               .application_jobs = std::move (jobs),
                .runtime_failures = std::make_shared<fw::runtime::runtime_failure_collector_t> ()},
       .object_stable_types = {"framework.spot", "player"}});
     runtime->configure_spot_route_fence_resolver (
@@ -360,6 +363,88 @@ TEST (LocalEnqueueAllocations, SuccessfulLocalMessagesOnlyAllocateTheirPublished
         drain ();
     }
     runtime->close ();
+}
+// The host permit costs a send no allocation, free or waited for: a waiting job
+// keeps one record, as a published one does. A request adds two, both for the
+// end of its caller: the owner that shares its permit with that end, and the
+// callback that takes the request back (local_request_wait_cleanup).
+TEST (LocalEnqueueAllocations, PermitsAndTheWaitingLineAddNoPerMessageStorage)
+{
+    using queue_t = fw::runtime::application_job_queue_t;
+    constexpr std::uint32_t maximum = 256;
+    constexpr std::size_t samples = 32;
+    const auto parts = [] {
+        std::vector<zlink::message_t> value;
+        value.push_back (zlink::message_t::from ("payload"));
+        return value;
+    }();
+    enum class mode_t
+    {
+        without_jobs,
+        permit_free,
+        waiting
+    };
+    const auto measure = [&] (mode_t mode, bool request) {
+        auto jobs =
+          mode == mode_t::without_jobs
+            ? nullptr
+            : std::make_shared<queue_t> (fw::runtime::application_job_queue_configuration_t{
+                fw::application_job_queue_profile_t::balanced, maximum, 1, maximum});
+        auto runtime = make_host (jobs);
+        runtime->start ();
+        auto actor = runtime->create_actor ("player", "target");
+        std::vector<host::pending_operation_t> operations (samples * 2);
+        std::size_t submitted = 0;
+        const auto submit = [&] {
+            auto pending =
+              request ? actor.request_to (actor.ref (), parts, operations[submitted],
+                                          zlink::send_flags_t::none, std::chrono::seconds (30))
+                      : actor.send_to (actor.ref (), parts);
+            ++submitted;
+            EXPECT_EQ (pending.result ().value (), zlink::submit_result_t::ok);
+        };
+        queue_t::permit_batch_t held;
+        if (mode == mode_t::waiting) {
+            held = jobs->try_reserve_supply_batch (maximum);
+            EXPECT_EQ (held.size (), maximum);
+        }
+        // The first messages also grow containers that later ones reuse.
+        for (std::size_t index = 0; index != samples; ++index)
+            submit ();
+        // The deadline index takes each request on its own executor. A submission
+        // that meets that turn pays for the meeting, so each one starts after it.
+        const auto infrastructure = fw::runtime::infrastructure_executor ();
+        std::size_t per_message = std::numeric_limits<std::size_t>::max ();
+        for (std::size_t index = 0; index != samples; ++index) {
+            const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+            while (!infrastructure->drained () && std::chrono::steady_clock::now () < deadline)
+                std::this_thread::yield ();
+            EXPECT_TRUE (infrastructure->drained ());
+            // The smallest sample is the path itself, without a container that grows.
+            per_message = std::min (per_message, fw::tests::measure_allocations (submit).count);
+        }
+        if (mode == mode_t::waiting)
+            EXPECT_EQ (jobs->snapshot ().queued_application_jobs, 0u);
+        else if (jobs)
+            EXPECT_EQ (jobs->snapshot ().queued_application_jobs, samples * 2);
+        runtime->close ();
+        held.release_without_handler ();
+        if (jobs)
+            EXPECT_EQ (jobs->snapshot ().permits_in_use, 0u);
+        return per_message;
+    };
+    for (const bool request : {false, true}) {
+        const auto plain_per_message = measure (mode_t::without_jobs, request);
+        const auto free_per_message = measure (mode_t::permit_free, request);
+        const auto waiting_per_message = measure (mode_t::waiting, request);
+        std::printf ("local %s allocations per message: without_jobs=%zu permit_free=%zu "
+                     "waiting=%zu\n",
+                     request ? "request" : "send", plain_per_message, free_per_message,
+                     waiting_per_message);
+        const std::size_t caller_end = request ? 2 : 0;
+        EXPECT_LE (free_per_message, plain_per_message + caller_end);
+        EXPECT_LE (waiting_per_message, plain_per_message + caller_end);
+    }
 }
 // A Ready Store authority for one native Spot, as the stateful drain fixture.
 struct stateful_spot_fixture_t

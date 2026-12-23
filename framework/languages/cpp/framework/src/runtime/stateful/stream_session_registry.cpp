@@ -456,111 +456,38 @@ stateful_error_t stream_session_registry_t::restore (const stream_binding_t &bin
 }
 
 std::pair<stateful_error_t, std::optional<stream_dispatch_t>>
-stream_session_registry_t::admit_inbound (const stream_binding_t &binding)
-{
-    return _lane.run_sync (
-      [this, &binding] () -> std::pair<stateful_error_t, std::optional<stream_dispatch_t>> {
-          if (_all_sealed)
-              return {stateful_error_t::moving, std::nullopt};
-          const auto current = _connections.find (binding.connection.connection_id);
-          if (current == _connections.end () || current->second.connection != binding.connection
-              || !current->second.bindings.contains (binding.actor.key)
-              || current->second.bindings.at (binding.actor.key).binding != binding) {
-              return {stateful_error_t::conflict, std::nullopt};
-          }
-          auto &aggregate = current->second.bindings.at (binding.actor.key);
-          if (aggregate.barrier_token)
-              return {stateful_error_t::moving, std::nullopt};
-          if (aggregate.next_inbound_sequence == std::numeric_limits<std::uint64_t>::max ()) {
-              return {stateful_error_t::conflict, std::nullopt};
-          }
-          const auto sequence = aggregate.next_inbound_sequence;
-          if (!admit_ingress_unlocked (*aggregate.ingress_drain, binding.binding_generation,
-                                       sequence))
-              return {stateful_error_t::conflict, std::nullopt};
-          ++aggregate.next_inbound_sequence;
-          return {stateful_error_t::none,
-                  stream_dispatch_t{binding, sequence, aggregate.ingress_drain}};
-      });
-}
-
-std::pair<stateful_error_t, std::optional<stream_dispatch_t>>
 stream_session_registry_t::admit_inbound (const std::string &connection_id,
                                           std::uint64_t binding_generation,
                                           const std::string &actor_id,
-                                          std::uint64_t expected_sequence,
-                                          std::chrono::milliseconds timeout,
-                                          std::function<stream_relay_delivery_t ()> retain)
+                                          const std::function<stream_relay_delivery_t ()> &retain)
 {
-    if (connection_id.empty () || binding_generation == 0 || actor_id.empty ()
-        || expected_sequence == 0 || timeout < std::chrono::milliseconds::zero ()) {
-        return {stateful_error_t::invalid, std::nullopt};
-    }
-    using result_t = std::pair<stateful_error_t, std::optional<stream_dispatch_t>>;
-    const auto attempt = [this, &connection_id, binding_generation, &actor_id, expected_sequence,
-                          &retain] {
-        return _lane.run_sync (
-          [this, &connection_id, binding_generation, &actor_id, expected_sequence, &retain] {
-              std::optional<result_t> result;
-              const auto connection = _connections.find (connection_id);
-              const auto aggregate = current_aggregate_unlocked (actor_id);
-              if (connection == _connections.end () || aggregate == nullptr
-                  || aggregate->binding.connection != connection->second.connection
-                  || aggregate->binding.binding_generation != binding_generation) {
-                  result.emplace (stateful_error_t::conflict, std::nullopt);
-              } else if (!_all_sealed && aggregate->barrier_token && retain
-                         && aggregate->next_inbound_sequence == expected_sequence
-                         && aggregate->next_inbound_sequence
-                              != std::numeric_limits<std::uint64_t>::max ()) {
-                  const auto sequence = aggregate->next_inbound_sequence;
-                  stream_held_relay_t held{
-                    stream_dispatch_t{aggregate->binding, sequence, aggregate->ingress_drain},
-                    retain ()};
-                  aggregate->held_relays.push_back (std::move (held));
-                  ++aggregate->next_inbound_sequence;
-                  result.emplace (stateful_error_t::none, std::nullopt);
-              } else if (!_all_sealed && !aggregate->barrier_token) {
-                  if (aggregate->next_inbound_sequence > expected_sequence
-                      || aggregate->next_inbound_sequence
-                           == std::numeric_limits<std::uint64_t>::max ()) {
-                      result.emplace (stateful_error_t::conflict, std::nullopt);
-                  } else if (aggregate->next_inbound_sequence == expected_sequence) {
-                      const auto sequence = aggregate->next_inbound_sequence;
-                      if (!admit_ingress_unlocked (*aggregate->ingress_drain, binding_generation,
-                                                   sequence)) {
-                          result.emplace (stateful_error_t::conflict, std::nullopt);
-                      } else {
-                          ++aggregate->next_inbound_sequence;
-                          notify_changed ();
-                          result.emplace (stateful_error_t::none,
-                                          stream_dispatch_t{aggregate->binding, sequence,
-                                                            aggregate->ingress_drain});
-                      }
-                  }
-              }
-              return std::make_pair (std::move (result),
-                                     _changed_generation.load (std::memory_order_acquire));
-          });
-    };
-
-    auto [result, observed_generation] = attempt ();
-    if (result)
-        return std::move (*result);
-    if (timeout == std::chrono::milliseconds::zero ())
-        return {stateful_error_t::moving, std::nullopt};
-    const auto deadline = std::chrono::steady_clock::now () + timeout;
-    for (;;) {
-        std::unique_lock lock (_changed_mutex);
-        if (!_changed.wait_until (lock, deadline, [&] {
-                return _changed_generation.load (std::memory_order_acquire) != observed_generation;
-            })) {
-            return {stateful_error_t::moving, std::nullopt};
-        }
-        lock.unlock ();
-        std::tie (result, observed_generation) = attempt ();
-        if (result)
-            return std::move (*result);
-    }
+    using admission_t = std::pair<stateful_error_t, std::optional<stream_dispatch_t>>;
+    return _lane.run_sync (
+      [this, &connection_id, binding_generation, &actor_id, &retain] () -> admission_t {
+          const auto connection = _connections.find (connection_id);
+          auto *aggregate = current_aggregate_unlocked (actor_id);
+          if (connection == _connections.end () || aggregate == nullptr
+              || aggregate->binding.connection != connection->second.connection
+              || aggregate->binding.binding_generation != binding_generation
+              || aggregate->next_inbound_sequence == std::numeric_limits<std::uint64_t>::max ())
+              return {stateful_error_t::conflict, std::nullopt};
+          if (_all_sealed || (aggregate->barrier_token && !retain))
+              return {stateful_error_t::moving, std::nullopt};
+          // The Session sequence is issued here only, once this turn accepts the message.
+          stream_dispatch_t dispatch{aggregate->binding, aggregate->next_inbound_sequence,
+                                     aggregate->ingress_drain};
+          if (aggregate->barrier_token) {
+              aggregate->held_relays.push_back ({std::move (dispatch), retain ()});
+              ++aggregate->next_inbound_sequence;
+              return {stateful_error_t::none, std::nullopt};
+          }
+          if (!admit_ingress_unlocked (*aggregate->ingress_drain, binding_generation,
+                                       dispatch.inbound_sequence))
+              return {stateful_error_t::conflict, std::nullopt};
+          ++aggregate->next_inbound_sequence;
+          notify_changed ();
+          return {stateful_error_t::none, std::move (dispatch)};
+      });
 }
 
 stateful_error_t stream_session_registry_t::complete_inbound (const stream_dispatch_t &dispatch)
@@ -1131,11 +1058,6 @@ stream_session_registry_t::current_aggregate_unlocked (const std::string &actor_
 
 void stream_session_registry_t::notify_changed () noexcept
 {
-    {
-        std::lock_guard lock (_changed_mutex);
-        _changed_generation.fetch_add (1, std::memory_order_release);
-    }
-    _changed.notify_all ();
     if (!_barriers.empty () && _activity_handler)
         _activity_handler ();
 }

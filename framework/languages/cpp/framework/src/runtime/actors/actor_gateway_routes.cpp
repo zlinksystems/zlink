@@ -659,7 +659,6 @@ actor_session_binding_snapshot_t actor_gateway_runtime_t::bind_session_stream_ow
     found->second.bound_session_stream_sink = true;
     found->second.binding_session_id = session_id;
     found->second.binding_token = binding_token;
-    found->second.next_session_relay_sequence = 1;
     found->second.actor_slot = actor_slot;
     found->second.bound_stream = stream;
     state->bound_session_sinks[actor_id] = std::make_shared<detail::bound_session_sink_t> (
@@ -973,7 +972,6 @@ record_bound_session_route_on_lane (const std::shared_ptr<actor_gateway_state_t>
         found->second.source_session_rid = std::move (relay_source);
         found->second.source_binding_generation =
           found->second.bound_session_route->binding_generation;
-        found->second.next_session_relay_sequence = 1;
     }
     // Provisional publication leaves suspended FIFOs to their bind attempts.
     if (transition.previous)
@@ -1013,7 +1011,6 @@ result_t<void> actor_gateway_runtime_t::record_session_relay_source (
         }
         found->second.source_session_rid = std::move (session_rid);
         found->second.source_binding_generation = binding_generation;
-        found->second.next_session_relay_sequence = 1;
         return result_t<void>::success ();
     });
 }
