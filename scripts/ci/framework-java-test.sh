@@ -45,13 +45,14 @@ EOF_TASKS
 #   rest       every task no group of the platform names; its group also saves the Gradle cache
 #   checks, contracts, samples   workflow steps other than the test tasks
 # The group "all" is not listed: it is everything of the platform on one machine.
-# Balanced with the times of run 51241824296 in seconds (Linux / Windows): core shards
-# 386, 386, 173 / 483, 475, 237; core integrationTest 233 / 356; Spring integrationTest 479 / 22.
+# Balanced with the times of run 51295275403 in seconds (Linux / Windows): core shards
+# 294, 294, 139 / 236, 298, 155; core integrationTest 61 / 66; Spring integrationTest 189 / 1;
+# contracts 305 / none; samples 125 / 149.
 layout() {
   cat <<'EOF_LAYOUT'
-linux-x64 a core:0 :zlink-framework-core:integrationTest checks contracts
-linux-x64 b core:1 rest samples
-linux-x64 c core:2 :zlink-framework-spring-boot-starter:integrationTest :zlink-framework-spring-boot-starter:test
+linux-x64 a core:0 :zlink-framework-core:integrationTest :zlink-framework-spring-boot-starter:integrationTest checks
+linux-x64 b core:1 rest
+linux-x64 c core:2 :zlink-framework-spring-boot-starter:test contracts samples
 win-x64   a core:0 rest
 win-x64   b core:1 samples
 win-x64   c core:2 :zlink-framework-core:integrationTest checks
