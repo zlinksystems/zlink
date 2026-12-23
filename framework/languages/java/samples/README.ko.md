@@ -130,8 +130,6 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\kotlin\ZoneWorld\run_sample.ps1
 
 ## 검증
 
-examples-smoke는 이 블록을 그대로 실행한다.
-
 각 runner는 역할별 process를 실행하고 준비를 기다린 뒤 probe·client 시나리오를 실행한다. 종료 시 자신이
 시작한 process와 Redis container를 제거한다. `ZLINK_FRAMEWORK_READY`에 도달한 Framework
 process는 `ZLINK_FRAMEWORK_TERMINATION outcome=STOPPED reason=NONE`도 반드시 남겨야
