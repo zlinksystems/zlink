@@ -77,8 +77,8 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
    소스 아카이브를 만들고, 버전·SHA512·sha256을 `vcpkg/ports/zlink-framework`와
    `framework/languages/cpp/packaging/conan`에 쓴다. `conandata.yml`에는 이 릴리스의 항목 하나만 남긴다.
    아카이브는 커밋에서 바이트 단위로 재현되고 `packaging/`을 담지 않으므로 레시피 커밋이 아카이브를
-   바꾸지 않는다. `framework-release.yml`은 태그에서 같은 명령을 다시 실행하며, 레시피가 바뀌면 게시 전에
-   실패한다. 게시하지 않는 실행은 경고만 한다.
+   바꾸지 않는다. `framework-release.yml`은 출시할 커밋에서 같은 명령을 다시 실행하며, 레시피가 바뀌면 게시하는
+   실행은 게시 전에 실패하고 게시하지 않는 실행은 경고만 한다.
 
    > **태그는 한 번에 세 개까지만 push한다.** GitHub은 한 push에 태그가 셋을 넘으면
    > workflow 이벤트를 만들지 않는다. 태그는 정상적으로 생기므로 겉보기에는 성공이고,
@@ -121,8 +121,8 @@ gh workflow run release-dotnet.yml -f target=framework -f version=0.11.1 -f publ
 - **GitHub Release**: `softprops/action-gh-release`가 태그별 Release를 만들고 자산을 올린다.
   Core Release 노트는 `core/CHANGELOG.md`의 해당 절에서 자동 추출한다.
   Framework C++는 태그로 낸다. dispatch로 게시하면 tutorial 확인과 예제 저장소 올리기가 돌지 않는다.
-  `cpp_platform`에 플랫폼 하나를 고른 dispatch는 이미 공개된 Release의 그 플랫폼 파일과 소스 아카이브만 다시
-  올리며, 공개된 Release가 없으면 실패한다.
+  게시하는 dispatch에서 `cpp_platform`에 플랫폼 하나를 고르면 이미 공개된 Release에 그 플랫폼의 파일과 소스
+  아카이브(각각의 sha256 포함)만 다시 올리며, 공개된 Release가 없으면 실패한다.
 - **npm**: 토큰 없이 OIDC로 게시한다(`npm publish --provenance --access public`). npmjs.com에서
   패키지마다 Trusted Publisher(GitHub 조직 `zlinksystems`, 저장소 `zlink`, 워크플로우 파일명)가 등록돼
   있어야 한다. binding은 `bindings-release.yml`, framework는 `framework-release.yml`이다.
@@ -152,7 +152,7 @@ nuget flatcontainer는 validation 뒤). framework 워크플로우와 framework C
 tarball/nupkg가 200이 될 때까지 1분 간격으로 최대 45분 기다린다. nuget.org와
 Framework의 npm 게시는 이미 있는 버전을 건너뛰므로, 일부 패키지만 실패했을 때 같은 버전으로
 `publish_registry=true`를 주어 다시 dispatch하면 남은 것만 올라간다. Maven Central은 모든 artifact를 묶음
-하나로 올리고, C++의 GitHub Release는 다시 올린 파일로 바뀐다.
+하나로 올리고, C++의 GitHub Release는 다시 올린 것과 이름이 같은 파일만 바뀐다.
 
 ## 6. 배포 후 확인
 
