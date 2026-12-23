@@ -1286,16 +1286,9 @@ final class ZLinkSpotCloseConformanceTest {
     }
 
     private static ZLinkFrameworkRuntime startReady(DefaultZLinkFrameworkOptions options) {
-        ZLinkFrameworkRuntime runtime =
+        return ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(
                 ZLinkFrameworkRuntimeTestAccess.start(
-                        options, new ZLinkJavaBackendAdapterFactory());
-        try {
-            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
-            return runtime;
-        } catch (RuntimeException | Error failure) {
-            runtime.close();
-            throw failure;
-        }
+                        options, new ZLinkJavaBackendAdapterFactory()));
     }
 
     private static CompletableFuture<Boolean> closeStage(

@@ -253,8 +253,9 @@ final class ZLinkActorJoinPrewarmIngressTest {
         private Harness(ZLinkUserSpotRetireTargetEndpoint.SteadyNormalizer normalizer)
                 throws Exception {
             var options = hostOptions();
-            targetHost = ZLinkFrameworkRuntimeTestAccess.start(options);
-            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(targetHost);
+            targetHost =
+                    ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(
+                            ZLinkFrameworkRuntimeTestAccess.start(options));
             ZLinkSpotRuntime targetSpots =
                     systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(
                             targetHost);

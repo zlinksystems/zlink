@@ -416,14 +416,8 @@ final class ZLinkActorCreationDescriptorConflictTest {
         objects.addActorFactory(
                 "player", Player.class, Factory.class, factory -> factory.disableRelocation());
         objects.addSpotFactory("room", Room.class, factory -> factory.disableRelocation());
-        var runtime = ZLinkFrameworkRuntimeTestAccess.start(options);
-        try {
-            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
-            return runtime;
-        } catch (Exception failure) {
-            runtime.close();
-            throw failure;
-        }
+        return ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(
+                ZLinkFrameworkRuntimeTestAccess.start(options));
     }
 
     private enum InvalidRequest {

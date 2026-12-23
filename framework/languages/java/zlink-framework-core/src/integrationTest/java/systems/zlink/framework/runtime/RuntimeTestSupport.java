@@ -37,13 +37,7 @@ final class RuntimeTestSupport {
                                         .ZLinkHandlerActivator.reflection(),
                                 null,
                                 construction);
-        try {
-            ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
-            return runtime;
-        } catch (RuntimeException | Error failure) {
-            runtime.close();
-            throw failure;
-        }
+        return ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
     }
 
     /**
