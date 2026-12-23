@@ -5,8 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import org.junit.jupiter.api.RepeatedTest;
-
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locations.ZLinkPageRequest;
@@ -22,6 +20,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteResu
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStatus;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -41,7 +40,7 @@ final class ZLinkInMemoryFixedRidRestartTest {
     private static final long WAIT_SECONDS = 30;
     private static final Duration MARGIN = Duration.ofNanos(10);
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void normalFixedRidRestartWaitsFromMissingObservation() throws Exception {
         var monotonicNanos = new AtomicLong();
         var store =
@@ -105,7 +104,7 @@ final class ZLinkInMemoryFixedRidRestartTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void servingFixedRidLeaseGenerationRecoveryStoresOnItsFirstRenew() throws Exception {
         var monotonicNanos = new AtomicLong();
         var clock = new MutableClock(Instant.parse("2026-11-06T00:00:00Z"));
@@ -145,7 +144,7 @@ final class ZLinkInMemoryFixedRidRestartTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void servingFixedRidMissingDescriptorIsReclaimedAfterLeaseGenerationChange() throws Exception {
         var monotonicNanos = new AtomicLong();
         var clock = new MutableClock(Instant.parse("2026-11-06T00:00:00Z"));
@@ -194,7 +193,7 @@ final class ZLinkInMemoryFixedRidRestartTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void preparingFixedRidLeaseGenerationReplacementKeepsTheNewClaimWait() throws Exception {
         var monotonicNanos = new AtomicLong();
         var clock = new MutableClock(Instant.parse("2026-11-06T00:00:00Z"));

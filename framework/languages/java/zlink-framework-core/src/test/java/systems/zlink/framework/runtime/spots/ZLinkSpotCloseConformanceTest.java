@@ -64,6 +64,8 @@ import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotCreateResult;
 import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.net.URI;
 import java.nio.file.Files;
@@ -171,13 +173,10 @@ final class ZLinkSpotCloseConformanceTest {
         }
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(
-            ints = {
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39
-            })
-    void readyResolveOverlappingClosingDoesNotRepopulateCache(int iteration) throws Exception {
+    @RepeatTest(40)
+    void readyResolveOverlappingClosingDoesNotRepopulateCache(
+            org.junit.jupiter.api.RepetitionInfo repetition) throws Exception {
+        int iteration = repetition.getCurrentRepetition();
         try (var flow = routeFlowLog("race-" + iteration)) {
             resetStatics();
             failureClosing = new CompletableFuture<>();
@@ -255,7 +254,7 @@ final class ZLinkSpotCloseConformanceTest {
     }
 
     static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> routeCacheCases() {
-        return java.util.stream.IntStream.range(0, 40)
+        return java.util.stream.IntStream.range(0, ZLinkTestRepeat.count(40))
                 .boxed()
                 .flatMap(
                         iteration ->

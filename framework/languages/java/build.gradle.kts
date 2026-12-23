@@ -167,6 +167,8 @@ subprojects {
                     ),
                 )
             }
+            // ZLinkTestRepeat reads this in the test JVM.
+            inputs.property("testFull", providers.environmentVariable("ZLINK_TEST_FULL").orElse(""))
             systemProperty("zlink.wire.dir", zlinkWireDir.path)
             jvmArgs("--enable-native-access=ALL-UNNAMED")
             val testEvents = layout.buildDirectory.file("test-events/$name.log").get().asFile

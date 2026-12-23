@@ -33,8 +33,19 @@ on:
 #      - "scripts/local-package/sync-version.py"
 #      - "scripts/ci/framework-java-test-results.ps1"
   workflow_dispatch:
+    inputs:
+      full:
+        description: Repeat each repeated test its full count instead of once.
+        required: false
+        type: boolean
+        default: false
   workflow_call:
     inputs:
+      full:
+        description: Repeat each repeated test its full count instead of once.
+        required: false
+        type: boolean
+        default: false
       skip_tests:
         description: Succeed without running tests when this language has no changed paths.
         required: false
@@ -85,6 +96,7 @@ jobs:
         include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[]' || '[{"target":{"name":"win-x64","runner":"windows-latest","core_platform":"windows-x64","local_package_root":".artifacts/windows"}}]') }}
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
+      ZLINK_TEST_FULL: ${{ inputs.full && '1' || '0' }}
       GRADLE_OPTS: -Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal.repository.initial.backoff=1000
 
     steps:

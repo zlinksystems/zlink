@@ -43,6 +43,7 @@ import systems.zlink.framework.streams.ZLinkSessionDispatchContext
 import systems.zlink.framework.streams.ZLinkStreamCodec
 import systems.zlink.framework.streams.ZLinkStreamMessageKind
 import systems.zlink.framework.testsupport.ZLinkHostServing
+import systems.zlink.framework.testsupport.ZLinkTestRepeat
 
 class KotlinDuplicateBindCallbackPresenceTest {
     @Test
@@ -398,7 +399,7 @@ class KotlinDuplicateBindCallbackPresenceTest {
         private const val HEARTBEAT_PING_PACKET = "\$zlink.heartbeat.ping"
         private const val HEARTBEAT_PONG_PACKET = "\$zlink.heartbeat.pong"
         private const val MESH = "duplicate-bind"
-        private const val REPLACEMENT_ATTEMPTS = 100
+        private val REPLACEMENT_ATTEMPTS = ZLinkTestRepeat.count(100)
         private const val STREAM_NODE = "gateway"
         private val disconnectGates = ConcurrentHashMap<String, DisconnectGate>()
     }

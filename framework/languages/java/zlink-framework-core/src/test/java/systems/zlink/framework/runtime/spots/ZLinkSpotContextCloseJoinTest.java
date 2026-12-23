@@ -9,7 +9,6 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -36,6 +35,7 @@ import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotClosingContext;
 import systems.zlink.framework.spots.ZLinkSpotContext;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.time.Duration;
 import java.util.UUID;
@@ -107,7 +107,7 @@ final class ZLinkSpotContextCloseJoinTest {
         }
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void remoteCloseAfterAuthorityDeleteBeforeContextResultUsesSharedResult() throws Exception {
         String spotId = "context-close-release-race-" + UUID.randomUUID();
         var store = new CloseStore(new ZLinkInMemoryLocationStore(), spotId);

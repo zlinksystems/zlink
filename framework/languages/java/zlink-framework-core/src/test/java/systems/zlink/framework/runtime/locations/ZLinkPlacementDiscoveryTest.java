@@ -15,6 +15,7 @@ import systems.zlink.framework.runtime.internal.binding.spot.*;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.lang.reflect.Proxy;
 import java.time.*;
@@ -23,7 +24,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
 final class ZLinkPlacementDiscoveryTest {
-    @RepeatedTest(20)
+    @RepeatTest(20)
     void sharedDiscoveryTransitions() throws Exception {
         var fixture =
                 new ObjectMapper()
@@ -119,7 +120,7 @@ final class ZLinkPlacementDiscoveryTest {
         }
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void placementRefreshStopsAtCallerDeadline() throws Exception {
         try (var fixture = new Fixture(ZLinkPlacementObjectKind.USER_SPOT)) {
             fixture.deleted = true;
@@ -139,7 +140,7 @@ final class ZLinkPlacementDiscoveryTest {
         }
     }
 
-    @RepeatedTest(20)
+    @RepeatTest(20)
     void resolverDoesNotFinishAtItsEarlierPlacementDeadline() throws Exception {
         var clock = new AtomicLong();
         var timeout =
@@ -290,7 +291,7 @@ final class ZLinkPlacementDiscoveryTest {
         }
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void unobservedMeshPreservesCallerDeadlineAndShutdown() throws Exception {
         for (var kind :
                 List.of(ZLinkPlacementObjectKind.ACTOR, ZLinkPlacementObjectKind.USER_SPOT)) {
@@ -367,7 +368,7 @@ final class ZLinkPlacementDiscoveryTest {
         }
     }
 
-    @RepeatedTest(40)
+    @RepeatTest(40)
     void emptyZeroUnknownAndFullAreTerminalWhilePreparingWaitsForCallerDeadline() throws Exception {
         for (var kind :
                 List.of(ZLinkPlacementObjectKind.ACTOR, ZLinkPlacementObjectKind.USER_SPOT)) {
