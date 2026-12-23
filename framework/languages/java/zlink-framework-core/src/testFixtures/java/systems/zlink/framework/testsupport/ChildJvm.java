@@ -31,6 +31,13 @@ public final class ChildJvm {
 
     public static String runInJvm(Class<?> fixture, List<String> jvmOptions, String... args)
             throws Exception {
+        return runInJvm(0, fixture, jvmOptions, args);
+    }
+
+    /** Runs a fixture that ends with {@code expectedExit}, for example 143 after SIGTERM. */
+    public static String runInJvm(
+            int expectedExit, Class<?> fixture, List<String> jvmOptions, String... args)
+            throws Exception {
         var classpath = new LinkedHashSet<String>();
         for (ClassLoader loader = fixture.getClassLoader();
                 loader != null;
@@ -70,7 +77,7 @@ public final class ChildJvm {
             int exit = process.waitFor();
             String log = Files.readString(output, StandardCharsets.UTF_8);
             System.out.print(log);
-            if (exit != 0)
+            if (exit != expectedExit)
                 throw new AssertionError(
                         "child JVM exited with " + exit + System.lineSeparator() + log);
             return log;

@@ -6,6 +6,7 @@ import {
   ZLINK_MAX_IDENTITY_TEXT_BYTES,
   ZLINK_MAX_ROUTING_ID_BYTES
 } from '../../contracts/Common/CoreTypes';
+import type { ZLinkMeshNodeDescriptor } from '../../contracts/Locations/Rows';
 import { routingIdsEqual } from '../routing-id';
 import { encodeServiceWireRoutingId } from './service-wire-binary-primitives';
 import { OperationRegistry, type PendingOperation } from './operation-registry';
@@ -67,7 +68,7 @@ export interface ServiceSessionBinding {
 }
 
 interface ServiceSessionBindingEntry {
-  readonly binding: ServiceSessionBinding;
+  binding: ServiceSessionBinding;
   lastAcceptedSequence: bigint;
 }
 
@@ -451,6 +452,36 @@ export class ServiceStatefulRegistry {
     actor: Pick<ServiceActorRef, 'actorId' | 'generation'>
   ): ServiceSessionBinding | undefined {
     return this.bindingCore(actor);
+  }
+
+  /**
+   * Session-Actor binding §5: a token replacement of a Session owner keeps its bindings, so the
+   * fence each binding carries takes the new lease. `descriptors` passed the owner lease check.
+   */
+  refreshSessionOwnerLeases(
+    descriptors: readonly Pick<
+      ZLinkMeshNodeDescriptor,
+      'rid' | 'lifecycleGeneration' | 'ownerId' | 'leaseGeneration'
+    >[]
+  ): void {
+    if (this.bindings.size === 0) return;
+    const owners = new Map(descriptors.map((descriptor) => [descriptor.ownerId, descriptor]));
+    for (const entry of this.bindings.values()) {
+      const { binding } = entry;
+      const owner =
+        binding.sessionOwnerId === undefined ? undefined : owners.get(binding.sessionOwnerId);
+      if (
+        owner !== undefined &&
+        binding.sessionOwnerLeaseGeneration !== undefined &&
+        owner.leaseGeneration > binding.sessionOwnerLeaseGeneration &&
+        owner.lifecycleGeneration === binding.sessionOwnerNodeGeneration &&
+        routingIdsEqual(owner.rid, binding.sessionOwnerNodeRid)
+      )
+        entry.binding = Object.freeze({
+          ...binding,
+          sessionOwnerLeaseGeneration: owner.leaseGeneration
+        });
+    }
   }
 
   private bindingCore(

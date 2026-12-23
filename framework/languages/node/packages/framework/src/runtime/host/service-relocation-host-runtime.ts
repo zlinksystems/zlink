@@ -145,6 +145,7 @@ import {
 } from '../foundation/service-runtime-contracts';
 import {
   instanceRouteFromAuthority,
+  sessionOwnerFenceMatches,
   type ServiceRelocationRequest,
   type ServiceRelocationRequestAdmission,
   type ServiceSpotMessageFollowSeal,
@@ -306,6 +307,8 @@ interface ZLinkHostRelocationOptions {
   readonly shutdownSignal?: () => AbortSignal | undefined;
   readonly locationStore: () => ZLinkLocationStore | undefined;
   readonly currentOwner: () => ZLinkLocationOwnerToken | undefined;
+  /** The lease before the current one that a Session fence may still carry. */
+  readonly previousOwnerLeaseGeneration?: () => bigint | undefined;
   readonly shutdownRequested?: () => AbortSignal;
   readonly shutdownDeadline?: () => AbortSignal | undefined;
   readonly requestPeerReconcile?: (meshName: string, peerRid: string) => Promise<void>;
@@ -1808,12 +1811,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         'Session owner has no live MeshNode descriptor.'
       );
     }
-    if (
-      !routingIdsEqual(status.routingId, session.sessionOwnerNodeRid) ||
-      status.lifecycleGeneration !== session.sessionOwnerNodeGeneration ||
-      owner.ownerId !== session.sessionOwnerId ||
-      owner.leaseGeneration !== session.sessionOwnerLeaseGeneration
-    ) {
+    const local = {
+      nodeRid: status.routingId,
+      nodeGeneration: status.lifecycleGeneration,
+      ownerId: owner.ownerId,
+      leaseGeneration: owner.leaseGeneration,
+      previousLeaseGeneration: this.options.previousOwnerLeaseGeneration?.()
+    };
+    if (!sessionOwnerFenceMatches(local, session)) {
       throw new ServiceWireProtocolError(
         'Session relocation command does not match the local Session owner fence.'
       );
@@ -3559,7 +3564,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           const key = decodeAuthorityKey({ value: primaryKey(envelope) } as ZLinkAuthorityKey);
           if (preserved.allocation.objectKind !== 'actor') {
             const node = this.requireMeshNode(preserved.allocation.descriptor.meshName);
-            publishRelocatedSpotRoutes(node, key.globalId, preserved);
+            publishOwnedSpotRoutes(node, key.globalId, preserved);
           }
           return 'source';
         }
@@ -6152,7 +6157,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   }
 }
 
-function publishRelocatedSpotRoutes(
+/** Installs the route this node serves for a Spot it owns, from the authority of that Spot. */
+export function publishOwnedSpotRoutes(
   node: ZLinkBackendMeshNode | undefined,
   spotId: string,
   authority: Pick<
@@ -6534,7 +6540,7 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
         this.options.forgetSpotAuthority?.(this.meshName, hidden.activation.spotId);
         throw error;
       }
-      publishRelocatedSpotRoutes(node, String(hidden.activation.spotId), authority);
+      publishOwnedSpotRoutes(node, String(hidden.activation.spotId), authority);
     }
     hidden.initialized = true;
   }

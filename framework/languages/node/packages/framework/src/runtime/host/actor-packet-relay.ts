@@ -54,7 +54,7 @@ import { ZLinkRemoteActorPacketTargetStore } from './remote-actor-packet-target-
 export interface ZLinkActorPacketRelayOptions {
   readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
-  readonly requestTimeoutMs?: number;
+  readonly requestTimeoutMs: number;
   readonly streamBindingRuntime: () => ZLinkBoundSessionResponsePort & ZLinkStreamActorLookupPort;
   readonly meshRouters: MeshRouterResolver;
   readonly actorManager: () => DefaultZLinkActorManager | undefined;

@@ -1,6 +1,7 @@
 const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { setImmediate: nextTurn } = require('node:timers/promises');
 const { RequestResult } = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist/internal');
 const {
@@ -30,7 +31,13 @@ for (const scenario of fixture.authorityFollowCases) {
   const failureCode = scenario.failureCode === undefined ? code.spotMoving : v2Code(scenario.failureCode);
   test(`Instance authority follow keeps one entry and deadline: ${scenario.name}${
     scenario.authority === 'Creating' ? ' across two Object Servers' : ''
-  }`, async () => {
+  }`, async (t) => {
+    const waitsUntilDeadline = scenario.refusals < 0;
+    const requestTimeoutMs = waitsUntilDeadline ? 20 : 1000;
+    // Only an authority read moves this clock, so the deadline falls on a known read.
+    const readMs = 5;
+    let nowMs = 1000;
+    if (waitsUntilDeadline) t.mock.method(performance, 'now', () => nowMs);
     const requests = new RequestRuntime();
     let reads = 0,
       invalidations = 0,
@@ -204,6 +211,7 @@ for (const scenario of fixture.authorityFollowCases) {
       resolver: () => ({
         async resolve() {
           reads++;
+          nowMs += readMs;
           if (reads === 1) return route;
           if (scenario.authority === 'Ready') return { ...route, targetNodeRid: 'new-owner' };
           if (scenario.authority === 'Creating')
@@ -221,7 +229,7 @@ for (const scenario of fixture.authorityFollowCases) {
       meshNames: () => ['mesh'],
       meshNode: () => node,
       completions: () => coldCompletions,
-      defaultRequestTimeoutMs: scenario.refusals < 0 ? 20 : 1000
+      defaultRequestTimeoutMs: requestTimeoutMs
     });
     class Ping {}
     try {
@@ -240,13 +248,13 @@ for (const scenario of fixture.authorityFollowCases) {
           reply,
           (error) => error.kind === framework.ZLinkFrameworkErrorKind[scenario.terminal]
         );
-      if (scenario.refusals >= 0) {
+      if (!waitsUntilDeadline) {
         assert.equal(reads, scenario.terminal === 'reply' ? scenario.refusals + 1 : 1);
         assert.equal(
           invalidations,
           failureCode === code.workerQueueFull ? 0 : scenario.intent ? scenario.refusals : 1
         );
-      } else assert.ok(reads > 2);
+      } else assert.equal(reads, requestTimeoutMs / readMs, 'authority is read until the deadline');
       assert.equal(activations, scenario.authority === 'Missing' ? 1 : 0);
       assert.equal(requests.registry.size, 0);
     } finally {
@@ -356,7 +364,10 @@ test('Instance Spot send waits through Creating beyond its activation deadline',
   assert.equal(delivered, true);
 });
 
-test('Instance Spot request still ends at its request deadline while Creating', async () => {
+test('Instance Spot request still ends at its request deadline while Creating', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  t.mock.method(performance, 'now', () => Date.now());
+  const requestTimeoutMs = 20;
   const requests = new RequestRuntime();
   let observedSignal;
   const address = new ZLinkHostSpotAddressTransport({
@@ -374,14 +385,26 @@ test('Instance Spot request still ends at its request deadline while Creating', 
     meshNames: () => [],
     meshNode: () => undefined,
     completions: () => undefined,
-    defaultRequestTimeoutMs: 20
+    defaultRequestTimeoutMs: requestTimeoutMs
   });
   try {
+    const reply = address.requestToSpotAddress('room', {}, { instanceSpot: true });
+    let ended = false;
+    reply.catch(() => {
+      ended = true;
+    });
+    t.mock.timers.tick(requestTimeoutMs - 1);
+    await nextTurn();
+    assert.equal(ended, false, 'the request waits until its deadline');
+    assert.equal(observedSignal?.aborted, false);
+    t.mock.timers.tick(1);
+    await nextTurn();
+    assert.equal(ended, true, 'the request ends at its deadline');
     await assert.rejects(
-      address.requestToSpotAddress('room', {}, { instanceSpot: true }),
+      reply,
       (error) => error.kind === framework.ZLinkFrameworkErrorKind.DeadlineExceeded
     );
-    assert.ok(observedSignal?.aborted);
+    assert.equal(observedSignal.aborted, true);
   } finally {
     requests.close();
   }
