@@ -16,6 +16,41 @@ internal enum ZLinkObjectExecutionStatus
     Paused,
 }
 
+internal static class ZLinkObjectExecution
+{
+    /// <summary>
+    /// Joins an object's own terminal state with another gate it depends on. A stopped or lost
+    /// execution never reopens, so a pause does not hold its work.
+    /// </summary>
+    internal static ZLinkObjectExecutionStatus Combine(
+        ZLinkObjectExecutionStatus own,
+        ZLinkObjectExecutionStatus other
+    ) =>
+        own == ZLinkObjectExecutionStatus.OwnershipLost
+        || other == ZLinkObjectExecutionStatus.OwnershipLost
+            ? ZLinkObjectExecutionStatus.OwnershipLost
+        : own == ZLinkObjectExecutionStatus.Stopped ? own
+        : other;
+
+    /// <summary>
+    /// A pause refuses only a new operation. One the host already accepted can cross several
+    /// local queues before its callback starts; each queue holds it until the gate reopens
+    /// (Location runtime spec §5).
+    /// </summary>
+    internal static bool RefusesNewOperation(
+        ZLinkObjectExecutionStatus status,
+        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation
+    ) => status == ZLinkObjectExecutionStatus.Paused && operation is not { IsActive: true };
+
+    /// <summary>
+    /// A pause holds accepted work until the gate reopens; a stopped execution ends it instead.
+    /// </summary>
+    internal static bool IsHeld(
+        ZLinkObjectExecutionStatus status,
+        CancellationToken executionToken
+    ) => status == ZLinkObjectExecutionStatus.Paused && !executionToken.IsCancellationRequested;
+}
+
 internal interface IZLinkSerialTerminalRelease
 {
     void Release();
@@ -33,6 +68,13 @@ internal sealed class ZLinkSerialWorkItem
     private object? _terminalRelease;
     private int _terminalReleased;
 
+    // Decides once between the callback's start and its caller's cancellation. Zero for work
+    // whose cancellation only ends the caller's wait.
+    private int _start;
+    private const int CancellableStart = 1;
+    private const int Started = 2;
+    private const int CancelledBeforeStart = 3;
+
     public ZLinkSerialWorkItem(
         Func<CancellationToken, ValueTask> callback,
         Action? relocationRelease = null,
@@ -43,12 +85,13 @@ internal sealed class ZLinkSerialWorkItem
         Func<ReadOnlyMemory<byte>>? acceptedPayloadFactory = null,
         bool reservationHeld = true,
         Func<bool>? ready = null,
-        Func<ZLinkObjectExecutionStatus>? executionAllowed = null
+        Func<ZLinkObjectExecutionStatus>? executionAllowed = null,
+        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation = null
     )
     {
         _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _callback = callback;
-        _operation = ZLinkFrameworkRuntime.CurrentOperation;
+        _operation = operation ?? ZLinkFrameworkRuntime.CurrentOperation;
         _relocationRelease = relocationRelease;
         PreviousOwnerMessageFollow = previousOwnerMessageFollow;
         Lane = lane;
@@ -102,14 +145,53 @@ internal sealed class ZLinkSerialWorkItem
     public ZLinkSerialWorkLane Lane { get; internal set; }
 
     internal bool ReservationHeld { get; }
+
+    /// <summary>
+    /// Whether the gate lets a queue take this work. Work taken during a pause waits for the gate,
+    /// and a pause does not extend its cancellation (Location runtime spec §5).
+    /// </summary>
+    internal bool IsAdmittedByGate()
+    {
+        var status = ExecutionStatus;
+        if (status == ZLinkObjectExecutionStatus.Paused)
+            AllowCancelBeforeStart();
+        return !ZLinkObjectExecution.RefusesNewOperation(status, _operation);
+    }
+
+    // Called before the item is published to a consumer.
+    internal void AllowCancelBeforeStart() => _start = CancellableStart;
+
+    internal bool CanCancelBeforeStart => Volatile.Read(ref _start) != 0;
+
+    /// <summary>
+    /// Ends work whose callback has not started. From here it reads as permanently ended, so no
+    /// queue starts it or lets it hold later work.
+    /// </summary>
+    internal bool TryCancelBeforeStart(CancellationToken cancellation)
+    {
+        if (
+            Interlocked.CompareExchange(ref _start, CancelledBeforeStart, CancellableStart)
+            != CancellableStart
+        )
+            return false;
+        _completion!.TrySetCanceled(cancellation);
+        return true;
+    }
+
+    private bool TryStart() =>
+        !CanCancelBeforeStart
+        || Interlocked.CompareExchange(ref _start, Started, CancellableStart) == CancellableStart;
+
     internal bool IsTerminalReleased => Volatile.Read(ref _terminalReleased) != 0;
     internal Func<bool>? Ready { get; }
     internal Func<ZLinkObjectExecutionStatus>? ExecutionAllowed { get; set; }
     internal bool IsExecutionAllowed => ExecutionStatus == ZLinkObjectExecutionStatus.Allowed;
     internal ZLinkObjectExecutionStatus ExecutionStatus =>
-        AcceptedState is IZLinkObjectExecutionRecord record
-            ? record.ExecutionStatus
-            : ExecutionAllowed?.Invoke() ?? ZLinkObjectExecutionStatus.Allowed;
+        Volatile.Read(ref _start) == CancelledBeforeStart ? ZLinkObjectExecutionStatus.Stopped
+        : AcceptedState is IZLinkObjectExecutionRecord record ? record.ExecutionStatus
+        : ExecutionAllowed?.Invoke() ?? ZLinkObjectExecutionStatus.Allowed;
+    internal bool CarriesExecutionStatus =>
+        AcceptedState is IZLinkObjectExecutionRecord || ExecutionAllowed is not null;
     internal ZLinkSerialWorkPreparation? Preparation { get; set; }
     internal ZLinkApplicationJobQueueInvocation.Scope? QueuedAdmission;
 
@@ -204,11 +286,10 @@ internal sealed class ZLinkSerialWorkItem
     )
     {
         var executionStatus = Resume is null ? ExecutionStatus : ZLinkObjectExecutionStatus.Allowed;
-        if (
-            executionStatus == ZLinkObjectExecutionStatus.Paused
-            && !cancellationToken.IsCancellationRequested
-        )
+        if (ZLinkObjectExecution.IsHeld(executionStatus, cancellationToken))
             return ZLinkSerialWorkItemResult.Paused;
+        if (executionStatus == ZLinkObjectExecutionStatus.Allowed && !TryStart())
+            executionStatus = ZLinkObjectExecutionStatus.Stopped;
         if (executionStatus != ZLinkObjectExecutionStatus.Allowed)
         {
             _relocationRelease?.Invoke();
