@@ -382,14 +382,17 @@ void receive_router_record (const socket_handle_t &handle_,
                             receive_result_t *result_)
 {
     const zlink_routing_id_t *source_rid = NULL;
-    zlink_msg_t *parts = NULL;
+    zlink::socket_reqrep_internal::request_reply_frame_buffer_t record;
+    zlink_msg_t parts[2];
     size_t part_count = 0;
     result_->rc = zlink::socket_reqrep_internal::recv_router_record (
-      handle_, &source_rid, &result_->sequence, &parts, &part_count,
+      handle_, &record, &source_rid, &result_->sequence, parts, 2, &part_count,
       ZLINK_DONTWAIT);
     result_->errnum = result_->rc == 0 ? 0 : errno;
-    if (result_->rc == 0)
+    if (result_->rc == 0) {
+        TEST_ASSERT_TRUE (record.empty ());
         capture_parts (parts, part_count, result_);
+    }
 }
 
 void assert_two_part_record (const receive_result_t &result_,
