@@ -8,31 +8,6 @@
 #include <gtest/gtest.h>
 #include <utility>
 
-namespace zlink::framework::runtime::stateful
-{
-struct raw_stateful_dispatch_test_access_t
-{
-    static std::array<std::size_t, 3> spot_records (raw_stateful_dispatch_t &raw);
-};
-
-std::array<std::size_t, 3>
-raw_stateful_dispatch_test_access_t::spot_records (raw_stateful_dispatch_t &raw)
-{
-    std::lock_guard lock (raw._mutex);
-    std::array<std::size_t, 3> counts{};
-    for (const auto &[key, pending] : raw._pending) {
-        if (key.kind == object_kind_t::actor)
-            continue;
-        ++counts[0]; // A committed pending entry has an accepted frozen body.
-        ++counts[1]; // The same entry stores its frozen summary.
-    }
-    for (const auto &[key, next] : raw._next_sequence)
-        if (key.first != object_kind_t::actor)
-            counts[2] += next - 1;
-    return counts;
-}
-} // namespace zlink::framework::runtime::stateful
-
 namespace zlink::framework::runtime::host
 {
 std::pair<std::shared_ptr<task_completion_source_t<void>>,
@@ -254,12 +229,6 @@ task_t<void> public_host_runtime_test_access_t::ingest_cut (public_host_runtime_
                                                             mesh::service_mailbox_record_t original)
 {
     return host.ingest_cut_original (std::move (owner), std::move (original));
-}
-
-std::array<std::size_t, 3>
-public_host_runtime_test_access_t::spot_records (public_host_runtime_t &host)
-{
-    return stateful::raw_stateful_dispatch_test_access_t::spot_records (*host._stateful_dispatch);
 }
 
 task_t<bool> public_host_runtime_test_access_t::restore_accepted_spot (

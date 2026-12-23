@@ -4,8 +4,10 @@
 그 밖의 모양은 언어별 포매터의 출력이 정한다. 손으로 접은 줄바꿈은 포매터가 되돌리므로 규칙을
 따로 외울 필요가 없다 — `scripts/format/format.sh`를 실행하면 된다.
 
-적용 범위는 `framework/languages/<lang>`의 소스 트리 전체(생성물·빌드 산출물 제외, 목록은
-`scripts/format/format.sh`의 `source_excludes` 하나)이다. 가이드가 `--8<--`로 quickstart·tutorial·samples
+적용 범위는 `scripts/format/format.sh`의 `relative_roots`가 정하는 언어별 소스 폴더이다. 생성물과 빌드 산출물처럼 빼는
+이름은 같은 파일의 `source_excludes`가 정한다. CSharpier는 폴더 단위로 검사하므로 같은 이름을
+`framework/languages/.csharpierignore`에도 적는다. 둘이 어긋나 검사한 파일 수가 달라지면 `format.sh`가
+실패한다. 가이드가 `--8<--`로 quickstart·tutorial·samples
 소스를 발췌하므로 줄바꿈이 곧 문서의 모양이다. core·bindings로 넓히는 것은 별도 작업이다.
 
 ## 1. 규칙
@@ -37,7 +39,7 @@
 
 | 언어 | 도구 | 버전 고정 위치 | 설정 |
 |---|---|---|---|
-| C# | CSharpier | `framework/languages/dotnet/.config/dotnet-tools.json` | `.csharpierrc` `printWidth: 100`; `.csharpierignore`가 `csproj`·`props`·`targets`를 제외 |
+| C# | CSharpier | `framework/languages/dotnet/.config/dotnet-tools.json` | `.csharpierrc` `printWidth: 100`; `framework/languages/.csharpierignore`가 XML 프로젝트 파일과 생성물을 제외 |
 | TypeScript | Prettier | `framework/languages/node/package.json` `devDependencies` | `.prettierrc` `printWidth: 100`, `singleQuote`, `trailingComma: none` |
 | Java | google-java-format `--aosp --skip-reflowing-long-strings` | `scripts/format/format.sh` `GJF_VERSION` | 없음(4칸 들여쓰기, 연속 8칸). import 정렬과 미사용 import 제거를 포함한다. 긴 문자열 reflow는 escape가 든 문자열을 깨뜨려 끈다(#858) |
 | Kotlin | ktfmt `--kotlinlang-style` | `scripts/format/format.sh` `KTFMT_VERSION` | 없음(4칸 들여쓰기) |
@@ -59,8 +61,8 @@ scripts/format/format.sh --check         # 바꿀 파일이 있으면 exit 1, �
   실행을 거부한다. Windows에서는 WSL에서 실행한다.
 - Prettier는 `node_modules/.bin/prettier`가 있으면 그것을, 없으면 `package.json`의 버전으로
   `npx`를 쓴다.
-- `--check`는 `scripts/gate/framework-gate.sh`가 첫 단계로 실행하고, merge queue에서는
-  `.github/workflows/framework-format.yml`의 `Framework source format` check가 실행한다. 포맷 커밋은
+- `--check`는 `scripts/gate/framework-gate.sh`가 첫 단계로 실행하고, CI에서는
+  PR Verify가 부르는 `.github/workflows/framework-format.yml`이 실행한다. 포맷 커밋은
   `.git-blame-ignore-revs`에 등록한다.
 
 ## 4. 이 규칙을 고른 근거

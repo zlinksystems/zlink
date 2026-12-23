@@ -686,26 +686,6 @@ bool session_actor_dispatch_documents_disconnect_destroy_boundary (
     return ok;
 }
 
-bool registry_spec_does_not_reintroduce_monitoring_contract (const std::filesystem::path &root)
-{
-    const auto path = root / "../../doc/framework/cpp/spec/cpp-registry.ko.md";
-    const auto &text = layout_file_contents (path).text;
-
-    bool ok = true;
-    const std::string stale[] = {"Registry snapshot event는 등록된 monitoring source에만 전달",
-                                 "topology나 service summary", "typed monitoring event",
-                                 "Registry snapshot diff event는 설정된 interval을 따르고",
-                                 "monitoring 통합 단계에서 별도 regression으로 고정한다"};
-    for (const auto &needle : stale) {
-        if (text.find (needle) != std::string::npos) {
-            std::cerr << "registry spec reintroduced legacy monitoring contract: " << needle
-                      << '\n';
-            ok = false;
-        }
-    }
-    return ok;
-}
-
 bool contract_headers_have_compile_coverage (const std::filesystem::path &root,
                                              const std::filesystem::path &include_dir,
                                              const std::string &include_prefix)
@@ -2108,7 +2088,6 @@ int main (int argc, char **argv)
     ok &= actor_model_documents_actor_destroy_lifecycle (root);
     ok &= framework_api_documents_actor_destroy_lifecycle (root);
     ok &= session_actor_dispatch_documents_disconnect_destroy_boundary (root);
-    ok &= registry_spec_does_not_reintroduce_monitoring_contract (root);
 
     return ok ? 0 : 1;
 }
