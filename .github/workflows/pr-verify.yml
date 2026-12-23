@@ -165,10 +165,15 @@ jobs:
         run: .\bindings\tools\verify-windows-x64-contract.ps1
 
   core:
-    name: Core ctest
+    name: Core ctest ${{ matrix.part }} of 2
     needs: changes
     if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-24.04
+    # Most tests run one at a time (RUN_SERIAL), so two machines halve the time that more lanes do not.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     env:
       CMAKE_C_COMPILER_LAUNCHER: sccache
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
@@ -211,9 +216,10 @@ jobs:
             -DBUILD_BENCHMARKS=OFF \
             -DWITH_DOCS=OFF
           cmake --build core/build --parallel "$(nproc)"
-          sccache --show-stats
+          sccache --show-stats || true
 
       - name: Save compiler outputs
+        if: matrix.part == 1
         uses: ./.github/actions/main-cache/save
         with:
           path: ${{ env.SCCACHE_DIR }}
@@ -223,12 +229,14 @@ jobs:
       # 넓히거나 TIMEOUT을 늘리지 않는다. 재실행도 실패하면 그대로 red다.
       - name: ctest
         run: |
-          ctest --test-dir core/build -j"$(nproc)" --output-on-failure && exit 0
+          ctest --test-dir core/build -I ${{ matrix.part }},,2 -j"$(nproc)" --output-on-failure --no-tests=error && exit 0
           # A test that passes only when run again must stay visible.
-          failed="$(cut -d: -f2 core/build/Testing/Temporary/LastTestsFailed.log | sort)"
+          log=core/build/Testing/Temporary/LastTestsFailed.log
+          [ -s "${log}" ] || { echo 'ctest failed without naming a failed test' >&2; exit 1; }
+          failed="$(cut -d: -f2 "${log}" | sort)"
           echo "::warning::ctest failed first, now run again alone: ${failed//$'\n'/ }"
           printf '### ctest: failed first, run again alone\n\n```\n%s\n```\n' "${failed}" >> "${GITHUB_STEP_SUMMARY}"
-          ctest --test-dir core/build --rerun-failed --output-on-failure
+          ctest --test-dir core/build --rerun-failed --output-on-failure --no-tests=error
           echo 'All of them passed the second time.' >> "${GITHUB_STEP_SUMMARY}"
 
       # 러너에서만 나는 실패를 다음 조사가 쫓을 수 있게 환경을 남긴다.
@@ -247,12 +255,14 @@ jobs:
 
       # 알려진 load flake는 단독 재실행 1회로 판정한다(CONTRIBUTING §5).
       - name: Single-lane suite twice
+        if: matrix.part == 1
         run: |
           ctest --test-dir core/build -R '^test_single_lane_' -j2 --output-on-failure --no-tests=error
           ctest --test-dir core/build -R '^test_single_lane_' -j2 --output-on-failure --no-tests=error
 
       # raw header mirror가 어긋나면 바인딩이 조용히 옛 계약을 쓴다.
       - name: Verify raw header mirrors
+        if: matrix.part == 1
         run: |
           set -euo pipefail
           status=0
@@ -267,6 +277,7 @@ jobs:
           exit "${status}"
 
       - name: Whitespace check
+        if: matrix.part == 1
         env:
           BASE: ${{ needs.changes.outputs.base }}
         run: |
