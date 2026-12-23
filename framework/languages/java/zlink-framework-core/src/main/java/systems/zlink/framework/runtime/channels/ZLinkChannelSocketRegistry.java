@@ -58,9 +58,7 @@ final class ZLinkChannelSocketRegistry {
     // Bound listener records: written when a listener finishes binding. The listener status query
     // reads only this map.
     private final Map<ListenerKey, String> listenerEndpoints = new HashMap<>();
-    // Changed only on the lane. The forced stop reads it without the lane: it ends reply waits that
-    // hold the carriers a queued lane turn needs.
-    private final Map<String, ZLinkBackendRouterSocket> servers = new ConcurrentHashMap<>();
+    private final Map<String, ZLinkBackendRouterSocket> servers = new HashMap<>();
     private final Map<String, ZLinkClientServerServerState> clientServerServers =
             new ConcurrentHashMap<>();
     private final Map<String, RoutingId> serverRoutingIds = new HashMap<>();
@@ -132,7 +130,9 @@ final class ZLinkChannelSocketRegistry {
      */
     synchronized void setClientServerSendTimeout(Duration timeout) {
         Duration normalized = timeout == null || timeout.isNegative() ? Duration.ZERO : timeout;
-        for (ZLinkBackendRouterSocket router : servers.values()) {
+        for (ZLinkClientServerServerState server : clientServerServers.values()) {
+            ZLinkBackendRouterSocket router = server.router();
+            if (router == null) continue;
             Duration current = router.sendTimeout();
             if (normalized.isZero() || current.isNegative() || current.compareTo(normalized) > 0) {
                 router.setSendTimeout(normalized);
@@ -853,7 +853,6 @@ final class ZLinkChannelSocketRegistry {
                         () -> {
                             List<ZLinkBackendObject> snapshot = List.copyOf(ownedSockets);
                             ownedSockets.clear();
-                            servers.clear();
                             return snapshot;
                         });
         owned.forEach(this::deregisterReceiveFlow);
