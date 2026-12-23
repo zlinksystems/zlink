@@ -74,6 +74,11 @@ public final class ZLinkTestRepeat {
             var repeat =
                     AnnotationSupport.findAnnotation(context.getTestMethod(), RepeatTest.class)
                             .orElseThrow();
+            // As RepeatedTest does: a wrong number must fail, not skip or shrink the test.
+            if (repeat.value() < 1 || repeat.failureThreshold() < 1) {
+                throw new IllegalArgumentException(
+                        "RepeatTest needs a positive count and failure threshold");
+            }
             int total = count(repeat.value());
             var reduced = total == repeat.value() ? "" : " (full " + repeat.value() + ")";
             var failures = new AtomicInteger();
