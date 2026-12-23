@@ -1942,8 +1942,10 @@ internal sealed class ZLinkActorRuntimeState(
         );
     }
 
-    // The operation makes its own checks inside the frame's turn: a sealed Actor captures the
-    // frame there instead of refusing the turn.
+    /// <summary>
+    /// Gives the frame its FIFO position. It runs in the handoff turn that accepts the frame, so
+    /// no seal falls between the decision and the position. The operation makes its own checks.
+    /// </summary>
     internal void AdmitFrame(
         ZLinkSpotActorFrame frame,
         Func<CancellationToken, ValueTask> operation,
@@ -1964,14 +1966,41 @@ internal sealed class ZLinkActorRuntimeState(
                 frame
             )
         );
-        Handoff.MoveIfSealed(frame);
     }
 
-    // The caller already owns this Actor's FIFO turn.
+    // The caller already owns this Actor's FIFO turn. The frame's handler starts later, where the
+    // placement can no longer refuse it.
     internal DispatchScope EnterOwnedDispatch()
     {
-        EnsureDispatchAvailable();
+        EnsureDispatchNotBlocked();
+        if (!IsLocationExecutionAllowed)
+            throw DispatchUnavailable();
         return EnterDispatch();
+    }
+
+    private ZLinkSpotActorFrame? _unstartedFrame;
+    private Action? _startFrame;
+
+    internal void EnterFrameTurn(ZLinkSpotActorFrame frame) => _unstartedFrame = frame;
+
+    internal void LeaveFrameTurn() => _unstartedFrame = null;
+
+    /// <summary>
+    /// The placement calls it right before the handler, when a Spot seal already waits for the
+    /// call. Another message kind has no frame here and passes.
+    /// </summary>
+    internal Action StartFrame => _startFrame ??= StartUnstartedFrame;
+
+    private void StartUnstartedFrame()
+    {
+        if (_unstartedFrame is { } frame)
+            StartFrameNow(frame);
+    }
+
+    internal void StartFrameNow(ZLinkSpotActorFrame frame)
+    {
+        if (!Handoff.TryStart(frame, handler: true))
+            throw DispatchUnavailable();
     }
 
     public async ValueTask ExecuteDispatchAsync(
@@ -2098,11 +2127,14 @@ internal sealed class ZLinkActorRuntimeState(
         if (IsLocationExecutionAllowed && (allowRelocationReplay || !Handoff.BlocksLocalDispatch))
             return;
 
-        throw new ZLinkFrameworkException(
+        throw DispatchUnavailable();
+    }
+
+    private ZLinkFrameworkException DispatchUnavailable() =>
+        new(
             ZLinkFrameworkErrorKind.NotFound,
             $"Actor '{ActorId}' is not available while its lifecycle transition is active."
         );
-    }
 
     internal ZLinkFrameworkException? DispatchBlockFailure(ulong? requestedGeneration = null) =>
         DispatchBlockKind(requestedGeneration) is { } kind

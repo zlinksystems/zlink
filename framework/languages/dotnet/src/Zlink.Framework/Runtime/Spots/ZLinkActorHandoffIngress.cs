@@ -391,7 +391,8 @@ internal static class ZLinkActorHandoffIngress
         return false;
     }
 
-    public static ZLinkSpotActorFrameBatch CaptureMovingFrames(
+    /// <summary>Reads one arrival. The inbound pipeline accepts its frames in this order.</summary>
+    public static ZLinkSpotActorFrameBatch ReadFrames(
         ZLinkApplicationJobOrigin origin,
         ZLinkFrameworkRuntime runtime,
         IReadOnlyList<ZLinkBackendActorPart> parts,
@@ -416,7 +417,7 @@ internal static class ZLinkActorHandoffIngress
             {
                 continue;
             }
-            // An unaccepted frame is not captured; the inbound pipeline ends it Unavailable.
+            // An unaccepted frame has no Actor state here; the inbound pipeline ends it Unavailable.
             if (ZLinkRequestSourceFenceResolver.LacksRecordedSource(runtime, frame.RequestSource))
             {
                 dispatchable.Add(frame);
@@ -431,69 +432,6 @@ internal static class ZLinkActorHandoffIngress
                     continue;
                 }
                 frame.AcceptedState = state;
-                var ingress = state.Handoff.ProjectArrivalIngress(
-                    state.NativeActorRef,
-                    frame,
-                    runtime,
-                    static (rt, fr) => ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(rt, fr)
-                );
-                var capture = ingress.Capture;
-                try
-                {
-                    if (
-                        ZLinkActorMessageFollowDispatcher.TryFollow(
-                            runtime,
-                            state,
-                            ingress.Route,
-                            frame.Actor,
-                            frame.SourceNodeRid,
-                            frame.SourceSessionRid,
-                            frame.RequestId,
-                            frame.Flags,
-                            frame.RouteContext,
-                            frame.Header,
-                            frame.Body,
-                            frame.SourceNodeGeneration,
-                            frame.RequestSource,
-                            frame.DirectReply,
-                            frame.ApplicationMetadata
-                        )
-                    )
-                    {
-                        frame.Dispose();
-                        continue;
-                    }
-                }
-                catch (ZLinkFrameworkException exception)
-                    when (exception.Kind == ZLinkFrameworkErrorKind.Unavailable)
-                {
-                    // A Message Follow resolution is projected before capture
-                    // so a valid relay is never backlogged. If validation
-                    // rejects that route, preserve the previous pump-order
-                    // fallback capture before the detached dispatch batch.
-                    if (ingress.Route.Route == ZLinkActorFrameRoute.MessageFollow)
-                        capture = state.Handoff.TryCapture(
-                            frame,
-                            runtime,
-                            static (rt, fr) =>
-                                ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(rt, fr)
-                        );
-                }
-
-                // Capture here, in pump-event order: the dispatch batches run
-                // detached and concurrently, so capturing inside the pipeline
-                // would race sibling frames and break the backlog's arrival
-                // sequence (spec 23 §10.2).
-                if (capture == ZLinkActorHandoffCaptureResult.Captured)
-                {
-                    // TryCapture copied the payload into the durable handoff
-                    // aggregate. The raw Message no longer owns any bytes for
-                    // this child frame; the returned batch still owns the
-                    // physical record envelope until all sibling frames finish.
-                    frame.Dispose();
-                    continue;
-                }
-
                 dispatchable.Add(frame);
             }
             catch
