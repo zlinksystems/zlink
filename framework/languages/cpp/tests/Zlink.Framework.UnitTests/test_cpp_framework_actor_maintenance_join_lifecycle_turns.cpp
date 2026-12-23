@@ -284,7 +284,8 @@ TEST (ActorMaintenanceJoin, CreateEntryJoinWaitsOutsideConfigurationTurn)
            std::optional<fw::message_t>, std::chrono::milliseconds timeout,
            fw::creation_operation_id_t) -> fw::task_t<fw::actor_create_result_t> {
           EXPECT_EQ (fw::runtime::state_lane_t::current (), nullptr);
-          const auto submitted = co_await actor.join_entry_spot (rid, {}, operation, timeout);
+          const auto submitted = co_await actor.join_entry_spot (
+            rid, {}, operation, std::chrono::steady_clock::now () + timeout);
           EXPECT_EQ (submitted, zlink::submit_result_t::ok);
           co_return fw::actor_create_rejected_t{};
       },

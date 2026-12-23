@@ -599,13 +599,13 @@ class actor_handle_t
     task_t<zlink::submit_result_t> join_entry_spot (const zlink::routing_id_t &target_node_rid,
                                                     const std::vector<zlink::message_t> &parts,
                                                     pending_operation_t &operation,
-                                                    std::chrono::milliseconds timeout);
+                                                    std::chrono::steady_clock::time_point deadline);
     task_t<zlink::submit_result_t> join_spot (const zlink::routing_id_t &target_node_rid,
                                               const std::string &target_spot_id,
                                               std::uint64_t target_spot_generation,
                                               const std::vector<zlink::message_t> &parts,
                                               pending_operation_t &operation,
-                                              std::chrono::milliseconds timeout);
+                                              std::chrono::steady_clock::time_point deadline);
     task_t<zlink::submit_result_t> send_to (const actor_ref_t &target,
                                             const std::vector<zlink::message_t> &parts,
                                             zlink::send_flags_t flags = zlink::send_flags_t::none,
@@ -1082,7 +1082,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::chrono::steady_clock::time_point register_local_completion (
       pending_operation_t &operation,
       const mesh::raw_mesh_node_owner_t::local_operation_reservation_t &reservation,
-      std::chrono::milliseconds timeout,
+      std::chrono::steady_clock::time_point requested_deadline,
       spot_request_completion_t completion = {},
       std::function<task_t<void> ()> incomplete = {},
       mesh_request_surface_t request_surface = mesh_request_surface_t::none);
@@ -1095,7 +1095,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                             std::uint64_t target_spot_generation,
                             const std::vector<zlink::message_t> &parts,
                             pending_operation_t &operation,
-                            std::chrono::milliseconds timeout);
+                            std::chrono::steady_clock::time_point deadline);
     static task_t<void> settle_local_actor_join (std::shared_ptr<public_host_runtime_t> host,
                                                  pending_operation_t operation,
                                                  std::string actor_type,

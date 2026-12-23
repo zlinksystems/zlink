@@ -76,6 +76,7 @@ using detail::deactivate_actor_location;
 using detail::decrement_actor_count_unlocked;
 using detail::erase_actor_route_unlocked;
 using detail::release_actor_location_async;
+using detail::report_actor_join_failure;
 using detail::report_spot_dispatch_trace;
 using detail::spot_generation;
 
@@ -651,7 +652,8 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
               actor_context._mesh_name));
             context->_actor_ref = actor_context._actor_ref;
             auto joined = co_await actor_context_t::join_entry_spot_erased (
-              std::move (context), zlink::message_t{}, actor_join_call_t::default_timeout, false);
+              std::move (context), zlink::message_t{},
+              std::chrono::steady_clock::now () + actor_join_call_t::default_timeout, false);
             if (joined.result_code != detail::actor_join_reply_t::accepted) {
                 co_return result_t<actor_ref_t>::failure (framework_error_kind_t::rejected,
                                                           "remote entry spot join was rejected");
@@ -786,8 +788,9 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
                 return selected;
             })
             .get ();
-        auto result = result_t<actor_ref_t>::success (location_plan.committed);
         if (joined_plan.callback) {
+            // The membership is committed: a callback failure is only reported.
+            std::optional<result_t<void>> joined;
             try {
                 co_await plan.entry_state->run_serial_task (
                   "spot-lifecycle-join",
@@ -797,11 +800,14 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
                   });
             }
             catch (...) {
-                result = detail::result_access_t::failure<actor_ref_t> (std::current_exception ());
+                joined.emplace (detail::current_exception_result<void> ());
             }
+            if (joined)
+                report_actor_join_failure (node, location_plan.committed, plan.entry_state->spot_id,
+                                           key, *joined);
         }
         submit_source_leave ();
-        co_return std::move (result);
+        co_return result_t<actor_ref_t>::success (location_plan.committed);
     }
     catch (const framework_exception_t &error) {
         co_return detail::result_access_t::failure<actor_ref_t> (error);

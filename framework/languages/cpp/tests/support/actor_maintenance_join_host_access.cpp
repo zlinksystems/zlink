@@ -92,6 +92,11 @@ std::promise<void> public_host_runtime_test_access_t::hold_actor_index (public_h
     return stateful::stateful_object_runtime_test_access_t::hold_lane (host._spot_actor_index_lane);
 }
 
+bool public_host_runtime_test_access_t::actor_index_waits (public_host_runtime_t &host)
+{
+    return state_lane_test_access_t::pending_work (host._spot_actor_index_lane);
+}
+
 std::string public_host_runtime_test_access_t::entry_id (public_host_runtime_t &host)
 {
     return host._entry_spot_id;
@@ -238,7 +243,8 @@ public_host_runtime_test_access_t::join (actor_handle_t &actor,
                                          pending_operation_t &operation,
                                          std::chrono::milliseconds timeout)
 {
-    co_return co_await actor.join_spot (rid, spot, generation, {}, operation, timeout);
+    co_return co_await actor.join_spot (rid, spot, generation, {}, operation,
+                                        std::chrono::steady_clock::now () + timeout);
 }
 
 task_t<std::size_t> public_host_runtime_test_access_t::dispatch_claim (

@@ -368,6 +368,38 @@ void verify_registry_borrows_dispatcher_until_delivery ()
     assert (zlink::framework::detail::completion_dispatcher_worker_count () == 0);
 }
 
+void verify_preparation_ending_after_dispatcher_close_drops_the_item ()
+{
+    namespace framework = zlink::framework;
+    framework::completion_owner_t owner;
+    foundation::operation_registry_t registry;
+    std::size_t callbacks = 0;
+    std::size_t released = 0;
+    // Shutdown waits for the delivery reservation, so releasing the capture also proves that
+    // the dropped item no longer holds one.
+    std::shared_ptr<int> captured (new int (0), [&] (int *value) {
+        delete value;
+        assert (registry.shutdown () == 0);
+        ++released;
+    });
+    const std::weak_ptr<int> observed = captured;
+    assert (registry.register_operation (
+      id (1), foundation::operation_registry_t::clock_t::time_point::max (),
+      [&callbacks, captured = std::move (captured)] (auto, auto) { ++callbacks; }));
+    assert (!observed.expired ());
+
+    assert (registry.complete_async (id (1), [&] {
+        owner.close ();
+        assert (framework::detail::completion_dispatcher_worker_count () == 0);
+        return framework::task_t<void> (framework::result_t<void>::success ());
+    }));
+
+    assert (callbacks == 0);
+    assert (observed.expired ());
+    assert (released == 1);
+    assert (registry.shutdown () == 0);
+}
+
 void verify_dispatcher_shutdown_drains ()
 {
     namespace detail = zlink::framework::detail;
@@ -1045,6 +1077,10 @@ int main (int argc, char **argv)
         verify_provider_completion_releases_dispatcher ();
         verify_worker_lifecycle_is_rejected ();
         verify_registry_borrows_dispatcher_until_delivery ();
+        return 0;
+    }
+    if (argc == 2 && std::string_view (argv[1]) == "--completion-after-dispatcher-close") {
+        verify_preparation_ending_after_dispatcher_close_drops_the_item ();
         return 0;
     }
     if (argc == 2 && std::string_view (argv[1]) == "--dispatcher-shutdown") {

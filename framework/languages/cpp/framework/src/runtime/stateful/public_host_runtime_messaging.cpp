@@ -512,7 +512,7 @@ task_t<zlink::submit_result_t>
 actor_handle_t::join_entry_spot (const zlink::routing_id_t &target_node_rid,
                                  const std::vector<zlink::message_t> &parts,
                                  pending_operation_t &operation,
-                                 std::chrono::milliseconds timeout)
+                                 std::chrono::steady_clock::time_point deadline)
 {
     if (!_host) {
         co_return zlink::submit_result_t::invalid_handle;
@@ -520,7 +520,7 @@ actor_handle_t::join_entry_spot (const zlink::routing_id_t &target_node_rid,
     const auto entry = co_await _host->get_or_create_spot_async (_host->_entry_spot_id);
     co_return co_await join_spot (target_node_rid, entry.spot_id (),
                                   entry.status ().lifecycle_generation (), parts, operation,
-                                  timeout);
+                                  deadline);
 }
 
 task_t<zlink::submit_result_t>
@@ -529,7 +529,7 @@ actor_handle_t::join_spot (const zlink::routing_id_t &target_node_rid,
                            std::uint64_t target_spot_generation,
                            const std::vector<zlink::message_t> &parts,
                            pending_operation_t &operation,
-                           std::chrono::milliseconds timeout)
+                           std::chrono::steady_clock::time_point deadline)
 {
     if (!_host) {
         co_return zlink::submit_result_t::invalid_handle;
@@ -538,7 +538,7 @@ actor_handle_t::join_spot (const zlink::routing_id_t &target_node_rid,
         co_return zlink::submit_result_t::not_connected;
     }
     co_return co_await _host->begin_local_actor_join (
-      _actor, target_spot_id, target_spot_generation, parts, operation, timeout);
+      _actor, target_spot_id, target_spot_generation, parts, operation, deadline);
 }
 
 task_t<zlink::submit_result_t> actor_handle_t::send_to (const actor_ref_t &target,
@@ -989,7 +989,7 @@ public_host_runtime_t::prepare_local_completion (pending_operation_t &operation)
 std::chrono::steady_clock::time_point public_host_runtime_t::register_local_completion (
   pending_operation_t &operation,
   const mesh::raw_mesh_node_owner_t::local_operation_reservation_t &reservation,
-  std::chrono::milliseconds timeout,
+  std::chrono::steady_clock::time_point requested_deadline,
   spot_request_completion_t completion,
   std::function<task_t<void> ()> incomplete,
   mesh_request_surface_t request_surface)
@@ -1004,7 +1004,7 @@ std::chrono::steady_clock::time_point public_host_runtime_t::register_local_comp
     const auto deadline = operation.registry
                             ? operation.registry->deadline (operation.id)
                                 .value_or (foundation::operation_registry_t::clock_t::time_point{})
-                            : foundation::operation_registry_t::clock_t::now () + timeout;
+                            : requested_deadline;
     foundation::operation_registry_t::callback_t complete;
     local_completion_sink_t *receiver_owner = nullptr;
     try {
@@ -1072,7 +1072,7 @@ public_host_runtime_t::begin_local_actor_join (const actor_ref_t &actor,
                                                std::uint64_t target_spot_generation,
                                                const std::vector<zlink::message_t> &parts,
                                                pending_operation_t &operation,
-                                               std::chrono::milliseconds timeout)
+                                               std::chrono::steady_clock::time_point deadline)
 {
     const auto current = co_await resolve_actor_async (actor);
     auto target = co_await _objects.resolve_spot_async (target_spot_id);
@@ -1116,7 +1116,7 @@ public_host_runtime_t::begin_local_actor_join (const actor_ref_t &actor,
                 return;
             try {
                 operation_deadline = register_local_completion (
-                  operation, *reservation, timeout, {},
+                  operation, *reservation, deadline, {},
                   [host = shared_from_this (), membership,
                    cleanup = local_request_wait_cleanup (waiter)] () -> task_t<void> {
                       return incomplete_join_t::run (host, membership, cleanup);
@@ -1367,8 +1367,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                               reservation.value_or (
                                 mesh::raw_mesh_node_owner_t::local_operation_reservation_t{
                                   operation->id, {}}),
-                              timeout, {}, local_request_wait_cleanup (waiter),
-                              mesh_request_surface_t::actor);
+                              foundation::operation_registry_t::clock_t::now () + timeout, {},
+                              local_request_wait_cleanup (waiter), mesh_request_surface_t::actor);
                             operation_id = operation->id;
                             std::weak_ptr<public_host_runtime_t> weak = shared_from_this ();
                             reply_token.host = weak;
@@ -1552,8 +1552,10 @@ public_host_runtime_t::enqueue_local_spot_request (const protocol::spot_route_fe
                           if (!_started || _closing)
                               return local_enqueue_result (zlink::submit_result_t::terminated);
                           register_local_completion (
-                            operation, reservation, timeout, std::move (completion),
-                            local_request_wait_cleanup (waiter), mesh_request_surface_t::spot);
+                            operation, reservation,
+                            foundation::operation_registry_t::clock_t::now () + timeout,
+                            std::move (completion), local_request_wait_cleanup (waiter),
+                            mesh_request_surface_t::spot);
                           const auto operation_id = operation.id;
                           const auto reply_route_id = operation.id.low;
                           reply_token_t reply_token;

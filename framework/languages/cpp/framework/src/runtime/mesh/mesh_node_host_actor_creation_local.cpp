@@ -126,7 +126,8 @@ task_t<actor_create_result_t> mesh_node_host_service_t::create_reserved_local_ac
                                        operation_deadline - std::chrono::system_clock::now ()));
     auto submitted = co_await await_result (node->submit_application_actor_entry_spot_join (
       created.value (), node_rid_t::from_string (target.rid.to_string ()),
-      zlink::message_t::from (*request), std::min (timeout, remaining), join_operation,
+      zlink::message_t::from (*request),
+      std::chrono::steady_clock::now () + std::min (timeout, remaining), join_operation,
       [joining] (result_t<zlink::framework::detail::actor_join_reply_t> reply) {
           joining->complete (std::move (reply));
       }));

@@ -49,7 +49,7 @@ struct mesh_node_runtime_t::remote_actor_join_state_t
     actor_ref_t actor;
     runtime::spot_address_t target;
     zlink::message_t request;
-    std::chrono::milliseconds timeout;
+    std::chrono::steady_clock::time_point deadline;
     std::optional<zlink::routing_id_t> bound_session_node_rid;
     std::optional<zlink::routing_id_t> bound_session_rid;
     std::string application_packet_name;
@@ -88,7 +88,6 @@ struct mesh_node_runtime_t::remote_actor_join_state_t
     std::string admission_reply_content_type;
     session_relocation_seal_outcome_t session_seal;
     std::string relocation_content_type;
-    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now () + timeout;
     std::uint64_t deadline_unix_ms = runtime::messaging::request_deadline_unix_ms (deadline);
 };
 } // namespace zlink::framework::detail

@@ -516,7 +516,7 @@ class actor_join_call_t
 {
   public:
     using deferred_fn_t = std::function<void (std::chrono::milliseconds)>;
-    using async_deferred_fn_t = std::function<task_t<void> (std::chrono::milliseconds)>;
+    using async_deferred_fn_t = std::function<task_t<void> (std::chrono::steady_clock::time_point)>;
 
     explicit actor_join_call_t (deferred_fn_t deferred) : _deferred (std::move (deferred)) {}
     actor_join_call_t (actor_join_call_t &&) noexcept = default;
@@ -561,19 +561,16 @@ class actor_join_call_t
         auto registered = detail::defer_current_serial_turn (
           [deferred = std::move (_deferred), async_deferred = std::move (_async_deferred),
            deadline] () mutable -> task_t<void> {
-              const auto now = std::chrono::steady_clock::now ();
-              const auto remaining =
-                now < deadline
-                  ? std::chrono::duration_cast<std::chrono::milliseconds> (deadline - now)
-                  : std::chrono::milliseconds::zero ();
-              // The Join operation ends an expired deadline with its completion callback.
+              // The Join operation keeps this one deadline and ends it, also when it has
+              // already passed, with its completion callback.
               if (async_deferred)
-                  return async_deferred (remaining);
+                  return async_deferred (deadline);
+              const auto now = std::chrono::steady_clock::now ();
               if (now >= deadline)
                   throw framework_exception_t (
                     framework_error_kind_t::deadline_exceeded,
                     "Deferred Actor join deadline elapsed before activation");
-              deferred (remaining);
+              deferred (std::chrono::duration_cast<std::chrono::milliseconds> (deadline - now));
               return task_t<void> (result_t<void>::success ());
           },
           [barrier] {
@@ -725,10 +722,11 @@ class actor_context_t
                                                 zlink::message_t request,
                                                 std::string packet_name,
                                                 std::string content_type,
-                                                std::chrono::milliseconds timeout)
+                                                std::chrono::steady_clock::time_point deadline)
     {
-        (void) co_await context->join_spot_erased (
-          std::move (spot_id), request, std::move (packet_name), std::move (content_type), timeout);
+        (void) co_await context->join_spot_erased (std::move (spot_id), request,
+                                                   std::move (packet_name),
+                                                   std::move (content_type), deadline);
         co_return;
     }
 
@@ -744,10 +742,10 @@ class actor_context_t
           actor_join_call_t::async_deferred_fn_t{
             [context, spot_id = std::move (spot_id), request, packet_name = std::move (packet_name),
              content_type = std::move (content_type)] (
-              std::chrono::milliseconds timeout) mutable -> task_t<void> {
+              std::chrono::steady_clock::time_point deadline) mutable -> task_t<void> {
                 return run_deferred_spot_join (std::move (context), std::move (spot_id),
                                                std::move (request), std::move (packet_name),
-                                               std::move (content_type), timeout);
+                                               std::move (content_type), deadline);
             }},
           [context] { return context->reserve_join_barrier (); });
     }
@@ -832,16 +830,17 @@ class actor_context_t
 
     bool has_same_source_fence (const actor_context_t &other) const noexcept;
 
-    task_t<detail::actor_join_reply_t> join_spot_erased (spot_id_t spot_id,
-                                                         const zlink::message_t &request,
-                                                         std::string packet_name,
-                                                         std::string content_type,
-                                                         std::chrono::milliseconds timeout);
+    task_t<detail::actor_join_reply_t>
+    join_spot_erased (spot_id_t spot_id,
+                      const zlink::message_t &request,
+                      std::string packet_name,
+                      std::string content_type,
+                      std::chrono::steady_clock::time_point deadline);
     result_t<std::shared_ptr<detail::deferred_barrier_t>> reserve_join_barrier () const;
     static task_t<detail::actor_join_reply_t>
     join_entry_spot_erased (std::shared_ptr<actor_context_t> context,
                             zlink::message_t request,
-                            std::chrono::milliseconds timeout,
+                            std::chrono::steady_clock::time_point deadline,
                             bool completion_requested);
     serializer_registry_t *serializer_registry () const noexcept;
     std::optional<zlink::message_t> create_payload () const;

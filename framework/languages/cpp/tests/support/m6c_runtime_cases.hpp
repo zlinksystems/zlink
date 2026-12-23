@@ -76,6 +76,7 @@ void test_relocation_ready_completion_runs_once_on_spot_turn (test_context_t &te
 void test_relocation_ready_defer_rejects_only_its_own_turn (test_context_t &test);
 void test_relocation_ready_defer_holds_queued_timer_turn (test_context_t &test);
 void test_actor_leave_after_relocation_defer_runs_lifecycle_callbacks (test_context_t &test);
+void test_actor_leave_succeeds_when_entry_joined_callback_fails (test_context_t &test);
 void test_remote_actor_leave_commits_before_source_callback (test_context_t &test);
 void test_temporary_channel_request_yield_owns_call_state (test_context_t &test);
 void test_accepted_message_payload_is_deserialized_once (test_context_t &test);

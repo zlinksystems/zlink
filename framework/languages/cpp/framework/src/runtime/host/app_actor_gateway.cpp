@@ -153,6 +153,23 @@ zlink::framework::task_t<zlink::framework::result_t<void>> send_bound_session_fr
 
 } // namespace
 
+// Awaited directly, so the lookup ends before its caller does.
+static task_t<result_t<std::optional<actor_bound_session_route_t>>>
+find_bound_session (actor_gateway_runtime_t gateway, actor_ref_t actor)
+{
+    using found_t = result_t<std::optional<actor_bound_session_route_t>>;
+    std::optional<found_t> found;
+    try {
+        found.emplace (
+          found_t::success (co_await gateway.bound_session_route_async (std::move (actor))));
+    }
+    catch (...) {
+        found.emplace (
+          detail::current_exception_result<std::optional<actor_bound_session_route_t>> ());
+    }
+    co_return result_t<found_t>::success (std::move (*found));
+}
+
 static void wire_bound_session_sender (
   actor_gateway_runtime_t gateway,
   std::function<std::shared_ptr<runtime::host::public_host_runtime_t> ()> native_owner)
@@ -195,22 +212,16 @@ void configure_app_actor_gateway (
     actor_gateway_runtime.on_join_entry_spot (
       [weak_application_mesh = std::weak_ptr (application_mesh),
        weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (), mesh_node_service] (
-        actor_ref_t actor, zlink::message_t request, std::chrono::milliseconds timeout,
+        actor_ref_t actor, zlink::message_t request, std::chrono::steady_clock::time_point deadline,
         bool completion_requested) -> task_t<detail::actor_join_reply_t> {
           const auto application_mesh = detail::lock_runtime_owner (weak_application_mesh);
           const auto gateway = detail::actor_gateway_runtime_t (
             detail::lock_runtime_owner (weak_actor_gateway_runtime));
-          const auto deadline = std::chrono::steady_clock::now () + timeout;
           const auto target = co_await runtime::await_result (
             mesh_node_service->select_actor_entry_spot (actor, deadline));
-          const auto bound_session = co_await gateway.bound_session_route_async (actor);
-          const auto remaining = std::max (std::chrono::milliseconds::zero (),
-                                           std::chrono::ceil<std::chrono::milliseconds> (
-                                             deadline - std::chrono::steady_clock::now ()));
+          auto bound_session = co_await find_bound_session (gateway, actor);
           co_return co_await application_mesh->join_application_actor_to_entry_spot (
-            actor, target, request, remaining, completion_requested,
-            bound_session ? std::make_optional (bound_session->node_rid) : std::nullopt,
-            bound_session ? bound_session->session_rid : std::nullopt);
+            actor, target, request, deadline, completion_requested, std::move (bound_session));
       });
     actor_gateway_runtime.on_join_spot (
       [weak_application_mesh = std::weak_ptr (application_mesh),
@@ -220,19 +231,18 @@ void configure_app_actor_gateway (
              auto provider = _state->services.build_provider ();
              return detail::service_scope_access_t::get_required_shared<
                runtime::spot_address_resolver_t> (provider);
-         }()] (const actor_ref_t &actor, spot_id_t target_spot, const zlink::message_t &request,
-               std::string packet_name, std::string content_type,
-               std::chrono::milliseconds timeout) -> task_t<detail::actor_join_reply_t> {
+         }()] (
+        const actor_ref_t &actor, spot_id_t target_spot, const zlink::message_t &request,
+        std::string packet_name, std::string content_type,
+        std::chrono::steady_clock::time_point deadline) -> task_t<detail::actor_join_reply_t> {
           const auto resolver = spot_locations;
           const auto mesh = detail::lock_runtime_owner (weak_application_mesh);
           const auto gateway = detail::actor_gateway_runtime_t (
             detail::lock_runtime_owner (weak_actor_gateway_runtime));
-          const auto bound_session = co_await gateway.bound_session_route_async (actor);
+          auto bound_session = co_await find_bound_session (gateway, actor);
           co_return co_await mesh->join_application_actor_to_spot (
-            actor, std::move (target_spot), resolver, request, timeout,
-            bound_session ? std::make_optional (bound_session->node_rid) : std::nullopt,
-            bound_session ? bound_session->session_rid : std::nullopt, std::move (packet_name),
-            std::move (content_type));
+            actor, std::move (target_spot), resolver, request, deadline, std::move (bound_session),
+            std::move (packet_name), std::move (content_type));
       });
     actor_gateway_runtime.on_join_barrier (
       [weak_application_mesh = std::weak_ptr (application_mesh)] (const actor_ref_t &actor) {

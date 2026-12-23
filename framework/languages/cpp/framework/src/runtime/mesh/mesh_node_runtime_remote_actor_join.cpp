@@ -199,7 +199,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
       codec.create_envelope (runtime::messaging::message_kind_t::request, "spot",
                              spot_actor_admission_route_request_t::packet_name, remaining);
     auto encoded = codec.encode_envelope_parts (header, request, *_serializers);
-    auto parts = co_await request_actor_join_spot_route (s->target, std::move (encoded), remaining);
+    auto parts =
+      co_await request_actor_join_spot_route (s->target, std::move (encoded), s->deadline);
     const auto reply = codec.decode_envelope_reply<spot_actor_admission_route_reply_t> (
       parts, *_serializers, "remote Actor admission reply is empty",
       "remote Actor admission reply decode failed", "ActorTransferAdmission");
@@ -856,7 +857,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
               manifest.checksum_crc32c,
               s->target_application_version,
               s->deadline_unix_ms},
-            s->timeout);
+            std::chrono::ceil<std::chrono::milliseconds> (s->deadline
+                                                          - std::chrono::steady_clock::now ()));
       },
       .send_state_chunk = [this,
                            s] (const runtime::protocol::relocation_state_t &chunk) -> task_t<bool> {

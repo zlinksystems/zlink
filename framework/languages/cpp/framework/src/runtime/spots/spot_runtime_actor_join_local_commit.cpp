@@ -245,7 +245,8 @@ spot_node_runtime_t::commit_accepted_actor_join (
         auto &repository = services->get_required<location_repository_t> ();
         const auto authority_key = runtime::actor_authority_key (committed.actor_id ().value ());
         auto current = co_await repository.read_authority (authority_key);
-        std::optional<framework_error_kind_t> commit_failure;
+        auto commit_failure = framework_error_kind_t::unavailable;
+        std::optional<authority_snapshot_t> submitted;
         std::function<task_t<void> (std::optional<authority_snapshot_t>)> confirm;
         for (;;) {
             const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
@@ -262,6 +263,18 @@ spot_node_runtime_t::commit_accepted_actor_join (
                 || member->state == runtime::actor_authority_state_t::closing)
                 throw framework_exception_t (framework_error_kind_t::unavailable,
                                              "Actor membership is sealed");
+            if (submitted) {
+                // Only the record this commit wrote proves that it was applied and that its
+                // reply was lost.
+                if (!submitted->same_incarnation (*snapshot)
+                    || submitted->owner.lease_generation != snapshot->owner.lease_generation
+                    || submitted->payload != snapshot->payload)
+                    throw framework_exception_t (commit_failure,
+                                                 "Actor membership commit conflicted");
+                if (confirm)
+                    co_await confirm (*snapshot);
+                break;
+            }
             const auto kind = target_state.is_entry_spot ()
                                 ? runtime::actor_authority_spot_kind_t::entry
                                 : runtime::actor_authority_spot_kind_t::user;
@@ -273,9 +286,6 @@ spot_node_runtime_t::commit_accepted_actor_join (
             if (member->current_spot_id != std::string (target_state.spot_id)
                 || member->current_spot_generation != generation
                 || member->current_spot_kind != kind) {
-                if (commit_failure)
-                    throw framework_exception_t (*commit_failure,
-                                                 "Actor membership commit conflicted");
                 member->current_spot_id = std::string (target_state.spot_id);
                 member->current_spot_generation = generation;
                 member->current_spot_kind = kind;
@@ -285,10 +295,12 @@ spot_node_runtime_t::commit_accepted_actor_join (
                        std::string (committed.actor_id ().value ()), snapshot->object_generation,
                        snapshot->authority_owner_generation, snapshot->allocation.target.mesh_name,
                        std::string (snapshot->allocation.target.node_rid.value ())});
+                submitted = *snapshot;
+                submitted->payload = runtime::encode_actor_authority_payload (*member);
                 claim_commit ();
                 const auto stored = co_await repository.compare_exchange_authority (
-                  authority_key, snapshot->store_version,
-                  authority_put_t{runtime::encode_actor_authority_payload (*member), deadline});
+                  authority_key, submitted->store_version,
+                  authority_put_t{submitted->payload, deadline});
                 if (std::holds_alternative<authority_generation_exhausted_t> (stored))
                     throw framework_exception_t (framework_error_kind_t::internal_failure,
                                                  "Actor authority generation is exhausted");
@@ -300,10 +312,6 @@ spot_node_runtime_t::commit_accepted_actor_join (
                 }
                 if (const auto *ready = std::get_if<authority_stored_t> (&stored); ready && confirm)
                     co_await confirm (ready->snapshot);
-            } else if (confirm) {
-                // The conflicting record already names the target: this commit was applied and
-                // its reply was lost.
-                co_await confirm (*snapshot);
             }
             break;
         }
@@ -392,17 +400,28 @@ spot_node_runtime_t::commit_accepted_actor_join (
                                                                   : "actor ref update failed");
         }
     }
+    const auto transfer_id = operation_id.empty () ? key : std::move (operation_id);
     if (actor_transfer_marker_enabled ()) {
-        emit_actor_transfer_marker ("location_committed", committed,
-                                    operation_id.empty () ? key : std::move (operation_id),
+        emit_actor_transfer_marker ("location_committed", committed, transfer_id,
                                     context.spot_id (), _state->node_rid);
     }
 
     if (!created_entry_actor && admission.on_actor_joined) {
-        co_await target_state.run_serial_task (
-          "spot-actor-joined",
-          [on_actor_joined = admission.on_actor_joined, spot_instance = plan.target_spot_instance,
-           actor] { return on_actor_joined (spot_instance.get (), actor.get ()); });
+        // The membership is committed: a callback failure is only reported.
+        std::optional<result_t<void>> joined;
+        try {
+            co_await target_state.run_serial_task (
+              "spot-actor-joined", [on_actor_joined = admission.on_actor_joined,
+                                    spot_instance = plan.target_spot_instance, actor] {
+                  return on_actor_joined (spot_instance.get (), actor.get ());
+              });
+        }
+        catch (...) {
+            joined.emplace (detail::current_exception_result<void> ());
+        }
+        if (joined)
+            report_actor_join_failure (_state, committed, plan.target_spot_id, transfer_id,
+                                       *joined);
     }
     if (!leave.callback)
         co_return std::function<void (std::function<void (result_t<void>)>)>{};

@@ -12,6 +12,7 @@
 #include <atomic>
 #include <bit>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <new>
 #include <stdexcept>
@@ -315,20 +316,30 @@ void post_completions (operation_completion_chain_t completions) noexcept
         const auto *owner = completion->drain_state.get ();
         // The existing reservation owns the callback and drain lifetime.
         // Capture one raw pointer; the independent turn immediately reclaims it.
-        detail::dispatch_completion (
-          [item = completion.get ()] {
-              // Keep the TLS drain identity valid through callback-capture destruction.
-              const auto drain_lifetime = item->drain_state;
-              const completion_item_ptr_t completion (item);
-              try {
-                  completion->callback (completion->terminal, std::move (*completion->payload));
-              }
-              catch (...) {
-                  // A consumer failure must still release its drain reservation.
-              }
-          },
-          false, owner, std::move (completion->dispatcher));
-        (void) completion.release ();
+        try {
+            detail::dispatch_completion (
+              [item = completion.get ()] {
+                  // Keep the TLS drain identity valid through callback-capture destruction.
+                  const auto drain_lifetime = item->drain_state;
+                  const completion_item_ptr_t completion (item);
+                  try {
+                      completion->callback (completion->terminal, std::move (*completion->payload));
+                  }
+                  catch (...) {
+                      // A consumer failure must still release its drain reservation.
+                  }
+              },
+              false, owner, std::move (completion->dispatcher));
+            (void) completion.release ();
+        }
+        catch (const framework_exception_t &error) {
+            if (error.kind () != framework_error_kind_t::shutting_down)
+                std::terminate ();
+            // The dispatcher closed before this delivery, so the item is dropped without its
+            // callback. Its captures may own the registry, whose shutdown waits for this
+            // reservation: release it before they are destroyed.
+            std::exchange (completion->drain_state, {})->release ();
+        }
     }
 }
 

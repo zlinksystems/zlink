@@ -43,6 +43,8 @@ struct public_host_runtime_test_access_t
     static std::promise<void> hold_objects (public_host_runtime_t &host);
 
     static std::promise<void> hold_actor_index (public_host_runtime_t &host);
+    // Whether work waits for the held Actor index.
+    static bool actor_index_waits (public_host_runtime_t &host);
 
     static std::string entry_id (public_host_runtime_t &host);
 
