@@ -43,7 +43,7 @@ public sealed class InstanceSpotReadyFollowTests
         var duration = scenario switch
         {
             "no-route" => TimeSpan.Zero,
-            "expired" => TimeSpan.FromSeconds(1),
+            "expired" => TimeSpan.FromMilliseconds(100),
             _ => TimeSpan.FromSeconds(30),
         };
         var locations = previous.Runtime.Registration.Locations.Options;

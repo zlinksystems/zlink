@@ -134,7 +134,10 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
         Zlink.Framework.Runtime.Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
             $"admission_sealed site=request_shutdown"
         );
-        _operations.SealApplicationAdmissions(_shutdownDeadline.Token, GetRemainingShutdownTime());
+        TimeSpan replyDeadline;
+        lock (_shutdownGate)
+            replyDeadline = _shutdownAt!.Value.MonotonicTime;
+        _operations.SealApplicationAdmissions(_shutdownDeadline.Token, replyDeadline);
     }
 
     private bool ArmShutdownDeadline(TimeSpan timeout)
@@ -155,15 +158,6 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
         }
     }
 
-    private TimeSpan GetRemainingShutdownTime()
-    {
-        lock (_shutdownGate)
-        {
-            return (_shutdownAt?.MonotonicTime ?? TimeSpan.Zero)
-                - _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp());
-        }
-    }
-
     private void OnShutdownDeadlineExpired()
     {
         lock (_shutdownGate)
@@ -175,7 +169,6 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
         }
         try
         {
-            _operations.DisableClientServerReplyWait?.Invoke();
             _shutdownDeadline.Cancel();
         }
         finally
@@ -281,11 +274,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 Zlink.Framework.Runtime.Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"admission_sealed site=shutdown_intent"
                 );
-                _operations.SealApplicationAdmissions(
-                    sealCancellationToken,
-                    monotonicDeadline
-                        - _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp())
-                );
+                _operations.SealApplicationAdmissions(sealCancellationToken, monotonicDeadline);
             }
 
             if (intent == ZLinkFrameworkLifecycleIntent.Shutdown)
@@ -379,11 +368,9 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 Zlink.Framework.Runtime.Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"admission_sealed site=relocate_completed"
                 );
-                _operations.SealApplicationAdmissions(
-                    deadlineToken,
-                    monotonicDeadline
-                        - _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp())
-                );
+                // The reply deadline belongs to Shutdown: a relocated host still answers the
+                // requests it accepted, and a later Shutdown brings its own deadline.
+                _operations.SealApplicationAdmissions(deadlineToken, null);
                 relocationDetached?.Invoke();
                 return Result(null);
             }
@@ -833,7 +820,7 @@ internal sealed record ZLinkDrainExecutionOperations(
     Func<CancellationToken, ValueTask<bool>> QuiesceServingChannels,
     Func<CancellationToken, ValueTask<bool>> MarkDraining,
     Func<CancellationToken, ValueTask<bool>> RestoreServing,
-    Action<CancellationToken, TimeSpan> SealApplicationAdmissions,
+    Action<CancellationToken, TimeSpan?> SealApplicationAdmissions,
     Action PublishDrainingToPeers,
     Func<Task> WaitForAcceptedOperations,
     Func<CancellationToken, Task> WaitForAcceptedActorHandoffs,
@@ -857,8 +844,7 @@ internal sealed record ZLinkDrainExecutionOperations(
         ZLinkRelocationAdmissionFence,
         ZLinkRelocationRollbackLease,
         bool
-    >? ReopenRelocationAdmissions = null,
-    Action? DisableClientServerReplyWait = null
+    >? ReopenRelocationAdmissions = null
 )
 {
     internal static ZLinkDrainExecutionOperations Create(
@@ -877,7 +863,7 @@ internal sealed record ZLinkDrainExecutionOperations(
             autoConnect is null
                 ? static _ => ValueTask.FromResult(true)
                 : autoConnect.MarkServingAsync,
-            (token, remaining) => runtime.SealApplicationAdmissionsForDrain(token, remaining),
+            runtime.SealApplicationAdmissionsForDrain,
             runtime.PublishDrainingToPeers,
             runtime.WaitForAcceptedOperationsForDrainAsync,
             runtime.WaitForShutdownActorHandoffsAsync,
@@ -910,7 +896,6 @@ internal sealed record ZLinkDrainExecutionOperations(
                 : locationRuntime.StopAsync,
             runtime.CaptureRelocationAdmissionFence,
             runtime.TryAcquireRelocationRollbackLease,
-            runtime.TryReopenRetireAdmissionsAfterRollback,
-            runtime.DisableClientServerReplyWait
+            runtime.TryReopenRetireAdmissionsAfterRollback
         );
 }

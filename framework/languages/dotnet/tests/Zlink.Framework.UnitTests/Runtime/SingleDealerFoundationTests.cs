@@ -109,7 +109,7 @@ public sealed class SingleDealerFoundationTests
     [Fact]
     public async Task LocationRuntime_FiresOwnerAdmissionChangedFalseAtFencingDeadline_WhileStoreRenewHangs()
     {
-        var time = new ManualTimeProvider();
+        var time = new ControllableTimeProvider();
         var backing = new ZLinkInMemoryLocationStore(time);
         var store = new HangingRenewLocationStore(backing);
         var options = new ZLinkLocationOptions

@@ -303,6 +303,7 @@ public sealed class ClientServerLoopOwnershipTests
                     identity,
                     queue,
                     errors,
+                    new ZLinkChannelReplyGate(),
                     token,
                     token
                 );

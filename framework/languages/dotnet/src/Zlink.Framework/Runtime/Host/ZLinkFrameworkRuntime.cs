@@ -524,16 +524,13 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             spotNode.Node.PublishDraining();
     }
 
-    internal void DisableClientServerReplyWait() =>
-        _channels.DisableClientServerReplyWait(Volatile.Read(ref _state));
-
     internal void SealApplicationAdmissionsForDrain(
         CancellationToken cancellationToken,
-        TimeSpan? remainingDeadline = null
+        TimeSpan? replyDeadline = null
     )
     {
-        if (_state is { } state && remainingDeadline is { } remaining)
-            _channels.LowerClientServerReplySendTimeout(state, remaining);
+        if (_state is { } state && replyDeadline is { } deadline)
+            _channels.LimitClientServerReplyDeadline(state, deadline);
         //  Shutdown claims the admission owner before taking the runtime lock.
         //  Relocation fence and shutdown therefore use the same drain-gate ->
         //  operation-gate order without allowing rollback to reopen shutdown.
@@ -1700,11 +1697,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             )
                 return;
             var stateToDispose = _state;
-            _channels.DisableClientServerReplyWait(stateToDispose);
             Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
             try
             {
-                SealApplicationAdmissionsForDrain(cancellationToken);
+                SealApplicationAdmissionsForDrain(cancellationToken, monotonicDeadline);
                 await CloseBoundSessionEgressAsync(stateToDispose).ConfigureAwait(false);
                 var operationsDrained = await StopAcceptingOperationsAsync().ConfigureAwait(false);
                 stateToDispose?.CancelActiveSpotOperations();
@@ -1734,10 +1730,11 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     internal ZLinkListenerRecords ListenerRecords => Volatile.Read(ref _listenerRecords);
 
     /// <summary>
-    /// Stops a runtime after the drain deadline has already expired. Unlike
-    /// the normal stop path, this does not wait for active operations before
-    /// disposing their owners: stream-session and worker disposal cancel the
-    /// corresponding execution tokens and bound their cleanup.
+    /// Stops a runtime whose drain expired or failed; a failed drain may leave
+    /// deadline time. Unlike the normal stop path, this does not wait for
+    /// active operations before disposing their owners: stream-session and
+    /// worker disposal cancel the corresponding execution tokens and bound
+    /// their cleanup. ClientServer replies not submitted yet are dropped.
     /// </summary>
     internal async ValueTask ForceStopAsync(
         CancellationToken cancellationToken,
@@ -1759,11 +1756,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 return;
 
             var stateToDispose = _state;
-            _channels.DisableClientServerReplyWait(stateToDispose);
             Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
             try
             {
-                SealApplicationAdmissionsForDrain(cancellationToken);
+                SealApplicationAdmissionsForDrain(cancellationToken, MonotonicNow);
                 await CloseBoundSessionEgressAsync(stateToDispose).ConfigureAwait(false);
                 stateToDispose?.FenceOperations();
                 stateToDispose?.CancelActiveSpotOperations();
@@ -1779,7 +1775,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 using var forceStop = CancellationTokenSource.CreateLinkedTokenSource(
                     cancellationToken
                 );
-                // The drain deadline has already expired: listeners close without linger.
+                // A forced stop does not use the deadline time left: listeners close without linger.
                 var failures = await CleanupRuntimeGenerationAsync(
                         stateToDispose,
                         Registration.TimeProvider.GetUtcNow(),

@@ -234,6 +234,8 @@ public sealed class ListenerIdentityAndNodeDirectTests
     {
         const string mesh = "listener-node-direct";
         var timeout = TimeSpan.FromSeconds(5);
+        // Without a peer nothing has to finish before the deadline.
+        var requestTimeout = connectBeforeDeadline ? timeout : TimeSpan.FromMilliseconds(500);
         var targetRid = RoutingId.From("waiting-target");
         using var target = BuildMeshHost(targetRid, 0);
         using var source = BuildMeshHost(RoutingId.From("waiting-source"), 0);
@@ -264,7 +266,7 @@ public sealed class ListenerIdentityAndNodeDirectTests
             var completion = source
                 .Services.GetRequiredService<IZLinkRouteClient>()
                 .RequestToNode(mesh, targetRid, new ProbeRequest("waiting"))
-                .Timeout(timeout)
+                .Timeout(requestTimeout)
                 .Async<ProbeReply>()
                 .AsTask();
 
