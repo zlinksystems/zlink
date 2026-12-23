@@ -18,6 +18,7 @@ internal sealed class ZLinkChannelReceiveLoop(
         ZLinkClientServerServerIdentity identity,
         ZLinkApplicationJobQueue applicationJobQueue,
         IZLinkRuntimeFailureReporter errorSink,
+        ZLinkChannelReplyGate replyGate,
         CancellationToken cancellationToken,
         CancellationToken forceStopToken
     )
@@ -37,7 +38,8 @@ internal sealed class ZLinkChannelReceiveLoop(
             forceStopToken,
             (work, token) => dispatchContext.DispatchAsync(work, token),
             work => dispatchContext.Reject(work),
-            maximumConcurrentTurns: Execution.ZLinkProcessExecutionPool.ApplicationWorkerCount
+            maximumConcurrentTurns: Execution.ZLinkProcessExecutionPool.ApplicationWorkerCount,
+            replyGate: replyGate
         );
         dispatchContext = new ClientServerChannelDispatchContext(
             clientServerDispatcher,
@@ -46,7 +48,7 @@ internal sealed class ZLinkChannelReceiveLoop(
             identity,
             peerAddresses,
             receiveStoragePool,
-            applicationDispatch.ReplyGate,
+            replyGate,
             () => applicationDispatch.IsStopped || cancellationToken.IsCancellationRequested
         );
         try
@@ -248,7 +250,6 @@ internal sealed class ZLinkChannelReceiveLoop(
             // Accepted handlers and their replies finish before the router closes
             // (client-server channel section 6, step 4).
             await applicationDispatch.DisposeAsync().ConfigureAwait(false);
-            ZLinkChannelRuntimeManager.DisableClientServerReplyWait(router);
         }
     }
 

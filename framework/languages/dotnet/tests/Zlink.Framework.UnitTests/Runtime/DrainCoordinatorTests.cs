@@ -1082,6 +1082,9 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
 
         Assert.Null(reason);
         Assert.True(probe.LastSpotDrainWasRelocation);
+        // The relocation deadline does not end the replies of the requests already accepted.
+        Assert.Contains("seal-admission", probe.Events);
+        Assert.Null(probe.LastReplyDeadline);
     }
 
     [Fact]
@@ -1788,10 +1791,10 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                 HasLocationRuntime = true,
                 MarkDraining = _ =>
                     throw new InvalidOperationException("marker publication failed"),
-                SealApplicationAdmissions = (token, remaining) =>
+                SealApplicationAdmissions = (token, replyDeadline) =>
                 {
                     hostDeadlineToken = token;
-                    runtimeOperations.SealApplicationAdmissions(token, remaining);
+                    runtimeOperations.SealApplicationAdmissions(token, replyDeadline);
                 },
                 CleanupOwner = token =>
                 {
@@ -3633,6 +3636,8 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
 
         public CancellationToken LastSealCancellationToken { get; private set; }
 
+        public TimeSpan? LastReplyDeadline { get; private set; }
+
         public ZLinkDrainExecutionOperations Operations =>
             new(
                 HasAutoConnect: true,
@@ -3650,9 +3655,10 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                     return ValueTask.FromResult(!MarkerAlwaysFails);
                 },
                 RestoreServing: _ => ValueTask.FromResult(true),
-                SealApplicationAdmissions: (cancellationToken, _) =>
+                SealApplicationAdmissions: (cancellationToken, replyDeadline) =>
                 {
                     LastSealCancellationToken = cancellationToken;
+                    LastReplyDeadline = replyDeadline;
                     Events.Add("seal-admission");
                 },
                 PublishDrainingToPeers: () => Events.Add("publish-draining"),
