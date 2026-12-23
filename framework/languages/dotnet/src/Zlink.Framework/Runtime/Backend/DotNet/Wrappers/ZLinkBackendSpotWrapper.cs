@@ -16,7 +16,9 @@ internal sealed class ZLinkBackendSpotWrapper
     private readonly ISpot _spot;
     private readonly ZLinkMeshDispatchPump _pump;
     private readonly ZLinkMeshCompletionTable _completions;
-    private readonly ZLinkMeshDispatchPump.SpotDispatchState _state;
+
+    // Replaced once, when the next incarnation takes over this registration.
+    private volatile ZLinkMeshDispatchPump.SpotDispatchState _state;
 
     public ZLinkBackendSpotWrapper(
         IMeshNode node,
@@ -116,6 +118,31 @@ internal sealed class ZLinkBackendSpotWrapper
                 route
             );
 
+    // The next incarnation takes over this registration and what waits in it (spec
+    // 06-spot-address-messaging §7 step 3). Later messages wait there until it attaches its
+    // dispatch. This wrapper keeps an unregistered state, so its disposal releases nothing
+    // of the next incarnation.
+    internal ZLinkBackendSpotWrapper Reincarnate(
+        ulong objectGeneration,
+        ulong authorityOwnerGeneration
+    )
+    {
+        var next = new ZLinkBackendSpotWrapper(
+            _node,
+            RequireManagedNode()
+                .ReincarnateSpot(
+                    (ZLinkManagedSpot)_spot,
+                    objectGeneration,
+                    authorityOwnerGeneration
+                ),
+            _pump,
+            _completions,
+            _subscriptions
+        );
+        _state = new ZLinkMeshDispatchPump.SpotDispatchState();
+        return next;
+    }
+
     // Entry Spot identity is assigned after the MeshNode creates its reserved
     // node-rid key. The managed ISpot owns the catalog rekey, so the backend
     // wrapper must forward this lifecycle operation instead of dropping it.
@@ -140,6 +167,12 @@ internal sealed class ZLinkBackendSpotWrapper
     {
         _spot.SetSubscription(channelName, topic);
         _subscriptions?.Add(SpotId, channelName, topic);
+    }
+
+    public void ClearSubscriptions()
+    {
+        _subscriptions?.RemoveSpot(SpotId);
+        ((ZLinkManagedSpot)_spot).ClearSubscriptions();
     }
 
     public ZLinkBackendSubscribeMessage? Subscribe(RecvFlags flags)
@@ -552,7 +585,6 @@ internal sealed class ZLinkBackendSpotWrapper
     {
         var spotId = SpotId;
         var failures = new ZLinkFailureCollector();
-        failures.Capture(() => _subscriptions?.RemoveSpot(spotId));
         await failures.CaptureAsync(_spot.DisposeAsync).ConfigureAwait(false);
         await failures
             .CaptureAsync(() => _pump.UnregisterSpotAsync(spotId, _state))

@@ -547,6 +547,9 @@ internal interface IZLinkBackendSpot : IAsyncDisposable
 
     void SetSubscription(string channelName, string topic);
 
+    // Ends every subscription while the Spot can still receive its routes.
+    void ClearSubscriptions();
+
     ZLinkBackendSubscribeMessage? Subscribe(RecvFlags flags);
 
     ZLinkBackendRouteReceived? RecvRoute(RecvFlags flags);

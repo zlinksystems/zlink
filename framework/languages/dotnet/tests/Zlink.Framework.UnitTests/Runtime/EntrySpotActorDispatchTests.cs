@@ -16103,6 +16103,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
 
         public void SetSubscription(string channelName, string topic) { }
 
+        public void ClearSubscriptions() { }
+
         public ZLinkBackendSubscribeMessage? Subscribe(RecvFlags flags) => null;
 
         public ConcurrentQueue<ZLinkBackendRouteReceived> Routes { get; } = new();

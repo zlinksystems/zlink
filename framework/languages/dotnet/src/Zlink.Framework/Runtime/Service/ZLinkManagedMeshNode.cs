@@ -3320,6 +3320,20 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             return existing;
         }
 
+        var candidate = CreateReservedSpot(spotId, objectGeneration, authorityOwnerGeneration);
+        var spot = _spots.GetOrAdd(spotKey, candidate);
+        created = ReferenceEquals(spot, candidate);
+        if (!created)
+            candidate.Dispose();
+        return spot;
+    }
+
+    private ZLinkManagedSpot CreateReservedSpot(
+        string spotId,
+        ulong objectGeneration,
+        ulong authorityOwnerGeneration
+    )
+    {
         ulong observed;
         do
         {
@@ -3330,18 +3344,29 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             Interlocked.CompareExchange(ref _nextSpotGeneration, objectGeneration, observed)
             != observed
         );
+        return new ZLinkManagedSpot(this, spotId, objectGeneration, authorityOwnerGeneration);
+    }
 
-        var candidate = new ZLinkManagedSpot(
-            this,
-            spotId,
-            objectGeneration,
-            authorityOwnerGeneration
-        );
-        var spot = _spots.GetOrAdd(spotKey, candidate);
-        created = ReferenceEquals(spot, candidate);
-        if (!created)
-            candidate.Dispose();
-        return spot;
+    // The next incarnation takes the place of the current one in one step, so no message
+    // finds the Spot unregistered. Disposing the replaced Spot leaves the new one alone.
+    internal ZLinkManagedSpot ReincarnateSpot(
+        ZLinkManagedSpot current,
+        ulong objectGeneration,
+        ulong authorityOwnerGeneration
+    )
+    {
+        var next = CreateReservedSpot(current.SpotId, objectGeneration, authorityOwnerGeneration);
+        if (
+            !_spots.TryUpdate(
+                ZLinkSpotId.FromBoundary(current.SpotId, nameof(current.SpotId)),
+                next,
+                current
+            )
+        )
+            throw new InvalidOperationException(
+                $"Managed Spot ID '{current.SpotId}' is not registered to the closing incarnation."
+            );
+        return next;
     }
 
     public ActorRef CreateActor(
@@ -15614,6 +15639,12 @@ internal sealed class ZLinkManagedSpot(
             }
             topics.Add(topic);
         }
+    }
+
+    internal void ClearSubscriptions()
+    {
+        lock (_subscriptions)
+            _subscriptions.Clear();
     }
 
     internal bool Matches(string channelName, string topic) =>

@@ -121,13 +121,14 @@ internal abstract partial class ZLinkSpotActivation
         return new ValueTask(state.Item1);
     }
 
-    // Local activation resources (message follow routes, timers, outbound,
-    // native Spot, handler instances, handler scope) are released one by one,
-    // in this order, and each at most once. Close step 3 runs the release inside
+    // Local activation resources (message follow routes and subscriptions, timers,
+    // outbound, native Spot, handler instances, handler scope) are released one by
+    // one, in this order, and each at most once. Close step 2 runs the release inside
     // its lifecycle item; finalization runs it when no Close did. A release that
     // failed is not complete: finalization retries it and skips the ones
-    // already released (spec §7 step 3).
-    internal async Task<AggregateException?> ReleaseLocalResourcesAsync()
+    // already released. The native Spot receives the messages of this Spot until the
+    // step 3 decision, so step 2 leaves it (spec §7).
+    internal async Task<AggregateException?> ReleaseLocalResourcesAsync(bool ingress)
     {
         var release = await _lane
             .RunAsync(() =>
@@ -135,7 +136,7 @@ internal abstract partial class ZLinkSpotActivation
                 using (ExecutionContext.SuppressFlow())
                     return _localResourceRelease = _localResourceRelease
                         .ContinueWith(
-                            _ => ReleaseRemainingLocalResourcesAsync(),
+                            _ => ReleaseRemainingLocalResourcesAsync(ingress),
                             CancellationToken.None,
                             TaskContinuationOptions.None,
                             TaskScheduler.Default
@@ -152,14 +153,16 @@ internal abstract partial class ZLinkSpotActivation
         - BitOperations.PopCount((uint)Volatile.Read(ref _releasedLocalResources));
 
     private const int LocalResourceCount = 6;
+    private const int IngressResource = 3;
 
-    private async Task<AggregateException?> ReleaseRemainingLocalResourcesAsync()
+    private async Task<AggregateException?> ReleaseRemainingLocalResourcesAsync(bool ingress)
     {
         Func<ValueTask>[] releases =
         [
             async () =>
             {
                 await DisposePendingMessageFollowRoutesAsync().ConfigureAwait(false);
+                NativeSpot.ClearSubscriptions();
                 await _dispatcher
                     .DiscardSubscriptionsAsync(CancellationToken.None)
                     .ConfigureAwait(false);
@@ -174,7 +177,10 @@ internal abstract partial class ZLinkSpotActivation
         for (var index = 0; index < LocalResourceCount; index++)
         {
             var released = 1 << index;
-            if ((Volatile.Read(ref _releasedLocalResources) & released) != 0)
+            if (
+                (Volatile.Read(ref _releasedLocalResources) & released) != 0
+                || index == IngressResource && !ingress
+            )
                 continue;
             try
             {
@@ -231,7 +237,10 @@ internal abstract partial class ZLinkSpotActivation
             .ConfigureAwait(false);
         Capture(_serial.RequestStop);
         await CaptureAsync(_serial.DisposeAsync).ConfigureAwait(false);
-        if (await ReleaseLocalResourcesAsync().ConfigureAwait(false) is { } releaseFailure)
+        if (
+            await ReleaseLocalResourcesAsync(ingress: true).ConfigureAwait(false) is
+            { } releaseFailure
+        )
             failures.AddRange(releaseFailure.InnerExceptions);
         await CaptureAsync(() => _lane.RunAsync(_stopSource.Dispose)).ConfigureAwait(false);
         _spot = null;
@@ -1091,8 +1100,60 @@ internal abstract partial class ZLinkSpotActivation
 
     // Spot messaging §7 step 3: the Reincarnate decision and the end of
     // retained admission for this incarnation are one decision of its queue.
-    internal ValueTask<bool> HasPendingCreationIntentOrSealAdmissionAsync() =>
-        _serial.HasPendingAcceptedStateOrCloseApplicationAdmissionAsync(PendingCreationIntent());
+    // It runs in an ingress turn after the routes the native Spot already holds,
+    // so an intent that reached this Spot before the decision is admitted before it.
+    // Those routes do not run in the operation of the Close.
+    internal Task<bool> HasPendingCreationIntentOrSealAdmissionAsync() =>
+        ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
+            Task.Run(DecideNextIncarnationAsync)
+        );
+
+    private async Task<bool> DecideNextIncarnationAsync()
+    {
+        var pending = false;
+        await _serial
+            .RunIngressAsync(async () =>
+            {
+                try
+                {
+                    await AdmitPendingNativeRoutesOnLaneAsync().ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    // The route owns its failure, not the Close.
+                    _runtime.ErrorSink.ReportRuntimeTaskException(
+                        "spot-close-pending-route",
+                        exception
+                    );
+                }
+                pending = _serial.HasPendingAcceptedStateOrCloseApplicationAdmissionOnLane(
+                    PendingCreationIntent()
+                );
+            })
+            .ConfigureAwait(false);
+        return pending;
+    }
+
+    // Spot messaging §7 step 3 keeps this node's registration for the next incarnation.
+    // The ingress turn separates the two: the routes this incarnation received are in its
+    // queue, and every later one waits for the next incarnation behind them.
+    internal async ValueTask<IZLinkBackendSpot> ReincarnateNativeSpotAsync(
+        ulong objectGeneration,
+        ulong authorityOwnerGeneration
+    )
+    {
+        IZLinkBackendSpot? next = null;
+        await _serial
+            .RunIngressAsync(() =>
+            {
+                next = ((ZLinkBackendSpotWrapper)NativeSpot).Reincarnate(
+                    objectGeneration,
+                    authorityOwnerGeneration
+                );
+            })
+            .ConfigureAwait(false);
+        return next!;
+    }
 
     private Func<object, bool> PendingCreationIntent()
     {
@@ -1360,12 +1421,6 @@ internal abstract partial class ZLinkSpotActivation
         CancellationToken cancellationToken
     )
     {
-        if (
-            reason == ZLinkSpotCloseReason.IdleEvicted
-            && (JoinedActorCount != 0 || HasIdleRelocationParticipation)
-        )
-            return false;
-
         return await _serial
             .ExecuteQuiescentLifecycleAsync(
                 async (activation, ct) =>
@@ -1389,14 +1444,20 @@ internal abstract partial class ZLinkSpotActivation
     internal ValueTask BeginCloseBoundaryAsync(CancellationToken cancellationToken) =>
         _serial.BeginCloseBoundaryAsync(cancellationToken);
 
-    internal async ValueTask InvokeExplicitClosingAsync(ZLinkSpotClosingDeadline deadline)
+    internal async ValueTask<bool> TryBeginIdleCloseBoundaryAsync() =>
+        !HasIdleRelocationParticipation
+        && await _serial.TryBeginCloseBoundaryAsync(idle: true).ConfigureAwait(false);
+
+    internal async ValueTask InvokeCommittedClosingAsync(
+        ZLinkSpotCloseReason reason,
+        ZLinkSpotClosingDeadline deadline
+    )
     {
         if (!TryBeginClosing())
             return;
         try
         {
-            await RunClosingAsync(ZLinkSpotCloseReason.ExplicitClose, deadline)
-                .ConfigureAwait(false);
+            await RunClosingAsync(reason, deadline).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -1790,7 +1851,7 @@ internal abstract partial class ZLinkSpotActivation
 
     // The queue returned this admission instead of taking the message, so it never ran.
     // Only the end of this incarnation sends the caller back to the authority; a drain or
-    // relocation keeps its own result. An idle one-way send keeps its own result too.
+    // relocation keeps its own result.
     private static bool TryRefuseInstanceIntent(
         ZLinkBackendRouteReceived received,
         ZLinkAcceptedWorkAdmission admission
@@ -1799,7 +1860,6 @@ internal abstract partial class ZLinkSpotActivation
         if (
             received.TerminalReply is not { } terminalReply
             || admission != ZLinkAcceptedWorkAdmission.Closing
-                && (admission != ZLinkAcceptedWorkAdmission.IdleEvicting || !received.CanReply)
         )
             return false;
         using (received)

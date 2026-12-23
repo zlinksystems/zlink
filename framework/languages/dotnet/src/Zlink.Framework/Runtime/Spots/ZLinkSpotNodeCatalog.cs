@@ -606,29 +606,37 @@ internal sealed class ZLinkSpotNodeCatalog(
                         .ConfigureAwait(false)
                 )
                 {
-                    if (!IsIdleInstanceCandidate(activation))
-                        continue;
-                    var closed = await CloseCoreAsync(
-                            activation.SpotId,
-                            null,
-                            releaseLocation: true,
-                            requireNoActors: true,
-                            ZLinkSpotCloseReason.IdleEvicted,
-                            _idleEvictionStop.Token
-                        )
-                        .ConfigureAwait(false);
-                    if (!closed)
-                        Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
-                            $"instance_spot_idle_eviction_deferred spot={activation.SpotId}"
-                        );
+                    try
+                    {
+                        if (!IsIdleInstanceCandidate(activation))
+                            continue;
+                        var closed = await CloseFromContextAsync(
+                                activation,
+                                _idleEvictionStop.Token,
+                                reason: ZLinkSpotCloseReason.IdleEvicted
+                            )
+                            .ConfigureAwait(false);
+                        if (!closed)
+                            Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
+                                $"instance_spot_idle_eviction_deferred spot={activation.SpotId}"
+                            );
+                    }
+                    catch (Exception exception) when (!_idleEvictionStop.IsCancellationRequested)
+                    {
+                        // The failure belongs to this Spot; the sweep keeps the others.
+                        ReportIdleEvictionFailure(exception);
+                    }
                 }
             }
         }
         catch (OperationCanceledException) when (_idleEvictionStop.IsCancellationRequested) { }
         catch (Exception exception)
         {
-            runtime.ErrorSink.ReportRuntimeTaskException("instance-spot-idle-eviction", exception);
+            ReportIdleEvictionFailure(exception);
         }
+
+        void ReportIdleEvictionFailure(Exception exception) =>
+            runtime.ErrorSink.ReportRuntimeTaskException("instance-spot-idle-eviction", exception);
     }
 
     internal ValueTask<IReadOnlyList<ZLinkSpotActivation>> SnapshotIdleEvictionCandidatesAsync() =>
@@ -691,6 +699,8 @@ internal sealed class ZLinkSpotNodeCatalog(
     {
         if (
             _instanceSpotIdleTimeout <= TimeSpan.Zero
+            // A draining host closes or moves its Spots itself.
+            || runtime.DrainAdmission.IsSealed
             || !activation.SupportsIdleEviction
             || activation.JoinedActorCount != 0
             || activation.HasIdleRelocationParticipation
@@ -1607,10 +1617,12 @@ internal sealed class ZLinkSpotNodeCatalog(
             objectGeneration
         );
 
+    // Closes the incarnation the caller holds: its own context, or the idle sweep.
     internal async ValueTask<bool> CloseFromContextAsync(
         ZLinkSpotActivation activation,
         CancellationToken cancellationToken,
-        ZLinkSerialTurn? callerTurn = null
+        ZLinkSerialTurn? callerTurn = null,
+        ZLinkSpotCloseReason reason = ZLinkSpotCloseReason.ExplicitClose
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -1626,10 +1638,10 @@ internal sealed class ZLinkSpotNodeCatalog(
         var transaction = claimed.Owner!.Value.Transaction;
         // Only the caller that submits a lifecycle record needs to yield its turn.
         return callerTurn is null
-            ? await RunContextCloseOwnerAsync(activation, transaction).ConfigureAwait(false)
+            ? await RunContextCloseOwnerAsync(activation, transaction, reason).ConfigureAwait(false)
             : await callerTurn
                 .YieldFrameworkCallAsync(
-                    _ => RunContextCloseOwnerAsync(activation, transaction),
+                    _ => RunContextCloseOwnerAsync(activation, transaction, reason),
                     CancellationToken.None
                 )
                 .ConfigureAwait(false);
@@ -1637,7 +1649,8 @@ internal sealed class ZLinkSpotNodeCatalog(
 
     private async ValueTask<bool> RunContextCloseOwnerAsync(
         ZLinkSpotActivation activation,
-        TaskCompletionSource<bool> transaction
+        TaskCompletionSource<bool> transaction,
+        ZLinkSpotCloseReason reason
     )
     {
         ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation = null;
@@ -1647,7 +1660,11 @@ internal sealed class ZLinkSpotNodeCatalog(
                 async (current, ct) =>
                 {
                     var turn = ZLinkSerialTurn.Current!;
-                    await current.BeginCloseBoundaryAsync(ct).ConfigureAwait(false);
+                    var idle = reason == ZLinkSpotCloseReason.IdleEvicted;
+                    if (!idle)
+                        await current.BeginCloseBoundaryAsync(ct).ConfigureAwait(false);
+                    else if (!await current.TryBeginIdleCloseBoundaryAsync().ConfigureAwait(false))
+                        return default;
                     try
                     {
                         operation = (
@@ -1663,7 +1680,14 @@ internal sealed class ZLinkSpotNodeCatalog(
                         current.AbortCloseBoundary();
                         throw;
                     }
-                    return await CloseOnLifecycleLaneAsync(current, null, null, "Spot context", ct)
+                    return await CloseOnLifecycleLaneAsync(
+                            current,
+                            null,
+                            null,
+                            idle ? "idle eviction" : "Spot context",
+                            ct,
+                            reason
+                        )
                         .ConfigureAwait(false);
                 }
             );
@@ -1933,7 +1957,7 @@ internal sealed class ZLinkSpotNodeCatalog(
     private ValueTask<IReadOnlyCollection<ZLinkSpotActivation>> SnapshotActivationsAsync() =>
         _lane.RunAsync<IReadOnlyCollection<ZLinkSpotActivation>>(() => _spots.Values.ToArray());
 
-    // Operational cleanup (idle eviction, relocation drain, host shutdown and
+    // Operational cleanup (relocation drain, host shutdown and
     // owner-lease loss) quiesces and disposes the Spot without the Spot Close
     // authority transition of spec 06-spot-address-messaging §7.
     private async ValueTask<bool> ExecuteCloseTransactionAsync(
@@ -2063,7 +2087,8 @@ internal sealed class ZLinkSpotNodeCatalog(
         UserSpotCloseFence? fence,
         DateTimeOffset? deadline,
         string closeSource,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkSpotCloseReason reason = ZLinkSpotCloseReason.ExplicitClose
     )
     {
         var turn =
@@ -2104,7 +2129,8 @@ internal sealed class ZLinkSpotNodeCatalog(
         {
             await activation.AwaitStartedCloseCallsAsync(cancellationToken).ConfigureAwait(false);
             await activation
-                .InvokeExplicitClosingAsync(
+                .InvokeCommittedClosingAsync(
+                    reason,
                     deadline is { } wallTime
                         ? ZLinkSpotClosingDeadline.FromWallTime(
                             wallTime,
@@ -2118,15 +2144,13 @@ internal sealed class ZLinkSpotNodeCatalog(
                 .ConfigureAwait(false);
             var releaseFailure = await turn.YieldFrameworkCallAsync(
                     _ => new ValueTask<AggregateException?>(
-                        activation.ReleaseLocalResourcesAsync()
+                        activation.ReleaseLocalResourcesAsync(ingress: false)
                     ),
                     cancellationToken
                 )
                 .ConfigureAwait(false);
             if (releaseFailure is not null)
-            {
                 throw releaseFailure;
-            }
             var released = await turn.YieldFrameworkCallAsync(
                     ct => ReleaseCloseAuthorityAsync(activation, authority, ct),
                     cancellationToken
@@ -2488,7 +2512,7 @@ internal sealed class ZLinkSpotNodeCatalog(
     {
         if (authority.State == CloseAuthorityState.Local)
         {
-            await RemoveActivationAsync(activation).ConfigureAwait(false);
+            await RetireIncarnationAsync().ConfigureAwait(false);
             await ReleaseSpotLocationAsync(activation.RuntimeSpotId).ConfigureAwait(false);
             return (null, null, null);
         }
@@ -2565,17 +2589,12 @@ internal sealed class ZLinkSpotNodeCatalog(
                 ZLinkSpotActivation? successor = null;
                 try
                 {
-                    var nativeSpot = node.GetOrCreateReservedSpot(
-                        activation.SpotId,
-                        stored.Snapshot.ObjectGeneration,
-                        stored.Snapshot.AuthorityOwnerGeneration,
-                        out var created
-                    );
-                    if (!created)
-                        throw new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.Unavailable,
-                            "Reincarnate backend incarnation already exists."
-                        );
+                    var nativeSpot = await activation
+                        .ReincarnateNativeSpotAsync(
+                            stored.Snapshot.ObjectGeneration,
+                            stored.Snapshot.AuthorityOwnerGeneration
+                        )
+                        .ConfigureAwait(false);
                     successor = await _activationFactory
                         .CreateInstanceAsync(
                             activation.Spot.GetType(),
@@ -2654,7 +2673,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                 }
             }
         }
-        await RemoveActivationAsync(activation).ConfigureAwait(false);
+        await RetireIncarnationAsync().ConfigureAwait(false);
         var deleted = await store
             .CompareExchangeAuthorityAsync(
                 authority.Key,
@@ -2692,6 +2711,18 @@ internal sealed class ZLinkSpotNodeCatalog(
                 )
                 : null
         );
+
+        // No incarnation follows, so the registration ends before the authority does: the
+        // next owner of this Spot ID can be this node.
+        async ValueTask RetireIncarnationAsync()
+        {
+            if (
+                await activation.ReleaseLocalResourcesAsync(ingress: true).ConfigureAwait(false) is
+                { } failure
+            )
+                throw failure;
+            await RemoveActivationAsync(activation).ConfigureAwait(false);
+        }
     }
 
     internal static async ValueTask CloseBeforeReleaseAsync(

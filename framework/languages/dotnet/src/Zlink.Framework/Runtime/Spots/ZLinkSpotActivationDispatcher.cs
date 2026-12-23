@@ -465,8 +465,7 @@ internal sealed class ZLinkSpotActivationDispatcher
                 {
                     ZLinkAcceptedWorkAdmission.Accepted =>
                         "Accepted SPOT work reached the rejection path.",
-                    ZLinkAcceptedWorkAdmission.Closed or ZLinkAcceptedWorkAdmission.IdleEvicting =>
-                        "SPOT is closed.",
+                    ZLinkAcceptedWorkAdmission.Closed => "SPOT is closed.",
                     ZLinkAcceptedWorkAdmission.RelocationMoving => "SPOT is relocating.",
                     ZLinkAcceptedWorkAdmission.Closing => "SPOT is closing.",
                 };

@@ -3346,7 +3346,7 @@ internal sealed class SpotCloseProbeState
     internal ConcurrentQueue<string> InstanceHandlerMarkers { get; } = new();
     internal Action<IZLinkInstanceSpotContext>? OnInstanceConstructed { get; set; }
 
-    // Runs while a Spot releases its scope, after its native Spot is gone.
+    // Runs while a Spot releases its scope, before the step 3 decision of its Close.
     internal Func<Task>? OnScopeDisposing { get; set; }
 
     internal TaskCompletionSource OnClosingEntered { get; } = Signal();

@@ -1212,6 +1212,8 @@ public sealed partial class UnhandledDispatchPolicyTests
                 throw new ZlinkConfigException(ZlinkConfigException.ErrorCode.InternalError);
         }
 
+        public void ClearSubscriptions() { }
+
         public ZLinkBackendSubscribeMessage? Subscribe(RecvFlags flags)
         {
             if (NextSubscriptionMessage is { } next)
