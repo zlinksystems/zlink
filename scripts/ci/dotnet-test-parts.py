@@ -30,6 +30,9 @@ ALONE = {
     f"{UNIT}.DrainCoordinatorTests.Shutdown_Publication_Failure_Consumes_First_Terminal": "stops within one polling interval",
     f"{UNIT}.DrainCoordinatorTests.Shutdown_Success_Consumes_First_Terminals_Without_Polling": "stops within one polling interval",
     f"{UNIT}.DrainCoordinatorTests.Shutdown_Owner_Cleanup_Failure_Consumes_First_Terminal": "stops within one polling interval",
+    f"{UNIT}.AutoConnectReconcilerTests.Hung_AutoConnect_Read_Enters_FailStatic_At_The_Lease_Renew_Bound": "ends within 1 s",
+    f"{UNIT}.CompletionDispatcherIsolationTests.OneSecondBlockedCallerDoesNotDelayAnotherCaller": "replies within 1 s",
+    f"{UNIT}.Runtime.ActorHandoffDrainTests.RejectedJoin_ShutdownDoesNotWaitForReplyCache": "shuts down within 2 s",
     f"{UNIT}.ClientServerShutdownReplyTimeoutTests.ClientServer_shutdown_after_client_disconnect_completes_within_deadline": "stops within 2.2 s",
     f"{UNIT}.SingleDealerClientTests.BackpressuredRequest_ExpiresAtOriginalAbsoluteDeadlineEvenWhenAdmittedLate": "400 ms deadline ends within 600 ms",
 }
@@ -43,7 +46,11 @@ def method(display_name: str) -> str:
 def read_listed(folder: Path) -> list[str]:
     """Display names printed by `dotnet test --list-tests`, one per line after its heading."""
     lines = (folder / "listed.txt").read_text(encoding="utf-8", errors="replace").splitlines()
-    return [line.strip() for line in lines if line.startswith("    ") and "." in method(line)]
+    listed = [line.strip() for line in lines if line.startswith("    ") and line.strip()]
+    # Dropping such a line here would drop the test from the plan and from the check alike.
+    if unreadable := [name for name in listed if "." not in method(name)]:
+        raise ValueError(f"no Namespace.Class.Method in the test list: {unreadable[:5]}")
+    return listed
 
 
 def part_of(class_name: str, parts: int) -> int:

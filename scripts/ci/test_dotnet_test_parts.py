@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -42,6 +43,15 @@ class DotnetTestPartsTests(unittest.TestCase):
                     {"1": listed, "2": ["A.T.other"]}, {"1": listed[:2]}, {}):
             self.assertNotEqual([], parts.check(listed, ran))
         self.assertNotEqual([], parts.check([], {"1": []}))
+
+    def test_a_listed_name_that_cannot_be_read_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            listed = Path(folder) / "listed.txt"
+            listed.write_text("Available:\n    A.T.one\n    A.T.two(x: 1)\n", encoding="utf-8")
+            self.assertEqual(["A.T.one", "A.T.two(x: 1)"], parts.read_listed(Path(folder)))
+            listed.write_text("Available:\n    A.T.one\n    custom name\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "custom name"):
+                parts.read_listed(Path(folder))
 
 
 if __name__ == "__main__":
