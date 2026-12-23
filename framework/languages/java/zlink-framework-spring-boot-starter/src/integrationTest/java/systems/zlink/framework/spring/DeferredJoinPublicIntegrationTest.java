@@ -191,8 +191,9 @@ public class DeferredJoinPublicIntegrationTest {
                 Environment e, ZLinkRedisLocationStore l, ZLinkRedisRelocationStore r) {
             return o -> {
                 // Fixed-RID hosts wait 3·margin before the first claim (MeshNode §3.3). This
-                // case checks Deferred Join, not that wait, as core RuntimeTestSupport does.
+                // case checks Deferred Join, not that wait. The claim ends on the next renewal.
                 o.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
+                o.configureLocations().setOwnerLeaseRenewInterval(Duration.ofMillis(100));
                 o.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
                 o.addLocationStore(l);
                 o.addRelocationStore(r);
