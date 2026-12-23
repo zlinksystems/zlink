@@ -11,13 +11,17 @@ namespace Zlink.Framework.Runtime.Actors;
 // work accepted before the close.
 internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
 {
-    private readonly ZLinkStateLane _lane = new();
+    internal readonly ZLinkStateLane _lane = new();
     internal readonly ZLinkSerialExecutionQueue _queue;
     private bool _admissionClosed;
     private int _acceptedTurns;
     private int _pendingRequests;
 
     internal Func<ZLinkObjectExecutionStatus>? ExecutionAllowed { get; set; }
+
+    // A deferred Join holds the application records behind its barrier, also those that a burst of
+    // lifecycle turns would let pass.
+    internal Func<bool>? ApplicationReady { get; set; }
 
     public ZLinkActorSerialExecutor(ZLinkExecutionLanePolicy? lanePolicy = null)
     {
@@ -71,7 +75,7 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
                             record.PrepareAsync ?? (static _ => ValueTask.CompletedTask),
                             record.CancelPreparation ?? (static () => { }),
                             out item,
-                            ready: record.Ready,
+                            ready: record.Ready ?? ApplicationReady,
                             errorReporter: record.ReportFailure
                         );
                     if (admission != ZLinkSerialPostAdmission.Accepted)
@@ -127,7 +131,8 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
                         entry.CancellationToken,
                         entry.CountAsPendingRequest,
                         runsLifecycleCallback: entry.RunsLifecycleCallback,
-                        operation: entry.Operation
+                        operation: entry.Operation,
+                        permit: entry.Permit
                     );
                 },
                 (
@@ -136,9 +141,10 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
                     CancellationToken: cancellationToken,
                     CountAsPendingRequest: countAsPendingRequest,
                     RunsLifecycleCallback: runsLifecycleCallback,
-                    // Another caller may run this entry, so read the caller's operation here.
+                    // Another caller may run this entry, so read the caller's context here.
                     Operation: ZLinkFrameworkRuntime.CurrentOperation
-                        ?? ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease.None
+                        ?? ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease.None,
+                    Permit: ZLinkApplicationJobQueueInvocation.CurrentScope
                 )
             )
         );
@@ -148,19 +154,34 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
     internal ValueTask AdmitDispatchAsync(
         Func<CancellationToken, ValueTask> callback,
         Action<Exception?> release,
-        CancellationToken cancellationToken,
-        ZLinkSpotActorFrame? frame = null
+        CancellationToken cancellationToken
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
+        return AdmitDispatchAsync(
+            callback,
+            release,
+            ZLinkFrameworkRuntime.CurrentOperation,
+            ZLinkApplicationJobQueueInvocation.CurrentScope
+        );
+    }
+
+    // Another caller may run this entry, so it takes the operation and the permit as values.
+    internal ValueTask AdmitDispatchAsync(
+        Func<CancellationToken, ValueTask> callback,
+        Action<Exception?> release,
+        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation,
+        ZLinkApplicationJobQueueInvocation.Scope? permit
+    )
+    {
         var admission = _lane.RunAsync(
             static entry =>
             {
                 entry.Owner.AdmitDispatchOnLane(
                     entry.Callback,
                     entry.Release,
-                    entry.Frame,
-                    entry.Operation
+                    entry.Operation,
+                    entry.Permit
                 );
                 return true;
             },
@@ -168,9 +189,8 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
                 Owner: this,
                 Callback: callback,
                 Release: release,
-                Frame: frame,
-                Operation: ZLinkFrameworkRuntime.CurrentOperation
-                    ?? ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease.None
+                Operation: operation ?? ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease.None,
+                Permit: permit
             )
         );
         // A queued entry already owns its task, so waiting for it allocates nothing more.
@@ -180,8 +200,8 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
     private void AdmitDispatchOnLane(
         Func<CancellationToken, ValueTask> callback,
         Action<Exception?> release,
-        ZLinkSpotActorFrame? frame,
-        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease operation
+        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease operation,
+        ZLinkApplicationJobQueueInvocation.Scope? permit
     )
     {
         EnsureAdmissionOpen();
@@ -191,7 +211,6 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
             item =>
             {
                 _acceptedTurns++;
-                item.AcceptedState = frame;
                 item.AddTerminalRelease(failure =>
                 {
                     try
@@ -209,12 +228,10 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
                     }
                 });
             },
-            operation
+            operation,
+            permit
         );
     }
-
-    internal IReadOnlyList<ZLinkSpotActorFrame> QueuedFrames() =>
-        _queue.SnapshotUnfinishedStates<ZLinkSpotActorFrame>();
 
     // The running record keeps its FIFO claim but not the gate it shares with a joined Spot.
     // The placement it dispatches to takes that gate for the handler.
@@ -338,7 +355,8 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
         bool countAsPendingRequest,
         bool terminal = false,
         bool runsLifecycleCallback = false,
-        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation = null
+        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation = null,
+        ZLinkApplicationJobQueueInvocation.Scope? permit = null
     )
     {
         var waiter = new Waiter(this, cancellationToken, countAsPendingRequest);
@@ -368,7 +386,7 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
         ZLinkSerialWorkItem item;
         try
         {
-            item = PostOnLane(lane, waiter.RunAsync, Initialize, operation);
+            item = PostOnLane(lane, waiter.RunAsync, Initialize, operation, permit);
         }
         catch
         {
@@ -396,11 +414,13 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
         ZLinkSerialWorkLane lane,
         Func<CancellationToken, ValueTask> callback,
         Action<ZLinkSerialWorkItem> initialize,
-        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation = null
+        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation,
+        ZLinkApplicationJobQueueInvocation.Scope? permit
     )
     {
         ZLinkSerialPostAdmission admission;
         ZLinkSerialWorkItem item;
+        using (ZLinkApplicationJobQueueInvocation.Enter(permit))
         using (ExecutionContext.SuppressFlow())
             admission =
                 lane == ZLinkSerialWorkLane.Lifecycle
@@ -409,7 +429,8 @@ internal sealed class ZLinkActorSerialExecutor : IAsyncDisposable
                         callback,
                         out item,
                         initialize,
-                        operation
+                        operation,
+                        ApplicationReady
                     );
         if (admission == ZLinkSerialPostAdmission.Accepted)
             return item;

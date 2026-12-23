@@ -100,7 +100,6 @@ internal sealed class ZLinkDeferredActorJoin(
     ZLinkFrameworkRuntime runtime,
     ZLinkActorRuntimeState actorState,
     IZLinkActor actor,
-    string receiverMeshName,
     ulong objectGeneration,
     string? targetSpotId,
     ZLinkMessage request,
@@ -129,7 +128,7 @@ internal sealed class ZLinkDeferredActorJoin(
                 "Actor Join cannot be deferred while the Framework runtime is shutting down."
             );
         actorState.EnsureDeferredJoinIdentity(actor, objectGeneration);
-        _barrier = actorState.ReserveDeferredJoinBarrier(receiverMeshName, out _targetCompletion);
+        _barrier = actorState.ReserveDeferredJoinBarrier(out _targetCompletion);
     }
 
     public void Activate()
@@ -170,7 +169,7 @@ internal sealed class ZLinkDeferredActorJoin(
         }
         finally
         {
-            actorState.ReleaseDeferredJoinBarrier(receiverMeshName);
+            actorState.ReleaseDeferredJoinBarrier();
         }
     }
 
@@ -204,7 +203,7 @@ internal sealed class ZLinkDeferredActorJoin(
                         $"deferred_join_target_wait_failed kind={failure} {exception}"
                     );
                 }
-                barrier ??= actorState.ReserveDeferredJoinBarrierAfterTarget(receiverMeshName);
+                barrier ??= actorState.ReserveDeferredJoinBarrierAfterTarget();
             }
 
             if (barrier is not { } reservedBarrier)
@@ -215,7 +214,6 @@ internal sealed class ZLinkDeferredActorJoin(
             // outcome, including an elapsed deadline, completes inside that
             // turn. The reservation is therefore always claimed and released.
             turn = await reservedBarrier.ClaimAsync().ConfigureAwait(false);
-            await actorState.Handoff.WithdrawDeferredSuffixAsync().ConfigureAwait(false);
             // Re-enter the flow captured at registration, but only while the
             // live level still allows capture (spec 27 §4): an On→Off flip
             // before the deferred join runs must not re-install flow context.
@@ -354,16 +352,9 @@ internal sealed class ZLinkDeferredActorJoin(
         }
         finally
         {
-            try
-            {
-                barrier?.Discard();
-                actorState.ReleaseDeferredJoinBarrier(receiverMeshName);
-            }
-            finally
-            {
-                // Release the claim even when restoring a record is refused.
-                turn.Dispose();
-            }
+            barrier?.Discard();
+            actorState.ReleaseDeferredJoinBarrier();
+            turn.Dispose();
         }
     }
 

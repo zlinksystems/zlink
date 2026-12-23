@@ -10,10 +10,6 @@ internal static class ActorHandoffTestRestoration
         this ZLinkActorHandoffState handoff
     ) => Collect(handoff, handoff.AbortCapture);
 
-    internal static IReadOnlyList<ZLinkActorHandoffFrame> EndDeferredJoinCapture(
-        this ZLinkActorHandoffState handoff
-    ) => Collect(handoff, handoff.EndDeferredJoinCapture);
-
     private static IReadOnlyList<ZLinkActorHandoffFrame> Collect(
         ZLinkActorHandoffState handoff,
         Action<Func<ZLinkActorHandoffFrame, Task, Task>> restore

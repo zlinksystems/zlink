@@ -125,66 +125,53 @@ internal sealed class ZLinkActorInboundPipeline(
         ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation
     )
     {
-        private readonly ZLinkApplicationJobQueueInvocation.Scope? _permit =
+        internal readonly ZLinkApplicationJobQueueInvocation.Scope? _permit =
             batch.ApplicationJobAdmission is { } lease ? new(null, lease) : null;
         private int _pending = batch.Count;
 
         // The host refuses new work when admits is false. A seal still captures it.
         internal void Accept(ZLinkSpotActorFrame frame, bool admits)
         {
-            if (frame.AcceptedState is not { } state)
+            Exception? refusal = null;
+            if (frame.AcceptedState is { } state)
             {
-                if (admits)
-                    EndWithoutTurn(frame);
-                else
-                    Reject(frame);
-                return;
+                frame.Accepted = this;
+                try
+                {
+                    if (TakeArrival(state, frame, admits))
+                        return;
+                }
+                catch (Exception exception)
+                {
+                    // This frame fails; its siblings go on.
+                    refusal = exception;
+                    ReportUnexpected(exception);
+                }
             }
-            frame.Accepted = this;
-            bool ended;
-            try
-            {
-                ended = TakeArrival(state, frame, admits);
-            }
-            catch (Exception exception)
-            {
-                // The FIFO takes no more turns, or the seal cannot hold the frame: the pipeline
-                // ends it. Another failure belongs to this frame only; its siblings go on.
-                if (
-                    exception
-                    is not (
-                        ZLinkFrameworkException
-                        or ZLinkActorHandoffRejectedException
-                        or ObjectDisposedException
-                    )
-                )
-                    Report(exception);
-                if (frame.TryClaim())
-                    EndWithoutTurn(frame);
-                return;
-            }
-            if (ended)
-                Complete(frame);
-            else if (!admits)
-                Reject(frame);
+            End(frame, admits ? ZLinkActorTurnClaim.Lost : ZLinkActorTurnClaim.None, refusal);
         }
 
-        /// <returns>True when a capture or a Message Follow relay took the frame.</returns>
+        /// <returns>False when nothing took the frame.</returns>
         private bool TakeArrival(
             ZLinkActorRuntimeState state,
             ZLinkSpotActorFrame frame,
             bool admits
         )
         {
-            using var queued = ZLinkApplicationJobQueueInvocation.Enter(_permit);
             var arrival = Arrive(state, frame, admits, mayFollow: true);
             if (arrival.Route.Route == ZLinkActorFrameRoute.MessageFollow)
             {
                 if (TryFollow(state, arrival.Route, frame))
+                {
+                    Complete(frame);
                     return true;
+                }
                 arrival = Arrive(state, frame, admits, mayFollow: false);
             }
-            return arrival.Capture == ZLinkActorHandoffCaptureResult.Captured;
+            if (arrival.Capture == ZLinkActorHandoffCaptureResult.Captured)
+                Complete(frame);
+            return arrival.Capture == ZLinkActorHandoffCaptureResult.Captured
+                || admits && arrival.Capture == ZLinkActorHandoffCaptureResult.NotSealed;
         }
 
         private ZLinkActorHandoffIngressStateSnapshot Arrive(
@@ -235,12 +222,12 @@ internal sealed class ZLinkActorInboundPipeline(
             }
         }
 
-        // Runs in the handoff turn that accepts the frame.
+        // Runs in the handoff turn that accepts the frame. Another caller can run that turn, so
+        // the operation and the permit go with the frame.
         private void Enqueue(ZLinkSpotActorFrame frame)
         {
             var inTurn = false;
             frame.AcceptedState!.AdmitFrame(
-                frame,
                 _ =>
                 {
                     inTurn = frame.TryClaim();
@@ -257,28 +244,61 @@ internal sealed class ZLinkActorInboundPipeline(
                         Complete(frame);
                     }
                     else if (frame.TryClaim())
-                        EndWithoutTurn(frame);
-                }
+                        End(frame, ZLinkActorTurnClaim.Lost, failure);
+                },
+                operation,
+                _permit
             );
+        }
+
+        // A seal took the frame out of the FIFO. A turn that already claimed it ends it instead.
+        internal void EndMoved(ZLinkSpotActorFrame frame, Exception? refusal)
+        {
+            if (refusal is not null)
+                ReportUnexpected(refusal);
+            if (!frame.TryClaim())
+                return;
+            if (frame.Owner == ZLinkActorFrameOwner.Handoff)
+                Complete(frame);
+            else
+                End(frame, ZLinkActorTurnClaim.Lost, refusal, insideSeal: true);
         }
 
         internal void PrepareCapture(ZLinkSpotActorFrame frame) =>
             EnsureRelocationReplyRoute(runtime, frame);
 
-        // The pipeline answers a frame that gets no turn, or lets the handoff capture or forward
-        // it. It starts here, so frames that lose their turns together keep their order.
-        private void EndWithoutTurn(ZLinkSpotActorFrame frame)
+        // Ends a frame that gets no turn: the pipeline answers a lost one, and the host refuses the
+        // rest. The runner owns the answer before it starts, so a stop waits for it. It starts
+        // here, so frames that end together keep their order. A seal can hold the state lane of
+        // the Actor, which the answer reads; there the runner starts it.
+        private void End(
+            ZLinkSpotActorFrame frame,
+            ZLinkActorTurnClaim claim,
+            Exception? refusal = null,
+            bool insideSeal = false
+        )
         {
             using var accepted = ZLinkFrameworkRuntime.EnterAcceptedOperation(operation);
-            var ending = EndAsync();
-            if (!ending.IsCompleted)
-                _ = runtime.TryRunDetached("actor-inbound-terminal", _ => new ValueTask(ending));
+            var ended = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            if (
+                !ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
+                    runtime.TryRunDetached(
+                        "actor-inbound-terminal",
+                        _ => new ValueTask(insideSeal ? EndAsync() : ended.Task)
+                    )
+                )
+            )
+                Complete(frame);
+            else if (!insideSeal)
+                _ = EndAsync();
 
             async Task EndAsync()
             {
                 try
                 {
-                    await DispatchAsync(frame, ZLinkActorTurnClaim.Lost).ConfigureAwait(false);
+                    await DispatchAsync(frame, claim, refusal).ConfigureAwait(false);
                 }
                 catch (Exception exception)
                 {
@@ -287,47 +307,29 @@ internal sealed class ZLinkActorInboundPipeline(
                 finally
                 {
                     Complete(frame);
+                    ended.SetResult();
                 }
             }
         }
 
-        private void Reject(ZLinkSpotActorFrame frame)
-        {
-            if (
-                !runtime.TryRunDetached(
-                    "actor-inbound-reject",
-                    async cancellationToken =>
-                    {
-                        try
-                        {
-                            await pipeline
-                                .RejectFrameAsync(
-                                    frame,
-                                    CreateShuttingDownError(),
-                                    cancellationToken
-                                )
-                                .ConfigureAwait(false);
-                        }
-                        finally
-                        {
-                            Complete(frame);
-                        }
-                    }
-                )
-            )
-                Complete(frame);
-        }
-
-        private async ValueTask DispatchAsync(ZLinkSpotActorFrame frame, ZLinkActorTurnClaim claim)
+        private async ValueTask DispatchAsync(
+            ZLinkSpotActorFrame frame,
+            ZLinkActorTurnClaim claim,
+            Exception? refusal = null
+        )
         {
             // A forced stop fences the accepted operations before it cancels the shutdown token.
+            var stopped =
+                claim == ZLinkActorTurnClaim.None
+                || runtime.ShutdownToken.IsCancellationRequested
+                || operation?.State?.IsOperationFenced == true;
             if (
-                runtime.ShutdownToken.IsCancellationRequested
-                || operation?.State?.IsOperationFenced == true
+                (stopped || claim == ZLinkActorTurnClaim.Lost)
+                && frame.AcceptedState?.Handoff.TryStart(frame, handler: false) == false
             )
+                return;
+            if (stopped)
             {
-                if (frame.AcceptedState?.Handoff.TryStart(frame, handler: false) == false)
-                    return;
                 await pipeline
                     .RejectFrameAsync(frame, CreateShuttingDownError(), CancellationToken.None)
                     .ConfigureAwait(false);
@@ -336,8 +338,20 @@ internal sealed class ZLinkActorInboundPipeline(
             using var accepted = ZLinkFrameworkRuntime.EnterAcceptedOperation(operation);
             using var invocation = ZLinkApplicationJobQueueInvocation.Enter(_permit);
             await pipeline
-                .DispatchFrameAsync(frame, runtime.ShutdownToken, allowCapture: true, claim: claim)
+                .DispatchFrameAsync(
+                    frame,
+                    runtime.ShutdownToken,
+                    allowCapture: true,
+                    claim: claim,
+                    refusal: refusal
+                )
                 .ConfigureAwait(false);
+        }
+
+        private void ReportUnexpected(Exception refusal)
+        {
+            if (refusal is not (ZLinkFrameworkException or ZLinkActorHandoffRejectedException))
+                Report(refusal);
         }
 
         private void Report(Exception exception)
@@ -355,6 +369,9 @@ internal sealed class ZLinkActorInboundPipeline(
         {
             try
             {
+                // Whatever ended the frame, a later seal must not find it among the waiting ones.
+                if (frame is { Owner: ZLinkActorFrameOwner.Queue, AcceptedState: { } state })
+                    _ = state.Handoff.TryStart(frame, handler: false);
                 try
                 {
                     frame.Dispose();
@@ -381,7 +398,7 @@ internal sealed class ZLinkActorInboundPipeline(
 
     private ValueTask RejectFrameAsync(
         ZLinkSpotActorFrame frame,
-        ZLinkFrameworkException error,
+        Exception error,
         CancellationToken cancellationToken
     ) =>
         ZLinkActorBoundSessionRelay.ReplyStaleActorAsync(
@@ -482,7 +499,8 @@ internal sealed class ZLinkActorInboundPipeline(
             ValueTask
         >? completeCanonicalReplay = null,
         bool? relocationReplay = null,
-        ZLinkActorTurnClaim claim = ZLinkActorTurnClaim.None
+        ZLinkActorTurnClaim claim = ZLinkActorTurnClaim.None,
+        Exception? refusal = null
     )
     {
         using var flow = ZLinkFlowContext.Enter(
@@ -526,7 +544,6 @@ internal sealed class ZLinkActorInboundPipeline(
                 state.NativeActorRef,
                 frame,
                 allowCapture,
-                inTurn: claim == ZLinkActorTurnClaim.Actor,
                 runtime,
                 static (rt, fr) => EnsureRelocationReplyRoute(rt, fr)
             );
@@ -606,7 +623,8 @@ internal sealed class ZLinkActorInboundPipeline(
             return;
         }
         if (
-            await RouteAwayFromCurrentActorAsync(state, ingress.Route, frame, cancellationToken)
+            claim != ZLinkActorTurnClaim.Lost
+            && await RouteAwayFromCurrentActorAsync(state, ingress.Route, frame, cancellationToken)
                 .ConfigureAwait(false)
         )
         {
@@ -632,31 +650,7 @@ internal sealed class ZLinkActorInboundPipeline(
                 return;
 
             if (frame.Header.Kind == ZlinkStreamMessageKind.Send)
-            {
-                if (runtime.Flow.DispatchErrorsEnabled)
-                    runtime.Flow.TraceDispatchError(
-                        new ZLinkDispatchFailure(
-                            ZLinkDispatchErrorSurface.SpotActor,
-                            ZLinkDispatchMessageKind.ActorSend,
-                            ZLinkDispatchErrorReason.StaleTarget,
-                            ZLinkDispatchErrorAction.Drop,
-                            frame.Header.Name,
-                            ActorId: frame.Actor.ActorId,
-                            CorrelationId: frame.Header.CorrelationId,
-                            SourceRid: frame.SourceNodeRid.ToHex(),
-                            MeshName: receiverMeshName,
-                            TargetRid: frame.Actor.NodeRid.ToHex()
-                        )
-                    );
-                Diagnostics.ZLinkRuntimeMetrics.RecordMessageDropped(
-                    receiverMeshName,
-                    "actor",
-                    "send",
-                    Diagnostics.ZLinkTraceFormat.DispatchReasonKey(
-                        ZLinkDispatchErrorReason.StaleTarget
-                    )
-                );
-            }
+                ReportRefused(frame, error: null);
 
             //  A bound request whose incarnation is gone used to get no reply at
             //  all: the helper below answers no-bind requests only, and the frame
@@ -702,13 +696,28 @@ internal sealed class ZLinkActorInboundPipeline(
 
         if (claim == ZLinkActorTurnClaim.Lost)
         {
-            await CompleteMovingBoundaryAsync(
-                    state,
-                    frame,
-                    acknowledgeHandledFrame,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            // A handoff refuses the frame because its Actor moves. Another refusal keeps its cause.
+            if (
+                refusal is null or ZLinkActorHandoffRejectedException
+                || refusal is ZLinkFrameworkException framework
+                    && IsUnitSealRefusal(framework, state)
+            )
+                await CompleteMovingBoundaryAsync(
+                        state,
+                        frame,
+                        acknowledgeHandledFrame,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            else
+                await RejectSealedActorFrameAsync(
+                        frame,
+                        refusal,
+                        acknowledgeHandledFrame,
+                        completeReplay: null,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
             return;
         }
 
@@ -811,11 +820,31 @@ internal sealed class ZLinkActorInboundPipeline(
 
     private async ValueTask RejectSealedActorFrameAsync(
         ZLinkSpotActorFrame frame,
-        ZLinkFrameworkException error,
+        Exception error,
         Action? acknowledgeHandledFrame,
         Func<ZLinkSpotActorFrame, ZLinkActorReply?, CancellationToken, ValueTask>? completeReplay,
         CancellationToken cancellationToken
     )
+    {
+        ReportRefused(frame, error);
+        if (completeReplay is not null)
+        {
+            await completeReplay(
+                    frame,
+                    frame.Header.Kind == ZlinkStreamMessageKind.Request
+                        ? ZLinkActorReply.FromError(error)
+                        : null,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            return;
+        }
+
+        await RejectFrameAsync(frame, error, cancellationToken).ConfigureAwait(false);
+        acknowledgeHandledFrame?.Invoke();
+    }
+
+    private void ReportRefused(ZLinkSpotActorFrame frame, Exception? error)
     {
         var isRequest = frame.Header.Kind == ZlinkStreamMessageKind.Request;
         const ZLinkDispatchErrorReason reason = ZLinkDispatchErrorReason.StaleTarget;
@@ -844,34 +873,6 @@ internal sealed class ZLinkActorInboundPipeline(
                 "send",
                 Diagnostics.ZLinkTraceFormat.DispatchReasonKey(reason)
             );
-
-        if (completeReplay is not null)
-        {
-            await completeReplay(
-                    frame,
-                    isRequest ? ZLinkActorReply.FromError(error) : null,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            return;
-        }
-
-        await ZLinkActorBoundSessionRelay
-            .ReplyStaleActorAsync(
-                runtime,
-                frame.Actor,
-                frame.SourceNodeRid,
-                frame.SourceSessionRid,
-                frame.RequestId,
-                frame.Flags,
-                frame.RouteContext.ReplyCapability,
-                frame.Header,
-                error,
-                cancellationToken,
-                frame.DirectReply
-            )
-            .ConfigureAwait(false);
-        acknowledgeHandledFrame?.Invoke();
     }
 
     internal static void EnsureRelocationReplyRoute(ZLinkSpotActorFrame frame)
@@ -932,31 +933,16 @@ internal sealed class ZLinkActorInboundPipeline(
         // This answer ends the frame. A seal that starts from here on must not move it too.
         if (!state.Handoff.TryStart(frame, handler: false))
             return;
+        var moving = new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.Unavailable,
+            $"Actor '{frame.Actor.ActorId}' is moving."
+        );
         if (frame.Header.Kind == ZlinkStreamMessageKind.Request)
-            await ReplyMovingAsync(frame, cancellationToken).ConfigureAwait(false);
+            await RejectFrameAsync(frame, moving, cancellationToken).ConfigureAwait(false);
+        else
+            ReportRefused(frame, moving);
         acknowledgeHandledFrame?.Invoke();
     }
-
-    private ValueTask ReplyMovingAsync(
-        ZLinkSpotActorFrame frame,
-        CancellationToken cancellationToken
-    ) =>
-        ZLinkActorBoundSessionRelay.ReplyStaleActorAsync(
-            runtime,
-            frame.Actor,
-            frame.SourceNodeRid,
-            frame.SourceSessionRid,
-            frame.RequestId,
-            frame.Flags,
-            frame.RouteContext.ReplyCapability,
-            frame.Header,
-            new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Unavailable,
-                $"Actor '{frame.Actor.ActorId}' is moving."
-            ),
-            cancellationToken,
-            frame.DirectReply
-        );
 
     private static bool IsUnitSealRefusal(
         ZLinkFrameworkException exception,

@@ -422,7 +422,6 @@ internal sealed class ZLinkActorRuntimeState(
     public bool IsTeardownPending => _destroyPhase != ZLinkActorDestroyPhase.None;
 
     public ZLinkActorSerialExecutor.BarrierReservation? ReserveDeferredJoinBarrier(
-        string receiverMeshName,
         out Task? targetCompletion
     )
     {
@@ -435,21 +434,19 @@ internal sealed class ZLinkActorRuntimeState(
 
         try
         {
-            targetCompletion = Handoff.BeginDeferredJoinCapture();
+            targetCompletion = Handoff.BeginDeferredJoin();
             if (targetCompletion is not null)
                 return null;
             return _dispatchMailbox.ReserveBarrier();
         }
         catch
         {
-            ReleaseDeferredJoinBarrier(receiverMeshName);
+            ReleaseDeferredJoinBarrier();
             throw;
         }
     }
 
-    public ZLinkActorSerialExecutor.BarrierReservation ReserveDeferredJoinBarrierAfterTarget(
-        string receiverMeshName
-    )
+    public ZLinkActorSerialExecutor.BarrierReservation ReserveDeferredJoinBarrierAfterTarget()
     {
         try
         {
@@ -457,7 +454,7 @@ internal sealed class ZLinkActorRuntimeState(
         }
         catch
         {
-            ReleaseDeferredJoinBarrier(receiverMeshName);
+            ReleaseDeferredJoinBarrier();
             throw;
         }
     }
@@ -483,22 +480,11 @@ internal sealed class ZLinkActorRuntimeState(
             );
     }
 
-    public void ReleaseDeferredJoinBarrier(string receiverMeshName)
+    public void ReleaseDeferredJoinBarrier()
     {
-        try
-        {
-            Handoff.EndDeferredJoinCapture(
-                (frame, start) =>
-                    _services
-                        .GetRequiredService<ZLinkFrameworkRuntime>()
-                        .AdmitActorHandoffFrame(this, frame, start, receiverMeshName)
-            );
-        }
-        finally
-        {
-            Volatile.Write(ref _deferredJoinPending, 0);
-            _dispatchMailbox.NotifyReadiness();
-        }
+        Handoff.EndDeferredJoin();
+        Volatile.Write(ref _deferredJoinPending, 0);
+        _dispatchMailbox.NotifyReadiness();
     }
 
     public void BeginReservedCreation()
@@ -1908,10 +1894,13 @@ internal sealed class ZLinkActorRuntimeState(
     public async ValueTask<int> BeginHandoffCaptureAsync(CancellationToken cancellationToken)
     {
         _locationRuntime?.EnsureRelocationAdmissionOpen();
-        if (
+        var ownsTurn =
             AmbientDispatch.Value is { IsActive: true } ownership
-            && ReferenceEquals(ownership.State, this)
-        )
+            && ReferenceEquals(ownership.State, this);
+        using var turn = ownsTurn
+            ? default
+            : await _dispatchMailbox.EnterLifecycleAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
             await Handoff.WithdrawDeferredSuffixAsync().ConfigureAwait(false);
             return await ExecuteLockedAsync(
@@ -1926,22 +1915,11 @@ internal sealed class ZLinkActorRuntimeState(
                 )
                 .ConfigureAwait(false);
         }
-
-        using var turn = await _dispatchMailbox
-            .EnterLifecycleAsync(cancellationToken)
-            .ConfigureAwait(false);
-        await Handoff.WithdrawDeferredSuffixAsync().ConfigureAwait(false);
-        return await ExecuteLockedAsync(
-                () =>
-                {
-                    EnsureReusable();
-                    var pendingRequests = _dispatchMailbox.PendingRequestCount;
-                    Handoff.BeginCapture();
-                    return pendingRequests;
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        catch
+        {
+            Handoff.ReturnWithdrawnSuffix();
+            throw;
+        }
     }
 
     internal ValueTask AdmitDispatchAsync(
@@ -1970,9 +1948,10 @@ internal sealed class ZLinkActorRuntimeState(
     /// no seal falls between the decision and the position. The operation makes its own checks.
     /// </summary>
     internal void AdmitFrame(
-        ZLinkSpotActorFrame frame,
         Func<CancellationToken, ValueTask> operation,
-        Action<Exception?> release
+        Action<Exception?> release,
+        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? accepted,
+        ZLinkApplicationJobQueueInvocation.Scope? permit
     )
     {
         EnsureDispatchNotBlocked();
@@ -1985,8 +1964,8 @@ internal sealed class ZLinkActorRuntimeState(
                     return operation(ct);
                 },
                 release,
-                CancellationToken.None,
-                frame
+                accepted,
+                permit
             )
         );
     }

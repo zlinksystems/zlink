@@ -348,15 +348,18 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .Async<BehaviorAck>()
                 .AsTask();
             await trace.WaitAsync("relocationRequested");
-            // The handler records its intent before Defer seals the ingress.
-            // Establish the capture precondition before submitting saved work.
+            // The handler records its intent before Defer closes the barrier.
+            // Establish that precondition before submitting saved work.
             await WaitUntilAsync(() => !sourceState.Handoff.DurablePrefixCanRun);
             var saved = client
                 .RequestToActor(actorId, new BehaviorWork("saved"))
                 .Timeout(TimeSpan.FromSeconds(15))
                 .Async<BehaviorAck>()
                 .AsTask();
-            await WaitForCapturedFrameAsync(sourceState.Handoff, sourceState.Handoff._frames);
+            // The saved work waits in the Actor FIFO behind the handler that defers the Join.
+            await WaitUntilAsync(() =>
+                sourceState._dispatchMailbox._queue.ApplicationPendingCount == 2
+            );
             trace.ReleaseJoinHandler.SetResult();
             await join.WaitAsync(TimeSpan.FromSeconds(5));
             await transport.PrepareCallStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));

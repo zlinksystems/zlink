@@ -377,13 +377,15 @@ public sealed partial class EntrySpotActorDispatchTests
 
     private async Task<ActorQueueHost> StartActorQueueAsync(
         ZLinkUserSpotExecutionMode? mode,
-        bool receivedByUserSpot = false
+        bool receivedByUserSpot = false,
+        CapturingMessageFlowObserver? observer = null
     )
     {
         var probe = new DispatchProbe();
         var node = new CapturingSpotNode();
         var (runtime, bound, state) = await CreateSessionSendFixtureAsync(
             probe,
+            observer,
             userSpotMode: mode,
             spotNode: node
         );
@@ -398,6 +400,7 @@ public sealed partial class EntrySpotActorDispatchTests
         private readonly ZLinkRuntimeTaskRunner _runner;
         private readonly CapturingSpot _ingress;
         private ulong _nextRequestId = 100;
+        private ulong _sessionSequence;
 
         internal ActorQueueHost(
             ZLinkFrameworkRuntime runtime,
@@ -561,6 +564,34 @@ public sealed partial class EntrySpotActorDispatchTests
                     }
                 )
                 .ToArray();
+
+        /// <summary>A STREAM request that another node's Session relays to this Actor.</summary>
+        internal ZLinkBackendActorPart[] StreamRequestParts(
+            string value,
+            Action<ZLinkFrameworkErrorKind?> replied
+        )
+        {
+            var session = _bound.Context.RoutingId!.Value;
+            var sequence = ++_sessionSequence;
+            return DirectRequestParts(value, replied)
+                .Select(part =>
+                    part with
+                    {
+                        SourceSessionRid = session,
+                        RouteContext = part.RouteContext with
+                        {
+                            ReplyCapability = null,
+                            IsBoundSessionRoute = true,
+                            BoundSession = ZLinkServiceWireCodec.CreateActorBoundSessionTail(
+                                session,
+                                1,
+                                sequence
+                            ),
+                        },
+                    }
+                )
+                .ToArray();
+        }
 
         internal Task RelayAsync(string packet, string value, bool request)
         {

@@ -319,7 +319,7 @@ internal sealed class ZLinkActorSessionRegistry(
                 services: services
             );
             created._dispatchMailbox.ExecutionAllowed = () => created.ExecutionStatus;
-            created.Handoff.QueuedFrames = created._dispatchMailbox.QueuedFrames;
+            created._dispatchMailbox.ApplicationReady = () => created.Handoff.DurablePrefixCanRun;
             _states.Add(actorId, created);
             return created;
         });

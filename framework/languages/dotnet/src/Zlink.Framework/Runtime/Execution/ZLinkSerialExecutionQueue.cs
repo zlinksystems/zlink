@@ -337,8 +337,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                         out _
                     );
             }
-            else
-                _applicationQueue.PublishWaiting();
             _readyItem ??= new ZLinkSerialWorkItem(this);
             Volatile.Write(ref _sharedOwner, owner);
             return true;
@@ -533,12 +531,14 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         Func<CancellationToken, ValueTask> callback,
         out ZLinkSerialWorkItem item,
         Action<ZLinkSerialWorkItem>? initialize = null,
-        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation = null
+        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease? operation = null,
+        Func<bool>? ready = null
     ) =>
         TryPostApplicationWithAdmission(
             callback,
             ZLinkApplicationJobQueueInvocation.HasTransferableOwnerReservation(),
             out item,
+            ready,
             initialize: initialize,
             operation: operation
         );
@@ -1908,7 +1908,9 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             if (!ReferenceEquals(owner, this))
                 lock (owner._admissionGate)
                     owner._pendingCount++;
-            if (item.ReservationHeld)
+            // A lifecycle turn can start while an application turn waits for the shared gate. It must
+            // not end the claim of that turn: the next application record would pass it.
+            if (item.ReservationHeld && item.Lane == ZLinkSerialWorkLane.Application)
                 _active = item;
             if (item.Lane == ZLinkSerialWorkLane.Lifecycle && item.LifecycleOwner is null)
                 _activeLifecycle = item;
@@ -2001,7 +2003,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             if (application is null)
                 return false;
             item = application;
-            UnlinkClaimedApplication(item, applicationPrevious);
+            _applicationQueue.Remove(item, applicationPrevious);
             return true;
         }
         var lifecycleReady =
@@ -2033,19 +2035,10 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         }
 
         item = application!;
-        UnlinkClaimedApplication(item, applicationPrevious);
+        _applicationQueue.Remove(item, applicationPrevious);
         _consecutiveLifecycleTurns = 0;
         _lifecycleYieldDebt = false;
         return true;
-    }
-
-    // A shared consumer unlinks without the admission lock. It names the claimed record first, so
-    // a scan that no longer finds the record in the queue finds it here.
-    private void UnlinkClaimedApplication(ZLinkSerialWorkItem item, ZLinkSerialWorkItem? previous)
-    {
-        if (_sharedOwner is not null && item is { ReservationHeld: true, AcceptedState: not null })
-            Interlocked.Exchange(ref _active, item);
-        _applicationQueue.Remove(item, previous);
     }
 
     private bool HasRunnableLifecycle()
@@ -2109,7 +2102,10 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         if (_applicationQueue.Head is not { } head)
             return null;
 
-        var applicationAvailable = _sharedOwner is null || _readyItem is null || _active is null;
+        var applicationAvailable =
+            _sharedOwner is null
+            || _readyItem is null
+            || _active is null && _activeLifecycle is null;
         // Read the head only when a candidate needs it, preserving short-circuit guards.
         // Reuse that value so a later publication cannot pass a rejected head.
         bool? headReady = null;
@@ -2162,27 +2158,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     {
         lock (_admissionGate)
             return HasPendingAcceptedStateUnderLock(predicate);
-    }
-
-    /// <summary>The accepted states of the records that have not ended, in FIFO order.</summary>
-    internal List<TState> SnapshotUnfinishedStates<TState>()
-        where TState : class
-    {
-        var states = new List<TState>();
-        lock (_admissionGate)
-        {
-            _ = HasPendingAcceptedStateUnderLock(state =>
-            {
-                if (state is TState accepted)
-                    states.Add(accepted);
-                return false;
-            });
-            // Pairs with UnlinkClaimedApplication: read the claim after the links.
-            Interlocked.MemoryBarrier();
-            if (_active?.AcceptedState is TState claimed && !states.Contains(claimed))
-                states.Insert(0, claimed);
-        }
-        return states;
     }
 
     // Spot messaging §7 step 3 under the admission lock: an accepted state

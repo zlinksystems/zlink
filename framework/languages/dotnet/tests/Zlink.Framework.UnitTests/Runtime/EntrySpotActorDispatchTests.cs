@@ -9541,14 +9541,18 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     public async Task BoundSessionOneWayWithoutExactFence_IsRejectedDuringRelocation()
     {
         var node = new CapturingSpotNode();
-        var (runtime, actorRef) = await CreateStartedRuntimeAsync(node);
+        using var observer = new CapturingMessageFlowObserver();
+        var (runtime, actorRef) = await CreateStartedRuntimeAsync(
+            node,
+            messageFlowObserver: observer
+        );
         try
         {
             RegisterProbeActor(runtime, actorRef);
             var state = runtime.GetOrCreateActorState(actorRef.ActorId);
             state.Handoff.BeginCapture();
 
-            // The seal cannot hold this send, so it ends here. Only a request gets an answer.
+            // The seal cannot hold this send. A send has no answer, so its end is recorded.
             await DispatchEntryActorPartsAsync(
                 runtime,
                 CreateActorRequestParts(
@@ -9565,6 +9569,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             Assert.Empty(state.Handoff.SnapshotFrames());
             Assert.Empty(node.NoBindReplies);
             Assert.Empty(node.BoundSessionReplies);
+            AssertDropped(observer, 1);
         }
         finally
         {
@@ -12543,7 +12548,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 runtime,
                 runtime.GetOrCreateActorState(actor.ActorId),
                 actor,
-                actor.Context.MeshName,
                 actorRef.Generation,
                 "spot-ready",
                 ZLinkMessage.Empty,
@@ -12610,7 +12614,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 runtime,
                 runtime.GetOrCreateActorState(actor.ActorId),
                 actor,
-                actor.Context.MeshName,
                 actorRef.Generation,
                 target.Spot.SpotId,
                 ZLinkMessage.Empty,
@@ -12705,12 +12708,12 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             {
                 join.Defer();
 
-                Assert.True(sourceState.Handoff.CapturesSourceIngress);
-                Assert.False(successor.Handoff.CapturesSourceIngress);
+                Assert.False(sourceState.Handoff.DurablePrefixCanRun);
+                Assert.True(successor.Handoff.DurablePrefixCanRun);
             }
 
-            Assert.False(sourceState.Handoff.CapturesSourceIngress);
-            Assert.False(successor.Handoff.CapturesSourceIngress);
+            Assert.True(sourceState.Handoff.DurablePrefixCanRun);
+            Assert.True(successor.Handoff.DurablePrefixCanRun);
         }
         finally
         {
@@ -12749,13 +12752,13 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
 
             // Handler completion only registers work at this point. The
             // bound-session reply boundary drains before relocation starts.
-            Assert.True(sourceState.Handoff.CapturesSourceIngress);
+            Assert.False(sourceState.Handoff.DurablePrefixCanRun);
 
             await boundSession.DrainAsync(CancellationToken.None);
 
             Assert.True(
                 SpinWait.SpinUntil(
-                    () => !sourceState.Handoff.CapturesSourceIngress,
+                    () => sourceState.Handoff.DurablePrefixCanRun,
                     TimeSpan.FromSeconds(5)
                 )
             );
@@ -12777,7 +12780,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 runtime,
                 runtime.GetOrCreateActorState(actor.ActorId),
                 actor,
-                actor.Context.MeshName,
                 actorRef.Generation,
                 "missing-spot",
                 ZLinkMessage.Empty,

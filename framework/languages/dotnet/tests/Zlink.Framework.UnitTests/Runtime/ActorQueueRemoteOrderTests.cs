@@ -63,21 +63,7 @@ public sealed class ActorQueueRemoteOrderTests
                 pushedByTheActorsOwnHost ? target : source
             ).GetRequiredService<IZLinkActorClient>();
 
-            await using var client = ZlinkStreamConnectorFactory.Create(
-                new()
-                {
-                    Endpoint = new Uri(
-                        target
-                            .GetRequiredService<IZLinkFrameworkRuntime>()
-                            .GetListenerStatus(ZLinkListenerKind.Stream, "ordered-clients")
-                            .Endpoint
-                    ),
-                    DispatchMode = ZlinkStreamDispatchMode.Immediate,
-                    Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
-                    Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
-                }
-            );
-            await client.Connect.Async();
+            await using var client = await ConnectAsync(target);
             await client.Request(new Bind(actorId)).Async<Done>();
 
             var mailbox = target
@@ -168,6 +154,86 @@ public sealed class ActorQueueRemoteOrderTests
         }
     }
 
+    // What arrives after Defer waits behind the Join. A STREAM request moves in its place and is
+    // answered once, by the handler on the target.
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    public async Task ArrivalsBehindADeferredCrossNodeJoinRunOnceInOrder(
+        ZLinkUserSpotExecutionMode mode
+    )
+    {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var roots = new SynchronizedRelocationStore();
+        var probe = new Probe { DefersFirst = true };
+        await using var source = await StartAsync(store, roots, probe, room: null);
+        var actorId = $"ordered-{Guid.NewGuid():N}";
+        _ = await source
+            .GetRequiredService<IZLinkActorManager>()
+            .GetOrCreate(actorId, ActorType)
+            .InMesh(MeshName)
+            .Request(ZLinkMessage.Empty)
+            .Async();
+        await using var target = await StartAsync(store, roots, probe, mode);
+        try
+        {
+            var room = await target
+                .GetRequiredService<IZLinkSpotManager>()
+                .GetOrCreate($"room-{Guid.NewGuid():N}", RoomType)
+                .InMesh(MeshName)
+                .Request(ZLinkMessage.Empty)
+                .Async();
+            await using var stream = await ConnectAsync(target);
+            await stream.Request(new Bind(actorId)).Async<Done>();
+            var client = source.GetRequiredService<IZLinkActorClient>();
+            var join = client
+                .RequestToActor(actorId, new ActorHandoffDrainTests.Join(room.Spot.SpotId))
+                .Async<ActorHandoffDrainTests.Ack>()
+                .AsTask();
+            await probe.JoinEntered.Task.WaitAsync(Wait);
+            var mailbox = source
+                .GetRequiredService<ZLinkFrameworkRuntime>()
+                .GetOrCreateActorState(actorId)
+                ._dispatchMailbox;
+
+            await client.SendToActor(actorId, new Push(1)).Async();
+            await EventuallyAsync(() => mailbox._queue.ApplicationPendingCount, 2);
+            var ask = stream.Request(new Ask()).Async<Done>().AsTask();
+            await EventuallyAsync(() => mailbox._queue.ApplicationPendingCount, 3);
+            await client.SendToActor(actorId, new Push(2)).Async();
+            await EventuallyAsync(() => mailbox._queue.ApplicationPendingCount, 4);
+            probe.ReleaseJoin.TrySetResult();
+
+            await join.WaitAsync(Wait);
+            await ask.WaitAsync(Wait);
+            await EventuallyAsync(() => probe.Order.Count, 3);
+            Assert.Equal([1, -1, 2], probe.Order);
+        }
+        finally
+        {
+            probe.ReleaseJoin.TrySetResult();
+        }
+    }
+
+    private static async Task<IZlinkStreamConnector> ConnectAsync(StartedNode node)
+    {
+        var client = ZlinkStreamConnectorFactory.Create(
+            new()
+            {
+                Endpoint = new Uri(
+                    node.GetRequiredService<IZLinkFrameworkRuntime>()
+                        .GetListenerStatus(ZLinkListenerKind.Stream, "ordered-clients")
+                        .Endpoint
+                ),
+                DispatchMode = ZlinkStreamDispatchMode.Immediate,
+                Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
+                Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
+            }
+        );
+        await client.Connect.Async();
+        return client;
+    }
+
     private static async Task EventuallyAsync<T>(Func<T> read, T expected)
     {
         var deadline = Environment.TickCount64 + (long)Wait.TotalMilliseconds;
@@ -240,6 +306,8 @@ public sealed class ActorQueueRemoteOrderTests
 
     internal sealed class Probe
     {
+        /// <summary>The Join handler defers its Join before it reports its entry.</summary>
+        internal bool DefersFirst { get; init; }
         internal TaskCompletionSource JoinEntered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseJoin { get; } =
@@ -340,9 +408,13 @@ public sealed class ActorQueueRemoteOrderTests
             CancellationToken ct
         )
         {
+            var join = actor.Context.JoinSpot(request.SpotId, request);
+            if (probe.DefersFirst)
+                join.Defer();
             probe.JoinEntered.TrySetResult();
             await probe.ReleaseJoin.Task.WaitAsync(ct);
-            actor.Context.JoinSpot(request.SpotId, request).Defer();
+            if (!probe.DefersFirst)
+                join.Defer();
             return new ActorHandoffDrainTests.Ack();
         }
     }
