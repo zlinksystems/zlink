@@ -97,7 +97,7 @@ task_t<std::size_t> public_host_runtime_t::recover_instance_spot_activations ()
                          != local.lifecycle_generation)) {
                 if (co_await store->release_ended_reservation (entry.key,
                                                                entry.snapshot.store_version))
-                    relocations->remove (
+                    (void) relocations->start_removal (
                       entry.snapshot.pending_creation->request_content_reference);
                 continue;
             }
@@ -211,7 +211,7 @@ task_t<std::size_t> public_host_runtime_t::recover_instance_spot_activations ()
             }
             if (confirm)
                 co_await confirm (std::get<authority_stored_t> (cleared).snapshot);
-            relocations->remove (recovery_pointer.reference);
+            (void) relocations->start_removal (recovery_pointer.reference);
             co_await activation_terminal.finish ();
             ++recovered;
         }

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <future>
 #include <map>
@@ -21,6 +22,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
@@ -111,6 +113,48 @@ class message_store_t final : public fw::relocation_store_t
     std::set<std::string> _references;
     std::map<std::string, int> _removals;
 };
+
+// Holds every removal of a stored message. A product that waits for one goes on after the budget and
+// finds that the removal is no longer held, so its test fails instead of stopping.
+class held_removal_t
+{
+  public:
+    explicit held_removal_t (message_store_t &messages)
+    {
+        messages.on_erase = [gate = _gate] (std::string) -> fw::task_t<void> {
+            co_await gate->task ();
+        };
+        _budget = std::jthread ([this] (std::stop_token stop) {
+            std::mutex mutex;
+            std::unique_lock lock (mutex);
+            std::condition_variable_any ended;
+            if (!ended.wait_for (lock, stop, wait_budget, [] { return false; })
+                && !stop.stop_requested ())
+                release ();
+        });
+    }
+
+    ~held_removal_t ()
+    {
+        _budget = std::jthread ();
+        release ();
+    }
+
+    bool holding () const { return !_gate->task ().await_ready (); }
+
+    void release () { (void) _gate->complete (fw::result_t<void>::success ()); }
+
+  private:
+    std::shared_ptr<fw::task_completion_source_t<void>> _gate =
+      std::make_shared<fw::task_completion_source_t<void>> ();
+    std::jthread _budget;
+};
+
+fw::task_t<void> refuse_removal (std::string)
+{
+    throw store_failure ();
+    co_return;
+}
 
 // Loses the answers of one write, and optionally stays unreachable after that.
 class interrupted_location_store_t final : public fw::location_store_t
@@ -249,6 +293,12 @@ class first_message_host_t
             },
             [this] (auto, auto,
                     auto accept_activation) -> fw::task_t<host::instance_spot_activation_result_t> {
+                if (refusal) {
+                    const auto failure =
+                      rt::messaging::request_failure_mapper_t{}.target_failure_reply (*refusal);
+                    co_return host::instance_spot_activation_result_t{
+                      failure->terminal_result, failure->failure_code, std::nullopt};
+                }
                 accept_activation ();
                 const auto wait = held;
                 ++handled;
@@ -336,6 +386,12 @@ class first_message_host_t
         return reply;
     }
 
+    // What a restarted host does before it serves.
+    fw::result_t<std::size_t> recover ()
+    {
+        return _target->recover_instance_spot_activations ().result ();
+    }
+
     void release_handler ()
     {
         if (const auto wait = std::exchange (held, {}))
@@ -346,6 +402,8 @@ class first_message_host_t
     std::atomic_int factories{0};
     std::atomic_int handled{0};
     std::shared_ptr<fw::task_completion_source_t<void>> held;
+    // Ends an activation with this failure before its handler accepts the message.
+    std::optional<fw::framework_error_kind_t> refusal;
 
   private:
     zlink::routing_id_t _rid;
@@ -417,11 +475,12 @@ struct first_message_world_t
           store->release_owner_lease (owner).result ().value ()));
     }
 
-    std::unique_ptr<first_message_host_t> start (const std::string &rid)
+    std::unique_ptr<first_message_host_t> start (const std::string &rid,
+                                                 std::uint64_t lifecycle = 1)
     {
         const auto owner = claim ("owner-" + rid);
-        publish (rid, 1, owner);
-        return std::make_unique<first_message_host_t> (store, relocations, rid, 1, owner);
+        publish (rid, lifecycle, owner);
+        return std::make_unique<first_message_host_t> (store, relocations, rid, lifecycle, owner);
     }
 
     fw::authority_read_result_t read () const
@@ -436,13 +495,29 @@ struct first_message_world_t
         return std::get<fw::authority_snapshot_t> (read ());
     }
 
-    // A record that another process left behind, with a message that is not stored any more.
-    void seed (const std::string &rid, const fw::location_owner_token_t &owner, bool ready)
+    // A reservation and its stored message, left behind by an earlier process of the same node.
+    std::string leave_reservation (const std::string &rid)
+    {
+        const auto owner = claim ("previous-" + rid);
+        publish (rid, 1, owner);
+        const auto message =
+          relocations->put ({1}, 24h, std::chrono::steady_clock::now () + wait_budget).reference;
+        seed (rid, owner, false, message);
+        withdraw (rid, owner);
+        end (owner);
+        return message;
+    }
+
+    // A record that another process left behind. By default its message is not stored any more.
+    void seed (const std::string &rid,
+               const fw::location_owner_token_t &owner,
+               bool ready,
+               const std::string &message = lost_message)
     {
         fw::object_reserve_request_t request;
         request.key = {fw::placement_object_kind_t::instance_spot, spot};
         request.intent.stable_type = room;
-        request.intent.request_content_reference = lost_message;
+        request.intent.request_content_reference = message;
         request.intent.request_encoded_size = 1;
         request.target = {mesh, fw::node_rid_t::from_string (rid), 1, owner};
         request.capacity_bundle = {
@@ -464,7 +539,7 @@ struct first_message_world_t
             return;
         payload.state = rt::instance_spot_authority_state_t::ready;
         payload.activation_recovery = rt::activation_recovery_pointer_t{
-          .reference = lost_message, .encoded_size = 1, .inbox_sequence = 1};
+          .reference = message, .encoded_size = 1, .inbox_sequence = 1};
         ASSERT_TRUE (std::holds_alternative<fw::object_committed_t> (
           store
             ->commit ({request.key, std::get<fw::object_reserved_t> (reserved).fence,
@@ -602,10 +677,7 @@ TEST_P (FirstMessageRelease, ARemovalThatDoesNotEndDoesNotHoldTheRequest)
 TEST_P (FirstMessageRelease, AFailedRemovalOfAHandledMessageDoesNotFailTheRequest)
 {
     const auto host = world.start ("host");
-    world.messages->on_erase = [] (std::string) -> fw::task_t<void> {
-        throw store_failure ();
-        co_return;
-    };
+    world.messages->on_erase = refuse_removal;
 
     EXPECT_EQ (std::nullopt, host->ask ());
     const auto kept = world.messages->references ();
@@ -617,15 +689,69 @@ TEST_P (FirstMessageRelease, AFailedRemovalOfAHandledMessageDoesNotFailTheReques
 TEST_P (FirstMessageRelease, ARemovalOfAHandledMessageThatDoesNotEndDoesNotHoldTheRequest)
 {
     const auto host = world.start ("host");
-    const auto stalled = std::make_shared<fw::task_completion_source_t<void>> ();
-    world.messages->on_erase = [stalled] (std::string) -> fw::task_t<void> {
-        co_await stalled->task ();
-    };
+    held_removal_t removal (*world.messages);
 
     EXPECT_EQ (std::nullopt, host->ask ());
+    EXPECT_TRUE (removal.holding ()) << "The request waited for the removal";
     EXPECT_EQ (1u, world.messages->references ().size ());
     EXPECT_EQ (1, host->handled);
-    stalled->complete (fw::result_t<void>::success ());
+    removal.release ();
+    EXPECT_TRUE (world.eventually ([&] { return world.messages->references ().empty (); }));
+}
+
+// The activation ends before its handler accepts the message. Its record is released and the
+// caller gets that failure, whatever happens to the stored message.
+TEST_P (FirstMessageRelease, AFailedRemovalDoesNotReplaceTheFailureOfAnActivation)
+{
+    const auto host = world.start ("host");
+    host->refusal = fw::framework_error_kind_t::not_found;
+    world.messages->on_erase = refuse_removal;
+
+    EXPECT_EQ (fw::framework_error_kind_t::not_found, host->ask ());
+    EXPECT_TRUE (world.missing ());
+    const auto kept = world.messages->references ();
+    ASSERT_EQ (1u, kept.size ());
+    EXPECT_EQ (1, world.messages->removals (*kept.begin ()));
+    EXPECT_EQ (0, host->handled);
+}
+
+TEST_P (FirstMessageRelease, ARemovalThatDoesNotEndDoesNotHoldTheFailureOfAnActivation)
+{
+    const auto host = world.start ("host");
+    host->refusal = fw::framework_error_kind_t::not_found;
+    held_removal_t removal (*world.messages);
+
+    EXPECT_EQ (fw::framework_error_kind_t::not_found, host->ask ());
+    EXPECT_TRUE (removal.holding ()) << "The request waited for the removal";
+    EXPECT_TRUE (world.missing ());
+    removal.release ();
+    EXPECT_TRUE (world.eventually ([&] { return world.messages->references ().empty (); }));
+}
+
+TEST_P (FirstMessageRelease, AFailedRemovalDoesNotStopTheRecovery)
+{
+    const auto message = world.leave_reservation ("same");
+    const auto host = world.start ("same", 2);
+    world.messages->on_erase = refuse_removal;
+
+    const auto recovered = host->recover ();
+    EXPECT_TRUE (recovered) << (recovered.error () ? recovered.error ()->what () : "");
+    EXPECT_TRUE (world.missing ());
+    EXPECT_EQ (1, world.messages->removals (message));
+    EXPECT_EQ (std::set{message}, world.messages->references ());
+}
+
+TEST_P (FirstMessageRelease, ARemovalThatDoesNotEndDoesNotHoldTheRecovery)
+{
+    const auto message = world.leave_reservation ("same");
+    const auto host = world.start ("same", 2);
+    held_removal_t removal (*world.messages);
+
+    EXPECT_TRUE (host->recover ());
+    EXPECT_TRUE (removal.holding ()) << "The recovery waited for the removal";
+    EXPECT_TRUE (world.missing ());
+    EXPECT_EQ (1, world.messages->removals (message));
+    removal.release ();
     EXPECT_TRUE (world.eventually ([&] { return world.messages->references ().empty (); }));
 }
 
@@ -758,6 +884,69 @@ TEST_F (FirstMessageStoreAnswer, AReadyCommitWhoseAnswerIsLostKeepsItsMessage)
     EXPECT_EQ (std::set{ready->activation_recovery->reference}, world.messages->references ());
     // The same owner still resumes its record with that message.
     EXPECT_EQ (std::nullopt, host->ask ());
+}
+
+// The recovery handles the message that such a record kept, and ends without its removal.
+TEST_F (FirstMessageStoreAnswer, ARecoveredMessageIsHandledWhateverItsRemovalDoes)
+{
+    for (const bool fails : {true, false}) {
+        SCOPED_TRACE (fails);
+        first_message_world_t each{true};
+        const auto host = each.start ("host");
+        each.opaque->loses = &interrupted_location_store_t::commits;
+        each.opaque->losses = 2;
+        each.opaque->applies = true;
+        EXPECT_TRUE (host->ask ().has_value ());
+        ASSERT_EQ (1u, each.messages->references ().size ());
+        const auto message = *each.messages->references ().begin ();
+        std::optional<held_removal_t> removal;
+        if (fails)
+            each.messages->on_erase = refuse_removal;
+        else
+            removal.emplace (*each.messages);
+
+        const auto recovered = host->recover ();
+        ASSERT_TRUE (recovered) << (recovered.error () ? recovered.error ()->what () : "");
+        EXPECT_EQ (1u, recovered.value ());
+        EXPECT_EQ (1, host->handled);
+        EXPECT_EQ (1, each.messages->removals (message));
+        const auto ready = rt::decode_instance_spot_authority_payload (each.authority ().payload);
+        ASSERT_TRUE (ready);
+        EXPECT_FALSE (ready->activation_recovery);
+        if (removal) {
+            EXPECT_TRUE (removal->holding ()) << "The recovery waited for the removal";
+            removal->release ();
+            EXPECT_TRUE (each.eventually ([&] { return each.messages->references ().empty (); }));
+        }
+    }
+}
+
+// A record may still name the message of an activation that failed, so it stays with the record.
+TEST_F (FirstMessageStoreAnswer, AnUnknownReleaseOfAFailedActivationKeepsItsMessage)
+{
+    for (const bool applies : {false, true}) {
+        SCOPED_TRACE (applies);
+        first_message_world_t each{true};
+        const auto host = each.start ("host");
+        host->refusal = fw::framework_error_kind_t::not_found;
+        each.opaque->loses = &interrupted_location_store_t::releases;
+        each.opaque->losses = 1;
+        each.opaque->applies = applies;
+        each.opaque->stays_offline = true;
+        EXPECT_TRUE (host->ask ().has_value ());
+        each.opaque->offline = false;
+        EXPECT_EQ (0, each.opaque->losses);
+        EXPECT_EQ (applies, each.opaque->applied);
+        EXPECT_EQ (applies, each.missing ());
+        const auto kept = each.messages->references ();
+        ASSERT_EQ (1u, kept.size ());
+        EXPECT_EQ (0, each.messages->removals (*kept.begin ()));
+        if (applies)
+            continue;
+        const auto ready = rt::decode_instance_spot_authority_payload (each.authority ().payload);
+        ASSERT_TRUE (ready && ready->activation_recovery);
+        EXPECT_EQ (*kept.begin (), ready->activation_recovery->reference);
+    }
 }
 
 TEST_F (FirstMessageStoreAnswer, AnUnknownReleaseKeepsTheOldMessage)

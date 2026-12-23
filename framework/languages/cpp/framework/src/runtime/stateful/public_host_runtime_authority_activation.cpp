@@ -755,9 +755,9 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                  std::decay_t<decltype (recovery_root)> recovery_root)
             {
                 co_await activation_terminal->finish (false);
-                (void) co_await release_authority_async (store, authority_key,
-                                                         ready_snapshot.store_version, {});
-                instance_relocations->remove (recovery_root.reference);
+                if (co_await release_authority_async (store, authority_key,
+                                                      ready_snapshot.store_version, {}))
+                    (void) instance_relocations->start_removal (recovery_root.reference);
             }
         };
         const auto release_failed_activation = [&] () -> task_t<void> {
