@@ -577,6 +577,10 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
             .result ()
             .value ();
         ASSERT_TRUE (gate);
+        const auto next_queue =
+          next->ensure_spot_serial_executor ()->actor_executor ("player:early")->queue ();
+        EXPECT_EQ (!during_confirmation, gate == next_queue);
+        EXPECT_TRUE (gate->execution_ready_at ());
         scheduler->run_all ();
         advance (5s);
         lease_access::communication_failure (runtime);
@@ -603,6 +607,11 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
                 .result ()
                 .value ();
             ASSERT_TRUE (gate);
+            // The Actor runs in the queue of its new Spot, as an object from before the outage.
+            EXPECT_EQ (serial_execution_queue_t::execution_status_t::allowed,
+                       gate->execution_status ());
+            ASSERT_TRUE (gate->execution_ready_since ());
+            EXPECT_LT (*gate->execution_ready_since (), episode->observed_at);
             provider.authority_release.complete (result_t<void>::success ());
             memory.authority_release.complete (result_t<void>::success ());
             ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));

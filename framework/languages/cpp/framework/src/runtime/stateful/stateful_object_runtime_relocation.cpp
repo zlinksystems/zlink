@@ -101,10 +101,12 @@ stateful_object_runtime_t::try_seal_relocation_aggregate (
         }
         // The prepared attempt reserves the participants; ingress keeps entering the
         // source FIFOs until the actual execution owner binds it.
+        auto &restore_ready = _relocation_seals.at (plan.token).restore_ready;
         for (const auto &key : plan.keys) {
             auto &object = _objects.find (key)->second;
+            restore_ready.emplace_back ();
             if (auto gate = object.execution_gate.lock ())
-                gate->invalidate_execution_ready ();
+                restore_ready.back () = gate->invalidate_execution_ready ();
             object.barrier_generation = plan.token;
         }
         plan.capture = _relocation_state_capture;
@@ -366,6 +368,7 @@ stateful_object_runtime_t::abort_relocation_before_cutover (std::uint64_t token)
                 || !same_exact_ref (object->second.reference, seal->second.sources[index]))
                 return stateful_error_t::conflict;
         }
+        bool lost = false;
         for (std::size_t index = 0; index != seal->second.keys.size (); ++index) {
             auto &record = _objects.find (seal->second.keys[index])->second;
             if (index < seal->second.frozen.size ()) {
@@ -382,7 +385,12 @@ stateful_object_runtime_t::abort_relocation_before_cutover (std::uint64_t token)
             }
             move_held_application_locked (record);
             record.barrier_generation = 0;
+            // The source stays here. Judge it before finish hands back the work it held.
+            if (index < seal->second.restore_ready.size ())
+                lost |= settle_ready_on_lane (record, seal->second.restore_ready[index]);
         }
+        if (lost && _discard_lost)
+            _discard_lost ();
         seal->second.binding->bound.store (false, std::memory_order_release);
         finish = std::move (seal->second.binding->finish);
         _relocation_seals.erase (seal);

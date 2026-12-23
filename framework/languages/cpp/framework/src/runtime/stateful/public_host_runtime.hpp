@@ -687,7 +687,9 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::function<task_t<runtime::serial_execution_queue_t::ready_confirmation_t> (
         stateful::object_ref_t)> observer,
       std::function<result_t<location_owner_token_t> (const runtime::serial_execution_queue_t &)>
-        bound_owner = {});
+        bound_owner = {},
+      std::function<bool (const location_owner_token_t &)> owner_replaced = {},
+      std::function<void ()> discard_lost = {});
     task_t<std::function<task_t<void> (std::optional<authority_snapshot_t>)>>
     prepare_store_ready (stateful::object_ref_t object);
     task_t<stateful::stateful_error_t>

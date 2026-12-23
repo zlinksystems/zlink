@@ -323,6 +323,20 @@ TEST (ZLinkFrameworkLocationRuntime, LifecycleTransitionReplacesAndRestoresConfi
     gate->invalidate_execution_ready ();
     restore ();
     EXPECT_FALSE (gate->execution_ready_at ());
+
+    // A confirmation by the transition itself keeps the time when the object became Ready. It also
+    // settles the recovery confirmation that the transition replaced.
+    gate->confirm_execution_ready (at + 2s);
+    EXPECT_EQ (at, gate->execution_ready_since ());
+    EXPECT_EQ (at, gate->execution_ready_at ());
+    EXPECT_EQ (at, gate->confirmed_execution_ready_at ());
+
+    // A new object starts with its own time.
+    gate->invalidate_execution_ready ();
+    gate->forget_execution_ready ();
+    gate->confirm_execution_ready (at + 3s);
+    EXPECT_EQ (at + 3s, gate->execution_ready_since ());
+    EXPECT_EQ (at + 3s, gate->execution_ready_at ());
     gate->cancel_pending ();
     scheduler.run_all ();
 }
@@ -472,14 +486,15 @@ TEST (ZLinkFrameworkLocationRuntime, PreservedRegistryDoesNotParticipateInNormal
         ++enumerations;
         return stateful::stateful_object_runtime_t::recover_location_execution (
           object_owner,
-          [&] (authority_key_t, authority_snapshot_t snapshot,
-               location_runtime_t::execution_record_t) {
-              ++validations;
-              EXPECT_TRUE (snapshot.store_version.starts_with ("confirmed-"));
-              return task_t<serial_execution_queue_t::execution_operation_t> (
-                result_t<serial_execution_queue_t::execution_operation_t>::success (
-                  {serial_execution_queue_t::execution_status_t::allowed, at + 2s}));
-          },
+          {{},
+           [&] (authority_key_t, authority_snapshot_t snapshot,
+                location_runtime_t::execution_record_t) {
+               ++validations;
+               EXPECT_TRUE (snapshot.store_version.starts_with ("confirmed-"));
+               return task_t<serial_execution_queue_t::execution_operation_t> (
+                 result_t<serial_execution_queue_t::execution_operation_t>::success (
+                   {serial_execution_queue_t::execution_status_t::allowed, at + 2s}));
+           }},
           at + 1s);
     };
     recover ().result ().value ();

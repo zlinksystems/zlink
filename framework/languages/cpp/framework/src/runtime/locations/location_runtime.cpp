@@ -126,14 +126,16 @@ task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_att
             for (const auto &observer : *runtime->_execution_discard_requests)
                 if (observer.recover)
                     recoveries->push_back (observer.recover (
-                      [runtime, lane = runtime->_lane, episode, now = runtime->_lease_now, token,
-                       publication, timeout = runtime->_options.owner_lease_renew_timeout] (
-                        authority_key_t key, authority_snapshot_t fence,
-                        execution_record_t record) {
-                          return recover_execution (runtime, lane, episode, now, std::move (key),
-                                                    std::move (fence), std::move (record), token,
-                                                    publication, timeout);
-                      },
+                      execution_recovery_t{
+                        token,
+                        [runtime, lane = runtime->_lane, episode, now = runtime->_lease_now, token,
+                         publication, timeout = runtime->_options.owner_lease_renew_timeout] (
+                          authority_key_t key, authority_snapshot_t fence,
+                          execution_record_t record) {
+                            return recover_execution (runtime, lane, episode, now, std::move (key),
+                                                      std::move (fence), std::move (record), token,
+                                                      publication, timeout);
+                        }},
                       episode->observed_at));
                 else if (publication)
                     recoveries->push_back (task_t<void> (result_t<void>::failure (
@@ -366,24 +368,35 @@ location_runtime_t::heartbeat_renew_once_async (std::weak_ptr<heartbeat_attempt_
                                   : reclaim_after + runtime->_options.owner_lease_fencing_margin;
                           }
                           const auto *found = std::get_if<owner_lease_found_t> (&*exact);
-                          return (*runtime->_lease_now) () >= reclaim_after
-                                 && (!found || found->lease_expires_at <= found->store_now);
+                          const bool reclaims =
+                            (*runtime->_lease_now) () >= reclaim_after
+                            && (!found || found->lease_expires_at <= found->store_now);
+                          if (reclaims)
+                              runtime->clear_owner_lease_on_lane ();
+                          return reclaims;
                       });
                     if (!expired)
                         co_return outcome;
-                } else {
-                    const auto observers = co_await lease_lane (
-                      attempt, [runtime] { return *runtime->_execution_discard_requests; });
-                    // Discard registers authority cleanup on the lease lane.
-                    // Invoke it after leaving that lane, including inline completions.
-                    std::vector<task_t<void>> discards;
-                    for (const auto &observer : observers)
-                        discards.push_back (observer.discard ([] (const auto &) {
-                            return serial_execution_queue_t::execution_status_t::ownership_lost;
-                        }));
-                    for (auto &discard : discards)
-                        co_await discard;
                 }
+                // The host gave up its token above, and every record of its objects names it.
+                const auto [observers, episode] = co_await lease_lane (attempt, [runtime] {
+                    auto episode = std::atomic_load_explicit (runtime->_owner_lease.get (),
+                                                              std::memory_order_acquire)
+                                     ->outage;
+                    if (episode && episode->discarded.load (std::memory_order_acquire))
+                        episode.reset ();
+                    return std::pair{*runtime->_execution_discard_requests, std::move (episode)};
+                });
+                // Discard registers authority cleanup on the lease lane.
+                // Invoke it after leaving that lane, including inline completions.
+                std::vector<task_t<void>> discards;
+                for (const auto &observer : observers)
+                    discards.push_back (observer.discard (
+                      [episode = episode] (const serial_execution_queue_t &queue) {
+                          return ended_owner_admission (episode, queue);
+                      }));
+                for (auto &discard : discards)
+                    co_await discard;
             } else {
                 co_await heartbeat_communication_failure (attempt);
                 auto exact = co_await heartbeat_confirm (attempt, failure, owner_token);
@@ -950,6 +963,16 @@ location_runtime_t::retained_execution_admission (
              : status_t::allowed;
 }
 
+serial_execution_queue_t::execution_status_t
+location_runtime_t::ended_owner_admission (const std::shared_ptr<store_outage_t> &episode,
+                                           const serial_execution_queue_t &queue) noexcept
+{
+    return !queue.execution_ready_at ()
+               || retention_eligible (episode, queue.execution_ready_since ())
+             ? serial_execution_queue_t::execution_status_t::allowed
+             : serial_execution_queue_t::execution_status_t::ownership_lost;
+}
+
 std::chrono::steady_clock::time_point
 location_runtime_t::retention_cutoff (const successful_lease_t &lease) const noexcept
 {
@@ -1089,9 +1112,11 @@ bool location_runtime_t::observe_successful_lease_on_lane (
         episode->observe_admission (lease.admission_deadline, at);
         discarded = episode->latch (at);
         if (episode->owner->stop.load (std::memory_order_acquire) || episode != requested_outage
-            || started_at < episode->observed_at || !lease.token
-            || lease.token->owner_id != token.owner_id
-            || (renewal && lease.token->lease_generation != token.lease_generation)
+            || started_at < episode->observed_at
+            || (lease.token && lease.token->owner_id != token.owner_id)
+            // A claim follows the token that the host gave up; a renewal needs the held one.
+            || (renewal
+                && (!lease.token || lease.token->lease_generation != token.lease_generation))
             || episode->token.owner_id != token.owner_id
             || (!renewal && episode->token.lease_generation == token.lease_generation))
             return false;

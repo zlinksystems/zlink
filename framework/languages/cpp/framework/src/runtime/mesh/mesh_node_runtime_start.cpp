@@ -255,7 +255,12 @@ task_t<void> mesh_node_runtime_t::start (
                       {}));
               return spot_node_runtime_t (state).prepare_store_ready (std::move (object));
           },
-          spot_state->location_lifecycle->execution_runtime ().bound_execution_owner ());
+          spot_state->location_lifecycle->execution_runtime ().bound_execution_owner (),
+          spot_state->location_lifecycle->execution_runtime ().owner_replaced (),
+          [weak = std::weak_ptr (spot_state)] {
+              if (const auto state = weak.lock ())
+                  spot_node_runtime_t (state).discard_lost_executions ();
+          });
     }
     if (_delay_owner)
         node->set_delay_owner (*_delay_owner);

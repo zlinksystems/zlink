@@ -467,6 +467,8 @@ TEST_P (StoreOutageRetention, NormallyExpiredOwnerRepublishesBeforeAdmission)
     auto fresh = std::make_shared<serial_execution_queue_t> (scheduler);
     actor->set_execution_policy (runtime.execution_policy ());
     fresh->set_execution_policy (runtime.execution_policy ());
+    // Only an object that became Ready under the old token is discarded with it.
+    actor->confirm_execution_ready (clock_now.load ());
     runtime
       .on_execution_discard ([actor] (auto policy) { actor->cancel_pending (policy (*actor)); })
       .result ()

@@ -729,6 +729,45 @@ spot_node_runtime_t::prepare_store_ready (runtime::stateful::object_ref_t object
     co_return target.first->ready_confirmation ();
 }
 
+task_t<void>
+spot_node_runtime_t::move_actor_execution (actor_ref_t actor,
+                                           std::shared_ptr<spot_context_state_t> source,
+                                           std::shared_ptr<spot_context_state_t> target,
+                                           bool location_confirmed)
+{
+    struct move_t
+    {
+        std::shared_ptr<runtime::host::mesh_node_t> native;
+        std::shared_ptr<runtime::serial_execution_queue_t> source;
+        std::shared_ptr<runtime::serial_execution_queue_t> target;
+        std::optional<std::chrono::steady_clock::time_point> confirmed_at;
+    };
+    const auto state = _state;
+    auto move = co_await state->lane.run_task ([&] {
+        move_t result;
+        if (!state->location_lifecycle || !source->spot_serial_executor)
+            return result;
+        const auto key = actor_key (actor);
+        const auto current = source->spot_serial_executor->find_actor_executor (key);
+        const auto next = target->ensure_spot_serial_executor ();
+        if (!current || !next)
+            return result;
+        result.native = state->native_node.lock ();
+        result.source = current->queue ();
+        result.target = next->actor_executor (key)->queue ();
+        if (location_confirmed)
+            result.confirmed_at =
+              state->location_lifecycle->execution_runtime ().execution_clock () ();
+        return result;
+    });
+    if (!move.native || move.source == move.target)
+        co_return;
+    co_await move.native->objects ().move_execution_gate (
+      {runtime::stateful::object_kind_t::actor, std::string (actor.actor_id ().value ()),
+       actor.object_generation (), 0, target->mesh_name, std::string (target->node_rid.value ())},
+      std::move (move.source), std::move (move.target), move.confirmed_at);
+}
+
 std::shared_ptr<runtime::serial_execution_queue_t>
 spot_node_runtime_t::execution_queue_on_lane (const runtime::stateful::object_ref_t &object)
 {
@@ -786,13 +825,22 @@ void spot_node_runtime_t::bind_location_lifecycle (runtime::location_lifecycle_t
       .get ();
 }
 
-task_t<void> spot_node_runtime_t::discard_lost_executions ()
+void spot_node_runtime_t::discard_lost_executions ()
 {
-    return request_location_execution_discard ([] (const auto &queue) {
-        using status_t = runtime::serial_execution_queue_t::execution_status_t;
-        return queue.execution_status () == status_t::ownership_lost ? status_t::ownership_lost
-                                                                     : status_t::allowed;
+    const auto state = _state;
+    // Callers run on an object or node lane, which the discard enters itself.
+    const auto submitted = state->worker_executor->try_submit_internal ([state] {
+        spot_node_runtime_t (state).request_location_execution_discard ([] (const auto &queue) {
+            using status_t = runtime::serial_execution_queue_t::execution_status_t;
+            return queue.execution_status () == status_t::ownership_lost ? status_t::ownership_lost
+                                                                         : status_t::allowed;
+        });
     });
+    if (!submitted)
+        report_spot_close_diagnostic (
+          state, {}, "location_discard_rejected",
+          std::make_exception_ptr (detail::make_framework_origin_exception (
+            framework_error_kind_t::shutting_down, "Local discard executor is closed")));
 }
 
 void spot_node_runtime_t::observe_location_authority (authority_key_t key,
@@ -824,16 +872,8 @@ void spot_node_runtime_t::observe_location_authority (authority_key_t key,
                                               result.exception ());
                 return;
             }
-            if (result.value ()) {
-                const auto submitted = state->worker_executor->try_submit_internal (
-                  [state] { spot_node_runtime_t (state).discard_lost_executions (); });
-                if (!submitted)
-                    report_spot_close_diagnostic (
-                      state, {}, "location_discard_rejected",
-                      std::make_exception_ptr (detail::make_framework_origin_exception (
-                        framework_error_kind_t::shutting_down,
-                        "Local discard executor is closed")));
-            }
+            if (result.value ())
+                spot_node_runtime_t (state).discard_lost_executions ();
         });
     });
 }

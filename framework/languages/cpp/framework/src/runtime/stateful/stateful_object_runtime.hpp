@@ -2,6 +2,7 @@
 #pragma once
 
 #include "runtime/execution/state_lane.hpp"
+#include "runtime/locations/execution_recovery.hpp"
 #include "runtime/locations/location_repository.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/stateful/object_ref.hpp"
@@ -374,6 +375,15 @@ class stateful_object_runtime_t
                                                relocation_state_abort_t abort);
     void configure_relocation_cut (relocation_source_cut_t cut);
 
+    // owner_replaced tells whether a record names an owner token that the host no longer holds.
+    // discard_lost cleans up the local objects whose queue lost its ownership.
+    void
+    configure_location_owner (std::function<bool (const location_owner_token_t &)> owner_replaced,
+                              std::function<void ()> discard_lost);
+    // Ends a transition that withdrew the Ready proof of an object that stays on this host.
+    // prove gives the proof back. An object whose record names a replaced owner token is
+    // discarded instead (Location runtime §5.1).
+    task_t<void> settle_location_ready (object_ref_t object, std::function<void ()> prove);
     task_t<void>
     confirm_location_ready (object_ref_t object,
                             std::optional<authority_snapshot_t> snapshot,
@@ -386,19 +396,22 @@ class stateful_object_runtime_t
     task_t<std::vector<std::pair<authority_key_t, authority_snapshot_t>>>
     discard_location_execution (runtime::serial_execution_queue_t::execution_admission_t lost,
                                 isolated_authorities_t isolated = {});
-    static task_t<void> recover_location_execution (
-      std::shared_ptr<stateful_object_runtime_t> self,
-      std::function<task_t<runtime::serial_execution_queue_t::execution_operation_t> (
-        authority_key_t,
-        authority_snapshot_t,
-        std::function<task_t<std::optional<authority_snapshot_t>> (
-          std::string, std::optional<authority_snapshot_t>)>)> recover,
-      std::chrono::steady_clock::time_point observed_at);
+    static task_t<void>
+    recover_location_execution (std::shared_ptr<stateful_object_runtime_t> self,
+                                runtime::execution_recovery_t recovery,
+                                std::chrono::steady_clock::time_point observed_at);
     task_t<std::shared_ptr<runtime::serial_execution_queue_t>>
     execution_gate (object_ref_t object) const;
     task_t<bool> fence_location_authority (object_ref_t observed, bool owner_matches);
     task_t<void> bind_execution_gate (object_ref_t object,
                                       std::weak_ptr<runtime::serial_execution_queue_t> gate);
+    // An Actor that changed its local Spot continues in the target queue with its Ready proof.
+    // confirmed_at is set when this host has confirmed the Actor's Location record in the target.
+    task_t<void>
+    move_execution_gate (object_ref_t object,
+                         std::shared_ptr<runtime::serial_execution_queue_t> source,
+                         std::shared_ptr<runtime::serial_execution_queue_t> target,
+                         std::optional<std::chrono::steady_clock::time_point> confirmed_at);
 
     void replace_placement_candidates (std::vector<placement_candidate_t> candidates);
     create_result_t begin_create (const create_request_t &request);
@@ -649,6 +662,7 @@ class stateful_object_runtime_t
     {
         membership_token_t token;
         std::string previous_membership;
+        std::function<void ()> restore_ready;
     };
 
     struct relocation_seal_state_t
@@ -662,7 +676,12 @@ class stateful_object_runtime_t
         std::vector<std::vector<turn_record_t>> boundary_application;
         std::function<void (const object_ref_t &, const turn_record_t &)> deliver;
         protocol::request_source_fence_t source_fence;
+        // Give back the Ready proofs that this attempt withdrew, in the order of keys.
+        std::vector<std::function<void ()>> restore_ready;
     };
+
+    // Returns whether the object lost its ownership and still needs its local cleanup.
+    bool settle_ready_on_lane (const object_record_t &object, const std::function<void ()> &prove);
 
     std::optional<retained_relocation_source_t>
     retained_relocation_source_on_lane (const object_record_t &object) const;
@@ -780,6 +799,8 @@ class stateful_object_runtime_t
     relocation_state_commit_t _relocation_state_commit;
     relocation_state_abort_t _relocation_state_abort;
     relocation_source_cut_t _relocation_cut;
+    std::function<bool (const location_owner_token_t &)> _owner_replaced;
+    std::function<void ()> _discard_lost;
     // Protects the object set after preceding Join claims have terminalized.
     bool _maintenance_inventory_active = false;
     std::uint64_t _next_attempt = 1;

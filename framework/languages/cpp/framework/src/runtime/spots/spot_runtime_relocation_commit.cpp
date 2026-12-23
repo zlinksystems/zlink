@@ -172,6 +172,9 @@ bool spot_node_runtime_t::commit_relocation_materialization (
         return false;
     if (!owner_fences.empty () && !authority_store)
         return false;
+    // The record each Spot was committed with; recovery confirms the Spot against it.
+    std::map<std::string, std::pair<runtime::stateful::object_ref_t, authority_snapshot_t>>
+      spot_records;
     for (const auto &[key, target] : owner_fences) {
         const auto authority = authority_store->read (target.kind, target.key);
         if (!authority || authority->target.kind != target.kind
@@ -221,6 +224,8 @@ bool spot_node_runtime_t::commit_relocation_materialization (
             .get ();
         if (!updated)
             return false;
+        if (target.kind != runtime::stateful::object_kind_t::actor && authority->ready)
+            spot_records.insert_or_assign (key, std::pair{target, *authority->ready});
     }
     for (const auto &state : ready) {
         if (const auto preparation = state->spot_serial_executor->preparation_lifecycle ()) {
@@ -237,24 +242,47 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                                               "on_initialize_failed", initialized.exception ());
             state->complete_preparation (true);
         }
-        _state->lane
-          .run ([this, state] {
-              state->relocation_boundary_active = false;
-              if (_state->location_lifecycle) {
-                  const runtime::stateful::object_ref_t object{
-                    state->is_instance_spot () ? runtime::stateful::object_kind_t::instance_spot
-                                               : runtime::stateful::object_kind_t::user_spot,
-                    std::string (state->spot_id),
-                    state->object_generation,
-                    state->authority_owner_generation,
-                    state->mesh_name,
-                    std::string (state->node_rid.value ())};
-                  if (auto gate = execution_queue_on_lane (object))
-                      gate->confirm_execution_ready (
-                        _state->location_lifecycle->execution_runtime ().execution_clock () ());
-              }
-          })
-          .get ();
+        struct ready_gate_t
+        {
+            std::shared_ptr<runtime::serial_execution_queue_t> queue;
+            std::shared_ptr<runtime::host::mesh_node_t> native;
+            std::chrono::steady_clock::time_point at;
+        };
+        const auto gate =
+          _state->lane
+            .run ([this, state] {
+                ready_gate_t result;
+                state->relocation_boundary_active = false;
+                if (_state->location_lifecycle) {
+                    const runtime::stateful::object_ref_t object{
+                      state->is_instance_spot () ? runtime::stateful::object_kind_t::instance_spot
+                                                 : runtime::stateful::object_kind_t::user_spot,
+                      std::string (state->spot_id),
+                      state->object_generation,
+                      state->authority_owner_generation,
+                      state->mesh_name,
+                      std::string (state->node_rid.value ())};
+                    result.queue = execution_queue_on_lane (object);
+                    result.native = _state->native_node.lock ();
+                    result.at =
+                      _state->location_lifecycle->execution_runtime ().execution_clock () ();
+                }
+                return result;
+            })
+            .get ();
+        if (const auto record = spot_records.find (std::string (state->spot_id));
+            gate.queue && gate.native && record != spot_records.end ()) {
+            const auto &[target, snapshot] = record->second;
+            auto &objects = gate.native->objects ();
+            objects.bind_execution_gate (target, gate.queue).result ().value ();
+            objects
+              .confirm_location_ready (target, snapshot, gate.queue->ready_confirmation (), gate.at)
+              .result ()
+              .value ();
+        }
+        // A Spot without an object record still becomes Ready; a confirmed one stays as it is.
+        if (gate.queue)
+            gate.queue->confirm_execution_ready (gate.at);
         state->complete_relocation_ready (spot_relocation_ready_outcome_t::relocated);
     }
     if (before_actor_join_completion)

@@ -374,8 +374,10 @@ task_t<bool> spot_node_runtime_t::materialize_actor_relocation_state (
                       && current_fence->second.owner_lease_generation != 0));
             if (!current_is_newer_same_target)
                 _state->actor_authority_fences.insert_or_assign (key, staged_fence);
+            // The queue can remain from an earlier stay of this Actor in the Spot.
             if (const auto coordinator = context->ensure_spot_serial_executor ())
-                (void) coordinator->ensure_actor_queue (key);
+                if (const auto actor_executor = coordinator->actor_executor (key))
+                    actor_executor->queue ()->forget_execution_ready ();
             update_registry = _state->update_actor_registry_ref;
             return true;
         })

@@ -378,15 +378,21 @@ task_t<result_t<bool>> spot_node_runtime_t::destroy_actor (actor_ref_t actor,
             closed = co_await runtime::await_result (
               selection.close_authority (actor, std::move (expected_store_version)));
         if (!closed) {
-            const bool discarded = co_await state->lane.run_task ([&] {
+            const auto native = co_await state->lane.run_task ([&] {
                 erase_actor_destroy_unlocked (*state, key, operation);
-                selection.restore_ready ();
-                return selection.mailbox->queue ()->execution_status ()
-                       == runtime::serial_execution_queue_t::execution_status_t::ownership_lost;
+                return state->native_node.lock ();
             });
-            // An outage that ended in the meantime discarded every object but this one.
-            if (discarded)
-                spot_node_runtime_t (state).discard_lost_executions ();
+            if (native)
+                co_await native->objects ().settle_location_ready (
+                  runtime::stateful::object_ref_t{runtime::stateful::object_kind_t::actor,
+                                                  std::string (actor.actor_id ().value ()),
+                                                  actor.object_generation (),
+                                                  0,
+                                                  {},
+                                                  {}},
+                  selection.restore_ready);
+            else
+                selection.restore_ready ();
             const auto failure =
               detail::propagate_failure<bool> (closed, "Actor Closing CAS failed");
             operation->accepted.complete (failure);
@@ -742,6 +748,9 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
                 return node->update_actor_registry_ref;
             })
             .get ();
+        // This Leave has not confirmed the Location record, so it only carries the proof over.
+        co_await detail::spot_node_runtime_t (node).move_actor_execution (
+          location_plan.committed, plan.source_state, plan.entry_state, false);
         actor_context._state->sync ([&] { *actor_context._actor_ref = location_plan.committed; });
         if (update_actor_ref)
             update_actor_ref (actor, location_plan.committed);

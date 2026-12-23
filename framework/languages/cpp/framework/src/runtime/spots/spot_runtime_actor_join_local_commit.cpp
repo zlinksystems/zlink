@@ -218,7 +218,8 @@ spot_node_runtime_t::commit_accepted_actor_join (
      * roll authority back to the previous owner.
      */
     auto services = _state->lane.run ([&] { return _state->root_services; }).get ();
-    if (services && _state->location_lifecycle) {
+    const bool location_confirmed = services && _state->location_lifecycle;
+    if (location_confirmed) {
         auto &repository = services->get_required<location_repository_t> ();
         const auto authority_key = runtime::actor_authority_key (committed.actor_id ().value ());
         auto current = co_await repository.read_authority (authority_key);
@@ -352,6 +353,9 @@ spot_node_runtime_t::commit_accepted_actor_join (
         throw framework_exception_t (framework_error_kind_t::not_found,
                                      "target spot is not registered");
     }
+    if (plan.previous_context)
+        co_await move_actor_execution (committed, plan.previous_context->_state, context._state,
+                                       location_confirmed);
     if (update_actor_registry_ref) {
         const auto updated = update_actor_registry_ref (committed);
         if (!updated) {

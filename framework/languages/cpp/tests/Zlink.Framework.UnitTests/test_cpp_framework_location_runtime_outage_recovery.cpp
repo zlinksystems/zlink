@@ -399,7 +399,14 @@ TEST_P (StoreOutageRetention, ReviewMembershipCasDoesNotAcceptSupersedingFence)
 
 using execution_status_t = serial_execution_queue_t::execution_status_t;
 
-// Publishes a node that can host the Actors and User Spots of these cases.
+const char *recovery_type (placement_object_kind_t kind)
+{
+    return kind == placement_object_kind_t::actor       ? "player"
+           : kind == placement_object_kind_t::user_spot ? "room"
+                                                        : "quest";
+}
+
+// Publishes a node that can host the objects of these cases.
 mesh_node_descriptor_t publish_recovery_node (location_repository_t &store,
                                               const std::string &id,
                                               const location_owner_token_t &token)
@@ -417,11 +424,14 @@ mesh_node_descriptor_t publish_recovery_node (location_repository_t &store,
     descriptor.state = framework_runtime_state_t::serving;
     descriptor.object_capabilities = {
       {placement_object_kind_t::actor, "player", maintenance_policy_kind_t::snapshot, true, 0},
-      {placement_object_kind_t::user_spot, "room", maintenance_policy_kind_t::snapshot, true, 10}};
+      {placement_object_kind_t::user_spot, "room", maintenance_policy_kind_t::snapshot, true, 10},
+      {placement_object_kind_t::instance_spot, "quest", maintenance_policy_kind_t::snapshot, true,
+       10}};
     descriptor.capacity.actors.limit = 10;
     descriptor.capacity.spots.limit = 10;
-    descriptor.capacity.spot_types.push_back (
-      {placement_object_kind_t::user_spot, "room", {0, 0, 10}});
+    for (const auto kind :
+         {placement_object_kind_t::user_spot, placement_object_kind_t::instance_spot})
+        descriptor.capacity.spot_types.push_back ({kind, recovery_type (kind), {0, 0, 10}});
     EXPECT_EQ (location_write_status_t::stored,
                store.update_mesh_node (descriptor, location_write_intent_t::new_claim)
                  .result ()
@@ -437,8 +447,8 @@ object_creation_target_t recovery_target (const mesh_node_descriptor_t &descript
             descriptor.lifecycle_generation, token};
 }
 
-// One Ready Actor or User Spot with its Store record, object record and execution queue. An Actor
-// is in the Entry Spot, or in the given User Spot on the same node.
+// One Ready object with its Store record, object record and execution queue. It is on the node of
+// the given User Spot, and an Actor is then its member. Without one it is on its own node.
 struct recovery_object_t
 {
     recovery_object_t (location_repository_t &store,
@@ -454,7 +464,7 @@ struct recovery_object_t
                                                     : spot_authority_key (this->id))
     {
         const bool actor = kind == placement_object_kind_t::actor;
-        const std::string type = actor ? "player" : "room";
+        const std::string type = recovery_type (kind);
         const auto token = *lease_access::snapshot (runtime)->token;
         descriptor = room ? room->descriptor : publish_recovery_node (store, this->id, token);
         object_reserve_request_t request;
@@ -490,7 +500,10 @@ struct recovery_object_t
                             : test::spot_authority_fixture (request, false)})
             .result ()
             .value ());
-        object = {actor ? stateful::object_kind_t::actor : stateful::object_kind_t::user_spot,
+        object = {actor ? stateful::object_kind_t::actor
+                  : kind == placement_object_kind_t::user_spot
+                    ? stateful::object_kind_t::user_spot
+                    : stateful::object_kind_t::instance_spot,
                   this->id,
                   reservation.fence.object_generation,
                   reservation.fence.authority_owner_generation,
@@ -501,6 +514,7 @@ struct recovery_object_t
         EXPECT_EQ (stateful::stateful_error_t::none, created.error);
         EXPECT_EQ (stateful::stateful_error_t::none, objects->commit_create (created.attempt));
         queue->set_execution_policy (runtime.execution_policy ());
+        objects->configure_location_owner (runtime.owner_replaced (), [] {});
         objects->bind_execution_gate (object, queue).result ().value ();
         objects
           ->confirm_location_ready (object, ready.ready, queue->ready_confirmation (), ready_at)
@@ -1223,6 +1237,291 @@ TEST_P (StoreOutageRetention, RecoveryKeepsObjectsOfASpotRelocationAbortedAfterP
     }
 }
 
+// Ends the held lease as a normal expiry does. The heartbeat then claims a new token.
+template <typename Clock>
+location_owner_token_t
+claim_after_expiry (location_repository_t &store, location_runtime_t &runtime, Clock &clock)
+{
+    const auto lease = lease_access::snapshot (runtime);
+    store.release_owner_lease (*lease->token).result ().value ();
+    clock.store (lease->last_successful_lease->started_at + runtime.options ().owner_lease_ttl
+                 + runtime.options ().owner_lease_fencing_margin);
+    lease_access::heartbeat (runtime, clock.load ());
+    const auto token = *lease_access::snapshot (runtime)->token;
+    EXPECT_NE (lease->token->lease_generation, token.lease_generation);
+    return token;
+}
+
+TEST_P (StoreOutageRetention, NewOwnerTokenDiscardsObjectsThatBecameReadyDuringTheOutage)
+{
+    options.store_outage_retention = true;
+    for (const auto kind : {placement_object_kind_t::actor, placement_object_kind_t::user_spot,
+                            placement_object_kind_t::instance_spot}) {
+        SCOPED_TRACE (recovery_type (kind));
+        const std::string id = std::string ("late-") + recovery_type (kind);
+        location_runtime_t runtime (store (), options, id);
+        lease_access::clock (runtime, [&] { return clock_now.load (); });
+        claim (runtime);
+        recovery_object_t kept (store (), runtime, id + "-kept", clock_now.load (),
+                                placement_object_kind_t::user_spot);
+        advance (5s);
+        lease_access::communication_failure (runtime);
+        const auto episode = lease_access::snapshot (runtime)->outage;
+        advance (1s);
+        recovery_object_t late (store (), runtime, id, clock_now.load (), kind, &kept);
+        const auto old_lease = late.stored ().owner.lease_generation;
+        EXPECT_EQ ("accepted", late.request ());
+
+        const auto token = claim_after_expiry (store (), runtime, clock_now);
+        // The discard is finished before the new token opens the host.
+        EXPECT_EQ (execution_status_t::ownership_lost, late.status ());
+        ASSERT_TRUE (kept.confirmation_settled ());
+        ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+        EXPECT_TRUE (runtime.owner_lease_usable ());
+        EXPECT_EQ ("accepted", kept.request ());
+        EXPECT_EQ (token.lease_generation, kept.stored ().owner.lease_generation);
+        EXPECT_EQ (execution_status_t::ownership_lost, late.status ());
+        EXPECT_EQ (old_lease, late.stored ().owner.lease_generation);
+    }
+}
+
+// A Join withdraws the Ready proof and proves the Actor Ready again with its own write.
+static void join_with_own_write (recovery_object_t &actor, monotonic_time at)
+{
+    actor.queue->invalidate_execution_ready ();
+    const auto joined =
+      actor.write (authority_put_t{encode_actor_authority_payload (actor.payload)});
+    actor.objects
+      ->confirm_location_ready (actor.object, joined, actor.queue->ready_confirmation (), at)
+      .result ()
+      .value ();
+}
+
+TEST_P (StoreOutageRetention, NewOwnerTokenKeepsAnActorThatJoinedDuringTheOutage)
+{
+    options.store_outage_retention = true;
+    location_runtime_t runtime (store (), options, "joined-kept");
+    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    claim (runtime);
+    recovery_object_t room (store (), runtime, "joined-kept-room", clock_now.load (),
+                            placement_object_kind_t::user_spot);
+    recovery_object_t actor (store (), runtime, "joined-kept", clock_now.load (),
+                             placement_object_kind_t::actor, &room);
+    const auto ready_since = actor.queue->execution_ready_since ();
+    ASSERT_TRUE (ready_since);
+    advance (5s);
+    lease_access::communication_failure (runtime);
+    const auto episode = lease_access::snapshot (runtime)->outage;
+    advance (1s);
+    join_with_own_write (actor, clock_now.load ());
+    EXPECT_EQ (ready_since, actor.queue->execution_ready_since ());
+    move_to (*lease_access::snapshot (runtime)->admission_deadline);
+    detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+    EXPECT_EQ ("accepted", actor.request ()) << "retained execution continues until T";
+
+    const auto token = claim_after_expiry (store (), runtime, clock_now);
+    ASSERT_TRUE (room.confirmation_settled ());
+    ASSERT_TRUE (actor.confirmation_settled ());
+    ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+    for (auto *object : {&room, &actor}) {
+        EXPECT_EQ ("accepted", object->request ()) << object->id;
+        EXPECT_EQ (token.lease_generation, object->stored ().owner.lease_generation) << object->id;
+    }
+}
+
+TEST_P (StoreOutageRetention, NewOwnerTokenDiscardsAnActorCreatedAndJoinedDuringTheOutage)
+{
+    options.store_outage_retention = true;
+    location_runtime_t runtime (store (), options, "joined-late");
+    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    claim (runtime);
+    recovery_object_t room (store (), runtime, "joined-late-room", clock_now.load (),
+                            placement_object_kind_t::user_spot);
+    advance (5s);
+    lease_access::communication_failure (runtime);
+    advance (1s);
+    recovery_object_t actor (store (), runtime, "joined-late", clock_now.load (),
+                             placement_object_kind_t::actor, &room);
+    advance (1s);
+    join_with_own_write (actor, clock_now.load ());
+    EXPECT_EQ ("accepted", actor.request ());
+    move_to (*lease_access::snapshot (runtime)->admission_deadline);
+    detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+    EXPECT_EQ ("ShuttingDown", actor.request ()) << "only objects from before the outage continue";
+    claim_after_expiry (store (), runtime, clock_now);
+    ASSERT_TRUE (room.confirmation_settled ());
+    EXPECT_EQ (execution_status_t::ownership_lost, actor.status ());
+    EXPECT_EQ ("accepted", room.request ());
+}
+
+TEST_P (StoreOutageRetention, ReadyProofFollowsAnActorToItsNextSpotQueue)
+{
+    options.store_outage_retention = true;
+    for (const bool join : {false, true}) {
+        SCOPED_TRACE (join ? "Join" : "Leave");
+        const std::string id = join ? "moved-by-join" : "moved-by-leave";
+        location_runtime_t runtime (store (), options, id);
+        lease_access::clock (runtime, [&] { return clock_now.load (); });
+        claim (runtime);
+        recovery_object_t actor (store (), runtime, id, clock_now.load ());
+        const auto ready_since = actor.queue->execution_ready_since ();
+        ASSERT_TRUE (ready_since);
+        advance (5s);
+        lease_access::communication_failure (runtime);
+        const auto episode = lease_access::snapshot (runtime)->outage;
+        advance (1s);
+        auto next = std::make_shared<serial_execution_queue_t> (actor.scheduler);
+        next->set_execution_policy (runtime.execution_policy ());
+        // An earlier stay of the Actor in the Spot left this proof.
+        next->confirm_execution_ready (clock_now.load ());
+        actor.objects
+          ->move_execution_gate (actor.object, actor.queue, next,
+                                 join ? std::make_optional (clock_now.load ()) : std::nullopt)
+          .result ()
+          .value ();
+        EXPECT_EQ (next, actor.objects->execution_gate (actor.object).result ().value ());
+        EXPECT_EQ (ready_since, next->execution_ready_since ());
+        EXPECT_FALSE (actor.queue->execution_ready_at ());
+
+        move_to (*lease_access::snapshot (runtime)->admission_deadline);
+        detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+        EXPECT_EQ (execution_status_t::allowed, next->execution_status ());
+        const auto token = claim_after_expiry (store (), runtime, clock_now);
+        ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+        EXPECT_EQ (execution_status_t::allowed, next->execution_status ());
+        EXPECT_EQ (token.lease_generation, actor.stored ().owner.lease_generation);
+        next->cancel_pending ();
+        actor.scheduler.run_all ();
+    }
+}
+
+TEST_P (StoreOutageRetention, NewActorDoesNotInheritTheReadyProofLeftInItsQueue)
+{
+    options.store_outage_retention = true;
+    location_runtime_t runtime (store (), options, "reused-queue");
+    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    claim (runtime);
+    recovery_object_t earlier (store (), runtime, "reused-queue", clock_now.load ());
+    for (const bool withdrawn : {false, true}) {
+        SCOPED_TRACE (::testing::Message () << "withdrawn=" << withdrawn);
+        advance (1s);
+        if (withdrawn)
+            earlier.queue->invalidate_execution_ready ();
+        auto object = earlier.object;
+        object.key += withdrawn ? "-second" : "-first";
+        const auto created =
+          earlier.objects->begin_reserved_object_async (object, "player", {}).result ().value ();
+        ASSERT_EQ (stateful::stateful_error_t::none, created.error);
+        earlier.objects->bind_execution_gate (object, earlier.queue).result ().value ();
+        const auto writer = earlier.queue->ready_confirmation ();
+        ASSERT_EQ (stateful::stateful_error_t::none,
+                   earlier.objects->commit_create (created.attempt));
+        earlier.objects->confirm_location_ready (object, {}, writer, clock_now.load ())
+          .result ()
+          .value ();
+        EXPECT_EQ (clock_now.load (), earlier.queue->execution_ready_since ());
+        EXPECT_EQ (clock_now.load (), earlier.queue->execution_ready_at ());
+    }
+}
+
+TEST_P (StoreOutageRetention, NewOwnerTokenReplacesTheTokenOfAnAlreadyConfirmedObject)
+{
+    options.store_outage_retention = true;
+    location_runtime_t runtime (store (), options, "confirmed-before");
+    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    claim (runtime);
+    recovery_object_t room (store (), runtime, "confirmed-before-room", clock_now.load (),
+                            placement_object_kind_t::user_spot);
+    recovery_object_t member (store (), runtime, "confirmed-before", clock_now.load (),
+                              placement_object_kind_t::actor, &room);
+    advance (5s);
+    lease_access::communication_failure (runtime);
+    const auto episode = lease_access::snapshot (runtime)->outage;
+    // The same token confirms the Spot, while the unreadable Actor keeps the outage open.
+    memory.failed_authority = member.key.value;
+    provider.failed_authority = std::string ("authority\0actor\0", 16) + member.id;
+    advance (1s);
+    lease_access::heartbeat (runtime, clock_now.load ());
+    ASSERT_TRUE (room.confirmation_settled ());
+    ASSERT_TRUE (member.confirmation_settled ());
+    memory.failed_authority.clear ();
+    provider.failed_authority.clear ();
+    ASSERT_FALSE (room.queue->execution_unconfirmed ());
+    ASSERT_TRUE (member.queue->execution_unconfirmed ());
+    ASSERT_EQ (episode, lease_access::snapshot (runtime)->outage);
+
+    const auto token = claim_after_expiry (store (), runtime, clock_now);
+    ASSERT_TRUE (room.confirmation_settled ());
+    ASSERT_TRUE (member.confirmation_settled ());
+    ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+    for (auto *object : {&room, &member}) {
+        EXPECT_EQ ("accepted", object->request ()) << object->id;
+        EXPECT_EQ (token.lease_generation, object->stored ().owner.lease_generation) << object->id;
+    }
+}
+
+TEST_P (StoreOutageRetention, AbortedRelocationSourceStaysRetainedInTheNextOutage)
+{
+    options.store_outage_retention = true;
+    location_runtime_t runtime (store (), options, "aborted-source");
+    lease_access::clock (runtime, [&] { return clock_now.load (); });
+    claim (runtime);
+    recovery_object_t room (store (), runtime, "aborted-source", clock_now.load (),
+                            placement_object_kind_t::user_spot);
+    const auto attempt =
+      room.objects->try_seal_relocation_aggregate ({room.object}).result ().value ();
+    ASSERT_EQ (stateful::stateful_error_t::none, attempt.error);
+    EXPECT_FALSE (room.queue->execution_ready_at ());
+    ASSERT_EQ (
+      stateful::stateful_error_t::none,
+      room.objects->abort_relocation_before_cutover (attempt.seal.token).result ().value ());
+    EXPECT_TRUE (room.queue->execution_ready_at ());
+
+    advance (5s);
+    lease_access::communication_failure (runtime);
+    const auto episode = lease_access::snapshot (runtime)->outage;
+    move_to (*lease_access::snapshot (runtime)->admission_deadline);
+    detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+    EXPECT_EQ ("accepted", room.request ()) << "retained execution continues until T";
+    const auto token = claim_after_expiry (store (), runtime, clock_now);
+    ASSERT_TRUE (room.confirmation_settled ());
+    ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+    EXPECT_EQ ("accepted", room.request ());
+    EXPECT_EQ (token.lease_generation, room.stored ().owner.lease_generation);
+}
+
+TEST_P (StoreOutageRetention, NewOwnerTokenDiscardsARelocatingObjectOnlyWhenItReopens)
+{
+    options.store_outage_retention = true;
+    for (const bool outage : {false, true}) {
+        SCOPED_TRACE (::testing::Message () << "outage=" << outage);
+        const auto id = "reopened-" + std::to_string (outage);
+        location_runtime_t runtime (store (), options, id);
+        lease_access::clock (runtime, [&] { return clock_now.load (); });
+        claim (runtime);
+        recovery_object_t room (store (), runtime, id, clock_now.load (),
+                                placement_object_kind_t::user_spot);
+        int discards = 0;
+        room.objects->configure_location_owner (runtime.owner_replaced (), [&] { ++discards; });
+        const auto attempt =
+          room.objects->try_seal_relocation_aggregate ({room.object}).result ().value ();
+        ASSERT_EQ (stateful::stateful_error_t::none, attempt.error);
+        advance (5s);
+        if (outage)
+            lease_access::communication_failure (runtime);
+        claim_after_expiry (store (), runtime, clock_now);
+        // The relocation still decides who owns the object.
+        EXPECT_FALSE (room.queue->closed ());
+        EXPECT_EQ (0, discards);
+        ASSERT_EQ (
+          stateful::stateful_error_t::none,
+          room.objects->abort_relocation_before_cutover (attempt.seal.token).result ().value ());
+        EXPECT_EQ (execution_status_t::ownership_lost, room.status ());
+        EXPECT_FALSE (room.queue->execution_ready_at ());
+        EXPECT_EQ (1, discards);
+    }
+}
+
 TEST_P (StoreOutageRetention, RecoveryDoesNotConfirmAnActorWhoseOwnMoveStarted)
 {
     options.store_outage_retention = true;
@@ -1254,6 +1553,8 @@ TEST_P (StoreOutageRetention, RecoveryDoesNotConfirmAnActorWhoseOwnMoveStarted)
     EXPECT_NE (execution_status_t::ownership_lost, actor.status ());
     EXPECT_EQ (stateful::stateful_error_t::none,
                actor.objects->abort_membership_move_async (move).result ().value ());
+    // The Actor stays here, so it gets back the proof that the move withdrew.
+    EXPECT_TRUE (actor.queue->execution_ready_at ());
 }
 
 TEST_P (StoreOutageRetention, RecoveryBeforeAdmissionDeadlineKeepsAnActorThatJoinsWhileConfirming)

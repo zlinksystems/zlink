@@ -1513,7 +1513,7 @@ std::uint64_t spot_context_state_t::reserve_close_core (spot_node_builder_state_
     if (next_close_reservation == 0)
         next_close_reservation = 1;
     if (serial_queue)
-        serial_queue->invalidate_execution_ready ();
+        restore_ready = serial_queue->invalidate_execution_ready ();
     close_reservation = token;
     close_reservation_kind = kind;
     const auto found = owner.spot_contexts_by_id.find (std::string (spot_id));
@@ -1529,6 +1529,32 @@ void spot_context_state_t::clear_close_reservation_core (std::uint64_t token) no
     close_reservation = 0;
     close_reservation_kind = close_reservation_kind_t::none;
     close_registered_context = nullptr;
+    settle_location_ready_core ();
+}
+
+void spot_context_state_t::settle_location_ready_core () noexcept
+{
+    auto restore = std::exchange (restore_ready, {});
+    if (!restore || closed)
+        return;
+    try {
+        const auto native = node ? node->native_node.lock () : nullptr;
+        if (!native) {
+            restore ();
+            return;
+        }
+        native->objects ().settle_location_ready (
+          {is_instance_spot () ? runtime::stateful::object_kind_t::instance_spot
+                               : runtime::stateful::object_kind_t::user_spot,
+           std::string (spot_id), object_generation, authority_owner_generation, mesh_name,
+           std::string (node_rid.value ())},
+          std::move (restore));
+    }
+    catch (...) {
+        // Without the proof the Spot is not retained in a later outage.
+        report_spot_close_diagnostic (node, std::string (spot_id), "location_ready_not_restored",
+                                      std::current_exception ());
+    }
 }
 
 bool spot_context_state_t::idle_age_allows_close_core (const spot_node_builder_state_t &owner) const

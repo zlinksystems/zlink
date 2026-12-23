@@ -1311,12 +1311,19 @@ serial_execution_queue_t::ready_confirmation_t serial_execution_queue_t::ready_c
         std::lock_guard lock (policy->ready_mutex);
         if (policy->incarnation != incarnation)
             return;
-        auto empty = std::chrono::steady_clock::time_point::min ().time_since_epoch ().count ();
-        if (policy->ready_at.load (std::memory_order_acquire) == empty) {
-            policy->confirmed_ready_at.store (at.time_since_epoch ().count (),
-                                              std::memory_order_release);
-            policy->ready_at.store (at.time_since_epoch ().count (), std::memory_order_release);
-        }
+        if (policy->ready_at.load (std::memory_order_acquire) != execution_policy_t::unready)
+            return;
+        // §5.1 asks when the object became Ready. A transition of the same object, such as an Actor
+        // Join, does not make a new object, so its confirmation keeps the proof it withdrew.
+        const auto now = at.time_since_epoch ().count ();
+        auto proof = std::exchange (policy->withdrawn, std::nullopt)
+                       .value_or (execution_policy_t::ready_proof_t{now, now, now});
+        // This confirmation also settles the recovery confirmation that the transition replaced.
+        if (proof.ready_at == execution_policy_t::failed)
+            proof.ready_at = proof.since;
+        policy->ready_since.store (proof.since, std::memory_order_release);
+        policy->confirmed_ready_at.store (proof.confirmed_at, std::memory_order_release);
+        policy->ready_at.store (proof.ready_at, std::memory_order_release);
     };
 }
 
@@ -1337,28 +1344,84 @@ std::function<void ()> serial_execution_queue_t::invalidate_execution_ready ()
     if (status == execution_status_t::ownership_lost
         || (status == execution_status_t::stopped && !execution_unconfirmed ()))
         return [] {};
-    auto policy = entry->shared_from_this ();
     // A late confirmation cannot publish Ready into a later incarnation. The
     // writer mutex orders invalidation with confirmation without turn-path RMWs.
-    std::lock_guard lock (policy->ready_mutex);
-    const auto incarnation = std::make_shared<const unsigned char> (0);
-    const auto confirmed_at = policy->confirmed_ready_at.load (std::memory_order_acquire);
-    auto ready_at = policy->ready_at.load (std::memory_order_acquire);
-    // The withdrawn confirmation cannot finish, so a later pass confirms the object.
-    if (ready_at == execution_policy_t::verifying)
-        ready_at = execution_policy_t::failed;
-    policy->incarnation = incarnation;
-    policy->operation.reset ();
-    policy->confirmed_ready_at.store (execution_policy_t::unready, std::memory_order_release);
-    policy->ready_at.store (execution_policy_t::unready, std::memory_order_release);
-    return [policy, incarnation, confirmed_at, ready_at] {
+    std::lock_guard lock (entry->ready_mutex);
+    entry->withdraw_locked ();
+    return entry->restore_locked ();
+}
+
+void serial_execution_queue_t::execution_policy_t::withdraw_locked ()
+{
+    if (const auto at = ready_at.load (std::memory_order_acquire); at != unready)
+        // The withdrawn confirmation cannot finish, so a later pass confirms the object.
+        withdrawn = ready_proof_t{at == verifying ? failed : at,
+                                  confirmed_ready_at.load (std::memory_order_acquire),
+                                  ready_since.load (std::memory_order_acquire)};
+    incarnation = std::make_shared<const unsigned char> (0);
+    operation.reset ();
+    ready_since.store (unready, std::memory_order_release);
+    confirmed_ready_at.store (unready, std::memory_order_release);
+    ready_at.store (unready, std::memory_order_release);
+}
+
+std::function<void ()> serial_execution_queue_t::execution_policy_t::restore_locked ()
+{
+    return [policy = shared_from_this (), expected = incarnation] {
         std::lock_guard lock (policy->ready_mutex);
-        if (policy->incarnation != incarnation
-            || policy->ready_at.load (std::memory_order_acquire) != execution_policy_t::unready)
+        if (policy->incarnation != expected || !policy->withdrawn)
             return;
-        policy->confirmed_ready_at.store (confirmed_at, std::memory_order_release);
-        policy->ready_at.store (ready_at, std::memory_order_release);
+        const auto proof = *std::exchange (policy->withdrawn, std::nullopt);
+        policy->ready_since.store (proof.since, std::memory_order_release);
+        policy->confirmed_ready_at.store (proof.confirmed_at, std::memory_order_release);
+        policy->ready_at.store (proof.ready_at, std::memory_order_release);
     };
+}
+
+std::function<void ()>
+serial_execution_queue_t::adopt_execution_ready (serial_execution_queue_t &source)
+{
+    auto *from = source._execution_policy.load (std::memory_order_acquire);
+    auto *to = _execution_policy.load (std::memory_order_acquire);
+    if (!from || !to || from == to)
+        return [] {};
+    if (source.execution_status () == execution_status_t::ownership_lost) {
+        cancel_pending (execution_status_t::ownership_lost);
+        return [] {};
+    }
+    std::optional<execution_policy_t::ready_proof_t> proof;
+    {
+        std::lock_guard lock (from->ready_mutex);
+        from->withdraw_locked ();
+        proof = std::exchange (from->withdrawn, std::nullopt);
+    }
+    std::lock_guard lock (to->ready_mutex);
+    to->withdraw_locked ();
+    to->withdrawn = proof;
+    return to->restore_locked ();
+}
+
+void serial_execution_queue_t::forget_execution_ready ()
+{
+    auto *policy = _execution_policy.load (std::memory_order_acquire);
+    if (!policy)
+        return;
+    std::lock_guard lock (policy->ready_mutex);
+    policy->withdraw_locked ();
+    policy->withdrawn.reset ();
+}
+
+std::optional<std::chrono::steady_clock::time_point>
+serial_execution_queue_t::execution_ready_since () const
+{
+    const auto *policy = _execution_policy.load (std::memory_order_acquire);
+    if (!policy)
+        return std::nullopt;
+    const auto since = policy->ready_since.load (std::memory_order_acquire);
+    return since == execution_policy_t::unready
+             ? std::nullopt
+             : std::make_optional (
+                 std::chrono::steady_clock::time_point{std::chrono::steady_clock::duration{since}});
 }
 
 bool serial_execution_queue_t::execution_unconfirmed () const

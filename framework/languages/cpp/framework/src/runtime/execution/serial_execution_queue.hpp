@@ -289,7 +289,14 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     // Withdraws the Ready proof for a lifecycle transition. The result puts it back if the
     // transition ends without changing the object.
     std::function<void ()> invalidate_execution_ready ();
+    // The object continues in this queue, so its Ready proof leaves the source queue. The object
+    // stays in transition until a confirmation or the result gives the proof back.
+    std::function<void ()> adopt_execution_ready (serial_execution_queue_t &source);
+    // A new object starts in this queue. It inherits nothing from an earlier one.
+    void forget_execution_ready ();
     std::optional<std::chrono::steady_clock::time_point> execution_ready_at () const;
+    // When the object became Ready. A later confirmation of the same object does not change it.
+    std::optional<std::chrono::steady_clock::time_point> execution_ready_since () const;
     // Recovery has started to confirm this object and has not confirmed it yet.
     bool execution_unconfirmed () const;
     // Keeps the last confirmed Ready time while a verification is in flight.
@@ -545,6 +552,18 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
         std::atomic<std::chrono::steady_clock::rep> ready_at{
           std::chrono::steady_clock::time_point::min ().time_since_epoch ().count ()};
         std::atomic<std::chrono::steady_clock::rep> confirmed_ready_at{unready};
+        std::atomic<std::chrono::steady_clock::rep> ready_since{unready};
+        struct ready_proof_t
+        {
+            std::chrono::steady_clock::rep ready_at;
+            std::chrono::steady_clock::rep confirmed_at;
+            std::chrono::steady_clock::rep since;
+        };
+        // The proof that the current transition withdrew. Transitions that overlap share it, and
+        // only the latest one can put it back. A confirmation that ends the transition inherits it.
+        std::optional<ready_proof_t> withdrawn;
+        void withdraw_locked ();
+        std::function<void ()> restore_locked ();
     };
     // Published entries remain valid until queue destruction, including during replacement.
     // Ready callbacks independently retain the entry they were issued for.

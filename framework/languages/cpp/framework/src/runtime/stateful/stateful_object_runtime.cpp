@@ -404,6 +404,46 @@ task_t<stateful_error_t> stateful_object_runtime_t::commit_create_async (std::ui
     });
 }
 
+void stateful_object_runtime_t::configure_location_owner (
+  std::function<bool (const location_owner_token_t &)> owner_replaced,
+  std::function<void ()> discard_lost)
+{
+    _lane.run_sync ([&] {
+        _owner_replaced = std::move (owner_replaced);
+        _discard_lost = std::move (discard_lost);
+    });
+}
+
+bool stateful_object_runtime_t::settle_ready_on_lane (const object_record_t &object,
+                                                      const std::function<void ()> &prove)
+{
+    using status_t = runtime::serial_execution_queue_t::execution_status_t;
+    const auto gate = object.execution_gate.lock ();
+    if (gate && object.location_fence && _owner_replaced
+        && _owner_replaced (object.location_fence->owner))
+        gate->cancel_pending (status_t::ownership_lost);
+    else if (prove)
+        prove ();
+    // T can also have passed while the proof was withdrawn.
+    return gate && gate->execution_status () == status_t::ownership_lost;
+}
+
+task_t<void> stateful_object_runtime_t::settle_location_ready (object_ref_t object,
+                                                               std::function<void ()> prove)
+{
+    return _lane.run_task ([this, object = std::move (object), prove = std::move (prove)] {
+        const auto found = _objects.find (key_for (object));
+        if (found == _objects.end ()
+            || found->second.reference.object_generation != object.object_generation) {
+            if (prove)
+                prove ();
+            return;
+        }
+        if (settle_ready_on_lane (found->second, prove) && _discard_lost)
+            _discard_lost ();
+    });
+}
+
 task_t<void> stateful_object_runtime_t::confirm_location_ready (
   object_ref_t object,
   std::optional<authority_snapshot_t> snapshot,
@@ -419,8 +459,8 @@ task_t<void> stateful_object_runtime_t::confirm_location_ready (
             return;
         if (snapshot)
             found->second.location_fence = std::move (*snapshot);
-        if (writer)
-            writer (at);
+        if (writer && settle_ready_on_lane (found->second, [&] { writer (at); }) && _discard_lost)
+            _discard_lost ();
     };
     if (_lane.is_on_lane ()) {
         confirm ();
@@ -499,15 +539,11 @@ stateful_object_runtime_t::discard_location_execution (
 
 task_t<void> stateful_object_runtime_t::recover_location_execution (
   std::shared_ptr<stateful_object_runtime_t> self,
-  std::function<task_t<runtime::serial_execution_queue_t::execution_operation_t> (
-    authority_key_t,
-    authority_snapshot_t,
-    std::function<task_t<std::optional<authority_snapshot_t>> (
-      std::string, std::optional<authority_snapshot_t>)>)> recover,
+  runtime::execution_recovery_t recovery,
   std::chrono::steady_clock::time_point observed_at)
 {
     using operation_t = runtime::serial_execution_queue_t::execution_operation_t;
-    auto operations = co_await self->_lane.run_task ([self, recover = std::move (recover),
+    auto operations = co_await self->_lane.run_task ([self, recovery = std::move (recovery),
                                                       observed_at] {
         std::vector<
           std::pair<object_record_t *, std::shared_ptr<task_completion_source_t<operation_t>>>>
@@ -518,8 +554,15 @@ task_t<void> stateful_object_runtime_t::recover_location_execution (
             if (!gate || gate->closed ())
                 continue;
             const auto ready_at = gate->execution_ready_at ();
-            if (!ready_at || *ready_at >= observed_at
-                || self->state_on_lane (object) != object_state_t::ready)
+            if (!ready_at || self->state_on_lane (object) != object_state_t::ready)
+                continue;
+            // An object that this outage confirmed needs another pass when the token changed.
+            const auto ready_since = gate->execution_ready_since ();
+            const bool names_ended_owner =
+              object.location_fence
+              && object.location_fence->owner.lease_generation != recovery.owner.lease_generation;
+            if (*ready_at >= observed_at
+                && !(names_ended_owner && ready_since && *ready_since < observed_at))
                 continue;
             if (auto existing = gate->pending_execution_operation ()) {
                 operations->push_back (std::move (*existing));
@@ -541,16 +584,16 @@ task_t<void> stateful_object_runtime_t::recover_location_execution (
             pending.emplace_back (&object, std::move (completion));
         }
         for (auto &[object, completion] : pending) {
-            auto operation =
-              recover ((object->reference.kind == object_kind_t::actor
-                          ? actor_authority_key (object->reference.key)
-                          : spot_authority_key (object->reference.key)),
-                       *object->location_fence,
-                       [self, reference = object->reference] (
-                         std::string expected_version, std::optional<authority_snapshot_t> next) {
-                           return self->exchange_location_record (
-                             reference, std::move (expected_version), std::move (next));
-                       });
+            auto operation = recovery.confirm (
+              (object->reference.kind == object_kind_t::actor
+                 ? actor_authority_key (object->reference.key)
+                 : spot_authority_key (object->reference.key)),
+              *object->location_fence,
+              [self, reference = object->reference] (std::string expected_version,
+                                                     std::optional<authority_snapshot_t> next) {
+                  return self->exchange_location_record (reference, std::move (expected_version),
+                                                         std::move (next));
+              });
             detail::observe_task_terminal (
               operation, [completion] (const result_t<operation_t> &result) mutable {
                   completion->complete (result);
@@ -609,9 +652,38 @@ task_t<void> stateful_object_runtime_t::bind_execution_gate (
             || found->second.reference.node_id != object.node_id)
             return;
         found->second.execution_gate = gate;
-        if (state_on_lane (found->second) != object_state_t::ready)
-            if (auto owner = gate.lock ())
-                owner->invalidate_execution_ready ();
+        const auto owner = gate.lock ();
+        if (!owner)
+            return;
+        // An Actor queue can outlive an earlier Actor with the same ID.
+        if (found->second.state == object_state_t::creating
+            || found->second.state == object_state_t::recovering)
+            owner->forget_execution_ready ();
+        else if (state_on_lane (found->second) != object_state_t::ready)
+            owner->invalidate_execution_ready ();
+    });
+}
+
+task_t<void> stateful_object_runtime_t::move_execution_gate (
+  object_ref_t object,
+  std::shared_ptr<runtime::serial_execution_queue_t> source,
+  std::shared_ptr<runtime::serial_execution_queue_t> target,
+  std::optional<std::chrono::steady_clock::time_point> confirmed_at)
+{
+    return _lane.run_task ([this, object = std::move (object), source = std::move (source),
+                            target = std::move (target), confirmed_at] {
+        auto prove = target->adopt_execution_ready (*source);
+        if (confirmed_at)
+            prove = [&] { target->confirm_execution_ready (*confirmed_at); };
+        const auto found = _objects.find (key_for (object));
+        if (found == _objects.end ()
+            || found->second.reference.object_generation != object.object_generation) {
+            prove ();
+            return;
+        }
+        found->second.execution_gate = target;
+        if (settle_ready_on_lane (found->second, prove) && _discard_lost)
+            _discard_lost ();
     });
 }
 
@@ -925,41 +997,43 @@ task_t<std::pair<stateful_error_t, membership_token_t>>
 stateful_object_runtime_t::begin_membership_move_async (const object_ref_t &actor,
                                                         std::optional<object_ref_t> target_spot)
 {
-    return _lane.run_task ([this, actor,
-                            target_spot] () -> std::pair<stateful_error_t, membership_token_t> {
-        stateful_error_t actor_error = stateful_error_t::none;
-        auto *actor_record = find_record_locked (actor, actor_error);
-        if (actor_record == nullptr) {
-            return {actor_error, {}};
-        }
-        stateful_error_t spot_error = stateful_error_t::not_found;
-        auto *spot_record = target_spot ? find_record_locked (*target_spot, spot_error) : nullptr;
-        if (spot_record == nullptr) {
-            return {spot_error == stateful_error_t::not_found ? stateful_error_t::unavailable
-                                                              : spot_error,
-                    {}};
-        }
-        if (actor.kind != object_kind_t::actor || target_spot->kind != object_kind_t::user_spot) {
-            return {stateful_error_t::invalid, {}};
-        }
-        if (state_on_lane (*actor_record) == object_state_t::moving) {
-            return {stateful_error_t::moving, {}};
-        }
-        if (actor_record->queue.application_active) {
-            return {stateful_error_t::conflict, {}};
-        }
-        if (actor_record->state != object_state_t::ready
-            || state_on_lane (*spot_record) != object_state_t::ready) {
-            return {stateful_error_t::conflict, {}};
-        }
-        membership_token_t token{_next_membership_token++, actor_record->reference,
-                                 spot_record->reference};
-        if (auto gate = actor_record->execution_gate.lock ())
-            gate->invalidate_execution_ready ();
-        actor_record->state = object_state_t::moving;
-        _membership_moves.emplace (token.value, membership_move_t{token, actor_record->membership});
-        return {stateful_error_t::none, token};
-    });
+    return _lane.run_task (
+      [this, actor, target_spot] () -> std::pair<stateful_error_t, membership_token_t> {
+          stateful_error_t actor_error = stateful_error_t::none;
+          auto *actor_record = find_record_locked (actor, actor_error);
+          if (actor_record == nullptr) {
+              return {actor_error, {}};
+          }
+          stateful_error_t spot_error = stateful_error_t::not_found;
+          auto *spot_record = target_spot ? find_record_locked (*target_spot, spot_error) : nullptr;
+          if (spot_record == nullptr) {
+              return {spot_error == stateful_error_t::not_found ? stateful_error_t::unavailable
+                                                                : spot_error,
+                      {}};
+          }
+          if (actor.kind != object_kind_t::actor || target_spot->kind != object_kind_t::user_spot) {
+              return {stateful_error_t::invalid, {}};
+          }
+          if (state_on_lane (*actor_record) == object_state_t::moving) {
+              return {stateful_error_t::moving, {}};
+          }
+          if (actor_record->queue.application_active) {
+              return {stateful_error_t::conflict, {}};
+          }
+          if (actor_record->state != object_state_t::ready
+              || state_on_lane (*spot_record) != object_state_t::ready) {
+              return {stateful_error_t::conflict, {}};
+          }
+          membership_token_t token{_next_membership_token++, actor_record->reference,
+                                   spot_record->reference};
+          std::function<void ()> restore_ready;
+          if (auto gate = actor_record->execution_gate.lock ())
+              restore_ready = gate->invalidate_execution_ready ();
+          actor_record->state = object_state_t::moving;
+          _membership_moves.emplace (token.value, membership_move_t{token, actor_record->membership,
+                                                                    std::move (restore_ready)});
+          return {stateful_error_t::none, token};
+      });
 }
 
 task_t<std::pair<stateful_error_t, membership_token_t>>
@@ -983,10 +1057,12 @@ stateful_object_runtime_t::begin_remote_membership_move_async (const object_ref_
             return {stateful_error_t::conflict, {}};
         membership_token_t token{_next_membership_token++, actor_record->reference,
                                  std::move (target_spot)};
+        std::function<void ()> restore_ready;
         if (auto gate = actor_record->execution_gate.lock ())
-            gate->invalidate_execution_ready ();
+            restore_ready = gate->invalidate_execution_ready ();
         actor_record->state = object_state_t::moving;
-        _membership_moves.emplace (token.value, membership_move_t{token, actor_record->membership});
+        _membership_moves.emplace (token.value, membership_move_t{token, actor_record->membership,
+                                                                  std::move (restore_ready)});
         return {stateful_error_t::none, token};
     });
 }
@@ -1053,8 +1129,11 @@ stateful_object_runtime_t::abort_membership_move_on_lane (const membership_token
     }
     actor_entry->second.membership = move->second.previous_membership;
     actor_entry->second.state = object_state_t::ready;
+    const auto restore_ready = std::move (move->second.restore_ready);
     move_held_application_locked (actor_entry->second);
     _membership_moves.erase (move);
+    if (settle_ready_on_lane (actor_entry->second, restore_ready) && _discard_lost)
+        _discard_lost ();
     return stateful_error_t::none;
 }
 

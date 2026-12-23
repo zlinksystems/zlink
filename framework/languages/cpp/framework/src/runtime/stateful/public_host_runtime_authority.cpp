@@ -189,7 +189,9 @@ void public_host_runtime_t::configure_location_execution (
   std::function<task_t<runtime::serial_execution_queue_t::ready_confirmation_t> (
     stateful::object_ref_t)> observer,
   std::function<result_t<location_owner_token_t> (const runtime::serial_execution_queue_t &)>
-    bound_owner)
+    bound_owner,
+  std::function<bool (const location_owner_token_t &)> owner_replaced,
+  std::function<void ()> discard_lost)
 {
     if (!clock || !observer)
         throw std::invalid_argument (
@@ -200,6 +202,7 @@ void public_host_runtime_t::configure_location_execution (
         _location_execution_clock = std::move (clock);
         _store_ready_observer = std::move (observer);
         _bound_execution_owner = std::move (bound_owner);
+        _objects.configure_location_owner (std::move (owner_replaced), std::move (discard_lost));
     });
 }
 

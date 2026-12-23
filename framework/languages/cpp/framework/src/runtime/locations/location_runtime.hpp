@@ -9,6 +9,7 @@
 #include "runtime/diagnostics/runtime_metrics.hpp"
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/execution/infrastructure_wait_guard.hpp"
+#include <runtime/locations/execution_recovery.hpp>
 #include <runtime/locations/location_repository.hpp>
 
 #include <zlink/framework/contracts/locations/options.hpp>
@@ -160,13 +161,8 @@ class location_runtime_t
     };
 
   public:
-    // Reads the authority this host remembers for the object. A given snapshot first replaces
-    // it if it still has the expected Store version.
-    using execution_record_t = std::function<task_t<std::optional<authority_snapshot_t>> (
-      std::string, std::optional<authority_snapshot_t>)>;
-    using execution_recovery_t =
-      std::function<task_t<serial_execution_queue_t::execution_operation_t> (
-        authority_key_t, authority_snapshot_t, execution_record_t)>;
+    using execution_recovery_t = runtime::execution_recovery_t;
+    using execution_record_t = runtime::execution_recovery_t::record_t;
 
   private:
     struct execution_observer_t
@@ -414,6 +410,21 @@ class location_runtime_t
         };
     }
 
+    // Whether a record names an owner token that this host no longer holds. A host that stops
+    // gives up its token itself, and its objects end with the host.
+    auto owner_replaced () const
+    {
+        return [lease = _owner_lease, heartbeat = std::atomic_load (&_heartbeat_state)] (
+                 const location_owner_token_t &recorded) {
+            const auto current =
+              std::atomic_load_explicit (lease.get (), std::memory_order_acquire);
+            return current->last_successful_lease
+                   && !heartbeat->stop.load (std::memory_order_acquire)
+                   && (!current->token
+                       || current->token->lease_generation != recorded.lease_generation);
+        };
+    }
+
     result_t<location_owner_token_t>
     bound_execution_owner (const serial_execution_queue_t &queue) const
     {
@@ -653,6 +664,13 @@ class location_runtime_t
       const std::shared_ptr<store_outage_t> &episode,
       const serial_execution_queue_t &queue,
       const std::function<std::chrono::steady_clock::time_point ()> &now) noexcept;
+
+    // §5.1: once the owner token ends, only an object that recovery can move to the next token
+    // stays. An object without a Ready proof is being created, moved or closed. It is judged
+    // when that transition ends (stateful_object_runtime_t::settle_location_ready).
+    static serial_execution_queue_t::execution_status_t
+    ended_owner_admission (const std::shared_ptr<store_outage_t> &episode,
+                           const serial_execution_queue_t &queue) noexcept;
 
     // The retention limit T that a successful lease request gives (§5.1).
     std::chrono::steady_clock::time_point

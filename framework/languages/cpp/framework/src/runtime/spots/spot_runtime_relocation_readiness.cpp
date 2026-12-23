@@ -507,7 +507,7 @@ task_t<void> spot_node_runtime_t::begin_relocation_readiness_async ()
                      != spot_relocation_coordination_mode_t::application_signaled)
                 continue;
             if (state->serial_queue)
-                state->serial_queue->invalidate_execution_ready ();
+                state->restore_ready = state->serial_queue->invalidate_execution_ready ();
             state->relocation_boundary_active = true;
         }
     });
@@ -523,6 +523,8 @@ void spot_node_runtime_t::end_relocation_readiness (const std::vector<spot_id_t>
                             if (!state || !state->relocation_boundary_active)
                                 continue;
                             state->relocation_boundary_active = false;
+                            // A relocated source is already gone from the object runtime.
+                            state->settle_location_ready_core ();
                             result.push_back (state);
                         }
                         return result;
