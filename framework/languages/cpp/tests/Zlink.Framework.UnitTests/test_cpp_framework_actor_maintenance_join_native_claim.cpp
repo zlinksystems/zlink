@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "../support/actor_maintenance_join_host_fixture.hpp"
+#include "../support/actor_maintenance_join_host_access.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_native_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -139,73 +139,67 @@ TEST (NativeIntake, CanonicalAdmissionReportsOnlyActualSuccessWhenEnabled)
     }
 }
 
-TEST (NativeIntake, JoinedBatchFenceExcludesInitialMoveAndOtherActor)
+TEST (NativeIntake, AcceptedCountCoversOnlyAcceptedTurnsOfOneActor)
 {
-    auto evidence_owner = std::make_shared<observations_t> ();
-    auto &evidence = *evidence_owner;
-    evidence.joined_payloads = {1, 2};
-    fw::message_flow_event_t event{};
-    event.outcome = fw::message_flow_outcome_t::admitted;
-    event.actor_id = actor_id;
-    event.packet_name = move_t::packet_name;
-    observe_joined_batch_admission (evidence, event);
-    EXPECT_EQ (evidence.backlog_appends, 0);
-    EXPECT_FALSE (evidence.joined_send_captured.task ().await_ready ());
-    int completions = 0;
-    evidence.joined_admission_completion = observations_t::joined_admission_batch_t{
-      2, [&] {
-          ++completions;
-          evidence.joined_send_captured.complete (fw::result_t<void>::success ());
-      }};
-    event.packet_name = probe_t::packet_name;
-    event.actor_id = "other-actor";
-    observe_joined_batch_admission (evidence, event);
-    event.actor_id = actor_id;
-    event.outcome = fw::message_flow_outcome_t::received;
-    observe_joined_batch_admission (evidence, event);
-    EXPECT_EQ (evidence.backlog_appends, 0);
-    event.outcome = fw::message_flow_outcome_t::admitted;
-    event.detail_stage = "invoke_erased.post_serial";
-    observe_joined_batch_admission (evidence, event);
-    EXPECT_EQ (evidence.backlog_appends, 0);
-    event.detail_stage = "canonical_application.commit_accepted_ingress";
-    observe_joined_batch_admission (evidence, event);
-    EXPECT_EQ (evidence.backlog_appends, 0);
-    ASSERT_TRUE (evidence.joined_admission_completion);
-    EXPECT_EQ (evidence.joined_admission_completion->remaining, 1u);
-    EXPECT_FALSE (evidence.joined_send_captured.task ().await_ready ());
+    namespace st = fw::runtime::stateful;
+    native_intake_fixture_t fixture;
+    auto &host = *fixture.host;
+    const auto create = [&] (const char *key) {
+        const st::object_ref_t object{st::object_kind_t::actor,
+                                      key,
+                                      1,
+                                      1,
+                                      mesh_name,
+                                      zlink::routing_id_t::from (fixture.rid).to_string ()};
+        const auto created = begin_reserved_object (host.objects (), object, actor_type, {});
+        EXPECT_EQ (created.error, st::stateful_error_t::none);
+        EXPECT_EQ (host.objects ().commit_create (created.attempt), st::stateful_error_t::none);
+        return object;
+    };
+    const auto actor = create (actor_id);
+    const auto other = create ("other-actor");
+    st::raw_stateful_dispatch_t raw (host.objects (), host.transport (), fixture.resolver);
+    const auto accepted = [&] {
+        return st::raw_stateful_dispatch_test_access_t::accepted_records (raw, actor_id)[2];
+    };
+    const auto receive = [&] (const st::object_ref_t &target, std::uint64_t sequence) {
+        return fw::test::publish_stateful_claim (host.transport (), target,
+                                                 fixture.actor_record (sequence, 1, target.key));
+    };
+    const auto accept = [&] (const auto &slot, const st::object_ref_t &target) {
+        EXPECT_EQ (raw
+                     .ingest_claimed (target, slot,
+                                      fw::test::retained_ingress_snapshot (host.objects (), target))
+                     .result ()
+                     .value (),
+                   st::stateful_error_t::none);
+    };
 
-    event.outcome = fw::message_flow_outcome_t::received;
-    event.detail_stage = "relay_actor_packet.try_append_backlog";
-    event.detail_result = "result=appended";
-    event.actor_id = "other-actor";
-    observe_joined_batch_admission (evidence, event);
-    EXPECT_EQ (evidence.backlog_appends, 0);
-    event.actor_id = actor_id;
-    observe_joined_batch_admission (evidence, event);
-    EXPECT_EQ (evidence.backlog_appends, 1);
-    observe_joined_batch_admission (evidence, event);
-    EXPECT_EQ (evidence.backlog_appends, 2);
-    EXPECT_EQ (evidence.joined_admission_completion->remaining, 1u);
-    EXPECT_FALSE (evidence.joined_send_captured.task ().await_ready ());
+    accept (receive (actor, 1), actor);
+    const auto after_first_probe = accepted ();
+    EXPECT_EQ (after_first_probe, 1u);
+    auto [error, delivery] = raw.try_claim (actor);
+    ASSERT_EQ (error, st::stateful_error_t::none);
+    ASSERT_TRUE (delivery);
+    EXPECT_EQ (raw.complete (*delivery), st::stateful_error_t::none);
+    EXPECT_EQ (accepted (), after_first_probe) << "handing a turn out keeps it in the count";
 
-    event.outcome = fw::message_flow_outcome_t::admitted;
-    event.detail_stage = "canonical_application.commit_accepted_ingress";
-    event.detail_result.reset ();
-    observe_joined_batch_admission (evidence, event);
-    EXPECT_EQ (evidence.backlog_appends, 2);
-    EXPECT_TRUE (evidence.joined_send_captured.task ().await_ready ());
-    observe_joined_batch_admission (evidence, event);
-    EXPECT_EQ (evidence.backlog_appends, 2);
-    EXPECT_EQ (completions, 1);
-    EXPECT_FALSE (evidence.joined_admission_completion);
+    accept (receive (other, 2), other);
+    EXPECT_EQ (accepted (), after_first_probe);
+    std::vector<fw::runtime::mesh::service_mailbox_record_t> batch;
+    batch.push_back (fixture.actor_record (3));
+    batch.push_back (fixture.actor_record (4));
+    const auto received =
+      fw::test::publish_stateful_claims (host.transport (), actor, std::move (batch));
+    EXPECT_EQ (accepted (), after_first_probe) << "a received record is not accepted yet";
+    accept (fw::runtime::mesh::service_mailbox_slot_t{received, 0}, actor);
+    EXPECT_EQ (accepted (), after_first_probe + 1);
+    accept (fw::runtime::mesh::service_mailbox_slot_t{received, 1}, actor);
+    EXPECT_EQ (accepted (), after_first_probe + 2);
 
-    event.outcome = fw::message_flow_outcome_t::received;
-    event.detail_stage = "relay_actor_packet.try_append_backlog";
-    event.detail_result = "result=appended";
-    observe_joined_batch_admission (evidence, event);
-    EXPECT_EQ (evidence.backlog_appends, 3);
-    EXPECT_EQ (completions, 1);
+    EXPECT_EQ (raw.discard_pending (actor), st::stateful_error_t::none);
+    EXPECT_EQ (raw.discard_pending (other), st::stateful_error_t::none);
+    host.close ();
 }
 
 TEST (NativeIntake, TypedControlMalformedWireAndKernelMetadata)

@@ -2,6 +2,8 @@
 
 #include "actor_maintenance_join_host_fixture.hpp"
 #include "actor_maintenance_join_actors.hpp"
+#include "actor_maintenance_join_host_access.hpp"
+#include "host_lifecycle_wait.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -92,8 +94,8 @@ release_callbacks_t::~release_callbacks_t ()
         e.release_replay_post = true;
     }
     e.changed.notify_all ();
+    e.callbacks_released.request_stop ();
     e.release_replay_prefix.complete (fw::result_t<void>::success ());
-    e.joined_send_captured.complete (fw::result_t<void>::success ());
     e.release_leave.complete (fw::result_t<void>::success ());
     e.release_join_admission.complete (fw::result_t<void>::success ());
     e.release_completion.complete (fw::result_t<void>::success ());
@@ -120,32 +122,6 @@ void host_t::start ()
     });
 }
 
-void observe_joined_batch_admission (observations_t &evidence,
-                                     const fw::message_flow_event_t &event)
-{
-    if (event.actor_id != actor_id
-        || (event.packet_name != move_t::packet_name && event.packet_name != probe_t::packet_name))
-        return;
-    const bool native_admitted =
-      event.outcome == fw::message_flow_outcome_t::admitted
-      && event.detail_stage == "canonical_application.commit_accepted_ingress";
-    const bool retained = event.detail_stage == "relay_actor_packet.try_append_backlog"
-                          && event.detail_result == "result=appended";
-    std::function<void ()> complete;
-    {
-        std::lock_guard lock (evidence.mutex);
-        if (retained)
-            ++evidence.backlog_appends;
-        if (native_admitted && evidence.joined_admission_completion
-            && --evidence.joined_admission_completion->remaining == 0) {
-            complete = std::move (evidence.joined_admission_completion->complete);
-            evidence.joined_admission_completion.reset ();
-        }
-    }
-    if (complete)
-        complete ();
-}
-
 void configure (host_t &host,
                 const std::shared_ptr<observations_t> &observations,
                 const std::string &rid,
@@ -167,7 +143,6 @@ void configure (host_t &host,
     options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::detailed);
     fw::detail::dispatch_options_access_t::set_observer_for_tests (
       options.configure_dispatch (), [obs = observations] (const fw::message_flow_event_t &event) {
-          observe_joined_batch_admission (*obs, event);
           const auto hold = obs->native_handoff_hold;
           if (hold && event.actor_id == actor_id && event.spot_id == suffix_spot
               && event.outcome == fw::message_flow_outcome_t::sent
@@ -186,11 +161,6 @@ void configure (host_t &host,
           }
           {
               std::lock_guard lock (obs->mutex);
-              if (event.packet_name == probe_t::packet_name && event.actor_id == actor_id
-                  && event.message_kind == fw::dispatch_message_kind_t::actor_request
-                  && event.outcome == fw::message_flow_outcome_t::admitted
-                  && event.detail_stage == "canonical_application.commit_accepted_ingress")
-                  ++obs->ordinary_posts;
               if (event.packet_name == "handoff_replay_failed")
                   obs->replay_failures.push_back (event);
           }
@@ -277,6 +247,27 @@ void configure (host_t &host,
                   obs->changed.wait (lock, [obs] { return obs->release_replay_post; });
               }
           };
+}
+
+fw::task_t<std::size_t> kernel_accepted (fw::runtime::host::public_host_runtime_t &node)
+{
+    const auto accepted =
+      fw::runtime::host::public_host_runtime_test_access_t::accepted_records (node, actor_id)[2];
+    // One turn of the object lane counts a record and then places it, so after passing that lane
+    // every counted record is placed.
+    co_await node.objects ().find_async (fw::runtime::stateful::object_kind_t::actor, actor_id);
+    co_return accepted;
+}
+
+bool wait_kernel_accepted (fw::runtime::host::public_host_runtime_t &node,
+                           std::size_t count,
+                           std::stop_token released)
+{
+    return host_lifecycle::wait_until (
+      [&] {
+          return released.stop_requested () || kernel_accepted (node).result ().value () >= count;
+      },
+      wait_budget);
 }
 
 bool ready (host_t &host)

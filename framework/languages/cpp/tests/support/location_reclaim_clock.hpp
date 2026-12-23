@@ -29,6 +29,15 @@ struct location_reclaim_test_access_t
         elapsed->fetch_add (duration.count ());
     }
 
+    // Observations from the advanced clock would count as elapsed on the steady clock.
+    static void restore_steady_clock (location_repository_t &repository)
+    {
+        const std::lock_guard lock (repository._reclaim_mutex);
+        repository._reclaim_now = std::chrono::steady_clock::now;
+        repository._reclaim_observations.clear ();
+        repository._authority_reclaim_observations.clear ();
+    }
+
     static void restart_observer (location_repository_t &repository)
     {
         const std::lock_guard lock (repository._reclaim_mutex);

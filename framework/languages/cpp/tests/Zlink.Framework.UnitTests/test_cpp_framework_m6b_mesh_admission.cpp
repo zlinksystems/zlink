@@ -280,15 +280,32 @@ void verify_unadmitted_request_is_dropped_without_framework_queue ()
     source.set_routing_id (zlink::routing_id_t::from ("overflow-source"));
     source.connect (target.endpoint ());
 
+    // HELLO shows the route is selected, so the request deadline covers no connection setup.
+    auto deadline = std::chrono::steady_clock::now () + 2s;
+    zlink::received_t hello;
+    int received = -1;
+    while (received != 0 && std::chrono::steady_clock::now () < deadline) {
+        (void) target.observe_routes ();
+        received = source.recv (hello, zlink::recv_flags_t::dontwait);
+    }
+    assert (received == 0);
+    assert (hello.parts ().size () == 1);
+    service::v1::ServiceRecord record;
+    assert (protocol::parse_service_record_head (
+      protocol::record_octets (
+        protocol::decode_record (hello.parts (), protocol::record_kind_t::service).head),
+      record));
+    assert (record.has_hello ());
+
     const protocol::application_payload_t payload{"DeferredRequest", "application/json",
                                                   bytes ("request")};
     auto wire = protocol::encode_service_application_record (payload, [&] (std::size_t size) {
         return protocol::encode_route_mesh_send ({}, payload, size, 1);
     });
-    auto request = source.request ().message (wire).timeout (5s).async ().reply;
+    auto request = source.request ().message (wire).timeout (500ms).async ().reply;
 
     mesh::raw_mesh_pump_result_t pumped = mesh::raw_mesh_pump_result_t::no_data;
-    const auto deadline = std::chrono::steady_clock::now () + 2s;
+    deadline = std::chrono::steady_clock::now () + 2s;
     while (pumped == mesh::raw_mesh_pump_result_t::no_data
            && std::chrono::steady_clock::now () < deadline) {
         (void) target.observe_routes ();
@@ -297,16 +314,6 @@ void verify_unadmitted_request_is_dropped_without_framework_queue ()
     }
     assert (pumped == mesh::raw_mesh_pump_result_t::infrastructure);
     assert (target.mailbox ().pending_messages (mesh::service_mailbox_domain_t::application) == 0);
-
-    zlink::received_t hello;
-    assert (source.recv (hello) == 0);
-    assert (hello.parts ().size () == 1);
-    service::v1::ServiceRecord record;
-    assert (protocol::parse_service_record_head (
-      protocol::record_octets (
-        protocol::decode_record (hello.parts (), protocol::record_kind_t::service).head),
-      record));
-    assert (record.has_hello ());
 
     // MeshNode §7.1: admission rejection is silent; only the original native deadline ends it.
     assert (await_native_request_terminal (std::move (request)).result ().value ()
