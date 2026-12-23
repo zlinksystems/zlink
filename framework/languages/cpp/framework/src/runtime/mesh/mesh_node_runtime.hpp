@@ -570,6 +570,18 @@ class mesh_node_runtime_t
     task_t<std::chrono::milliseconds>
     await_actor_relocation_publication (const actor_ref_t &actor,
                                         std::chrono::steady_clock::time_point deadline);
+    // `operation` stays with the caller, which awaits the task and then reads its ID.
+    task_t<actor_join_reply_t>
+    join_local_entry_spot (actor_ref_t actor,
+                           result_t<mesh_node_descriptor_t> target,
+                           zlink::message_t request,
+                           std::chrono::steady_clock::time_point deadline,
+                           host::pending_operation_t &operation);
+    task_t<actor_join_reply_t> join_local_spot (actor_ref_t actor,
+                                                runtime::spot_address_t target,
+                                                std::vector<zlink::message_t> parts,
+                                                std::chrono::steady_clock::time_point deadline,
+                                                host::pending_operation_t &operation);
     task_t<actor_join_reply_t>
     join_remote_application_actor_to_spot (std::shared_ptr<remote_actor_join_state_t> state,
                                            std::optional<observed_spot_authority_t> observed);
