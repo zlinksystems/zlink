@@ -104,7 +104,7 @@ if (actor is { } found)
 User Spot membership이 없으면 `null`을 반환한다. `DestroyAsync`는 해당 incarnation이 없으면
 `false`, generation이 다르면 `InvalidOperation`, pre-commit seal 중이면 `Unavailable`이다.
 Entry Spot의 콜백·핸들러·타이머에서 그 Entry Spot의 Actor를 없애거나 Actor가 자기 핸들러에서 자신을 없애면,
-`DestroyAsync`는 "없애는 중"으로 확정된 때에 돌아온다. 그 밖의 자리에서는 정리가 끝난 때에 돌아온다
+`DestroyAsync`는 "없애는 중"이라고 기록된 때에 돌아온다. 그 밖의 자리에서는 정리가 끝난 때에 돌아온다
 ([Actor 모델 §6.8](../../common/spec/server/03-spot-actor/04-actor-model.ko.md#68-종료와-destroy)).
 
 **선택 기준.** 지금 시점의 존재·소속 확인이나 명시적 종료가 필요할 때 사용한다.
