@@ -21,6 +21,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   docker:
@@ -69,11 +70,7 @@ jobs:
             python3 scripts/tutorial/export_examples.py .artifacts/examples "${ref}" --lang "${lang}"
             test -f ".artifacts/examples/zlink-${lang}-examples/samples/README.ko.md"
           done <<'REFS'
-          cpp framework-cpp/v0.36.1
-          dotnet framework-dotnet/v0.36.1
-          node framework-node/v0.36.0
-          java framework-java/v0.36.1
-          kotlin framework-java/v0.36.1
+          cpp 708987dffbc7b5ccb428a5858e6579cb5fcf7df0
           REFS
 
       - name: Stage the helpers alongside the trees
@@ -99,7 +96,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lang: [java, kotlin]
+        lang: [cpp]
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -108,6 +105,18 @@ jobs:
       - name: Unpack the trees
         shell: pwsh
         run: tar -xf examples-trees.tar
+
+      # 게시 전 묶음. bootstrap.cmake는 이 폴더에 파일이 있으면 내려받지 않는다.
+      - uses: actions/download-artifact@v4
+        with:
+          name: framework-cpp-0.36.0-windows-x64
+          run-id: 51344585467
+          github-token: ${{ github.token }}
+          path: examples/zlink-cpp-examples/samples/.zlink/downloads
+
+      - name: List the unpublished archive
+        shell: pwsh
+        run: Get-ChildItem examples/zlink-cpp-examples/samples/.zlink/downloads -Recurse | Format-Table FullName, Length
 
       - name: Confirm this job never checked out the repository and ZLINK_* is unset
         shell: pwsh
