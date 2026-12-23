@@ -3922,13 +3922,18 @@ internal sealed partial class ZLinkFrameworkRuntime
     internal ValueTask RestoreStandaloneActorRelocationSourceAsync(
         ZLinkActorRuntimeState actorState,
         string receiverMeshName
-    )
-    {
-        actorState.Handoff.AbortCapture(
-            (frame, start) => AdmitActorHandoffFrame(actorState, frame, start, receiverMeshName)
+    ) =>
+        ReopenRelocatedAsync(
+            actorState,
+            () =>
+            {
+                actorState.Handoff.AbortCapture(
+                    (frame, start) =>
+                        AdmitActorHandoffFrame(actorState, frame, start, receiverMeshName)
+                );
+                return ValueTask.CompletedTask;
+            }
         );
-        return ValueTask.CompletedTask;
-    }
 
     internal async ValueTask FailStandaloneActorRelocationSourceAsync(
         ZLinkActorRuntimeState actorState,
@@ -4101,7 +4106,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                     ),
                 async () =>
                 {
-                    actorState.Handoff.OpenTransferredActorDispatch(handoffId);
+                    await OpenTransferredActorDispatchAsync(actorState, handoffId)
+                        .ConfigureAwait(false);
                     dispatchOpened?.Invoke();
                     await NormalizeAndFinishAsync().ConfigureAwait(false);
                 }

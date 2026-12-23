@@ -1402,15 +1402,17 @@ internal abstract partial class ZLinkSpotActivation
         }
     }
 
+    // A barrier can also be a Close seal, which HasClosingSeal tells apart.
+    internal bool IsRelocationLifecycleOwned =>
+        _serial.HasRelocationBarrier
+        || PerActorShellRelocationPlan is not null
+        || Volatile.Read(ref _messageFollow) is not null;
+
     internal bool HasIdleRelocationParticipation
     {
         get
         {
-            if (
-                _serial.HasRelocationBarrier
-                || PerActorShellRelocationPlan is not null
-                || Volatile.Read(ref _messageFollow) is not null
-            )
+            if (IsRelocationLifecycleOwned)
                 return true;
             return AwaitStateLane(
                 _lane.RunAsync(() =>
@@ -2054,9 +2056,17 @@ internal abstract partial class ZLinkSpotActivation
         }
         catch
         {
-            if (queueSeal is not null)
-                await _serial.TryAbortRelocationAsync(queueSeal).ConfigureAwait(false);
-            _timers.Resume();
+            await _runtime
+                .ReopenRelocatedAsync(
+                    this,
+                    async () =>
+                    {
+                        if (queueSeal is not null)
+                            await _serial.TryAbortRelocationAsync(queueSeal).ConfigureAwait(false);
+                        _timers.Resume();
+                    }
+                )
+                .ConfigureAwait(false);
             foreach (var state in capturedMembers)
                 await _runtime
                     .RestoreStandaloneActorRelocationSourceAsync(state, MeshName)
@@ -2740,11 +2750,23 @@ internal abstract partial class ZLinkSpotActivation
     internal async ValueTask<bool> AbortRelocationAsync(ZLinkSpotRelocationSeal seal)
     {
         ArgumentNullException.ThrowIfNull(seal);
-        if (!await _serial.TryAbortRelocationAsync(seal.QueueSeal).ConfigureAwait(false))
-            return false;
-        ResumePendingMessageFollowRoutes();
-        _timers.Resume();
-        return true;
+        var aborted = false;
+        await _runtime
+            .ReopenRelocatedAsync(
+                this,
+                async () =>
+                {
+                    aborted = await _serial
+                        .TryAbortRelocationAsync(seal.QueueSeal)
+                        .ConfigureAwait(false);
+                    if (!aborted)
+                        return;
+                    ResumePendingMessageFollowRoutes();
+                    _timers.Resume();
+                }
+            )
+            .ConfigureAwait(false);
+        return aborted;
     }
 
     internal async ValueTask<bool> OpenRelocationTargetAdmissionAsync(

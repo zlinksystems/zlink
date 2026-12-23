@@ -1404,7 +1404,8 @@ public sealed partial class LocationRuntimeTests
             bool spots = true,
             bool trace = false,
             ILoggerProvider? logs = null,
-            bool retention = true
+            bool retention = true,
+            bool instanceSpots = false
         )
         {
             var services = new ServiceCollection().AddSingleton(new OutageExecutionProbe());
@@ -1430,6 +1431,11 @@ public sealed partial class LocationRuntimeTests
                     server.AddSpotFactory<DiscardedAuthoritySpot>(
                         "outage-execution",
                         factory => factory.RecreateOnRelocation()
+                    );
+                if (instanceSpots)
+                    server.AddInstanceSpotFactory<RecoveryInstanceSpot>(
+                        "recovery-instance",
+                        factory => factory.DisableRelocation()
                     );
                 server.AddEntrySpot<OutageExecutionEntry>();
                 server.AddActorFactory<OutageExecutionActor, OutageExecutionActorFactory>(

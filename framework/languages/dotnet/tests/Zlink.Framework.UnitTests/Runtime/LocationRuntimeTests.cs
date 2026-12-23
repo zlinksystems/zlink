@@ -353,9 +353,9 @@ public sealed partial class LocationRuntimeTests
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
             var applyAuthority = locations.ApplyRecoveredAuthorityAsync!;
-            locations.ApplyRecoveredAuthorityAsync = async (execution, snapshot) =>
+            locations.ApplyRecoveredAuthorityAsync = async (execution, snapshot, expected) =>
             {
-                await applyAuthority(execution, snapshot);
+                await applyAuthority(execution, snapshot, expected);
                 if (ReferenceEquals(execution, actor))
                 {
                     timeline.Mark("authorityApplied");
@@ -575,9 +575,9 @@ public sealed partial class LocationRuntimeTests
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
             var applyAuthority = locations.ApplyRecoveredAuthorityAsync!;
-            locations.ApplyRecoveredAuthorityAsync = async (execution, snapshot) =>
+            locations.ApplyRecoveredAuthorityAsync = async (execution, snapshot, expected) =>
             {
-                await applyAuthority(execution, snapshot);
+                await applyAuthority(execution, snapshot, expected);
                 if (ReferenceEquals(execution, actor))
                     authorityApplied.TrySetResult();
             };

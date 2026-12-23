@@ -44,16 +44,18 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
                 ),
                 _ => ValueTask.CompletedTask,
             };
-        runtime.ApplyRecoveredAuthorityAsync = (execution, snapshot) =>
+        runtime.ApplyRecoveredAuthorityAsync = (execution, snapshot, expectedStoreVersion) =>
             execution switch
             {
                 ZLinkActorRuntimeState actor => ActorOwnership.UpdateTrackedSnapshotAsync(
                     actor.RuntimeActorId,
-                    snapshot
+                    snapshot,
+                    expectedStoreVersion
                 ),
                 ZLinkSpotActivation spot => SpotLocations.RecordAuthorityWriteAsync(
                     spot.RuntimeSpotId,
-                    snapshot
+                    snapshot,
+                    expectedStoreVersion
                 ),
                 _ => ValueTask.CompletedTask,
             };

@@ -10,11 +10,18 @@ internal sealed partial class ZLinkLocationRuntime
         object,
         ValueTask<ZLinkAuthoritySnapshot?>
     >? ReadPreservedAuthorityAsync { get; set; }
+
+    /// <summary>
+    /// Records a recovered snapshot. With an expected version, it replaces only the record that
+    /// recovery compared, so a newer write of this host stays recorded.
+    /// </summary>
     internal Func<
         object,
         ZLinkAuthoritySnapshot,
+        string?,
         ValueTask
     >? ApplyRecoveredAuthorityAsync { get; set; }
+
     internal Func<
         CancellationToken,
         ValueTask<IReadOnlyDictionary<ZLinkMeshNodeDescriptorKey, Task<bool>>>
@@ -277,7 +284,7 @@ internal sealed partial class ZLinkLocationRuntime
             )
             {
                 if (ApplyRecoveredAuthorityAsync is { } confirm)
-                    await confirm(execution, snapshot).ConfigureAwait(false);
+                    await confirm(execution, snapshot, null).ConfigureAwait(false);
                 return RecoveryDecision.Keep;
             }
             if (
@@ -338,7 +345,7 @@ internal sealed partial class ZLinkLocationRuntime
                 confirmed = observed.Snapshot;
             }
             if (ApplyRecoveredAuthorityAsync is { } apply)
-                await apply(execution, confirmed).ConfigureAwait(false);
+                await apply(execution, confirmed, null).ConfigureAwait(false);
             return RecoveryDecision.Keep;
         }
 
@@ -353,9 +360,10 @@ internal sealed partial class ZLinkLocationRuntime
             return (read as ZLinkAuthorityReadResult.Found)?.Snapshot;
         }
 
-        // The Store and this host's record are two reads, and the host keeps writing while recovery
-        // confirms. A difference is therefore final only when a second read of both, started while
-        // no lifecycle operation of the object was in progress, finds neither of them changed.
+        // The host keeps writing while recovery confirms. Its record is read before the Store, so
+        // the Store value is never older than the record. A difference is final only when a second
+        // read of both, started while no lifecycle operation of the object was in progress, finds
+        // neither of them changed.
         async Task<RecoveryDecision> ConfirmSameTokenAsync(
             object execution,
             ZLinkAuthorityKey key,
@@ -364,28 +372,22 @@ internal sealed partial class ZLinkLocationRuntime
         {
             ZLinkAuthoritySnapshot? recorded = preserved;
             var stored = await ReadStoredAsync(key).ConfigureAwait(false);
-            if (IsRelocating(execution, stored))
-                return RecoveryDecision.Defer;
-            if (
-                stored?.StoreVersion != recorded.StoreVersion
-                || !HasSameContent(recorded, stored, owner)
-            )
-                while (true)
-                {
-                    var steady = IsSteady(execution);
-                    var (previousStored, previousRecorded) = (stored, recorded);
-                    stored = await ReadStoredAsync(key).ConfigureAwait(false);
-                    if (IsRelocating(execution, stored))
-                        return RecoveryDecision.Defer;
-                    recorded = await ReadPreservedAuthorityAsync!(execution).ConfigureAwait(false);
-                    if (HasSameContent(recorded, stored, owner))
-                        break;
-                    if (
-                        stored?.StoreVersion == previousStored?.StoreVersion
-                        && recorded?.StoreVersion == previousRecorded?.StoreVersion
-                    )
-                        return steady ? RecoveryDecision.OwnerChanged : RecoveryDecision.Defer;
-                }
+            while (true)
+            {
+                if (IsRelocating(execution, stored))
+                    return RecoveryDecision.Defer;
+                if (HasSameContent(recorded, stored, owner))
+                    break;
+                var steady = IsSteady(execution);
+                var (previousStored, previousRecorded) = (stored, recorded);
+                recorded = await ReadPreservedAuthorityAsync!(execution).ConfigureAwait(false);
+                stored = await ReadStoredAsync(key).ConfigureAwait(false);
+                if (
+                    stored?.StoreVersion == previousStored?.StoreVersion
+                    && recorded?.StoreVersion == previousRecorded?.StoreVersion
+                )
+                    return steady ? RecoveryDecision.OwnerChanged : RecoveryDecision.Defer;
+            }
             var meshDescriptors = await descriptors[preserved.Allocation.Descriptor.MeshName]
                 .ConfigureAwait(false);
             if (
@@ -400,7 +402,7 @@ internal sealed partial class ZLinkLocationRuntime
                 stored!.StoreVersion != recorded!.StoreVersion
                 && ApplyRecoveredAuthorityAsync is { } apply
             )
-                await apply(execution, stored).ConfigureAwait(false);
+                await apply(execution, stored, recorded.StoreVersion).ConfigureAwait(false);
             return RecoveryDecision.Keep;
         }
     }

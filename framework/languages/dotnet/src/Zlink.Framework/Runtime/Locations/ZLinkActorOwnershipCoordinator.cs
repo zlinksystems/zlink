@@ -2080,13 +2080,16 @@ internal sealed class ZLinkActorOwnershipCoordinator(
 
     internal ValueTask UpdateTrackedSnapshotAsync(
         ZLinkActorId actorId,
-        ZLinkAuthoritySnapshot snapshot
+        ZLinkAuthoritySnapshot snapshot,
+        string? expectedStoreVersion = null
     ) =>
         _lane.RunAsync(() =>
         {
             if (
                 _actors.TryGetValue(actorId, out var tracked)
                 && tracked.Snapshot.ObjectGeneration == snapshot.ObjectGeneration
+                && (expectedStoreVersion ?? tracked.Snapshot.StoreVersion)
+                    == tracked.Snapshot.StoreVersion
             )
             {
                 tracked.Snapshot = snapshot;

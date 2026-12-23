@@ -1143,7 +1143,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                         ),
                     async () =>
                     {
-                        actorState.Handoff.OpenTransferredActorDispatch(request.HandoffId);
+                        await OpenTransferredActorDispatchAsync(actorState, request.HandoffId)
+                            .ConfigureAwait(false);
                         dispatchOpened();
                         await ScheduleNormalizationAndCompletionAsync().ConfigureAwait(false);
                     }
@@ -1626,7 +1627,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                         ),
                     async () =>
                     {
-                        actorState.Handoff.OpenTransferredActorDispatch(request.HandoffId);
+                        await OpenTransferredActorDispatchAsync(actorState, request.HandoffId)
+                            .ConfigureAwait(false);
                         await ScheduleNormalizationAndCompletionAsync().ConfigureAwait(false);
                     }
                 )

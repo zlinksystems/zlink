@@ -263,13 +263,18 @@ internal sealed class ZLinkSpotLocationLifecycle(ZLinkLocationRuntime runtime)
     /// </summary>
     internal ValueTask RecordAuthorityWriteAsync(
         ZLinkSpotId spotId,
-        ZLinkAuthoritySnapshot stored
+        ZLinkAuthoritySnapshot stored,
+        string? expectedStoreVersion = null
     ) =>
         _lane.RunAsync(() =>
         {
             if (
                 _spots.TryGetValue(spotId, out var tracked)
                 && tracked.SpotGeneration == stored.ObjectGeneration
+                && (
+                    expectedStoreVersion is null
+                    || tracked.Snapshot?.StoreVersion == expectedStoreVersion
+                )
             )
                 tracked.Snapshot = stored;
         });

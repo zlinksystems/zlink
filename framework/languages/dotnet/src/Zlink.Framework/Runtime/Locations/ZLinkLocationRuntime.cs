@@ -93,6 +93,21 @@ internal sealed record ZLinkStoreOutageEpisode(
             );
     }
 
+    // A new owner token has to replace the token of every object of this outage, including the
+    // objects that a renewal of the previous token already confirmed.
+    internal void RequireReplacement()
+    {
+        var state = _executions;
+        Volatile.Write(
+            ref _executions,
+            state with
+            {
+                Pending = state.Pending.Union(state.Recovered),
+                Recovered = ImmutableHashSet<object>.Empty,
+            }
+        );
+    }
+
     internal void CompleteExecution(object execution, bool recovered = false)
     {
         var state = _executions;
@@ -1028,6 +1043,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                                         )
                                             return false;
                                         _ownerToken = null;
+                                        DiscardReplacedOwnerExecutionsOnLane();
                                         return true;
                                     })
                                     .ConfigureAwait(false);

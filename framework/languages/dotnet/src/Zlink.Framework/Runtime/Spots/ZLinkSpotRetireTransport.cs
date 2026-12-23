@@ -1328,9 +1328,12 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         if (stage.Envelope.IsCanonicalStream)
         {
             foreach (var actor in stage.ActorStates)
-                actor.Handoff.OpenTransferredActorDispatch(
-                    stage.Envelope.AggregateId.ToString("N")
-                );
+                await runtime
+                    .OpenTransferredActorDispatchAsync(
+                        actor,
+                        stage.Envelope.AggregateId.ToString("N")
+                    )
+                    .ConfigureAwait(false);
         }
         dispatchOpened?.Invoke();
         runtime.ScheduleRelocationSessionRouteConvergence(stage);

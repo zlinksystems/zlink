@@ -118,6 +118,104 @@ internal sealed partial class ZLinkLocationRuntime
         Task LocalCompletion
     );
 
+    // Runs in the lane turn that drops the ended owner token, before the next claim is submitted.
+    // Every record of this host names that token, so only the objects that recovery rebinds to the
+    // new token stay (location runtime §5.1). An object that is being created, whose Close is
+    // committed or that the relocation flow owns settles in its own lifecycle; a relocated object
+    // passes ReopenRelocatedAsync when it settles on this host.
+    private void DiscardReplacedOwnerExecutionsOnLane()
+    {
+        var outage = GetHealthSnapshot().StoreOutage;
+        if (outage is { Discarded: true })
+            outage = null;
+        outage?.RequireReplacement();
+        DiscardExecutionsOnLane(
+            (CaptureExecutions?.Invoke() ?? new HashSet<object>())
+                .Where(execution =>
+                    outage?.Executions.Contains(execution) != true
+                    && ExecutionAuthority(execution) is not null
+                    && !HasEnded(execution)
+                    && !IsCreatingOrRelocating(execution)
+                )
+                .ToHashSet(),
+            ZLinkExecutionDiscardReason.LeaseExpired
+        );
+    }
+
+    private static bool IsCreatingOrRelocating(object execution) =>
+        execution switch
+        {
+            ZLinkActorRuntimeState actor => actor.Actor is null
+                || actor is { IsDispatchBlocked: true, IsTeardownPending: false }
+                || actor.Handoff.BlocksLocalDispatch
+                || actor.Activation is { } parent && IsCreatingOrRelocating(parent),
+            ZLinkSpotActivation spot => spot._serial.IsPreparing
+                || spot is { IsRelocationLifecycleOwned: true, HasClosingSeal: false },
+            _ => false,
+        };
+
+    /// <summary>
+    /// Opens an object whose relocation settled on this host. When its record still names an owner
+    /// token that was replaced meanwhile, the object is fenced first, so the work that the reopen
+    /// hands back ends with NotFound, and it is discarded afterwards. The second check covers a
+    /// token that is replaced while the object opens.
+    /// </summary>
+    internal async ValueTask ReopenRelocatedAsync(object execution, Func<ValueTask> reopen)
+    {
+        var executions = new HashSet<object> { execution };
+        var recorded = await ReadRecordAsync().ConfigureAwait(false);
+        var (reopens, fenced) = await _lane
+            .RunAsync(() =>
+            {
+                // The discard of its Spot already owns this Actor and the work it held.
+                if (
+                    execution is ZLinkActorRuntimeState
+                    && _discardedExecutions.ContainsKey(execution)
+                )
+                    return (false, false);
+                var replaced = IsOwnerReplacedOnLane(execution, recorded);
+                if (replaced)
+                    ExecutionsDiscarded?.Invoke(executions);
+                return (true, replaced);
+            })
+            .ConfigureAwait(false);
+        if (!reopens)
+            return;
+        try
+        {
+            await reopen().ConfigureAwait(false);
+        }
+        finally
+        {
+            var settled = await ReadRecordAsync().ConfigureAwait(false);
+            await _lane
+                .RunAsync(() =>
+                {
+                    if (fenced || IsOwnerReplacedOnLane(execution, settled))
+                        DiscardExecutionsOnLane(
+                            executions,
+                            ZLinkExecutionDiscardReason.LeaseExpired
+                        );
+                })
+                .ConfigureAwait(false);
+        }
+
+        async ValueTask<ZLinkAuthoritySnapshot?> ReadRecordAsync() =>
+            ReadPreservedAuthorityAsync is { } read
+                ? await read(execution).ConfigureAwait(false)
+                : null;
+    }
+
+    // Without a heartbeat this host is stopping and released its token itself.
+    private bool IsOwnerReplacedOnLane(object execution, ZLinkAuthoritySnapshot? recorded) =>
+        recorded is not null
+        && _heartbeatCts is not null
+        && recorded.OwnerLeaseGeneration != _ownerToken?.LeaseGeneration
+        && !(
+            GetHealthSnapshot().StoreOutage is { Discarded: false } outage
+            && outage.Executions.Contains(execution)
+        );
+
     internal async ValueTask DiscardExecutionsAndWaitAsync(IReadOnlySet<object> executions)
     {
         var completions = await _lane

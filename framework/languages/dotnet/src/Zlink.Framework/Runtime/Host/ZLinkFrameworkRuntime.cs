@@ -844,6 +844,25 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 spot.FenceLocationExecution();
     }
 
+    /// <summary>Opens an object whose relocation settled on this host (location runtime §5.1).</summary>
+    internal ValueTask ReopenRelocatedAsync(object execution, Func<ValueTask> reopen) =>
+        _locationRuntime is { } locations
+            ? locations.ReopenRelocatedAsync(execution, reopen)
+            : reopen();
+
+    internal ValueTask OpenTransferredActorDispatchAsync(
+        ZLinkActorRuntimeState actorState,
+        string handoffId
+    ) =>
+        ReopenRelocatedAsync(
+            actorState,
+            () =>
+            {
+                actorState.Handoff.OpenTransferredActorDispatch(handoffId);
+                return ValueTask.CompletedTask;
+            }
+        );
+
     internal ValueTask DiscardLocationExecutionAsync(object execution) =>
         _locationRuntime is { } locations
             ? locations.DiscardExecutionsAndWaitAsync(new HashSet<object> { execution })
