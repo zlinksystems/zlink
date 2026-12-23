@@ -10799,7 +10799,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             switch (cleanup)
             {
                 case "discard-reserved":
-                    await runtime.DiscardReservedActorAsync(actorRef.ActorId);
+                    await runtime.DiscardReservedActorAsync(actorRef.ActorId, actorRef.Generation);
                     break;
                 case "ownership-loss":
                     await runtime.DeactivateActorOnOwnershipLossAsync(state);

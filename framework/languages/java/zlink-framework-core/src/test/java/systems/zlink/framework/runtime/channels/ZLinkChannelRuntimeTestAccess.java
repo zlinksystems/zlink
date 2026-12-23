@@ -7,6 +7,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvi
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapter;
+import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkClassicFanoutLiveness;
@@ -21,6 +22,11 @@ public final class ZLinkChannelRuntimeTestAccess {
 
     public static ScheduledExecutorService timeoutExecutor(ZLinkChannelRuntime runtime) {
         return runtime.timeoutExecutor;
+    }
+
+    /** The lane that outgoing operations share with the socket registry. */
+    public static ZLinkStateLane operationLane(ZLinkChannelRuntime runtime) {
+        return runtime.sockets.operationLane();
     }
 
     public static ExecutorService infrastructureExecutor(ZLinkChannelRuntime runtime) {
