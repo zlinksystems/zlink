@@ -104,32 +104,10 @@ jobs:
           echo "OPENSSL_ROOT_DIR=$opensslRoot" >> $env:GITHUB_ENV
           Write-Host "OpenSSL installed at $opensslRoot"
 
-      - name: Verify Windows test configuration
-        shell: pwsh
-        run: |
-          cmake -S core -B build-win-x64-test-config `
-            -G "Visual Studio 17 2022" `
-            -A x64 `
-            -DBUILD_SHARED=ON `
-            -DBUILD_STATIC=ON `
-            -DBUILD_TESTS=ON `
-            -DBUILD_BENCHMARKS=OFF `
-            -DZLINK_CXX_STANDARD=17 `
-            -DWITH_TLS=ON `
-            -DOPENSSL_ROOT_DIR="$env:OPENSSL_ROOT_DIR"
-          cmake --build build-win-x64-test-config --config Release `
-            --target test_zmp_metadata test_asio_ws
-          $testBin = (Resolve-Path "build-win-x64-test-config\bin\Release").Path
-          $opensslBin = Join-Path $env:OPENSSL_ROOT_DIR "bin"
-          Get-ChildItem $opensslBin -Filter "*.dll" | ForEach-Object {
-            Copy-Item $_.FullName $testBin -Force
-          }
-          $env:PATH = "$testBin;$opensslBin;$env:PATH"
-          ctest --test-dir build-win-x64-test-config -C Release `
-            --output-on-failure --no-tests=error `
-            -R '^(test_zmp_metadata|test_asio_ws)$'
-
-      - name: Build libzlink
+      # Builds the tests in the same tree, so libzlink is compiled once and the integration tests run
+      # against the zlink.dll that is packaged. The unit tests and test_stream_udp_faults link the
+      # test-core library instead. A compile error in any test fails the job.
+      - name: Build libzlink and its tests
         shell: pwsh
         run: |
           $buildDir = "build-win-x64"
@@ -147,11 +125,13 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release `
             -DBUILD_SHARED=ON `
             -DBUILD_STATIC=ON `
-            -DBUILD_TESTS=OFF `
+            -DBUILD_TESTS=ON `
             -DZLINK_CXX_STANDARD=17 `
             -DOPENSSL_ROOT_DIR="$env:OPENSSL_ROOT_DIR" `
             -DZLINK_CMAKECONFIG_INSTALL_DIR=lib/cmake/zlink
-          cmake --build . --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "configure failed with exit code $LASTEXITCODE" }
+          cmake --build . --config Release --parallel $env:NUMBER_OF_PROCESSORS -- /nologo /verbosity:minimal
+          if ($LASTEXITCODE -ne 0) { throw "build failed with exit code $LASTEXITCODE" }
 
           New-Item -ItemType Directory -Force -Path "..\$distDir\bin", "..\$distDir\lib", "..\$distDir\include", "..\$distDir\lib\pkgconfig" | Out-Null
           Copy-Item ".\bin\Release\zlink.dll" "..\$distDir\bin\zlink.dll" -Force
@@ -181,6 +161,23 @@ jobs:
           # so left alone this fails the step even though nothing is wrong.
           # Reset it now that the guard above has judged the real outcome.
           $global:LASTEXITCODE = 0
+
+      - name: Test libzlink
+        # The tests take about 3 min (run 51405395105); this ends a run that hangs.
+        timeout-minutes: 25
+        shell: pwsh
+        run: |
+          $testBin = Join-Path $PWD "build-win-x64\bin\Release"
+          $opensslBin = Join-Path $env:OPENSSL_ROOT_DIR "bin"
+          Copy-Item (Join-Path $opensslBin "*.dll") $testBin -Force
+          $env:PATH = "$testBin;$opensslBin;$env:PATH"
+          # Leaves out what core/tests/ci-exclusions.txt names for Windows.
+          # --timeout is only for tests that set no TIMEOUT of their own.
+          python scripts/ci/core-ctest.py --os windows `
+            --test-dir build-win-x64 -C Release `
+            --parallel $env:NUMBER_OF_PROCESSORS --timeout 120 `
+            --output-on-failure --no-tests=error
+          exit $LASTEXITCODE
 
       - name: Build and stage the UDP client
         shell: pwsh
@@ -611,9 +608,6 @@ jobs:
           export OPENSSL_ROOT_DIR="$ZLINK_ARM64_OPENSSL_ROOT"
           echo "Using arm64 OpenSSL from $OPENSSL_ROOT_DIR"
           export CMAKE_PREFIX_PATH=$OPENSSL_ROOT_DIR
-          # Left out on macOS since April. test_reconnect_options still fails now and then
-          # (run 51409167405); each comes back once it passes repeated runs.
-          export ZLINK_CTEST_EXCLUDE_REGEX='^(test_reconnect_options|test_zmp_request_reply|test_stream_send_blocking_wakeup|test_stream_socket_recv_multiclient_ready_regression)$'
           chmod +x ./core/builds/macos/build.sh
           ./core/builds/macos/build.sh \
             arm64 \
@@ -818,6 +812,18 @@ jobs:
           for platform in ios-arm64 android-arm64; do
             test -s "artifacts/zlink-udp-client-${platform}/include/zlink_udp_client.h"
           done
+
+      # The install prefix comes from a tree that also builds the tests.
+      - name: Verify that no test library is packaged
+        run: |
+          set -euo pipefail
+          found="$(find artifacts \( -name '*.dll' -o -name '*.so' -o -name '*.so.*' -o -name '*.dylib' \
+            -o -name '*.a' -o -name '*.lib' \) -iname '*test*')"
+          if [ -n "$found" ]; then
+            echo "test library in a release archive:" >&2
+            echo "$found" >&2
+            exit 1
+          fi
 
       # Every archive must carry a complete `make install` prefix, not just
       # the flat runtime + headers: bindings/cpp/CMakeLists.txt requires

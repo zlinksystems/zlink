@@ -61,6 +61,9 @@ class loss_link_t
               boost::asio::buffer (_buffer), from, 0, error);
             if (error == boost::asio::error::would_block)
                 return;
+            // Windows reports the ICMP error of an earlier send here. No datagram was received.
+            if (error == boost::asio::error::connection_reset)
+                continue;
             TEST_ASSERT_FALSE_MESSAGE (error, error.message ().c_str ());
             const bool from_client = from != _server;
             if (from_client)
