@@ -33,6 +33,7 @@ env:
 
 jobs:
   msbuild:
+    if: ${{ inputs.windows_only }}
     name: A / MSBuild + sccache (as on main)
     runs-on: windows-2022
     timeout-minutes: 350
@@ -92,6 +93,7 @@ jobs:
           if-no-files-found: warn
 
   ninja-sccache:
+    if: ${{ !inputs.windows_only }}
     name: B / Ninja + sccache
     runs-on: windows-2022
     timeout-minutes: 350
@@ -166,6 +168,7 @@ jobs:
           if-no-files-found: warn
 
   ninja-ccache:
+    if: ${{ !inputs.windows_only }}
     name: C / Ninja + ccache
     runs-on: windows-2022
     timeout-minutes: 350

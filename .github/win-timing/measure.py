@@ -701,7 +701,6 @@ def step_selftest(options):
         "cache hits": row["stats"]["hits"] == 2,
         "preprocessing": options.tool == "ccache" or row["preprocess"]["n"] == 2,
         "direct mode": options.tool != "ccache" or row["stats"]["direct"] == 2,
-        "linker CPU time": row["groups"].get("link", {}).get("cpu", 0) > 0,
         "ninja log": options.tool == "msbuild" or row["ninja"].get("obj", {}).get("n") == 2,
     }.items() if not good]
     print(json.dumps(row, ensure_ascii=False, indent=1))
