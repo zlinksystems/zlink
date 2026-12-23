@@ -39,7 +39,10 @@ def workflow_groups():
     """Returns the groups of a run on one machine and {platform: groups} of a split run."""
     workflow = WORKFLOW.read_text("utf-8")
     lists = re.search(r"^ +group: \$\{\{ fromJSON\(.*'(\[.*?\])' \|\| '(\[.*?\])'\)", workflow, re.M)
-    excluded = re.findall(r"^ +- target:\n +name: (\S+)\n +group: (\S+)$", workflow, re.M)
+    exclude = re.search(r"^( +)exclude:.*\n((?:\1 +.*\n)+)", workflow, re.M)[2]
+    excluded = re.findall(r"^ +- target:\n +name: (\S+)\n +group: (\S+)$", exclude, re.M)
+    if len(excluded) != exclude.count("- "):
+        raise ValueError(f"cannot read every excluded group:\n{exclude}")
     return json.loads(lists[1]), {platform: [group for group in json.loads(lists[2]) if (platform, group) not in excluded]
                                   for platform in PLATFORMS}
 
