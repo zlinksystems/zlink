@@ -36,7 +36,7 @@ fi
 # Every set runs even when an earlier one fails, so one failure does not hide the results of the rest.
 failed=0
 run_set() {
-  ctest --preset linux-ninja-release "${parallel_args[@]}" "$@" || failed=1
+  ctest --preset linux-ninja-release "${parallel_args[@]}" --no-tests=error "$@" || failed=1
 }
 
 run_set -L '^(unit|contract)$'

@@ -739,7 +739,7 @@ jobs:
           ctest `
             --test-dir $env:FRAMEWORK_CPP_BUILD_DIR `
             -C Release `
-            --output-on-failure `
+            --output-on-failure --no-tests=error `
             @selection
           if ($LASTEXITCODE -ne 0) {
             throw "Framework C++ tests failed with exit code $LASTEXITCODE"
