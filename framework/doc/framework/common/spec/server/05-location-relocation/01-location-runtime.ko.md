@@ -1257,7 +1257,7 @@ Spot 주소로 보내는 일반 message는 이미 `Ready`인 Spot만 대상으�
 | `Ready` record가 있음 | 저장된 Spot 종류, type과 Mesh를 사용한다. Request option으로 현재 owner를 바꾸지 않는다. |
 | Record가 없고 `InMesh` 지정 | 해당 Mesh에서 target node를 고른다. |
 | Record가 없고 `InMesh` 생략 | Object role Mesh가 없으면 `NotConfigured`, 둘 이상이면 `InvalidOperation`이다. |
-| Type 생략 | 사용 가능한 Instance Spot type이 하나면 선택한다. 0개면 `NotFound`, 둘 이상이면 `InvalidOperation`이다. |
+| Record가 없고 type 생략 | 사용 가능한 Instance Spot type이 하나면 선택한다. 0개면 `NotFound`, 둘 이상이면 `InvalidOperation`이다. |
 
 같은 type을 여러 node가 등록해도 type 하나와 여러 target 후보로 처리한다.
 
