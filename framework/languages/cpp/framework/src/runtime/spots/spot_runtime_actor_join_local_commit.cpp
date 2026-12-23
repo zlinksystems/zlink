@@ -405,21 +405,14 @@ spot_node_runtime_t::commit_accepted_actor_join (
     }
 
     if (!created_entry_actor && admission.on_actor_joined) {
-        // The membership is committed: a callback failure is only reported.
-        std::optional<result_t<void>> joined;
-        try {
-            co_await target_state.run_serial_task (
-              "spot-actor-joined", [on_actor_joined = admission.on_actor_joined,
-                                    spot_instance = plan.target_spot_instance, actor] {
-                  return on_actor_joined (spot_instance.get (), actor.get ());
-              });
-        }
-        catch (...) {
-            joined.emplace (detail::current_exception_result<void> ());
-        }
-        if (joined)
-            report_actor_join_failure (_state, committed, plan.target_spot_id, transfer_id,
-                                       *joined);
+        // The membership is committed, so neither a callback failure nor a cancelled wait changes
+        // the Join result.
+        (void) co_await await_joined_callback (
+          _state, committed, plan.target_spot_id, transfer_id,
+          target_state.run_serial_task (
+            "spot-actor-joined",
+            [on_actor_joined = admission.on_actor_joined, spot_instance = plan.target_spot_instance,
+             actor] { return on_actor_joined (spot_instance.get (), actor.get ()); }));
     }
     if (!leave.callback)
         co_return std::function<void (std::function<void (result_t<void>)>)>{};

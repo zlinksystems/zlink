@@ -1080,21 +1080,19 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
             if (!created_entry_actor && entry_plan.admission->on_actor_joined) {
                 // The relay continues when the lifecycle item completes. The Entry membership is
                 // published: a callback failure is only reported.
-                std::optional<result_t<void>> joined;
-                try {
-                    co_await entry_plan.context_state->run_serial_task (
-                      "spot-lifecycle-join",
-                      [on_actor_joined = entry_plan.admission->on_actor_joined,
-                       spot_instance = entry_plan.spot_instance, actor_instance] {
-                          return on_actor_joined (spot_instance.get (), actor_instance.get ());
-                      });
-                }
-                catch (...) {
-                    joined.emplace (detail::current_exception_result<void> ());
-                }
-                if (joined)
-                    report_actor_join_failure (_state, actor_ref, entry_plan.context_state->spot_id,
-                                               key, *joined);
+                const bool ended = co_await await_joined_callback (
+                  _state, actor_ref, entry_plan.context_state->spot_id, key,
+                  entry_plan.context_state->run_serial_task (
+                    "spot-lifecycle-join",
+                    [on_actor_joined = entry_plan.admission->on_actor_joined,
+                     spot_instance = entry_plan.spot_instance, actor_instance] {
+                        return on_actor_joined (spot_instance.get (), actor_instance.get ());
+                    }));
+                // This message must not pass an OnJoinedActor that is still running.
+                if (!ended)
+                    co_return result_t<std::optional<zlink::message_t>>::failure (
+                      framework_error_kind_t::shutting_down,
+                      "OnJoinedActor wait was cancelled before the message was dispatched");
             }
         }
     }

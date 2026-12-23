@@ -12,6 +12,7 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <thread>
 #include <vector>
 
@@ -182,7 +183,10 @@ enum class join_held_lane_t
     objects,
     dispatch,
     closing,
-    stale_target
+    stale_target,
+    // The caller's waits are cancelled while the lane is held.
+    cancelled_objects,
+    cancelled_dispatch
 };
 class ActorLocalJoinLane : public ::testing::TestWithParam<join_held_lane_t>
 {
@@ -220,14 +224,30 @@ TEST_P (ActorLocalJoinLane, PendingSubmissionDoesNotHoldLifecycleTurn)
     ASSERT_EQ (created.error, fw::runtime::stateful::stateful_error_t::none);
     ASSERT_EQ (node->objects ().commit_create (created.attempt),
                fw::runtime::stateful::stateful_error_t::none);
-    auto release = GetParam () == join_held_lane_t::dispatch ? access_t::hold_dispatch (*node)
-                                                             : access_t::hold_objects (*node);
+    const bool cancelled = GetParam () == join_held_lane_t::cancelled_objects
+                           || GetParam () == join_held_lane_t::cancelled_dispatch;
+    auto release = GetParam () == join_held_lane_t::dispatch
+                       || GetParam () == join_held_lane_t::cancelled_dispatch
+                     ? access_t::hold_dispatch (*node)
+                     : access_t::hold_objects (*node);
     host::pending_operation_t operation;
     auto generation = target.object_generation;
     if (GetParam () == join_held_lane_t::stale_target)
         ++generation;
-    auto joining = access_t::join (actor, rid, target.key, generation, operation, wait_budget);
+    std::stop_source wait_owner;
+    auto joining = [&] {
+        auto context = fw::detail::capture_ambient_context ();
+        if (cancelled)
+            context.wait_owner = wait_owner.get_token ();
+        const auto ambient = fw::detail::enter_ambient_context (context, false);
+        return access_t::join (actor, rid, target.key, generation, operation, wait_budget);
+    }();
     EXPECT_FALSE (joining.await_ready ());
+    if (cancelled) {
+        wait_owner.request_stop ();
+        // The held lane still owns work that reads the submission.
+        EXPECT_FALSE (joining.await_ready ());
+    }
     // A pending lookup or dispatch must leave lifecycle progress available.
     // The fixture releases the occupied lane without a timer or another worker.
     if (GetParam () == join_held_lane_t::closing)
@@ -236,6 +256,9 @@ TEST_P (ActorLocalJoinLane, PendingSubmissionDoesNotHoldLifecycleTurn)
     ASSERT_EQ (joining.result ().value (), GetParam () == join_held_lane_t::closing
                                              ? zlink::submit_result_t::terminated
                                              : zlink::submit_result_t::ok);
+    if (cancelled)
+        EXPECT_EQ (node->transport ().pending_operation_count (), 1u)
+          << "the cancelled wait ended the registered Join";
     if (GetParam () == join_held_lane_t::stale_target) {
         const auto completed = operation.completion->task ().result ();
         ASSERT_TRUE (completed);
@@ -256,7 +279,50 @@ INSTANTIATE_TEST_SUITE_P (OccupiedLane,
                           ::testing::Values (join_held_lane_t::objects,
                                              join_held_lane_t::dispatch,
                                              join_held_lane_t::closing,
-                                             join_held_lane_t::stale_target));
+                                             join_held_lane_t::stale_target,
+                                             join_held_lane_t::cancelled_objects,
+                                             join_held_lane_t::cancelled_dispatch));
+
+// The route lookup uses part of the timeout. The registered request keeps the deadline that the
+// call fixed.
+TEST (ActorMaintenanceJoin, SpotRequestKeepsItsDeadlineAcrossTheRouteLookup)
+{
+    namespace host = fw::runtime::host;
+    constexpr auto lookup_wait = std::chrono::milliseconds (100);
+    constexpr int expiry_visits = 100;
+    const auto rid = zlink::routing_id_t::from (first_rid);
+    auto node = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
+      fw::test::runtime_failure_options (fw::runtime::mesh::raw_mesh_node_options_t{
+        .descriptor = {mesh_name,
+                       rid.to_bytes (),
+                       1,
+                       1,
+                       "tcp://127.0.0.1:0",
+                       {},
+                       fw::runtime::mesh::service_node_state_t::preparing}})});
+    fw::task_completion_source_t<std::optional<host::route_fence_t>> lookup;
+    node->configure_spot_route_fence_resolver (
+      [&lookup] (auto, auto, auto) { return lookup.task (); });
+    node->start ();
+    auto spot = node->get_or_create_spot (maintenance_spot);
+    const std::vector<zlink::message_t> parts{zlink::message_t::from ("request")};
+    host::pending_operation_t operation;
+    auto submitting = spot.request_to_spot (rid, maintenance_spot, 1, parts, operation,
+                                            zlink::send_flags_t::none, wait_budget);
+    const auto latest_deadline = std::chrono::steady_clock::now () + wait_budget;
+    EXPECT_FALSE (submitting.await_ready ());
+    // Make the lookup longer than the distance between the call and the clock read after it.
+    std::this_thread::sleep_until (std::chrono::steady_clock::now () + lookup_wait);
+    lookup.complete (fw::result_t<std::optional<host::route_fence_t>>::success (
+      std::make_optional (host::route_fence_t{1, 1, 1})));
+    ASSERT_EQ (submitting.result ().value (), zlink::submit_result_t::ok);
+    ASSERT_EQ (node->transport ().pending_operation_count (), 1u);
+    std::size_t expired = 0;
+    for (int visit = 0; visit != expiry_visits && expired == 0; ++visit)
+        expired += node->transport ().expire_requests (latest_deadline).result ().value ();
+    EXPECT_EQ (expired, 1u) << "the registered deadline is later than the one the call fixed";
+    node->close ();
+}
 
 TEST (ActorMaintenanceJoin, LocalDirectAdmissionUsesCurrentActorId)
 {

@@ -368,7 +368,8 @@ mesh_node_host_service_t::complete_remote_actor_creation (
  * completion; the creation terminal is published from there, not from a
  * caller that waits for the join. */
 task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_creation (
-  task_t<zlink::framework::detail::actor_join_reply_t> joining,
+  std::shared_ptr<detail::mesh_node_runtime_t> node,
+  host::pending_operation_t joining,
   mesh_node_descriptor_t target,
   actor_ref_t created,
   actor_id_t actor_id,
@@ -380,7 +381,8 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
 {
     const auto deadline =
       std::chrono::steady_clock::now () + (operation_deadline - std::chrono::system_clock::now ());
-    const auto joined = co_await observe_until (std::move (joining), deadline);
+    const auto ended = co_await observe_until (node->await_completion (joining), deadline);
+    const auto joined = node->actor_join_reply_from_completion (ended, created);
     if (const auto interrupted = mesh_node_host_service_detail::creation_interruption (
           operation_deadline, joined.exception ())) {
         (void) co_await await_result (_location_store->abort ({reserve_key, fence}));

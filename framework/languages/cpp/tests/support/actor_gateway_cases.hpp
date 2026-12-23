@@ -68,6 +68,7 @@ int session_manager_disconnect_survives_pending_dispatcher_completion ();
 int relay_request_survives_pending_dispatcher_completion ();
 int relay_send_survives_pending_dispatcher_completion ();
 int actor_request_completion_keeps_dedup_state_owned_after_runtime_wrapper_unwinds ();
+int relay_into_entry_spot_waits_for_joined_callback (bool cancelled);
 int session_disconnect_callback_owns_spot_lifecycle_gate ();
 int session_disconnect_resolves_context_without_ingress_metadata (bool replay);
 int physical_disconnect_submits_all_before_waiting_for_terminal ();

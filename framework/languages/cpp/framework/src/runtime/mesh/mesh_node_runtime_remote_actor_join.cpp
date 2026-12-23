@@ -1059,11 +1059,12 @@ mesh_node_runtime_t::reserve_application_actor_join_barrier (const actor_ref_t &
 }
 
 result_t<actor_join_reply_t> mesh_node_runtime_t::actor_join_reply_from_completion (
-  const host::receive_record_t &record,
-  const std::vector<zlink::message_t> &parts,
-  const actor_ref_t &actor,
-  const std::shared_ptr<mesh_node_builder_state_t> &state)
+  const result_t<operation_completion_t> &completed, const actor_ref_t &actor) const
 {
+    if (!completed)
+        return detail::propagate_failure<actor_join_reply_t> (completed,
+                                                              "Local Actor join completion failed");
+    const auto &[record, parts] = completed.value ();
     if (record.join_completion && !*record.join_completion)
         return detail::propagate_failure<actor_join_reply_t> (*record.join_completion,
                                                               "Local Actor join failed");
@@ -1092,9 +1093,9 @@ result_t<actor_join_reply_t> mesh_node_runtime_t::actor_join_reply_from_completi
         return result_t<actor_join_reply_t>::success (actor_join_reply_t{1, actor, reply});
     }
     const auto &native = joined.current_actor;
-    state->spot_state->lane
+    _state->spot_state->lane
       .run ([&] {
-          ++state->spot_state
+          ++_state->spot_state
               ->core_actor_membership_epochs[std::string (actor.actor_id ().value ())];
       })
       .get ();

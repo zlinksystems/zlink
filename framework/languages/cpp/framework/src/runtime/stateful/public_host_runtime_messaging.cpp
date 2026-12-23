@@ -7,6 +7,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
+#include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 
@@ -156,6 +157,15 @@ struct local_completion_sink_t
     std::function<void (const result_t<operation_completion_t> &)> receiver;
 };
 
+// Ends the registration of a failed submission. False when the operation was already taken:
+// its completion then decides the result, not the submission.
+bool withdraw_local_operation (mesh::raw_mesh_node_owner_t &transport,
+                               const pending_operation_t &operation)
+{
+    // Registration sets local_result, so an operation without it has nothing to withdraw.
+    return !operation.local_result || transport.unregister_local_operation (operation.id);
+}
+
 // Both immediate and suspended publication share the same terminal cleanup.
 template <typename Start>
 task_t<zlink::submit_result_t> finish_local_enqueue (mesh::raw_mesh_node_owner_t &transport,
@@ -164,8 +174,8 @@ task_t<zlink::submit_result_t> finish_local_enqueue (mesh::raw_mesh_node_owner_t
 {
     const auto finish = [&transport, operation] (result_t<zlink::submit_result_t> result) {
         if ((!result || result.value () != zlink::submit_result_t::ok) && operation
-            && !operation->registry)
-            transport.unregister_local_operation (operation->id);
+            && !operation->registry && !withdraw_local_operation (transport, *operation))
+            return result_t<zlink::submit_result_t>::success (zlink::submit_result_t::ok);
         if (result && result.value () == zlink::submit_result_t::ok)
             transport.signal_activity ();
         return result;
@@ -346,9 +356,10 @@ spot_handle_t::request_to_spot (const zlink::routing_id_t &target_node_rid,
 {
     if (!_host)
         co_return zlink::submit_result_t::invalid_handle;
+    const auto deadline = messaging::capture_request_deadline (timeout);
     co_return co_await _host->request_to_spot_from (spot_id (), target_node_rid, target_spot_id,
                                                     target_spot_generation, parts, operation, flags,
-                                                    timeout, metadata, std::move (completion));
+                                                    deadline, metadata, std::move (completion));
 }
 
 task_t<zlink::submit_result_t>
@@ -359,17 +370,18 @@ public_host_runtime_t::request_to_spot_from (std::string source_spot_id,
                                              const std::vector<zlink::message_t> &parts,
                                              pending_operation_t &operation,
                                              zlink::send_flags_t,
-                                             std::chrono::milliseconds timeout,
+                                             std::chrono::steady_clock::time_point deadline,
                                              std::span<const std::uint8_t> metadata,
                                              spot_request_completion_t completion)
 {
     const auto host = shared_from_this ();
-    if (timeout <= std::chrono::milliseconds::zero ()) {
-        throw std::invalid_argument ("framework SPOT request timeout must be positive");
-    }
     try {
         const auto route_fence = co_await host->resolve_spot_route_fence (
           target_node_rid, target_spot_id, target_spot_generation);
+        // The lookup used up the request's time: nothing is registered or sent.
+        if (std::chrono::steady_clock::now () >= deadline)
+            co_return detail::boundary_failure<zlink::submit_result_t> (
+              detail::boundary_error_t::timed_out, "SPOT request deadline expired");
         if (!route_fence) {
             co_return zlink::submit_result_t::not_found;
         }
@@ -382,14 +394,14 @@ public_host_runtime_t::request_to_spot_from (std::string source_spot_id,
         const auto direct_completion = static_cast<bool> (completion);
         if (target.target_node_routing_id == host->status ().routing_id ().to_bytes ()) {
             const auto submitted = co_await host->enqueue_local_spot_request (
-              target, parts, operation, timeout, metadata, std::move (completion), source_spot_id);
+              target, parts, operation, deadline, metadata, std::move (completion), source_spot_id);
             co_return submitted;
         }
         operation.prepare_for_registration ();
         operation.id = next_operation ();
         const auto accepted = co_await transport ().request_to_spot (
           target_node_rid.to_bytes (), source_spot_id, target, encode_application (parts, metadata),
-          timeout,
+          deadline,
           foundation::completion_sink_t::with_reply (
             [host, operation, completion = std::move (completion),
              direct_completion] (foundation::operation_terminal_t terminal,
@@ -537,8 +549,11 @@ actor_handle_t::join_spot (const zlink::routing_id_t &target_node_rid,
     if (target_node_rid.to_bytes () != _host->status ().routing_id ().to_bytes ()) {
         co_return zlink::submit_result_t::not_connected;
     }
-    co_return co_await _host->begin_local_actor_join (
-      _actor, target_spot_id, target_spot_generation, parts, operation, deadline);
+    // Its lane work reads the coroutine's frame, and a cancelled wait is not a Join result.
+    co_return co_await runtime::run_uncancelled ([&] {
+        return _host->begin_local_actor_join (_actor, target_spot_id, target_spot_generation, parts,
+                                              operation, deadline);
+    });
 }
 
 task_t<zlink::submit_result_t> actor_handle_t::send_to (const actor_ref_t &target,
@@ -1096,7 +1111,7 @@ public_host_runtime_t::begin_local_actor_join (const actor_ref_t &actor,
     }
     task_t<zlink::submit_result_t> dispatch{
       result_t<zlink::submit_result_t>::success (zlink::submit_result_t::terminated)};
-    std::exception_ptr failure;
+    std::optional<result_t<zlink::submit_result_t>> submitted;
     std::optional<std::chrono::steady_clock::time_point> operation_deadline;
     struct incomplete_join_t
     {
@@ -1206,21 +1221,19 @@ public_host_runtime_t::begin_local_actor_join (const actor_ref_t &actor,
                   return zlink::submit_result_t::ok;
               });
         });
-        const auto submitted = co_await dispatch;
-        if (submitted != zlink::submit_result_t::ok) {
-            _transport->unregister_local_operation (operation.id);
-            if (membership.value != 0)
-                (void) co_await _objects.abort_membership_move_async (membership);
-        }
-        co_return submitted;
+        submitted.emplace (result_t<zlink::submit_result_t>::success (co_await dispatch));
     }
     catch (...) {
-        failure = std::current_exception ();
+        submitted.emplace (detail::current_exception_result<zlink::submit_result_t> ());
     }
-    _transport->unregister_local_operation (operation.id);
+    if (*submitted && submitted->value () == zlink::submit_result_t::ok)
+        co_return zlink::submit_result_t::ok;
+    // Whoever took the operation also ends the membership move.
+    if (!withdraw_local_operation (*_transport, operation))
+        co_return zlink::submit_result_t::ok;
     if (membership.value != 0)
         (void) co_await _objects.abort_membership_move_async (membership);
-    std::rethrow_exception (failure);
+    co_return std::move (*submitted);
 }
 
 task_t<void>
@@ -1512,7 +1525,7 @@ task_t<zlink::submit_result_t>
 public_host_runtime_t::enqueue_local_spot_request (const protocol::spot_route_fence_t &target,
                                                    const std::vector<zlink::message_t> &parts,
                                                    pending_operation_t &operation,
-                                                   std::chrono::milliseconds timeout,
+                                                   std::chrono::steady_clock::time_point deadline,
                                                    std::span<const std::uint8_t> metadata,
                                                    spot_request_completion_t completion,
                                                    std::string source_spot_id)
@@ -1523,7 +1536,7 @@ public_host_runtime_t::enqueue_local_spot_request (const protocol::spot_route_fe
         return local_enqueue_result (zlink::submit_result_t::not_found);
     return continue_task<zlink::submit_result_t> (
       resolve_spot_async (target.spot_id),
-      [this, &target, &parts, &operation, timeout, local = std::move (local),
+      [this, &target, &parts, &operation, deadline, local = std::move (local),
        completion = std::move (completion), source_spot_id = std::move (source_spot_id)] (
         std::optional<stateful::object_ref_t> object) mutable -> task_t<zlink::submit_result_t> {
           if (!object || object->node_id != local.routing_id ().to_string ())
@@ -1535,7 +1548,7 @@ public_host_runtime_t::enqueue_local_spot_request (const protocol::spot_route_fe
                           : nullptr;
           return continue_task<zlink::submit_result_t> (
             prepare_local_completion (operation),
-            [this, &parts, &operation, timeout, target = std::move (route),
+            [this, &parts, &operation, deadline, target = std::move (route),
              source_node_rid = std::move (source_node_rid), waiter = std::move (waiter),
              completion = std::move (completion), source_spot_id = std::move (source_spot_id)] (
               std::optional<mesh::raw_mesh_node_owner_t::local_operation_reservation_t>
@@ -1544,7 +1557,7 @@ public_host_runtime_t::enqueue_local_spot_request (const protocol::spot_route_fe
                     return local_enqueue_result (zlink::submit_result_t::terminated);
                 return finish_local_enqueue (*_transport, &operation, [&] {
                     return _lifecycle_configuration_lane.run_task (
-                      [this, &parts, &operation, timeout, reservation = std::move (*reservation),
+                      [this, &parts, &operation, deadline, reservation = std::move (*reservation),
                        target = std::move (target), source_node_rid = std::move (source_node_rid),
                        waiter = std::move (waiter), completion = std::move (completion),
                        source_spot_id =
@@ -1552,10 +1565,8 @@ public_host_runtime_t::enqueue_local_spot_request (const protocol::spot_route_fe
                           if (!_started || _closing)
                               return local_enqueue_result (zlink::submit_result_t::terminated);
                           register_local_completion (
-                            operation, reservation,
-                            foundation::operation_registry_t::clock_t::now () + timeout,
-                            std::move (completion), local_request_wait_cleanup (waiter),
-                            mesh_request_surface_t::spot);
+                            operation, reservation, deadline, std::move (completion),
+                            local_request_wait_cleanup (waiter), mesh_request_surface_t::spot);
                           const auto operation_id = operation.id;
                           const auto reply_route_id = operation.id.low;
                           reply_token_t reply_token;

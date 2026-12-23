@@ -314,7 +314,8 @@ TEST_P (ReceiveClaimAuthorityFailure, UnexpectedFailureKeepsTerminalAndProcesses
                    pair.target_wire.node_routing_id, "claim-source-" + std::to_string (index),
                    {actor_id, 1, pair.target_wire.node_routing_id,
                     pair.target_wire.lifecycle_generation, 1, 1},
-                   payload, wait_budget, std::move (complete), operation)
+                   payload, std::chrono::steady_clock::now () + wait_budget, std::move (complete),
+                   operation)
                : pair.source->transport ().request_to_actor (
                    pair.target_wire.node_routing_id, std::nullopt,
                    {actor_id, 1, pair.target_wire.node_routing_id,

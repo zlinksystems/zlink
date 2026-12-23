@@ -145,7 +145,6 @@ class mesh_node_runtime_t
     using message_follow_subscription_id_t = std::uint64_t;
 
     using operation_completion_t = host::operation_completion_t;
-    using actor_join_completion_t = std::function<void (result_t<actor_join_reply_t>)>;
     explicit mesh_node_runtime_t (std::shared_ptr<mesh_node_builder_state_t> state);
     ~mesh_node_runtime_t ();
 
@@ -373,8 +372,11 @@ class mesh_node_runtime_t
                                               node_rid_t target_node,
                                               zlink::message_t request,
                                               std::chrono::steady_clock::time_point deadline,
-                                              host::pending_operation_t &operation,
-                                              actor_join_completion_t completion);
+                                              host::pending_operation_t &operation);
+    // The reply of a submitted local Join, from the completion of its operation.
+    result_t<actor_join_reply_t>
+    actor_join_reply_from_completion (const result_t<operation_completion_t> &completed,
+                                      const actor_ref_t &actor) const;
 
     void settle_application_actor_creation (const actor_ref_t &actor, bool ready);
 
@@ -587,6 +589,11 @@ class mesh_node_runtime_t
                                                 runtime::spot_address_t target,
                                                 std::vector<zlink::message_t> parts,
                                                 std::chrono::steady_clock::time_point deadline);
+    // `unsubmitted` is the failure of a Join that was not submitted.
+    task_t<local_actor_join_t>
+    end_local_actor_join (actor_ref_t actor,
+                          host::pending_operation_t operation,
+                          std::optional<result_t<actor_join_reply_t>> unsubmitted);
     task_t<actor_join_reply_t>
     join_remote_application_actor_to_spot (std::shared_ptr<remote_actor_join_state_t> state,
                                            std::optional<observed_spot_authority_t> observed);
@@ -664,11 +671,6 @@ class mesh_node_runtime_t
 
     struct message_follow_subscription_state_t;
 
-    static result_t<actor_join_reply_t>
-    actor_join_reply_from_completion (const host::receive_record_t &record,
-                                      const std::vector<zlink::message_t> &parts,
-                                      const actor_ref_t &actor,
-                                      const std::shared_ptr<mesh_node_builder_state_t> &state);
     // Classifies a Node direct target before submit. Topology decides admitted
     // and not-required peers without a lookup; only a target unknown to the
     // topology is looked up in the Location Store.

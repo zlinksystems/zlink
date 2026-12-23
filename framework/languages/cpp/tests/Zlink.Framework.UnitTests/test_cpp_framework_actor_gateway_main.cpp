@@ -408,6 +408,14 @@ int main (int argc, char **argv)
         admission != 0) {
         return 200 + admission;
     }
+    for (const bool cancelled : {false, true}) {
+        if (const auto joined = relay_into_entry_spot_waits_for_joined_callback (cancelled);
+            joined != 0) {
+            std::cerr << "relay into Entry Spot result: " << joined << " cancelled=" << cancelled
+                      << '\n';
+            return 1;
+        }
+    }
     if (const auto cold_forward = old_owner_forwards_cold_probe_via_active_message_follow_route ();
         cold_forward != 0) {
         return 300 + cold_forward;

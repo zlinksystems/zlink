@@ -145,7 +145,8 @@ TEST_F (InstanceSpotHostRelocation, MovesAnInstanceOnlyHost)
     const auto submitted =
       transport
         .request_to_spot (old_rid, caller_spot, old_fence,
-                          encode (messaging::message_kind_t::request, request_t{}), wait_budget,
+                          encode (messaging::message_kind_t::request, request_t{}),
+                          std::chrono::steady_clock::now () + wait_budget,
                           fw::runtime::foundation::completion_sink_t::with_reply (
                             [response] (terminal_t terminal,
                                         fw::runtime::foundation::completion_payload_t payload) {
