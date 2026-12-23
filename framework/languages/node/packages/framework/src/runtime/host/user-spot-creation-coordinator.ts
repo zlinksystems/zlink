@@ -156,7 +156,7 @@ export class ZLinkUserSpotCreationCoordinator {
     discard?: (signal?: AbortSignal) => Promise<void>
   ): Promise<ZLinkUserSpotCreationResult> {
     const deadlineUnixMs = Date.now() + request.timeoutMs;
-    const remainingMs = Math.max(0, deadlineUnixMs - Date.now());
+    const remainingMs = Math.max(0, request.timeoutMs);
     request.signal?.throwIfAborted();
     const deadline = createObjectOperationDeadline(
       remainingMs,
