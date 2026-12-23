@@ -126,7 +126,7 @@ jobs:
           }
           $env:PATH = "$testBin;$opensslBin;$env:PATH"
           ctest --test-dir build-win-x64-test-config -C Release `
-            --output-on-failure `
+            --output-on-failure --no-tests=error `
             -R '^(test_zmp_metadata|test_asio_ws)$'
 
       - name: Build libzlink
@@ -363,7 +363,7 @@ jobs:
             echo "TLS-disabled libzlink unexpectedly links OpenSSL" >&2
             exit 1
           fi
-          ctest --test-dir build-linux-x64-no-tls --output-on-failure \
+          ctest --test-dir build-linux-x64-no-tls --output-on-failure --no-tests=error \
             -R '^(test_capabilities|test_asio_ws)$'
           cmake -S core -B build-linux-x64-static-only-no-tls \
             -DCMAKE_BUILD_TYPE=Release \

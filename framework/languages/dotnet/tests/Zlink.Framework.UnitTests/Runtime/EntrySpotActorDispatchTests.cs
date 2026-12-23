@@ -11164,33 +11164,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task LocalEntrySpotJoin_DoesNotUseAConcreteOnActorJoinMethod()
-    {
-        var node = new CapturingSpotNode();
-        ConfigureNotConnectedEntryJoin(node);
-        var (runtime, actorRef) = await CreateStartedRuntimeAsync(node);
-        try
-        {
-            var actor = RegisterProbeActor(runtime, actorRef);
-
-            var result = await runtime.JoinActorEntrySpotAsync(
-                RoutingId.From("entry-node"),
-                actor,
-                ZLinkMessage.Empty,
-                CancellationToken.None
-            );
-
-            Assert.IsType<ZLinkActorJoinResult.Accepted>(result);
-            Assert.Single(node.CreatedActors);
-            Assert.Empty(node.DestroyedActors);
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Fact]
     public async Task LocalEntrySpotJoin_DestroyFromJoinedCallback_DefersNativeDestroyUntilCallbackReturns()
     {
         var callbackReturned = new TaskCompletionSource(

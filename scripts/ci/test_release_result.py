@@ -1,0 +1,135 @@
+"""Checks that a release with a missing step is reported as failed, one test per rule."""
+
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).with_name("release-result.py")
+WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+spec = importlib.util.spec_from_file_location("release_result", SCRIPT)
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
+
+NODE = ["build-node-udp-issuer-windows", "release-node", "wait-tutorial-node", "tutorial-node", "mirror-node"]
+CPP_BUILD = ["release-cpp", "prebuilt-cpp", "publish-prebuilt-cpp"]
+CPP_TAG = ["wait-tutorial-cpp", "tutorial-cpp", "mirror-cpp"]
+
+
+def problems(workflow, succeeded, target, publishing=True, tag_push=True, **other):
+    """Judges a run in which `succeeded` ran, `other` had the given result and the rest was skipped."""
+    needs = {job: {"result": "skipped"} for job in release.JOBS[workflow]}
+    needs.update({job: {"result": "success"} for job in succeeded})
+    needs.update({job.replace("_", "-"): {"result": result} for job, result in other.items()})
+    rows, general = release.judge(workflow, needs, target, publishing, tag_push)
+    return general + [problem for *_, problem in rows if problem]
+
+
+class RulesTest(unittest.TestCase):
+    def test_a_failed_or_cancelled_job_fails_the_release_even_outside_the_target(self):
+        run = ["resolve", "check-mirror-access", *NODE, "release-unity"]
+        self.assertEqual(["release-java: failure"],
+                         problems("framework-release", run, "node", release_java="failure"))
+        self.assertEqual(["mirror-node: cancelled"],
+                         problems("framework-release", run, "node", mirror_node="cancelled"))
+
+    def test_a_skipped_job_of_the_target_fails_a_publishing_run(self):
+        run = ["resolve", "check-mirror-access", *NODE[:-1], "release-unity"]
+        self.assertEqual(["mirror-node: skipped, but this release needs it (node, publishing runs)"],
+                         problems("framework-release", run, "node"))
+
+    def test_jobs_of_other_targets_may_be_skipped(self):
+        run = ["resolve", "check-mirror-access", *NODE, "release-unity"]
+        self.assertEqual([], problems("framework-release", run, "node"))
+
+    def test_all_selects_every_target(self):
+        self.assertEqual([], problems("framework-release", release.JOBS["framework-release"], "all"))
+        run = release.JOBS["framework-release"].keys() - {"mirror-kotlin"}
+        self.assertEqual(["mirror-kotlin: skipped, but this release needs it (java, publishing runs)"],
+                         problems("framework-release", run, "all"))
+
+    def test_a_run_that_does_not_publish_may_skip_only_what_follows_a_publication(self):
+        run = ["resolve", *NODE[:2]]
+        self.assertEqual([], problems("framework-release", run, "node", publishing=False, tag_push=False))
+        self.assertEqual(["release-node: skipped, but this release needs it (node, every run)"],
+                         problems("framework-release", run[:-1], "node", publishing=False, tag_push=False))
+
+    def test_tag_only_jobs_are_needed_only_on_a_tag_push(self):
+        run = ["resolve", "check-mirror-access", *CPP_BUILD]
+        self.assertEqual([], problems("framework-release", run, "cpp", tag_push=False))
+        self.assertEqual([f"{job}: skipped, but this release needs it (cpp, tag pushes)" for job in CPP_TAG],
+                         problems("framework-release", run, "cpp"))
+
+    def test_the_dotnet_binding_and_framework_releases_need_their_own_jobs(self):
+        binding = ["resolve-dotnet-binding", "prepare-dotnet-windows-native", "release-dotnet"]
+        framework = release.JOBS["release-dotnet"].keys() - set(binding)
+        self.assertEqual([], problems("release-dotnet", binding, "binding"))
+        self.assertEqual([], problems("release-dotnet", framework, "framework"))
+        self.assertEqual(
+            ["check-mirror-access: skipped, but this release needs it (framework, publishing runs)"],
+            problems("release-dotnet", framework - {"check-mirror-access"}, "framework"))
+
+    def test_the_dotnet_framework_is_published_only_by_a_publishing_run(self):
+        self.assertEqual([], problems("release-dotnet", ["build-framework-dotnet"], "framework",
+                                      publishing=False, tag_push=False))
+        run = release.JOBS["release-dotnet"].keys() - {"publish-framework-dotnet"}
+        self.assertEqual(
+            ["publish-framework-dotnet: skipped, but this release needs it (framework, publishing runs)"],
+            problems("release-dotnet", run, "framework"))
+
+    def test_an_unknown_target_fails(self):
+        self.assertEqual(["release target is 'unknown'; the jobs it needs cannot be told"],
+                         problems("framework-release", ["resolve"], "", publishing=False, tag_push=False))
+
+    def test_a_job_the_table_or_the_result_job_does_not_know_fails(self):
+        needs = {job: {"result": "success"} for job in release.JOBS["release-dotnet"]}
+        needs["new-job"] = needs.pop("mirror-dotnet")
+        self.assertEqual(["mirror-dotnet is missing from the needs of the result job",
+                          "new-job is missing from this script's table"],
+                         release.judge("release-dotnet", needs, "framework", True, True)[1])
+
+
+class CommandTest(unittest.TestCase):
+    def run_script(self, succeeded):
+        needs = {job: {"result": "success" if job in succeeded else "skipped", "outputs": {}}
+                 for job in release.JOBS["release-dotnet"]}
+        with tempfile.TemporaryDirectory() as folder:
+            summary = Path(folder) / "summary.md"
+            env = dict(os.environ, NEEDS=json.dumps(needs), TARGET="binding", PUBLISHING="true",
+                       GITHUB_EVENT_NAME="push", GITHUB_STEP_SUMMARY=str(summary))
+            result = subprocess.run([sys.executable, SCRIPT, "release-dotnet"], env=env, text=True,
+                                    stdout=subprocess.PIPE, check=False)
+            return result.returncode, result.stdout, summary.read_text(encoding="utf-8")
+
+    def test_exit_code_error_lines_and_summary(self):
+        run = ["resolve-dotnet-binding", "prepare-dotnet-windows-native", "release-dotnet"]
+        code, output, summary = self.run_script(run)
+        self.assertEqual((0, False), (code, "::error::" in output))
+        self.assertIn("| release-dotnet | success | yes | ok |", summary)
+
+        code, output, summary = self.run_script(run[:-1])
+        self.assertEqual(1, code)
+        self.assertIn("::error::release-dotnet: skipped, but this release needs it (binding, every run)\n", output)
+        self.assertIn("| release-dotnet | skipped | yes | **problem** |", summary)
+
+
+class WorkflowTest(unittest.TestCase):
+    def test_the_table_and_the_result_job_name_every_job_of_each_workflow(self):
+        for workflow, table in release.JOBS.items():
+            with self.subTest(workflow):
+                text = (WORKFLOWS / f"{workflow}.yml").read_text(encoding="utf-8")
+                jobs = re.split(r"^  ([\w-]+):\n", text.split("\njobs:\n", 1)[1], flags=re.M)
+                bodies = dict(zip(jobs[1::2], jobs[2::2]))
+                result_job = bodies.pop("release-result")
+                self.assertEqual(sorted(table), sorted(bodies))
+                needs = re.search(r"^    needs:\n((?:      - [\w-]+\n)+)", result_job, re.M).group(1)
+                self.assertEqual(sorted(table), sorted(re.findall(r"- ([\w-]+)", needs)))
+
+
+if __name__ == "__main__":
+    unittest.main()
