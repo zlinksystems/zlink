@@ -395,12 +395,12 @@ final class ZLinkSpotPublisherRuntimeTest {
         CountDownLatch started = new CountDownLatch(workerCount);
         CountDownLatch release = new CountDownLatch(1);
         AtomicInteger coreCalls = new AtomicInteger();
-        CountDownLatch queuedStarted = new CountDownLatch(1);
+        CountDownLatch everyPublishStarted = new CountDownLatch(1);
         ZLinkSpotPublisherRuntime runtime =
                 runtime(
                         () -> {
-                            if (coreCalls.incrementAndGet() == workerCount + 1) {
-                                queuedStarted.countDown();
+                            if (coreCalls.incrementAndGet() == workerCount + 3) {
+                                everyPublishStarted.countDown();
                             }
                             started.countDown();
                             await(release);
@@ -413,13 +413,17 @@ final class ZLinkSpotPublisherRuntimeTest {
             assertTrue(started.await(2, TimeUnit.SECONDS));
 
             CompletableFuture<ZLinkOneWayPublishAdmission> queued = submit(runtime, "queued");
+            CompletableFuture<ZLinkOneWayPublishAdmission> next = submit(runtime, "next");
             assertFalse(queued.isDone());
+            assertFalse(next.isDone());
             assertEquals(workerCount, coreCalls.get());
             release.countDown();
             committed.forEach(CompletableFuture::join);
             assertEquals(0, queued.join().status());
-            assertTrue(queuedStarted.await(2, TimeUnit.SECONDS));
-            assertEquals(workerCount + 1, coreCalls.get());
+            assertEquals(0, next.get(2, TimeUnit.SECONDS).status());
+            assertEquals(0, submit(runtime, "recovered").get(2, TimeUnit.SECONDS).status());
+            assertTrue(everyPublishStarted.await(2, TimeUnit.SECONDS));
+            assertEquals(workerCount + 3, coreCalls.get());
         } finally {
             release.countDown();
         }

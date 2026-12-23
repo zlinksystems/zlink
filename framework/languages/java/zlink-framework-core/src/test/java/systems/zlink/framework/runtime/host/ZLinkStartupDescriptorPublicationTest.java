@@ -505,6 +505,7 @@ final class ZLinkStartupDescriptorPublicationTest {
             renew(runtime);
             assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
             assertTrue(descriptors(store).isEmpty());
+            assertEquals(0, store.descriptorWrites.get());
 
             monotonicNanos.incrementAndGet();
             renew(runtime);
