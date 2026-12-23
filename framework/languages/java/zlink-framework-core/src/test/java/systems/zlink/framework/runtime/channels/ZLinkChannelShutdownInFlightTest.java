@@ -7,11 +7,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.CloseResult;
 import systems.zlink.contracts.errors.ZlinkCloseException;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -23,13 +26,20 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscriberSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapter;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
+import systems.zlink.internal.ContractAccess;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -41,10 +51,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 /** Channel teardown must observe binding completion before destroying resources. */
 final class ZLinkChannelShutdownInFlightTest {
     private static final long WAIT_SECONDS = 30;
+    private static final long CLOSE_GRACE_MILLIS = 300;
 
     @Test
     void closeObservesInFlightBeaconPublishBeforeClosingNativeResources() throws Exception {
@@ -184,8 +196,9 @@ final class ZLinkChannelShutdownInFlightTest {
      * socket without end. An expired stop no longer waits for the handlers, so the reply submit
      * itself has to hold the close back.
      */
-    @Test
-    void expiredCloseClosesTheRouterAfterTheReplySubmitReturned() throws Exception {
+    @ParameterizedTest
+    @EnumSource(ReplyPath.class)
+    void expiredCloseClosesTheRouterAfterTheReplySubmitReturned(ReplyPath path) throws Exception {
         var router = new ReplyingRouter();
         var options = new DefaultZLinkFrameworkOptions();
         options.addClientServerChannel("orders").server().listen(0);
@@ -196,7 +209,7 @@ final class ZLinkChannelShutdownInFlightTest {
                         new ZLinkJsonMessageSerializer(),
                         ZLinkHandlerActivator.services());
         CompletableFuture<Void> closing = null;
-        var replying = CompletableFuture.runAsync(() -> router.replyThrough(runtime));
+        var replying = CompletableFuture.runAsync(() -> router.replyThrough(runtime, path));
         try {
             assertTrue(router.entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
             closing =
@@ -204,11 +217,14 @@ final class ZLinkChannelShutdownInFlightTest {
                             .toCompletableFuture();
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
             // The close refuses later replies right before it waits for this one.
-            while (!closing.isDone() && !router.refusesReplies(runtime)) {
+            while (!closing.isDone() && !router.refusesReplies(runtime, path)) {
                 assertTrue(System.nanoTime() < deadline, "close did not reach the replies");
                 Thread.sleep(1);
             }
-            assertEquals(0, router.refusedCloses.get(), "router was closed under a reply");
+            // Nothing but this reply holds the close back now, so give it time to go on.
+            assertFalse(
+                    router.closeCalled.await(CLOSE_GRACE_MILLIS, TimeUnit.MILLISECONDS),
+                    "router was closed under a reply");
             assertFalse(closing.isDone(), "close completed before the reply returned");
             assertFalse(router.closed.get());
         } finally {
@@ -280,10 +296,19 @@ final class ZLinkChannelShutdownInFlightTest {
         }
     }
 
+    /** The places that submit a reply to the binding. */
+    private enum ReplyPath {
+        CLIENT_SERVER,
+        RECEIVED,
+        RECEIVED_ERROR,
+        ROUTER_ERROR
+    }
+
     /** Holds its first reply submit and, as Core does, refuses to close during it. */
     private static final class ReplyingRouter {
         final CountDownLatch entered = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
+        final CountDownLatch closeCalled = new CountDownLatch(1);
         final AtomicBoolean closed = new AtomicBoolean();
         final AtomicInteger refusedCloses = new AtomicInteger();
         private final CountDownLatch woken = new CountDownLatch(1);
@@ -309,6 +334,10 @@ final class ZLinkChannelShutdownInFlightTest {
                                             }
                                             case "wakeReceive" -> {
                                                 woken.countDown();
+                                                yield null;
+                                            }
+                                            case "reply" -> {
+                                                submit();
                                                 yield null;
                                             }
                                             case "close" -> {
@@ -354,20 +383,72 @@ final class ZLinkChannelShutdownInFlightTest {
             };
         }
 
-        void replyThrough(ZLinkChannelRuntime runtime) {
-            var received =
-                    new ZLinkBackendReceived(
-                            Optional.of(RoutingId.from("gone-client")),
-                            Optional.empty(),
-                            Optional.of(1L),
-                            List.of(),
-                            this::submit);
-            runtime.dispatchReporter.replyAndClose(socket, received, Message.from("late"));
+        void replyThrough(ZLinkChannelRuntime runtime, ReplyPath path) {
+            var replies = runtime.dispatchReporter;
+            switch (path) {
+                case CLIENT_SERVER ->
+                        replies.replyRegisteredPayloadAndClose(
+                                clientServerRequest(),
+                                ZLinkChannelEnvelope.create(
+                                        ZLinkChannelEnvelope.KIND_REQUEST,
+                                        "orders",
+                                        "Late",
+                                        ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                                        null,
+                                        Map.of(),
+                                        null),
+                                ZLinkFrameworkMultipartView.owned(Message.from("late")),
+                                null,
+                                null,
+                                ZLinkDispatchErrorSurface.CHANNEL);
+                case RECEIVED ->
+                        replies.replyAndClose(
+                                socket, request(parts -> submit()), Message.from("late"));
+                case RECEIVED_ERROR -> replyError(replies, request(parts -> submit()));
+                case ROUTER_ERROR -> replyError(replies, request(null));
+            }
         }
 
-        boolean refusesReplies(ZLinkChannelRuntime runtime) {
+        private void replyError(
+                ZLinkChannelDispatchReporter replies, ZLinkBackendReceived received) {
+            replies.replyError(
+                    socket,
+                    received,
+                    ZLinkDispatchErrorSurface.CHANNEL,
+                    ZLinkDispatchMessageKind.REQUEST,
+                    ZLinkDispatchErrorReason.HANDLER_EXCEPTION,
+                    "Late",
+                    "orders",
+                    "gone-client",
+                    new IllegalStateException("late"));
+        }
+
+        private static ZLinkBackendReceived request(Consumer<List<Message>> reply) {
+            return new ZLinkBackendReceived(
+                    Optional.of(RoutingId.from("gone-client")),
+                    Optional.empty(),
+                    Optional.of(1L),
+                    List.of(),
+                    reply);
+        }
+
+        private Received clientServerRequest() {
+            var received = new Received();
+            ContractAccess.receivedPopulateRoutedSinglePart(
+                    received,
+                    RoutingId.from("gone-client").toBytes(),
+                    Message.from("request"),
+                    1L,
+                    true,
+                    (parts, flags) -> submit(),
+                    null);
+            ContractAccess.receivedSetReplyTokenOwner(received, received);
+            return received;
+        }
+
+        boolean refusesReplies(ZLinkChannelRuntime runtime, ReplyPath path) {
             try {
-                replyThrough(runtime);
+                replyThrough(runtime, path);
                 return false;
             } catch (ZLinkFrameworkException refused) {
                 assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, refused.kind());
@@ -375,7 +456,7 @@ final class ZLinkChannelShutdownInFlightTest {
             }
         }
 
-        private void submit(List<Message> parts) {
+        private void submit() {
             if (submits.getAndIncrement() != 0) return;
             inFlight.set(true);
             entered.countDown();
@@ -389,6 +470,7 @@ final class ZLinkChannelShutdownInFlightTest {
         }
 
         private void close() {
+            closeCalled.countDown();
             if (inFlight.get()) {
                 refusedCloses.incrementAndGet();
                 throw new ZlinkCloseException(CloseResult.BUSY);
