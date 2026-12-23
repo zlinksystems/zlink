@@ -354,17 +354,30 @@ public sealed class SingleDealerServerTests
             }
             return true;
         });
-        await laneHeld.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var registration = server.Discovery.StartAsync(server.State, CancellationToken.None);
-        server.Time.Advance(TimeSpan.FromSeconds(8.5));
-        Assert.False(server.Locations.IsOwnerAdmissionOpen);
-        Assert.True(server.Locations.GetHealthSnapshot().AdmissionOpen);
-        server.Locations.OwnerLeaseRenewed += _ => renewed.TrySetResult();
-        releaseLane.Set();
-        await registration;
+        try
+        {
+            await laneHeld.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var registration = server.Discovery.StartAsync(server.State, CancellationToken.None);
+            // No periodic renewal may complete between the clock change and the checks below.
+            server.Store.HangNextRenew();
+            server.Time.Advance(TimeSpan.FromSeconds(8.5));
+            Assert.False(server.Locations.IsOwnerAdmissionOpen);
+            Assert.True(server.Locations.GetHealthSnapshot().AdmissionOpen);
+            server.Locations.OwnerLeaseRenewed += _ => renewed.TrySetResult();
+            releaseLane.Set();
+            await registration;
+        }
+        finally
+        {
+            releaseLane.Set();
+            server.Store.ReleaseHang();
+        }
 
         await renewed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(server.Locations.IsOwnerAdmissionOpen);
+        var servingDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (server.PeerWeight != 330 && DateTime.UtcNow < servingDeadline)
+            await Task.Delay(10);
         Assert.Equal(330, server.PeerWeight);
         Assert.False(server.Identity.IsFenced);
     }
