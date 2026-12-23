@@ -251,6 +251,26 @@ for (const [name, frames] of [
   });
 }
 
+for (const [scenario, errors] of [
+  ['a', 1],
+  ['d', 0]
+]) {
+  test(`a frame cut at the end is ${errors} error in scenario ${scenario}`, relayTest, async (t) => {
+    const observer = await startObserver(t, scenario);
+    const link = await observer.connect();
+    const closed = once(link.owner, 'close');
+    link.caller.end(Buffer.concat([frame(destroy()), frame(destroy()).subarray(0, 12)]));
+    await closed;
+    await until(() => named(observer.events('caller'), 'command27Sent').length === 1, 'command 27');
+    if (errors > 0) {
+      await until(() => named(observer.events('caller'), 'error').length === errors, 'error event');
+    } else {
+      await delay(100); // An error would be written just after the connection closed.
+      assert.equal(named(observer.events('caller'), 'error').length, 0);
+    }
+  });
+}
+
 test('the submission observer counts command 27 and proves that it reads records', (t) => {
   const createRouterSocket = binding.createRouterSocket;
   t.after(() => {
