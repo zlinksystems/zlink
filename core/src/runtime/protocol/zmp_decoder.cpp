@@ -281,14 +281,11 @@ int zlink::zmp_decoder_t::size_ready (uint32_t msg_size_, unsigned char const *r
     const bool in_allocator = ptr >= base && ptr <= end;
     const size_t available =
       in_allocator ? static_cast<size_t> (allocator_data + allocator_size - read_from_) : 0;
-    // Pinning a frame that fills at least half the shared read block traps the
-    // whole batch buffer (and its content_t array) until that message closes.
-    const bool pin_amplifies =
-      allocator_size > 0 && msg_size_ >= allocator_size / 2;
 
-    if (unlikely (!in_allocator || msg_size_ > available || pin_amplifies)) {
-        rc = allocator.allocate_message (&_in_progress,
-                                          static_cast<size_t> (msg_size_));
+    if (unlikely (
+          !in_allocator || msg_size_ > available
+          || !shared_message_memory_allocator::body_pins_block (msg_size_, allocator_size))) {
+        rc = allocator.allocate_message (&_in_progress, static_cast<size_t> (msg_size_));
     } else {
         rc = _in_progress.init (const_cast<unsigned char *> (read_from_),
                                 static_cast<size_t> (msg_size_),
