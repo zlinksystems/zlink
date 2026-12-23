@@ -1138,7 +1138,7 @@ The failure conditions of Create/GetOrCreate map to error kinds as follows.
 | A Spot `Configure()` registration fails its checks (§23) | `InvalidOperation` |
 | An object kind/stable-type conflict | `TypeMismatch` |
 | A stale authority fence | `Unavailable` |
-| `GetOrCreate` for the same ActorId is called in the turn that destroyed that Actor | `InvalidOperation` ([Actor model §6.5](../03-spot-actor/04-actor-model.en.md#65-the-difference-between-create-and-getorcreate)) |
+| One of the two turns in [Actor model §6.8](../03-spot-actor/04-actor-model.en.md#68-termination-and-destroy) destroyed an Actor and `GetOrCreate` for the same ActorId is called in that turn | `InvalidOperation` ([Actor model §6.5](../03-spot-actor/04-actor-model.en.md#65-the-difference-between-create-and-getorcreate)) |
 
 If the
 application creation callback normally declines, it completes as a typed `Rejected` result,

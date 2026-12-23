@@ -992,7 +992,7 @@ Create·GetOrCreate의 실패 조건과 error kind는 다음과 같다.
 | Spot `Configure()`의 등록이 검사에 실패했다(§23) | `InvalidOperation` |
 | object kind·stable type이 충돌한다 | `TypeMismatch` |
 | stale authority fence다 | `Unavailable` |
-| 그 Actor를 destroy한 turn에서 같은 ActorId로 `GetOrCreate`를 호출했다 | `InvalidOperation`([Actor 모델 §6.5](../03-spot-actor/04-actor-model.ko.md#65-create와-getorcreate의-차이)) |
+| [Actor 모델 §6.8](../03-spot-actor/04-actor-model.ko.md#68-종료와-destroy)의 두 turn에서 destroy한 Actor의 ActorId로, 같은 turn에서 `GetOrCreate`를 호출했다 | `InvalidOperation`([Actor 모델 §6.5](../03-spot-actor/04-actor-model.ko.md#65-create와-getorcreate의-차이)) |
 
 Application creation callback이 정상적으로 거부하면 exception이 아니라 typed `Rejected`
 result로 완료한다. `Rejected` 뒤 같은 생성 operation의 재제출 규칙은 [Location runtime §7](../05-location-relocation/01-location-runtime.ko.md#7-actor와-user-spot을-만든다)이 정한다.

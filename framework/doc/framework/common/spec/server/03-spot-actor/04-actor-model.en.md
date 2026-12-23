@@ -799,7 +799,7 @@ Gate, Yield, Actor-claim, and self-request observations reference
 - A call in the two turns that joins a destroy in progress waits only for the result of the `Closing` CAS, and
   receives the same failure if the CAS fails.
 - A destroy called outside the two turns returns at the terminal.
-- After a destroy called in one of the two turns is accepted, `Create` for the same ActorId in the same turn ends with
+- While a destroy called in one of the two turns is accepted and not yet finished, `Create` for the same ActorId in the same turn ends with
   `AlreadyExists`, and `GetOrCreate` ends with `InvalidOperation` without waiting. `GetOrCreate` in another turn waits
   for the destroy to finish and then competes to create a new incarnation.
 

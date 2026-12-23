@@ -691,7 +691,7 @@ Gate·Yield·Actor claim과 self-request의 관찰은
 - `Closing` CAS가 실패하면 그 turn의 호출이 같은 실패를 받고 Actor는 새 작업을 계속 받는다.
 - 두 turn에서 진행 중인 destroy에 합류하면 `Closing` CAS의 결과까지만 기다리고, CAS가 실패하면 같은 실패를 받는다.
 - 두 turn 밖에서 호출한 destroy는 terminal에서 반환한다.
-- 두 turn에서 호출한 destroy가 수락된 뒤 같은 turn에서 같은 ActorId로 호출한 `Create`는 `AlreadyExists`로,
+- 두 turn에서 호출한 destroy가 수락됐고 아직 끝나지 않은 동안, 같은 turn에서 같은 ActorId로 호출한 `Create`는 `AlreadyExists`로,
   `GetOrCreate`는 기다리지 않고 `InvalidOperation`으로 끝난다. 다른 turn의 `GetOrCreate`는 destroy가 끝나기를
   기다린 뒤 새 incarnation의 생성을 경쟁한다.
 
