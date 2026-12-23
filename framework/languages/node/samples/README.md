@@ -50,22 +50,30 @@ workspace, so install each one separately.
 **Linux · WSL — bash**
 
 ```bash title="linux"
-cd Bingo.Ts
-npm install
-npm run browser:install   # only for samples that use Chromium (all but ShoppingMall.Ts)
+npm --prefix Bingo.Ts install
+npm --prefix DeliveryDispatch.Ts install
+npm --prefix GameQuest.Ts install
+npm --prefix ShoppingMall.Ts install
+npm --prefix SupportChat.Ts install
+npm --prefix TicTacToe.Ts install
+npm --prefix ZoneWorld install
+npm --prefix Bingo.Ts run browser:install   # shared by the samples that use Chromium (all but ShoppingMall.Ts)
 ```
 
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-Set-Location Bingo.Ts
-npm install
-npm run browser:install   # only for samples that use Chromium (all but ShoppingMall.Ts)
+npm --prefix Bingo.Ts install
+npm --prefix DeliveryDispatch.Ts install
+npm --prefix GameQuest.Ts install
+npm --prefix ShoppingMall.Ts install
+npm --prefix SupportChat.Ts install
+npm --prefix TicTacToe.Ts install
+npm --prefix ZoneWorld install
+npm --prefix Bingo.Ts run browser:install   # shared by the samples that use Chromium (all but ShoppingMall.Ts)
 ```
 
-Repeat with the other sample names in place of `Bingo.Ts` (`DeliveryDispatch.Ts`, `GameQuest.Ts`,
-`ShoppingMall.Ts`, `SupportChat.Ts`, `TicTacToe.Ts`, `ZoneWorld`). Installing only the samples you
-plan to check is fine.
+Installing only the samples you plan to check is fine.
 
 Inside the repository, sharing the Node framework workspace, you can prepare everything at once
 from the workspace root instead. Build the local binding and HTTP client packages before `npm ci`:
@@ -114,24 +122,33 @@ Linux/WSL has no separate build step — `run_sample.sh` in "Run" below builds i
 ## Run
 
 Each sample has a `run_sample.sh` (Linux/WSL) and `run_sample.ps1` (Windows); one invocation runs
-one sample. Call it from this directory as-is.
+one sample. Call it from this directory as-is. The block below runs the seven in turn.
 
 **Linux · WSL — bash**
 
 ```bash title="linux"
+./Bingo.Ts/run_sample.sh
+./DeliveryDispatch.Ts/run_sample.sh
+./GameQuest.Ts/run_sample.sh
+./ShoppingMall.Ts/run_sample.sh
+./SupportChat.Ts/run_sample.sh
 ./TicTacToe.Ts/run_sample.sh
+./ZoneWorld/run_sample.sh
 ```
 
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
+./Bingo.Ts/run_sample.ps1
+./DeliveryDispatch.Ts/run_sample.ps1
+./GameQuest.Ts/run_sample.ps1
+./ShoppingMall.Ts/run_sample.ps1
+./SupportChat.Ts/run_sample.ps1
 ./TicTacToe.Ts/run_sample.ps1
+./ZoneWorld/run_sample.ps1
 ```
 
-Checking all seven means seven invocations. Put `DeliveryDispatch.Ts`, `GameQuest.Ts`,
-`ShoppingMall.Ts`, `SupportChat.Ts`, `TicTacToe.Ts`, `ZoneWorld` in place of `Bingo.Ts` in turn to
-run them one at a time (only `ZoneWorld` has no `.Ts` suffix). The detailed criteria for how a
-run works are owned by the repository's
+The detailed criteria for how a run works are owned by the repository's
 [common sample document](../../../doc/framework/common/sample/README.en.md), in the section on
 sample run scripts and Redis isolation.
 
