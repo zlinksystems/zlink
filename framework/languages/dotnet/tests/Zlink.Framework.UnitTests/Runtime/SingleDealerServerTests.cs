@@ -298,90 +298,161 @@ public sealed class SingleDealerServerTests
     [Fact]
     public async Task ServerFencing_SetsRouterWeightZeroWhileStoreHangs_RejectsRequests_DropsOneWaySends_AndRestoresWeightOnRenew()
     {
-        var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
-        var store = new HangingRenewClientServerStore(backing);
-        var locationOptions = new ZLinkLocationOptions
-        {
-            OwnerLeaseTtl = TimeSpan.FromSeconds(10),
-            OwnerLeaseFencingMargin = TimeSpan.FromSeconds(2),
-            OwnerLeaseRenewInterval = TimeSpan.FromSeconds(2),
-            OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(2),
-        };
-        await using var locationRuntime = new ZLinkLocationRuntime(locationOptions, store, time);
-        await using var discovery = new ZLinkClientServerDiscovery(
-            store,
-            locationRuntime,
-            locationOptions,
-            leases: null
-        );
+        await using var server = await FencingServer.StartAsync(weight: 220);
+        var (time, store, identity) = (server.Time, server.Store, server.Identity);
 
-        var services = new ServiceCollection();
-        services.AddZLinkFramework(options =>
+        await server.Discovery.StartAsync(server.State, CancellationToken.None);
+        Assert.Equal(220, server.PeerWeight);
+
+        // Hang RenewOwnerLeaseAsync indefinitely while advancing past fencing deadline.
+        store.HangNextRenew();
+        time.Advance(TimeSpan.FromSeconds(2));
+        await store.RenewEntered.WaitAsync(TimeSpan.FromSeconds(5));
+        time.Advance(TimeSpan.FromSeconds(6.5));
+
+        var fenceDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (server.PeerWeight != 0 && DateTime.UtcNow < fenceDeadline)
+            await Task.Delay(10);
+        Assert.Equal(0, server.PeerWeight);
+        Assert.True(identity.IsFenced);
+        Assert.False(store.RenewReleased);
+
+        // SetWeight while fenced updates serving weight but keeps ROUTER weight at 0.
+        await identity.SetWeightAsync(330);
+        Assert.Equal(0, server.PeerWeight);
+
+        // Verify an arriving request while fenced gets Rejected and an arriving one-way send
+        // is dropped and recorded once without running the handler.
+        await VerifyNotAcceptingRequestAndSendAsync(identity, expectedReason: "stale_target");
+
+        // The periodic renewal recovers the owner lease and restores the serving weight 330.
+        store.ReleaseHang();
+        var restoreDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (server.PeerWeight != 330 && DateTime.UtcNow < restoreDeadline)
+            await Task.Delay(10);
+        Assert.Equal(330, server.PeerWeight);
+        Assert.False(identity.IsFenced);
+    }
+
+    [Fact]
+    public async Task RegistrationFenceCheckAfterDeadline_KeepsServingWhenLeaseRenewsBeforeClosingIsAnnounced()
+    {
+        await using var server = await FencingServer.StartAsync(weight: 330);
+        var renewed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Hold the identity lane with a check of our own, so the check that registration
+        // posts runs only after the clock has passed the admission deadline.
+        var laneHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseLane = new ManualResetEventSlim(false);
+        var reads = 0;
+        server.Identity.SyncOwnerAdmission(() =>
         {
-            options.DisableImplicitHandlerAutoRegistration();
-            options
-                .AddClientServerChannel("work")
-                .Server()
-                .Listen(0)
-                .SetBindHost("127.0.0.1")
-                .SetAdvertiseHost("127.0.0.1")
-                .SetWeight(220)
-                .AddRequestHandler<PingHandler, PingRequest, PingReply>();
+            if (Interlocked.Increment(ref reads) == 2)
+            {
+                laneHeld.TrySetResult();
+                releaseLane.Wait(TimeSpan.FromSeconds(10));
+            }
+            return true;
         });
-        await using var provider = services.BuildServiceProvider();
-        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
-        await runtime.StartAsync(CancellationToken.None);
-        await locationRuntime.StartAsync(RoutingId.From("owner-server-fence"));
+        await laneHeld.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var registration = server.Discovery.StartAsync(server.State, CancellationToken.None);
+        server.Time.Advance(TimeSpan.FromSeconds(8.5));
+        Assert.False(server.Locations.IsOwnerAdmissionOpen);
+        Assert.True(server.Locations.GetHealthSnapshot().AdmissionOpen);
+        server.Locations.OwnerLeaseRenewed += _ => renewed.TrySetResult();
+        releaseLane.Set();
+        await registration;
 
-        try
+        await renewed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(server.Locations.IsOwnerAdmissionOpen);
+        Assert.Equal(330, server.PeerWeight);
+        Assert.False(server.Identity.IsFenced);
+    }
+
+    // A started ClientServer server and a location runtime whose owner admission ends 8 s after
+    // each renewal on the manual clock. Tests register the server through Discovery.
+    private sealed class FencingServer(
+        ServiceProvider provider,
+        ZLinkFrameworkRuntime runtime,
+        ZLinkFrameworkComponentState state,
+        ZLinkClientServerServerIdentity identity,
+        IRouterSocket router,
+        ManualTimeProvider time,
+        HangingRenewClientServerStore store,
+        ZLinkLocationRuntime locations,
+        ZLinkClientServerDiscovery discovery
+    ) : IAsyncDisposable
+    {
+        internal ZLinkFrameworkComponentState State => state;
+        internal ZLinkClientServerServerIdentity Identity => identity;
+        internal ManualTimeProvider Time => time;
+        internal HangingRenewClientServerStore Store => store;
+        internal ZLinkLocationRuntime Locations => locations;
+        internal ZLinkClientServerDiscovery Discovery => discovery;
+        internal int PeerWeight => router.Options.PeerWeight;
+
+        internal static async Task<FencingServer> StartAsync(int weight)
         {
+            var time = new ManualTimeProvider();
+            var store = new HangingRenewClientServerStore(new ZLinkInMemoryLocationStore(time));
+            var locationOptions = new ZLinkLocationOptions
+            {
+                OwnerLeaseTtl = TimeSpan.FromSeconds(10),
+                OwnerLeaseFencingMargin = TimeSpan.FromSeconds(2),
+                OwnerLeaseRenewInterval = TimeSpan.FromSeconds(2),
+                OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(2),
+            };
+            var locations = new ZLinkLocationRuntime(locationOptions, store, time);
+            var discovery = new ZLinkClientServerDiscovery(
+                store,
+                locations,
+                locationOptions,
+                leases: null
+            );
+
+            var services = new ServiceCollection();
+            services.AddZLinkFramework(options =>
+            {
+                options.DisableImplicitHandlerAutoRegistration();
+                options
+                    .AddClientServerChannel("work")
+                    .Server()
+                    .Listen(0)
+                    .SetBindHost("127.0.0.1")
+                    .SetAdvertiseHost("127.0.0.1")
+                    .SetWeight(weight)
+                    .AddRequestHandler<PingHandler, PingRequest, PingReply>();
+            });
+            var provider = services.BuildServiceProvider();
+            var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+            await runtime.StartAsync(CancellationToken.None);
+            await locations.StartAsync(RoutingId.From("owner-server-fence"));
+
             var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
             var bundle = await state.RunStateAsync(() =>
                 state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]
             );
-            var router = Assert.IsAssignableFrom<IRouterSocket>(bundle.Socket);
-            var identity = bundle.ClientServerServer!;
-
-            await discovery.StartAsync(state, CancellationToken.None);
-            Assert.Equal(220, router.Options.PeerWeight);
-
-            // Hang RenewOwnerLeaseAsync indefinitely while advancing past fencing deadline.
-            store.HangNextRenew();
-            time.Advance(TimeSpan.FromSeconds(2));
-            await store.RenewEntered.WaitAsync(TimeSpan.FromSeconds(5));
-            time.Advance(TimeSpan.FromSeconds(6.5));
-
-            var fenceDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-            while (router.Options.PeerWeight != 0 && DateTime.UtcNow < fenceDeadline)
-                await Task.Delay(10);
-            Assert.Equal(0, router.Options.PeerWeight);
-            Assert.True(identity.IsFenced);
-            Assert.False(store.RenewReleased);
-
-            // SetWeight while fenced updates serving weight but keeps ROUTER weight at 0.
-            await identity.SetWeightAsync(330);
-            Assert.Equal(0, router.Options.PeerWeight);
-
-            // Verify an arriving request while fenced gets Rejected and an arriving one-way send
-            // is dropped and recorded once without running the handler.
-            await VerifyNotAcceptingRequestAndSendAsync(identity, expectedReason: "stale_target");
-
-            // Recover owner lease and verify ROUTER weight restores to updated serving weight 330.
-            store.ReleaseHang();
-            Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
-            var restoreDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-            while (router.Options.PeerWeight != 330 && DateTime.UtcNow < restoreDeadline)
-                await Task.Delay(10);
-            Assert.Equal(330, router.Options.PeerWeight);
-            Assert.False(identity.IsFenced);
+            return new FencingServer(
+                provider,
+                runtime,
+                state,
+                bundle.ClientServerServer!,
+                Assert.IsAssignableFrom<IRouterSocket>(bundle.Socket),
+                time,
+                store,
+                locations,
+                discovery
+            );
         }
-        finally
+
+        public async ValueTask DisposeAsync()
         {
             store.ReleaseHang();
             await discovery.DisposeAsync();
-            await locationRuntime.StopAsync();
+            await locations.StopAsync();
             await runtime.StopAsync(CancellationToken.None);
+            await locations.DisposeAsync();
+            await provider.DisposeAsync();
         }
     }
 

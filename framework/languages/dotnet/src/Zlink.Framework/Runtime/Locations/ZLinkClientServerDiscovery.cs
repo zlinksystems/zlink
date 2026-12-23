@@ -297,7 +297,7 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
     private sealed class LocalServer
     {
         private const int DisposedBit = int.MinValue;
-        private readonly Func<bool> _isOwnerAdmissionOpen;
+        private readonly Func<bool> _announcedAdmission;
         private int _gateState = 1;
 
         internal LocalServer(
@@ -306,7 +306,9 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
         )
         {
             Identity = identity;
-            _isOwnerAdmissionOpen = () => locationRuntime.IsOwnerAdmissionOpen;
+            // The state OwnerAdmissionChanged reports, not the clock: a check that saw an
+            // expired deadline before that report would get no later report to undo it.
+            _announcedAdmission = () => locationRuntime.GetHealthSnapshot().AdmissionOpen;
             OnOwnerAdmissionChanged = _ => SyncOwnerAdmission();
         }
 
@@ -338,7 +340,7 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
                 PublishGate.Dispose();
         }
 
-        internal void SyncOwnerAdmission() => Identity.SyncOwnerAdmission(_isOwnerAdmissionOpen);
+        internal void SyncOwnerAdmission() => Identity.SyncOwnerAdmission(_announcedAdmission);
     }
 
     private sealed class ClientLoop(
