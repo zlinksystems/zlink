@@ -27,11 +27,6 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
         _runtime.OwnershipLost += OnOwnershipLost;
         ActorOwnership = new ZLinkActorOwnershipCoordinator(runtime, resolver);
         SpotLocations = new ZLinkSpotLocationLifecycle(runtime);
-        runtime.CaptureRecoveryAuthoritiesAsync = async episode =>
-        {
-            await ActorOwnership.CaptureRecoveryAuthoritiesAsync(episode).ConfigureAwait(false);
-            await SpotLocations.CaptureRecoveryAuthoritiesAsync(episode).ConfigureAwait(false);
-        };
         runtime.ReadPreservedAuthorityAsync = execution =>
             execution switch
             {
@@ -56,8 +51,8 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
                     actor.RuntimeActorId,
                     snapshot
                 ),
-                ZLinkSpotActivation spot => SpotLocations.ApplyRecoveredAuthorityAsync(
-                    spot,
+                ZLinkSpotActivation spot => SpotLocations.RecordAuthorityWriteAsync(
+                    spot.RuntimeSpotId,
                     snapshot
                 ),
                 _ => ValueTask.CompletedTask,
@@ -67,6 +62,65 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
     internal ZLinkActorOwnershipCoordinator ActorOwnership { get; }
 
     internal ZLinkSpotLocationLifecycle SpotLocations { get; }
+
+    /// <summary>Records a confirmed authority write of this host with its object's owner.</summary>
+    internal ValueTask RecordAuthorityWriteAsync(
+        ZLinkAuthorityKey key,
+        ZLinkAuthoritySnapshot stored
+    ) =>
+        ZLinkAuthorityKeyCodec.TryDecodeSpot(key, out var spotId)
+            ? SpotLocations.RecordAuthorityWriteAsync(
+                ZLinkSpotId.FromBoundary(spotId, nameof(key)),
+                stored
+            )
+            : ActorOwnership.UpdateTrackedSnapshotAsync(
+                ZLinkAuthorityKeyCodec.DecodeActor(key),
+                stored
+            );
+
+    /// <summary>Writes an authority this host owns and records the stored snapshot.</summary>
+    internal async ValueTask<ZLinkAuthorityCompareExchangeResult> CompareExchangeAuthorityAsync(
+        IZLinkLocationRepository store,
+        ZLinkAuthorityKey key,
+        string expectedStoreVersion,
+        ZLinkAuthorityMutation mutation,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!ZLinkAuthorityKeyCodec.TryDecodeSpot(key, out _))
+            return await ActorOwnership
+                .CompareExchangeAuthorityAsync(
+                    store,
+                    key,
+                    expectedStoreVersion,
+                    mutation,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        var result = await store
+            .CompareExchangeAuthorityAsync(key, expectedStoreVersion, mutation, cancellationToken)
+            .ConfigureAwait(false);
+        if (result is ZLinkAuthorityCompareExchangeResult.Stored stored)
+            await RecordAuthorityWriteAsync(key, stored.Snapshot).ConfigureAwait(false);
+        return result;
+    }
+
+    /// <summary>Reads and records an authority after the reply of this host's write was lost.</summary>
+    internal async ValueTask<ZLinkAuthorityReadResult> ReadBackAuthorityAsync(
+        IZLinkLocationRepository store,
+        ZLinkAuthorityKey key,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!ZLinkAuthorityKeyCodec.TryDecodeSpot(key, out _))
+            return await ActorOwnership
+                .ReadBackAuthorityAsync(store, key, cancellationToken)
+                .ConfigureAwait(false);
+        var result = await store.ReadAuthorityAsync(key, cancellationToken).ConfigureAwait(false);
+        if (result is ZLinkAuthorityReadResult.Found found)
+            await RecordAuthorityWriteAsync(key, found.Snapshot).ConfigureAwait(false);
+        return result;
+    }
 
     internal ZLinkLocationOwnerToken OwnerToken => _runtime.AdmissionOwnerToken;
 

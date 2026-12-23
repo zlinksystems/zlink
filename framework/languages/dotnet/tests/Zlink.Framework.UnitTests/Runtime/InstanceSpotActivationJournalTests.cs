@@ -488,12 +488,27 @@ public sealed class InstanceSpotActivationJournalTests
             )
         );
         var node = RecoverySpotNode.Create(creating.NodeRid, creating.NodeGeneration);
+        var registration = new Zlink.Framework.Runtime.Configuration.ZLinkSpotNodeRegistration
+        {
+            SpotNodeName = "mesh",
+        };
+        using var services = new ServiceCollection().BuildServiceProvider();
+        await using var catalog = new ZLinkSpotNodeCatalog(
+            services,
+            null!,
+            new Zlink.Framework.Runtime.Configuration.ZLinkFrameworkRegistration(),
+            registration,
+            node,
+            "mesh",
+            null,
+            null!
+        );
         var target = new ZLinkInstanceSpotActivationTarget(
             store,
             new InMemoryRelocationStore(),
-            null!,
+            catalog,
             node,
-            null!,
+            registration,
             () =>
                 new ZLinkLocationOwnerToken(
                     creating.OwnerId,
