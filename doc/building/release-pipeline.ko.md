@@ -78,7 +78,7 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
    `framework/languages/cpp/packaging/conan`에 쓴다. `conandata.yml`에는 이 릴리스의 항목 하나만 남긴다.
    아카이브는 커밋에서 바이트 단위로 재현되고 `packaging/`을 담지 않으므로 레시피 커밋이 아카이브를
    바꾸지 않는다. `framework-release.yml`은 태그에서 같은 명령을 다시 실행하며, 레시피가 바뀌면 게시 전에
-   실패한다.
+   실패한다. 게시하지 않는 실행은 경고만 한다.
 
    > **태그는 한 번에 세 개까지만 push한다.** GitHub은 한 push에 태그가 셋을 넘으면
    > workflow 이벤트를 만들지 않는다. 태그는 정상적으로 생기므로 겉보기에는 성공이고,
@@ -120,6 +120,9 @@ gh workflow run release-dotnet.yml -f target=framework -f version=0.11.1 -f publ
 
 - **GitHub Release**: `softprops/action-gh-release`가 태그별 Release를 만들고 자산을 올린다.
   Core Release 노트는 `core/CHANGELOG.md`의 해당 절에서 자동 추출한다.
+  Framework C++는 태그로 낸다. dispatch로 게시하면 tutorial 확인과 예제 저장소 올리기가 돌지 않는다.
+  `cpp_platform`에 플랫폼 하나를 고른 dispatch는 이미 공개된 Release의 그 플랫폼 파일과 소스 아카이브만 다시
+  올리며, 공개된 Release가 없으면 실패한다.
 - **npm**: 토큰 없이 OIDC로 게시한다(`npm publish --provenance --access public`). npmjs.com에서
   패키지마다 Trusted Publisher(GitHub 조직 `zlinksystems`, 저장소 `zlink`, 워크플로우 파일명)가 등록돼
   있어야 한다. binding은 `bindings-release.yml`, framework는 `framework-release.yml`이다.
