@@ -426,7 +426,7 @@ spec·internals처럼 규칙을 촘촘히 나열하는 문서는 헤더 규약�
 ## GitHub Pages 배포
 
 `.github/workflows/docs.yml`:
-- 트리거: `main` push + `doc/site/**` 경로 변경 시
+- 트리거: 요청할 때(`workflow_dispatch`)
 - Python 3.12 + pip install
 - `mkdocs build --strict`
 - `actions/upload-pages-artifact` + `actions/deploy-pages`

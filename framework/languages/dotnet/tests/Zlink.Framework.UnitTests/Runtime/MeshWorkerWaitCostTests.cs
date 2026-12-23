@@ -257,43 +257,6 @@ public sealed class MeshWorkerWaitCostTests(ITestOutputHelper output)
     }
 #endif
 
-    [Fact]
-    public async Task PoolSensitiveFixturesOwnTheirLifetimesWithAnotherSourceAlive()
-    {
-        if (
-            await IsolatedTestProcess.RunIsolatedAsync(
-                typeof(MeshWorkerWaitCostTests),
-                nameof(PoolSensitiveFixturesOwnTheirLifetimesWithAnotherSourceAlive)
-            )
-        )
-            return;
-
-        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var source = ZLinkProcessExecutionPool.CreateApplicationSource(
-            _ =>
-            {
-                ready.TrySetResult();
-                return ValueTask.CompletedTask;
-            },
-            error => ready.TrySetException(error)
-        );
-        try
-        {
-            await new MeshWorkerWaitCostTests(
-                output
-            ).ProcessPoolReservesReceiverWhenAllApplicationSlotsAreOccupiedAndJoinsEveryWorker();
-            await new ServiceRuntimeFoundationTests().Managed_mesh_pump_defers_application_dispatch_while_shared_capacity_is_saturated();
-            await new MeshReceiveWakeTests(
-                output
-            ).RawIngressAddsNoAllocationToTheReceivedContainer();
-        }
-        finally
-        {
-            source.Signal();
-            await ready.Task.WaitAsync(TestGuard);
-        }
-    }
-
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

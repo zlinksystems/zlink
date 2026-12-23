@@ -44,8 +44,19 @@ on:
 #       - "bindings/dotnet/src/Zlink/**"
 #       - "bindings/dotnet/native/**"
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run every written repetition of the race tests; release runs set this.
+        required: false
+        type: boolean
+        default: false
   workflow_call:
     inputs:
+      full:
+        description: Run every written repetition of the race tests; release runs set this.
+        required: false
+        type: boolean
+        default: false
       skip_tests:
         description: Succeed without running tests when this language has no changed paths.
         required: false
@@ -148,6 +159,7 @@ jobs:
           - { name: Release net10.0, configuration: Release, framework: net10.0 }
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
+      ZLINK_TEST_FULL: ${{ inputs.full && '1' || '0' }}
 
     steps:
       - name: Checkout repository

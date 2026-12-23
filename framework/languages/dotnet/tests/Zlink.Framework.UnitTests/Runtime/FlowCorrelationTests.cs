@@ -121,13 +121,4 @@ public sealed class FlowCorrelationTests
             CancellationToken cancellationToken
         ) => ValueTask.CompletedTask;
     }
-
-    private sealed class FlowActor(string actorId) : IZLinkActor
-    {
-        public string ActorId { get; } = actorId;
-
-        public IZLinkActorContext Context { get; } = new TestActorContext(actorId);
-
-        public void Configure() { }
-    }
 }
