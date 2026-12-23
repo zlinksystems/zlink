@@ -608,7 +608,17 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             }
             await DrainAcceptedTargetAttemptsAsync(CancellationToken.None).ConfigureAwait(false);
             if (_state is { } state)
+            {
                 await state.WaitForDeferredActorJoinsAsync().ConfigureAwait(false);
+                // Host relocation flow §14 step 3: requests this host already sent finish before
+                // their clients close. This is the last wait, so nothing runs here after a
+                // forced stop has ended them.
+                var clientServerClients = AwaitStateLane(
+                    state.RunStateAsync(() => state.ClientServerClientRuntimes.Values.ToArray())
+                );
+                foreach (var client in clientServerClients)
+                    await client.WaitForSentRequestsAsync().ConfigureAwait(false);
+            }
         }
     }
 

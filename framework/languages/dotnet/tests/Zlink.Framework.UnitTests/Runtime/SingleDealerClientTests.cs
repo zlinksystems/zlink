@@ -1730,7 +1730,8 @@ public sealed class SingleDealerClientTests
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
         Action<IDealerSocket, string>? onConnect = null,
         Action? onCreateDealer = null,
-        bool wrapDealer = true
+        bool wrapDealer = true,
+        Action? onRequest = null
     ) : IZLinkBackendAdapterFactory
     {
         public IZLinkBackendRuntimeContext CreateRuntimeContext() =>
@@ -1739,7 +1740,8 @@ public sealed class SingleDealerClientTests
                 snapshotAttempts,
                 onConnect,
                 onCreateDealer,
-                wrapDealer
+                wrapDealer,
+                onRequest
             );
 
         public IZLinkMonitoringBackendAdapter CreateMonitoringAdapter() =>
@@ -1751,7 +1753,8 @@ public sealed class SingleDealerClientTests
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
         Action<IDealerSocket, string>? onConnect = null,
         Action? onCreateDealer = null,
-        bool wrapDealer = true
+        bool wrapDealer = true,
+        Action? onRequest = null
     ) : IZLinkBackendRuntimeContext
     {
         public void ConfigureCoreHwm(
@@ -1772,7 +1775,7 @@ public sealed class SingleDealerClientTests
             onCreateDealer?.Invoke();
             var socket = inner.CreateDealerSocket();
             return wrapDealer
-                ? new InterceptingDealerSocket(socket, snapshotAttempts, onConnect)
+                ? new InterceptingDealerSocket(socket, snapshotAttempts, onConnect, onRequest)
                 : socket;
         }
 
@@ -1796,7 +1799,8 @@ public sealed class SingleDealerClientTests
     private sealed class InterceptingDealerSocket(
         IDealerSocket inner,
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
-        Action<IDealerSocket, string>? onConnect = null
+        Action<IDealerSocket, string>? onConnect = null,
+        Action? onRequest = null
     ) : IDealerSocket, ITestUnderlyingSocket
     {
         IZlinkSocket ITestUnderlyingSocket.UnderlyingSocket => inner;
@@ -1825,7 +1829,11 @@ public sealed class SingleDealerClientTests
 
         public SendOperation Send() => inner.Send();
 
-        public RequestOperation Request() => inner.Request();
+        public RequestOperation Request()
+        {
+            onRequest?.Invoke();
+            return inner.Request();
+        }
 
         public bool Recv(Received result, RecvFlags flags = RecvFlags.None) =>
             inner.Recv(result, flags);

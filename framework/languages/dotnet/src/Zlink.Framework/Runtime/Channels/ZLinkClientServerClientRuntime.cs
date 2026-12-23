@@ -41,6 +41,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private bool _disposing;
     private int _submitState;
     private TaskCompletionSource? _submitsDrained;
+    private int _sentRequests;
+    private TaskCompletionSource? _sentRequestsAnswered;
     private IDisposable? _manualConnectionAttachment;
     private Task? _disposeTask;
     private int _monitorDisposed;
@@ -449,6 +451,9 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             );
         }
 
+        // Counted before the submit: a request is never out while shutdown sees none waiting.
+        BeginSentRequest();
+        var sent = false;
         RequestSubmission submission;
         try
         {
@@ -472,6 +477,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 .Message(record)
                 .Timeout(timeout)
                 .Async(cancellationToken);
+            sent = submission.Result == SubmitResult.Ok;
         }
         catch (ZlinkSubmitException error)
         {
@@ -492,17 +498,17 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
         finally
         {
+            if (!sent)
+                EndSentRequest();
             ExitSubmit();
             record.Dispose();
         }
 
         // Spec 01 §10.1: immediately accepted requests register nothing in the Framework
         // deadline index; Core owns the request timeout and completion.
-        if (submission.Result == SubmitResult.Ok)
+        if (sent)
         {
             requestAdmission?.Complete();
-            if (submission.Reply.IsCompletedSuccessfully)
-                return ValueTask.FromResult(submission.Reply.Result);
             return AwaitImmediateReplyAsync(submission.Reply, cancellationToken);
         }
 
@@ -549,6 +555,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             throw ZLinkRequestFailureMapper.CreateShutdownRequestException(
                 $"ClientServer channel '{_channelName}' request was interrupted by runtime shutdown."
             );
+        }
+        finally
+        {
+            EndSentRequest();
         }
     }
 
@@ -602,6 +612,13 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             cancellationToken
         );
 
+        // The request is out only once it is admitted. From then on it counts until the caller's
+        // own terminal: Core restarts the reply timeout at a late admission, so its reply can end
+        // after the request's deadline.
+        await Task.WhenAny(submission.Admitted, completion).ConfigureAwait(false);
+        var sent = submission.Admitted.IsCompletedSuccessfully;
+        if (sent)
+            BeginSentRequest();
         try
         {
             return await completion.ConfigureAwait(false);
@@ -615,6 +632,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 ZLinkRetryAdvice.RetryAfterBackoff,
                 error
             );
+        }
+        finally
+        {
+            if (sent)
+                EndSentRequest();
         }
     }
 
@@ -1430,20 +1452,42 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
     private ValueTask CloseSubmitGateAsync()
     {
-        var drained = EnsureSubmitsDrainedSource();
+        var drained = EnsureSource(ref _submitsDrained);
         var previous = Interlocked.Or(ref _submitState, ClosedBit);
         if ((previous & ~ClosedBit) == 0)
             return ValueTask.CompletedTask;
         return new ValueTask(drained.Task);
     }
 
-    private TaskCompletionSource EnsureSubmitsDrainedSource()
+    private void BeginSentRequest() => Interlocked.Increment(ref _sentRequests);
+
+    private void EndSentRequest()
     {
-        var existing = Volatile.Read(ref _submitsDrained);
+        if (Interlocked.Decrement(ref _sentRequests) == 0)
+            Volatile.Read(ref _sentRequestsAnswered)?.TrySetResult();
+    }
+
+    /// <summary>
+    /// Waits until every request that left this client has its result. A request still waiting to
+    /// be sent is not included. Host shutdown asks once, after it refuses new requests, and sets
+    /// the deadline.
+    /// </summary>
+    internal Task WaitForSentRequestsAsync()
+    {
+        // Published before the count is read, so the last result cannot be missed.
+        var answered = EnsureSource(ref _sentRequestsAnswered);
+        if (Volatile.Read(ref _sentRequests) == 0)
+            answered.TrySetResult();
+        return answered.Task;
+    }
+
+    private static TaskCompletionSource EnsureSource(ref TaskCompletionSource? source)
+    {
+        var existing = Volatile.Read(ref source);
         if (existing is not null)
             return existing;
         var created = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        return Interlocked.CompareExchange(ref _submitsDrained, created, null) ?? created;
+        return Interlocked.CompareExchange(ref source, created, null) ?? created;
     }
 
     private static ZLinkEnvelopeHeader? TryReadRecordHeader(Message record)
