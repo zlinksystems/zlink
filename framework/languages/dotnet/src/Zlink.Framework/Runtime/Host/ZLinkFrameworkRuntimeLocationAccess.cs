@@ -62,7 +62,6 @@ internal sealed partial class ZLinkFrameworkRuntime
                             state.Rows,
                             state.Address,
                             row,
-                            ZLinkLocationResolutionKind.Ready,
                             null
                         ),
                 static (_, _) =>
@@ -115,7 +114,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 && GetCreatingInstanceSpot(authority) is { } creating
             )
             {
-                RequireStoredType(address, creating.StableType);
+                RequireStoredObject(address, null, authority);
 
                 // Normal stop seals admission before waiting for this operation to finish.
                 ThrowIfSpotResolutionShuttingDown();
@@ -164,13 +163,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         {
             deadlineCancellation?.Dispose();
         }
-        return CompleteInstanceSpotResolution(
-            rows,
-            address,
-            resolution.Row,
-            resolution.Kind,
-            resolution.Authority
-        );
+        return CompleteInstanceSpotResolution(rows, address, resolution.Row, resolution.Authority);
     }
 
     private (
@@ -180,77 +173,71 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkStoreLocationResolvers rows,
         InstanceSpotIntentAddress address,
         ZLinkResolvedSpotLocation? row,
-        ZLinkLocationResolutionKind kind,
         ZLinkAuthoritySnapshot? snapshot
     )
     {
-        if (snapshot?.Allocation.ObjectKind == ZLinkPlacementObjectKind.UserSpot)
-            throw StoredTypeMismatch(address);
-        if (row is not null && NamesAnotherObject(address, row))
-            throw StoredTypeMismatch(address);
-        if (
-            kind == ZLinkLocationResolutionKind.KnownUnavailable
-            && address.PendingCreationTarget is null
-        )
-        {
-            if (
-                snapshot is { } authority
-                && authority.Allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
-                && ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
-                    authority.Payload.Span,
-                    out var existing
+        RequireStoredObject(address, row, snapshot);
+        // The current owner takes the message; the Mesh of the caller does not limit it (§4).
+        if (row is not null)
+            return (
+                address,
+                new ZLinkResolvedSpotHandle(
+                    new ZLinkSpotHandleSnapshot(
+                        row.MeshName,
+                        row.OwnerNodeRid,
+                        row.SpotId,
+                        row.SpotGeneration,
+                        row.SpotKind,
+                        row.AuthorityOwnerGeneration,
+                        row.OwnerNodeGeneration,
+                        checked((ulong)row.LeaseGeneration),
+                        row.OwnerId,
+                        row.StoreVersion
+                    ),
+                    row.AuthorityOwnerGeneration,
+                    _ =>
+                        ValueTask.FromResult<(ZLinkSpotHandleSnapshot Snapshot, ulong Version)?>(
+                            null
+                        ),
+                    () => rows.InvalidateSpotRouteAsync(new ZLinkSpotLocationKey(address.SpotId))
                 )
-                && existing.State == ZLinkInstanceSpotAuthorityState.Ready
-            )
-            {
-                RequireStoredType(address, existing.StableType);
-                return (
-                    address with
-                    {
-                        MeshName = existing.MeshName,
-                        InstanceSpotType = existing.StableType,
-                        EndedAllocation = authority.Allocation,
-                    },
-                    null
-                );
-            }
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Unavailable,
-                $"Instance Spot '{address.SpotId}' is currently unavailable."
             );
-        }
-        if (address.PendingCreationTarget is null)
+        if (address.PendingCreationTarget is not null)
+            return (address, null);
+        if (snapshot is null)
         {
+            // Only an ID without a record is placed in the Mesh that the caller named.
             var source = ResolveActorCreationSource(
                 string.IsNullOrEmpty(address.MeshName) ? null : address.MeshName
             );
-            address = address with
-            {
-                MeshName =
-                    source.Registration.SpotMeshChannelName ?? source.Registration.SpotNodeName,
-            };
+            return (
+                address with
+                {
+                    MeshName =
+                        source.Registration.SpotMeshChannelName ?? source.Registration.SpotNodeName,
+                },
+                null
+            );
         }
-        if (row is null)
-            return (address, null);
-        return (
-            address,
-            new ZLinkResolvedSpotHandle(
-                new ZLinkSpotHandleSnapshot(
-                    row.MeshName,
-                    row.OwnerNodeRid,
-                    row.SpotId,
-                    row.SpotGeneration,
-                    row.SpotKind,
-                    row.AuthorityOwnerGeneration,
-                    row.OwnerNodeGeneration,
-                    checked((ulong)row.LeaseGeneration),
-                    row.OwnerId,
-                    row.StoreVersion
-                ),
-                row.AuthorityOwnerGeneration,
-                _ => ValueTask.FromResult<(ZLinkSpotHandleSnapshot Snapshot, ulong Version)?>(null),
-                () => rows.InvalidateSpotRouteAsync(new ZLinkSpotLocationKey(address.SpotId))
+        if (
+            ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+                snapshot.Payload.Span,
+                out var existing
             )
+            && existing.State == ZLinkInstanceSpotAuthorityState.Ready
+        )
+            return (
+                address with
+                {
+                    MeshName = existing.MeshName,
+                    InstanceSpotType = existing.StableType,
+                    EndedAllocation = snapshot.Allocation,
+                },
+                null
+            );
+        throw new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.Unavailable,
+            $"Instance Spot '{address.SpotId}' is currently unavailable."
         );
     }
 
@@ -264,22 +251,30 @@ internal sealed partial class ZLinkFrameworkRuntime
     ) => row.SpotKind != ZLinkSpotKind.Instance || NamesAnotherType(address, row.SpotType);
 
     /// <summary>
-    /// A record decides the kind and the type before a Mesh or a candidate is looked for
-    /// (spec 03-spot-actor/06-spot-address-messaging §4.1, §4.2).
+    /// A record in any state decides the kind and the type before a Mesh or a candidate is looked
+    /// for (spec 03-spot-actor/06-spot-address-messaging §4.1, §4.2).
     /// </summary>
-    private static void RequireStoredType(InstanceSpotIntentAddress address, string storedType)
+    private static void RequireStoredObject(
+        InstanceSpotIntentAddress address,
+        ZLinkResolvedSpotLocation? row,
+        ZLinkAuthoritySnapshot? snapshot
+    )
     {
-        if (NamesAnotherType(address, storedType))
-            throw StoredTypeMismatch(address);
+        var another = row is not null
+            ? NamesAnotherObject(address, row)
+            : snapshot?.Allocation is { } stored
+                && (
+                    stored.ObjectKind != ZLinkPlacementObjectKind.InstanceSpot
+                    || NamesAnotherType(address, stored.StableType)
+                );
+        if (another)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.TypeMismatch,
+                string.IsNullOrEmpty(address.InstanceSpotType)
+                    ? $"Spot '{address.SpotId}' is not an Instance Spot."
+                    : $"Instance Spot '{address.SpotId}' is not registered as '{address.InstanceSpotType}'."
+            );
     }
-
-    private static ZLinkFrameworkException StoredTypeMismatch(InstanceSpotIntentAddress address) =>
-        new(
-            ZLinkFrameworkErrorKind.TypeMismatch,
-            string.IsNullOrEmpty(address.InstanceSpotType)
-                ? $"Spot '{address.SpotId}' is not an Instance Spot."
-                : $"Instance Spot '{address.SpotId}' is not registered as '{address.InstanceSpotType}'."
-        );
 
     private void ThrowIfSpotResolutionShuttingDown(OperationCanceledException? cancellation = null)
     {
@@ -342,7 +337,20 @@ internal sealed partial class ZLinkFrameworkRuntime
                 ZLinkFrameworkErrorKind.InvalidOperation,
                 "Instance Spot activation requires a Location Store."
             );
-        var source = ResolveActorCreationSource(address.MeshName);
+        // The ID of a record exists, so it is not NotFound (§4.1).
+        var withoutTarget = address is { EndedAllocation: null, PendingCreationTarget: null }
+            ? ZLinkFrameworkErrorKind.NotFound
+            : ZLinkFrameworkErrorKind.Unavailable;
+        var source =
+            FindActorCreationSource(address.MeshName, out var candidateCount)
+            ?? (
+                candidateCount == 0
+                    ? throw new ZLinkFrameworkException(
+                        withoutTarget,
+                        $"Object MeshNode '{address.MeshName}' is not registered."
+                    )
+                    : ResolveActorCreationSource(address.MeshName)
+            );
         var resolver =
             Services.GetService(typeof(IZLinkMeshNodeLocationResolver))
                 as IZLinkMeshNodeLocationResolver
@@ -380,11 +388,8 @@ internal sealed partial class ZLinkFrameworkRuntime
             address.PendingCreationTarget is null
             && !types.Contains(stableType, StringComparer.Ordinal)
         )
-            // The ID of an ended record exists, so it is not NotFound (§4.1).
             throw new ZLinkFrameworkException(
-                address.EndedAllocation is null
-                    ? ZLinkFrameworkErrorKind.NotFound
-                    : ZLinkFrameworkErrorKind.Unavailable,
+                withoutTarget,
                 $"Mesh '{address.MeshName}' does not serve Instance Spot type '{stableType}'."
             );
         address = address with { InstanceSpotType = stableType };

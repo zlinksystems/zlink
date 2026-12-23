@@ -9,6 +9,7 @@ using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
@@ -214,7 +215,205 @@ public sealed class EndedOwnerRecreationTests
         Assert.Equal(1, world.Created("spot"));
     }
 
+    /// <summary>§4: the named Mesh is for an ID without a record, not for a live owner.</summary>
+    [Fact]
+    public async Task An_intent_that_names_an_unknown_mesh_reaches_the_live_owner()
+    {
+        await using var world = new EndedOwnerWorld("recreate");
+        var host = await world.StartAsync();
+        await host.CreateAsync("instance");
+        var live = await world.ReadAsync("instance");
+
+        // The first message reads the Store, the second one uses the cached route.
+        await host.IntentAsync(EndedOwnerHost.Id, EndedOwnerHost.DeskType, MeshOfNoNode);
+        await host.IntentAsync(EndedOwnerHost.Id, EndedOwnerHost.DeskType, MeshOfNoNode);
+
+        Assert.Equal(live.StoreVersion, (await world.ReadAsync("instance")).StoreVersion);
+        Assert.Equal(1, world.Created("instance"));
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.NotFound,
+            await host.IntentFailureAsync("another-id", EndedOwnerHost.DeskType, MeshOfNoNode)
+        );
+    }
+
+    /// <summary>§4.2: a record that is Closing has a type as well.</summary>
+    [Fact]
+    public async Task An_intent_for_another_type_of_a_closing_record_is_a_type_mismatch()
+    {
+        await using var world = new EndedOwnerWorld("recreate");
+        var killed = await world.StartAsync();
+        await killed.CreateAsync("instance");
+        var closing = await world.StoreClosingInstanceAsync();
+        await AssertTypeMismatchAsync(killed);
+        await killed.KillAsync();
+        var next = await world.StartAsync();
+        await world.AdvanceAsync(next.Options.OwnerLeaseTtl);
+
+        await AssertTypeMismatchAsync(next);
+        await next.AssertUnavailableAsync("instance");
+
+        Assert.Equal(closing.StoreVersion, (await world.ReadAsync("instance")).StoreVersion);
+        Assert.Equal(1, world.Created("instance"));
+    }
+
+    /// <summary>§4.1: NotFound says that the ID has no record.</summary>
+    [Fact]
+    public async Task A_host_outside_the_mesh_of_the_record_gets_unavailable()
+    {
+        const string otherMesh = "another-mesh";
+        await using var world = new EndedOwnerWorld("recreate");
+        using var creating = new EndedOwnerPause();
+        var killed = await world.StartAsync();
+        var outside = await world.StartAsync(mesh: otherMesh);
+        world.OnCreated = creating.Hit;
+        var created = Task.Run(() => killed.CreateAsync("instance"));
+        await creating.ReachedAsync();
+
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.Unavailable,
+            await outside.IntentFailureAsync(EndedOwnerHost.Id, EndedOwnerHost.DeskType, otherMesh)
+        );
+
+        creating.Continue();
+        await created;
+        var left = await world.ReadAsync("instance");
+        await killed.KillAsync();
+        await world.AdvanceAsync(
+            outside.Options.OwnerLeaseTtl + outside.Options.OwnerLeaseFencingMargin * 3
+        );
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.Unavailable,
+            await outside.IntentFailureAsync(EndedOwnerHost.Id, EndedOwnerHost.DeskType, otherMesh)
+        );
+        Assert.Equal(left.StoreVersion, (await world.ReadAsync("instance")).StoreVersion);
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.NotFound,
+            await outside.IntentFailureAsync("another-id", EndedOwnerHost.DeskType)
+        );
+        Assert.Equal(1, world.Created("instance"));
+    }
+
+#if DEBUG
+    /// <summary>§9: a refused request follows the authority that it reads next.</summary>
+    [Fact]
+    public async Task A_refused_request_reaches_the_object_of_another_type_that_took_the_id()
+    {
+        await using var world = new EndedOwnerWorld("recreate");
+        ZLinkAuthoritySnapshot? taken = null;
+
+        await AskThroughARefusalAsync(
+            world,
+            async refusing =>
+            {
+                var other = await world.StartAsync();
+                await refusing.WaitForPeerAsync(other);
+                await other.IntentAsync(EndedOwnerHost.Id, EndedOwnerHost.OtherDeskType);
+                taken = await world.ReadAsync("instance");
+            }
+        );
+
+        Assert.Equal(taken!.StoreVersion, (await world.ReadAsync("instance")).StoreVersion);
+        Assert.Equal(1, world.Created("other-instance"));
+        Assert.Equal(2, world.Created("instance"));
+    }
+
+    /// <summary>§4.1: the ended record that the request read before the refusal is gone.</summary>
+    [Fact]
+    public async Task A_refused_request_is_not_found_when_the_id_and_its_nodes_are_gone()
+    {
+        await using var world = new EndedOwnerWorld("recreate");
+
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            AskThroughARefusalAsync(
+                world,
+                static refusing =>
+                {
+                    refusing.HideNodeFromDiscovery();
+                    return Task.CompletedTask;
+                }
+            )
+        );
+
+        Assert.Equal(ZLinkFrameworkErrorKind.NotFound, error.Kind);
+        Assert.Null(await world.FindAsync("instance"));
+        Assert.Equal(2, world.Created("instance"));
+    }
+
+    /// <summary>
+    /// A request without a type reads an ended record. Before it arrives, the ID is created again
+    /// on the same node, and that object closes before the request enters its queue, so the queue
+    /// refuses the request. <paramref name="whenFree"/> runs while the ID has no record.
+    /// </summary>
+    private static async Task AskThroughARefusalAsync(
+        EndedOwnerWorld world,
+        Func<EndedOwnerHost, Task> whenFree
+    )
+    {
+        using var encoding = new EndedOwnerPause();
+        using var admission = new EndedOwnerPause();
+        using var released = new EndedOwnerPause();
+        var killed = await world.StartAsync();
+        await killed.CreateAsync("instance");
+        await killed.KillAsync();
+        var next = await world.StartAsync(otherDesk: false);
+        await world.AdvanceAsync(next.Options.OwnerLeaseTtl);
+        await next.AssertUnavailableAsync("instance");
+        await world.AdvanceAsync(next.Options.OwnerLeaseFencingMargin * 3);
+
+        ZLinkStateLane? queue = null;
+        var request = Task.Run(() =>
+        {
+            ZLinkStateLane.WorkObserver.Value = (stage, lane) =>
+            {
+                if (stage == "lane-entry" && ReferenceEquals(lane, queue))
+                    admission.Hit();
+            };
+            return next.IntentAsync(EndedOwnerHost.Id, null, encoding: encoding.Hit);
+        });
+        // The message is encoded after the read, and only for an ID without a live owner.
+        await encoding.ReachedAsync();
+        await next.CreateAsync("instance");
+        var activation = await next.FindInstanceAsync();
+        queue = await QueueLaneAsync(activation);
+        encoding.Continue();
+        await admission.ReachedAsync();
+        next.Store.AfterAuthorityDelete = released.Hit;
+        var close = Task.Run(() => next.CloseAsync(activation));
+        await released.ReachedAsync();
+        Assert.Null(await world.FindAsync("instance"));
+        await whenFree(next);
+
+        admission.Continue();
+        try
+        {
+            await request;
+        }
+        finally
+        {
+            next.Store.HiddenNode = null;
+            released.Continue();
+            Assert.True(await close.WaitAsync(TestTimeouts.Hang));
+        }
+    }
+
+    private static async Task<ZLinkStateLane> QueueLaneAsync(ZLinkSpotActivation activation)
+    {
+        ZLinkStateLane? queue = null;
+        ZLinkStateLane.WorkObserver.Value = (_, lane) => queue ??= lane;
+        try
+        {
+            await activation._serial.RunIngressAsync(static () => { });
+        }
+        finally
+        {
+            ZLinkStateLane.WorkObserver.Value = null;
+        }
+        return Assert.IsType<ZLinkStateLane>(queue);
+    }
+#endif
+
     private const string TypeOfNoNode = "a-type-of-no-node";
+    private const string MeshOfNoNode = "a-mesh-of-no-node";
 
     private static async Task AssertTypeMismatchAsync(EndedOwnerHost host)
     {
@@ -281,6 +480,51 @@ public sealed class EndedOwnerRecreationTests
     }
 }
 
+/// <summary>Holds the first caller of <see cref="Hit"/> until the test lets it go on.</summary>
+internal sealed class EndedOwnerPause : IDisposable
+{
+    private readonly TaskCompletionSource _reached = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private readonly ManualResetEventSlim _continue = new();
+
+    internal void Hit()
+    {
+        if (_reached.TrySetResult() && !_continue.Wait(TestTimeouts.Hang))
+            throw new TimeoutException("The test did not let the held call go on.");
+    }
+
+    internal Task ReachedAsync() => _reached.Task.WaitAsync(TestTimeouts.Hang);
+
+    internal void Continue() => _continue.Set();
+
+    public void Dispose() => Continue();
+}
+
+/// <summary>A Store view in which one node can be missing from discovery.</summary>
+internal sealed class EndedOwnerStore(IZLinkLocationStore storage)
+    : FirstMessageStore(storage),
+        IZLinkLocationStore
+{
+    internal ZLinkStoreKey? HiddenNode { get; set; }
+
+    async ValueTask<ZLinkStoreScanResult> IZLinkLocationStore.ScanAsync(
+        ZLinkStoreScanRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = await ScanAsync(request, cancellationToken);
+        return HiddenNode is { } hidden && result is ZLinkStoreScanResult.Page { Value: var page }
+            ? new ZLinkStoreScanResult.Page(
+                page with
+                {
+                    Items = page.Items.Where(item => item.Key != hidden).ToArray(),
+                }
+            )
+            : result;
+    }
+}
+
 /// <summary>The Store, the clock and the counters that outlive a host.</summary>
 internal sealed class EndedOwnerWorld : IAsyncDisposable
 {
@@ -305,18 +549,24 @@ internal sealed class EndedOwnerWorld : IAsyncDisposable
     internal TaskCompletionSource<ZLinkActorJoinCompletion> Joined { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    internal Action? OnCreated { get; set; }
+
     internal async Task<EndedOwnerHost> StartAsync(
         bool clientOnly = false,
         string? fixedRid = null,
-        int spotLimit = 100
+        int spotLimit = 100,
+        bool otherDesk = true,
+        string mesh = EndedOwnerHost.MeshName
     )
     {
         var host = await EndedOwnerHost.StartAsync(
             this,
-            new FirstMessageStore(_storage),
+            new EndedOwnerStore(_storage),
             clientOnly,
             fixedRid,
-            spotLimit
+            spotLimit,
+            otherDesk,
+            mesh
         );
         _hosts.Add(host);
         return host;
@@ -326,6 +576,7 @@ internal sealed class EndedOwnerWorld : IAsyncDisposable
     {
         lock (_created)
             _created[kind] = _created.GetValueOrDefault(kind) + 1;
+        OnCreated?.Invoke();
     }
 
     internal int Created(string kind)
@@ -346,6 +597,35 @@ internal sealed class EndedOwnerWorld : IAsyncDisposable
 
     internal async Task<ZLinkAuthoritySnapshot> ReadAsync(string kind) =>
         Assert.IsType<ZLinkAuthoritySnapshot>(await FindAsync(kind));
+
+    /// <summary>The record as a Close writes it before the owner ends.</summary>
+    internal async Task<ZLinkAuthoritySnapshot> StoreClosingInstanceAsync()
+    {
+        var current = await ReadAsync("instance");
+        Assert.True(
+            ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(current.Payload.Span, out var ready)
+        );
+        return Assert
+            .IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
+                await _authorities.CompareExchangeAuthorityAsync(
+                    ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(EndedOwnerHost.Id),
+                    current.StoreVersion,
+                    new ZLinkAuthorityMutation.Put(
+                        ZLinkInstanceSpotAuthorityPayloadCodec.Encode(
+                            ready with
+                            {
+                                State = ZLinkInstanceSpotAuthorityState.Closing,
+                                ActivationRecovery = null,
+                            }
+                        ),
+                        ZLinkAuthorityGenerationTransition.Preserve,
+                        null,
+                        null
+                    )
+                )
+            )
+            .Snapshot;
+    }
 
     /// <summary>Objects that take up space on any node, also on one that is gone.</summary>
     internal async Task<int> ActiveSpaceAsync()
@@ -408,11 +688,11 @@ internal sealed class EndedOwnerWorld : IAsyncDisposable
     }
 }
 
-internal sealed class EndedOwnerHost(ServiceProvider provider, FirstMessageStore store)
+internal sealed class EndedOwnerHost(ServiceProvider provider, EndedOwnerStore store)
     : IAsyncDisposable
 {
     internal const string Id = "ended";
-    private const string MeshName = "ended-owner";
+    internal const string MeshName = "ended-owner";
     private const string RoomType = "room";
     private const string PlayerType = "player";
     internal const string DeskType = "desk";
@@ -420,6 +700,8 @@ internal sealed class EndedOwnerHost(ServiceProvider provider, FirstMessageStore
     internal static readonly TimeSpan Timeout = TimeSpan.FromMinutes(5);
 
     internal bool Killed { get; private set; }
+
+    internal EndedOwnerStore Store => store;
 
     internal ZLinkLocationRuntime Locations => provider.GetRequiredService<ZLinkLocationRuntime>();
 
@@ -435,10 +717,12 @@ internal sealed class EndedOwnerHost(ServiceProvider provider, FirstMessageStore
 
     internal static async Task<EndedOwnerHost> StartAsync(
         EndedOwnerWorld world,
-        FirstMessageStore store,
+        EndedOwnerStore store,
         bool clientOnly,
         string? fixedRid,
-        int spotLimit
+        int spotLimit,
+        bool otherDesk,
+        string meshName
     )
     {
         var services = new ServiceCollection();
@@ -453,7 +737,7 @@ internal sealed class EndedOwnerHost(ServiceProvider provider, FirstMessageStore
             // Timers run in real time; leases and waits follow the clock of the test.
             locations.PollingInterval = TimeSpan.FromMilliseconds(20);
             locations.OwnerLeaseRenewInterval = TimeSpan.FromMilliseconds(20);
-            var node = options.AddRouteMesh(MeshName).Listen("tcp://127.0.0.1:0");
+            var node = options.AddRouteMesh(meshName).Listen("tcp://127.0.0.1:0");
             node = fixedRid is null
                 ? node.SetRoutingIdPrefix("ended-owner")
                 : node.SetRoutingId(RoutingId.From(fixedRid));
@@ -461,14 +745,19 @@ internal sealed class EndedOwnerHost(ServiceProvider provider, FirstMessageStore
             if (clientOnly)
                 mesh.Client();
             else
-                Register(mesh.Server(), world.Policy);
+                Register(mesh.Server(), world.Policy, otherDesk);
         });
         var host = new EndedOwnerHost(services.BuildServiceProvider(), store);
         await host.Hosted.StartAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
         return host;
     }
 
-    private static void Register(IZLinkMeshObjectServerBuilder server, string policy) =>
+    private static void Register(
+        IZLinkMeshObjectServerBuilder server,
+        string policy,
+        bool otherDesk
+    )
+    {
         server
             .AddEntrySpot<EndedOwnerLobby>()
             .AddActorFactory<EndedOwnerActor, EndedOwnerActorFactory>(
@@ -504,11 +793,13 @@ internal sealed class EndedOwnerHost(ServiceProvider provider, FirstMessageStore
                     else
                         factory.RecreateOnRelocation();
                 }
-            )
-            .AddInstanceSpotFactory<EndedOwnerOtherDesk>(
+            );
+        if (otherDesk)
+            server.AddInstanceSpotFactory<EndedOwnerOtherDesk>(
                 OtherDeskType,
                 static factory => factory.RecreateOnRelocation()
             );
+    }
 
     /// <summary>GetOrCreate, or the message with an Instance intent for an Instance Spot.</summary>
     internal async Task CreateAsync(string kind)
@@ -534,22 +825,43 @@ internal sealed class EndedOwnerHost(ServiceProvider provider, FirstMessageStore
         await created.WaitAsync(TestTimeouts.Hang);
     }
 
-    internal async Task IntentAsync(string spotId, string? type)
+    internal async Task IntentAsync(
+        string spotId,
+        string? type,
+        string mesh = MeshName,
+        Action? encoding = null
+    )
     {
         var request = provider
             .GetRequiredService<IZLinkSpotClient>()
-            .RequestToSpot(spotId, new EndedOwnerAsk());
+            .RequestToSpot(spotId, new EndedOwnerAsk { OnEncoding = encoding });
         request = type is null ? request.InstanceSpot() : request.InstanceSpot(type);
         await request
-            .InMesh(MeshName)
+            .InMesh(mesh)
             .Timeout(Timeout)
             .Async<EndedOwnerAnswer>()
             .AsTask()
             .WaitAsync(TestTimeouts.Hang);
     }
 
-    internal async Task<ZLinkFrameworkErrorKind> IntentFailureAsync(string spotId, string type) =>
-        (await Assert.ThrowsAsync<ZLinkFrameworkException>(() => IntentAsync(spotId, type))).Kind;
+    internal async Task<ZLinkFrameworkErrorKind> IntentFailureAsync(
+        string spotId,
+        string type,
+        string mesh = MeshName
+    ) =>
+        (
+            await Assert.ThrowsAsync<ZLinkFrameworkException>(() => IntentAsync(spotId, type, mesh))
+        ).Kind;
+
+    internal async Task<ZLinkSpotActivation> FindInstanceAsync() =>
+        await Node.Catalog.TryGetInstanceActivationAsync(Id, DeskType, objectGeneration: null)
+        ?? throw new InvalidOperationException("The Instance Spot is not on this host.");
+
+    internal Task<bool> CloseAsync(ZLinkSpotActivation activation) =>
+        Node.Catalog.CloseFromContextAsync(activation, CancellationToken.None).AsTask();
+
+    internal void HideNodeFromDiscovery() =>
+        store.HiddenNode = ZLinkProviderLocationRepository.MeshKey(MeshName, NodeRid);
 
     internal async Task AssertUnavailableAsync(string kind) =>
         Assert.Equal(
@@ -601,11 +913,10 @@ internal sealed class EndedOwnerHost(ServiceProvider provider, FirstMessageStore
                 return;
     }
 
-    private RoutingId NodeRid =>
-        provider
-            .GetRequiredService<ZLinkFrameworkRuntime>()
-            .GetSpotNodeRuntime(MeshName)
-            .Node.RoutingId;
+    private ZLinkSpotNodeRuntime Node =>
+        provider.GetRequiredService<ZLinkFrameworkRuntime>().GetSpotNodeRuntime(MeshName);
+
+    private RoutingId NodeRid => Node.Node.RoutingId;
 
     /// <summary>The records stay as they are and the sockets close, as after a process kill.</summary>
     internal async Task KillAsync()
@@ -636,7 +947,20 @@ internal sealed class EndedOwnerHost(ServiceProvider provider, FirstMessageStore
     }
 }
 
-public sealed record EndedOwnerAsk;
+public sealed record EndedOwnerAsk
+{
+    internal Action? OnEncoding { get; init; }
+
+    public bool Encoded
+    {
+        get
+        {
+            OnEncoding?.Invoke();
+            return true;
+        }
+        init { }
+    }
+}
 
 public sealed record EndedOwnerAnswer;
 
@@ -742,14 +1066,15 @@ internal sealed class EndedOwnerDesk : IZLinkInstanceSpot
 
     public IZLinkInstanceSpotContext Context { get; }
 
-    public void Configure() => Context.Handlers.AddPacket<EndedOwnerDeskHandler>();
+    public void Configure() => Context.Handlers.AddPacket<EndedOwnerDeskHandler<EndedOwnerDesk>>();
 }
 
-internal sealed class EndedOwnerDeskHandler
-    : IZLinkSpotRequestHandler<EndedOwnerDesk, EndedOwnerAsk, EndedOwnerAnswer>
+internal sealed class EndedOwnerDeskHandler<TDesk>
+    : IZLinkSpotRequestHandler<TDesk, EndedOwnerAsk, EndedOwnerAnswer>
+    where TDesk : class
 {
     public ValueTask<EndedOwnerAnswer> HandleAsync(
-        EndedOwnerDesk spot,
+        TDesk spot,
         IZLinkMessageContext context,
         EndedOwnerAsk request,
         CancellationToken cancellationToken
@@ -765,6 +1090,9 @@ internal sealed class EndedOwnerOtherDesk : IZLinkInstanceSpot
     }
 
     public IZLinkInstanceSpotContext Context { get; }
+
+    public void Configure() =>
+        Context.Handlers.AddPacket<EndedOwnerDeskHandler<EndedOwnerOtherDesk>>();
 }
 
 internal sealed class EndedOwnerActorAdapter : IZLinkActorRelocationAdapter<EndedOwnerActor>

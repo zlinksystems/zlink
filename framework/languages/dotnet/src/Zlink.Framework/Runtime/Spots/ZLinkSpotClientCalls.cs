@@ -143,7 +143,7 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
             var activationDeadlineUnixMs = checked(
                 (ulong)submittedAt.Add(activationTimeout).ToUnixTimeMilliseconds()
             );
-            (target, handle) = await runtime
+            (var address, handle) = await runtime
                 .ResolveInstanceSpotAsync(target, cancellationToken, deadlineAt: null)
                 .ConfigureAwait(false);
             if (handle is null)
@@ -151,7 +151,7 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
                 var header = ZLinkClientCallCodec.CreateEnvelope(
                     timeProvider,
                     ZLinkMessageKind.Command,
-                    target.MeshName,
+                    address.MeshName,
                     ZLinkMessageNameResolver.ResolveFromMessage(message)
                 );
                 var metadata = ZLinkCallMetadata.Encode(_metadata);
@@ -162,7 +162,7 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
                 );
                 _ = await runtime
                     .ActivateInstanceSpotAsync(
-                        target,
+                        address,
                         parts,
                         request: false,
                         activationTimeout,
@@ -322,7 +322,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
         while (true)
         {
             Remaining(deadline);
-            var handle = await ResolveHandleAsync(cancellationToken, deadline)
+            var (address, handle) = await ResolveAsync(cancellationToken, deadline)
                 .ConfigureAwait(false);
             try
             {
@@ -345,7 +345,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
                 var header = ZLinkClientCallCodec.CreateEnvelope(
                     runtime.Registration.TimeProvider,
                     ZLinkMessageKind.Request,
-                    target.MeshName,
+                    address.MeshName,
                     ZLinkMessageNameResolver.ResolveFromMessage(request),
                     activationTimeout
                 );
@@ -357,7 +357,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
                 );
                 var reply = await runtime
                     .ActivateInstanceSpotAsync(
-                        target,
+                        address,
                         parts,
                         request: true,
                         activationTimeout,
@@ -384,21 +384,24 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
         }
     }
 
-    private async ValueTask<ZLinkResolvedSpotHandle?> ResolveHandleAsync(
-        CancellationToken cancellationToken,
-        TimeSpan deadlineAt
-    )
-    {
-        if (!_instanceIntent)
-            return await runtime
-                .ResolveSpotHandleAsync(target.SpotId, cancellationToken)
-                .ConfigureAwait(false);
-        var resolution = await runtime
-            .ResolveInstanceSpotAsync(target, cancellationToken, deadlineAt)
-            .ConfigureAwait(false);
-        target = resolution.Address;
-        return resolution.Handle;
-    }
+    /// <summary>
+    /// Every read starts from the address that the caller named. What a record filled in belongs
+    /// to that read only, because a refused request reads the authority again (§4.1, §9).
+    /// </summary>
+    private async ValueTask<(
+        InstanceSpotIntentAddress Address,
+        ZLinkResolvedSpotHandle? Handle
+    )> ResolveAsync(CancellationToken cancellationToken, TimeSpan deadlineAt) =>
+        _instanceIntent
+            ? await runtime
+                .ResolveInstanceSpotAsync(target, cancellationToken, deadlineAt)
+                .ConfigureAwait(false)
+            : (
+                target,
+                await runtime
+                    .ResolveSpotHandleAsync(target.SpotId, cancellationToken)
+                    .ConfigureAwait(false)
+            );
 
     private async ValueTask<TReply> RequestExistingAsync<TReply>(
         ZLinkResolvedSpotHandle handle,
