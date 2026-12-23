@@ -112,8 +112,8 @@ co_await route_client
 | Modifier | 기본값 | 의미 |
 | --- | --- | --- |
 | `.metadata(key, value)` | 없음 | handler에 전달할 key-value |
-| `.instance_spot()` | 없음(User Spot만 resolve) | Missing이면 cold activation한다. 등록된 Instance Spot 타입이 하나일 때만 stable type 생략 가능 |
-| `.instance_spot(stable_type)` | — | 등록 타입이 여럿이면 stable type을 명시해야 한다 |
+| `.instance_spot()` | 없음(User Spot만 resolve) | Missing이면 cold activation한다. Existing authority가 있으면 등록 타입 수와 관계없이 저장된 type을 사용한다 |
+| `.instance_spot(stable_type)` | — | Missing인데 등록 타입이 여럿이면 stable type을 명시해야 한다 |
 | `.in_mesh(mesh_name)` | Object Client·Server role의 Mesh가 하나면 생략 가능 | Missing Instance Spot을 처음 만들 Mesh. Instance marker 없이 사용하면 `invalid_operation` |
 | `.submit()` | 필수 terminal | source-local admission까지만 기다린다 |
 

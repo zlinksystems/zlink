@@ -193,7 +193,7 @@ async function creationFixture(policy = 'disabled') {
   const store = new Repository(provider, () => now, undefined, monotonicNowMs, 1);
   const lease = await store.claimOwnerLease('owner', 30000);
   assert.equal(lease.kind, 'claimed');
-  const owner = lease.token;
+  let owner = lease.token;
   const descriptor = {
     meshName: 'mesh',
     rid: 'node',
@@ -261,6 +261,23 @@ async function creationFixture(policy = 'disabled') {
     expire() {
       now = new Date(31001);
     },
+    // The same fixed RID starts again under a new owner token. The ended record still fills it.
+    async restart() {
+      const next = await store.claimOwnerLease('restarted-owner', 30000);
+      assert.equal(next.kind, 'claimed');
+      const claim = () =>
+        store.updateMeshNode(
+          { ...descriptor, ...next.token, updatedAt: now },
+          internal.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
+        );
+      await assert.rejects(claim(), { kind: ZLinkFrameworkErrorKind.Unavailable });
+      monotonicOffsetMs += 3;
+      assert.equal((await claim()).status, internal.ZLinkLocationWriteStatus.Stored);
+      owner = next.token;
+    },
+    passReleaseDelay() {
+      monotonicOffsetMs += 3;
+    },
     conflictReleaseOnce() {
       conflictRelease = true;
     },
@@ -301,18 +318,13 @@ async function creationFixture(policy = 'disabled') {
   };
 }
 for (const conflict of [false, true]) {
-  test(`expired Ready waits for a factory target before release (conflict=${conflict})`, async (t) => {
+  test(`expired Ready is released without a factory target (conflict=${conflict})`, async (t) => {
     let monotonicMs = 0;
     t.mock.method(performance, 'now', () => monotonicMs);
     const f = await creationFixture();
     assert.equal((await f.create('expired-room')).result.state, ZLinkSpotCreateState.Created);
     f.expire();
     if (conflict) f.conflictReleaseOnce();
-    await assert.rejects(
-      f.create('expired-room'),
-      (e) => e.kind === ZLinkFrameworkErrorKind.Unavailable
-    );
-    monotonicMs = 15_000;
     await assert.rejects(
       f.create('expired-room'),
       (e) => e.kind === ZLinkFrameworkErrorKind.Unavailable
@@ -326,29 +338,12 @@ for (const conflict of [false, true]) {
       1
     );
 
-    const lease = await f.store.claimOwnerLease('target-owner', 30000);
-    assert.equal(lease.kind, 'claimed');
-    const { ownerId, leaseGeneration } = lease.token;
-    assert.equal(
-      (await f.store.updateMeshNode(
-        { ...f.descriptor, rid: 'target', ownerId, leaseGeneration },
-        ZLinkLocationWriteIntent.NewClaim
-      )).status,
-      internal.ZLinkLocationWriteStatus.Stored
+    monotonicMs = 15_000;
+    // Location runtime §6.1: the release commits even when no node can take the new incarnation.
+    await assert.rejects(
+      f.create('expired-room'),
+      (e) => e.kind === ZLinkFrameworkErrorKind.Unavailable
     );
-    const release = () => f.store.releaseEndedReservation(
-      key,
-      retained.storeVersion.value,
-      undefined,
-      {
-        key: { kind: 'user_spot', globalId: 'expired-room' },
-        intent: { stableType: 'room' },
-        target: { meshName: 'mesh', nodeRid: 'target', nodeLifecycleGeneration: 1n }
-      }
-    );
-    await assert.rejects(release(), (error) => error.kind === ZLinkFrameworkErrorKind.Unavailable);
-    monotonicMs = 30_000;
-    assert.equal(await release(), true);
     assert.equal((await f.store.readAuthority(key)).kind, 'missing');
     assert.equal(
       (await f.observer.listMeshNodes('mesh')).items[0].populationCapacity.spots.active,
@@ -358,19 +353,33 @@ for (const conflict of [false, true]) {
     assert.equal(f.releaseConflicts, conflict ? 1 : 0);
   });
 }
-test('expired Ready owner with relocation policy remains unavailable without unsafe release', async () => {
-  const f = await creationFixture('recreate'),
-    original = await f.create('retained-room');
-  f.expire();
-  await assert.rejects(
-    f.create('retained-room'),
-    (e) => e.kind === ZLinkFrameworkErrorKind.Unavailable
-  );
-  const current = await f.store.readAuthority(encodeAuthorityKey('user_spot', 'retained-room'));
-  assert.equal(current.objectGeneration, original.spot.objectGeneration);
-  assert.equal(current.allocation.state, 'active');
-  assert.equal(f.factoryCalls, 1);
-});
+for (const policy of ['recreate', 'snapshot']) {
+  test(`a full node that restarts creates its ended User Spot again (${policy})`, async () => {
+    const f = await creationFixture(policy),
+      original = await f.create('retained-room');
+    const key = encodeAuthorityKey('user_spot', 'retained-room');
+    f.expire();
+    await f.restart();
+    const before = await f.store.readAuthority(key);
+    await assert.rejects(
+      f.create('retained-room'),
+      (e) => e.kind === ZLinkFrameworkErrorKind.Unavailable
+    );
+    assert.deepEqual(await f.store.readAuthority(key), before);
+    // The ended record uses the only place of the node, so another new ID has none.
+    await assert.rejects(
+      f.create('another-room'),
+      (e) => e.kind === ZLinkFrameworkErrorKind.Unavailable
+    );
+    f.passReleaseDelay();
+    const recreated = await f.create('retained-room');
+    assert.equal(recreated.result.state, ZLinkSpotCreateState.Created);
+    assert.ok(recreated.spot.objectGeneration > original.spot.objectGeneration);
+    assert.equal(f.factoryCalls, 2);
+    const { spots } = (await f.observer.listMeshNodes('mesh')).items[0].populationCapacity;
+    assert.deepEqual(spots, { active: 1, reserved: 0, limit: 1 });
+  });
+}
 test('capacity race follows the same ID winner after reservation qualification changes', async () => {
   const f = await creationFixture(),
     entered = f.blockReserveDescriptor();
@@ -418,8 +427,7 @@ test('provider descriptors project reserved, active and released capacity across
       authority = await f.store.readAuthority(key);
     const releaseAuthority = () => f.store.releaseEndedReservation(key, authority.storeVersion.value, undefined, {
         key: { kind: 'user_spot', globalId: 'view-room' },
-        intent: { stableType: 'room' },
-        target: { meshName: 'mesh', nodeRid: 'node', nodeLifecycleGeneration: 1n }
+        intent: { stableType: 'room' }
       });
     await assert.rejects(
       releaseAuthority(),

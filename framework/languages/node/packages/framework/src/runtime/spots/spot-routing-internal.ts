@@ -1,5 +1,6 @@
 import type { RoutingId } from '../../contracts/Common';
 import type { ZLinkFrameworkRuntimeState, ZLinkSpotKind } from '../../contracts';
+import type { ZLinkPlacementAllocation } from '../locations/internal-location-contracts';
 
 export interface ZLinkSpotRouteResolver {
   resolve(
@@ -44,4 +45,6 @@ export interface ZLinkInstanceReactivationRoute extends Pick<
   readonly kind: 'coldActivation';
   readonly meshName: string;
   readonly stableType: string;
+  /** The room that the ended record still uses until its release. */
+  readonly allocation: ZLinkPlacementAllocation;
 }

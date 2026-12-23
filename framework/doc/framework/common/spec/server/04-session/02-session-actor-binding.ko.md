@@ -158,7 +158,7 @@ session owner lifecycle 안에서만 유효하다. 다른 MeshNode가 bind하거
 **같은 lifecycle의 lease 교체와 fence 사본.** Store 통신 실패 중
 [Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)의
 보존 실행에서는 기존 binding의 양쪽 fence 사본과 정확 일치 검사를 그대로 사용한다.
-기존 token이 유효한 복구는 Location runtime §5.1의 확인·renew 뒤 같은 fence로 재개한다.
+기존 token이 유효한 복구에서는 같은 fence를 유지하고, 닫은 gate는 Location runtime §5.1의 확인·renew 뒤 다시 연다.
 정상 만료 뒤 새 claim과 객체별 token 교체 CAS가 성공한 경우에도 binding을 재생성하지 않는다.
 Actor owner는 기존 gate를 다시 열 때 자기 binding route의 Actor lease token을 새 token으로 갱신한다.
 
