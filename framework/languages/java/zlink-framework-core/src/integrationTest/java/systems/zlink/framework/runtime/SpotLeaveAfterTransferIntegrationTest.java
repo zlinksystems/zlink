@@ -2,7 +2,9 @@ package systems.zlink.framework.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -12,6 +14,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
@@ -43,6 +46,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationR
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.spots.SpotRef;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
@@ -54,8 +58,10 @@ import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -64,6 +70,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * A SpotWide User Spot sends back an Actor that joined it from another node. The order is the one
@@ -74,6 +83,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Timeout(30)
 final class SpotLeaveAfterTransferIntegrationTest {
     private static final String ROOM = "leave-room";
+    private static final String NEXT_ROOM = "next-room";
     private static final String ROUTED = "routed-player";
     private static final String LOCAL = "local-player";
     private static final long WAIT_SECONDS = 5;
@@ -85,6 +95,15 @@ final class SpotLeaveAfterTransferIntegrationTest {
     private static volatile boolean leaveInsideJoined;
     private static CompletableFuture<String> leaveInsideJoinedResult;
     private static volatile boolean entryFails;
+    private static volatile boolean roomFails;
+
+    /** The admission of a Room waits for this stage; null admits at once. */
+    private static volatile Supplier<CompletionStage<Void>> admissionHold;
+
+    /** The Spot of each OnJoinedActor. */
+    private static List<String> joinedSpots;
+
+    private static CompletableFuture<Void> actorLeftTargetEntry;
     private static volatile String entrySpotId;
     private static CompletableFuture<Void> routedAtEntry;
 
@@ -109,6 +128,10 @@ final class SpotLeaveAfterTransferIntegrationTest {
         leaveInsideJoined = false;
         leaveInsideJoinedResult = new CompletableFuture<>();
         entryFails = false;
+        roomFails = false;
+        admissionHold = null;
+        joinedSpots = new CopyOnWriteArrayList<>();
+        actorLeftTargetEntry = new CompletableFuture<>();
         entrySpotId = null;
         routedAtEntry = new CompletableFuture<>();
         roomHandlerRuns = false;
@@ -195,21 +218,195 @@ final class SpotLeaveAfterTransferIntegrationTest {
                 });
     }
 
-    /** The commit stands when the Entry Spot callback fails, so the source still hears of it. */
+    /**
+     * The commit stands when the Entry Spot callback fails: the leave succeeds, the failure is
+     * reported and the source hears of it.
+     */
     @Test
     void failedEntryCallbackKeepsTheCommittedLeave() throws Exception {
         leaveCallbacksDone = new CountDownLatch(1);
         runInRoom(
                 List.of(ROUTED),
                 (runtime, room) -> {
+                    var errors =
+                            ZLinkSpotRuntimeTestAccess.dispatchErrors(
+                                    ZLinkFrameworkRuntimeTestAccess.spots(runtime));
+                    long reportsBefore = errors.reportedCount();
                     entryFails = true;
-                    assertEquals("failed", request(runtime, new Leave(List.of(ROUTED), false)));
+                    assertEquals("left", request(runtime, new Leave(List.of(ROUTED), false)));
+                    assertEquals(
+                            reportsBefore + 1,
+                            errors.reportedCount(),
+                            "the failed callback is reported once");
                     assertTrue(
                             leaveCallbacksDone.await(WAIT_SECONDS, TimeUnit.SECONDS),
                             "a committed leave has its OnLeaveActor");
                     assertEquals(entrySpotId, request(runtime, new Probe()));
                     assertEquals(List.of(ROUTED), leaveCallbacks);
                     assertEquals(entrySpotId, committedSpotAtLeave.get(ROUTED));
+                });
+    }
+
+    /**
+     * The Actor is destroyed after the commit, while the return waits for its next Entry Spot turn.
+     * The node record is then gone: the leave still succeeds, the failure is reported and the
+     * source hears of it. The Entry Spot has no Actor to receive.
+     */
+    @Test
+    void destroyAfterTheCommitKeepsTheCommittedLeave() throws Exception {
+        leaveCallbacksDone = new CountDownLatch(1);
+        runInRoom(
+                List.of(ROUTED),
+                (runtime, room) -> {
+                    var spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
+                    var errors = ZLinkSpotRuntimeTestAccess.dispatchErrors(spots);
+                    long reportsBefore = errors.reportedCount();
+                    var actor = members.get(ROUTED);
+                    var commit = new CompletableFuture<Void>();
+                    var entryHeld = new CompletableFuture<Void>();
+                    var releaseEntry = new CompletableFuture<Void>();
+                    store.routedWrites = commit;
+                    try {
+                        var leaving = submit(runtime, new Leave(List.of(ROUTED), false));
+                        // The return has its Entry Spot turn and yields it for the commit.
+                        awaitState(() -> roomActors.isMoving(actor), "the return begins");
+                        ZLinkSpotRuntimeTestAccess.dispatchEntrySpot(
+                                spots,
+                                () -> {
+                                    entryHeld.complete(null);
+                                    return releaseEntry;
+                                });
+                        entryHeld.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                        commit.complete(null);
+                        awaitState(() -> roomActors.currentSpot(actor) == null, "the commit ends");
+
+                        var ref =
+                                runtime.actorManager()
+                                        .find(ROUTED)
+                                        .toCompletableFuture()
+                                        .get(WAIT_SECONDS, TimeUnit.SECONDS)
+                                        .orElseThrow();
+                        assertTrue(
+                                runtime.actorManager()
+                                        .destroy(ref)
+                                        .toCompletableFuture()
+                                        .get(WAIT_SECONDS, TimeUnit.SECONDS));
+                        // The cleanup deletes the authority after the node record.
+                        awaitState(() -> storedSpot(ROUTED).isEmpty(), "the destroy cleans up");
+                        assertNull(spots.primaryNode().actorLookup(ROUTED));
+
+                        releaseEntry.complete(null);
+                        assertEquals("left", leaving.get(2 * WAIT_SECONDS, TimeUnit.SECONDS));
+                    } finally {
+                        commit.complete(null);
+                        releaseEntry.complete(null);
+                    }
+                    assertTrue(
+                            leaveCallbacksDone.await(WAIT_SECONDS, TimeUnit.SECONDS),
+                            "a committed leave has its OnLeaveActor");
+                    assertEquals(List.of(ROUTED), leaveCallbacks);
+                    assertEquals(List.of(ROOM), joinedSpots, "OnJoinedActor has no Actor");
+                    assertEquals(
+                            reportsBefore + 1,
+                            errors.reportedCount(),
+                            "the missing node record is reported once");
+                });
+    }
+
+    /** The same for a Join: a resident gets Accepted although the Room callback fails. */
+    @Test
+    void failedRoomCallbackKeepsTheCommittedJoin() throws Exception {
+        roomFails = true;
+        // Runs the scenario only after the Join completion was Accepted.
+        runInRoom(
+                List.of(LOCAL),
+                (runtime, room) -> {
+                    assertEquals(List.of(ROOM), joinedSpots);
+                    assertEquals(ROOM, members.get(LOCAL).context().spotId().orElseThrow());
+                    assertFalse(roomActors.isMoving(members.get(LOCAL)));
+                    actorLeftTargetEntry.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                });
+    }
+
+    /**
+     * Two moves of one Actor to one target are both called while the Actor is in the Room. The one
+     * that starts second finds the Actor at the target and changes nothing.
+     */
+    @Test
+    void secondMoveToTheSameTargetFindsTheActorThere() throws Exception {
+        leaveCallbacksDone = new CountDownLatch(1);
+        leavesSubmitted.complete(null);
+        runInRoom(
+                List.of(ROUTED),
+                (runtime, room) -> {
+                    createRoom(runtime, NEXT_ROOM);
+                    var bothCalled = new CompletableFuture<Void>();
+                    var firstMoved = new CompletableFuture<Void>();
+                    var admissions = new AtomicInteger();
+                    admissionHold =
+                            () ->
+                                    admissions.getAndIncrement() == 0
+                                            ? bothCalled
+                                            : bothCalled.thenCompose(ignored -> firstMoved);
+                    var one = moveRouted(NEXT_ROOM);
+                    var other = moveRouted(NEXT_ROOM);
+                    CompletableFuture.anyOf(one, other)
+                            .whenComplete((ignored, failure) -> firstMoved.complete(null));
+                    bothCalled.complete(null);
+
+                    assertTrue(one.get(WAIT_SECONDS, TimeUnit.SECONDS).accepted());
+                    assertTrue(other.get(WAIT_SECONDS, TimeUnit.SECONDS).accepted());
+                    assertEquals(2, admissions.get());
+                    assertTrue(leaveCallbacksDone.await(WAIT_SECONDS, TimeUnit.SECONDS));
+                    // The probe is behind every notice that the moves could have submitted.
+                    assertEquals(NEXT_ROOM, request(runtime, new Probe()));
+                    assertEquals(
+                            1,
+                            Collections.frequency(joinedSpots, NEXT_ROOM),
+                            "OnJoinedActor runs once for the one move");
+                    assertEquals(
+                            List.of(ROUTED),
+                            leaveCallbacks,
+                            "OnLeaveActor runs once for the one move");
+                    assertFalse(
+                            roomActors.isMoving(members.get(ROUTED)),
+                            "the move without a change has ended");
+                });
+    }
+
+    /**
+     * The Actor returns to the Entry Spot while a Join to another Room waits for its admission. The
+     * source of that Join is then the Entry Spot, not the Room of the call.
+     */
+    @Test
+    void moveLeavesTheSpotWhereTheActorIsWhenItStarts() throws Exception {
+        leaveCallbacksDone = new CountDownLatch(1);
+        runInRoom(
+                List.of(ROUTED),
+                (runtime, room) -> {
+                    createRoom(runtime, NEXT_ROOM);
+                    var admissionEntered = new CompletableFuture<Void>();
+                    var admit = new CompletableFuture<Void>();
+                    admissionHold =
+                            () -> {
+                                admissionEntered.complete(null);
+                                return admit;
+                            };
+                    var joining = moveRouted(NEXT_ROOM);
+                    admissionEntered.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                    assertEquals("left", request(runtime, new Leave(List.of(ROUTED), false)));
+                    assertTrue(leaveCallbacksDone.await(WAIT_SECONDS, TimeUnit.SECONDS));
+                    assertEquals(entrySpotId, committedSpot(ROUTED));
+
+                    admit.complete(null);
+                    assertTrue(joining.get(WAIT_SECONDS, TimeUnit.SECONDS).accepted());
+                    assertEquals(NEXT_ROOM, request(runtime, new Probe()));
+                    assertEquals(
+                            List.of(ROUTED),
+                            leaveCallbacks,
+                            "the Room that the Actor already left hears of it once");
+                    actorLeftTargetEntry.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                    assertEquals(NEXT_ROOM, committedSpot(ROUTED));
                 });
     }
 
@@ -255,14 +452,7 @@ final class SpotLeaveAfterTransferIntegrationTest {
                             options("leave-target", relocations, endpoint),
                             new ZLinkJavaBackendAdapterFactory())) {
                 roomActors = ZLinkFrameworkRuntimeTestAccess.actors(runtime);
-                var room =
-                        runtime.spotManager()
-                                .getOrCreate(ROOM, "room")
-                                .submit()
-                                .toCompletableFuture()
-                                .get(WAIT_SECONDS, TimeUnit.SECONDS)
-                                .spot();
-                assertEquals(RoutingId.from("leave-target"), room.nodeRid());
+                var room = createRoom(runtime, ROOM);
                 if (players.contains(LOCAL)) {
                     var local = create(runtime, LOCAL, "resident");
                     assertEquals(room.nodeRid(), local.actor().nodeRid());
@@ -281,9 +471,34 @@ final class SpotLeaveAfterTransferIntegrationTest {
                                     .get(WAIT_SECONDS, TimeUnit.SECONDS));
                     joined.get(WAIT_SECONDS, TimeUnit.SECONDS);
                     assertEquals(ROOM, committedSpot(actorId));
+                    // A Join from the other node ends its move after the Join completion.
+                    awaitState(() -> !roomActors.isMoving(members.get(actorId)), "the Join ends");
                 }
                 scenario.run(runtime, room);
             }
+        }
+    }
+
+    /** Only the second host can create a Room. */
+    private static SpotRef createRoom(ZLinkFrameworkRuntime runtime, String spotId)
+            throws Exception {
+        var room =
+                runtime.spotManager()
+                        .getOrCreate(spotId, "room")
+                        .submit()
+                        .toCompletableFuture()
+                        .get(WAIT_SECONDS, TimeUnit.SECONDS)
+                        .spot();
+        assertEquals(RoutingId.from("leave-target"), room.nodeRid());
+        return room;
+    }
+
+    /** Calls the one entry of every same-node move; it reads the Actor before it returns. */
+    private static CompletableFuture<ZLinkSpotActorJoinResult> moveRouted(String spotId) {
+        try (Message request = Message.from(new byte[0])) {
+            return roomActors
+                    .joinLocalActor(members.get(ROUTED), spotId, request)
+                    .toCompletableFuture();
         }
     }
 
@@ -299,12 +514,24 @@ final class SpotLeaveAfterTransferIntegrationTest {
     }
 
     private static String request(ZLinkFrameworkRuntime runtime, Object message) throws Exception {
+        return submit(runtime, message).get(2 * WAIT_SECONDS, TimeUnit.SECONDS);
+    }
+
+    private static CompletableFuture<String> submit(ZLinkFrameworkRuntime runtime, Object message) {
         return runtime.route()
                 .requestToSpot(ROOM, message)
                 .timeout(Duration.ofSeconds(2 * WAIT_SECONDS))
                 .submit(String.class)
-                .toCompletableFuture()
-                .get(2 * WAIT_SECONDS, TimeUnit.SECONDS);
+                .toCompletableFuture();
+    }
+
+    /** Waits for a state of the runtime that has no signal of its own. */
+    private static void awaitState(BooleanSupplier state, String description) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+        while (!state.getAsBoolean()) {
+            assertTrue(System.nanoTime() - deadline < 0, description);
+            Thread.onSpinWait();
+        }
     }
 
     private static DefaultZLinkFrameworkOptions options(
@@ -341,23 +568,29 @@ final class SpotLeaveAfterTransferIntegrationTest {
     }
 
     private static String committedSpot(String actorId) {
-        var snapshot =
-                assertInstanceOf(
-                        ZLinkAuthoritySnapshot.class,
-                        new ZLinkProviderLocationRepository(store)
-                                .read(ZLinkAuthorityKeyCodec.actor(actorId), () -> false)
-                                .toCompletableFuture()
-                                .join());
-        return new ZLinkActorAuthorityPayloadCodec()
-                .decode(snapshot.payload())
-                .orElseThrow()
-                .currentSpotId();
+        return storedSpot(actorId).orElseThrow();
     }
 
-    /** Fails the next write that touches the Actor that came from the other node. */
+    /** The committed Spot of the Actor; empty when the Actor has no authority. */
+    private static Optional<String> storedSpot(String actorId) {
+        var read =
+                new ZLinkProviderLocationRepository(store)
+                        .read(ZLinkAuthorityKeyCodec.actor(actorId), () -> false)
+                        .toCompletableFuture()
+                        .join();
+        return read instanceof ZLinkAuthoritySnapshot snapshot
+                ? new ZLinkActorAuthorityPayloadCodec()
+                        .decode(snapshot.payload())
+                        .map(authority -> authority.currentSpotId())
+                : Optional.empty();
+    }
+
+    /** Fails the next write that touches the Actor from the other node, or holds these writes. */
     private static final class LeaveStore implements ZLinkLocationStore {
         private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
         private final AtomicBoolean failNextRoutedWrite = new AtomicBoolean();
+        private volatile CompletableFuture<Void> routedWrites =
+                CompletableFuture.completedFuture(null);
 
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
@@ -374,10 +607,11 @@ final class SpotLeaveAfterTransferIntegrationTest {
                                     mutation ->
                                             mutation instanceof ZLinkStorePut put
                                                     && put.key().value().contains(ROUTED));
-            return routed && failNextRoutedWrite.compareAndSet(true, false)
+            if (!routed) return inner.write(request, cancellation);
+            return failNextRoutedWrite.compareAndSet(true, false)
                     ? CompletableFuture.failedFuture(
                             new IllegalStateException("leave commit failed"))
-                    : inner.write(request, cancellation);
+                    : routedWrites.thenCompose(ignored -> inner.write(request, cancellation));
         }
 
         @Override
@@ -465,6 +699,7 @@ final class SpotLeaveAfterTransferIntegrationTest {
         @Override
         public CompletionStage<Void> onJoinedActor(Player actor) {
             entrySpotId = context.spotId();
+            joinedSpots.add(context.spotId());
             if (actor.context().actorId().equals(ROUTED)) routedAtEntry.complete(null);
             return entryFails
                     ? CompletableFuture.failedFuture(new IllegalStateException("entry failed"))
@@ -473,6 +708,9 @@ final class SpotLeaveAfterTransferIntegrationTest {
 
         @Override
         public CompletionStage<Void> onLeaveActor(Player actor) {
+            if (context.nodeRid().equals(RoutingId.from("leave-target"))) {
+                actorLeftTargetEntry.complete(null);
+            }
             return CompletableFuture.completedFuture(null);
         }
     }
@@ -508,12 +746,18 @@ final class SpotLeaveAfterTransferIntegrationTest {
         @Override
         public CompletionStage<ZLinkSpotActorJoinResult> onActorJoin(
                 String actorId, ZLinkMessage request) {
-            return CompletableFuture.completedFuture(ZLinkSpotActorJoinResult.accept());
+            var hold = admissionHold;
+            return (hold == null ? CompletableFuture.<Void>completedFuture(null) : hold.get())
+                    .thenApply(ignored -> ZLinkSpotActorJoinResult.accept());
         }
 
         @Override
         public CompletionStage<Void> onJoinedActor(Player actor) {
             members.put(actor.context().actorId(), actor);
+            joinedSpots.add(context.spotId());
+            if (roomFails) {
+                return CompletableFuture.failedFuture(new IllegalStateException("room failed"));
+            }
             if (!leaveInsideJoined) return CompletableFuture.completedFuture(null);
             return context.leaveActor(actor)
                     .handle(
@@ -532,7 +776,8 @@ final class SpotLeaveAfterTransferIntegrationTest {
             if (roomHandlerRuns) overlaps.add(actorId);
             // The Store read runs outside this turn, so it cannot wait on the turn.
             committedSpotAtLeave.put(
-                    actorId, CompletableFuture.supplyAsync(() -> committedSpot(actorId)).join());
+                    actorId,
+                    CompletableFuture.supplyAsync(() -> storedSpot(actorId).orElse("none")).join());
             leaveCallbacks.add(actorId);
             if (actorId.equals(ROUTED)) routedLeaveEntered.complete(null);
             join(leavesSubmitted);
