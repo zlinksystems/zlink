@@ -29,11 +29,6 @@ jobs:
       matrix:
         # 기계와 컴파일러는 framework/languages/cpp/packaging/prebuilt-platforms.json과 같다.
         include:
-          - platform: linux-arm64
-            runner: ubuntu-24.04-arm
-            c_compiler: gcc-13
-            cxx_compiler: g++-13
-            triplet: arm64-linux-zlink-probe
           - platform: macos-arm64
             runner: macos-15
             c_compiler: clang

@@ -101,9 +101,14 @@ cpp_build() {
   features="$(cat "${out}/features")"
   case " ${features} " in *" etcd "*) etcd=ON ;; esac
   case " ${features} " in *" postgresql "*) postgresql=ON ;; esac
+  local -a flags=()
+  # CMakeLists.txt는 묶음(ZLINK_FRAMEWORK_CPP_SHARED)을 만들 때만 이 옵션을 준다. 없으면 std::stop_token이 없다.
+  if [[ "$(uname -s)" == Darwin ]]; then
+    flags=(-DCMAKE_CXX_FLAGS=-fexperimental-library -DCMAKE_EXE_LINKER_FLAGS=-fexperimental-library)
+  fi
   cd "${cpp}"
   # 옵션은 scripts/ci/framework-cpp-configure-build.sh와 같다. compiler cache만 뺐다.
-  cmake --preset "${preset}" \
+  cmake --preset "${preset}" ${flags[@]+"${flags[@]}"} \
     "-DVCPKG_MANIFEST_FEATURES=${features// /;}" \
     -DVCPKG_TARGET_TRIPLET="${ZLINK_VCPKG_TRIPLET}" \
     -DVCPKG_HOST_TRIPLET="${ZLINK_VCPKG_TRIPLET}" \
