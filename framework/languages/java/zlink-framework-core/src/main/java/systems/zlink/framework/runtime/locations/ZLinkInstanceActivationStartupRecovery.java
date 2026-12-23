@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.locations;
 
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPage;
@@ -26,9 +27,13 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /** Restores durable Instance activation work once, before host admission begins. */
 public final class ZLinkInstanceActivationStartupRecovery {
+    private static final Logger LOGGER =
+            Logger.getLogger(ZLinkInstanceActivationStartupRecovery.class.getName());
     private static final ZLinkStoreCancellation OPEN = () -> false;
 
     private final ZLinkLocationRepository store;
@@ -163,21 +168,15 @@ public final class ZLinkInstanceActivationStartupRecovery {
                                                             entry.getKey(),
                                                             instance.instance().storeVersion(),
                                                             OPEN)
-                                                    .thenCompose(
-                                                            released ->
-                                                                    released
-                                                                            ? relocationStore
-                                                                                    .delete(
-                                                                                            instance.activationRecovery()
-                                                                                                    .orElseThrow()
-                                                                                                    .reference(),
-                                                                                            OPEN)
-                                                                                    .thenApply(
-                                                                                            deleted ->
-                                                                                                    null)
-                                                                            : CompletableFuture
-                                                                                    .completedFuture(
-                                                                                            null)));
+                                                    .thenAccept(
+                                                            released -> {
+                                                                if (released)
+                                                                    deleteStoredMessage(
+                                                                            relocationStore,
+                                                                            instance.activationRecovery()
+                                                                                    .orElseThrow()
+                                                                                    .reference());
+                                                            }));
                 }
                 continue;
             }
@@ -357,14 +356,29 @@ public final class ZLinkInstanceActivationStartupRecovery {
                                         new ZLinkAuthorityExpectFound(version),
                                         new ZLinkAuthorityPut(encode.apply(Optional.empty())),
                                         OPEN))
-                .thenCompose(
+                .thenApply(
                         result -> {
                             var released =
                                     requireStored(
                                             result, "Instance activation recovery pointer release");
-                            return relocationStore
-                                    .delete(recovery.reference(), OPEN)
-                                    .thenApply(ignored -> released);
+                            deleteStoredMessage(relocationStore, recovery.reference());
+                            return released;
+                        });
+    }
+
+    /** Nobody waits for this: a message that stays goes when its retention ends (§7.1). */
+    public static void deleteStoredMessage(ZLinkRelocationStore relocationStore, String reference) {
+        CompletableFuture.completedFuture(reference)
+                .thenCompose(value -> relocationStore.delete(value, OPEN))
+                .whenComplete(
+                        (ignored, failure) -> {
+                            if (failure != null)
+                                ZLinkTelemetryOwner.log(
+                                        null,
+                                        LOGGER,
+                                        Level.FINE,
+                                        () -> "Stored Instance message was not deleted",
+                                        failure);
                         });
     }
 

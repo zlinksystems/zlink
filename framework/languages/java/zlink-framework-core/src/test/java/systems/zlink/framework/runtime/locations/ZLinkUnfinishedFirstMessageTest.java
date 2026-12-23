@@ -17,9 +17,11 @@ import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
+import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.spots.*;
 
 import java.time.Duration;
@@ -262,6 +264,48 @@ final class ZLinkUnfinishedFirstMessageTest {
             } finally {
                 oldGate.complete(null);
                 newGate.complete(null);
+            }
+        }
+    }
+
+    /** Location runtime §5: the lease ended, and the host has no new one yet. */
+    @Test
+    void aMessageDoesNotJoinWhileTheHostHasNoOwnerLease() throws Exception {
+        var gate = new CompletableFuture<Void>();
+        gates.put("old", gate);
+        try (var host =
+                fixture.start(ZLinkEndedInstanceIntentTest.TARGET_RID, server(Policy.DISABLED))) {
+            fixture.keepObservedLeases();
+            try (var sender = fixture.start(HOST_RID, mesh -> mesh.objects().client())) {
+                ZLinkEndedInstanceIntentTest.awaitTargetPeer(sender);
+                var old = request(sender, ID, "old");
+                awaitHandled("old");
+                fixture.loseOwnerLease(host, fixture.authority(KEY));
+
+                // The sender takes the ended lease for valid: the message goes to the Ready owner.
+                assertEquals(
+                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                        failure(request(sender, ID, "ready")).kind());
+                // A sender that knows only the descriptor asks the target to create the Spot.
+                assertEquals(
+                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                        failure(
+                                        ZLinkSpotRuntimeTestAccess.readInstanceSpotActivationTarget(
+                                                ZLinkFrameworkRuntimeTestAccess.spots(host),
+                                                ZLinkSpotRuntimeTestAccess.coldActivation(
+                                                        ZLinkFrameworkRuntimeTestAccess.meshNode(
+                                                                host, MESH),
+                                                        MESH,
+                                                        TYPE,
+                                                        ID)))
+                                .kind());
+                gate.complete(null);
+                old.toCompletableFuture()
+                        .handle((reply, failure) -> null)
+                        .get(20, TimeUnit.SECONDS);
+                assertEquals(List.of("old"), handled);
+            } finally {
+                gate.complete(null);
             }
         }
     }

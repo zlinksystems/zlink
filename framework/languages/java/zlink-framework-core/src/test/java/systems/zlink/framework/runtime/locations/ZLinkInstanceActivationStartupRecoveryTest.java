@@ -304,6 +304,79 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
         }
     }
 
+    /** Location runtime §7.1: nobody waits for the deletion of a stored message. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+        "finished,true",
+        "finished,false",
+        "ended,true",
+        "ended,false"
+    })
+    void startupDoesNotWaitForTheDeletionOfAStoredMessage(String record, boolean fails)
+            throws Exception {
+        boolean finished = record.equals("finished");
+        var codec = new ZLinkServiceAuthorityPayloadCodec();
+        var nodeRid = finished ? NODE_RID : RoutingId.from("node-b");
+        var entries =
+                new AtomicReference<>(
+                        List.of(
+                                entry(
+                                        AUTHORITY_KEY,
+                                        "v1",
+                                        finished
+                                                ? ZLinkPlacementAllocationState.ACTIVE
+                                                : ZLinkPlacementAllocationState.PENDING,
+                                        nodeRid,
+                                        finished
+                                                ? Optional.empty()
+                                                : Optional.of(
+                                                        new ZLinkPendingObjectCreation(
+                                                                "reservation",
+                                                                "activation-root",
+                                                                new byte[32],
+                                                                1)),
+                                        codec.encodeInstance(
+                                                finished
+                                                        ? ZLinkServiceAuthorityPayloadCodec.State
+                                                                .READY
+                                                        : ZLinkServiceAuthorityPayloadCodec.State
+                                                                .CREATING,
+                                                STABLE_TYPE,
+                                                SPOT_RID.toString(),
+                                                OWNER_ID,
+                                                OWNER_LEASE_GENERATION,
+                                                MESH_NAME,
+                                                nodeRid,
+                                                NODE_GENERATION,
+                                                finished
+                                                        ? Optional.of(
+                                                                new ZLinkServiceAuthorityPayloadCodec
+                                                                        .ActivationRecoveryState(
+                                                                        "activation-root",
+                                                                        new byte[32],
+                                                                        1,
+                                                                        1,
+                                                                        1))
+                                                        : Optional.empty()))));
+        var events = new CopyOnWriteArrayList<String>();
+        CompletableFuture<Object> deletion =
+                fails
+                        ? CompletableFuture.failedFuture(new IllegalStateException("delete failed"))
+                        : new CompletableFuture<>();
+        var recovery =
+                new ZLinkInstanceActivationStartupRecovery(
+                        authorityStore(entries, new AtomicInteger(1), events, "none", null),
+                        relocationStore(new byte[0], events, deletion),
+                        Map.of(MESH_NAME, new RecordedNode(events).proxy()));
+
+        recovery.start().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        assertEquals(
+                finished
+                        ? List.of("release", "delete", "recovered")
+                        : List.of("reservation", "delete"),
+                events);
+    }
+
     private static ZLinkAuthorityEntry entry(
             String storeVersion, ZLinkPlacementAllocationState state, byte[] payload) {
         return entry(AUTHORITY_KEY, storeVersion, state, NODE_RID, Optional.empty(), payload);
@@ -378,6 +451,10 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
                                 return CompletableFuture.completedFuture(
                                         new ZLinkAuthorityPage(entries.get(), Optional.empty()));
                             }
+                            if (method.getName().equals("releaseEndedReservation")) {
+                                events.add("reservation");
+                                return CompletableFuture.completedFuture(true);
+                            }
                             if (method.getName().equals("compareExchange")) {
                                 ZLinkAuthorityEntry current = entries.get().getFirst();
                                 ZLinkAuthorityExpectFound expected =
@@ -450,6 +527,14 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
     }
 
     private static ZLinkRelocationStore relocationStore(byte[] envelope, List<String> events) {
+        return relocationStore(
+                envelope,
+                events,
+                CompletableFuture.completedFuture(ZLinkRelocationDeleteResult.DELETED));
+    }
+
+    private static ZLinkRelocationStore relocationStore(
+            byte[] envelope, List<String> events, CompletableFuture<?> deletion) {
         return (ZLinkRelocationStore)
                 Proxy.newProxyInstance(
                         ZLinkRelocationStore.class.getClassLoader(),
@@ -464,8 +549,7 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
                                     }
                                     case "delete" -> {
                                         events.add("delete");
-                                        yield CompletableFuture.completedFuture(
-                                                ZLinkRelocationDeleteResult.DELETED);
+                                        yield deletion;
                                     }
                                     case "toString" -> "RecoveryStore";
                                     case "hashCode" -> System.identityHashCode(proxy);

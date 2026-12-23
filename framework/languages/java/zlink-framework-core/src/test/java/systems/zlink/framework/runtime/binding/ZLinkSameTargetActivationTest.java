@@ -342,9 +342,47 @@ final class ZLinkSameTargetActivationTest {
         registry.closeAll();
     }
 
+    @Test
+    void closeDuringAJoinLeavesNothingForTheNextActivation() {
+        var scheduled = new ConcurrentLinkedDeque<Runnable>();
+        var registry =
+                new ZLinkJavaInstanceSpotRegistry(
+                        new ZLinkStateLane(Runnable::run), scheduled::add);
+        registry.register("room", (id, generation) -> backendSpot(generation));
+        registry.activate("spot", "room", route());
+        runAll(scheduled);
+        var joined = registry.activate("spot", "room", route()).toCompletableFuture();
+        var second = registry.activate("spot", "room", route()).toCompletableFuture();
+
+        assertFalse(registry.close("spot", 1), "the unfinished join was reported as closed");
+        runAll(scheduled);
+        assertEquals(1, joined.join().spot().lifecycleGeneration());
+        assertEquals(1, second.join().spot().lifecycleGeneration());
+
+        // The repeated close must leave the next generation, also while that one is unfinished.
+        var next = registry.activate("spot", "room", route(2)).toCompletableFuture();
+        assertFalse(registry.close("spot", 1));
+        runAll(scheduled);
+        assertEquals(2, next.join().spot().lifecycleGeneration());
+        var ready = registry.activate("spot", "room", route(2)).toCompletableFuture();
+        runAll(scheduled);
+        assertSame(next.join().spot(), ready.join().spot());
+        assertTrue(registry.close("spot", 2));
+        registry.closeAll();
+    }
+
+    private static void runAll(ConcurrentLinkedDeque<Runnable> scheduled) {
+        Runnable next;
+        while ((next = scheduled.poll()) != null) next.run();
+    }
+
     private static ZLinkServiceM6BWireCodec.InstanceRouteFence route() {
+        return route(1);
+    }
+
+    private static ZLinkServiceM6BWireCodec.InstanceRouteFence route(long objectGeneration) {
         return new ZLinkServiceM6BWireCodec.InstanceRouteFence(
-                RoutingId.from("target"), 1, "spot", 1, "owner", 1, 1, "version");
+                RoutingId.from("target"), 1, "spot", objectGeneration, "owner", 1, 1, "version");
     }
 
     private static ZLinkBackendSpot backendSpot(long generation) {

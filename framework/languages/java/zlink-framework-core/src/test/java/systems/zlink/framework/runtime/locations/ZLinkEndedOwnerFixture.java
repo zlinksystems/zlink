@@ -54,6 +54,12 @@ public final class ZLinkEndedOwnerFixture {
     public final FaultyStore store = new FaultyStore(clock);
     public final StoredMessages messages = new StoredMessages();
     private final ZLinkLocationRepository repository = repository();
+    private Duration pollingInterval;
+
+    /** A host that starts after this keeps an owner lease that it read for the whole test. */
+    public void keepObservedLeases() {
+        pollingInterval = Duration.ofMinutes(10);
+    }
 
     private ZLinkLocationRepository repository() {
         return new ZLinkProviderLocationRepository(store, monotonicNanos::get, MARGIN);
@@ -213,6 +219,8 @@ public final class ZLinkEndedOwnerFixture {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.configureLocations().setOwnerLeaseFencingMargin(MARGIN);
+        if (pollingInterval != null)
+            options.configureLocations().setPollingInterval(pollingInterval);
         options.addRelocationStore(messages);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var mesh = options.addRouteMesh(MESH);
@@ -239,6 +247,19 @@ public final class ZLinkEndedOwnerFixture {
             runtime.close();
             throw failure;
         }
+    }
+
+    /** The owner lease that {@code record} names ends, and the Store refuses its next claim. */
+    public void loseOwnerLease(ZLinkFrameworkRuntime runtime, ZLinkAuthoritySnapshot record)
+            throws Exception {
+        store.refusedClaim =
+                new ZLinkStoreMissingCondition(ZLinkOwnerLeaseRecordCodec.key(record.ownerId()));
+        join(
+                repository.releaseOwnerLease(
+                        new ZLinkLocationOwnerToken(
+                                record.ownerId(), record.ownerLeaseGeneration())));
+        await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime));
+        assertFalse(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(runtime));
     }
 
     /** The host loses its owner lease without ending and claims a new one. */
@@ -358,6 +379,7 @@ public final class ZLinkEndedOwnerFixture {
         private final ZLinkLocationStore inner;
         private final AtomicReference<Fault> nextWrite = new AtomicReference<>();
         private final AtomicReference<ZLinkStoreKey> nextRead = new AtomicReference<>();
+        private volatile ZLinkStoreCondition refusedClaim;
 
         private record Fault(Predicate<ZLinkStoreWriteRequest> selects, boolean applied) {}
 
@@ -412,6 +434,8 @@ public final class ZLinkEndedOwnerFixture {
         public CompletionStage<ZLinkStoreWriteResult> write(
                 ZLinkStoreWriteRequest request,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            if (refusedClaim != null && request.conditions().contains(refusedClaim))
+                return CompletableFuture.failedFuture(new IllegalStateException("claim refused"));
             var fault = nextWrite.get();
             if (fault == null
                     || !fault.selects().test(request)

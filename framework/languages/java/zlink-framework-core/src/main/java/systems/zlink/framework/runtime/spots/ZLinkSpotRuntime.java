@@ -100,6 +100,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationReg
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.internal.spots.ZLinkInstanceSpotCallRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
+import systems.zlink.framework.runtime.locations.ZLinkInstanceActivationStartupRecovery;
 import systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
@@ -1241,17 +1242,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             ZLinkFrameworkErrorOrigin.ownerFenceRefusal(
                                                     "Spot owner fence has changed: " + spotId));
                                 }
-                                // §4.1.1: the sender can still take the ended lease for valid. It
-                                // reads the authority again after this refusal.
-                                if (authority.get().activationRecoveryState().isPresent()
-                                        && ownerLeaseReplaced(
-                                                snapshot.ownerId(),
-                                                snapshot.ownerLeaseGeneration())) {
-                                    return CompletableFuture.completedFuture(
-                                            ZLinkFrameworkErrorOrigin.ownerFenceRefusal(
-                                                    "Instance Spot owner lease ended during"
-                                                            + " activation"));
-                                }
+                                // The sender can still take the ended lease for valid.
+                                if (authority.get().activationRecoveryState().isPresent())
+                                    requireCurrentOwnerLease(snapshot);
                                 if (instanceRoute != null
                                         && authority.get().instance().isPresent()
                                         && (instanceIntent
@@ -3254,6 +3247,22 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     /**
+     * Spot address messaging §4.1.1: a message joins an activation with an unfinished first message
+     * only while its owner lease is valid. A closed admission refuses with ShuttingDown (location
+     * runtime §5); after a refused fence the sender reads the authority again.
+     */
+    private void requireCurrentOwnerLease(ZLinkAuthoritySnapshot snapshot) {
+        var runtime = userSpotLocationRuntime;
+        if (runtime == null) return;
+        runtime.ensureOwnerAdmissionOpen();
+        var recorded =
+                new ZLinkLocationOwnerToken(snapshot.ownerId(), snapshot.ownerLeaseGeneration());
+        if (runtime.admittedOwnerToken().filter(recorded::equals).isEmpty())
+            throw ZLinkFrameworkErrorOrigin.ownerFenceRefusal(
+                    "Instance Spot owner lease ended during activation");
+    }
+
+    /**
      * Spot address messaging §4.1.1: a message does not join an activation whose owner lease ended
      * before its first message completed. Its handler can still run, so nobody waits for the
      * cleanup.
@@ -3265,8 +3274,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 || !local.hasExpectedNodeGeneration()) return;
         var fence = local.authorityRouteFence();
         if (!ownerLeaseReplaced(fence.ownerId(), fence.leaseGeneration())) return;
-        // A request that no longer finds the activation here must not find it in the node either.
+        // A request that no longer finds the activation here must not find it in the node either,
+        // even while another request that removed its registration is still closing the Spot.
         local.backendSpot.closeInstanceSpot();
+        local.backendSpot.close();
         discardInstanceSpotActivation(
                         local,
                         ZLinkFrameworkErrorOrigin.ownerFenceRefusal(
@@ -3309,6 +3320,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                 return CompletableFuture.completedFuture(read);
                             var authority =
                                     userSpotAuthorities.decode(snapshot.payload()).orElseThrow();
+                            if (authority.activationRecoveryState().isPresent())
+                                requireCurrentOwnerLease(snapshot);
                             var local = instanceSpotActivations.get(envelope.targetSpotId());
                             if (authority.state()
                                             == systems.zlink.framework.runtime.locations
@@ -3448,8 +3461,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                                         + " the current owner"));
                                                             storedMessageReference(current)
                                                                     .ifPresent(
-                                                                            this
-                                                                                    ::deleteStoredMessage);
+                                                                            reference ->
+                                                                                    ZLinkInstanceActivationStartupRecovery
+                                                                                            .deleteStoredMessage(
+                                                                                                    recoveryStore,
+                                                                                                    reference));
                                                             return reserveInstanceSpotTarget(
                                                                     envelope);
                                                         });
@@ -3633,7 +3649,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         instanceRoute(reserved.reservation()));
                             if (failure != null && reserving.get())
                                 return findReservation(store, request, failure);
-                            deleteStoredMessage(reference);
+                            ZLinkInstanceActivationStartupRecovery.deleteStoredMessage(
+                                    frameworkRegistration.relocationStore(), reference);
                             return CompletableFuture.<InstanceRouteFence>failedFuture(
                                     failure != null
                                             ? unwrapCompletion(failure)
@@ -3681,23 +3698,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         .decode(snapshot.payload())
                                         .flatMap(authority -> authority.activationRecoveryState())
                                         .map(pointer -> pointer.reference()));
-    }
-
-    /** Nobody waits for this: a message that stays goes when its retention ends (§7.1). */
-    private void deleteStoredMessage(String reference) {
-        CompletableFuture.completedFuture(reference)
-                .thenCompose(
-                        value -> frameworkRegistration.relocationStore().delete(value, () -> false))
-                .whenComplete(
-                        (ignored, failure) -> {
-                            if (failure != null)
-                                ZLinkTelemetryOwner.log(
-                                        telemetryHost(),
-                                        LOGGER,
-                                        Level.FINE,
-                                        () -> "Stored Instance message was not deleted",
-                                        failure);
-                        });
     }
 
     private CompletionStage<Void> completeInstanceActivation(
@@ -3774,8 +3774,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 != message.sourceNodeGeneration())
                                                     return CompletableFuture.completedFuture(null);
                                                 ensureOwnerAdmissionOpen();
-                                                return systems.zlink.framework.runtime.locations
-                                                        .ZLinkInstanceActivationStartupRecovery
+                                                return ZLinkInstanceActivationStartupRecovery
                                                         .completeActivationRecovery(
                                                                 store,
                                                                 frameworkRegistration

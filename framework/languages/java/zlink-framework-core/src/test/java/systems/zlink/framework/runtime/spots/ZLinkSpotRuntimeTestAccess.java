@@ -232,6 +232,32 @@ public final class ZLinkSpotRuntimeTestAccess {
         return runtime.readInstanceSpotActivationTarget(envelope);
     }
 
+    /** The envelope of an Instance send that asks this node to create {@code spotId}. */
+    public static ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope coldActivation(
+            ZLinkInternalMeshNode node, String mesh, String stableType, String spotId) {
+        var application =
+                new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
+                        .ApplicationPayload("Cold", "application/json", new byte[] {1});
+        return new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
+                spotId,
+                stableType,
+                mesh,
+                node.routingId(),
+                node.lifecycleGeneration(),
+                "version",
+                systems.zlink.contracts.core.RoutingId.from("source"),
+                1,
+                java.util.Optional.empty(),
+                false,
+                1,
+                2,
+                null,
+                System.currentTimeMillis() + 30_000,
+                zlink.framework.service.v1.ServiceWireV1.MetadataFrame.getDefaultInstance(),
+                application.descriptor(),
+                com.google.protobuf.ByteString.copyFrom(application.payloadForCodec()));
+    }
+
     public static CompletionStage<?> reserveInstanceSpotTarget(
             ZLinkSpotRuntime runtime,
             ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope) {
