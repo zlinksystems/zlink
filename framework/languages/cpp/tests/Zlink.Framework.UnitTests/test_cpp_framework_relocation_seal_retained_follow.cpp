@@ -41,7 +41,7 @@
 #include <type_traits>
 #include <variant>
 #include <vector>
-#include "../support/relocation_seal_host_access.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
 #include "../support/relocation_seal_execution_fixture.hpp"
 #include "../support/relocation_seal_native_records.hpp"
 
@@ -60,6 +60,32 @@ namespace mesh = zlink::framework::runtime::mesh;
 namespace protocol = zlink::framework::runtime::protocol;
 
 namespace stateful = zlink::framework::runtime::stateful;
+
+namespace
+{
+template <typename Header>
+auto accept_relay (host::public_host_runtime_t &target_host,
+                   const stateful::object_ref_t &target,
+                   const Header &header,
+                   std::vector<std::uint8_t> source)
+{
+    auto &dispatch = host::public_host_runtime_test_access_t::stateful_dispatch (target_host);
+    auto retained =
+      zlink::framework::test::retained_ingress_snapshot (target_host.objects (), target);
+    if constexpr (std::is_same_v<Header, protocol::actor_message_header_t>)
+        return dispatch
+          .accepted_actor_authority (target, header, std::move (source), 1, std::nullopt, false,
+                                     std::move (retained))
+          .result ()
+          .value ();
+    else
+        return dispatch
+          .accepted_spot_authority (target, header, std::move (source), 1, std::nullopt,
+                                    std::move (retained))
+          .result ()
+          .value ();
+}
+} // namespace
 
 TEST (FrameworkRelocationSealContract, source_fenced_relay_survives_target_authority_commit)
 {
@@ -103,9 +129,7 @@ TEST (FrameworkRelocationSealContract, source_fenced_relay_survives_target_autho
         const auto accept = [&] (const auto &rid) {
             return std::visit (
               [&] (const auto &value) {
-                  return host::public_host_runtime_test_access_t::accept_relay (*target_host,
-                                                                                target, value, rid)
-                    .first;
+                  return accept_relay (*target_host, target, value, rid).first;
               },
               header);
         };
@@ -889,7 +913,7 @@ TEST (FrameworkRelocationSealContract, committed_payload_release_keeps_later_fol
           stateful::accepted_spot_record (header, source, application, true));
         return record;
     };
-    auto &dispatch = access_t::dispatch (*host);
+    auto &dispatch = access_t::stateful_dispatch (*host);
     int committed_completions = 0, follow_completions = 0;
     ASSERT_EQ (dispatch
                  .stage_relocated (spot, turn (1),

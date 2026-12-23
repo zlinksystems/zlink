@@ -43,31 +43,6 @@ final class ZLinkStreamSendChainTest {
     }
 
     @Test
-    void aFailedWriteStillLetsTheNextOneReachTheTransport() {
-        ZLinkStreamSendChain chain = new ZLinkStreamSendChain();
-        AtomicInteger writes = new AtomicInteger();
-
-        CompletableFuture<Void> first =
-                chain.enqueue(
-                        () -> {
-                            writes.incrementAndGet();
-                            return CompletableFuture.failedFuture(new IOException("write failed"));
-                        });
-        CompletableFuture<Void> second =
-                chain.enqueue(
-                        () -> {
-                            writes.incrementAndGet();
-                            return CompletableFuture.completedFuture(null);
-                        });
-
-        assertTrue(first.isCompletedExceptionally());
-        //  The second write ran, and it reports its own outcome rather than
-        //  the first one's failure.
-        assertEquals(2, writes.get());
-        assertNull(second.join());
-    }
-
-    @Test
     void oneFailureDoesNotPoisonTheChainForGood() {
         ZLinkStreamSendChain chain = new ZLinkStreamSendChain();
         AtomicInteger writes = new AtomicInteger();

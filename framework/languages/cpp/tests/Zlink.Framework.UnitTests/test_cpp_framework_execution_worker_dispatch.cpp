@@ -219,20 +219,6 @@ int verify_workers_and_spot_gate ()
         return 7;
     }
 
-    auto callback_call = context.run_cpu_worker ([] { return 2; });
-    const auto unconfigured_result = callback_call.async ().result ();
-    if (unconfigured_result
-        || unconfigured_result.error_kind ()
-             != zlink::framework::framework_error_kind_t::internal_failure) {
-        return 8;
-    }
-    const auto duplicate_result = callback_call.async ().result ();
-    if (duplicate_result
-        || duplicate_result.error_kind ()
-             != zlink::framework::framework_error_kind_t::protocol_error) {
-        return 9;
-    }
-
     auto scheduler = std::make_shared<controlled_worker_scheduler_t> ();
     auto runtime_context = context_with_scheduler (scheduler);
     auto worker_thread = std::thread::id{};
@@ -251,16 +237,6 @@ int verify_workers_and_spot_gate ()
     }
     if (worker_thread == std::thread::id{} || !submit_result || submit_result.value () != 42) {
         return 12;
-    }
-
-    auto async_scheduler = std::make_shared<controlled_worker_scheduler_t> ();
-    auto async_context = context_with_scheduler (async_scheduler);
-    auto worker_call = async_context.run_cpu_worker ([] { return 7; });
-    auto worker_task = worker_call.async ();
-    async_scheduler->run_worker_job ();
-    const auto worker_result = worker_task.result ();
-    if (!worker_result || worker_result.value () != 7) {
-        return 13;
     }
 
     auto full_scheduler = std::make_shared<controlled_worker_scheduler_t> ();

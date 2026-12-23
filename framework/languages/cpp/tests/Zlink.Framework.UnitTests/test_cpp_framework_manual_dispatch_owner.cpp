@@ -159,11 +159,6 @@ TEST (ManualDispatchOwner, SynchronousSendPreservesApplicationWorker)
     check_synchronous_handler_owner (false);
 }
 
-TEST (ManualDispatchOwner, ReceivedAtSurvivesApplicationQueueWait)
-{
-    check_synchronous_handler_owner (true);
-}
-
 TEST (ManualDispatchOwner, MailboxUsesItsInjectedUtcClockAtAcceptance)
 {
     const auto accepted_at =

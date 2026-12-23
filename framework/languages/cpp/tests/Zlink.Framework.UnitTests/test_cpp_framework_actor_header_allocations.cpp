@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <gtest/gtest.h>
 #include "allocation_counter.hpp"
-#include "m6b_host_access.hpp"
+#include "public_host_runtime_test_access.hpp"
 #include "runtime_failure_fixture.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/streams/stream_runtime.hpp"

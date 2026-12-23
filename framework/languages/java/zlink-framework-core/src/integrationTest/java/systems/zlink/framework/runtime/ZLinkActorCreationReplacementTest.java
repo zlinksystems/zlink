@@ -72,11 +72,11 @@ final class ZLinkActorCreationReplacementTest {
         mesh.listen("tcp://127.0.0.1:0").setRoutingId(TARGET_RID);
         mesh.objects()
                 .server()
-                .addEntrySpot(ActorManagerTest.ActorCreationEntry.class)
+                .addEntrySpot(SessionActorsRuntimeIntegrationTest.ActorCreationEntry.class)
                 .addActorFactory(
                         "player",
-                        ActorManagerTest.PlayerActor.class,
-                        ActorManagerTest.PlayerActorFactory.class,
+                        SessionActorsRuntimeIntegrationTest.PlayerActor.class,
+                        SessionActorsRuntimeIntegrationTest.PlayerActorFactory.class,
                         factory -> factory.disableRelocation());
         return RuntimeTestSupport.startFixedRidFramework(
                 options, new ZLinkJavaBackendAdapterFactory());

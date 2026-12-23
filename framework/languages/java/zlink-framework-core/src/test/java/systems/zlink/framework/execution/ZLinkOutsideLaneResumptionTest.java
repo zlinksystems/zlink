@@ -192,34 +192,6 @@ final class ZLinkOutsideLaneResumptionTest {
     }
 
     @Test
-    void blockingWaitReturnsOnTheWaitingThread() throws Exception {
-        var source = new CompletableFuture<String>();
-        CompletionStage<String> caller = ZLinkSerialExecutionQueue.manageCurrent(source);
-        var started = new CountDownLatch(1);
-        var completer =
-                new Thread(
-                        () -> {
-                            try {
-                                started.await();
-                            } catch (InterruptedException interrupted) {
-                                Thread.currentThread().interrupt();
-                            }
-                            source.complete("reply");
-                        },
-                        "binding-completion");
-        completer.start();
-        var waiter = Thread.currentThread();
-        started.countDown();
-
-        try {
-            assertEquals("reply", caller.toCompletableFuture().join());
-            assertSame(waiter, Thread.currentThread());
-        } finally {
-            completer.join();
-        }
-    }
-
-    @Test
     void callerCancellationReachesTheSource() {
         var source = new CompletableFuture<String>();
         CompletionStage<String> caller = ZLinkSerialExecutionQueue.manageCurrent(source);

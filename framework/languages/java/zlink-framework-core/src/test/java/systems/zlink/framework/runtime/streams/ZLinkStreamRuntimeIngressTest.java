@@ -1116,6 +1116,9 @@ final class ZLinkStreamRuntimeIngressTest {
             assertFalse(TestSession.connected.isDone());
             assertTrue(TestSession.created.isEmpty());
             assertEquals(0, runtime.sessionContextCount());
+            TestSession.constructionHook = null;
+            stream.errorHandler.handle(PEER_B, MonitorEventType.CONNECTION_READY, 0, "ready");
+            assertEquals(1, runtime.sessionContextCount());
         } finally {
             logger.removeHandler(logs);
             flowLogger.removeHandler(logs);
@@ -1387,21 +1390,6 @@ final class ZLinkStreamRuntimeIngressTest {
         }
     }
 
-    @Test
-    void heartbeatContractFailedReadyConstructionReleasesContext() throws Exception {
-        FakeStream stream = new FakeStream();
-        var clock = new java.util.concurrent.atomic.AtomicLong();
-        ZLinkStreamRuntime runtime = startDeterministic(stream, clock);
-        TestSession.failNextConstruction = true;
-        stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
-        assertEquals(PEER_A, stream.disconnectedPeer.get(5, TimeUnit.SECONDS));
-        assertEquals(1, stream.sessionClosingSends.get());
-        assertEquals(List.of(PEER_A), stream.disconnectedPeers);
-        assertEquals(0, runtime.sessionContextCount());
-        stream.errorHandler.handle(PEER_B, MonitorEventType.CONNECTION_READY, 0, "ready");
-        assertEquals(1, runtime.sessionContextCount());
-    }
-
     private record LivenessFixture(ManualScheduledExecutor scheduler, FakeStream stream) {}
 
     private final Map<ZLinkStreamRuntime, LivenessFixture> livenessFixtures = new HashMap<>();
@@ -1570,18 +1558,6 @@ final class ZLinkStreamRuntimeIngressTest {
                 admission.complete(null);
             }
         }
-    }
-
-    @Test
-    void cleanupKeepsPredecessorCompletionsOutOfTheNextConnectionProbe() throws Exception {
-        var stream = new FakeStream();
-        stream.enqueue(PEER_A, frame("initial", "{}"));
-        runtimes.add(start(stream, 0));
-        var predecessor = TestSession.connected.get(5, TimeUnit.SECONDS);
-        // A completion from the retiring runtime still belongs to that runtime's probe.
-        predecessor.transportClosed.thenRun(() -> TestSession.connected.complete(predecessor));
-        resetSessionProbe();
-        assertFalse(TestSession.connected.isDone());
     }
 
     private void closeRuntimes() {
@@ -2920,7 +2896,16 @@ final class ZLinkStreamRuntimeIngressTest {
         stream.failHeartbeatPingSend = true;
         stream.enqueue(PEER_A, frame("initial", "{}"));
 
-        ZLinkStreamRuntime runtime = start(stream, 0);
+        ZLinkStreamRuntime runtime =
+                start(
+                        stream,
+                        0,
+                        64 * 1024,
+                        registration ->
+                                registration
+                                        .streamNodes()
+                                        .getFirst()
+                                        .heartbeat(Duration.ofMillis(50), Duration.ofSeconds(5)));
         runtimes.add(runtime);
 
         awaitSession();

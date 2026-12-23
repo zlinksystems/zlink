@@ -41,22 +41,7 @@
 
 #include "../support/opaque_store_record_fixture.hpp"
 #include "../support/opaque_store_reclaim_fixture.hpp"
-
-namespace zlink::framework::runtime
-{
-struct in_memory_location_repository_test_access_t
-{
-    static auto save_owner (in_memory_location_repository_t &repository,
-                            const location_owner_token_t &owner)
-    {
-        const auto row = repository._leases.at (owner.owner_id);
-        return [&repository, owner, row] {
-            repository._leases[owner.owner_id] = row;
-            repository._active_lease_generations[owner.owner_id] = owner.lease_generation;
-        };
-    }
-};
-} // namespace zlink::framework::runtime
+#include "../support/in_memory_location_repository_test_access.hpp"
 
 namespace
 {

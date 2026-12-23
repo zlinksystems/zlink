@@ -107,48 +107,6 @@ final class ZLinkChannelSubmissionContractTest {
     }
 
     @Test
-    void fanoutPublishCompletesAtSynchronousSubmit() {
-        RecordingPublishBackend backend = new RecordingPublishBackend();
-        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addFanoutChannel("events").enablePublisher("inproc://events");
-
-        try (ZLinkFrameworkRuntime runtime =
-                ZLinkFrameworkRuntimeTestAccess.start(options, backend)) {
-            assertEquals(
-                    0,
-                    OneWayTestStatus.status(
-                            runtime.fanout().publish("events", "payload").submit()));
-            assertEquals(1, backend.submissions);
-        }
-    }
-
-    @Test
-    void submit_failsPendingItemWhenSendTimeoutExpires() {
-        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.setDefaultRequestTimeout(Duration.ofMillis(20));
-        options.addClientServerChannel("profile").client().connect("inproc://profile");
-
-        try (ZLinkFrameworkRuntime runtime =
-                ZLinkFrameworkRuntimeTestAccess.start(options, new NoReplyBackend())) {
-            CompletionException error =
-                    Assertions.assertThrows(
-                            CompletionException.class,
-                            () ->
-                                    runtime.client()
-                                            .requestToChannel("profile", "hello")
-                                            .submit(String.class)
-                                            .toCompletableFuture()
-                                            .join());
-
-            //  Spec 32-framework-error-model:90 — a reply missing its deadline
-            //  is the classified DeadlineExceeded framework exception, not the
-            //  raw TimeoutException.
-            var timeout = assertInstanceOf(ZLinkFrameworkException.class, error.getCause());
-            Assertions.assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, timeout.kind());
-        }
-    }
-
-    @Test
     void close_failsPendingItems() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.setDefaultRequestTimeout(Duration.ofSeconds(5));

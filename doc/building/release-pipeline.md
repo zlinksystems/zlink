@@ -75,7 +75,8 @@ so the order never inverts.
    `vcpkg/ports/zlink-framework` and `framework/languages/cpp/packaging/conan`. `conandata.yml` keeps
    only this release's entry. The archive is byte-for-byte reproducible from the commit and does not
    contain `packaging/`, so the recipe commit does not change the archive. `framework-release.yml`
-   runs the same command again on the tag and fails before publishing when the recipes change.
+   runs the same command again on the commit to release. When the recipes change, a publishing run fails before it
+   publishes, and a run that does not publish only warns.
 4. Conan and vcpkg (Core and binding C++): **after the release, the `sync-recipes` job updates
    `conandata.yml` and `portfile.cmake` with `release-check.sh --write` and pushes the
    `release-recipes/core-vX` branch**; the release bot opens that branch as a PR to `main`, because
@@ -106,6 +107,10 @@ binding on its registry (nuget.org, npm, Maven Central) to build.
 
 - **GitHub Release**: `softprops/action-gh-release` creates the per-tag release and uploads assets.
   Core release notes are extracted from the matching `core/CHANGELOG.md` section.
+  Release Framework C++ with a tag: a dispatch that publishes runs neither the tutorial check nor the example
+  repository upload. A publishing dispatch with one platform in `cpp_platform` only uploads that platform's
+  files and the source archive (each with its sha256) again to a release that is already public, and fails when
+  there is none.
 - **npm**: published with OIDC, no token (`npm publish --provenance --access public`). Every package
   needs a Trusted Publisher on npmjs.com (GitHub org `zlinksystems`, repo `zlink`, workflow filename):
   the binding uses `bindings-release.yml`, and the framework uses `framework-release.yml`.
@@ -136,7 +141,7 @@ nuget flat container after validation). The framework workflows and framework CI
 binding tarball/nupkg to return 200, once a minute for up to 45 minutes. nuget.org and the
 Framework's npm publishing skip versions that already exist, so re-dispatching the same version with
 `publish_registry=true` after a partial failure publishes only what is missing. Maven Central gets every
-artifact in one bundle, and the files of the C++ GitHub Release are replaced by the new ones.
+artifact in one bundle, and only the files of the C++ GitHub Release that are uploaded again are replaced.
 
 ## 6. Post-release checks
 
@@ -189,10 +194,10 @@ Verification runs separately from releases. **All but one run only on request (`
 No verification starts from a schedule or a main push. The exception is
 `framework-cpp-terminators.yml`: it runs on a PR to main that changes anything listed in its
 `paths`, such as the C++ public headers or the terminator inventory. Start one with `gh workflow run <file> --ref <branch>`. A person decides to merge after reviewing the results; there is no merge queue or automatic merge. Framework CI
-uses only the published binding packages and Core release archives, and includes only the
-`cross-language` e2e. The seven
+uses only the published binding packages and Core release archives (only the Java tests of PR Verify build
+and use the Core and bindings of the checkout), and includes only the `cross-language` e2e. The seven
 samples (Bingo, DeliveryDispatch, GameQuest, ShoppingMall, SupportChat, TicTacToe, ZoneWorld) are
-likewise outside the framework build, CI and releases; they are verified only by the local gate
+not run in CI or releases; for some languages, such as Java and Kotlin, CI compiles them. They are run only by the local gate
 (`scripts/gate/framework-gate.sh`), each language's `samples/<name>/run_sample.sh`, and Node
 `npm run test:samples`.
 
@@ -202,7 +207,7 @@ likewise outside the framework build, CI and releases; they are verified only by
 | `framework-cpp-main-verify.yml` | runs the Linux job of `framework-cpp.yml` when requested; a successful run on the main ref also saves the main vcpkg cache. Compiler outputs stay on the runner's disk | Linux x64 |
 | `framework-dotnet.yml` | .NET framework unit, contract, and stream connector tests | 4 RIDs (win-x64, linux-x64, linux-arm64, osx-arm64) × net8.0 Debug / net10.0 Release |
 | `framework-node.yml` | Node framework gate, Chromium STREAM e2e, Node↔.NET cross-language smoke | 4 platforms (win-x64, linux-x64, linux-arm64, darwin-arm64) × Node 20/22 |
-| `pr-verify.yml` | Core ctest and binding smoke, Java framework unit and contract tests, Windows x64 static contracts | ubuntu-24.04; only the Windows static contract job runs on windows-2022 |
+| `pr-verify.yml` | Core ctest, the public surface of the Core static library, C++ and Python binding smoke, Java framework unit and contract tests, Windows x64 static contracts, Framework source format. Only the jobs that use a changed file run (below) | ubuntu-24.04; only the Windows static contract job runs on windows-2022 |
 | `build.yml` | Core build and verification (also the release workflow) | 4 platforms |
 | `framework-tutorial.yml` | verifies the tutorial and quickstart **with the published packages, after publish**: `framework-release.yml` and `release-dotnet.yml` call it with `workflow_call(language)` once the registry index (npm view / Maven Central pom / nuget flatcontainer / GitHub Release asset, up to 30 min) serves the version. For C++ they call it only on a tag push. PRs and main pushes do not run it — a change that uses an unpublished API cannot pass before its release (#997); otherwise run it by hand | ubuntu-24.04, four languages |
 | `framework-templates.yml` | genre template builds and Docker e2e. A request chooses `source=public` (post-release check, §6) or `source=local` (packages built from the commit) | ubuntu-24.04, five languages |
@@ -210,6 +215,13 @@ likewise outside the framework build, CI and releases; they are verified only by
 | `docs.yml` | documentation site build and deploy | ubuntu |
 
 `framework-java.yml` splits the tests of each platform over several jobs (groups `a`, `b` and `c`). `layout` in `scripts/ci/framework-java-test.sh` defines what each group runs, and the `Compare Linux and Windows Java results` job merges the results of the groups and fails when a test task has no results or a test class ran in two groups. The `framework-java-results-<platform>-<group>` artifact of each group collects each Java module's `build/test-events/<task>.log` (per-test STARTED, ENDED and result) and `build/jvm-crashes/<task>/hs_err_pid*.log` (JVM crash reports), including when tests fail.
+
+`pr-verify.yml` compares the branch with the base of its PR (main without a PR) and runs only the jobs that
+use a changed file. The tests of the CI and release scripts always run. `scripts/ci/pr_verify_select.py` defines the files each job uses, and the run summary lists the selected and
+skipped jobs with the reason. Every job runs when the workflow is started on main, when `full` is on, or when
+the changed files cannot be determined, and also when `pr-verify.yml` itself
+changed. Only a run on main saves the compiled Core outputs to the cache, so start it on main once after a merge
+that changes Core.
 
 The four language workflows (`framework-cpp.yml`, `framework-dotnet.yml`, `framework-java.yml`,
 `framework-node.yml`) also build and test on Windows. The Java framework tests of `pr-verify.yml`
