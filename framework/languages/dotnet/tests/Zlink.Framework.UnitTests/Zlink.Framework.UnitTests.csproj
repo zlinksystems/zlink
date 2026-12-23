@@ -87,6 +87,7 @@
         <Compile Include="Support/MessageFinalizerProbe.cs"/>
         <Compile Include="Support/FailureTimeline.cs"/>
         <Compile Include="Support/MessageTestAssertions.cs"/>
+        <Compile Include="Support/StopDeadlineExpiry.cs"/>
         <Compile Include="Support/TestClock.cs"/>
         <Compile Include="Support/TestTimeouts.cs"/>
         <Compile Include="Runtime/MessageWrapperLifetimeTests.cs"/>
@@ -351,6 +352,7 @@
         <Compile Include="Runtime/SerialExecutionQueueBenchmarkTests.cs"/>
         <Compile Include="Runtime/SerialExecutorLayerContractTests.cs"/>
         <Compile Include="Runtime/SerialExecutorTests.cs"/>
+        <Compile Include="Runtime/HeldWorkResumeTests.cs"/>
         <Compile Include="Runtime/PausedSerialExecutionTests.cs"/>
         <Compile Include="Runtime/ServiceRuntimeFoundationTests.cs"/>
         <Compile Include="Runtime/ZLinkObservationQueueTests.cs"/>

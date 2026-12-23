@@ -821,15 +821,16 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     private void ResumeLocationExecution(object execution)
     {
         // Wake the queues that held work while the gate was paused. A member Actor's gate
-        // also depends on its parent Spot, so the Spot's members are woken with it.
+        // also depends on its parent Spot, so the Spot's members are woken with it, wherever
+        // their work waits.
         if (execution is ZLinkActorRuntimeState actor)
-            actor._dispatchMailbox.NotifyReadiness();
+            actor.NotifyExecutionStatusChanged();
         else if (execution is ZLinkSpotActivation spot)
         {
             spot._serial.SchedulePendingApplications();
             foreach (var member in _actorSessionManager.SnapshotStates())
                 if (ReferenceEquals(member.Activation, spot))
-                    member._dispatchMailbox.NotifyReadiness();
+                    member.NotifyExecutionStatusChanged();
         }
     }
 

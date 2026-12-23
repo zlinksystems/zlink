@@ -183,15 +183,12 @@ internal abstract partial class ZLinkSpotActivation
     {
         get
         {
-            var status = (ZLinkObjectExecutionStatus)Volatile.Read(ref _disposed);
-            if (status == ZLinkObjectExecutionStatus.OwnershipLost)
-                return status;
-            if (_startsClosed)
-                return ZLinkObjectExecutionStatus.Settling;
-            var locationStatus = _runtime.GetLocationExecutionStatus(this);
-            if (locationStatus != ZLinkObjectExecutionStatus.Allowed)
-                return locationStatus;
-            return status;
+            var own = (ZLinkObjectExecutionStatus)Volatile.Read(ref _disposed);
+            if (own == ZLinkObjectExecutionStatus.OwnershipLost)
+                return own;
+            return _startsClosed
+                ? ZLinkObjectExecutionStatus.Settling
+                : ZLinkObjectExecution.Combine(own, _runtime.GetLocationExecutionStatus(this));
         }
     }
 

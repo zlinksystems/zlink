@@ -2375,7 +2375,7 @@ public sealed partial class LocationRuntimeTests
             if (retention)
             {
                 Assert.False(locations.IsOwnerAdmissionOpen);
-                Assert.False(lateActor.IsLocationExecutionAllowed);
+                Assert.NotEqual(ZLinkObjectExecutionStatus.Allowed, lateActor.ExecutionStatus);
                 await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                     lateActor
                         .ExecuteDispatchAsync(
@@ -2507,7 +2507,7 @@ public sealed partial class LocationRuntimeTests
             OwnerLeaseRenewalProbe.MakeHeartbeatDue(time, options);
             await renewal.RenewedAsync();
             Assert.True(locations.IsOwnerAdmissionOpen);
-            Assert.False(actor.IsLocationExecutionAllowed);
+            Assert.NotEqual(ZLinkObjectExecutionStatus.Allowed, actor.ExecutionStatus);
             Assert.False(activation.IsLocationExecutionAllowed);
             await timer.NotifyDueAsync(2);
             Assert.Equal(1, spot.Ticks);
@@ -2585,7 +2585,7 @@ public sealed partial class LocationRuntimeTests
             new Runtime.EntrySpotActorDispatchTests.ProbeActor("already-fenced")
         );
         fenced.FenceRuntimeGeneration();
-        Assert.False(fenced.IsLocationExecutionAllowed);
+        Assert.NotEqual(ZLinkObjectExecutionStatus.Allowed, fenced.ExecutionStatus);
         await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
             fenced
                 .ExecuteDispatchAsync(
@@ -2610,7 +2610,7 @@ public sealed partial class LocationRuntimeTests
         Assert.Null(actor.Actor);
         flaky.Stale = false;
         Assert.True(await locations.RenewOwnerLeaseOnceAsync());
-        Assert.False(actor.IsLocationExecutionAllowed);
+        Assert.NotEqual(ZLinkObjectExecutionStatus.Allowed, actor.ExecutionStatus);
     }
 
     [Theory]
@@ -3131,7 +3131,7 @@ public sealed partial class LocationRuntimeTests
             store.Stale = false;
             Assert.False(await locations.RenewOwnerLeaseOnceAsync());
             Assert.False(spot.IsLocationExecutionAllowed);
-            Assert.False(member.IsLocationExecutionAllowed);
+            Assert.NotEqual(ZLinkObjectExecutionStatus.Allowed, member.ExecutionStatus);
             release.Set();
             await holding;
             // Join the same finalization, including member teardown and the parent gate.

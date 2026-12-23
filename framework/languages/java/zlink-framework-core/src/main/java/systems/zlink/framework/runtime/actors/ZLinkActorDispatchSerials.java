@@ -224,6 +224,7 @@ final class ZLinkActorDispatchSerials {
                                     ? spot
                                     : null,
                             context));
+            context.relocationLane(turn.activation().relocationLane());
         }
         CompletionStage<Void> barrier = lifecycleBarriers.get(turn.actorId());
         if (barrier == null
