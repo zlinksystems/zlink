@@ -203,8 +203,8 @@ jobs:
       # 알려진 load flake는 단독 재실행 1회로 판정한다(CONTRIBUTING §5).
       - name: Single-lane suite twice
         run: |
-          ctest --test-dir core/build -R '^test_single_lane_' -j2 --output-on-failure
-          ctest --test-dir core/build -R '^test_single_lane_' -j2 --output-on-failure
+          ctest --test-dir core/build -R '^test_single_lane_' -j2 --output-on-failure --no-tests=error
+          ctest --test-dir core/build -R '^test_single_lane_' -j2 --output-on-failure --no-tests=error
 
       # raw header mirror가 어긋나면 바인딩이 조용히 옛 계약을 쓴다.
       - name: Verify raw header mirrors
