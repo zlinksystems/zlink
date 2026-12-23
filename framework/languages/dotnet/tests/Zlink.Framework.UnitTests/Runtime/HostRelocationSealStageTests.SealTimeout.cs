@@ -5,6 +5,7 @@ using Systems.Zlink.Stream.Connector;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Identifiers;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -13,8 +14,8 @@ namespace Zlink.Framework.UnitTests.Runtime;
 // binds the same Actor again. A late route update changes nothing.
 public sealed partial class HostRelocationSealStageTests
 {
-    // The deadline starts when the seal is installed, so a slow machine must still
-    // get the seal reply back before it passes.
+    // The deadline starts when the seal is installed. Frames accepted before it
+    // must drain within the deadline, or the seal is not answered.
     private static readonly TimeSpan SealTimeout = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan SealTimeoutWait = TimeSpan.FromSeconds(10);
 
@@ -149,6 +150,7 @@ public sealed partial class HostRelocationSealStageTests
         await using var client = CreateBoundMemberConnector(context.SessionServices);
         await client.Connect.Async();
         await client.Send(new SealStageBind(context.ActorId)).Async();
+        // #846: the next message on a new connection can still overtake this one.
         await bound.Task.WaitAsync(SealTimeoutWait);
         var second = await ChangeStateAsync(context, client, actorHost, 0);
         Assert.Equal(
@@ -164,6 +166,7 @@ public sealed partial class HostRelocationSealStageTests
 
         var closed = ObserveDisconnected(client);
         var before = await ReadSessionBindingAsync(context, second.Route);
+        Assert.Null(FindCurrentOrRetiredBinding(context, first.Route));
         await SendLateRouteUpdateAsync(context, first.Route, relocation);
         await context.SessionLog.WaitAsync(
             LateRouteUpdate(context) + $"relocation={relocation.RelocationId}"
@@ -175,17 +178,30 @@ public sealed partial class HostRelocationSealStageTests
             (before.BindingGeneration, before.Route),
             (after.BindingGeneration, after.Route)
         );
-        Assert.Null(await ReadSessionBindingAsync(context, first.Route));
+        Assert.Null(FindCurrentOrRetiredBinding(context, first.Route));
         Assert.False(closed.IsCompleted);
 
-        var pushed = client.WaitFor<BehaviorAck>().Timeout(SealTimeoutWait).Async();
-        await client.Send(new SealStageWork("after-late-route")).Async();
-        Assert.Equal("after-late-route", (await pushed).Payload.Marker);
-        // The Actor answers after its push, so a second copy would be here by now.
+        // Pushes of one binding arrive in order, so the second one ends the wait
+        // for another copy of the first. A reply takes a different path.
+        var firstPush = WaitForPushAsync(client, "first-push");
+        var secondPush = WaitForPushAsync(client, "second-push");
+        await client.Send(new SealStageWork("first-push")).Async();
+        await client.Send(new SealStageWork("second-push")).Async();
+        await secondPush;
+        await firstPush;
+        Assert.Equal(2, client.ReceivedCount(nameof(BehaviorAck)));
+
         var last = await ChangeStateAsync(context, client, actorHost, 1);
         Assert.Equal(second.State with { State = second.State.State + 1 }, last.State);
-        Assert.Equal(1, client.ReceivedCount(nameof(BehaviorAck)));
     }
+
+    private static Task WaitForPushAsync(IZlinkStreamConnector client, string marker) =>
+        client
+            .WaitFor<BehaviorAck>()
+            .Where(push => push.Payload.Marker == marker)
+            .Timeout(SealTimeoutWait)
+            .Async()
+            .AsTask();
 
     private static async Task<SealTimeoutBinding> ChangeStateAsync(
         BoundMemberRelocationContext context,
@@ -269,6 +285,22 @@ public sealed partial class HostRelocationSealStageTests
             .SessionServices.GetRequiredService<ZLinkFrameworkRuntime>()
             .GetSessionActorBindingAsync(context.ActorId, route.BindingToken!);
 
+    private static ZLinkSessionBindingEntry? FindCurrentOrRetiredBinding(
+        BoundMemberRelocationContext context,
+        ZLinkRemoteActorBoundSessionRoute route
+    ) =>
+        context
+            .SessionServices.GetRequiredService<ZLinkFrameworkRuntime>()
+            .GetExactRetiredSessionBinding(
+                ZLinkActorId.FromBoundary(context.ActorId, nameof(context)),
+                route.NodeRid!.Value,
+                route.SessionRid!.Value,
+                route.SessionOwnerNodeGeneration,
+                route.SessionOwnerId!,
+                route.SessionOwnerLeaseGeneration,
+                route.BindingGeneration
+            );
+
     private static string LateRouteUpdate(BoundMemberRelocationContext context) =>
         $"late_session_route_update actor={context.ActorId} ";
 
@@ -293,12 +325,11 @@ public sealed partial class HostRelocationSealStageTests
         internal async Task WaitAsync(string prefix)
         {
             using var deadline = new CancellationTokenSource(SealTimeoutWait);
-            while (
-                !(await _lines.Reader.ReadAsync(deadline.Token)).StartsWith(
-                    prefix,
-                    StringComparison.Ordinal
-                )
-            ) { }
+            using var expired = deadline.Token.Register(() =>
+                _lines.Writer.TryComplete(new TimeoutException($"No log line '{prefix}'."))
+            );
+            while (!(await _lines.Reader.ReadAsync()).StartsWith(prefix, StringComparison.Ordinal))
+            { }
         }
 
         public ILogger CreateLogger(string categoryName) => this;
