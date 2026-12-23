@@ -272,34 +272,6 @@ final class ZLinkNodeSubmitTurnTest {
     }
 
     @Test
-    void nodeRequestAndSendStartBindingInTheRegistryTurnIncludingAnExistingTurn() throws Exception {
-        for (boolean alreadyOnLane : new boolean[] {false, true}) {
-            try (Fixture f = new Fixture()) {
-                NodeProbe node = new NodeProbe(f.lane);
-                node.onNodeBinding = () -> assertSame(f.lane, ZLinkStateLane.current());
-                f.runtime.registerSpotRouterNode(CHANNEL, node.node);
-
-                CompletionStage<String> reply =
-                        alreadyOnLane
-                                ? f.lane.runAsync(() -> f.request().submit(String.class))
-                                        .toCompletableFuture()
-                                        .join()
-                                : f.request().submit(String.class);
-                CompletionStage<Void> admission =
-                        alreadyOnLane
-                                ? f.lane.runAsync(() -> f.send().submit())
-                                        .toCompletableFuture()
-                                        .join()
-                                : f.send().submit();
-
-                assertTerminal(reply);
-                admission.toCompletableFuture().join();
-                assertEquals(2, node.nodeCalls());
-            }
-        }
-    }
-
-    @Test
     void requestAndSendToAnotherSourceOwnerSubmitBeforeCallerLaneReturns() throws Exception {
         for (boolean request : new boolean[] {false, true}) {
             var sourceExecutor = new HeldExecutor();
@@ -541,6 +513,7 @@ final class ZLinkNodeSubmitTurnTest {
                 assertEquals(2, node.nodeCalls());
                 assertEquals(1, node.spotRequests.get());
                 assertEquals(1, node.spotSends.get());
+                assertRemainingRequestBudget(node.timeout.get(), Duration.ofSeconds(3));
             }
         }
     }
@@ -643,62 +616,6 @@ final class ZLinkNodeSubmitTurnTest {
 
             binding.completeExceptionally(TERMINAL);
             assertTerminal(request);
-        }
-    }
-
-    @Test
-    void directSpotRequestAndSendStartBindingInTheRegistryTurnIncludingAnExistingTurn()
-            throws Exception {
-        for (boolean alreadyOnLane : new boolean[] {false, true}) {
-            try (Fixture f = new Fixture();
-                    Message requestPart = Message.from("spot-request");
-                    Message sendPart = Message.from("spot-send")) {
-                NodeProbe node = new NodeProbe(f.lane);
-                node.onSpotBinding = () -> assertSame(f.lane, ZLinkStateLane.current());
-                f.runtime.registerSpotRouterNode(CHANNEL, node.node);
-
-                CompletionStage<List<Message>> reply =
-                        alreadyOnLane
-                                ? f.lane.runAsync(
-                                                () ->
-                                                        f.runtime.requestToSpotViaRouterChannel(
-                                                                CHANNEL,
-                                                                TARGET,
-                                                                "target-spot",
-                                                                List.of(requestPart),
-                                                                Duration.ofSeconds(3),
-                                                                null))
-                                        .toCompletableFuture()
-                                        .join()
-                                : f.runtime.requestToSpotViaRouterChannel(
-                                        CHANNEL,
-                                        TARGET,
-                                        "target-spot",
-                                        List.of(requestPart),
-                                        Duration.ofSeconds(3),
-                                        null);
-                CompletionStage<Void> admission =
-                        alreadyOnLane
-                                ? f.lane.runAsync(
-                                                () ->
-                                                        f.runtime.sendToSpotViaRouterChannel(
-                                                                CHANNEL,
-                                                                TARGET,
-                                                                "target-spot",
-                                                                0L,
-                                                                0L,
-                                                                List.of(sendPart)))
-                                        .toCompletableFuture()
-                                        .join()
-                                : f.runtime.sendToSpotViaRouterChannel(
-                                        CHANNEL, TARGET, "target-spot", 0L, 0L, List.of(sendPart));
-
-                assertTerminal(reply);
-                admission.toCompletableFuture().join();
-                assertEquals(1, node.spotRequests.get());
-                assertEquals(1, node.spotSends.get());
-                assertRemainingRequestBudget(node.timeout.get(), Duration.ofSeconds(3));
-            }
         }
     }
 
