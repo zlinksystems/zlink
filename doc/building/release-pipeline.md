@@ -174,7 +174,7 @@ likewise outside the framework build, CI and releases; they are verified only by
 | Workflow | Scope | Matrix |
 | --- | --- | --- |
 | `framework-cpp.yml` | C++ framework unit and contract tests | ubuntu-24.04 |
-| `framework-cpp-main-verify.yml` | runs `framework-cpp.yml` (Linux) after a main push that changes C++ paths; a successful run also saves the main sccache and vcpkg caches | ubuntu-24.04 |
+| `framework-cpp-main-verify.yml` | runs `framework-cpp.yml` (Linux) after a main push that changes C++ paths; a successful run also saves the main vcpkg cache. Compiler outputs stay on the runner's disk | self-hosted |
 | `framework-dotnet.yml` | .NET framework unit, contract, and stream connector tests | 4 RIDs (win-x64, linux-x64, linux-arm64, osx-arm64) × net8.0 Debug / net10.0 Release |
 | `framework-node.yml` | Node framework gate, Chromium STREAM e2e, Node↔.NET cross-language smoke | 4 platforms (win-x64, linux-x64, linux-arm64, darwin-arm64) × Node 20/22 |
 | `pr-verify.yml` | Core ctest and binding smoke, Java framework unit and contract tests, Windows x64 static contracts | ubuntu-24.04; only the Windows static contract job runs on windows-2022 |

@@ -131,16 +131,17 @@ jobs:
   framework-cpp:
     name: Framework C++ unit and contract tests
     # The runner with this label takes one job at a time and keeps compiler outputs on its disk. The nightly run
-    # (single_worker) and other repositories use the GitHub-hosted image. The measurement runner has the same label
+    # (single_worker) and other repositories use the GitHub-hosted image, and skip_tests has its own variable. The measurement runner has the same label
     # and is kept stopped by a hold file. Manual runs and main cache warming never run untrusted fork code.
     runs-on: ${{ inputs.single_worker && 'ubuntu-24.04' || inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || github.repository == 'zlinksystems/zlink' && fromJSON('["self-hosted","linux","x64","zlink-ws"]') || 'ubuntu-24.04' }}
     steps:
-      # GitHub-hosted runners have 4 cores and 16 GB. The largest Framework test
-      # translation units take up to about 5.6 GB each, so the self-hosted value
-      # runs a hosted runner out of memory and GitHub loses the runner (#5177).
+      # GitHub-hosted runners have 4 cores and 16 GB. Four compiles at a time were no
+      # faster there than two, and the self-hosted value once ran a hosted runner out
+      # of memory, so GitHub lost the runner (#5177).
       # A self-hosted machine also runs other work; its earlyoom killed cc1plus
-      # when the job's -j did not fit the memory left (ws2, 12-11). Cap the
-      # self-hosted value at one compile per 3 GiB available when the job starts.
+      # when the job's -j did not fit the memory left. The largest translation unit
+      # takes about 3.3 GiB. Cap the self-hosted value at one compile per 3 GiB
+      # available when the job starts.
       - name: Choose build parallelism for this runner
         shell: bash
         run: |
@@ -498,7 +499,7 @@ jobs:
     name: win-x64 / Framework C++ unit and contract tests
     # Windows runs on schedule, manual and release runs; PR verification checks (queue_checks_only) use Linux only.
     if: ${{ !inputs.skip_tests && !inputs.single_worker && !inputs.queue_checks_only }}
-    # Same rule as the Linux job, with its own variable.
+    # A repository variable (a JSON label list) can name a self-hosted runner.
     runs-on: ${{ vars.ZLINK_CPP_WINDOWS_RUNNER && fromJSON(vars.ZLINK_CPP_WINDOWS_RUNNER) || 'windows-2022' }}
     env:
       VCPKG_INSTALLED_DIR: ${{ github.workspace }}\.cache\framework-cpp\vcpkg-installed

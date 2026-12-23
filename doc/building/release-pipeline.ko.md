@@ -184,7 +184,7 @@ TicTacToe·ZoneWorld)도 framework 빌드·CI·배포에 포함하지 않는다.
 | 워크플로우 | 대상 | 매트릭스 |
 | --- | --- | --- |
 | `framework-cpp.yml` | C++ framework unit·contract 테스트 | ubuntu-24.04 |
-| `framework-cpp-main-verify.yml` | C++ 경로가 바뀐 main push 뒤 `framework-cpp.yml`(Linux)을 돌린다. 성공하면 main sccache·vcpkg cache도 저장한다 | ubuntu-24.04 |
+| `framework-cpp-main-verify.yml` | C++ 경로가 바뀐 main push 뒤 `framework-cpp.yml`(Linux)을 돌린다. 성공하면 main vcpkg cache도 저장한다. 컴파일 결과는 러너의 디스크에 남는다 | self-hosted |
 | `framework-dotnet.yml` | .NET framework unit·contract·stream connector 테스트 | 4 RID(win-x64·linux-x64·linux-arm64·osx-arm64) × net8.0 Debug / net10.0 Release |
 | `framework-node.yml` | Node framework gate, Chromium STREAM e2e, Node↔.NET cross-language smoke | 4 플랫폼(win-x64·linux-x64·linux-arm64·darwin-arm64) × Node 20/22 |
 | `pr-verify.yml` | Core ctest와 binding smoke, Java framework unit·contract 테스트, Windows x64 정적 계약 | ubuntu-24.04, Windows 정적 계약만 windows-2022 |
