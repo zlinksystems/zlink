@@ -1557,15 +1557,13 @@ final class ZLinkActorDispatchSerialsTest {
             var first = ingress.send("actor-1", "first");
             var second = ingress.send("actor-1", "second");
             ingress.destroy("actor-1");
-            var expected = new ArrayList<>(ingress.started);
-            assertFalse(expected.contains("first"));
+            assertEquals(List.of(), ingress.started);
             ingress.register("actor-1", 2);
             await(ingress.send("actor-1", "next"));
-            expected.add("next");
             lookup.complete(new ZLinkActorDispatchTarget.ActivationSnapshot(null, null));
             assertThrows(ExecutionException.class, () -> await(first));
-            await(second.handle((ignored, failure) -> null));
-            assertEquals(expected, ingress.started);
+            assertThrows(ExecutionException.class, () -> await(second));
+            assertEquals(List.of("next"), ingress.started);
         }
     }
 

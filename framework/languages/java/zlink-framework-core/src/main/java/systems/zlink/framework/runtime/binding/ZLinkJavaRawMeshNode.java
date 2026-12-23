@@ -7295,116 +7295,133 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         var place = spotIngressOrder.arrive(header.target().spotId(), false, authority);
         try {
             var acceptance = place == null ? authority : place.accepted();
-            acceptance.whenCompleteAsync(
-                    (authorities, failure) -> {
-                        try (ZLinkApplicationJobContext.Scope ignored =
-                                ZLinkApplicationJobContext.enterQueued(applicationJob)) {
-                            if (failure != null || authorities.isEmpty()) {
-                                int[] pair =
-                                        failure == null
-                                                ? SOURCE_OWNER_UNAVAILABLE
-                                                : ZLinkRequestFailureMapping.outgoing(failure);
+            var dispatched =
+                    acceptance.whenCompleteAsync(
+                            (authorities, failure) -> {
+                                try (ZLinkApplicationJobContext.Scope ignored =
+                                        ZLinkApplicationJobContext.enterQueued(applicationJob)) {
+                                    if (failure != null || authorities.isEmpty()) {
+                                        int[] pair =
+                                                failure == null
+                                                        ? SOURCE_OWNER_UNAVAILABLE
+                                                        : ZLinkRequestFailureMapping.outgoing(
+                                                                failure);
+                                        messages.close();
+                                        replySpotFailure(inbound, header, pair[0], pair[1]);
+                                        inbound.close();
+                                        return;
+                                    }
+                                    AcceptedAuthorities acceptedAuthorities =
+                                            authorities.orElseThrow();
+                                    String contentType;
+                                    MetadataFrame metadata;
+                                    try {
+                                        contentType = applicationContentType(messages);
+                                        metadata =
+                                                ZLinkRouteMeshApplicationWire.channelMetadata(
+                                                        messages);
+                                    } catch (RuntimeException invalidPayload) {
+                                        messages.close();
+                                        replySpotFailure(
+                                                inbound,
+                                                header,
+                                                RequestResult.PROTOCOL_ERROR.value(),
+                                                FRAMEWORK_ERROR_CODE_PAYLOAD_DECODE_FAILED_VALUE);
+                                        inbound.close();
+                                        return;
+                                    }
+                                    ZLinkTerminalWinner terminal = new ZLinkTerminalWinner();
+                                    int acceptedRecordSizeHint =
+                                            (int)
+                                                    Math.min(
+                                                            Integer.MAX_VALUE,
+                                                            applicationPayloadBytes(messages)
+                                                                    + metadata.getSerializedSize()
+                                                                    + ACCEPTED_RECORD_OVERHEAD_BYTES);
+                                    boolean accepted =
+                                            ((ZLinkJavaRawSpotNode) spotNode())
+                                                    .enqueueRemoteSpotLazy(
+                                                            acceptedAuthorities.source(),
+                                                            header,
+                                                            metadata,
+                                                            () ->
+                                                                    ZLinkServiceFrozenRecordCodec
+                                                                            .encodeSpot(
+                                                                                    acceptedAuthorities
+                                                                                            .source(),
+                                                                                    acceptedAuthorities
+                                                                                            .targetOwner(),
+                                                                                    header,
+                                                                                    metadata,
+                                                                                    payload),
+                                                            acceptedRecordSizeHint,
+                                                            messages,
+                                                            contentType,
+                                                            replyParts -> {
+                                                                if (!terminal.tryWin(
+                                                                        ZLinkTerminalWinner.Cause
+                                                                                .RESPONSE)) {
+                                                                    replyParts.forEach(
+                                                                            Message::close);
+                                                                    return;
+                                                                }
+                                                                try {
+                                                                    port.replyMessages(
+                                                                            requireStarted(),
+                                                                            inbound.source(),
+                                                                            inbound
+                                                                                    .requestSequence(),
+                                                                            ZLinkServiceM6AWireCodec
+                                                                                    .encodeGenericReply(
+                                                                                            header
+                                                                                                    .correlation(),
+                                                                                            replyParts));
+                                                                } finally {
+                                                                    replyParts.forEach(
+                                                                            Message::close);
+                                                                }
+                                                            },
+                                                            relayFailure -> {
+                                                                if (!terminal.tryWin(
+                                                                        ZLinkTerminalWinner.Cause
+                                                                                .FAILURE)) {
+                                                                    return;
+                                                                }
+                                                                // Relay the received/classified
+                                                                // pair instead of a fixed
+                                                                // 102+1 (spec
+                                                                // 32-framework-error-model:83-92).
+                                                                int[] pair =
+                                                                        relayedFailurePair(
+                                                                                relayFailure);
+                                                                replySpotFailure(
+                                                                        inbound, header, pair[0],
+                                                                        pair[1]);
+                                                            },
+                                                            inbound::close);
+                                    if (!accepted) {
+                                        messages.close();
+                                        replySpotFailure(
+                                                inbound,
+                                                header,
+                                                RequestResult.NOT_FOUND.value(),
+                                                FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND_VALUE);
+                                        inbound.close();
+                                    }
+                                }
+                            },
+                            spotIngressOrder.leaving(place, applicationDispatch));
+            dispatched.whenComplete(
+                    (ignored, failure) -> {
+                        try {
+                            if (failure != null) {
                                 messages.close();
-                                replySpotFailure(inbound, header, pair[0], pair[1]);
-                                inbound.close();
-                                return;
-                            }
-                            AcceptedAuthorities acceptedAuthorities = authorities.orElseThrow();
-                            String contentType;
-                            MetadataFrame metadata;
-                            try {
-                                contentType = applicationContentType(messages);
-                                metadata = ZLinkRouteMeshApplicationWire.channelMetadata(messages);
-                            } catch (RuntimeException invalidPayload) {
-                                messages.close();
-                                replySpotFailure(
-                                        inbound,
-                                        header,
-                                        RequestResult.PROTOCOL_ERROR.value(),
-                                        FRAMEWORK_ERROR_CODE_PAYLOAD_DECODE_FAILED_VALUE);
-                                inbound.close();
-                                return;
-                            }
-                            ZLinkTerminalWinner terminal = new ZLinkTerminalWinner();
-                            int acceptedRecordSizeHint =
-                                    (int)
-                                            Math.min(
-                                                    Integer.MAX_VALUE,
-                                                    applicationPayloadBytes(messages)
-                                                            + metadata.getSerializedSize()
-                                                            + ACCEPTED_RECORD_OVERHEAD_BYTES);
-                            boolean accepted =
-                                    ((ZLinkJavaRawSpotNode) spotNode())
-                                            .enqueueRemoteSpotLazy(
-                                                    acceptedAuthorities.source(),
-                                                    header,
-                                                    metadata,
-                                                    () ->
-                                                            ZLinkServiceFrozenRecordCodec
-                                                                    .encodeSpot(
-                                                                            acceptedAuthorities
-                                                                                    .source(),
-                                                                            acceptedAuthorities
-                                                                                    .targetOwner(),
-                                                                            header,
-                                                                            metadata,
-                                                                            payload),
-                                                    acceptedRecordSizeHint,
-                                                    messages,
-                                                    contentType,
-                                                    replyParts -> {
-                                                        if (!terminal.tryWin(
-                                                                ZLinkTerminalWinner.Cause
-                                                                        .RESPONSE)) {
-                                                            replyParts.forEach(Message::close);
-                                                            return;
-                                                        }
-                                                        try {
-                                                            port.replyMessages(
-                                                                    requireStarted(),
-                                                                    inbound.source(),
-                                                                    inbound.requestSequence(),
-                                                                    ZLinkServiceM6AWireCodec
-                                                                            .encodeGenericReply(
-                                                                                    header
-                                                                                            .correlation(),
-                                                                                    replyParts));
-                                                        } finally {
-                                                            replyParts.forEach(Message::close);
-                                                        }
-                                                    },
-                                                    relayFailure -> {
-                                                        if (!terminal.tryWin(
-                                                                ZLinkTerminalWinner.Cause
-                                                                        .FAILURE)) {
-                                                            return;
-                                                        }
-                                                        // Relay the received/classified
-                                                        // pair instead of a fixed
-                                                        // 102+1 (spec
-                                                        // 32-framework-error-model:83-92).
-                                                        int[] pair =
-                                                                relayedFailurePair(relayFailure);
-                                                        replySpotFailure(
-                                                                inbound, header, pair[0], pair[1]);
-                                                    },
-                                                    inbound::close);
-                            if (!accepted) {
-                                messages.close();
-                                replySpotFailure(
-                                        inbound,
-                                        header,
-                                        RequestResult.NOT_FOUND.value(),
-                                        FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND_VALUE);
                                 inbound.close();
                             }
                         } finally {
-                            if (applicationJob != null) {
-                                applicationJob.close();
-                            }
+                            if (applicationJob != null) applicationJob.close();
                         }
-                    },
-                    spotIngressOrder.leaving(place, applicationDispatch));
+                    });
         } catch (RuntimeException rejected) {
             messages.close();
             if (applicationJob != null) {

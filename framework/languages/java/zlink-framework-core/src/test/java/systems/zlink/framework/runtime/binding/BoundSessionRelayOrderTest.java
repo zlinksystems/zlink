@@ -11,6 +11,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
+import systems.zlink.contracts.messaging.ReceivedTesting;
 import systems.zlink.framework.locations.ZLinkLocationPage;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
@@ -301,6 +302,19 @@ final class BoundSessionRelayOrderTest {
     }
 
     @Test
+    void refusedSpotMessageIsClosedAndAllowsTheNextOne() throws Exception {
+        try (var fixture = new Fixture(false)) {
+            fixture.rejectDispatch = true;
+            fixture.sendToSpot(1);
+            assertTrue(ReceivedTesting.isClosed(fixture.lastReceived));
+            fixture.rejectDispatch = false;
+            fixture.sendToSpot(2);
+            fixture.drain(false);
+            assertEquals(List.of("2"), fixture.delivered);
+        }
+    }
+
+    @Test
     void deepTailRetirementSettlesEveryPendingRelay() throws Exception {
         try (var fixture = new Fixture(true)) {
             for (int sequence = 1; sequence <= 4096; sequence++) fixture.send(sequence, 1);
@@ -326,6 +340,7 @@ final class BoundSessionRelayOrderTest {
                 resolutions = new ArrayList<>();
         final List<CompletableFuture<Void>> tails = new ArrayList<>();
         final List<String> delivered = new ArrayList<>();
+        Received lastReceived;
         final systems.zlink.contracts.core.Context context = Zlink.createContext();
         final ZLinkJavaRawServicePort port = new ZLinkJavaRawServicePort(context);
         final systems.zlink.contracts.sockets.RouterSocket router = port.openRouter(target);
@@ -448,6 +463,7 @@ final class BoundSessionRelayOrderTest {
                 frames = ZLinkRouteMeshApplicationWire.messages(record, List.of(packet, body));
             }
             var received = new Received(source, frames.toArray(Message[]::new));
+            lastReceived = received;
             node.dispatch(new ZLinkJavaRawServicePort.Inbound(source, null, received));
             tails.addAll(node.actorIngressOrder.tails());
         }
