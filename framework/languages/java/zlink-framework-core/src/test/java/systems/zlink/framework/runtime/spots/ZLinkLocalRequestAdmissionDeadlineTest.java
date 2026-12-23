@@ -176,25 +176,6 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void localAdmissionCompletesBeforeTheReply(boolean actor) throws Exception {
-        heldReply = new CompletableFuture<>();
-        var options = admissionOptions();
-        try (var runtime =
-                ZLinkFrameworkRuntimeTestAccess.start(
-                        options, new ZLinkJavaBackendAdapterFactory())) {
-            createLocalTargets(runtime);
-            var result = submitLocal(runtime, actor, Duration.ofSeconds(1), true);
-            result.admitted().toCompletableFuture().get(2, TimeUnit.SECONDS);
-            assertFalse(result.toCompletableFuture().isDone());
-            heldReply.complete("reply");
-            assertEquals("reply", result.toCompletableFuture().get(2, TimeUnit.SECONDS));
-        } finally {
-            heldReply.complete("reply");
-        }
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
     void localCapacityWaitSeparatesAdmissionFromReply(boolean actor) throws Exception {
         heldReply = new CompletableFuture<>();
         var options = admissionOptions();
@@ -553,6 +534,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
             var active =
                     submitLocal(runtime, actor, Duration.ofSeconds(5), new Probe(true, "active"));
             heldEntered.get(2, TimeUnit.SECONDS);
+            active.admitted().toCompletableFuture().get(2, TimeUnit.SECONDS);
             var pending =
                     submitLocal(runtime, actor, Duration.ofSeconds(1), new Probe(false, "pending"));
             pending.admitted().toCompletableFuture().get(2, TimeUnit.SECONDS);

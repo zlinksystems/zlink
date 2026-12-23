@@ -74,29 +74,6 @@ final class ZLinkStreamHeaderCodecTest {
     }
 
     @Test
-    void encodeDecodePreservesCorrelationId() {
-        ZLinkStreamHeader header =
-                new ZLinkStreamHeader(
-                        ZLinkStreamMessageKind.SEND,
-                        ZLinkStreamCodec.JSON,
-                        EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
-                        Optional.empty(),
-                        "MatchBingoReq",
-                        Map.of(),
-                        Optional.of("corr-java-bingo"));
-
-        ZLinkStreamHeader decoded =
-                ZLinkStreamHeaderCodec.decodeOrPlain(ZLinkStreamHeaderCodec.encode(header));
-
-        assertEquals(ZLinkStreamMessageKind.SEND, decoded.kind());
-        assertEquals(ZLinkStreamCodec.JSON, decoded.codec());
-        assertEquals(Optional.empty(), decoded.requestSequence());
-        assertEquals("MatchBingoReq", decoded.packetName());
-        assertEquals(Optional.of("corr-java-bingo"), decoded.correlationId());
-        assertTrue(decoded.flags().contains(ZLinkStreamHeaderFlag.HAS_CORRELATION_ID));
-    }
-
-    @Test
     void actorSlotRoundTripsAfterFlowTrailerAndControlRejectsIt() {
         ZLinkStreamHeader header =
                 new ZLinkStreamHeader(

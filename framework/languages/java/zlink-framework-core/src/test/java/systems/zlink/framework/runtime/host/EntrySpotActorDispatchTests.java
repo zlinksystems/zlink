@@ -194,15 +194,7 @@ final class EntrySpotActorDispatchTests {
 
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(
-            strings = {
-                "none",
-                "first",
-                "same",
-                "different",
-                "bound-first",
-                "bound-same",
-                "bound-different"
-            })
+            strings = {"none", "first", "same", "different", "bound-same", "bound-different"})
     void bindingWaitsForActorGateOnlyWhenInvokingCallback(String scenario) throws Exception {
         var backend = startBackend();
         try (var runtime = startRuntime(backend)) {

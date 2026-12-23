@@ -335,33 +335,6 @@ final class ZLinkSpotPublisherRuntimeTest {
     }
 
     @Test
-    void cancellationAfterCommitDoesNotReplaceTheCorePublishResult() throws Exception {
-        CountDownLatch committed = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        AtomicInteger coreCalls = new AtomicInteger();
-        ZLinkSpotPublisherRuntime runtime =
-                runtime(
-                        () -> {
-                            coreCalls.incrementAndGet();
-                            committed.countDown();
-                            await(release);
-                        });
-        try (runtime) {
-            CompletableFuture<ZLinkOneWayPublishAdmission> result = submit(runtime, "committed");
-            assertTrue(committed.await(1, TimeUnit.SECONDS));
-
-            assertFalse(result.cancel(false));
-            assertTrue(result.isDone());
-            assertEquals(0, result.join().status());
-            release.countDown();
-
-            assertEquals(1, coreCalls.get());
-        } finally {
-            release.countDown();
-        }
-    }
-
-    @Test
     void shutdownAfterCommitDoesNotReplaceTheCorePublishResult() throws Exception {
         CountDownLatch committed = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -377,6 +350,8 @@ final class ZLinkSpotPublisherRuntimeTest {
             CompletableFuture<ZLinkOneWayPublishAdmission> result = submit(runtime, "committed");
             assertTrue(committed.await(1, TimeUnit.SECONDS));
             assertTrue(result.isDone());
+            assertEquals(0, result.join().status());
+            assertFalse(result.cancel(false));
             assertEquals(0, result.join().status());
 
             runtime.close();

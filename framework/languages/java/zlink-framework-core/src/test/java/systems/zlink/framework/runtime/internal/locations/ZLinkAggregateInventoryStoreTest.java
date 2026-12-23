@@ -704,54 +704,6 @@ final class ZLinkAggregateInventoryStoreTest {
     }
 
     @Test
-    void deletesAllInventoryValuesAcrossMultipleProviderPages() {
-        List<ZLinkAggregateParticipant> participants = new ArrayList<>();
-        for (int index = 0; index < 1_001; index++) {
-            participants.add(
-                    new ZLinkAggregateParticipant(
-                            "zla1:a:9:test-%04d".formatted(index),
-                            index + 1L,
-                            index + 2L,
-                            "version-" + index,
-                            ZLinkAuthorityGenerationTransition.NEW_OWNER,
-                            new byte[] {(byte) index, 1},
-                            new byte[] {(byte) index, 2}));
-        }
-        var request =
-                new ZLinkAggregatePrepareRequest(
-                        UUID.randomUUID(),
-                        2,
-                        participants,
-                        new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node-b")),
-                        1,
-                        ZLinkPlacementCapacityBundle.actor(1_001),
-                        new ZLinkLocationOwnerToken("owner-b", 1));
-        var fence = new ZLinkAggregateFence(request.aggregateId(), request.aggregateGeneration());
-        var provider = new ZLinkInMemoryProviderLocationStore();
-        var store = new ZLinkAggregateInventoryStore(provider);
-
-        store.store(request, () -> false).toCompletableFuture().join();
-        store.delete(fence, () -> false).toCompletableFuture().join();
-        store.delete(fence, () -> false).toCompletableFuture().join();
-
-        var remaining =
-                (ZLinkStoreScanPageResult)
-                        provider.scan(
-                                        new ZLinkStoreScanRequest(
-                                                "zlink:v11:aggregate-inventory:"
-                                                        + fence.aggregateId()
-                                                        + ":"
-                                                        + fence.aggregateGeneration()
-                                                        + ":",
-                                                null,
-                                                1_000),
-                                        () -> false)
-                                .toCompletableFuture()
-                                .join();
-        assertTrue(remaining.value().items().isEmpty());
-    }
-
-    @Test
     void cleanupUsesSmallScanPagesAndDeletesEveryInventoryValue() {
         var backing = new ZLinkInMemoryProviderLocationStore();
         var provider = new ScanLimitProvider(backing);
@@ -779,6 +731,7 @@ final class ZLinkAggregateInventoryStoreTest {
         var fence = new ZLinkAggregateFence(request.aggregateId(), 3);
         var store = new ZLinkAggregateInventoryStore(provider);
         store.store(request, () -> false).toCompletableFuture().join();
+        store.delete(fence, () -> false).toCompletableFuture().join();
         store.delete(fence, () -> false).toCompletableFuture().join();
         assertTrue(provider.maxLimit <= 64);
         assertTrue(

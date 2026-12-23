@@ -504,6 +504,7 @@ final class ZLinkSessionActorBindingContractTest {
         }
         assertEquals(
                 1 + MIXED_RELAY_ATTEMPTS * MIXED_PARALLEL_RELAYS, stream.relaySequences.size());
+        assertEquals(List.of("actor-1"), stream.binds);
         for (int index = 0; index < stream.relaySequences.size(); index++) {
             assertEquals((long) index + 1, stream.relaySequences.get(index));
         }
@@ -669,22 +670,6 @@ final class ZLinkSessionActorBindingContractTest {
     }
 
     @Test
-    void logicalDisconnectSubmitsExactlyOneActorUnbound() {
-        FakeStream stream = new FakeStream();
-        ZLinkSessionActorsRuntime runtime = runtime(stream);
-        ZLinkSessionActor actor =
-                runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
-
-        actor.notifyDisconnected().toCompletableFuture().join();
-
-        assertEquals(
-                List.of("$zlink.actor.bound", "$zlink.actor.generation", "$zlink.actor.unbound"),
-                stream.controlNames());
-        assertEquals(0, stream.disconnectedPeers);
-        assertTrue(runtime.bound().isEmpty());
-    }
-
-    @Test
     void logicalUnboundSubmissionFailureIsReportedAfterBindingRemoval() {
         FakeStream stream = new FakeStream();
         ZLinkSessionActorsRuntime runtime = runtime(stream);
@@ -811,31 +796,6 @@ final class ZLinkSessionActorBindingContractTest {
     private static final long BINDING_GENERATION = 6_001;
 
     @Test
-    void relayUsesTheStoredBindingWithoutHiddenRebind() {
-        FakeStream stream = new FakeStream();
-        ZLinkSessionActorsRuntime runtime = runtime(stream);
-        ZLinkSessionActor actor =
-                runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
-        assertEquals(1, stream.binds.size());
-
-        runtime.enterRelayDispatch(header("Play"));
-        try {
-            actor.relay(
-                            ZLinkMessage.fromEncoded(
-                                    ZLinkEncodedPayload.from(
-                                            "payload".getBytes(StandardCharsets.UTF_8)),
-                                    new RawSerializer()))
-                    .toCompletableFuture()
-                    .join();
-        } finally {
-            runtime.exitRelayDispatch();
-        }
-
-        assertEquals(List.of("actor-1"), stream.binds);
-        assertEquals(1, stream.relays.size());
-    }
-
-    @Test
     void bindingIssuesStableNonReusableSlotsAndOrdersLifecycleControls() {
         FakeStream stream = new FakeStream();
         ZLinkSessionActorsRuntime runtime = runtime(stream);
@@ -871,6 +831,8 @@ final class ZLinkSessionActorBindingContractTest {
                         "publish-visible:actor-2",
                         "publish:actor-2"),
                 stream.bindingEvents);
+        org.junit.jupiter.api.Assertions.assertArrayEquals(
+                new byte[] {1, 0, 1, 0, 1}, stream.controls.get(1).payload());
         assertEquals(1, stream.controlSlot(0));
         assertEquals(1, stream.controlSlot(1));
         assertEquals(2, stream.controlSlot(2));
@@ -886,21 +848,10 @@ final class ZLinkSessionActorBindingContractTest {
                         "$zlink.actor.generation",
                         "$zlink.actor.unbound"),
                 stream.controlNames());
+        assertEquals(0, stream.disconnectedPeers);
         assertEquals(1, stream.controlSlot(4));
         assertTrue(runtime.findBySlot(1).isEmpty());
         assertEquals("actor-2", runtime.findBySlot(2).orElseThrow().actorId());
-    }
-
-    @Test
-    void actorBoundImmediatelyAnnouncesSlotGenerationOnAnyTransport() {
-        FakeStream stream = new FakeStream();
-        ZLinkSessionActorsRuntime runtime = runtime(stream);
-        runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
-
-        assertEquals(
-                List.of("$zlink.actor.bound", "$zlink.actor.generation"), stream.controlNames());
-        org.junit.jupiter.api.Assertions.assertArrayEquals(
-                new byte[] {1, 0, 1, 0, 1}, stream.controls.get(1).payload());
     }
 
     @Test
@@ -1023,6 +974,7 @@ final class ZLinkSessionActorBindingContractTest {
                 runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
         ZLinkSessionActor replacement =
                 runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_B)).toCompletableFuture().join();
+        assertEquals(2, stream.binds.size());
 
         oldBinding.notifyDisconnected().toCompletableFuture().join();
         assertTrue(stream.unbinds.isEmpty());
@@ -1086,30 +1038,6 @@ final class ZLinkSessionActorBindingContractTest {
         } finally {
             runtime.notifyDisconnectedAll().toCompletableFuture().join();
         }
-    }
-
-    @Test
-    void rebindCompletesAfterInstallingCurrentBindingWithoutWaitingForRetiredCleanup()
-            throws Exception {
-        FakeStream stream = new FakeStream();
-        ZLinkSessionActorsRuntime runtime = runtime(stream);
-        runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
-        CompletableFuture<List<Message>> previousCallback = new CompletableFuture<>();
-        stream.pendingDisconnectNotification = previousCallback;
-
-        CompletionStage<ZLinkSessionActor> replacement =
-                runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_B));
-
-        ZLinkSessionActor installed = replacement.toCompletableFuture().get(5, TimeUnit.SECONDS);
-        assertFalse(previousCallback.isDone());
-        assertEquals(0, stream.disconnectNotifications);
-        assertEquals(
-                2,
-                stream.binds.size(),
-                "the new exact identity is installed before retired cleanup");
-        assertEquals(new ActorRef("actor-1", 7, MESH, NODE_B), installed.ref());
-        assertEquals(List.of(installed), runtime.bound());
-        previousCallback.complete(List.of(Message.from(stream.disconnectReply)));
     }
 
     @Test

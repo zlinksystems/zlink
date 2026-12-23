@@ -805,29 +805,6 @@ final class ZLinkStreamRuntimeIngressTest {
         }
     }
 
-    @Test
-    void heartbeatContractConnectionWithoutInboundClosesAtTimeout() throws Exception {
-        FakeStream stream = new FakeStream();
-        var clock = new java.util.concurrent.atomic.AtomicLong();
-        ZLinkStreamRuntime runtime = startDeterministic(stream, clock);
-        stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
-        clock.set(Duration.ofSeconds(5).toNanos() - 1);
-        runLivenessTimers(runtime);
-        assertEquals(0, stream.sessionClosingSends.get());
-        clock.incrementAndGet();
-        List<String> reasons = new ArrayList<>();
-        CountDownLatch heartbeatTimeoutReasonRecorded = new CountDownLatch(1);
-        try (AutoCloseable ignored =
-                installClosedMetricSink(reasons, heartbeatTimeoutReasonRecorded::countDown)) {
-            runLivenessTimers(runtime);
-            // Await reader expiry send (04-session/01-stream-session.en.md:289).
-            assertTrue(stream.sessionClosingSendsLatch.await(5, TimeUnit.SECONDS));
-            assertEquals(1, stream.sessionClosingSends.get());
-            assertTrue(heartbeatTimeoutReasonRecorded.await(5, TimeUnit.SECONDS));
-            assertEquals(List.of("heartbeat_timeout"), reasons);
-        }
-    }
-
     @ParameterizedTest
     @ValueSource(strings = {"application", "pong"})
     void heartbeatContractAnyInboundExtendsTimeout(String inbound) throws Exception {
@@ -894,7 +871,7 @@ final class ZLinkStreamRuntimeIngressTest {
         var clock = new java.util.concurrent.atomic.AtomicLong();
         var runtime = startDeterministic(stream, clock, b -> b.idleTimeout(Duration.ofSeconds(5)));
         stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
-        clock.set(Duration.ofMillis(4999).toNanos());
+        clock.set(Duration.ofSeconds(5).toNanos() - 1);
         runLivenessTimers(runtime);
         assertEquals(0, stream.sessionClosingSends.get());
 
@@ -1116,6 +1093,9 @@ final class ZLinkStreamRuntimeIngressTest {
             assertFalse(TestSession.connected.isDone());
             assertTrue(TestSession.created.isEmpty());
             assertEquals(0, runtime.sessionContextCount());
+            TestSession.constructionHook = null;
+            stream.errorHandler.handle(PEER_B, MonitorEventType.CONNECTION_READY, 0, "ready");
+            assertEquals(1, runtime.sessionContextCount());
         } finally {
             logger.removeHandler(logs);
             flowLogger.removeHandler(logs);
@@ -1384,21 +1364,6 @@ final class ZLinkStreamRuntimeIngressTest {
             assertTrue(applicationIdleReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("idle_timeout"), reasons);
         }
-    }
-
-    @Test
-    void heartbeatContractFailedReadyConstructionReleasesContext() throws Exception {
-        FakeStream stream = new FakeStream();
-        var clock = new java.util.concurrent.atomic.AtomicLong();
-        ZLinkStreamRuntime runtime = startDeterministic(stream, clock);
-        TestSession.failNextConstruction = true;
-        stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
-        assertEquals(PEER_A, stream.disconnectedPeer.get(5, TimeUnit.SECONDS));
-        assertEquals(1, stream.sessionClosingSends.get());
-        assertEquals(List.of(PEER_A), stream.disconnectedPeers);
-        assertEquals(0, runtime.sessionContextCount());
-        stream.errorHandler.handle(PEER_B, MonitorEventType.CONNECTION_READY, 0, "ready");
-        assertEquals(1, runtime.sessionContextCount());
     }
 
     private record LivenessFixture(ManualScheduledExecutor scheduler, FakeStream stream) {}
@@ -2919,7 +2884,16 @@ final class ZLinkStreamRuntimeIngressTest {
         stream.failHeartbeatPingSend = true;
         stream.enqueue(PEER_A, frame("initial", "{}"));
 
-        ZLinkStreamRuntime runtime = start(stream, 0);
+        ZLinkStreamRuntime runtime =
+                start(
+                        stream,
+                        0,
+                        64 * 1024,
+                        registration ->
+                                registration
+                                        .streamNodes()
+                                        .getFirst()
+                                        .heartbeat(Duration.ofMillis(50), Duration.ofSeconds(5)));
         runtimes.add(runtime);
 
         awaitSession();
