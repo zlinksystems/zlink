@@ -232,14 +232,17 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
     )
     {
         var samples = new List<long>(measured);
+        using var poller = Systems.Zlink.Zlink.CreatePoller();
+        poller.Add(router, PollEventFlags.PollIn, 0);
+        var ready = new PollEvent[1];
         for (var i = 0; i < warmup + measured; i++)
         {
             await sendOne();
-            var deadline = DateTime.UtcNow.AddSeconds(5);
-            Received received;
             while (true)
             {
-                received = pool.Rent();
+                if (poller.Wait(ready, TimeSpan.FromSeconds(5)) == 0)
+                    throw new TimeoutException("Did not receive expected record.");
+                var received = pool.Rent();
                 var collections = PerCallAllocation.CollectionCounts();
                 var before = GC.GetAllocatedBytesForCurrentThread();
                 if (router.Recv(received, RecvFlags.DontWait))
@@ -252,9 +255,6 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
                     break;
                 }
                 pool.Return(received);
-                if (DateTime.UtcNow >= deadline)
-                    throw new TimeoutException("Did not receive expected record.");
-                await Task.Delay(1);
             }
         }
         Assert.NotEmpty(samples);

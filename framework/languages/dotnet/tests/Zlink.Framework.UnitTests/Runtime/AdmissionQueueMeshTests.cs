@@ -79,7 +79,8 @@ public sealed class AdmissionQueueMeshTests
         HandlerProbe probe,
         bool isServer,
         int? globalLimit = 1,
-        IZLinkSpotClient? spotClient = null
+        IZLinkSpotClient? spotClient = null,
+        TimeProvider? timeProvider = null
     )
     {
         var path = Environment.GetEnvironmentVariable("ZLINK_ADMISSION_QUEUE_TEST_FLOW");
@@ -90,6 +91,8 @@ public sealed class AdmissionQueueMeshTests
                 services.AddZLinkFramework(options =>
                 {
                     options.DisableImplicitHandlerAutoRegistration();
+                    if (timeProvider is not null)
+                        options.UseTestTimeProvider(timeProvider);
                     if (path is not null)
                         options
                             .ConfigureDispatch()
