@@ -235,6 +235,20 @@ int main (int argc, char **argv)
         return passed ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 
+    const bool readiness_behind_close =
+      argc == 2 && std::string_view (argv[1]) == "--readiness-behind-close";
+    if (readiness_behind_close
+        || (argc == 2 && std::string_view (argv[1]) == "--readiness-retired-source")) {
+        zlink::framework::runtime::configure_handler_coroutine_executor (
+          handler_coroutine_worker_count);
+        scope_exit_t shutdown (
+          [] { zlink::framework::runtime::shutdown_handler_coroutine_executor (); });
+        const bool passed = readiness_behind_close
+                              ? verify_close_ends_readiness_registered_behind_it ()
+                              : verify_close_follows_readiness_on_a_retired_source ()
+                                  && verify_retired_source_keeps_readiness_ended ();
+        return passed ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--readiness-before-deferred-join")
         return verify_readiness_before_deferred_join () ? EXIT_SUCCESS : EXIT_FAILURE;
 
