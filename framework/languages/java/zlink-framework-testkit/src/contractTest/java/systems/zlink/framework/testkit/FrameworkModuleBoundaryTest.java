@@ -136,6 +136,7 @@ final class FrameworkModuleBoundaryTest {
                         "import systems.zlink.contracts.errors.ZlinkRequestException;",
                         "import systems.zlink.contracts.errors.ZlinkSubmitException;",
                         "import systems.zlink.contracts.eventing.MonitorEvent;",
+                        "import systems.zlink.contracts.eventing.MonitorEventFlags;",
                         "import systems.zlink.contracts.eventing.MonitorEventType;",
                         "import systems.zlink.contracts.eventing.SocketMonitor;",
                         "import systems.zlink.contracts.sockets.RequestResult;",
