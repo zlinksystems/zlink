@@ -164,7 +164,9 @@ void test_remote_actor_leave_commits_before_source_callback (test_context_t &tes
     source->serial_executor->drain ();
 }
 
-void test_actor_leave_after_relocation_defer_runs_lifecycle_callbacks (test_context_t &test)
+namespace
+{
+void run_local_actor_leave (test_context_t &test, bool joined_fails)
 {
     namespace detail = zlink::framework::detail;
     namespace runtime = zlink::framework::runtime;
@@ -234,9 +236,22 @@ void test_actor_leave_after_relocation_defer_runs_lifecycle_callbacks (test_cont
           zlink::framework::framework_error_kind_t::internal_failure,
           "source leave callback failed after membership commit"));
     };
+    const auto reported_failures = std::make_shared<std::atomic_int> (0);
+    detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+      node->dispatch, [reported_failures,
+                       entry_id] (const zlink::framework::message_dispatch_error_event_t &event) {
+          if (event.reason == zlink::framework::dispatch_error_reason_t::handler_exception
+              && event.packet_name == "JoinSpot" && event.spot_id == entry_id
+              && event.actor_id == "actor-1" && event.exception)
+              reported_failures->fetch_add (1, std::memory_order_acq_rel);
+      });
     entry->on_actor_joined_callbacks[std::type_index (typeid (test_actor_t))] = [&] (void *,
                                                                                      void *) {
         joined_callbacks.fetch_add (1, std::memory_order_acq_rel);
+        if (joined_fails)
+            return zlink::framework::task_t<void> (zlink::framework::result_t<void>::failure (
+              zlink::framework::framework_error_kind_t::internal_failure,
+              "entry joined callback failed after membership commit"));
         return zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
     };
     auto context = detail::spot_context_access_t::create (source);
@@ -261,13 +276,17 @@ void test_actor_leave_after_relocation_defer_runs_lifecycle_callbacks (test_cont
       })
       .get ();
 
-    const auto submitted = source->run_serial_sync ("actor-leave-with-relocation-fence", [&] {
-        const auto left = context.leave_actor (actor).result ();
-        if (!left) {
-            throw std::runtime_error ("actor leave was not accepted from the handler turn");
-        }
-        context.relocation_ready ().defer ();
-    });
+    // Inside a source turn the call only accepts the leave; outside one it returns the result.
+    const auto submitted =
+      joined_fails
+        ? static_cast<bool> (context.leave_actor (actor).result ())
+        : source->run_serial_sync ("actor-leave-with-relocation-fence", [&] {
+              const auto left = context.leave_actor (actor).result ();
+              if (!left) {
+                  throw std::runtime_error ("actor leave was not accepted from the handler turn");
+              }
+              context.relocation_ready ().defer ();
+          });
 
     const auto completed = wait_until_bounded (
       [&] {
@@ -293,6 +312,9 @@ void test_actor_leave_after_relocation_defer_runs_lifecycle_callbacks (test_cont
                     && leave_saw_committed_entry.load (std::memory_order_acquire),
                   "source leave callback failure must not prevent the committed entry membership "
                   "or its joined callback");
+    zlink::framework::test::acknowledge_delivery ();
+    test.require (reported_failures->load (std::memory_order_acquire) == (joined_fails ? 1 : 0),
+                  "entry joined callback failure must be reported once");
     node->lane
       .run_checked ([&] {
           node->spot_contexts_by_id.clear ();
@@ -305,6 +327,18 @@ void test_actor_leave_after_relocation_defer_runs_lifecycle_callbacks (test_cont
           node->actor_instance_index.clear ();
       })
       .get ();
+}
+
+} // namespace
+
+void test_actor_leave_after_relocation_defer_runs_lifecycle_callbacks (test_context_t &test)
+{
+    run_local_actor_leave (test, false);
+}
+
+void test_actor_leave_succeeds_when_entry_joined_callback_fails (test_context_t &test)
+{
+    run_local_actor_leave (test, true);
 }
 
 void test_actor_return_to_entry_spot_skips_admission_and_runs_lifecycle_callbacks (

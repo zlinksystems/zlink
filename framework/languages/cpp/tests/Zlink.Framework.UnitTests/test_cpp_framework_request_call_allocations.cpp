@@ -37,8 +37,9 @@ struct public_host_runtime_test_access_t
       pending_operation_t &operation,
       const mesh::raw_mesh_node_owner_t::local_operation_reservation_t &reservation)
     {
-        (void) host.register_local_completion (operation, reservation, std::chrono::seconds (5), {},
-                                               {}, mesh_request_surface_t::actor);
+        (void) host.register_local_completion (
+          operation, reservation, std::chrono::steady_clock::now () + std::chrono::seconds (5), {},
+          {}, mesh_request_surface_t::actor);
     }
 };
 }

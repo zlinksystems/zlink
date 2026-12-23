@@ -1,26 +1,34 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/actor_maintenance_join_host_access.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_location_store_fixtures.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/stateful_object_lane_test_access.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/location_record_fields.hpp"
 #include "runtime/locations/location_repository.hpp"
+#include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include <zlink/framework.hpp>
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -41,6 +49,7 @@ constexpr auto settle_budget = 15s;
 constexpr auto distant_deadline = 10min;
 constexpr auto short_deadline = 5s;
 constexpr auto handler_deadline = 100ms;
+constexpr auto registration_wait = 100ms;
 constexpr auto forced_stop_deadline = 2s;
 
 enum class path_t
@@ -92,6 +101,13 @@ struct local_join_fixture_t
         evidence->join_timeout = distant_deadline;
         configure (host, evidence, first_rid, store,
                    std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+        fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+          host.app.add_zlink_framework ().configure_dispatch (),
+          [failures = joined_failures] (const fw::message_dispatch_error_event_t &event) {
+              if (event.reason == fw::dispatch_error_reason_t::handler_exception
+                  && event.packet_name == "JoinSpot" && event.actor_id == actor_id)
+                  ++*failures;
+          });
         host.start ();
         if (!ready (host))
             return;
@@ -210,6 +226,37 @@ struct local_join_fixture_t
         });
     }
 
+    // The Spot that the stored Actor authority names.
+    std::string stored_spot () const
+    {
+        fw::runtime::provider_location_repository_t repository (*store);
+        const auto read =
+          repository.read_authority (fw::runtime::actor_authority_key (actor_id)).result ();
+        const auto *stored =
+          read ? std::get_if<fw::authority_snapshot_t> (&read.value ()) : nullptr;
+        const auto member = stored
+                              ? fw::runtime::decode_direct_actor_authority_payload (stored->payload)
+                              : std::nullopt;
+        return member ? member->current_spot_id : std::string{};
+    }
+
+    // Lets the held Join and the host end. A stopped host may skip the completion callback, but
+    // it never reports a result that the commit did not decide.
+    void expect_commit_result_after_stop (bool committed)
+    {
+        gate->open ();
+        host.app.request_stop ();
+        if (host.thread.joinable ())
+            host.thread.join ();
+        std::lock_guard lock (evidence->mutex);
+        ASSERT_LE (evidence->completions.size (), earlier_completions + 1);
+        if (evidence->completions.size () > earlier_completions) {
+            EXPECT_EQ (
+              std::holds_alternative<fw::actor_join_accepted_t> (evidence->completions.back ()),
+              committed);
+        }
+    }
+
     // Counts every later membership write and applies it.
     void count_membership_writes ()
     {
@@ -323,6 +370,7 @@ struct local_join_fixture_t
     std::shared_ptr<join_gate_t> gate = std::make_shared<join_gate_t> ();
     std::atomic_bool fail_membership_writes{true};
     std::atomic_int membership_writes{0};
+    std::shared_ptr<std::atomic_int> joined_failures = std::make_shared<std::atomic_int> (0);
     const std::string authority_row = std::string ("authority\0actor\0", 16) + actor_id;
     const std::string move_key = std::string (actor_type) + ":" + actor_id;
     host_t host;
@@ -532,6 +580,103 @@ TEST_P (LocalJoinCommit, LostReplyPastTheDeadlineOfAnUnappliedWriteFails)
     join.expect_one_completion (fw::framework_error_kind_t::deadline_exceeded);
 }
 
+// OnJoinedActor runs after the commit, so its failure is reported and the Join stays Accepted.
+TEST_P (LocalJoinCommit, JoinedCallbackFailureKeepsAccepted)
+{
+    local_join_fixture_t join (GetParam (), distant_deadline);
+    ASSERT_TRUE (join.started);
+    join.evidence->joined_view = [] (fw::actor_id_t) {
+        return fw::task_t<void> (fw::result_t<void>::failure (
+          fw::framework_error_kind_t::internal_failure, "OnJoinedActor failed"));
+    };
+    join.send_move (join.target ());
+    join.expect_one_completion (std::nullopt);
+    if (HasFatalFailure ())
+        return;
+    join.evidence->joined_view = {};
+    EXPECT_TRUE (eventually ([&] { return join.joined_failures->load () == 1; }))
+      << "reported " << join.joined_failures->load ();
+    if (join.path == path_t::user_spot) {
+        std::unique_lock lock (join.evidence->mutex);
+        EXPECT_TRUE (join.evidence->changed.wait_for (
+          lock, settle_budget, [&] { return join.evidence->entry_left == 1; }))
+          << "the source OnLeaveActor did not run";
+    }
+    join.expect_actor_continues (true);
+    join.expect_stopped ();
+    join.expect_one_completion (std::nullopt);
+    EXPECT_EQ (join.joined_failures->load (), 1);
+}
+
+// The Join waits between its last deadline check and its registration. The registered operation
+// still ends at the deadline that the call fixed.
+TEST_P (LocalJoinCommit, WaitBeforeRegistrationKeepsTheDeadline)
+{
+    using access_t = fw::runtime::host::public_host_runtime_test_access_t;
+    local_join_fixture_t join (GetParam (), distant_deadline);
+    ASSERT_TRUE (join.started);
+    join.hold (point_t::before_claim);
+    std::promise<void> index;
+    std::promise<std::chrono::steady_clock::time_point> deferred;
+    auto deferred_at = deferred.get_future ();
+    join.evidence->after_move_deferred = [&] {
+        const auto now = std::chrono::steady_clock::now ();
+        index = access_t::hold_actor_index (*join.native);
+        deferred.set_value (now);
+    };
+    join.send_move (join.target ());
+    ASSERT_EQ (deferred_at.wait_for (settle_budget), std::future_status::ready);
+    const auto latest_deadline = deferred_at.get () + distant_deadline;
+    const bool waits = eventually ([&] { return access_t::actor_index_waits (*join.native); });
+    // Make the wait longer than the distance between defer() and the clock read after it.
+    std::this_thread::sleep_until (std::chrono::steady_clock::now () + registration_wait);
+    index.set_value ();
+    ASSERT_TRUE (waits);
+    ASSERT_TRUE (join.gate->reached ());
+    EXPECT_TRUE (eventually ([&] {
+        return join.native->transport ().expire_requests (latest_deadline).result ().value () == 1;
+    }))
+      << "the registered deadline is later than the one the call fixed";
+    join.gate->open ();
+    join.expect_one_completion (fw::framework_error_kind_t::deadline_exceeded);
+    if (HasFatalFailure ())
+        return;
+    join.expect_actor_continues (false);
+    join.expect_stopped ();
+}
+
+// Another write put the Actor in the same Spot under a different authority owner generation, so
+// the conflicting record is not the one this Join wrote.
+TEST_P (LocalJoinCommit, ConflictWithAnotherWriteToTheSameSpotFails)
+{
+    local_join_fixture_t join (GetParam (), distant_deadline);
+    ASSERT_TRUE (join.started);
+    std::atomic_bool replaced{false};
+    join.before_membership_write (
+      [&join, &replaced] (fw::store_write_request_t request) -> fw::task_t<void> {
+          for (auto &mutation : request.mutations) {
+              auto *put = std::get_if<fw::store_put_t> (&mutation);
+              if (!put || put->key.value != join.authority_row)
+                  continue;
+              auto record = nlohmann::ordered_json::parse (
+                reinterpret_cast<const char *> (put->bytes.data ()),
+                reinterpret_cast<const char *> (put->bytes.data () + put->bytes.size ()));
+              auto &generation =
+                record.at (fw::runtime::location_record_fields::authorityOwnerGeneration);
+              generation = std::to_string (std::stoull (generation.get<std::string> ()) + 1);
+              const auto text = record.dump ();
+              const auto bytes = std::as_bytes (std::span (text));
+              put->bytes.assign (bytes.begin (), bytes.end ());
+              replaced = true;
+          }
+          (void) co_await join.store->write (std::move (request));
+          throw std::runtime_error ("Store connection was lost");
+      });
+    join.send_move (join.target ());
+    join.expect_one_completion (fw::framework_error_kind_t::unavailable);
+    EXPECT_TRUE (replaced.load ());
+}
+
 // The first read of the outcome fails too, so the resubmitted write meets its own first write.
 TEST_P (LocalJoinCommit, ConflictWithItsOwnAppliedWriteIsAccepted)
 {
@@ -626,8 +771,8 @@ TEST_P (LocalJoinCommit, WriteThatWasNeverAppliedFails)
     join.expect_one_completion (fw::framework_error_kind_t::unavailable);
 }
 
-// The provider ends its call at its own limit; no other timer ends the claimed Join.
-TEST_P (LocalJoinCommit, StoreCallLimitEndsAClaimedJoin)
+// The registry deadline cannot end a claimed Join. The failure of its Store call does.
+TEST_P (LocalJoinCommit, FailedStoreCallEndsAClaimedJoin)
 {
     local_join_fixture_t join (GetParam (), distant_deadline);
     ASSERT_TRUE (join.started);
@@ -635,7 +780,7 @@ TEST_P (LocalJoinCommit, StoreCallLimitEndsAClaimedJoin)
         join.enter_gate ();
         co_await join.gate->release.task ();
         join.reject_membership_writes ();
-        throw std::runtime_error ("Store operation timed out");
+        throw std::runtime_error ("Store call failed");
     });
     join.send_move (join.target ());
     ASSERT_TRUE (join.gate->reached ());
@@ -662,9 +807,13 @@ TEST_P (LocalJoinCommit, UnfinishedStoreWriteDoesNotHoldAForcedStop)
         join.enter_gate ();
         co_await join.gate->release.task ();
     });
+    const auto source = join.stored_spot ();
     join.send_move (join.target ());
     ASSERT_TRUE (join.gate->reached ());
     join.expect_forced_stop ();
+    // The write did not reach the Store before the stop ended its call.
+    EXPECT_EQ (join.stored_spot (), source);
+    join.expect_commit_result_after_stop (false);
 }
 
 TEST_P (LocalJoinCommit, UnfinishedJoinedCallbackDoesNotHoldAForcedStop)
@@ -672,9 +821,15 @@ TEST_P (LocalJoinCommit, UnfinishedJoinedCallbackDoesNotHoldAForcedStop)
     local_join_fixture_t join (GetParam (), distant_deadline);
     ASSERT_TRUE (join.started);
     join.hold (point_t::joined);
+    const auto source = join.stored_spot ();
     join.send_move (join.target ());
     ASSERT_TRUE (join.gate->reached ());
+    const auto committed = join.stored_spot ();
+    EXPECT_NE (committed, source);
+    EXPECT_EQ (committed == local_spot, join.path == path_t::user_spot);
     join.expect_forced_stop ();
+    EXPECT_EQ (join.stored_spot (), committed);
+    join.expect_commit_result_after_stop (true);
 }
 
 // A Join to another node already ends with its commit; its result stays the same.

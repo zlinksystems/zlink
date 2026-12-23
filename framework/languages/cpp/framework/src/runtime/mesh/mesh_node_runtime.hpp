@@ -358,20 +358,21 @@ class mesh_node_runtime_t
                                                         std::string actor_id,
                                                         std::uint64_t object_generation,
                                                         std::uint64_t authority_owner_generation);
-    // A failed target selection ends here too, with the Join completion callback.
+    // A failed target selection or Session lookup ends here too, with the Join completion
+    // callback.
     task_t<actor_join_reply_t> join_application_actor_to_entry_spot (
       actor_ref_t actor,
       result_t<mesh_node_descriptor_t> target,
       zlink::message_t request,
-      std::chrono::milliseconds timeout,
+      std::chrono::steady_clock::time_point deadline,
       bool completion_requested,
-      std::optional<zlink::routing_id_t> bound_session_node_rid = {},
-      std::optional<zlink::routing_id_t> bound_session_rid = {});
+      result_t<std::optional<actor_bound_session_route_t>> bound_session =
+        result_t<std::optional<actor_bound_session_route_t>>::success (std::nullopt));
     task_t<result_t<void>>
     submit_application_actor_entry_spot_join (actor_ref_t actor,
                                               node_rid_t target_node,
                                               zlink::message_t request,
-                                              std::chrono::milliseconds timeout,
+                                              std::chrono::steady_clock::time_point deadline,
                                               host::pending_operation_t &operation,
                                               actor_join_completion_t completion);
 
@@ -382,9 +383,9 @@ class mesh_node_runtime_t
       spot_id_t target_spot,
       std::shared_ptr<runtime::spot_address_resolver_t> resolver,
       const zlink::message_t &request,
-      std::chrono::milliseconds timeout,
-      std::optional<zlink::routing_id_t> bound_session_node_rid = std::nullopt,
-      std::optional<zlink::routing_id_t> bound_session_rid = std::nullopt,
+      std::chrono::steady_clock::time_point deadline,
+      result_t<std::optional<actor_bound_session_route_t>> bound_session =
+        result_t<std::optional<actor_bound_session_route_t>>::success (std::nullopt),
       std::string application_packet_name = {},
       std::string application_content_type = {});
     result_t<std::shared_ptr<deferred_barrier_t>>
@@ -567,21 +568,25 @@ class mesh_node_runtime_t
     // sealed transfer each have a separate named coroutine frame.
     struct remote_actor_join_state_t;
 
-    task_t<std::chrono::milliseconds>
+    task_t<void>
     await_actor_relocation_publication (const actor_ref_t &actor,
                                         std::chrono::steady_clock::time_point deadline);
-    // `operation` stays with the caller, which awaits the task and then reads its ID.
-    task_t<actor_join_reply_t>
+    // The coroutine that runs a local Join owns its pending operation and returns the ID with
+    // the result. The ID is empty when the Join ended before it was registered.
+    struct local_actor_join_t
+    {
+        host::call_id_t operation;
+        result_t<actor_join_reply_t> reply;
+    };
+    task_t<local_actor_join_t>
     join_local_entry_spot (actor_ref_t actor,
                            result_t<mesh_node_descriptor_t> target,
                            zlink::message_t request,
-                           std::chrono::steady_clock::time_point deadline,
-                           host::pending_operation_t &operation);
-    task_t<actor_join_reply_t> join_local_spot (actor_ref_t actor,
+                           std::chrono::steady_clock::time_point deadline);
+    task_t<local_actor_join_t> join_local_spot (actor_ref_t actor,
                                                 runtime::spot_address_t target,
                                                 std::vector<zlink::message_t> parts,
-                                                std::chrono::steady_clock::time_point deadline,
-                                                host::pending_operation_t &operation);
+                                                std::chrono::steady_clock::time_point deadline);
     task_t<actor_join_reply_t>
     join_remote_application_actor_to_spot (std::shared_ptr<remote_actor_join_state_t> state,
                                            std::optional<observed_spot_authority_t> observed);
@@ -613,7 +618,7 @@ class mesh_node_runtime_t
     task_t<runtime::messaging::message_parts_t>
     request_actor_join_spot_route (const runtime::spot_address_t &target,
                                    runtime::messaging::message_parts_t encoded,
-                                   std::chrono::milliseconds timeout);
+                                   std::chrono::steady_clock::time_point deadline);
     task_t<actor_join_reply_t>
     admit_remote_application_actor_join_via_wire (std::shared_ptr<remote_actor_join_state_t> state,
                                                   observed_spot_authority_t observed);

@@ -1798,6 +1798,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     TIMEOUT 30)
 
   zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_completion_after_dispatcher_close
+    COMMAND test_cpp_framework_operation_registry --completion-after-dispatcher-close
+    LABELS "framework-unit;framework-regression;framework-foundation;operation;resource"
+    TIMEOUT 30)
+
+  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_completion_dispatcher_lifetime
     COMMAND test_cpp_framework_operation_registry --dispatcher-lifetime
     LABELS "framework-unit;framework-regression;framework-foundation;operation;resource"

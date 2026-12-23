@@ -175,28 +175,42 @@ bool verify_publish_closure_lifetime ()
     using namespace zlink::framework;
     const auto resume = std::make_shared<task_completion_source_t<void>> ();
     const auto entered = std::make_shared<std::promise<void>> ();
+    const auto returned = std::make_shared<std::promise<void>> ();
     const auto observed = std::make_shared<std::promise<int>> ();
     auto started = entered->get_future ();
+    auto call_returned = returned->get_future ();
     auto read_after_resume = observed->get_future ();
     auto captured = std::make_shared<int> (42);
     const std::weak_ptr<int> closure = captured;
+    struct return_signal_t
     {
-        const auto admitted =
-          publish_call_t (publish_call_t::async_submit_fn_t (
-                            [resume, entered, observed, captured = std::move (captured)] (
-                              const publish_call_t::metadata_map_t &) -> task_t<void> {
-                                const auto reader = observed;
-                                entered->set_value ();
-                                co_await resume->task ();
-                                reader->set_value (*captured);
-                            }))
-            .async ()
-            .result_for (std::chrono::seconds (5));
+        std::shared_ptr<std::promise<void>> returned;
+        ~return_signal_t () { returned->set_value (); }
+    };
+    {
+        auto coroutine = [resume, entered, observed, captured = std::move (captured)] (
+                           const publish_call_t::metadata_map_t &) -> task_t<void> {
+            const auto reader = observed;
+            entered->set_value ();
+            co_await resume->task ();
+            reader->set_value (*captured);
+        };
+        const auto admitted = publish_call_t (publish_call_t::async_submit_fn_t (
+                                                [coroutine = std::move (coroutine), returned] (
+                                                  const publish_call_t::metadata_map_t &metadata) {
+                                                    const return_signal_t signal{returned};
+                                                    return coroutine (metadata);
+                                                }))
+                                .async ()
+                                .result_for (std::chrono::seconds (5));
         if (!admitted || !*admitted
             || started.wait_for (std::chrono::seconds (5)) != std::future_status::ready)
             return false;
     }
-    // The publish worker drops its job as soon as the call has returned.
+    // The worker has returned from the callable with the coroutine still suspended. A worker
+    // that does not keep the closure drops it with the job from here on.
+    if (call_returned.wait_for (std::chrono::seconds (5)) != std::future_status::ready)
+        return false;
     if (wait_until ([&] { return closure.expired (); })) {
         std::cerr << "publish released the closure of a suspended coroutine\n";
         return false;

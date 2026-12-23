@@ -1078,8 +1078,9 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
                 created_entry_actor = true;
             }
             if (!created_entry_actor && entry_plan.admission->on_actor_joined) {
-                // The relay continues when the lifecycle item completes.
-                std::optional<framework_exception_t> join_failure;
+                // The relay continues when the lifecycle item completes. The Entry membership is
+                // published: a callback failure is only reported.
+                std::optional<result_t<void>> joined;
                 try {
                     co_await entry_plan.context_state->run_serial_task (
                       "spot-lifecycle-join",
@@ -1088,12 +1089,12 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
                           return on_actor_joined (spot_instance.get (), actor_instance.get ());
                       });
                 }
-                catch (const framework_exception_t &error) {
-                    join_failure = error;
+                catch (...) {
+                    joined.emplace (detail::current_exception_result<void> ());
                 }
-                if (join_failure)
-                    co_return detail::result_access_t::failure<std::optional<zlink::message_t>> (
-                      *join_failure);
+                if (joined)
+                    report_actor_join_failure (_state, actor_ref, entry_plan.context_state->spot_id,
+                                               key, *joined);
             }
         }
     }
