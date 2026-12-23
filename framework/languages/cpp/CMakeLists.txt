@@ -225,7 +225,6 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/foundation/operation_registry.cpp
   framework/src/runtime/dispatch/coroutine_executor.cpp
   framework/src/runtime/dispatch/offload_executor.cpp
-  framework/src/runtime/execution/actor_execution_context.cpp
   framework/src/runtime/execution/state_lane.cpp
   framework/src/runtime/messaging/call_facade_runtime.cpp
   framework/src/runtime/messaging/logical_multicast_runtime.cpp

@@ -13,9 +13,7 @@ struct actor_execution_context_t
     std::string spot_id;
 };
 
-// Not inline: Apple clang emits the initializer of an inline thread_local as an ordinary external
-// symbol in every object that uses it, and ld rejects the second one.
-extern thread_local actor_execution_context_t current_actor_execution;
+inline thread_local actor_execution_context_t current_actor_execution;
 
 class actor_execution_scope_t
 {
