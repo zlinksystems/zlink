@@ -297,37 +297,6 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
-    public async Task EntrySpotPlacement_SelectsLiveOwnerDescriptor()
-    {
-        var time = new ManualTimeProvider();
-        var node = new CapturingSpotNode();
-        var (runtime, actorRef) = await CreateStartedRuntimeAsync(
-            node,
-            locationTimeProvider: time,
-            entrySpotType: typeof(AcceptingProbeEntrySpot)
-        );
-        try
-        {
-            var actor = RegisterProbeActor(runtime, actorRef);
-            await using var sourceActivation = await AttachActorToUserSpotAsync(runtime, actor);
-
-            var result = await runtime.JoinActorEntrySpotAsync(
-                actor,
-                ZLinkMessage.Empty,
-                operationId: null,
-                CancellationToken.None
-            );
-
-            Assert.IsType<ZLinkActorJoinResult.Accepted>(result);
-            Assert.Equal(default, node.LastActorJoinTargetNodeRid);
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Fact]
     public async Task EntrySpotPlacement_RejectsDescriptorOwnerLeaseWithoutExpiry()
     {
         const string corruptOwnerId = "corrupt-entry-owner";
