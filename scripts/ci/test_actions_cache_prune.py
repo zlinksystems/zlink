@@ -120,7 +120,7 @@ class WorkflowTest(unittest.TestCase):
     def test_each_restore_prefix_is_pruned_by_exactly_one_workflow(self):
         # A prefix that drifted from restore-keys would delete nothing or the wrong family.
         expected = []
-        for saver in ("framework-cpp.yml", "framework-java.yml"):
+        for saver in ("framework-cpp.yml", "framework-java.yml", "pr-verify.yml"):
             text = (WORKFLOWS / saver).read_text(encoding="utf-8")
             for family in set(re.findall(r"restore-keys: (.+?)\s*$", text, re.M)):
                 # The toolchain in an sccache key belongs to one system.
