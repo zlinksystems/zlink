@@ -57,22 +57,18 @@ jobs:
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
         with:
-          version: v0.19.0
-      - name: Restore the main compiler outputs
-        uses: actions/cache/restore@v5
-        with:
-          path: ${{ env.SCCACHE_DIR }}
-          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache019-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache019-v1-
+          version: v0.22.0
       - name: Enable MSVC compiler cache
         uses: ./.github/actions/msvc-sccache
-      - name: Build as on main
+      - name: First build
         if: ${{ !cancelled() }}
-        run: python .github/win-timing/measure.py stage "지금 그대로" --tool msbuild --dir framework-cpp-windows-build --no-probe --count
-      - name: Compare object sizes
-        run: python .github/win-timing/merged_link.py objects
-      - name: Link the test objects into a few programs
-        run: python .github/win-timing/merged_link.py links
+        run: python .github/win-timing/measure.py stage "처음 빌드 (새 sccache, 새 옵션)" --tool msbuild --dir framework-cpp-windows-build --no-probe
+      - name: Warm build
+        if: ${{ !cancelled() }}
+        run: python .github/win-timing/measure.py stage "캐시로" --tool msbuild --dir framework-cpp-windows-build --no-probe --count
+      - name: Warm build with the probes
+        if: ${{ !cancelled() }}
+        run: python .github/win-timing/measure.py stage "캐시로 + 재는 장치" --tool msbuild --dir framework-cpp-windows-build 
       - name: Collected table
         if: ${{ !cancelled() }}
         run: python .github/win-timing/measure.py summary
@@ -80,7 +76,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v6
         with:
-          name: build-time-merged
+          name: build-time-ob1
           path: ${{ runner.temp }}/build-time/**
           retention-days: 14
           if-no-files-found: warn
