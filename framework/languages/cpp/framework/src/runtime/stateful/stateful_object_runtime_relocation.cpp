@@ -101,13 +101,10 @@ stateful_object_runtime_t::try_seal_relocation_aggregate (
         }
         // The prepared attempt reserves the participants; ingress keeps entering the
         // source FIFOs until the actual execution owner binds it.
-        auto &restore_ready = _relocation_seals.at (plan.token).restore_ready;
         for (const auto &key : plan.keys) {
             auto &object = _objects.find (key)->second;
-            restore_ready.emplace_back ();
-            if (auto gate = object.execution_gate.lock ())
-                restore_ready.back () = gate->invalidate_execution_ready ();
             object.barrier_generation = plan.token;
+            track_transition_on_lane (object);
         }
         plan.capture = _relocation_state_capture;
         plan.cut = _relocation_cut;
@@ -386,11 +383,9 @@ stateful_object_runtime_t::abort_relocation_before_cutover (std::uint64_t token)
             move_held_application_locked (record);
             record.barrier_generation = 0;
             // The source stays here. Judge it before finish hands back the work it held.
-            if (index < seal->second.restore_ready.size ())
-                lost |= settle_ready_on_lane (record, seal->second.restore_ready[index]);
+            lost |= settle_on_lane (record);
         }
-        if (lost && _discard_lost)
-            _discard_lost ();
+        discard_lost_on_lane (lost);
         seal->second.binding->bound.store (false, std::memory_order_release);
         finish = std::move (seal->second.binding->finish);
         _relocation_seals.erase (seal);
@@ -701,8 +696,9 @@ stateful_error_t stateful_object_runtime_t::commit_relocation_restore (
         if (record->state != object_state_t::recovering
             || record->restore_identity != std::optional<relocation_restore_identity_t>{identity})
             return stateful_error_t::conflict;
-        move_held_application_locked (*record);
         activate_object_on_lane (*record);
+        discard_lost_on_lane (settle_on_lane (*record));
+        move_held_application_locked (*record);
         record->restore_identity.reset ();
         notify_quiescence ();
         return stateful_error_t::none;
@@ -762,11 +758,14 @@ stateful_error_t stateful_object_runtime_t::commit_relocation_restore_aggregate 
                 return stateful_error_t::conflict;
             records.push_back (record);
         }
+        bool lost = false;
         for (auto *record : records) {
-            move_held_application_locked (*record);
             activate_object_on_lane (*record);
+            lost |= settle_on_lane (*record);
+            move_held_application_locked (*record);
             record->restore_identity.reset ();
         }
+        discard_lost_on_lane (lost);
         notify_quiescence ();
         return stateful_error_t::none;
     });

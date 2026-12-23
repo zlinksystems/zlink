@@ -377,7 +377,8 @@ task_t<bool> spot_node_runtime_t::materialize_actor_relocation_state (
             // The queue can remain from an earlier stay of this Actor in the Spot.
             if (const auto coordinator = context->ensure_spot_serial_executor ())
                 if (const auto actor_executor = coordinator->actor_executor (key))
-                    actor_executor->queue ()->forget_execution_ready ();
+                    actor_executor->queue ()->forget_execution_ready (
+                      runtime::serial_execution_queue_t::execution_lane_t::node);
             update_registry = _state->update_actor_registry_ref;
             return true;
         })

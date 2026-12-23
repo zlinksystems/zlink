@@ -330,7 +330,8 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
             if (!actor_executor)
                 return false;
             // The queue can remain from an earlier stay of this Actor in the Spot.
-            actor_executor->queue ()->forget_execution_ready ();
+            actor_executor->queue ()->forget_execution_ready (
+              runtime::serial_execution_queue_t::execution_lane_t::node);
             _state->set_actor_instance (key, committed, std::move (actor));
             _state->actor_cleanups.erase (key);
             // Core installs the target Actor during the finalize transfer fence.

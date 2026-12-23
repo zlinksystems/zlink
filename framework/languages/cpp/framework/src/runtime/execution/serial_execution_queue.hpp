@@ -280,27 +280,37 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     void set_execution_policy (execution_admission_t policy);
     using execution_operation_t =
       std::pair<execution_status_t, std::chrono::steady_clock::time_point>;
-    void set_execution_operation (task_t<execution_operation_t> operation);
+    // Starts the recovery confirmation of a steady object under one owner lease. The result ends
+    // after this queue has applied it; there is none while the object is in transition.
+    std::optional<task_t<execution_operation_t>>
+    set_execution_operation (task_t<execution_operation_t> operation,
+                             std::int64_t lease_generation);
     void execution_operation_changed ();
-    std::optional<task_t<execution_operation_t>> pending_execution_operation () const;
-    using ready_confirmation_t = std::function<void (std::chrono::steady_clock::time_point)>;
-    ready_confirmation_t ready_confirmation () const;
+    // The confirmation in flight, or only the one that the given owner lease started.
+    std::optional<task_t<execution_operation_t>>
+    pending_execution_operation (std::optional<std::int64_t> lease_generation = std::nullopt) const;
+    // A successful CAS made the object Ready. An object that is Ready already keeps its times.
     void confirm_execution_ready (std::chrono::steady_clock::time_point at);
-    // Withdraws the Ready proof for a lifecycle transition. The result puts it back if the
-    // transition ends without changing the object.
-    std::function<void ()> invalidate_execution_ready ();
-    // The object continues in this queue, so its Ready proof leaves the source queue. The object
-    // stays in transition until a confirmation or the result gives the proof back.
-    std::function<void ()> adopt_execution_ready (serial_execution_queue_t &source);
-    // A new object starts in this queue. It inherits nothing from an earlier one.
-    void forget_execution_ready ();
+    // Each owner lane publishes whether the object is in one of its transitions. The Ready proof
+    // stays in place and counts again when neither lane has one.
+    enum class execution_lane_t : std::uint8_t
+    {
+        node = 1,
+        object = 2
+    };
+    void begin_execution_transition (execution_lane_t lane);
+    // Returns whether the lane had a transition.
+    bool end_execution_transition (execution_lane_t lane);
+    // The object continues in this queue, so its Ready proof leaves the source queue.
+    void adopt_execution_ready (serial_execution_queue_t &source);
+    // A new object starts in this queue on the given lane. It inherits nothing from an earlier one.
+    void forget_execution_ready (execution_lane_t lane);
+    // When the object became Ready, and when its authority was last confirmed. Neither is known
+    // while the object is in transition.
     std::optional<std::chrono::steady_clock::time_point> execution_ready_at () const;
-    // When the object became Ready. A later confirmation of the same object does not change it.
-    std::optional<std::chrono::steady_clock::time_point> execution_ready_since () const;
-    // Recovery has started to confirm this object and has not confirmed it yet.
-    bool execution_unconfirmed () const;
-    // Keeps the last confirmed Ready time while a verification is in flight.
-    std::optional<std::chrono::steady_clock::time_point> confirmed_execution_ready_at () const;
+    std::optional<std::chrono::steady_clock::time_point> execution_confirmed_at () const;
+    // Whether an object, also one in transition, has no confirmation since the given time.
+    bool execution_confirmation_precedes (std::chrono::steady_clock::time_point at) const;
     execution_status_t execution_status () const;
     bool fence_execution ();
     bool execution_allowed () const;
@@ -527,46 +537,41 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     const serial_lane_policy_t _lane_policy;
     error_handler_t _error_handler;
     application_start_policy_t _application_start_policy;
-    struct execution_policy_t : std::enable_shared_from_this<execution_policy_t>
+    struct execution_policy_t
     {
         explicit execution_policy_t (execution_admission_t admit) : admit (std::move (admit)) {}
         const execution_admission_t admit;
-        std::shared_ptr<task_t<execution_operation_t>> operation;
-        execution_status_t status (const serial_execution_queue_t &queue) const
+        struct operation_t
         {
-            const auto base = admit (queue);
-            return base == execution_status_t::allowed
-                       && ready_at.load (std::memory_order_acquire) == lost
-                     ? execution_status_t::ownership_lost
-                     : base;
-        }
+            std::int64_t lease_generation;
+            task_completion_source_t<execution_operation_t> applied;
+        };
+        std::shared_ptr<operation_t> operation;
         static constexpr auto unready =
           std::chrono::steady_clock::time_point::min ().time_since_epoch ().count ();
-        static constexpr auto verifying = unready + 1;
-        static constexpr auto failed = unready + 2;
-        static constexpr auto lost = unready + 3;
-        // Only lifecycle writers serialize here; turn selection reads ready_at directly.
+        // Only lifecycle writers serialize here; turn selection reads the atomics directly.
         std::mutex ready_mutex;
-        std::shared_ptr<const unsigned char> incarnation =
-          std::make_shared<const unsigned char> (0);
-        std::atomic<std::chrono::steady_clock::rep> ready_at{
-          std::chrono::steady_clock::time_point::min ().time_since_epoch ().count ()};
-        std::atomic<std::chrono::steady_clock::rep> confirmed_ready_at{unready};
-        std::atomic<std::chrono::steady_clock::rep> ready_since{unready};
-        struct ready_proof_t
+        std::atomic<std::chrono::steady_clock::rep> ready_at{unready};
+        std::atomic<std::chrono::steady_clock::rep> confirmed_at{unready};
+        // One execution_lane_t bit for each lane that has the object in transition.
+        std::atomic<std::uint8_t> transitions{0};
+
+        std::optional<std::chrono::steady_clock::time_point>
+        steady_time (const std::atomic<std::chrono::steady_clock::rep> &time) const
         {
-            std::chrono::steady_clock::rep ready_at;
-            std::chrono::steady_clock::rep confirmed_at;
-            std::chrono::steady_clock::rep since;
-        };
-        // The proof that the current transition withdrew. Transitions that overlap share it, and
-        // only the latest one can put it back. A confirmation that ends the transition inherits it.
-        std::optional<ready_proof_t> withdrawn;
-        void withdraw_locked ();
-        std::function<void ()> restore_locked ();
+            const auto at = time.load (std::memory_order_acquire);
+            if (at == unready || transitions.load (std::memory_order_acquire) != 0)
+                return std::nullopt;
+            return std::chrono::steady_clock::time_point{std::chrono::steady_clock::duration{at}};
+        }
+        void forget_locked ()
+        {
+            operation.reset ();
+            ready_at.store (unready, std::memory_order_release);
+            confirmed_at.store (unready, std::memory_order_release);
+        }
     };
     // Published entries remain valid until queue destruction, including during replacement.
-    // Ready callbacks independently retain the entry they were issued for.
     std::vector<std::shared_ptr<execution_policy_t>> _execution_policies;
     std::atomic<execution_policy_t *> _execution_policy{nullptr};
     mutable std::mutex _mutex;

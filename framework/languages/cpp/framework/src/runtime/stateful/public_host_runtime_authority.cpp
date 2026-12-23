@@ -186,11 +186,10 @@ const actor_ref_t &actor_handle_t::ref () const noexcept
 
 void public_host_runtime_t::configure_location_execution (
   std::function<std::chrono::steady_clock::time_point ()> clock,
-  std::function<task_t<runtime::serial_execution_queue_t::ready_confirmation_t> (
-    stateful::object_ref_t)> observer,
+  std::function<task_t<bool> (stateful::object_ref_t)> observer,
   std::function<result_t<location_owner_token_t> (const runtime::serial_execution_queue_t &)>
     bound_owner,
-  std::function<bool (const location_owner_token_t &)> owner_replaced,
+  stateful::stateful_object_runtime_t::execution_ended_t execution_ended,
   std::function<void ()> discard_lost)
 {
     if (!clock || !observer)
@@ -202,7 +201,7 @@ void public_host_runtime_t::configure_location_execution (
         _location_execution_clock = std::move (clock);
         _store_ready_observer = std::move (observer);
         _bound_execution_owner = std::move (bound_owner);
-        _objects.configure_location_owner (std::move (owner_replaced), std::move (discard_lost));
+        _objects.configure_location_owner (std::move (execution_ended), std::move (discard_lost));
     });
 }
 
@@ -212,13 +211,12 @@ public_host_runtime_t::prepare_store_ready (stateful::object_ref_t object)
     using confirmation_t = std::function<task_t<void> (std::optional<authority_snapshot_t>)>;
     if (!_store_ready_observer)
         co_return confirmation_t{};
-    auto writer = co_await _store_ready_observer (object);
-    if (!writer)
+    const bool bound = co_await _store_ready_observer (object);
+    if (!bound)
         co_return confirmation_t{};
-    co_return [host = shared_from_this (), object = std::move (object), writer = std::move (writer),
+    co_return [host = shared_from_this (), object = std::move (object),
                clock = _location_execution_clock] (std::optional<authority_snapshot_t> snapshot) {
-        return host->_objects.confirm_location_ready (object, std::move (snapshot), writer,
-                                                      clock ());
+        return host->_objects.confirm_location_ready (object, std::move (snapshot), clock ());
     };
 }
 

@@ -990,8 +990,6 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     };
     close_reservation_kind_t close_reservation_kind = close_reservation_kind_t::none;
     const spot_context_t *close_registered_context = nullptr;
-    // Gives back the Ready proof that a Close or a relocation boundary withdrew.
-    std::function<void ()> restore_ready;
     std::atomic<std::int64_t> last_application_work_completed_ns{0};
     // The node state lane owns lifecycle admission and close/eviction state.
     // A token acquired in a node turn can therefore retain this depth through
@@ -1049,8 +1047,14 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     accepts_route_fence (const runtime::protocol::spot_route_fence_t &target,
                          const std::optional<location_owner_token_t> &owner_token) const noexcept;
 
-    // Ends a Close or a relocation boundary of a Spot that stays open. Runs on the node lane.
-    void settle_location_ready_core () noexcept;
+    // Whether a Close or a relocation boundary has the Spot in a transition on the node lane.
+    bool in_execution_transition_core () const noexcept
+    {
+        return closed || close_reservation != 0 || relocation_boundary_active;
+    }
+    // Publishes that answer to the execution queue. Call it after each change of that state; the
+    // object lane judges a Spot that is steady again.
+    void track_execution_transition_core () noexcept;
     std::uint64_t begin_idle_close_reservation ();
 
     void cancel_idle_close_reservation (std::uint64_t token) noexcept;
@@ -1357,13 +1361,12 @@ class spot_node_runtime_t
     discard_local_actor_async (actor_ref_t actor,
                                runtime::serial_execution_queue_t::execution_status_t status,
                                framework_error_kind_t disposal);
-    task_t<runtime::serial_execution_queue_t::ready_confirmation_t>
-    prepare_store_ready (runtime::stateful::object_ref_t object);
+    // Binds the object to its execution queue before the Store write that makes it Ready.
+    task_t<bool> prepare_store_ready (runtime::stateful::object_ref_t object);
     // Each Spot has its own Actor queues. Call this after the Actor's local Spot changed.
     task_t<void> move_actor_execution (actor_ref_t actor,
                                        std::shared_ptr<spot_context_state_t> source,
-                                       std::shared_ptr<spot_context_state_t> target,
-                                       bool location_confirmed);
+                                       std::shared_ptr<spot_context_state_t> target);
     void bind_spot_location_resolver (std::shared_ptr<runtime::spot_address_resolver_t> resolver);
     void bind_service_provider (service_provider_t &services);
     void bind_drain_flag (std::shared_ptr<std::atomic_bool> flag);

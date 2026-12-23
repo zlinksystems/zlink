@@ -509,6 +509,100 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         node->spot_contexts_by_id.clear ();
         return;
     }
+    if (loss == -62) {
+        context->lifecycle_domain = detail::spot_lifecycle_domain_t::user ();
+        context->relocation_coordination_mode =
+          spot_relocation_coordination_mode_t::application_signaled;
+        auto executor = context->ensure_spot_serial_executor ();
+        auto spot = executor->spot_queue ();
+        scheduler->run_all ();
+        owner.begin_relocation_readiness ();
+        // Host admission closes between the two transitions, and neither changes the Spot.
+        move_to (*lease_access::snapshot (runtime)->admission_deadline);
+        detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+        auto closing = std::make_shared<task_completion_source_t<host::spot_close_commit_t>> ();
+        auto finished = std::make_shared<task_completion_source_t<bool>> ();
+        context->request_close (
+          [closing] { return closing->task (); },
+          [finished] (result_t<bool> result) { finished->complete (std::move (result)); });
+        scheduler->run_all ();
+        ASSERT_NE (0u, context->close_reservation);
+        closing->complete (result_t<host::spot_close_commit_t>::success ({}));
+        auto close_terminal = finished->task ();
+        ASSERT_TRUE (scheduler->run_until (close_terminal, auto_connect_wait));
+        EXPECT_FALSE (close_terminal.result ().value ());
+        owner.end_relocation_readiness ({});
+        lease_access::heartbeat (runtime, clock_now.load ());
+        ASSERT_TRUE (runtime.owner_lease_usable ());
+
+        advance (5s);
+        lease_access::communication_failure (runtime);
+        move_to (*lease_access::snapshot (runtime)->admission_deadline);
+        detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
+        int calls = 0;
+        EXPECT_TRUE (spot->try_post ("retained-after-both", [&] { ++calls; }))
+          << "the Spot was Ready before this outage";
+        scheduler->run_all ();
+        EXPECT_EQ (1, calls);
+        ASSERT_TRUE (close_executor (executor));
+        context->node.reset ();
+        node->spot_contexts_by_id.clear ();
+        return;
+    }
+    if (loss == -63) {
+        const auto set_boundary = [&] (bool active) {
+            node->lane.run_sync ([&] {
+                context->relocation_boundary_active = active;
+                context->track_execution_transition_core ();
+            });
+        };
+        // A target confirms its member Actors while the Spot is still behind its boundary.
+        set_boundary (true);
+        commit (placement_object_kind_t::actor, "late", "player");
+        set_boundary (false);
+        lease_access::publisher (runtime, [&] (auto intent, auto, auto) {
+            descriptor.lease_generation =
+              runtime.descriptor_publication_owner ().value ().lease_generation;
+            ++descriptor.descriptor_revision;
+            const auto written = store ().update_mesh_node (descriptor, intent).result ().value ();
+            return task_t<bool> (
+              result_t<bool>::success (written.status == location_write_status_t::stored));
+        });
+        runtime
+          .on_execution_discard (
+            [] (auto) {}, {},
+            [native] (location_runtime_t::execution_recovery_t recover, monotonic_time observed) {
+                return stateful::stateful_object_runtime_t::recover_location_execution (
+                  {native, &native->objects ()}, std::move (recover), observed);
+            })
+          .result ()
+          .value ();
+        auto executor = context->ensure_spot_serial_executor ();
+        auto late = executor->actor_executor ("player:late")->queue ();
+        scheduler->run_all ();
+        advance (5s);
+        lease_access::communication_failure (runtime);
+        const auto episode = lease_access::snapshot (runtime)->outage;
+        store ().release_owner_lease (token).result ().value ();
+        move_to (lease_access::snapshot (runtime)->last_successful_lease->started_at
+                 + options.owner_lease_ttl + options.owner_lease_fencing_margin);
+        lease_access::heartbeat (runtime, clock_now.load ());
+        const auto next_token = *lease_access::snapshot (runtime)->token;
+        EXPECT_NE (token.lease_generation, next_token.lease_generation);
+        ASSERT_TRUE (confirmations_settled (runtime, *native, {late, executor->spot_queue ()}));
+        ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+        const auto moved = std::get<authority_snapshot_t> (
+          store ().read_authority_core (actor_authority_key ("late")).result ().value ());
+        EXPECT_EQ (next_token.lease_generation, moved.owner.lease_generation);
+        int calls = 0;
+        EXPECT_TRUE (late->try_post ("member-after-new-claim", [&] { ++calls; }));
+        scheduler->run_all ();
+        EXPECT_EQ (1, calls);
+        ASSERT_TRUE (close_executor (executor));
+        context->node.reset ();
+        node->spot_contexts_by_id.clear ();
+        return;
+    }
     if (loss <= -24 && loss >= -27) {
         const bool during_confirmation = loss <= -26;
         commit (placement_object_kind_t::actor, "late", "player");
@@ -580,7 +674,6 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         const auto next_queue =
           next->ensure_spot_serial_executor ()->actor_executor ("player:early")->queue ();
         EXPECT_EQ (!during_confirmation, gate == next_queue);
-        EXPECT_TRUE (gate->execution_ready_at ());
         scheduler->run_all ();
         advance (5s);
         lease_access::communication_failure (runtime);
@@ -607,15 +700,16 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
                 .result ()
                 .value ();
             ASSERT_TRUE (gate);
-            // The Actor runs in the queue of its new Spot, as an object from before the outage.
-            EXPECT_EQ (serial_execution_queue_t::execution_status_t::allowed,
+            // The Actor runs in the queue of its new Spot. The Join dropped the confirmation, so
+            // the outage continues until the next renewal confirms the Actor.
+            EXPECT_EQ (next_queue, gate);
+            EXPECT_EQ (loss == -26 ? serial_execution_queue_t::execution_status_t::allowed
+                                   : serial_execution_queue_t::execution_status_t::stopped,
                        gate->execution_status ());
-            ASSERT_TRUE (gate->execution_ready_since ());
-            EXPECT_LT (*gate->execution_ready_since (), episode->observed_at);
             provider.authority_release.complete (result_t<void>::success ());
             memory.authority_release.complete (result_t<void>::success ());
             ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
-            EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
+            EXPECT_EQ (episode, lease_access::snapshot (runtime)->outage);
             advance (1s);
         }
         if (loss == -25) {
@@ -632,6 +726,8 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         EXPECT_EQ (loss != -25 ? serial_execution_queue_t::execution_status_t::allowed
                                : serial_execution_queue_t::execution_status_t::ownership_lost,
                    gate->execution_status ());
+        ASSERT_TRUE (lease_access::recovery_terminal (runtime, episode, auto_connect_wait));
+        EXPECT_FALSE (lease_access::snapshot (runtime)->outage);
         gate->cancel_pending ();
         context->ensure_spot_serial_executor ()->close ();
         next->ensure_spot_serial_executor ()->close ();
@@ -950,8 +1046,7 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
             native->objects ().bind_execution_gate (object, {}).result ().value ();
             second_owner->bind_execution_gate (object, late).result ().value ();
             second_owner
-              ->confirm_location_ready (object, ready_snapshots.at ("late"),
-                                        late->ready_confirmation (), clock_now.load ())
+              ->confirm_location_ready (object, ready_snapshots.at ("late"), clock_now.load ())
               .result ()
               .value ();
         }
@@ -1422,10 +1517,10 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         for (const auto &queue : {late, spot, fresh})
             EXPECT_EQ (loss != -12, bool (submit (queue)));
         scheduler->run_all ();
-        const auto late_ready = late->execution_ready_at ();
-        EXPECT_TRUE (late_ready);
-        if (late_ready)
-            EXPECT_GE (*late_ready, episode->observed_at);
+        const auto late_confirmed = late->execution_confirmed_at ();
+        EXPECT_TRUE (late_confirmed);
+        if (late_confirmed)
+            EXPECT_GE (*late_confirmed, episode->observed_at.load ());
         if (loss == -12) {
             EXPECT_EQ (0, late_calls);
             EXPECT_EQ (0, spot_calls);
@@ -1792,8 +1887,10 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
     auto replay_confirmation = native->prepare_store_ready (*early_ref).result ().value ();
     ASSERT_TRUE (replay_confirmation);
     replay_confirmation (std::nullopt).result ().value ();
-    early->invalidate_execution_ready ();
+    // Neither a transition nor a later write gives the discarded object a new Ready time.
+    early->begin_execution_transition (serial_execution_queue_t::execution_lane_t::node);
     early->confirm_execution_ready (clock_now.load ());
+    (void) early->end_execution_transition (serial_execution_queue_t::execution_lane_t::node);
     ASSERT_TRUE (early->try_post ("recovered-new-claim", [&] { ++early_calls; }));
     scheduler->run_all ();
     EXPECT_EQ (1, early_calls);

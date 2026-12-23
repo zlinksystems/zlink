@@ -126,7 +126,7 @@ TEST_P (StoreOutageRetention, NormalTurnsAndIneligibleObjectsDoNotReadExecutionC
             scheduler.run_all ();
             EXPECT_EQ (0, reads);
             EXPECT_EQ (3, calls);
-            spot->invalidate_execution_ready ();
+            spot->begin_execution_transition (serial_execution_queue_t::execution_lane_t::node);
             lease_access::communication_failure (runtime);
             move_to (*lease_access::snapshot (runtime)->admission_deadline + 1ms);
             EXPECT_FALSE (spot->execution_allowed ());
@@ -286,7 +286,7 @@ TEST_P (StoreOutageRetention, SecondOutageUsesNewSuccessfulLease)
         lease_access::communication_failure (runtime);
         const auto current = lease_access::snapshot (runtime)->outage;
         ASSERT_NE (old, current);
-        EXPECT_EQ (clock_now.load (), current->observed_at);
+        EXPECT_EQ (clock_now.load (), current->observed_at.load ());
         EXPECT_EQ (retained ? success->started_at + options.owner_lease_ttl
                                 + 2 * options.owner_lease_fencing_margin
                             : success->admission_deadline,
@@ -356,7 +356,7 @@ TEST_P (StoreOutageRetention, PausedAdmissionRejectsNewOperationAndTimerTick)
                       .on_execution_discard (
                         [] (auto) {}, {},
                         [&] (location_runtime_t::execution_recovery_t, monotonic_time) {
-                            queue->set_execution_operation (recovered.task ());
+                            (void) queue->set_execution_operation (recovered.task (), 0);
                             return recovery_pass.task ();
                         })
                       .result ()
@@ -710,7 +710,7 @@ TEST_P (StoreOutageRetention, RetiredEpisodeFencesUntilCleanupAndNewDeadlineStil
     scheduler.run_all ();
     EXPECT_EQ (serial_execution_queue_t::execution_status_t::allowed, current->execution_status ());
     task_completion_source_t<serial_execution_queue_t::execution_operation_t> verification;
-    current->set_execution_operation (verification.task ());
+    (void) current->set_execution_operation (verification.task (), 0);
     // Only an outage whose admission deadline passed closes an unconfirmed object.
     EXPECT_EQ (serial_execution_queue_t::execution_status_t::allowed, current->execution_status ());
     EXPECT_EQ (serial_execution_queue_t::execution_status_t::ownership_lost,
@@ -1071,7 +1071,6 @@ TEST_P (LocationOutageRetentionRequests, RecoveryDuringActorDestroyLetsTheDestro
     const auto destroying = manager.destroy (*actor_ref);
     ASSERT_TRUE (observe ([&] { return actor_state ("leaving") == actor_state_t::closing; }));
     owner_store->release ();
-    ASSERT_TRUE (observe ([&] { return !lease_access::snapshot (*location)->outage; }));
     entry_gate->release.complete (result_t<void>::success ());
 
     EXPECT_EQ ("accepted", outcome (running.result ()));
@@ -1081,6 +1080,11 @@ TEST_P (LocationOutageRetentionRequests, RecoveryDuringActorDestroyLetsTheDestro
     EXPECT_TRUE (destroyed->value ());
     EXPECT_FALSE (actor_state ("leaving"));
     EXPECT_TRUE (observe ([&] { return released == 1u; }));
+    // The outage waited for the Actor, which has ended.
+    EXPECT_TRUE (observe ([&] {
+        renew ();
+        return !lease_access::snapshot (*location)->outage;
+    }));
 }
 
 TEST_P (LocationOutageRetentionRequests, OutageEndingDuringAFailedActorDestroyStillDiscardsTheActor)
@@ -1115,6 +1119,81 @@ TEST_P (LocationOutageRetentionRequests, OutageEndingDuringAFailedActorDestroySt
       << "the discarded Actor must release its record";
     EXPECT_TRUE (observe ([&] { return released == 1u; }));
     ASSERT_NO_FATAL_FAILURE (create_actor ("leaving"));
+}
+
+TEST_P (LocationOutageRetentionRequests, FailedActorDestroyAfterADiscardedOutageDiscardsTheActor)
+{
+    ASSERT_NO_FATAL_FAILURE (create_actor ("leaving"));
+    auto services = owner.app.advanced ().services ().build_provider ();
+    auto &manager = services.get_required<actor_manager_t> ();
+    const auto actor_ref = manager.find (actor_id_t ("leaving")).result ().value ();
+    ASSERT_TRUE (actor_ref);
+    ASSERT_EQ ("accepted", actor (owner, "leaving"));
+    owner_store->hold_failing_write (authority_store_key ("actor", "leaving"));
+    const auto destroying = manager.destroy (*actor_ref);
+    ASSERT_TRUE (owner_store->wait_failing_write ());
+
+    // T passes while the Closing write has no result. Renewals of the same token then end the
+    // outage, and the write fails after that.
+    owner_store->failing = true;
+    renew ();
+    ASSERT_TRUE (lease_access::snapshot (*location)->outage);
+    lease_access::lane (*location).run_sync (
+      [&] { lease_access::snapshot (*location)->outage->discard (); });
+    owner_store->failing = false;
+    for (int renewal = 0; renewal != 2; ++renewal) {
+        renew ();
+        ASSERT_FALSE (lease_access::snapshot (*location)->outage);
+    }
+    owner_store->failing = true;
+    owner_store->fail_write ();
+    const auto destroyed = destroying.result_for (wait_budget);
+    ASSERT_TRUE (destroyed);
+    EXPECT_FALSE (*destroyed);
+
+    owner_store->failing = false;
+    ASSERT_TRUE (observe ([&] {
+        renew ();
+        return !actor_state ("leaving");
+    }))
+      << "the discarded Actor must release its record";
+    EXPECT_TRUE (observe ([&] { return released == 1u; }));
+    ASSERT_NO_FATAL_FAILURE (create_actor ("leaving"));
+    EXPECT_EQ ("accepted", actor (owner, "leaving"));
+}
+
+TEST_P (LocationOutageRetentionRequests, ActorLostInRecoveryReleasesItsRecordAndInstance)
+{
+    ASSERT_NO_FATAL_FAILURE (create_actor ("taken"));
+    ASSERT_EQ ("accepted", actor (owner, "taken"));
+    owner_store->failing = true;
+    renew ();
+    owner_store->failing = false;
+    ASSERT_TRUE (lease_access::snapshot (*location)->outage);
+
+    // Another writer changes the record. It still names this host and its valid token.
+    runtime::provider_location_repository_t repository (*records);
+    const auto key = runtime::actor_authority_key ("taken");
+    const auto before =
+      std::get<authority_snapshot_t> (repository.read_authority_core (key).result ().value ());
+    auto changed = runtime::decode_direct_actor_authority_payload (before.payload).value ();
+    changed.state = actor_state_t::closing;
+    ASSERT_TRUE (std::holds_alternative<authority_stored_t> (
+      repository
+        .compare_exchange_authority_core (
+          key, before.store_version,
+          authority_put_t{runtime::encode_actor_authority_payload (changed)})
+        .result ()
+        .value ()));
+
+    ASSERT_TRUE (observe ([&] {
+        renew ();
+        return !actor_state ("taken");
+    }))
+      << "a lost Actor must not leave a record that names this host";
+    EXPECT_TRUE (observe ([&] { return released == 1u; }));
+    ASSERT_NO_FATAL_FAILURE (create_actor ("taken"));
+    EXPECT_EQ ("accepted", actor (caller, "taken"));
 }
 
 TEST_F (LocationOutageRetention, OnlyObjectsAwaitingRecoveryConfirmationRefuseNewRequests)
@@ -1165,9 +1244,7 @@ TEST_F (LocationOutageRetention, OnlyObjectsAwaitingRecoveryConfirmationRefuseNe
     ASSERT_TRUE (observe ([&] { return !lease_access::snapshot (*location)->outage; }));
     EXPECT_EQ ("accepted", actor (caller, "held"));
     EXPECT_EQ ("accepted", spot (caller, "held-room"));
-    // The confirmed mismatch permanently ends only its object's execution.
-    EXPECT_EQ (serial_execution_queue_t::execution_status_t::ownership_lost,
-               spot_status ("lost-room"));
+    // The confirmed mismatch permanently ends only its object, which the host then removes.
     EXPECT_EQ (serial_execution_queue_t::execution_status_t::allowed, spot_status ("held-room"));
     EXPECT_EQ ("NotFound", spot (caller, "lost-room"));
 }

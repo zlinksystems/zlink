@@ -153,7 +153,7 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
     for (const auto &excluded : {closing_spot, relocating_spot}) {
         auto queue = excluded->ensure_spot_serial_executor ()->spot_queue ();
         queue->confirm_execution_ready (clock_now.load ());
-        queue->invalidate_execution_ready ();
+        queue->begin_execution_transition (serial_execution_queue_t::execution_lane_t::node);
     }
     add_actor ("early-member", late_spot, true);
     add_actor ("other-member", late_spot, false);
@@ -165,9 +165,11 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
     add_actor ("independent", entry, true);
     add_actor ("creating", entry, false);
     add_actor ("closing", entry, true);
-    gates.at ("closing")->invalidate_execution_ready ();
+    gates.at ("closing")->begin_execution_transition (
+      serial_execution_queue_t::execution_lane_t::node);
     add_actor ("relocating", entry, true);
-    gates.at ("relocating")->invalidate_execution_ready ();
+    gates.at ("relocating")
+      ->begin_execution_transition (serial_execution_queue_t::execution_lane_t::node);
     node->destroying_actors.emplace (
       "player:relocating",
       std::make_shared<detail::spot_node_builder_state_t::actor_destroy_t> (1));
@@ -377,7 +379,7 @@ void StoreOutageRetention::discard_retained (bool shared, bool retained, bool re
             const auto second = lease_access::snapshot (runtime)->outage;
             EXPECT_NE (episode, second);
             if (second != episode) {
-                EXPECT_EQ (clock_now.load (), second->observed_at);
+                EXPECT_EQ (clock_now.load (), second->observed_at.load ());
                 move_to (*recovered->admission_deadline + (retained ? 1ms : -1ms));
                 detail::deadline_scheduler_test_access_t::advance_to (clock_now.load ());
                 int second_calls = 0;

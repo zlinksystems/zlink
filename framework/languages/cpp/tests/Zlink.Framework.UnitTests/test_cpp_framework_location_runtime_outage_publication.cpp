@@ -281,62 +281,57 @@ TEST_P (StoreOutageRetention, CachedBoundSpotRouteSpotWideRetention)
 
 // The Location runtime alone decides whether an unconfirmed object is closed. These queue tests
 // stand in for it with an outage whose admission deadline has passed.
-serial_execution_queue_t::execution_status_t
-closed_while_unconfirmed (const serial_execution_queue_t &queue)
+static serial_execution_queue_t::execution_admission_t
+closed_until_confirmed (const monotonic_time &confirm_before)
 {
-    return queue.execution_unconfirmed () ? serial_execution_queue_t::execution_status_t::stopped
-                                          : serial_execution_queue_t::execution_status_t::allowed;
+    return [&confirm_before] (const serial_execution_queue_t &queue) {
+        return queue.execution_confirmation_precedes (confirm_before)
+                 ? serial_execution_queue_t::execution_status_t::stopped
+                 : serial_execution_queue_t::execution_status_t::allowed;
+    };
 }
 
-TEST (ZLinkFrameworkLocationRuntime, LifecycleTransitionReplacesAndRestoresConfirmation)
+TEST (ZLinkFrameworkLocationRuntime, ReadyTimeCountsAgainAfterTheLastTransition)
 {
+    using lane_t = serial_execution_queue_t::execution_lane_t;
     using status_t = serial_execution_queue_t::execution_status_t;
     using operation_t = serial_execution_queue_t::execution_operation_t;
     test::manual_internal_scheduler_t scheduler;
     auto gate = std::make_shared<serial_execution_queue_t> (scheduler);
-    gate->set_execution_policy (closed_while_unconfirmed);
+    gate->set_execution_policy ([] { return true; });
     const auto at = monotonic_time{std::chrono::hours (1000000)};
     gate->confirm_execution_ready (at);
 
-    // A transition that changes nothing gives back the Ready time that it withdrew.
-    auto restore = gate->invalidate_execution_ready ();
+    gate->begin_execution_transition (lane_t::node);
+    gate->begin_execution_transition (lane_t::object);
     EXPECT_FALSE (gate->execution_ready_at ());
-    restore ();
+    EXPECT_TRUE (gate->end_execution_transition (lane_t::node));
+    EXPECT_FALSE (gate->end_execution_transition (lane_t::node));
+    EXPECT_FALSE (gate->execution_ready_at ()) << "the other lane still has a transition";
+    EXPECT_TRUE (gate->end_execution_transition (lane_t::object));
     EXPECT_EQ (at, gate->execution_ready_at ());
 
-    // It replaces a confirmation even while that confirmation closes the object.
+    // A transition drops the confirmation in flight, and refuses a new one.
     task_completion_source_t<operation_t> pending;
-    gate->set_execution_operation (pending.task ());
-    EXPECT_EQ (status_t::stopped, gate->execution_status ());
-    restore = gate->invalidate_execution_ready ();
-    EXPECT_EQ (status_t::allowed, gate->execution_status ());
+    ASSERT_TRUE (gate->set_execution_operation (pending.task (), 1));
+    EXPECT_TRUE (gate->pending_execution_operation (1));
+    EXPECT_FALSE (gate->pending_execution_operation (2));
+    gate->begin_execution_transition (lane_t::object);
+    EXPECT_FALSE (gate->set_execution_operation (pending.task (), 1));
     pending.complete (result_t<operation_t>::success ({status_t::ownership_lost, at + 1s}));
+    scheduler.run_all ();
+    gate->end_execution_transition (lane_t::object);
     EXPECT_EQ (status_t::allowed, gate->execution_status ());
+    EXPECT_TRUE (gate->execution_confirmation_precedes (at + 1s));
 
-    // The withdrawn confirmation is gone, so the object still needs one.
-    restore ();
-    EXPECT_TRUE (gate->execution_unconfirmed ());
-    EXPECT_EQ (status_t::stopped, gate->execution_status ());
-
-    // A newer transition owns the proof.
-    restore = gate->invalidate_execution_ready ();
-    gate->invalidate_execution_ready ();
-    restore ();
-    EXPECT_FALSE (gate->execution_ready_at ());
-
-    // A confirmation by the transition itself keeps the time when the object became Ready. It also
-    // settles the recovery confirmation that the transition replaced.
+    // A later write of the same object keeps its time. A new object starts with its own.
     gate->confirm_execution_ready (at + 2s);
-    EXPECT_EQ (at, gate->execution_ready_since ());
     EXPECT_EQ (at, gate->execution_ready_at ());
-    EXPECT_EQ (at, gate->confirmed_execution_ready_at ());
-
-    // A new object starts with its own time.
-    gate->invalidate_execution_ready ();
-    gate->forget_execution_ready ();
+    gate->forget_execution_ready (lane_t::object);
+    EXPECT_FALSE (gate->execution_ready_at ());
     gate->confirm_execution_ready (at + 3s);
-    EXPECT_EQ (at + 3s, gate->execution_ready_since ());
     EXPECT_EQ (at + 3s, gate->execution_ready_at ());
+    EXPECT_EQ (at + 3s, gate->execution_confirmed_at ());
     gate->cancel_pending ();
     scheduler.run_all ();
 }
@@ -350,7 +345,8 @@ TEST (ZLinkFrameworkLocationRuntime, ParentRecoveryNotifiesChildOnceForThousandE
           serial_execution_queue_t::error_handler_t{},
           shared ? serial_lane_policy_t::spot_wide () : serial_lane_policy_t::per_actor_spot ());
         auto child = std::make_shared<serial_execution_queue_t> (scheduler);
-        parent->set_execution_policy (closed_while_unconfirmed);
+        auto confirm_before = monotonic_time::min ();
+        parent->set_execution_policy (closed_until_confirmed (confirm_before));
         child->set_execution_policy ([] { return true; });
         child->attach_spot_gate (parent);
         const auto at = monotonic_time{std::chrono::hours (1000000)};
@@ -361,7 +357,8 @@ TEST (ZLinkFrameworkLocationRuntime, ParentRecoveryNotifiesChildOnceForThousandE
         unsigned calls = 0;
         for (unsigned i = 0; i != 1000; ++i)
             ASSERT_TRUE (child->try_post ("retained", [&] { ++calls; }));
-        parent->set_execution_operation (pending.task ());
+        confirm_before = at + 1s;
+        (void) parent->set_execution_operation (pending.task (), 0);
         EXPECT_FALSE (child->try_post ("new-while-paused", [] {}));
         scheduler.run_all ();
         EXPECT_EQ (0u, calls);
@@ -390,15 +387,17 @@ TEST (ZLinkFrameworkLocationRuntime, RecoveryOperationPublishesAllowedLostAndRea
     for (auto terminal : {status_t::allowed, status_t::ownership_lost, status_t::stopped}) {
         test::manual_internal_scheduler_t scheduler;
         auto gate = std::make_shared<serial_execution_queue_t> (scheduler);
-        gate->set_execution_policy (closed_while_unconfirmed);
+        auto confirm_before = monotonic_time::min ();
+        gate->set_execution_policy (closed_until_confirmed (confirm_before));
         const auto at = monotonic_time{std::chrono::hours (1000000)};
         gate->confirm_execution_ready (at);
         scheduler.run_all ();
         EXPECT_EQ (status_t::allowed, gate->execution_status ());
         task_completion_source_t<operation_t> superseded;
-        gate->set_execution_operation (superseded.task ());
+        confirm_before = at + 1s;
+        (void) gate->set_execution_operation (superseded.task (), 0);
         task_completion_source_t<operation_t> pending;
-        gate->set_execution_operation (pending.task ());
+        (void) gate->set_execution_operation (pending.task (), 0);
         superseded.complete (result_t<operation_t>::success ({status_t::allowed, at + 3s}));
         EXPECT_EQ (status_t::stopped, gate->execution_status ());
         EXPECT_FALSE (gate->execution_allowed ());
@@ -433,14 +432,14 @@ TEST (ZLinkFrameworkLocationRuntime, LocationRecoveryCannotRestoreInvalidatedRea
     const auto at = monotonic_time{std::chrono::hours (1000000)};
     gate->confirm_execution_ready (at);
     task_completion_source_t<serial_execution_queue_t::execution_operation_t> pending;
-    gate->set_execution_operation (pending.task ());
-    gate->invalidate_execution_ready ();
+    (void) gate->set_execution_operation (pending.task (), 0);
+    gate->forget_execution_ready (serial_execution_queue_t::execution_lane_t::object);
     pending.complete (result_t<serial_execution_queue_t::execution_operation_t>::success (
       {serial_execution_queue_t::execution_status_t::allowed, at + 1s}));
     scheduler.run_all ();
     EXPECT_FALSE (gate->execution_ready_at ());
     task_completion_source_t<serial_execution_queue_t::execution_operation_t> stale;
-    gate->set_execution_operation (stale.task ());
+    EXPECT_FALSE (gate->set_execution_operation (stale.task (), 0));
     stale.complete (result_t<serial_execution_queue_t::execution_operation_t>::success (
       {serial_execution_queue_t::execution_status_t::allowed, at + 2s}));
     scheduler.run_all ();
@@ -476,9 +475,7 @@ TEST (ZLinkFrameworkLocationRuntime, PreservedRegistryDoesNotParticipateInNormal
         authority_snapshot_t snapshot;
         snapshot.store_version = "confirmed-" + std::to_string (i);
         snapshot.object_generation = snapshot.authority_owner_generation = 1;
-        objects.confirm_location_ready (object, snapshot, gate->ready_confirmation (), at)
-          .result ()
-          .value ();
+        objects.confirm_location_ready (object, snapshot, at).result ().value ();
         gates.push_back (std::move (gate));
     }
     unsigned enumerations = 0, validations = 0;

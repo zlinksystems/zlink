@@ -1308,9 +1308,8 @@ void spot_context_state_t::detach_application_instance (
     auto lifetime_guard = shared_from_this ();
     state_sync ([this, close_reason] {
         admission_sealed = true;
-        if (serial_queue)
-            serial_queue->invalidate_execution_ready ();
         closed = close_reason;
+        track_execution_transition_core ();
     });
 
     auto owner = state_lane_owner ();
@@ -1512,10 +1511,9 @@ std::uint64_t spot_context_state_t::reserve_close_core (spot_node_builder_state_
     }
     if (next_close_reservation == 0)
         next_close_reservation = 1;
-    if (serial_queue)
-        restore_ready = serial_queue->invalidate_execution_ready ();
     close_reservation = token;
     close_reservation_kind = kind;
+    track_execution_transition_core ();
     const auto found = owner.spot_contexts_by_id.find (std::string (spot_id));
     close_registered_context =
       found == owner.spot_contexts_by_id.end () ? nullptr : std::addressof (found->second);
@@ -1529,30 +1527,33 @@ void spot_context_state_t::clear_close_reservation_core (std::uint64_t token) no
     close_reservation = 0;
     close_reservation_kind = close_reservation_kind_t::none;
     close_registered_context = nullptr;
-    settle_location_ready_core ();
+    // The next incarnation of a closed Spot can already run in the same queue.
+    if (!closed)
+        track_execution_transition_core ();
 }
 
-void spot_context_state_t::settle_location_ready_core () noexcept
+void spot_context_state_t::track_execution_transition_core () noexcept
 {
-    auto restore = std::exchange (restore_ready, {});
-    if (!restore || closed)
+    using lane_t = runtime::serial_execution_queue_t::execution_lane_t;
+    if (!serial_queue)
         return;
     try {
-        const auto native = node ? node->native_node.lock () : nullptr;
-        if (!native) {
-            restore ();
+        if (in_execution_transition_core ()) {
+            serial_queue->begin_execution_transition (lane_t::node);
             return;
         }
-        native->objects ().settle_location_ready (
+        const auto native = node ? node->native_node.lock () : nullptr;
+        if (!serial_queue->end_execution_transition (lane_t::node) || !native)
+            return;
+        native->objects ().settle_execution (
           {is_instance_spot () ? runtime::stateful::object_kind_t::instance_spot
                                : runtime::stateful::object_kind_t::user_spot,
            std::string (spot_id), object_generation, authority_owner_generation, mesh_name,
-           std::string (node_rid.value ())},
-          std::move (restore));
+           std::string (node_rid.value ())});
     }
     catch (...) {
-        // Without the proof the Spot is not retained in a later outage.
-        report_spot_close_diagnostic (node, std::string (spot_id), "location_ready_not_restored",
+        // The Spot is steady, but nothing has checked whether its ownership ended meanwhile.
+        report_spot_close_diagnostic (node, std::string (spot_id), "location_execution_not_settled",
                                       std::current_exception ());
     }
 }

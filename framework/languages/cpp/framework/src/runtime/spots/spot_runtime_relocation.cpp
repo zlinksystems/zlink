@@ -714,8 +714,7 @@ spot_node_runtime_t::current_actor_ref (const actor_ref_t &actor_ref) const
     });
 }
 
-task_t<runtime::serial_execution_queue_t::ready_confirmation_t>
-spot_node_runtime_t::prepare_store_ready (runtime::stateful::object_ref_t object)
+task_t<bool> spot_node_runtime_t::prepare_store_ready (runtime::stateful::object_ref_t object)
 {
     const auto state = _state;
     auto target = co_await state->lane.run_task ([state, &object] {
@@ -723,24 +722,22 @@ spot_node_runtime_t::prepare_store_ready (runtime::stateful::object_ref_t object
                                state->native_node.lock ());
     });
     if (!target.first)
-        co_return runtime::serial_execution_queue_t::ready_confirmation_t{};
+        co_return false;
     if (target.second)
         co_await target.second->objects ().bind_execution_gate (object, target.first);
-    co_return target.first->ready_confirmation ();
+    co_return true;
 }
 
 task_t<void>
 spot_node_runtime_t::move_actor_execution (actor_ref_t actor,
                                            std::shared_ptr<spot_context_state_t> source,
-                                           std::shared_ptr<spot_context_state_t> target,
-                                           bool location_confirmed)
+                                           std::shared_ptr<spot_context_state_t> target)
 {
     struct move_t
     {
         std::shared_ptr<runtime::host::mesh_node_t> native;
         std::shared_ptr<runtime::serial_execution_queue_t> source;
         std::shared_ptr<runtime::serial_execution_queue_t> target;
-        std::optional<std::chrono::steady_clock::time_point> confirmed_at;
     };
     const auto state = _state;
     auto move = co_await state->lane.run_task ([&] {
@@ -755,9 +752,6 @@ spot_node_runtime_t::move_actor_execution (actor_ref_t actor,
         result.native = state->native_node.lock ();
         result.source = current->queue ();
         result.target = next->actor_executor (key)->queue ();
-        if (location_confirmed)
-            result.confirmed_at =
-              state->location_lifecycle->execution_runtime ().execution_clock () ();
         return result;
     });
     if (!move.native || move.source == move.target)
@@ -765,7 +759,7 @@ spot_node_runtime_t::move_actor_execution (actor_ref_t actor,
     co_await move.native->objects ().move_execution_gate (
       {runtime::stateful::object_kind_t::actor, std::string (actor.actor_id ().value ()),
        actor.object_generation (), 0, target->mesh_name, std::string (target->node_rid.value ())},
-      std::move (move.source), std::move (move.target), move.confirmed_at);
+      std::move (move.source), std::move (move.target));
 }
 
 std::shared_ptr<runtime::serial_execution_queue_t>
@@ -799,14 +793,13 @@ spot_node_runtime_t::execution_queue_on_lane (const runtime::stateful::object_re
         return {};
     if (spot->mesh_name != object.mesh_name || spot->node_rid.value () != object.node_id)
         return {};
-    // A delayed CAS confirmation must still name the current steady incarnation.
-    if (spot->closed || spot->close_reservation != 0 || spot->relocation_boundary_active)
+    // A Spot or Actor in transition keeps its queue; the queue itself knows about the transition.
+    if (spot->closed)
         return {};
     if (actor) {
         const auto fence = _state->actor_authority_fences.find (key);
-        if ((fence != _state->actor_authority_fences.end ()
-             && fence->second.authority_owner_generation != object.authority_owner_generation)
-            || _state->destroying_actors.contains (key))
+        if (fence != _state->actor_authority_fences.end ()
+            && fence->second.authority_owner_generation != object.authority_owner_generation)
             return {};
     }
     const auto executor = spot->ensure_spot_serial_executor ();

@@ -253,6 +253,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
             .run ([this, state] {
                 ready_gate_t result;
                 state->relocation_boundary_active = false;
+                state->track_execution_transition_core ();
                 if (_state->location_lifecycle) {
                     const runtime::stateful::object_ref_t object{
                       state->is_instance_spot () ? runtime::stateful::object_kind_t::instance_spot
@@ -275,10 +276,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
             const auto &[target, snapshot] = record->second;
             auto &objects = gate.native->objects ();
             objects.bind_execution_gate (target, gate.queue).result ().value ();
-            objects
-              .confirm_location_ready (target, snapshot, gate.queue->ready_confirmation (), gate.at)
-              .result ()
-              .value ();
+            objects.confirm_location_ready (target, snapshot, gate.at).result ().value ();
         }
         // A Spot without an object record still becomes Ready; a confirmed one stays as it is.
         if (gate.queue)

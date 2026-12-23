@@ -324,7 +324,6 @@ task_t<result_t<bool>> spot_node_runtime_t::destroy_actor (actor_ref_t actor,
         std::shared_ptr<spot_serial_executor_t> executor;
         spot_serial_executor_t::actor_executor_ptr_t mailbox;
         spot_node_builder_state_t::actor_close_authority_t close_authority;
-        std::function<void ()> restore_ready;
         bool self_turn = false;
     };
     const auto blocked = co_await state->actor_transfer_coordinator->blocks_dispatch_async (key);
@@ -344,7 +343,7 @@ task_t<result_t<bool>> spot_node_runtime_t::destroy_actor (actor_ref_t actor,
                                && !turn->is_after_active_phase ();
         if (pending != state->destroying_actors.end ()
             && pending->second->generation == actor.object_generation ())
-            return result_t<selection_t>::success ({pending->second, {}, {}, {}, {}, self_turn});
+            return result_t<selection_t>::success ({pending->second, {}, {}, {}, self_turn});
         const auto local = spot_node_runtime_t (state).validate_local_actor_release_on_lane (actor);
         if (!local)
             return detail::propagate_failure<selection_t> (local, "Actor destroy was rejected");
@@ -360,11 +359,12 @@ task_t<result_t<bool>> spot_node_runtime_t::destroy_actor (actor_ref_t actor,
         auto target_mailbox = mailbox ? mailbox : executor->actor_executor (key);
         auto operation = std::make_shared<operation_t> (actor.object_generation ());
         state->destroying_actors.insert_or_assign (key, operation);
-        // The Closing record is this host's own write, so recovery must not judge the Actor by it.
-        auto restore_ready = target_mailbox->queue ()->invalidate_execution_ready ();
-        return result_t<selection_t>::success (
-          {std::move (operation), std::move (executor), std::move (target_mailbox),
-           state->close_actor_authority, std::move (restore_ready), self_turn});
+        // Recovery must not judge the Actor by the Closing record that this host writes next.
+        target_mailbox->queue ()->begin_execution_transition (
+          runtime::serial_execution_queue_t::execution_lane_t::node);
+        return result_t<selection_t>::success ({std::move (operation), std::move (executor),
+                                                std::move (target_mailbox),
+                                                state->close_actor_authority, self_turn});
     });
     if (!selected)
         co_return detail::propagate_failure<bool> (selected, "Actor destroy was rejected");
@@ -380,19 +380,18 @@ task_t<result_t<bool>> spot_node_runtime_t::destroy_actor (actor_ref_t actor,
         if (!closed) {
             const auto native = co_await state->lane.run_task ([&] {
                 erase_actor_destroy_unlocked (*state, key, operation);
+                (void) selection.mailbox->queue ()->end_execution_transition (
+                  runtime::serial_execution_queue_t::execution_lane_t::node);
                 return state->native_node.lock ();
             });
             if (native)
-                co_await native->objects ().settle_location_ready (
+                co_await native->objects ().settle_execution (
                   runtime::stateful::object_ref_t{runtime::stateful::object_kind_t::actor,
                                                   std::string (actor.actor_id ().value ()),
                                                   actor.object_generation (),
                                                   0,
                                                   {},
-                                                  {}},
-                  selection.restore_ready);
-            else
-                selection.restore_ready ();
+                                                  {}});
             const auto failure =
               detail::propagate_failure<bool> (closed, "Actor Closing CAS failed");
             operation->accepted.complete (failure);
@@ -746,9 +745,8 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
                 return node->update_actor_registry_ref;
             })
             .get ();
-        // This Leave has not confirmed the Location record, so it only carries the proof over.
         co_await detail::spot_node_runtime_t (node).move_actor_execution (
-          location_plan.committed, plan.source_state, plan.entry_state, false);
+          location_plan.committed, plan.source_state, plan.entry_state);
         actor_context._state->sync ([&] { *actor_context._actor_ref = location_plan.committed; });
         if (update_actor_ref)
             update_actor_ref (actor, location_plan.committed);

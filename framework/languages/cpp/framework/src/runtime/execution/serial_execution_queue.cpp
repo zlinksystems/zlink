@@ -1224,65 +1224,75 @@ bool serial_execution_queue_t::fence_execution ()
     return true;
 }
 
-void serial_execution_queue_t::set_execution_operation (task_t<execution_operation_t> operation)
+std::optional<task_t<serial_execution_queue_t::execution_operation_t>>
+serial_execution_queue_t::set_execution_operation (task_t<execution_operation_t> operation,
+                                                   std::int64_t lease_generation)
 {
     auto *policy = _execution_policy.load (std::memory_order_acquire);
     if (!policy)
-        return;
-    auto pending = std::make_shared<task_t<execution_operation_t>> (std::move (operation));
+        return std::nullopt;
+    auto current = std::make_shared<execution_policy_t::operation_t> ();
+    current->lease_generation = lease_generation;
+    auto applied = current->applied.task ();
     {
         std::lock_guard lock (policy->ready_mutex);
-        if (policy->ready_at.load (std::memory_order_acquire)
-            == std::chrono::steady_clock::time_point::min ().time_since_epoch ().count ())
-            return;
-        policy->operation = pending;
-        policy->ready_at.store (execution_policy_t::verifying, std::memory_order_release);
+        if (!policy->steady_time (policy->ready_at))
+            return std::nullopt;
+        policy->operation = current;
     }
-    detail::observe_task_terminal (
-      *pending, [weak = weak_from_this (), policy, expected = std::weak_ptr{pending}] (
-                  const result_t<execution_operation_t> &result) {
-          if (auto queue = weak.lock ()) {
-              {
-                  std::lock_guard lock (policy->ready_mutex);
-                  const auto pending = expected.lock ();
-                  if (!pending || policy->operation != pending)
-                      return;
-                  const auto at =
-                    result && result.value ().first == execution_status_t::allowed
-                      ? result.value ().second.time_since_epoch ().count ()
-                    : result && result.value ().first == execution_status_t::ownership_lost
-                      ? execution_policy_t::lost
-                      : execution_policy_t::failed;
-                  if (result && result.value ().first == execution_status_t::allowed)
-                      policy->confirmed_ready_at.store (at, std::memory_order_release);
-                  policy->ready_at.store (at, std::memory_order_release);
-                  policy->operation.reset ();
-              }
-              std::vector<std::weak_ptr<serial_execution_queue_t>> children;
-              {
-                  std::lock_guard lock (queue->_mutex);
-                  children = queue->_execution_children;
-              }
-              queue->execution_operation_changed ();
-              for (const auto &weak_child : children)
-                  if (auto child = weak_child.lock ())
-                      child->execution_operation_changed ();
-          }
-      });
+    detail::observe_task_terminal (operation, [weak = weak_from_this (), policy, current] (
+                                                const result_t<execution_operation_t> &result) {
+        if (auto queue = weak.lock ()) {
+            const auto status = result ? result.value ().first : execution_status_t::stopped;
+            bool owned = false;
+            {
+                std::lock_guard lock (policy->ready_mutex);
+                // A transition or a later owner lease dropped this confirmation. The object
+                // keeps its earlier time, so the outage waits for another confirmation.
+                owned = policy->operation == current;
+                if (owned && status == execution_status_t::allowed)
+                    policy->confirmed_at.store (result.value ().second.time_since_epoch ().count (),
+                                                std::memory_order_release);
+            }
+            if (owned) {
+                // The confirmation is over only when its result decides new work.
+                if (status == execution_status_t::ownership_lost)
+                    queue->cancel_pending (status);
+                {
+                    std::lock_guard lock (policy->ready_mutex);
+                    if (policy->operation == current)
+                        policy->operation.reset ();
+                }
+                std::vector<std::weak_ptr<serial_execution_queue_t>> children;
+                {
+                    std::lock_guard lock (queue->_mutex);
+                    children = queue->_execution_children;
+                }
+                queue->execution_operation_changed ();
+                for (const auto &weak_child : children)
+                    if (auto child = weak_child.lock ())
+                        child->execution_operation_changed ();
+            }
+        }
+        current->applied.complete (result);
+    });
+    return applied;
 }
 
 std::optional<task_t<serial_execution_queue_t::execution_operation_t>>
-serial_execution_queue_t::pending_execution_operation () const
+serial_execution_queue_t::pending_execution_operation (
+  std::optional<std::int64_t> lease_generation) const
 {
     auto *policy = _execution_policy.load (std::memory_order_acquire);
     if (!policy)
         return std::nullopt;
     std::lock_guard lock (policy->ready_mutex);
-    return policy->operation
-             ? std::make_optional (detail::project_task_terminal<execution_operation_t> (
-                 *policy->operation,
-                 [] (const result_t<execution_operation_t> &result) { return result; }))
-             : std::nullopt;
+    if (!policy->operation
+        || (lease_generation && policy->operation->lease_generation != *lease_generation))
+        return std::nullopt;
+    auto applied = policy->operation->applied.task ();
+    return detail::project_task_terminal<execution_operation_t> (
+      applied, [] (const result_t<execution_operation_t> &result) { return result; });
 }
 
 void serial_execution_queue_t::execution_operation_changed ()
@@ -1299,163 +1309,96 @@ void serial_execution_queue_t::execution_operation_changed ()
     });
 }
 
-serial_execution_queue_t::ready_confirmation_t serial_execution_queue_t::ready_confirmation () const
-{
-    auto *entry = _execution_policy.load (std::memory_order_acquire);
-    if (!entry)
-        return {};
-    auto policy = entry->shared_from_this ();
-    std::lock_guard lock (policy->ready_mutex);
-    return [policy = std::move (policy),
-            incarnation = entry->incarnation] (std::chrono::steady_clock::time_point at) {
-        std::lock_guard lock (policy->ready_mutex);
-        if (policy->incarnation != incarnation)
-            return;
-        if (policy->ready_at.load (std::memory_order_acquire) != execution_policy_t::unready)
-            return;
-        // §5.1 asks when the object became Ready. A transition of the same object, such as an Actor
-        // Join, does not make a new object, so its confirmation keeps the proof it withdrew.
-        const auto now = at.time_since_epoch ().count ();
-        auto proof = std::exchange (policy->withdrawn, std::nullopt)
-                       .value_or (execution_policy_t::ready_proof_t{now, now, now});
-        // This confirmation also settles the recovery confirmation that the transition replaced.
-        if (proof.ready_at == execution_policy_t::failed)
-            proof.ready_at = proof.since;
-        policy->ready_since.store (proof.since, std::memory_order_release);
-        policy->confirmed_ready_at.store (proof.confirmed_at, std::memory_order_release);
-        policy->ready_at.store (proof.ready_at, std::memory_order_release);
-    };
-}
-
 void serial_execution_queue_t::confirm_execution_ready (std::chrono::steady_clock::time_point at)
-{
-    if (auto confirm = ready_confirmation ())
-        confirm (at);
-}
-
-std::function<void ()> serial_execution_queue_t::invalidate_execution_ready ()
-{
-    auto *entry = _execution_policy.load (std::memory_order_acquire);
-    if (!entry)
-        return [] {};
-    // A closed host keeps the proof. An object closed for its own confirmation does not: its
-    // lifecycle transition replaces that confirmation.
-    const auto status = entry->admit (*this);
-    if (status == execution_status_t::ownership_lost
-        || (status == execution_status_t::stopped && !execution_unconfirmed ()))
-        return [] {};
-    // A late confirmation cannot publish Ready into a later incarnation. The
-    // writer mutex orders invalidation with confirmation without turn-path RMWs.
-    std::lock_guard lock (entry->ready_mutex);
-    entry->withdraw_locked ();
-    return entry->restore_locked ();
-}
-
-void serial_execution_queue_t::execution_policy_t::withdraw_locked ()
-{
-    if (const auto at = ready_at.load (std::memory_order_acquire); at != unready)
-        // The withdrawn confirmation cannot finish, so a later pass confirms the object.
-        withdrawn = ready_proof_t{at == verifying ? failed : at,
-                                  confirmed_ready_at.load (std::memory_order_acquire),
-                                  ready_since.load (std::memory_order_acquire)};
-    incarnation = std::make_shared<const unsigned char> (0);
-    operation.reset ();
-    ready_since.store (unready, std::memory_order_release);
-    confirmed_ready_at.store (unready, std::memory_order_release);
-    ready_at.store (unready, std::memory_order_release);
-}
-
-std::function<void ()> serial_execution_queue_t::execution_policy_t::restore_locked ()
-{
-    return [policy = shared_from_this (), expected = incarnation] {
-        std::lock_guard lock (policy->ready_mutex);
-        if (policy->incarnation != expected || !policy->withdrawn)
-            return;
-        const auto proof = *std::exchange (policy->withdrawn, std::nullopt);
-        policy->ready_since.store (proof.since, std::memory_order_release);
-        policy->confirmed_ready_at.store (proof.confirmed_at, std::memory_order_release);
-        policy->ready_at.store (proof.ready_at, std::memory_order_release);
-    };
-}
-
-std::function<void ()>
-serial_execution_queue_t::adopt_execution_ready (serial_execution_queue_t &source)
-{
-    auto *from = source._execution_policy.load (std::memory_order_acquire);
-    auto *to = _execution_policy.load (std::memory_order_acquire);
-    if (!from || !to || from == to)
-        return [] {};
-    if (source.execution_status () == execution_status_t::ownership_lost) {
-        cancel_pending (execution_status_t::ownership_lost);
-        return [] {};
-    }
-    std::optional<execution_policy_t::ready_proof_t> proof;
-    {
-        std::lock_guard lock (from->ready_mutex);
-        from->withdraw_locked ();
-        proof = std::exchange (from->withdrawn, std::nullopt);
-    }
-    std::lock_guard lock (to->ready_mutex);
-    to->withdraw_locked ();
-    to->withdrawn = proof;
-    return to->restore_locked ();
-}
-
-void serial_execution_queue_t::forget_execution_ready ()
 {
     auto *policy = _execution_policy.load (std::memory_order_acquire);
     if (!policy)
         return;
     std::lock_guard lock (policy->ready_mutex);
-    policy->withdraw_locked ();
-    policy->withdrawn.reset ();
+    // §5.1 asks when the object became Ready. A later write of the same object, such as an Actor
+    // Join, does not make a new object.
+    if (policy->ready_at.load (std::memory_order_acquire) != execution_policy_t::unready)
+        return;
+    policy->confirmed_at.store (at.time_since_epoch ().count (), std::memory_order_release);
+    policy->ready_at.store (at.time_since_epoch ().count (), std::memory_order_release);
 }
 
-std::optional<std::chrono::steady_clock::time_point>
-serial_execution_queue_t::execution_ready_since () const
+void serial_execution_queue_t::begin_execution_transition (execution_lane_t lane)
 {
-    const auto *policy = _execution_policy.load (std::memory_order_acquire);
+    auto *policy = _execution_policy.load (std::memory_order_acquire);
     if (!policy)
-        return std::nullopt;
-    const auto since = policy->ready_since.load (std::memory_order_acquire);
-    return since == execution_policy_t::unready
-             ? std::nullopt
-             : std::make_optional (
-                 std::chrono::steady_clock::time_point{std::chrono::steady_clock::duration{since}});
+        return;
+    std::lock_guard lock (policy->ready_mutex);
+    policy->transitions.fetch_or (static_cast<std::uint8_t> (lane), std::memory_order_acq_rel);
+    // The transition replaces the record that this confirmation reads.
+    policy->operation.reset ();
 }
 
-bool serial_execution_queue_t::execution_unconfirmed () const
+bool serial_execution_queue_t::end_execution_transition (execution_lane_t lane)
 {
-    const auto *policy = _execution_policy.load (std::memory_order_acquire);
+    auto *policy = _execution_policy.load (std::memory_order_acquire);
     if (!policy)
         return false;
-    const auto at = policy->ready_at.load (std::memory_order_acquire);
-    return at == execution_policy_t::verifying || at == execution_policy_t::failed;
+    const auto bit = static_cast<std::uint8_t> (lane);
+    std::lock_guard lock (policy->ready_mutex);
+    return (policy->transitions.fetch_and (static_cast<std::uint8_t> (~bit),
+                                           std::memory_order_acq_rel)
+            & bit)
+           != 0;
+}
+
+void serial_execution_queue_t::adopt_execution_ready (serial_execution_queue_t &source)
+{
+    auto *from = source._execution_policy.load (std::memory_order_acquire);
+    auto *to = _execution_policy.load (std::memory_order_acquire);
+    if (!from || !to || from == to)
+        return;
+    if (source.execution_status () == execution_status_t::ownership_lost) {
+        cancel_pending (execution_status_t::ownership_lost);
+        return;
+    }
+    std::scoped_lock lock (from->ready_mutex, to->ready_mutex);
+    to->forget_locked ();
+    to->confirmed_at.store (from->confirmed_at.load (std::memory_order_acquire),
+                            std::memory_order_release);
+    to->ready_at.store (from->ready_at.load (std::memory_order_acquire), std::memory_order_release);
+    from->forget_locked ();
+}
+
+void serial_execution_queue_t::forget_execution_ready (execution_lane_t lane)
+{
+    auto *policy = _execution_policy.load (std::memory_order_acquire);
+    if (!policy)
+        return;
+    std::lock_guard lock (policy->ready_mutex);
+    policy->forget_locked ();
+    policy->transitions.fetch_and (static_cast<std::uint8_t> (~static_cast<std::uint8_t> (lane)),
+                                   std::memory_order_acq_rel);
 }
 
 std::optional<std::chrono::steady_clock::time_point>
 serial_execution_queue_t::execution_ready_at () const
 {
     const auto *policy = _execution_policy.load (std::memory_order_acquire);
-    if (!policy)
-        return std::nullopt;
-    const auto at = std::chrono::steady_clock::time_point{
-      std::chrono::steady_clock::duration{policy->ready_at.load (std::memory_order_acquire)}};
-    return at == std::chrono::steady_clock::time_point::min () ? std::nullopt
-                                                               : std::make_optional (at);
+    return policy ? policy->steady_time (policy->ready_at) : std::nullopt;
 }
 
 std::optional<std::chrono::steady_clock::time_point>
-serial_execution_queue_t::confirmed_execution_ready_at () const
+serial_execution_queue_t::execution_confirmed_at () const
+{
+    const auto *policy = _execution_policy.load (std::memory_order_acquire);
+    return policy ? policy->steady_time (policy->confirmed_at) : std::nullopt;
+}
+
+bool serial_execution_queue_t::execution_confirmation_precedes (
+  std::chrono::steady_clock::time_point at) const
 {
     const auto *policy = _execution_policy.load (std::memory_order_acquire);
     if (!policy)
-        return std::nullopt;
-    const auto at = policy->confirmed_ready_at.load (std::memory_order_acquire);
-    return at == execution_policy_t::unready
-             ? std::nullopt
-             : std::make_optional (
-                 std::chrono::steady_clock::time_point{std::chrono::steady_clock::duration{at}});
+        return false;
+    const auto confirmed_at = policy->confirmed_at.load (std::memory_order_acquire);
+    return confirmed_at != execution_policy_t::unready
+           && confirmed_at < at.time_since_epoch ().count ();
 }
 
 serial_execution_queue_t::execution_status_t serial_execution_queue_t::execution_status () const
@@ -1464,7 +1407,7 @@ serial_execution_queue_t::execution_status_t serial_execution_queue_t::execution
     if (terminal != execution_status_t::allowed)
         return terminal;
     const auto *policy = _execution_policy.load (std::memory_order_acquire);
-    const auto local = policy ? policy->status (*this) : execution_status_t::allowed;
+    const auto local = policy ? policy->admit (*this) : execution_status_t::allowed;
     if (local == execution_status_t::ownership_lost)
         return local;
     if (_spot_gate) {
@@ -1487,7 +1430,8 @@ bool serial_execution_queue_t::execution_paused () const
 bool serial_execution_queue_t::execution_allowed () const
 {
     const auto *policy = _execution_policy.load (std::memory_order_acquire);
-    return !policy || policy->status (*this) == execution_status_t::allowed;
+    return _closed.load (std::memory_order_acquire) != execution_status_t::ownership_lost
+           && (!policy || policy->admit (*this) == execution_status_t::allowed);
 }
 
 void serial_execution_queue_t::attach_spot_gate (std::shared_ptr<serial_execution_queue_t> gate)

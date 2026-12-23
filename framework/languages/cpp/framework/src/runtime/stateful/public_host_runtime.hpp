@@ -684,11 +684,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     stateful::stateful_object_runtime_t &objects () noexcept;
     void configure_location_execution (
       std::function<std::chrono::steady_clock::time_point ()> clock,
-      std::function<task_t<runtime::serial_execution_queue_t::ready_confirmation_t> (
-        stateful::object_ref_t)> observer,
+      std::function<task_t<bool> (stateful::object_ref_t)> observer,
       std::function<result_t<location_owner_token_t> (const runtime::serial_execution_queue_t &)>
         bound_owner = {},
-      std::function<bool (const location_owner_token_t &)> owner_replaced = {},
+      stateful::stateful_object_runtime_t::execution_ended_t execution_ended = {},
       std::function<void ()> discard_lost = {});
     task_t<std::function<task_t<void> (std::optional<authority_snapshot_t>)>>
     prepare_store_ready (stateful::object_ref_t object);
@@ -1601,9 +1600,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     bool _started = false;
     bool _closing = false;
     std::function<std::chrono::steady_clock::time_point ()> _location_execution_clock;
-    std::function<task_t<runtime::serial_execution_queue_t::ready_confirmation_t> (
-      stateful::object_ref_t)>
-      _store_ready_observer;
+    // Binds the execution queue of the object, and returns whether this host has one.
+    std::function<task_t<bool> (stateful::object_ref_t)> _store_ready_observer;
 };
 
 zlink::submit_result_t reply (const reply_token_t &token,

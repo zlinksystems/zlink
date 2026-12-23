@@ -250,13 +250,11 @@ task_t<void> mesh_node_runtime_t::start (
           [weak = std::weak_ptr (spot_state)] (runtime::stateful::object_ref_t object) {
               const auto state = weak.lock ();
               if (!state)
-                  return task_t<runtime::serial_execution_queue_t::ready_confirmation_t> (
-                    result_t<runtime::serial_execution_queue_t::ready_confirmation_t>::success (
-                      {}));
+                  return task_t<bool> (result_t<bool>::success (false));
               return spot_node_runtime_t (state).prepare_store_ready (std::move (object));
           },
           spot_state->location_lifecycle->execution_runtime ().bound_execution_owner (),
-          spot_state->location_lifecycle->execution_runtime ().owner_replaced (),
+          spot_state->location_lifecycle->execution_runtime ().execution_ended (),
           [weak = std::weak_ptr (spot_state)] {
               if (const auto state = weak.lock ())
                   spot_node_runtime_t (state).discard_lost_executions ();

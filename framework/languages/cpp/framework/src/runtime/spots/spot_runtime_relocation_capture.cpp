@@ -328,9 +328,8 @@ spot_node_runtime_t::restore_spot_relocation_state (runtime::stateful::frozen_ob
             && materialized.context._state->relocation_coordination_mode
                  == spot_relocation_coordination_mode_t::application_signaled) {
             co_await state->lane.run_task ([state = materialized.context._state] {
-                if (state->serial_queue)
-                    state->serial_queue->invalidate_execution_ready ();
                 state->relocation_boundary_active = true;
+                state->track_execution_transition_core ();
                 state->relocation_ready.phase = relocation_ready_phase_t::target_pending;
             });
         }
