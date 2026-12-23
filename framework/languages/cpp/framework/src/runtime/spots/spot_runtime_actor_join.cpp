@@ -445,8 +445,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
             registration.configure_instance (actor_instance.get (), committed, nullptr);
         }
         auto leave = co_await commit_accepted_actor_join (
-          key, context, committed, registration.actor_type, actor_instance.get (),
-          admission_callbacks, true, request,
+          key, context, committed, registration.actor_type, actor_instance, admission_callbacks,
+          true, request,
           /* The operation id string only feeds the actor-transfer marker —
            * do not assemble it when the marker gate is off (spec 26 §4). */
           !actor_transfer_marker_enabled () || (operation_id_high == 0 && operation_id_low == 0)
@@ -587,8 +587,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_remote_actor_to_spot_erased
     bool authority_committed = false;
     try {
         auto leave = co_await commit_accepted_actor_join (
-          key, context, committed, registration.actor_type, actor_instance.get (),
-          admission_callbacks, false, request, key, authority_committed, deadline);
+          key, context, committed, registration.actor_type, actor_instance, admission_callbacks,
+          false, request, key, authority_committed, deadline);
         if (leave)
             leave ({});
     }
