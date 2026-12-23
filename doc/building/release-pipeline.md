@@ -62,6 +62,10 @@ so the order never inverts.
 3. Framework: update the target language VERSION and push `framework-<language>/vA.B.C`.
    `framework-release.yml` publishes only the selected C++, Node, or JVM packages; .NET uses
    `release-dotnet.yml`. The workflow waits until the pinned binding package is served by its registry.
+   A publishing run first checks with `git push --dry-run` that all eleven examples repositories (five
+   languages, six for game engines) are writable, and publishes nothing if any of them is not. To check
+   by hand, run `gh workflow run examples-mirror.yml -f check_only=true`. A dry run sends nothing, so it
+   does not show a push that a branch protection rule on an examples repository would refuse.
    For C++, the recipes are written on the release branch before the tag (#1941). Commit the version
    bump, run `scripts/dev/release-check.sh --write framework cpp A.B.C`, commit the changed recipes,
    and tag that commit. The command builds the commit's source archive with
@@ -126,6 +130,10 @@ curl -sI https://api.nuget.org/v3-flatcontainer/zlink/0.17.5/zlink.0.17.5.nupkg 
 curl -sI https://repo1.maven.org/maven2/systems/zlink/zlink/0.17.5/zlink-0.17.5.pom | head -1
 gh release view core/v0.17.5 --json assets -q '.assets[].name'
 ```
+
+A Framework release or a .NET release is finished only when its last job, `Judge the release result`
+(`release-result`), succeeds. That job checks that every job the selected language needs succeeded, and it
+treats a skipped job as a failure. The table of needed jobs is only in `scripts/ci/release-result.py`.
 
 After publishing the Framework, confirm that every language's templates build against the
 published packages and pass their e2e. Template checks before a publish use packages

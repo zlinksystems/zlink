@@ -66,6 +66,10 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
    검사 전에 `framework/languages/node`에서 `npm ci && node scripts/esbuild-bundle.mjs packages/stream-connector/src/index.ts --bundle --format=iife --global-name=ZlinkStreamConnectorBundle --platform=browser --target=es2019 --supported:bigint=true --outfile=packages/stream-connector/dist/browser/index.global.js`로 브라우저 IIFE 번들을 만든다.
    C++·Node·JVM은 `framework-release.yml`, .NET은 `release-dotnet.yml`이 해당 언어 패키지만
    배포한다. 워크플로우는 pin한 binding 패키지가 레지스트리에서 실제로 제공될 때까지 기다린다.
+   게시하는 실행은 먼저 예제 저장소 열하나(언어 다섯, 게임 엔진 쪽 여섯) 모두에 쓸 수 있는지
+   `git push --dry-run`으로 확인하고, 하나라도 안 되면 아무것도 게시하지 않는다. 손으로 확인할 때는
+   `gh workflow run examples-mirror.yml -f check_only=true`를 쓴다. dry-run은 아무것도 보내지 않으므로
+   예제 저장소의 branch 보호 규칙이 막는 경우는 보이지 않는다.
    C++는 태그 전에 릴리스 브랜치에서 레시피를 쓴다(#1941). 버전 갱신을 커밋한 뒤
    `scripts/dev/release-check.sh --write framework cpp A.B.C`를 실행하고, 바뀐 레시피를 커밋한 다음
    그 커밋에 태그를 건다. 이 명령은 `framework/languages/cpp/scripts/package-source.py`로 그 커밋의
@@ -141,6 +145,10 @@ curl -sI https://api.nuget.org/v3-flatcontainer/zlink/0.17.5/zlink.0.17.5.nupkg 
 curl -sI https://repo1.maven.org/maven2/systems/zlink/zlink/0.17.5/zlink-0.17.5.pom | head -1
 gh release view core/v0.17.5 --json assets -q '.assets[].name'
 ```
+
+Framework 릴리스와 .NET 릴리스는 마지막 job `Judge the release result`(`release-result`)가 성공해야 끝난 것이다.
+그 job은 고른 언어에 필요한 job이 모두 성공했는지 보고, 건너뛴 job도 실패로 본다. 필요한 job의 표는
+`scripts/ci/release-result.py`에만 있다.
 
 Framework 게시 뒤에는 다섯 언어의 템플릿이 게시된 package로 빌드되고 e2e가 통과하는지 확인한다.
 게시 전의 템플릿 검사는 이 커밋에서 만든 package(`source=local`)를 쓰므로, 다음 릴리스 API를
