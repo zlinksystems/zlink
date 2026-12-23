@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
+import jdk.jfr.Recording;
 import jdk.jfr.consumer.RecordingFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -46,10 +47,8 @@ class ReceiveAllocationTest {
         var child = new ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "-Xint", "-XX:-UseTLAB", "--enable-native-access=ALL-UNNAMED",
-                "-XX:StartFlightRecording=settings=none,+jdk.ObjectAllocationOutsideTLAB#enabled=true,+jdk.ObjectAllocationOutsideTLAB#stackTrace=true,"
-                        + "dumponexit=true,filename=" + recording,
                 "-cp", System.getProperty("java.class.path"),
-                ReceiveAllocationTest.class.getName(), scenario)
+                ReceiveAllocationTest.class.getName(), scenario, recording.toString())
                 .redirectErrorStream(true).redirectOutput(output.toFile()).start();
         try {
             assertTrue(child.waitFor(30, TimeUnit.SECONDS));
@@ -85,15 +84,23 @@ class ReceiveAllocationTest {
         assertEquals(0, allocations, scenario + " allocations across " + DELIVERIES + " deliveries");
     }
 
-    public static void main(String[] args) {
-        if (args[0].equals("topic")) {
-            receiveTopic();
-        } else {
-            receiveDealer();
+    public static void main(String[] args) throws Exception {
+        try (var recording = new Recording()) {
+            recording.enable("jdk.ObjectAllocationOutsideTLAB").withStackTrace();
+            if (args[0].equals("topic")) {
+                receiveTopic(recording);
+            } else {
+                receiveDealer(recording);
+            }
+            recording.stop();
+            recording.dump(Path.of(args[1]));
         }
     }
 
-    private static void receiveTopic() {
+    // Each scenario starts the recording after one unmeasured delivery. Class loading and native
+    // linking happen in that delivery; their stacks alone can exhaust the heap of the test JVM
+    // when the recording is read back.
+    private static void receiveTopic(Recording recording) {
         try (var ctx = Zlink.createContext();
                 var pub = ctx.createXPubSocket();
                 var sub = ctx.createSubSocket();
@@ -105,7 +112,7 @@ class ReceiveAllocationTest {
             sub.connect(endpoint);
             assertTrue(pub.receiveSubscriptionEvent(new SubscriptionEvent(), RecvFlags.NONE));
 
-            for (int index = 0; index < DELIVERIES; index++) {
+            for (int index = 0; index <= DELIVERIES; index++) {
                 try (var first = Message.from("first"); var second = Message.from("second")) {
                     pub.publish("bench").message(first).message(second).submit();
                 }
@@ -119,13 +126,14 @@ class ReceiveAllocationTest {
                 if (index == 0) {
                     assertThrows(UnsupportedOperationException.class, target.parts()::clear);
                     target.firstPart().move(detached);
+                    recording.start();
                 }
             }
             assertEquals("first", new String(detached.toByteArray(), StandardCharsets.UTF_8));
         }
     }
 
-    private static void receiveDealer() {
+    private static void receiveDealer(Recording recording) {
         try (var ctx = Zlink.createContext();
                 var sender = ctx.createDealerSocket();
                 var receiver = ctx.createDealerSocket();
@@ -135,12 +143,13 @@ class ReceiveAllocationTest {
             receiver.bind(endpoint);
             sender.connect(endpoint);
 
-            for (int index = 0; index < DELIVERIES; index++) {
+            for (int index = 0; index <= DELIVERIES; index++) {
                 try (var first = Message.from("first"); var second = Message.from("second")) {
                     sender.send().message(first).message(second).submit()
                             .admitted().toCompletableFuture().join();
                 }
-                assertTrue(receiver.recv(target, RecvFlags.DONT_WAIT));
+                // The first message can still be on its way through the new connection.
+                assertTrue(receiver.recv(target, index == 0 ? RecvFlags.NONE : RecvFlags.DONT_WAIT));
                 assertEquals(2, target.parts().size());
                 assertEquals("first", new String(target.firstPart().toByteArray(),
                         StandardCharsets.UTF_8));
@@ -149,6 +158,7 @@ class ReceiveAllocationTest {
                 if (index == 0) {
                     assertThrows(UnsupportedOperationException.class, target.parts()::clear);
                     target.firstPart().move(detached);
+                    recording.start();
                 }
             }
             assertEquals("first", new String(detached.toByteArray(), StandardCharsets.UTF_8));
