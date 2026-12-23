@@ -29,6 +29,7 @@ hashes are unchanged (#1941). Both runs must yield the same bytes, so:
 import gzip
 import io
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -118,6 +119,19 @@ def archive_path(repository_path):
     return None
 
 
+def broken_includes(entries):
+    """Relative includes that name no archived file. The archive's layout differs from the repository's."""
+    broken = []
+    for name, (info, data) in entries.items():
+        if data is None or not name.endswith((".hpp", ".cpp", ".h", ".c", ".ipp", ".inl")):
+            continue
+        for include in re.findall(rb'(?m)^\s*#\s*include\s*"((?:[^"\n]*/)?\.\./[^"\n]*)"', data):
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(name), include.decode()))
+            if target not in entries:
+                broken.append(f"{name}: {include.decode()}")
+    return broken
+
+
 def main():
     if len(sys.argv) != 2:
         fail("usage: package-source.py <output-dir>")
@@ -168,6 +182,9 @@ def main():
     missing = [path for path in REQUIRED_FILES if f"{top}/{path}" not in entries]
     if missing:
         fail(f"archive is incomplete: missing {', '.join(missing)}")
+    broken = broken_includes(entries)
+    if broken:
+        fail("includes that leave the archive:\n  " + "\n  ".join(broken))
 
     tar_bytes = io.BytesIO()
     with tarfile.open(fileobj=tar_bytes, mode="w", format=tarfile.PAX_FORMAT) as archive:
