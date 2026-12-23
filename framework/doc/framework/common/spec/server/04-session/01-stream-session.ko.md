@@ -336,8 +336,8 @@ STREAM packet과 cross-node Session record가 공유하는 host permit 규칙은
 
 **연결과 dispatch**
 
-- Stream node가 시작하는 동안 붙은 연결도 session이 만들어지고 첫 request의 답을 받는다. Monitor를 여는 것이 늦어져도
-  같다.
+- 주소가 열린 순간에 연결해 바로 request를 보낸 client도 session이 만들어지고 답을 한 번 받는다. Monitor를 여는 것을
+  늦추면 주소도 그 뒤에 열린다.
 - Client가 보낸 packet은 slot이 없거나 현재 binding인 slot이면 packet name, metadata, payload와
   (Actor slot이 있으면) 그 bound Actor를 담은 dispatch context로 session callback에 도달한다.
 - STREAM packet pull 경로에서도 session lifecycle·packet·오류 callback의 공개 표면과

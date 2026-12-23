@@ -389,8 +389,8 @@ and the inter-node wire records. Each item leads to one contract test.
 
 **Connection and dispatch**
 
-- A connection made while the stream node is starting also gets a session and receives the reply to its first request,
-  even when opening the monitor is delayed.
+- A client that connects the moment the address opens and sends a request at once also gets a session and receives
+  exactly one reply. When opening the monitor is delayed, the address opens only after it.
 - A packet a client sends with no slot or with a slot that is a current
   binding reaches the session callback as a dispatch context holding packet
   name, metadata, payload and, when it has an Actor slot, that bound Actor.

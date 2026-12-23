@@ -956,9 +956,11 @@ retention does not shorten §6.1's release wait.
   that were steady `Ready` before the outage while below `T`. Mesh peer counts and connectivity
   are not execution-right conditions. This includes messaging between retained objects on the
   same node. Exclude new route lookups, object creation, factory/restore commits, new relocation,
-  and capacity changes. When the application calls an excluded new route lookup or object creation, it ends with
-  `ShuttingDown` before submission ([error model §5](../00-foundation/07-framework-error-model.en.md#5-request-completion-and-failure)).
-  Keep existing queues, timers, bindings, and delayed completions.
+  and capacity changes. In this state, when a new application call needs an excluded route lookup or
+  object creation, the host that received the call ends it with `ShuttingDown` before submission. The
+  host has stopped new admission, so the result is the same as in §5's temporary closure and does not
+  become the `Unavailable` of a failed Store read. Operational queries follow
+  [§7.4](#74-querying-the-current-location-from-operational-tools). Keep existing queues, timers, bindings, and delayed completions.
 - Discard at `T` applies only until an outage that began with a Store communication failure ends.
   The outage ends once the lease is held again (a renewal of the same token or a new claim) and every
   retained object that was not discarded has been validated; if a new outage under the rule above
