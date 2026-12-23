@@ -66,20 +66,13 @@ jobs:
           restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache019-v1-
       - name: Enable MSVC compiler cache
         uses: ./.github/actions/msvc-sccache
-      - name: Download ccache and sccache 0.22.0
-        run: python .github/win-timing/measure.py fetch ccache sccache022
-      - name: Try the probes on a two-file project
-        id: selftest
-        run: python .github/win-timing/measure.py selftest --tool msbuild
       - name: Build as on main
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: python .github/win-timing/measure.py stage "지금 그대로" --tool msbuild --dir framework-cpp-windows-build --no-probe --count
-      - name: Build as on main with the probes
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "지금 방식 + 재는 장치" --tool msbuild --dir framework-cpp-windows-build --count
-      - name: Time single files
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py files
+      - name: Compare object sizes
+        run: python .github/win-timing/merged_link.py objects
+      - name: Link the test objects into a few programs
+        run: python .github/win-timing/merged_link.py links
       - name: Collected table
         if: ${{ !cancelled() }}
         run: python .github/win-timing/measure.py summary
@@ -87,146 +80,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v6
         with:
-          name: build-time-msbuild
-          path: ${{ runner.temp }}/build-time/**
-          retention-days: 14
-          if-no-files-found: warn
-
-  ninja-sccache:
-    if: ${{ !inputs.windows_only }}
-    name: B / Ninja + sccache
-    runs-on: windows-2022
-    timeout-minutes: 350
-    steps:
-      - name: Note the start time
-        shell: pwsh
-        run: '"ZLINK_PROBE_JOB_START=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" >> $env:GITHUB_ENV'
-      - uses: actions/checkout@v5
-      - name: Fetch the zlink-wire generated module
-        shell: bash
-        run: bash scripts/wire/fetch-wire.sh
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.x'
-      - uses: ./.github/actions/msvc-env
-        with:
-          arch: x64
-      - uses: ./.github/actions/win-build-time-setup
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
-        with:
-          version: v0.19.0
-      - name: Restore the main compiler outputs
-        uses: actions/cache/restore@v5
-        with:
-          path: ${{ env.SCCACHE_DIR }}
-          key: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache019-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache019-v1-
-      - name: Try the probes on a two-file project
-        id: selftest
-        run: python .github/win-timing/measure.py selftest --tool sccache
-      - name: First build
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "처음 빌드" --tool sccache
-      - name: Build again in a new folder
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "새 폴더에서 다시" --tool sccache --count
-      - name: Build with no change
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "고친 것 없이 이어서" --tool sccache --keep
-      - name: Edit product, new folder
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "제품 .cpp 고침, 새 폴더" --tool sccache --edit product --number 11
-      - name: Edit product, same folder
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "제품 .cpp 고침, 이어서" --tool sccache --edit product --number 12 --keep
-      - name: Edit test, new folder
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "시험 .cpp 고침, 새 폴더" --tool sccache --edit test --number 21
-      - name: Edit test, same folder
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "시험 .cpp 고침, 이어서" --tool sccache --edit test --number 22 --keep
-      - name: Link alone and side by side
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py relink --tool sccache
-      - name: Edit header, new folder
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "헤더 고침, 새 폴더" --tool sccache --edit header --number 31 --need 60
-      - name: Edit header, same folder
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "헤더 고침, 이어서" --tool sccache --edit header --number 32 --keep --need 60
-      - name: Collected table
-        if: ${{ !cancelled() }}
-        run: python .github/win-timing/measure.py summary
-      - name: Upload the measurements
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: build-time-ninja-sccache
-          path: ${{ runner.temp }}/build-time/**
-          retention-days: 14
-          if-no-files-found: warn
-
-  ninja-ccache:
-    if: ${{ !inputs.windows_only }}
-    name: C / Ninja + ccache
-    runs-on: windows-2022
-    timeout-minutes: 350
-    steps:
-      - name: Note the start time
-        shell: pwsh
-        run: '"ZLINK_PROBE_JOB_START=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" >> $env:GITHUB_ENV'
-      - uses: actions/checkout@v5
-      - name: Fetch the zlink-wire generated module
-        shell: bash
-        run: bash scripts/wire/fetch-wire.sh
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.x'
-      - uses: ./.github/actions/msvc-env
-        with:
-          arch: x64
-      - uses: ./.github/actions/win-build-time-setup
-      - name: Download ccache
-        run: python .github/win-timing/measure.py fetch ccache
-      - name: Try the probes on a two-file project
-        id: selftest
-        run: python .github/win-timing/measure.py selftest --tool ccache
-      - name: First build
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "처음 빌드" --tool ccache
-      - name: Build again in a new folder
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "새 폴더에서 다시" --tool ccache --count
-      - name: Build with no change
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "고친 것 없이 이어서" --tool ccache --keep
-      - name: Edit product, new folder
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "제품 .cpp 고침, 새 폴더" --tool ccache --edit product --number 11
-      - name: Edit product, same folder
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "제품 .cpp 고침, 이어서" --tool ccache --edit product --number 12 --keep
-      - name: Edit test, new folder
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "시험 .cpp 고침, 새 폴더" --tool ccache --edit test --number 21
-      - name: Edit test, same folder
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "시험 .cpp 고침, 이어서" --tool ccache --edit test --number 22 --keep
-      - name: Edit header, new folder
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "헤더 고침, 새 폴더" --tool ccache --edit header --number 31 --need 60
-      - name: Edit header, same folder
-        if: ${{ !cancelled() && steps.selftest.outcome == 'success' }}
-        run: python .github/win-timing/measure.py stage "헤더 고침, 이어서" --tool ccache --edit header --number 32 --keep --need 60
-      - name: Collected table
-        if: ${{ !cancelled() }}
-        run: python .github/win-timing/measure.py summary
-      - name: Upload the measurements
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: build-time-ninja-ccache
+          name: build-time-merged
           path: ${{ runner.temp }}/build-time/**
           retention-days: 14
           if-no-files-found: warn
