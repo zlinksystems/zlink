@@ -546,11 +546,11 @@ bool spot_context_state_t::try_post_serial_task_after_current_turn (
         return false;
     const auto queue = serial_queue;
     if (!queue) {
-        auto pending = std::make_shared<task_t<void>> (work ());
-        detail::observe_task_completion (*pending, [pending, work = std::move (work), owner = node,
-                                                    id = spot_id] (const result_t<void> &terminal) {
-            report_actor_control_terminal (owner, terminal, id);
-        });
+        runtime::start_owned_task_continuation<void> (
+          std::make_shared<std::function<task_t<void> ()>> (std::move (work)),
+          [owner = node, id = spot_id] (const result_t<void> &terminal) {
+              report_actor_control_terminal (owner, terminal, id);
+          });
         return true;
     }
     const auto current_turn = detail::capture_current_serial_turn ();
@@ -558,11 +558,11 @@ bool spot_context_state_t::try_post_serial_task_after_current_turn (
         return queue->try_post_deferred_task (std::move (name), std::move (work));
     return queue->try_post_async (
       std::move (name),
-      [work = std::move (work)] (auto resume) mutable {
-          auto pending = std::make_shared<task_t<void>> (work ());
-          detail::observe_task_completion (
-            *pending, [pending, work = std::move (work),
-                       resume = std::move (resume)] (const result_t<void> &terminal) mutable {
+      [work = std::make_shared<std::function<task_t<void> ()>> (std::move (work))] (
+        auto resume) mutable {
+          runtime::start_owned_task_continuation<void> (
+            std::move (work),
+            [resume = std::move (resume)] (const result_t<void> &terminal) mutable {
                 resume ([terminal] { terminal.value (); });
             });
       },
@@ -624,18 +624,17 @@ void spot_context_state_t::run_serial_task_async (
             if (activation_callback)
                 activation_callback ();
             callback_context_scope_t callback_scope (this);
-            auto observed = std::make_shared<task_t<void>> (work ());
             // The work object owns the Spot and Actor the callback references
             // until the callback terminal.
-            detail::observe_task_completion (*observed, [observed, work = std::move (work),
-                                                         completion = std::move (completion)] (
-                                                          const result_t<void> &value) mutable {
-                completion (value ? result_t<void>::success ()
-                                  : result_t<void>::failure (value.error_kind (),
-                                                             value.error () != nullptr
+            runtime::start_owned_task_continuation<void> (
+              std::make_shared<std::function<task_t<void> ()>> (std::move (work)),
+              [completion] (const result_t<void> &value) {
+                  completion (value ? result_t<void>::success ()
+                                    : result_t<void>::failure (
+                                        value.error_kind (), value.error () != nullptr
                                                                ? value.error ()->what ()
                                                                : "spot lifecycle callback failed"));
-            });
+              });
         }
         catch (const framework_exception_t &error) {
             completion (detail::result_access_t::failure<void> (error));
@@ -698,7 +697,8 @@ void spot_context_state_t::run_serial_task_async (
     };
     const std::weak_ptr<spot_context_state_t> weak_owner = weak_from_this ();
     runtime::serial_execution_queue_t::async_work_t execute =
-      [weak_owner, accepted_turn, work = std::move (work), state, settle,
+      [weak_owner, accepted_turn,
+       work = std::make_shared<std::function<task_t<void> ()>> (std::move (work)), state, settle,
        activation_callback = std::move (activation_callback)] (auto complete) mutable {
           bool cancelled_before_start = false;
           {
@@ -725,10 +725,9 @@ void spot_context_state_t::run_serial_task_async (
           owner->enter_callback ();
           try {
               callback_context_scope_t callback_scope (owner.get ());
-              auto observed = std::make_shared<task_t<void>> (work ());
-              detail::observe_task_completion (
-                *observed, [owner, accepted_turn, observed, work = std::move (work), settle,
-                            complete] (const result_t<void> &value) mutable {
+              runtime::start_owned_task_continuation<void> (
+                std::move (work),
+                [owner, accepted_turn, settle, complete] (const result_t<void> &value) mutable {
                     const auto final_result =
                       value
                         ? result_t<void>::success ()
