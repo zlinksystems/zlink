@@ -11,8 +11,8 @@
 
 namespace
 {
-//  The largest transport read. The decoder grows to it while small messages
-//  keep filling the read buffer (decoder_base_t::get_buffer).
+//  The largest transport read. The decoder reads less while it receives large
+//  messages (decoder_base_t::get_buffer).
 const int xsub_transport_max_read_batch_size = 128 * 1024;
 
 unsigned int resolve_non_matching_skip_budget ()
