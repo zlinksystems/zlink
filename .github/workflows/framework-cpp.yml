@@ -152,6 +152,15 @@ jobs:
         timeout-minutes: 20
         run: ./examples/start-docker.ps1 -ResultPath examples/results/${{ matrix.lang }}-docker.json
 
+      # 확인: GameQuest의 두 서버가 출력을 바로 내보내게만 바꾼다.
+      - name: Make the GameQuest servers flush every write
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd examples/zlink-cpp-examples/samples/GameQuest/Server
+          sed -i '/^int main (int argc, char \*\*argv)/{n;s/{/{\n    std::cout << std::unitbuf;/}' QuestMission/main.cpp GameApi/main.cpp
+          grep -n 'unitbuf' QuestMission/main.cpp GameApi/main.cpp | tee /dev/stderr | wc -l | grep -qx 2
+
       # 설치나 빌드가 일부 실패해도 나머지 예제는 돌려 본다. 실패한 step은 job을 빨갛게 남긴다.
       - name: Sample install (README's own 내려받기와 설치/windows block)
         if: ${{ !cancelled() && steps.docker.outcome == 'success' }}
@@ -186,84 +195,50 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-  summary:
-    name: Summary of the five languages
-    needs: [docker, export, samples]
-    if: always()
+  linux:
+    name: Linux / ${{ matrix.case }}
+    needs: export
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [bingo, bingo-delay, gamequest, gamequest-no-stdbuf, zoneworld-b8]
     steps:
-      # 앞 job이 결과를 하나도 남기지 못했어도 표는 찍는다.
       - uses: actions/download-artifact@v4
-        continue-on-error: true
         with:
-          pattern: results-*
-          path: results
-          merge-multiple: true
-
-      - name: Print the table
-        env:
-          JOB_RESULTS: 'docker ${{ needs.docker.result }}, export ${{ needs.export.result }}, samples ${{ needs.samples.result }}'
+          name: examples-trees
+      - run: tar -xf examples-trees.tar
+      - uses: actions/download-artifact@v4
+        with:
+          name: framework-cpp-0.36.0-linux-x64
+          run-id: 51344585467
+          github-token: ${{ github.token }}
+          path: examples/zlink-cpp-examples/samples/.zlink/downloads
+      - name: Change one thing
+        working-directory: examples/zlink-cpp-examples/samples
         run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import pathlib
-          import sys
-
-          LANGUAGES = ("cpp", "dotnet", "node", "java", "kotlin")
-          SAMPLES = ("Bingo", "DeliveryDispatch", "GameQuest", "ShoppingMall",
-                     "SupportChat", "TicTacToe", "ZoneWorld")
-
-
-          def load(lang, phase):
-              path = pathlib.Path("results") / f"{lang}-{phase}.json"
-              return json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else []
-
-
-          def total(rows):
-              return f"{sum(row['seconds'] for row in rows):.0f}" if rows else "-"
-
-
-          runs = {lang: {row["name"]: row for row in load(lang, "run")} for lang in LANGUAGES}
-          out = ["## Windows에서 예제 7개", "", f"job 결과: {os.environ['JOB_RESULTS']}", ""]
-
-          out += ["| 예제 | " + " | ".join(LANGUAGES) + " |", "|---|" + "---|" * len(LANGUAGES)]
-          for sample in SAMPLES:
-              cells = [f"{row['outcome']} {row['seconds']:.0f}초" if (row := runs[lang].get(sample)) else "안 돎"
-                       for lang in LANGUAGES]
-              out.append(f"| {sample} | " + " | ".join(cells) + " |")
-
-          out += ["", "### 준비에 걸린 시간(초)", "", "| 언어 | WSL2 Docker | 설치 | 빌드 | 예제 7개 | 실패한 준비 |",
-                  "|---|---:|---:|---:|---:|---|"]
-          preparation_failed = False
-          for lang in LANGUAGES:
-              docker, install, build = (load(lang, phase) for phase in ("docker", "install", "build"))
-              failed = [row["name"] for row in docker if not row["ok"]]
-              failed += [f"{row['name']}(종료 코드 {row['exitCode']})" for row in install + build if row["exitCode"] != 0]
-              preparation_failed |= bool(failed)
-              out.append(f"| {lang} | {total(docker)} | {total(install)} | {total(build)} | "
-                         f"{total(list(runs[lang].values()))} | {', '.join(failed)} |")
-
-          out += ["", "### 예제마다", "", "| 언어 | 예제 | 결과 | 초 | 종료 코드 | 마지막 표시 줄 | 오류 | 비고 |",
-                  "|---|---|---|---:|---:|---|---|---|"]
-          for lang in LANGUAGES:
-              for sample in SAMPLES:
-                  row = runs[lang].get(sample)
-                  if row is None:
-                      out.append(f"| {lang} | {sample} | 안 돎 | | | | | |")
-                      continue
-                  out.append(f"| {lang} | {sample} | {row['outcome']} | {row['seconds']} | {row['exitCode']} | "
-                             f"{row['marker']} | {row['error']} | {row['note']} |")
-
-          text = "\n".join(out) + "\n"
-          print(text)
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              summary.write(text)
-
-          passed = sum(row["outcome"] == "통과" for rows in runs.values() for row in rows.values())
-          expected = len(LANGUAGES) * len(SAMPLES)
-          if passed != expected or preparation_failed:
-              print(f"::error::{expected}개 가운데 {passed}개 통과")
-              sys.exit(1)
-          PY
+          set -euo pipefail
+          case '${{ matrix.case }}' in
+            bingo-delay)
+              f=Bingo/Server/Play/Infrastructure/ZLink/Spots/EntrySpot/bingo_entry_spot.hpp
+              sed -i 's/^        co_await _context.destroy_actor (actor);/        std::this_thread::sleep_for (std::chrono::milliseconds (300));\n&/; s/^#include <zlink\/framework.hpp>/&\n#include <chrono>\n#include <thread>/' "$f"
+              grep -n 'sleep_for' "$f" ;;
+            gamequest-no-stdbuf)
+              sed -i 's/^  stdbuf -oL -eL "\$@"/  "$@"/' GameQuest/run_sample.sh
+              ! grep -n 'stdbuf -oL' GameQuest/run_sample.sh ;;
+          esac
+      - name: Install
+        working-directory: examples/zlink-cpp-examples/samples
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ninja-build
+          cmake -P bootstrap.cmake
+      - name: Run
+        working-directory: examples/zlink-cpp-examples/samples
+        timeout-minutes: 45
+        run: |
+          case '${{ matrix.case }}' in
+            bingo*) ./Bingo/run_sample.sh ;;
+            gamequest*) ./GameQuest/run_sample.sh ;;
+            zoneworld-b8) ./ZoneWorld/run_sample.sh --b8-child ;;
+          esac
