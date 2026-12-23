@@ -157,14 +157,137 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
     }
     runtime->release_native_handles ();
 }
+
+class idle_user_spot_t final : public zlink::framework::spot_t<zlink::framework::actor_t>
+{
+  public:
+    explicit idle_user_spot_t (zlink::framework::spot_context_t context) :
+        _context (std::move (context))
+    {
+    }
+
+    zlink::framework::spot_context_t &context () noexcept override { return _context; }
+    const zlink::framework::spot_context_t &context () const noexcept override { return _context; }
+    void configure () override {}
+    zlink::framework::task_t<zlink::framework::spot_actor_join_result_t>
+    on_actor_join (std::string_view, const zlink::framework::message_t &) override
+    {
+        co_return zlink::framework::spot_actor_join_result_t::reject ();
+    }
+    zlink::framework::task_t<void> on_actor_joined (zlink::framework::actor_t &) override
+    {
+        co_return;
+    }
+    zlink::framework::task_t<void> on_leave_actor (zlink::framework::actor_t &) override
+    {
+        co_return;
+    }
+
+  private:
+    zlink::framework::spot_context_t _context;
+};
+
+class counted_instance_spot_t final : public zlink::framework::instance_spot_t
+{
+  public:
+    counted_instance_spot_t (zlink::framework::instance_spot_context_t context,
+                             std::atomic_int &handled) :
+        _context (std::move (context)), _handled (handled)
+    {
+    }
+
+    zlink::framework::instance_spot_context_t &context () noexcept override { return _context; }
+    const zlink::framework::instance_spot_context_t &context () const noexcept override
+    {
+        return _context;
+    }
+    void configure () override
+    {
+        _context.handlers ().add_handler<&counted_instance_spot_t::on_event> ();
+        _context.handlers ().add_handler<&counted_instance_spot_t::on_request> ();
+    }
+    void on_event (const traced_event_t &) { ++_handled; }
+    traced_reply_t on_request (const traced_request_t &request)
+    {
+        ++_handled;
+        return {request.value + 1};
+    }
+
+  private:
+    zlink::framework::instance_spot_context_t _context;
+    std::atomic_int &_handled;
+};
+
+// Runs a host with one Mesh node until the end of the scope.
+class single_node_host_t
+{
+  public:
+    explicit single_node_host_t (
+      const std::function<void (zlink::framework::mesh_node_builder_t &)> &configure)
+    {
+        using namespace std::chrono_literals;
+        namespace fw = zlink::framework;
+        auto &options = app.add_zlink_framework ();
+        options.configure_locations ().owner_lease_renew_interval = 10ms;
+        options.configure_locations ().owner_lease_fencing_margin = 1s;
+        options.configure_locations ().polling_interval = 10ms;
+        options.add_location_store (std::make_shared<fw::runtime::in_memory_location_store_t> ());
+        options.add_relocation_store (
+          std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+        auto mesh = options.add_route_mesh ("single-node");
+        mesh.set_object_role (fw::object_role_t::server)
+          .set_routing_id (zlink::routing_id_t::from ("single-node"))
+          .listen ("tcp://127.0.0.1:0");
+        configure (mesh);
+        _host = std::thread ([this] { EXPECT_EQ (0, app.run (0, nullptr)); });
+        const auto until = std::chrono::steady_clock::now () + 5s;
+        while (!app.is_ready () && std::chrono::steady_clock::now () < until)
+            std::this_thread::yield ();
+    }
+
+    ~single_node_host_t ()
+    {
+        app.stop ();
+        _host.join ();
+    }
+
+    single_node_host_t (const single_node_host_t &) = delete;
+    single_node_host_t &operator= (const single_node_host_t &) = delete;
+
+    zlink::framework::app_t app = zlink::framework::app_t::create ();
+
+  private:
+    std::thread _host;
+};
+
+void add_idle_user_spot (zlink::framework::mesh_node_builder_t &mesh)
+{
+    mesh.add_spot_factory<idle_user_spot_t> (
+      "user-room",
+      [] (zlink::framework::spot_context_t context) {
+          return std::make_shared<idle_user_spot_t> (std::move (context));
+      },
+      [] (auto &factory) { factory.disable_relocation (); });
+}
+
+// The node that serves after the owner of the record ended.
+enum class next_node_t
+{
+    another,
+    same_full,
+    without_type
+};
 } // namespace
 
 // Location runtime §6.1: a new Instance intent releases an ended Ready record whatever the
 // relocation policy of the type is; an ordinary message and Find do not.
-// With `same_full_node`, the owner of the record restarts under its fixed RID and that record holds
-// the only slot of the type.
-static void verify_ended_instance_intent (bool provider, bool disabled, bool same_full_node = false)
+// With `same_full`, the owner of the record restarts under its fixed RID and that record holds the
+// only slot of the type. With `without_type`, no serving node provides the type of the record, and
+// the old owner leaves a User Spot too.
+static void
+verify_ended_instance_intent (bool provider, bool disabled, next_node_t next = next_node_t::another)
 {
+    const bool same_full_node = next == next_node_t::same_full;
     using namespace std::chrono_literals;
     namespace fw = zlink::framework;
     namespace rt = fw::runtime;
@@ -191,6 +314,10 @@ static void verify_ended_instance_intent (bool provider, bool disabled, bool sam
     old.lease_generation = owner.lease_generation;
     old.object_role = fw::object_role_t::server;
     old.state = fw::framework_runtime_state_t::serving;
+    old.object_capabilities.push_back ({fw::placement_object_kind_t::user_spot, "user-room",
+                                        fw::maintenance_policy_kind_t::disabled, false, 1});
+    old.capacity.spot_types.push_back (
+      {fw::placement_object_kind_t::user_spot, "user-room", {0, 0, 0}});
     old.object_capabilities.push_back (
       {fw::placement_object_kind_t::instance_spot, "traced-player",
        disabled ? fw::maintenance_policy_kind_t::recreate : fw::maintenance_policy_kind_t::disabled,
@@ -229,6 +356,28 @@ static void verify_ended_instance_intent (bool provider, bool disabled, bool sam
         .value ()));
     const auto before = std::get<fw::authority_snapshot_t> (
       store->read_authority (rt::spot_authority_key ("ended-room")).result ().value ());
+    const auto read_user = [&] {
+        return store->read_authority (rt::spot_authority_key ("ended-user")).result ().value ();
+    };
+    if (next == next_node_t::without_type) {
+        fw::object_reserve_request_t user;
+        user.key = {fw::placement_object_kind_t::user_spot, "ended-user"};
+        user.intent.stable_type = "user-room";
+        user.target = initial.target;
+        user.capacity_bundle = {
+          0, 1,
+          fw::spot_type_capacity_delta_t{fw::placement_object_kind_t::user_spot, "user-room", 1}};
+        user.creating_payload = fw::test::spot_authority_fixture (user, true);
+        const auto user_result = store->reserve (user).result ().value ();
+        ASSERT_TRUE (std::holds_alternative<fw::object_reserved_t> (user_result));
+        ASSERT_TRUE (std::holds_alternative<fw::object_committed_t> (
+          store
+            ->commit ({user.key, std::get<fw::object_reserved_t> (user_result).fence,
+                       fw::test::spot_authority_fixture (user, false)})
+            .result ()
+            .value ()));
+    }
+    const auto user_before = read_user ();
     if (same_full_node)
         ASSERT_EQ (fw::location_write_status_t::stored,
                    store->remove_mesh_node ({old.mesh_name, old.rid}, owner).result ().value ());
@@ -250,7 +399,7 @@ static void verify_ended_instance_intent (bool provider, bool disabled, bool sam
       .listen ("tcp://127.0.0.1:0");
     std::atomic_int factories{0};
     mesh.add_instance_spot_factory<traced_instance_spot_t> (
-      "traced-player",
+      next == next_node_t::without_type ? "another-player" : "traced-player",
       [&] (fw::instance_spot_context_t context) {
           ++factories;
           return std::make_shared<traced_instance_spot_t> (std::move (context));
@@ -312,6 +461,47 @@ static void verify_ended_instance_intent (bool provider, bool disabled, bool sam
       store->read_authority (rt::spot_authority_key ("ended-room")).result ().value ());
     EXPECT_EQ (before.store_version, during_wait.store_version);
     EXPECT_EQ (0, factories);
+    if (next == next_node_t::without_type) {
+        // The wait of the release is over, and still nobody can take the ID.
+        clock.advance (15s);
+        const auto refused = client.request_to_spot ("ended-room", traced_request_t{3})
+                               .instance_spot ("traced-player")
+                               .timeout (3s)
+                               .async<traced_reply_t> ()
+                               .result ();
+        EXPECT_FALSE (refused);
+        EXPECT_EQ (fw::framework_error_kind_t::unavailable, refused.error_kind ());
+        const auto kept = std::get<fw::authority_snapshot_t> (
+          store->read_authority (rt::spot_authority_key ("ended-room")).result ().value ());
+        EXPECT_EQ (before.store_version, kept.store_version);
+        EXPECT_EQ (before.payload, kept.payload);
+        const auto missing = client.request_to_spot ("unrecorded-room", traced_request_t{3})
+                               .instance_spot ("traced-player")
+                               .timeout (3s)
+                               .async<traced_reply_t> ()
+                               .result ();
+        EXPECT_FALSE (missing);
+        EXPECT_EQ (fw::framework_error_kind_t::not_found, missing.error_kind ());
+        // The kind of the record decides, although its owner ended.
+        const auto direct = client.request_to_spot ("ended-user", traced_request_t{3})
+                              .timeout (3s)
+                              .async<traced_reply_t> ()
+                              .result ();
+        EXPECT_FALSE (direct);
+        EXPECT_EQ (fw::framework_error_kind_t::unavailable, direct.error_kind ());
+        const auto mismatch = client.request_to_spot ("ended-user", traced_request_t{3})
+                                .instance_spot ()
+                                .timeout (3s)
+                                .async<traced_reply_t> ()
+                                .result ();
+        EXPECT_FALSE (mismatch);
+        EXPECT_EQ (fw::framework_error_kind_t::type_mismatch, mismatch.error_kind ());
+        const auto user_after = read_user ();
+        EXPECT_EQ (std::get<fw::authority_snapshot_t> (user_before).store_version,
+                   std::get<fw::authority_snapshot_t> (user_after).store_version);
+        EXPECT_EQ (0, factories);
+        return;
+    }
     const auto expect_no_slot_for_another_id = [&] {
         const auto refused = client.request_to_spot ("another-room", traced_request_t{5})
                                .instance_spot ("traced-player")
@@ -368,8 +558,102 @@ TEST (ZLinkFrameworkInstanceSpotActivation, EndedReadyInMemoryIsRecreatedUnderEv
 
 TEST (ZLinkFrameworkInstanceSpotActivation, AFullNodeThatComesBackRecreatesItsEndedSpot)
 {
-    verify_ended_instance_intent (true, true, true);
-    verify_ended_instance_intent (false, true, true);
+    verify_ended_instance_intent (true, true, next_node_t::same_full);
+    verify_ended_instance_intent (false, true, next_node_t::same_full);
+}
+
+TEST (ZLinkFrameworkInstanceSpotActivation, AnEndedSpotWhoseTypeNobodyProvidesIsUnavailable)
+{
+    verify_ended_instance_intent (true, true, next_node_t::without_type);
+    verify_ended_instance_intent (false, true, next_node_t::without_type);
+}
+
+// Spot address messaging §4.2: the node of the User Spot provides no Instance type at all.
+TEST (ZLinkFrameworkInstanceSpotActivation, AnInstanceIntentForAUserSpotIsATypeMismatch)
+{
+    using namespace std::chrono_literals;
+    namespace fw = zlink::framework;
+    single_node_host_t host (add_idle_user_spot);
+    ASSERT_TRUE (host.app.is_ready ());
+    auto services = host.app.advanced ().services ().build_provider ();
+    const auto user = services.get_required<fw::spot_manager_t> ()
+                        .get_or_create (fw::spot_id_t ("user-room-1"), "user-room")
+                        .timeout (3s)
+                        .async ()
+                        .result ();
+    ASSERT_TRUE (user) << (user.error () ? user.error ()->what () : "");
+
+    const auto mismatch = services.get_required<fw::route_client_t> ()
+                            .request_to_spot ("user-room-1", traced_request_t{1})
+                            .instance_spot ()
+                            .timeout (3s)
+                            .async<traced_reply_t> ()
+                            .result ();
+    ASSERT_FALSE (mismatch);
+    EXPECT_EQ (fw::framework_error_kind_t::type_mismatch, mismatch.error_kind ());
+}
+
+// Spot address messaging §4.2: a type that the caller names is compared with the record, and a type
+// that the caller omits is the type of the record.
+TEST (ZLinkFrameworkInstanceSpotActivation, AnotherTypeDoesNotReachALiveInstanceSpot)
+{
+    using namespace std::chrono_literals;
+    namespace fw = zlink::framework;
+    std::atomic_int handled{0};
+    single_node_host_t host ([&] (fw::mesh_node_builder_t &mesh) {
+        mesh.add_instance_spot_factory<counted_instance_spot_t> (
+          "room",
+          [&] (fw::instance_spot_context_t context) {
+              return std::make_shared<counted_instance_spot_t> (std::move (context), handled);
+          },
+          [] (auto &factory) { factory.disable_relocation (); });
+    });
+    ASSERT_TRUE (host.app.is_ready ());
+    auto services = host.app.advanced ().services ().build_provider ();
+    auto &client = services.get_required<fw::route_client_t> ();
+    const auto request = [&] (std::optional<std::string> type) {
+        auto call = client.request_to_spot ("room-1", traced_request_t{1});
+        if (type)
+            call.instance_spot (std::move (*type));
+        else
+            call.instance_spot ();
+        return call.timeout (3s).async<traced_reply_t> ().result ();
+    };
+    const auto created = request ("room");
+    ASSERT_TRUE (created) << (created.error () ? created.error ()->what () : "");
+    ASSERT_EQ (1, handled);
+
+    const auto refused = request ("other-room");
+    ASSERT_FALSE (refused);
+    EXPECT_EQ (fw::framework_error_kind_t::type_mismatch, refused.error_kind ());
+    const auto dropped = client.send_to_spot ("room-1", traced_event_t{1})
+                           .instance_spot ("other-room")
+                           .async ()
+                           .result ();
+    ASSERT_FALSE (dropped);
+    EXPECT_EQ (fw::framework_error_kind_t::type_mismatch, dropped.error_kind ());
+    EXPECT_EQ (1, handled);
+
+    const auto omitted = request (std::nullopt);
+    ASSERT_TRUE (omitted) << (omitted.error () ? omitted.error ()->what () : "");
+    EXPECT_EQ (2, handled);
+
+    // The cached route still names the User Spot that had this ID before.
+    auto stale = services.get_required<fw::runtime::store_location_resolvers_t> ()
+                   .resolve_spot_address ({}, "room-1", true)
+                   .result ()
+                   .value ();
+    ASSERT_TRUE (stale);
+    stale->object_kind = fw::placement_object_kind_t::user_spot;
+    stale->stable_type = "user-room";
+    auto cache = std::make_shared<resolver_t> ();
+    cache->addresses.emplace ("room-1", *stale);
+    fw::detail::channel_runtime_t::from (host.app.advanced ().zlink ().message_bus ())
+      .bind_spot_address_resolver (cache);
+    const auto reread = request ("room");
+    EXPECT_EQ (1, cache->reads);
+    ASSERT_TRUE (reread) << (reread.error () ? reread.error ()->what () : "");
+    EXPECT_EQ (3, handled);
 }
 
 TEST (ZLinkFrameworkInstanceSpotActivation, StoredActivationMismatchPreservesAuthority)

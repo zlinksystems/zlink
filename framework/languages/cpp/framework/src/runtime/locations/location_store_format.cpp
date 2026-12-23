@@ -1850,6 +1850,7 @@ task_t<std::optional<spot_address_t>> store_location_resolvers_t::resolve_spot_a
             address.node_generation = target.node_lifecycle_generation;
             address.store_version = snapshot->store_version;
             address.stable_type = snapshot->allocation.stable_type;
+            address.object_kind = snapshot->allocation.object_kind;
             address.authority_state = user_spot_authority_state_t::creating;
             co_return std::optional<spot_address_t>{std::move (address)};
         }
@@ -1863,10 +1864,8 @@ task_t<std::optional<spot_address_t>> store_location_resolvers_t::resolve_spot_a
           spot_id, snapshot.object_generation};
         address.node_generation = snapshot.allocation.target.node_lifecycle_generation;
         apply_authority (address, snapshot);
-        if (snapshot.authority_owner_generation == 0) {
-            address.stable_type = snapshot.allocation.stable_type;
+        if (snapshot.authority_owner_generation == 0)
             co_return std::optional<spot_address_t>{std::move (address)};
-        }
         address.authority_state = *authority->spot_state;
         if (address.authority_state == user_spot_authority_state_t::ready)
             co_await cache_ready_route (_spot_routes, spot_id, address,
@@ -2083,8 +2082,11 @@ store_location_resolvers_t::admit_ready_authority (authority_read_result_t read,
                                                                + *owner_admission_lifetime}
         : std::nullopt;
     if (!owner_admission_lifetime) {
-        if (instance_intent && expected_kind == placement_object_kind_t::instance_spot
-            && spot_state == user_spot_authority_state_t::ready) {
+        // An Instance intent is refused by the kind of the record before its owner matters, so an
+        // ended User Spot is returned in every state.
+        if (instance_intent
+            && (expected_kind == placement_object_kind_t::user_spot
+                || spot_state == user_spot_authority_state_t::ready)) {
             snapshot->store_version.clear ();
             snapshot->object_generation = 0;
             snapshot->authority_owner_generation = 0;
@@ -2104,6 +2106,8 @@ void store_location_resolvers_t::apply_authority (spot_address_t &address,
     address.object_generation = authority.object_generation;
     address.authority_owner_generation = authority.authority_owner_generation;
     address.owner = authority.owner;
+    address.stable_type = authority.allocation.stable_type;
+    address.object_kind = authority.allocation.object_kind;
 }
 
 std::string store_location_resolvers_t::router_channel_for (const location_options_t &options,

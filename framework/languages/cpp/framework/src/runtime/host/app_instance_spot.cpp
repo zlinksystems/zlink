@@ -28,13 +28,38 @@ namespace zlink::framework::detail
 namespace
 {
 
+bool names_another_object (const spot_activation_intent_t &intent,
+                           const std::optional<runtime::spot_address_t> &route)
+{
+    return route
+           && (route->object_kind != placement_object_kind_t::instance_spot
+               || (intent.stable_type && *intent.stable_type != route->stable_type));
+}
+
+// Spot address messaging §4.2. A cached route can be older than the record, so the intent is
+// refused only by the record that the Store returns.
+task_t<void> require_named_object (runtime::spot_address_resolver_t &resolver,
+                                   const spot_id_t &spot_id,
+                                   const spot_activation_intent_t &intent,
+                                   std::optional<runtime::spot_address_t> &route)
+{
+    resolver.invalidate_spot_address (spot_id);
+    route = co_await resolver.resolve_spot_address ({}, std::string (spot_id), true);
+    if (names_another_object (intent, route))
+        throw framework_exception_t (framework_error_kind_t::type_mismatch,
+                                     "The Spot is not an Instance Spot of the requested type");
+}
+
 task_t<void>
 await_instance_creation_authority (runtime::spot_address_resolver_t &resolver,
                                    detail::delay_owner_t &delays,
                                    const spot_id_t &spot_id,
+                                   const spot_activation_intent_t &intent,
                                    std::optional<runtime::spot_address_t> &route,
                                    std::optional<std::chrono::steady_clock::time_point> deadline)
 {
+    if (names_another_object (intent, route))
+        co_await require_named_object (resolver, spot_id, intent, route);
     while (route && route->authority_state == runtime::user_spot_authority_state_t::creating) {
         const auto now = std::chrono::steady_clock::now ();
         if (deadline && now >= *deadline)
@@ -50,7 +75,9 @@ await_instance_creation_authority (runtime::spot_address_resolver_t &resolver,
         }
         const auto version_changed = refreshed->store_version != route->store_version;
         route = std::move (refreshed);
-        if (route->authority_state != runtime::user_spot_authority_state_t::creating)
+        if (names_another_object (intent, route))
+            co_await require_named_object (resolver, spot_id, intent, route);
+        if (!route || route->authority_state != runtime::user_spot_authority_state_t::creating)
             break;
         if (version_changed)
             continue;
@@ -255,10 +282,9 @@ void configure_app_instance_spot (
             co_return result_t<selected_instance_target_t>::success (
               {detail::lock_runtime_owner (*source), std::move (target), {}});
         }
-        if (cached_route && !cached_route->stable_type.empty ()) {
-            if (intent.stable_type && *intent.stable_type != cached_route->stable_type)
-                co_return result_t<selected_instance_target_t>::failure (
-                  framework_error_kind_t::type_mismatch, "Instance Spot type does not match");
+        // A route that carries a type here is the stored record of an ID that has no Ready owner.
+        const bool has_ended_record = cached_route && !cached_route->stable_type.empty ();
+        if (has_ended_record) {
             intent.stable_type = cached_route->stable_type;
             intent.mesh_name = cached_route->mesh_name;
         }
@@ -299,7 +325,9 @@ void configure_app_instance_spot (
                     stable_types.insert (capability.stable_type);
         if (stable_types.empty ())
             co_return result_t<selected_instance_target_t>::failure (
-              framework_error_kind_t::not_found, "No Instance Spot target provides the type");
+              has_ended_record ? framework_error_kind_t::unavailable
+                               : framework_error_kind_t::not_found,
+              "No Instance Spot target provides the type");
         if (!intent.stable_type && stable_types.size () != 1)
             co_return result_t<selected_instance_target_t>::failure (
               framework_error_kind_t::invalid_operation,
@@ -322,10 +350,8 @@ void configure_app_instance_spot (
               });
             // Location runtime §6.1: the target releases the ended record of this ID before it
             // reserves, so the slot that record holds on this candidate is counted as free.
-            const std::uint64_t releasing = cached_route && !cached_route->stable_type.empty ()
-                                                && cached_route->node_rid == candidate.rid
-                                              ? 1
-                                              : 0;
+            const std::uint64_t releasing =
+              has_ended_record && cached_route->node_rid == candidate.rid ? 1 : 0;
             const auto full = [releasing] (const auto &usage) {
                 return usage.limit > 0
                        && usage.active + usage.reserved
@@ -434,8 +460,8 @@ void configure_app_instance_spot (
              instance_spot_request_context_t &request,
              std::map<std::string, std::string> metadata)
         {
-            co_await await_instance_creation_authority (resolver, delays, spot_id, cached_route,
-                                                        request.deadline);
+            co_await await_instance_creation_authority (resolver, delays, spot_id, intent,
+                                                        cached_route, request.deadline);
             const auto flow = runtime::flow_context_t::current ();
             auto selected = co_await select_instance_target (spot_id, intent, cached_route);
             if (!selected)
@@ -569,6 +595,8 @@ void configure_app_instance_spot (
              std::map<std::string, std::string> metadata,
              std::chrono::system_clock::time_point started_at)
         {
+            if (names_another_object (intent, cached_route))
+                co_await require_named_object (resolver, spot_id, intent, cached_route);
             auto selected = co_await select_instance_target (spot_id, intent, cached_route);
             if (!selected)
                 co_return detail::propagate_failure<void> (selected,
@@ -576,8 +604,8 @@ void configure_app_instance_spot (
             const auto activation_deadline =
               started_at + selected.value ().source->default_request_timeout ();
             const auto original_route = cached_route;
-            co_await await_instance_creation_authority (resolver, delays, spot_id, cached_route,
-                                                        std::nullopt);
+            co_await await_instance_creation_authority (resolver, delays, spot_id, intent,
+                                                        cached_route, std::nullopt);
             const auto route_changed =
               original_route.has_value () != cached_route.has_value ()
               || (original_route && cached_route

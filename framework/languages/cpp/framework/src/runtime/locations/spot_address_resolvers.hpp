@@ -4,6 +4,7 @@
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/framework/contracts/dispatch/task.hpp>
 #include <zlink/framework/contracts/actors/actor.hpp>
+#include <zlink/framework/contracts/locations/values.hpp>
 #include <runtime/locations/location_repository_values.hpp>
 #include <runtime/locations/actor_authority_payload.hpp>
 
@@ -33,9 +34,12 @@ struct spot_address_t
     std::uint64_t authority_owner_generation = 0;
     location_owner_token_t owner;
     std::uint64_t node_generation = 0;
-    // A type without an authority fence carries the stored cold activation route.
+    // The type of the authority record. Without an authority fence, the address is the stored
+    // record of an ID that has no Ready owner.
     std::string stable_type;
     user_spot_authority_state_t authority_state = user_spot_authority_state_t::ready;
+    // The kind of the authority record. An address that no record gave has none.
+    std::optional<placement_object_kind_t> object_kind;
 };
 
 class spot_address_resolver_t
