@@ -18,7 +18,7 @@ prune = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prune)
 
 MAIN = "refs/heads/main"
-SCCACHE = "framework-cpp-sccache-Linux-X64-ubuntu24-gcc-sccache019-v1-"
+SCCACHE = "framework-cpp-sccache-Linux-X64-ubuntu24-gcc-sccache022-v1-"
 VCPKG = "framework-cpp-vcpkg-Linux-X64-"
 HOSTED = "a" * 64
 SELF_HOSTED = "b" * 64
@@ -38,7 +38,7 @@ CACHES = [
     # Same prefix on another ref: never touched.
     cache(4, SCCACHE + "300-1", "2026-12-07T09:00:00.000000Z", ref="refs/pull/6700/merge"),
     # Prefixes that were not asked for: never touched, even when older.
-    cache(5, "framework-cpp-sccache-Windows-X64-msvc2022-sccache019-v1-100-1", "2026-12-06T00:00:00.000000Z"),
+    cache(5, "framework-cpp-sccache-Windows-X64-msvc2022-sccache022-v1-100-1", "2026-12-06T00:00:00.000000Z"),
     cache(6, "framework-java-gradle-Linux-X64-jdk25-aaa-v1", "2026-12-06T00:00:00.000000Z"),
     cache(10, "framework-cpp-sanitizer-vcpkg-Linux-X64-rev-hash0-v5", "2026-12-01T00:00:00.000000Z"),
     cache(7, VCPKG + "rev-hash1-v5", "2026-12-07T07:32:00.000000Z"),
