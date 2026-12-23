@@ -329,6 +329,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     options: ZLinkActorCreateCallOptions,
     signal?: AbortSignal
   ): Promise<ZLinkActorCreateResult> {
+    this.ensureNotDestroyedInCurrentTurn(actorId, failIfExists);
     const meshName = options.meshName ?? this.options.actorMeshNameProvider?.(actorType);
     if (meshName === undefined) {
       throw createInternalFrameworkException(
@@ -676,7 +677,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         `Actor '${state.actorId}' has a pending membership transition.`
       );
     }
-    const self = currentZLinkActorExecution()?.actorId === state.actorId;
+    const turn = this.currentDestroyTurn(state);
     const operation = state.getOrStartDestroy(entryNodeRid, (actorRef) => {
       if (state.isJoined) {
         throw createInternalFrameworkException(
@@ -714,12 +715,44 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         actor === undefined || this.options.terminateActorActivation === undefined
           ? startActorTeardown(publishClosing, teardown)
           : this.options.terminateActorActivation(actor, publishClosing, teardown);
-      if (self) {
-        this.detachedTaskRunner.runDetached('Actor terminal cleanup', () => operation.terminal);
-      }
+      // Every caller returns at `accepted` and receives its failure. Only this task
+      // reports a failure of the steps after it.
+      this.detachedTaskRunner.runDetached('Actor terminal cleanup', async () => {
+        const [accepted, terminal] = await Promise.allSettled([
+          operation.accepted,
+          operation.terminal
+        ]);
+        if (accepted.status === 'fulfilled' && terminal.status === 'rejected') {
+          throw terminal.reason;
+        }
+      });
       return operation;
     });
-    return awaitWithAbort(self ? operation.accepted : operation.terminal, signal);
+    if (turn !== undefined) operation.callerTurns.add(turn);
+    return awaitWithAbort(operation.accepted, signal);
+  }
+
+  /**
+   * The current turn when it is one of the two turns of Actor model §6.8: the Actor's own
+   * handler turn or a Spot turn of its Entry Spot.
+   */
+  private currentDestroyTurn(state: ZLinkActorRuntimeState): object | undefined {
+    const execution = currentZLinkActorExecution();
+    if (execution?.actorId === state.actorId) return execution;
+    return state.actor === undefined ? undefined : this.options.currentEntrySpotTurn?.(state.actor);
+  }
+
+  /** Actor model §6.5: the turn that destroyed an Actor cannot create its ActorId again. */
+  private ensureNotDestroyedInCurrentTurn(actorId: string, failIfExists: boolean): void {
+    const state = this.states.get(actorId);
+    if (state?.isDestroying !== true) return;
+    if (!state.isDestroyCalledFrom(this.currentDestroyTurn(state))) return;
+    throw createInternalFrameworkException(
+      failIfExists
+        ? ZLinkFrameworkInternalErrorKind.ActorAlreadyExists
+        : ZLinkFrameworkInternalErrorKind.InvalidOperation,
+      `Actor '${actorId}' was destroyed in this turn and can be created again after the turn ends.`
+    );
   }
 
   async getOrCreateActor(
