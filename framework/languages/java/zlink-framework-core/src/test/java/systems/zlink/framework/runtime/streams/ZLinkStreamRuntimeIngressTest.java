@@ -91,6 +91,7 @@ import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamError;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import zlink.framework.service.v1.ServiceWireV1;
 
@@ -4070,7 +4071,7 @@ final class ZLinkStreamRuntimeIngressTest {
         }
     }
 
-    @org.junit.jupiter.api.RepeatedTest(100)
+    @RepeatTest(100)
     void previousSessionLeaseControlsKeepExactBindingAndLifecycleChecks() throws Exception {
         for (int command : new int[] {42, 51, 54}) {
             TestSession.connected = new CompletableFuture<>();

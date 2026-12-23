@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOutcome;
@@ -19,6 +18,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityStored;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.testsupport.ZLinkProgressClearGate;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -156,7 +156,7 @@ final class InstanceSpotHostRelocationIntegrationTest extends InstanceSpotHostRe
         }
     }
 
-    @RepeatedTest(20)
+    @RepeatTest(20)
     void abortKeepsRelocationAndShutdownPendingUntilProgressIsCleared() throws Exception {
         var gate = new ZLinkProgressClearGate(store, AUTHORITY);
         store = gate;

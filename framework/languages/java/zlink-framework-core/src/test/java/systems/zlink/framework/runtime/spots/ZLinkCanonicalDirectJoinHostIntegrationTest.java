@@ -76,6 +76,7 @@ import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.spots.ZLinkSpotContext;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat;
 
 import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
@@ -328,7 +329,10 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 .flatMap(
                         scenario ->
                                 java.util.stream.Stream.generate(() -> scenario)
-                                        .limit(scenario == Scenario.NEXT_DEFERRED_JOIN ? 20 : 1));
+                                        .limit(
+                                                scenario == Scenario.NEXT_DEFERRED_JOIN
+                                                        ? ZLinkTestRepeat.count(20)
+                                                        : 1));
     }
 
     @org.junit.jupiter.api.Test
