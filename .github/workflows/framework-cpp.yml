@@ -326,15 +326,6 @@ jobs:
           done
           (IFS=:; echo "SCCACHE_BASEDIRS=${roots[*]}") | tee -a "${GITHUB_ENV}"
 
-      # sccache puts the headers' absolute paths into the key of an MSVC compile. The package roots
-      # carry a version, so without this a version bump would miss every file (as on Linux, #6699).
-      - name: Strip versioned package roots and the checkout root from sccache keys
-        shell: pwsh
-        run: |
-          $roots = @($env:GITHUB_WORKSPACE, $env:ZLINK_CORE_PACKAGE_PREFIX) +
-            @(Get-ChildItem -Directory "$env:ZLINK_LOCAL_PACKAGE_ROOT/install/*/*" | ForEach-Object FullName)
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value "SCCACHE_BASEDIRS=$($roots -join ';')"
-
       - name: Setup sccache
         if: ${{ !inputs.skip_tests }}
         uses: mozilla-actions/sccache-action@v0.0.9
@@ -632,6 +623,15 @@ jobs:
         run: |
           .\scripts\local-package\cpp\build-windows.ps1 `
             -CorePrefix "${{ steps.core.outputs.prefix }}"
+
+      # sccache puts the headers' absolute paths into the key of an MSVC compile. The package roots
+      # carry a version, so without this a version bump would miss every file (as on Linux, #6699).
+      - name: Strip versioned package roots and the checkout root from sccache keys
+        shell: pwsh
+        run: |
+          $roots = @($env:GITHUB_WORKSPACE, $env:ZLINK_CORE_PACKAGE_PREFIX) +
+            @(Get-ChildItem -Directory "$env:ZLINK_LOCAL_PACKAGE_ROOT/install/*/*" | ForEach-Object FullName)
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "SCCACHE_BASEDIRS=$($roots -join ';')"
 
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
