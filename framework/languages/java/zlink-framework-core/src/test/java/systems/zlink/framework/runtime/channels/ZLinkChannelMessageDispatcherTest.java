@@ -773,6 +773,10 @@ final class ZLinkChannelMessageDispatcherTest {
                                 "orders", ZLinkTestReceived.fromBackend(request), null);
                         assertTrue(replied.get(2, TimeUnit.SECONDS));
                     }
+                    // A dispatch still has work left after its handler or its reply.
+                    registry.awaitQuiescence()
+                            .toCompletableFuture()
+                            .get(10, TimeUnit.SECONDS);
                 } finally {
                     recording.stop();
                     recording.dump(jfrFile);
