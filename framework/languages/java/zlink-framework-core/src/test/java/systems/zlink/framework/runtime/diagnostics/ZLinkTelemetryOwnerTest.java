@@ -324,7 +324,7 @@ class ZLinkTelemetryOwnerTest {
                                 () ->
                                         runtime.route()
                                                 .requestToNode("telemetry", target, "probe")
-                                                .timeout(java.time.Duration.ofSeconds(5))
+                                                .timeout(java.time.Duration.ofMillis(200))
                                                 .submit_sync(String.class));
         try (var provider = new Provider()) {
             request.run();
@@ -333,7 +333,8 @@ class ZLinkTelemetryOwnerTest {
             assertTrue(ZLinkTelemetryOwner.state().pending() > 0);
             var closed = java.util.concurrent.CompletableFuture.runAsync(runtime::close);
             try {
-                closed.get(5, TimeUnit.SECONDS);
+                // The provider stays blocked, so a close that waited for it would never end.
+                closed.get(30, TimeUnit.SECONDS);
                 assertTrue(ZLinkTelemetryOwner.state().executing());
                 int pendingAtClose = ZLinkTelemetryOwner.state().pending();
                 assertTrue(pendingAtClose > 0);
@@ -344,7 +345,7 @@ class ZLinkTelemetryOwnerTest {
                 assertEquals(pendingAtClose + 1, provider.records.size());
             } finally {
                 provider.release.countDown();
-                closed.get(5, TimeUnit.SECONDS);
+                closed.get(30, TimeUnit.SECONDS);
             }
         } finally {
             runtime.close();

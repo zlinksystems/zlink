@@ -342,7 +342,7 @@ function Invoke-ZlinkSampleFrameworkTests {
     $previous = $ErrorActionPreference
     try {
         $ErrorActionPreference = "Continue"
-        & $ctest --test-dir $BuildDir -C $Configuration -R $Regex --output-on-failure
+        & $ctest --test-dir $BuildDir -C $Configuration -R $Regex --output-on-failure --no-tests=error
         $status = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $previous
