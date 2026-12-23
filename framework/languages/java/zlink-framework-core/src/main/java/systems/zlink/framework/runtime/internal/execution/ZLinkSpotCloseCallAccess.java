@@ -74,6 +74,8 @@ public final class ZLinkSpotCloseCallAccess {
         CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> relocationPreparationSeal(
                 ZLinkSerialExecutionQueue queue);
 
+        boolean activationPreparing(ZLinkSerialExecutionQueue queue);
+
         CompletionStage<Boolean> abortRelocation(
                 ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal);
 
@@ -267,6 +269,11 @@ public final class ZLinkSpotCloseCallAccess {
     public static CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> relocationPreparationSeal(
             ZLinkSerialExecutionQueue queue) {
         return selectedAccess().relocationPreparationSeal(queue);
+    }
+
+    /** True until the activation, with the first record that it admitted, has completed. */
+    public static boolean activationPreparing(ZLinkSerialExecutionQueue queue) {
+        return selectedAccess().activationPreparing(queue);
     }
 
     public static CompletionStage<Boolean> abortRelocation(

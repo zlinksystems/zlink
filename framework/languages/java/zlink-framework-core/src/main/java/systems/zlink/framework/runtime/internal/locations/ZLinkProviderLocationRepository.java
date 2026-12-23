@@ -403,17 +403,13 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     }
 
     @Override
-    public CompletionStage<Boolean> releaseEndedReservation(
-            ZLinkObjectReservationRequest request,
-            String expectedStoreVersion,
-            ZLinkStoreCancellation cancellation) {
+    public CompletionStage<Boolean> releaseEndedForCreation(
+            String key, String expectedStoreVersion, ZLinkStoreCancellation cancellation) {
         return observeStore(
                 LocationOperation.RELEASE,
                 () ->
-                        authority.releaseEndedReservation(
-                                request,
-                                expectedStoreVersion,
-                                cancellation::isCancellationRequested));
+                        authority.releaseEndedForCreation(
+                                key, expectedStoreVersion, cancellation::isCancellationRequested));
     }
 
     @Override
@@ -422,6 +418,16 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
         return observeStore(
                 LocationOperation.COMPARE_EXCHANGE,
                 () -> authority().reserve(request, cancellation));
+    }
+
+    @Override
+    public CompletionStage<ZLinkObjectReserveResult> reserve(
+            ZLinkObjectReservationRequest request,
+            ZLinkStoreCancellation cancellation,
+            Runnable reserving) {
+        return observeStore(
+                LocationOperation.COMPARE_EXCHANGE,
+                () -> authority().reserve(request, cancellation, reserving));
     }
 
     @Override

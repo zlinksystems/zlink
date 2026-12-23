@@ -61,6 +61,12 @@ public record ZLinkAuthoritySnapshot(
     }
 
     public boolean steadyReady() {
+        var spot = decodedAuthority.spot();
+        return releasableReady() && (spot == null || spot.activationRecoveryState().isEmpty());
+    }
+
+    /** A Ready that §6.1 releases, including one whose first message was never finished. */
+    public boolean releasableReady() {
         if (pendingCreation.isPresent()
                 || relocation != null
                 || allocation.state() != ZLinkPlacementAllocationState.ACTIVE
@@ -70,9 +76,7 @@ public record ZLinkAuthoritySnapshot(
         if (allocation.objectKind() == ZLinkPlacementObjectKind.ACTOR)
             return actor != null && actor.state() == ZLinkActorAuthorityPayloadCodec.State.READY;
         var spot = decodedAuthority.spot();
-        return spot != null
-                && spot.state() == ZLinkServiceAuthorityPayloadCodec.State.READY
-                && spot.activationRecoveryState().isEmpty();
+        return spot != null && spot.state() == ZLinkServiceAuthorityPayloadCodec.State.READY;
     }
 
     public boolean actorClosing() {

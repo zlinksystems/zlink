@@ -79,6 +79,12 @@ record ActorPlacementFixture(
                                         return CompletableFuture.completedFuture(
                                                 new systems.zlink.framework.runtime.internal
                                                         .locations.ZLinkCreationTerminalMissing());
+                                    // Location runtime §6.1: a creation reads the record first.
+                                    if (method.getName().equals("read"))
+                                        return CompletableFuture.completedFuture(
+                                                new systems.zlink.framework.runtime.internal
+                                                        .locations.ZLinkAuthorityMissing(
+                                                        java.time.Instant.EPOCH));
                                     if (method.getName().equals("readOwnerLease"))
                                         return ZLinkCandidateLeaseFixture.read(
                                                 lease, (String) arguments[0], 1);

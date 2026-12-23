@@ -37,7 +37,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 final class ZLinkEndedInstanceIntentTest {
-    private static final RoutingId TARGET_RID = RoutingId.from("new-instance");
+    static final RoutingId TARGET_RID = RoutingId.from("new-instance");
     private static final String MESH_NAME = "mesh";
     private static final int PEER_OBSERVATION_CAPACITY = 1;
     private static final AtomicInteger factories = new AtomicInteger();
@@ -59,13 +59,13 @@ final class ZLinkEndedInstanceIntentTest {
 
     @ParameterizedTest
     @CsvSource({"provider, false", "provider, true", "memory, false", "memory, true"})
-    void endedEmptyUserGetOrCreateUsesFactoryTargetPolicy(String backend, boolean fromClientNode)
+    void endedEmptyUserGetOrCreateCreatesNewGeneration(String backend, boolean fromClientNode)
             throws Exception {
         recreateEndedSpot(backend, ZLinkPlacementObjectKind.USER_SPOT, fromClientNode, null);
     }
 
     @RepeatedTest(100)
-    void endedEmptyUserGetOrCreateWaitsBeforeApplyingFactoryTargetPolicy() throws Exception {
+    void endedEmptyUserGetOrCreateWaitsBeforeRecreating() throws Exception {
         for (String backend : List.of("provider", "memory"))
             for (boolean fromClientNode : List.of(false, true))
                 recreateEndedSpot(
@@ -74,13 +74,13 @@ final class ZLinkEndedInstanceIntentTest {
 
     @ParameterizedTest
     @CsvSource({"provider, false", "provider, true", "memory, false", "memory, true"})
-    void userReclamationPolicyComesFromFactoryTarget(String backend, boolean requestDisabled)
+    void userSpotIsRecreatedWhateverThePoliciesOfTheNodes(String backend, boolean requestDisabled)
             throws Exception {
         recreateEndedSpot(backend, ZLinkPlacementObjectKind.USER_SPOT, true, requestDisabled);
     }
 
     @RepeatedTest(100)
-    void userReclamationPolicyRemainsTargetOwnedAfterReleaseWait() throws Exception {
+    void userSpotIsRecreatedWhateverThePoliciesAfterReleaseWait() throws Exception {
         for (String backend : List.of("provider", "memory"))
             for (boolean requestDisabled : List.of(false, true))
                 recreateEndedSpot(
@@ -89,20 +89,20 @@ final class ZLinkEndedInstanceIntentTest {
 
     @ParameterizedTest
     @CsvSource({"provider, false", "provider, true", "memory, false", "memory, true"})
-    void instanceReclamationPolicyComesFromTargetRatherThanRequestNode(
+    void instanceSpotIsRecreatedWhateverThePoliciesOfTheNodes(
             String backend, boolean requestDisabled) throws Exception {
         recreateEndedSpot(backend, ZLinkPlacementObjectKind.INSTANCE_SPOT, true, requestDisabled);
     }
 
     @RepeatedTest(100)
-    void instanceReclamationPolicyRemainsTargetOwnedAfterReleaseWait() throws Exception {
+    void instanceSpotIsRecreatedWhateverThePoliciesAfterReleaseWait() throws Exception {
         for (String backend : List.of("provider", "memory"))
             for (boolean requestDisabled : List.of(false, true))
                 recreateEndedSpot(
                         backend, ZLinkPlacementObjectKind.INSTANCE_SPOT, true, requestDisabled);
     }
 
-    private static void awaitTargetPeer(ZLinkFrameworkRuntime source) throws Exception {
+    static void awaitTargetPeer(ZLinkFrameworkRuntime source) throws Exception {
         var ready = new CompletableFuture<Void>();
         var observer =
                 new Flow.Subscriber<ZLinkObservedStatus<ZLinkMeshNodeSnapshot>>() {
@@ -279,9 +279,6 @@ final class ZLinkEndedInstanceIntentTest {
                 repository.commit(reservation, ready, () -> false).toCompletableFuture().join());
         if (expireOldOwner) oldOwnerExpiryClock.advance(Duration.ofMinutes(5));
         else repository.releaseOwnerLease(owner).toCompletableFuture().join();
-        var endedAuthority =
-                (ZLinkAuthoritySnapshot)
-                        repository.read(key, () -> false).toCompletableFuture().join();
         var observed =
                 new SteadyInstanceProvider(
                         provider, repository, key, reservation.objectGeneration());
@@ -399,32 +396,11 @@ final class ZLinkEndedInstanceIntentTest {
                                     .getOrCreate("ended-instance-spot", "room")
                                     .submit()
                                     .toCompletableFuture();
-                    if (Boolean.TRUE.equals(requestingNodeDisabled)) {
-                        var failure =
-                                assertThrows(
-                                        java.util.concurrent.ExecutionException.class,
-                                        () -> creation.get(10, TimeUnit.SECONDS));
-                        assertEquals(
-                                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                ((systems.zlink.framework.errors.ZLinkFrameworkException)
-                                                failure.getCause())
-                                        .kind());
-                        assertEquals(0, factories.get());
-                        assertEquals(
-                                reservation.objectGeneration(),
-                                ((ZLinkAuthoritySnapshot)
-                                                repository
-                                                        .read(key, () -> false)
-                                                        .toCompletableFuture()
-                                                        .join())
-                                        .objectGeneration());
-                    } else {
-                        creation.get(10, TimeUnit.SECONDS);
-                        var current = observed.ready.get(10, TimeUnit.SECONDS);
-                        assertTrue(current.objectGeneration() > reservation.objectGeneration());
-                        assertEquals(TARGET_RID, current.allocation().descriptor().rid());
-                        assertEquals(1, factories.get());
-                    }
+                    creation.get(10, TimeUnit.SECONDS);
+                    var current = observed.ready.get(10, TimeUnit.SECONDS);
+                    assertTrue(current.objectGeneration() > reservation.objectGeneration());
+                    assertEquals(TARGET_RID, current.allocation().descriptor().rid());
+                    assertEquals(1, factories.get());
                     return;
                 }
                 observeReleaseWait(
@@ -448,27 +424,6 @@ final class ZLinkEndedInstanceIntentTest {
                                 .timeout(Duration.ofSeconds(10))
                                 .submit(Reply.class)
                                 .toCompletableFuture();
-                if (Boolean.TRUE.equals(requestingNodeDisabled)) {
-                    var failure =
-                            assertThrows(
-                                    java.util.concurrent.ExecutionException.class,
-                                    () -> replyOperation.get(10, TimeUnit.SECONDS));
-                    assertEquals(
-                            systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
-                            ((systems.zlink.framework.errors.ZLinkFrameworkException)
-                                            failure.getCause())
-                                    .kind());
-                    assertEquals(0, factories.get());
-                    assertEquals(
-                            endedAuthority.storeVersion(),
-                            ((ZLinkAuthoritySnapshot)
-                                            repository
-                                                    .read(key, () -> false)
-                                                    .toCompletableFuture()
-                                                    .join())
-                                    .storeVersion());
-                    return;
-                }
                 var reply = replyOperation.get(10, TimeUnit.SECONDS);
                 assertTrue(reply.generation() > reservation.objectGeneration());
                 assertEquals(1, factories.get());

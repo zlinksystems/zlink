@@ -24,6 +24,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
+import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
@@ -35,6 +36,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -454,19 +456,23 @@ public final class ZLinkStoreLocationResolvers
 
     /**
      * Spot address messaging §4.1: infer types from serving descriptors before applying capacity.
+     * The target releases {@code ended}, the record of an ended owner, before it reserves (location
+     * runtime §6.1), so the slots of that record count as free on its own node.
      */
     public CompletionStage<InstancePlacement> selectInstancePlacement(
             String meshName,
             String requestedType,
             Set<RoutingId> connected,
+            Optional<ZLinkPlacementAllocation> ended,
             CompletableFuture<?> terminal) {
-        return selectInstancePlacement(meshName, requestedType, connected, terminal, true);
+        return selectInstancePlacement(meshName, requestedType, connected, ended, terminal, true);
     }
 
     private CompletionStage<InstancePlacement> selectInstancePlacement(
             String meshName,
             String requestedType,
             Set<RoutingId> connected,
+            Optional<ZLinkPlacementAllocation> ended,
             CompletableFuture<?> terminal,
             boolean refreshAvailable) {
         if (placementEnded(terminal)) return stoppedPlacement();
@@ -500,7 +506,8 @@ public final class ZLinkStoreLocationResolvers
                                                         node,
                                                         ZLinkPlacementObjectKind.INSTANCE_SPOT,
                                                         selectedType,
-                                                        Set.of()))
+                                                        Set.of(),
+                                                        ended))
                                 .toList()
                         : List.<ZLinkMeshNodeDescriptor>of();
         if (!candidates.isEmpty()) {
@@ -515,7 +522,12 @@ public final class ZLinkStoreLocationResolvers
                     .thenCompose(
                             ignored ->
                                     selectInstancePlacement(
-                                            meshName, requestedType, connected, terminal, false));
+                                            meshName,
+                                            requestedType,
+                                            connected,
+                                            ended,
+                                            terminal,
+                                            false));
         }
         return CompletableFuture.failedFuture(
                 new ZLinkFrameworkException(
@@ -560,7 +572,7 @@ public final class ZLinkStoreLocationResolvers
         List<ZLinkMeshNodeDescriptor> candidates = new ArrayList<>();
         boolean waiting = false;
         for (var node : nodes) {
-            if (!isPlacementCandidate(node, kind, stableType, excluded)) continue;
+            if (!isPlacementCandidate(node, kind, stableType, excluded, Optional.empty())) continue;
             if (node.state() == ZLinkFrameworkRuntimeState.SERVING && exactReady(node, source))
                 candidates.add(node);
             else waiting = true;
@@ -572,7 +584,8 @@ public final class ZLinkStoreLocationResolvers
             ZLinkMeshNodeDescriptor node,
             ZLinkPlacementObjectKind kind,
             String stableType,
-            Set<ZLinkMeshNodeDescriptorKey> excluded) {
+            Set<ZLinkMeshNodeDescriptorKey> excluded,
+            Optional<ZLinkPlacementAllocation> ended) {
         return node.objectRole() == ZLinkMeshNodeObjectRole.SERVER
                 && (node.state() == ZLinkFrameworkRuntimeState.SERVING
                         || node.state() == ZLinkFrameworkRuntimeState.PREPARING)
@@ -585,20 +598,34 @@ public final class ZLinkStoreLocationResolvers
                                                 && capability.stableType().equals(stableType)
                                                 && (kind != ZLinkPlacementObjectKind.ACTOR
                                                         || capability.entryAccepted())
-                                                && hasPlacementCapacity(node, capability));
+                                                && hasPlacementCapacity(node, capability, ended));
     }
 
-    public static boolean hasPlacementCapacity(
-            ZLinkMeshNodeDescriptor node, ZLinkObjectCapability capability) {
+    private static boolean hasPlacementCapacity(
+            ZLinkMeshNodeDescriptor node,
+            ZLinkObjectCapability capability,
+            Optional<ZLinkPlacementAllocation> ended) {
         if (capability.objectKind() == ZLinkPlacementObjectKind.ACTOR)
             return node.capacity().actors().hasRoomFor(1);
-        return node.capacity().spots().hasRoomFor(1)
+        int required =
+                1
+                        - ended.filter(
+                                        allocation ->
+                                                allocation
+                                                        .descriptor()
+                                                        .equals(
+                                                                new ZLinkMeshNodeDescriptorKey(
+                                                                        node.meshName(),
+                                                                        node.rid())))
+                                .map(allocation -> allocation.capacityBundle().spotSlots())
+                                .orElse(0);
+        return node.capacity().spots().hasRoomFor(required)
                 && node.capacity().spotTypes().stream()
                         .anyMatch(
                                 type ->
                                         type.objectKind() == capability.objectKind()
                                                 && type.stableType().equals(capability.stableType())
-                                                && type.usage().hasRoomFor(1));
+                                                && type.usage().hasRoomFor(required));
     }
 
     private static boolean exactReady(

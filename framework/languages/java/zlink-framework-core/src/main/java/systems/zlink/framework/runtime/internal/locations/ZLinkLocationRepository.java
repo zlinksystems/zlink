@@ -145,6 +145,17 @@ public interface ZLinkLocationRepository {
     CompletionStage<ZLinkObjectReserveResult> reserve(
             ZLinkObjectReservationRequest request, ZLinkStoreCancellation cancellation);
 
+    /**
+     * Reserves, and runs {@code reserving} before the reservation is written to a Store whose
+     * answer can be lost. A failure without that call has reserved nothing.
+     */
+    default CompletionStage<ZLinkObjectReserveResult> reserve(
+            ZLinkObjectReservationRequest request,
+            ZLinkStoreCancellation cancellation,
+            Runnable reserving) {
+        return reserve(request, cancellation);
+    }
+
     CompletionStage<ZLinkObjectCommitResult> commit(
             ZLinkObjectReservation reservation,
             byte[] readyPayload,
@@ -186,10 +197,12 @@ public interface ZLinkLocationRepository {
                         "Reservation lifecycle recovery is not supported"));
     }
 
-    default CompletionStage<Boolean> releaseEndedReservation(
-            ZLinkObjectReservationRequest request,
-            String expectedStoreVersion,
-            ZLinkStoreCancellation cancellation) {
+    /**
+     * Releases the record of an ended owner, Ready or reserved, so that a creation of the same ID
+     * can reserve it again (location runtime §6.1). False means that nothing was released.
+     */
+    default CompletionStage<Boolean> releaseEndedForCreation(
+            String key, String expectedStoreVersion, ZLinkStoreCancellation cancellation) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Ready authority reclamation is not supported"));
     }

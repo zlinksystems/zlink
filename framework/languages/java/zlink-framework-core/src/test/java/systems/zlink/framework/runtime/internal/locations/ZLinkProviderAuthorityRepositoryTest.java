@@ -1686,9 +1686,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                     retryRepository.reserve(next, () -> false).toCompletableFuture().get());
             return;
         }
-        if (scenario.equals("recreate")
-                || scenario.equals("relocation")
-                || scenario.equals("relocationRecreate")) {
+        if (scenario.equals("relocation") || scenario.equals("relocationRecreate")) {
             var failure =
                     inMemory
                             ? assertThrows(
@@ -3620,7 +3618,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
     }
 
     @Test
-    void endedOwnerUnregisteredSpotTypeRetainsAuthority() throws Exception {
+    void endedSpotIsReleasedWhereItsTypeIsNotRegistered() throws Exception {
         var provider = new ZLinkInMemoryProviderLocationStore();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var oldOwner =
@@ -3688,11 +3686,10 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .get()
                         .status());
 
-        assertUnavailableActiveAuthority(
-                repository,
-                authorityKey,
-                oldReservation,
-                () ->
+        // Location runtime §6.1: the release does not depend on the types of the target.
+        var refused =
+                assertInstanceOf(
+                        ZLinkObjectConflict.class,
                         repository
                                 .reserve(
                                         capacityRequest(
@@ -3702,10 +3699,14 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                         () -> false)
                                 .toCompletableFuture()
                                 .get());
+        assertInstanceOf(ZLinkAuthorityMissing.class, refused.current());
+        assertInstanceOf(
+                ZLinkAuthorityMissing.class,
+                repository.read(authorityKey, () -> false).toCompletableFuture().get());
     }
 
     @Test
-    void endedOwnerUnregisteredSpotTypeRetainsAuthorityWithoutCapacity() throws Exception {
+    void endedAuthorityWithoutItsCapacityRecordIsDataLost() throws Exception {
         var provider = new ZLinkInMemoryProviderLocationStore();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var oldOwner =
@@ -3792,7 +3793,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .get()
                         .status());
 
-        assertUnavailableActiveAuthority(
+        assertInconsistentCapacityKeepsAuthority(
                 repository,
                 authorityKey,
                 oldReservation,
@@ -3809,7 +3810,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
     }
 
     @Test
-    void endedOwnerUnregisteredSpotTypeRetainsAuthorityWithEmptyCapacity() throws Exception {
+    void endedAuthorityWithEmptyCapacityIsDataLost() throws Exception {
         var provider = new ZLinkInMemoryProviderLocationStore();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
         var descriptors = new ZLinkProviderDescriptorRepository(provider);
@@ -3854,7 +3855,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .get()
                         .status());
 
-        assertUnavailableActiveAuthority(
+        assertInconsistentCapacityKeepsAuthority(
                 repository,
                 authorityKey,
                 oldReservation,
@@ -5770,16 +5771,16 @@ final class ZLinkProviderAuthorityRepositoryTest {
         return reservation;
     }
 
-    private static void assertUnavailableActiveAuthority(
+    private static void assertInconsistentCapacityKeepsAuthority(
             ZLinkProviderAuthorityRepository repository,
             String authorityKey,
             ZLinkObjectReservation original,
             java.util.concurrent.Callable<ZLinkObjectReserveResult> result)
             throws Exception {
-        // Location runtime §6.1: an ended owner with an unregistered policy is Unavailable.
+        // Location runtime §6.1: a count that would fall below zero is damage and changes nothing.
         var failure = assertThrows(java.util.concurrent.ExecutionException.class, result::call);
         assertEquals(
-                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST,
                 assertInstanceOf(
                                 systems.zlink.framework.errors.ZLinkFrameworkException.class,
                                 failure.getCause())

@@ -120,6 +120,10 @@ public final class ZLinkSerialExecutionQueue {
                         return queue.relocationPreparationSealWire();
                     }
 
+                    public boolean activationPreparing(ZLinkSerialExecutionQueue queue) {
+                        return queue.activationPreparation != null;
+                    }
+
                     public CompletionStage<Boolean> abortRelocation(
                             ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal) {
                         return queue.abortRelocationWire(seal);
