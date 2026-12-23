@@ -123,7 +123,8 @@ test(
           ...process.env,
           ZLINK_UDP_NATIVE_DIR: resolve(process.env.ZLINK_UDP_NATIVE_DIR)
         },
-        encoding: 'utf8'
+        encoding: 'utf8',
+        timeout: 60_000
       }
     );
     assert.deepEqual(
