@@ -87,7 +87,6 @@
 규칙:
 
 - 네트워크와 실제 live socket timing에 의존하면 안 된다
-- 전부 `parallel-safe`
 - 포트, discovery, transport matrix 사용 금지
 
 ### `integration`
@@ -148,13 +147,14 @@
 
 ### `serial`
 
-- 걸린 시간, 처리량, CPU 사용량을 재서 단언하는 시험만 `serial`이다. 다른 시험이 함께 돌면 재는 값이 달라지기
-  때문이다. `RUN_SERIAL`로 혼자 돌린다.
-- 나란히 돌 때만 실패하는 시험은 결함으로 보고 까닭을 찾는다. 시간 한도를 늘려 덮지 않는다. 까닭을 찾을 때까지
-  `serial`로 둘 때는 이슈 번호를 적는다.
+아래 둘만 `RUN_SERIAL`로 혼자 돌린다.
 
-`RUN_SERIAL`과 `RESOURCE_LOCK`은 시험마다 까닭을 `CMakeLists.txt`에 주석으로 적는다. 여러 시험에 한꺼번에 걸지
-않는다.
+- 걸린 시간, 처리량, CPU 사용률처럼 다른 시험이 함께 돌면 달라지는 값을 재서 단언하는 시험
+- 나란히 돌 때만 실패하는데 까닭을 아직 찾지 못한 시험. 결함으로 보고 이슈 번호를 적으며, 까닭을 고치면
+  `parallel-safe`로 되돌린다. 시간 한도를 늘리거나 다시 돌려 통과시키지 않는다.
+
+`RUN_SERIAL`과 `RESOURCE_LOCK`에는 그 시험에 필요한 까닭을 `CMakeLists.txt`에 주석으로 적는다. 분류나 목록
+전체에 기본값으로 걸지 않는다.
 
 ## Default Time Budget
 

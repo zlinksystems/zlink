@@ -27,8 +27,7 @@ Tests are classified along two axes:
 - category: `unittest`, `integration`, `e2e`, `regression`
 - execution mode: `parallel-safe`, `serial`
 
-Every category is `parallel-safe` by default. Only a test that asserts on measured time, throughput, or
-CPU use is `serial`; the rule is in
+Every category is `parallel-safe` by default. When a test is `serial` or needs a `RESOURCE_LOCK` is decided by
 [Execution Mode Policy](TEST_REFACTOR_POLICY_SPEC.md#execution-mode-policy).
 
 Important:
@@ -40,7 +39,7 @@ Important:
   move to `regression`, not stay in the default `integration` lane
 
 `RUN_SERIAL` and `RESOURCE_LOCK` only coordinate tests inside one `ctest` process. Do not run
-multiple `ctest` commands at the same time.
+several `ctest` commands for Core on one machine at the same time.
 
 ## Commands
 
@@ -122,8 +121,8 @@ Recommended per-test budget:
   unless it must remain in the default integration path.
 - Every pattern must retain its minimum coverage set:
   `basic`, `invalid`, `teardown`, and `status-or-topology`.
-- Write new tests so that they can run in parallel with every other test: let the OS choose ports, and make
-  file and IPC names unique to the process.
+- Write new tests to run in parallel: let the OS choose ports, and make file and IPC names unique to the
+  process.
 - Do not add retry logic or sleep-based retry loops. Use deterministic events
   and hard timeouts.
 
