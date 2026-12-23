@@ -20,12 +20,12 @@ on:
         required: false
         type: string
       publish_registry:
-        description: 'Publish Node and Java packages to public registries'
+        description: 'Publish: Node and Java packages to public registries, C++ archives to the GitHub Release'
         required: true
         default: false
         type: boolean
       cpp_platform:
-        description: 'C++ prebuilt platform (single-platform release retry)'
+        description: 'C++ prebuilt platform (a single one rebuilds its files for a release that already exists)'
         required: true
         default: all
         type: choice
@@ -112,8 +112,12 @@ jobs:
           if [ "${target}" = cpp ] || [ "${target}" = all ]; then
             if [ "${GITHUB_EVENT_NAME}" = push ]; then
               cpp_release_ref="${GITHUB_REF_NAME}"
-            else
+            elif [ "${publish_registry}" = true ]; then
               cpp_release_ref="framework-cpp/v${cpp_version}"
+            else
+              # Like Node and Java, a run that does not publish builds the dispatched commit;
+              # the tag may not exist yet.
+              cpp_release_ref="${GITHUB_SHA}"
             fi
             echo "cpp_release_ref=${cpp_release_ref}" >>"${GITHUB_OUTPUT}"
           fi
@@ -833,16 +837,14 @@ jobs:
       ref: ${{ github.event_name == 'push' && github.ref_name || format('framework-java/v{0}', needs.resolve.outputs.java_version) }}
       language: kotlin
 
-  release-cpp:
-    if: >-
-      !cancelled() && needs.resolve.result == 'success' &&
-      (needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all') &&
-      (needs.check-mirror-access.result == 'success' || needs.resolve.outputs.publish_registry != 'true')
+  # source-cpp and prebuilt-cpp only build, in every run; publish-cpp alone may write the release.
+  source-cpp:
+    if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
     name: Package C++ framework sources
     runs-on: ubuntu-24.04
-    needs: [resolve, check-mirror-access]
+    needs: resolve
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v5
         with:
@@ -861,22 +863,28 @@ jobs:
       - name: Install wire schema tools
         run: npm ci --prefix framework/runtime/wire/gen --ignore-scripts
 
-      - name: Create source archive and verify the tag's recipes
+      - name: Create source archive and verify the recipes
         # release-check.sh --write builds the archive with
         # framework/languages/cpp/scripts/package-source.py (reproducible from
         # the commit) and writes its version and hashes into the vcpkg port and
         # Conan recipe. The release branch ran the same command before the tag,
         # so the tag's recipes must come out unchanged; a difference means the
         # recipes do not describe this archive and the release stops here,
-        # before anything is published (#1941).
+        # before anything is published (#1941). A run that does not publish builds a
+        # commit whose recipes the release branch has not written yet, so it only warns.
         shell: bash
         env:
           VERSION: ${{ needs.resolve.outputs.cpp_version }}
+          PUBLISHING: ${{ needs.resolve.outputs.publish_registry }}
         run: |
           set -euo pipefail
           bash scripts/dev/release-check.sh --write framework cpp "${VERSION}"
           recipes=(vcpkg/ports/zlink-framework framework/languages/cpp/packaging/conan)
-          if ! git diff --exit-code -- "${recipes[@]}"; then
+          if git diff --exit-code -- "${recipes[@]}"; then
+            echo "The recipes match the source archive."
+          elif [ "${PUBLISHING}" != true ]; then
+            echo "::warning::The vcpkg/Conan recipes do not match this source archive. The release branch has to write them before the tag."
+          else
             echo "::error::The tag's vcpkg/Conan recipes do not match the source archive built from it. Run scripts/dev/release-check.sh --write framework cpp ${VERSION} on the release branch, commit, and tag again." >&2
             exit 1
           fi
@@ -891,19 +899,13 @@ jobs:
           path: dist/framework-cpp/*
           if-no-files-found: error
 
-      - name: Create GitHub Release
-        if: github.event_name == 'push'
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ needs.resolve.outputs.cpp_release_ref }}
-          name: ZLink Framework v${{ needs.resolve.outputs.cpp_version }}
-          files: dist/framework-cpp/*
-
   prebuilt-cpp:
-    if: ${{ !cancelled() && needs.release-cpp.result == 'success' }}
+    if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
     name: Prebuilt C++ framework (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
-    needs: [resolve, release-cpp]
+    needs: resolve
+    permissions:
+      contents: read
     strategy:
       fail-fast: true
       matrix: ${{ fromJSON(needs.resolve.outputs.cpp_platforms) }}
@@ -917,7 +919,7 @@ jobs:
         shell: bash
         run: bash scripts/wire/fetch-wire.sh
 
-      - name: Verify the checkout is the release tag commit
+      - name: Verify the checkout is the resolved release commit
         shell: bash
         env:
           CPP_RELEASE_REF: ${{ needs.resolve.outputs.cpp_release_ref }}
@@ -1034,32 +1036,49 @@ jobs:
           path: dist/framework-cpp-prebuilt/*
           if-no-files-found: error
 
-  publish-prebuilt-cpp:
-    if: ${{ !cancelled() && needs.prebuilt-cpp.result == 'success' }}
-    name: Attach prebuilt C++ framework archives
+  # No status function in the `if`: the implicit success() then requires every job in `needs`,
+  # including the mirror check, and a skipped one also holds the publication back.
+  publish-cpp:
+    if: needs.resolve.outputs.publish_registry == 'true'
+    name: Publish the C++ framework release
     runs-on: ubuntu-24.04
-    needs: [resolve, prebuilt-cpp]
+    needs: [resolve, check-mirror-access, source-cpp, prebuilt-cpp]
     permissions:
       contents: write
     steps:
+      # Matches the source artifact (no suffix) and one artifact per platform.
       - uses: actions/download-artifact@v7
         with:
-          pattern: framework-cpp-${{ needs.resolve.outputs.cpp_version }}-*
-          path: dist/framework-cpp-prebuilt
+          pattern: framework-cpp-${{ needs.resolve.outputs.cpp_version }}*
+          path: dist/framework-cpp
           merge-multiple: true
 
-      - name: Attach archives and checksums to the C++ framework release
+      # One platform only replaces its files in a public release; it must not start one.
+      - name: Require the release for a single platform
+        if: github.event_name == 'workflow_dispatch' && inputs.cpp_platform != 'all'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.cpp_release_ref }}
+        run: |
+          if [ "$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft)" != false ]; then
+            echo "::error::${TAG} has no public release. Run again with cpp_platform=all." >&2
+            exit 1
+          fi
+
+      - name: Create or complete the GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.resolve.outputs.cpp_release_ref }}
-          files: dist/framework-cpp-prebuilt/*
+          name: ZLink Framework v${{ needs.resolve.outputs.cpp_version }}
+          files: dist/framework-cpp/*
+          # A re-run after a partial upload replaces what is already there.
           overwrite_files: true
 
   wait-tutorial-cpp:
-    if: github.event_name == 'push' && needs.publish-prebuilt-cpp.result == 'success'
+    if: github.event_name == 'push' && needs.publish-cpp.result == 'success'
     name: Wait for the published C++ framework prebuilt
     runs-on: ubuntu-24.04
-    needs: [resolve, publish-prebuilt-cpp]
+    needs: [resolve, publish-cpp]
     permissions:
       contents: read
     steps:
@@ -1130,9 +1149,9 @@ jobs:
       - tutorial-java
       - mirror-java
       - mirror-kotlin
-      - release-cpp
+      - source-cpp
       - prebuilt-cpp
-      - publish-prebuilt-cpp
+      - publish-cpp
       - wait-tutorial-cpp
       - tutorial-cpp
       - mirror-cpp

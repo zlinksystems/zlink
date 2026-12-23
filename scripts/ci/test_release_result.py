@@ -17,7 +17,7 @@ release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
 NODE = ["build-node-udp-issuer-windows", "release-node", "wait-tutorial-node", "tutorial-node", "mirror-node"]
-CPP_BUILD = ["release-cpp", "prebuilt-cpp", "publish-prebuilt-cpp"]
+CPP_BUILD = ["source-cpp", "prebuilt-cpp"]
 CPP_TAG = ["wait-tutorial-cpp", "tutorial-cpp", "mirror-cpp"]
 
 
@@ -59,8 +59,15 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(["release-node: skipped, but this release needs it (node, every run)"],
                          problems("framework-release", run[:-1], "node", publishing=False, tag_push=False))
 
+    def test_the_cpp_release_is_published_only_by_a_publishing_run(self):
+        self.assertEqual([], problems("framework-release", ["resolve", *CPP_BUILD], "cpp",
+                                      publishing=False, tag_push=False))
+        self.assertEqual(["publish-cpp: skipped, but this release needs it (cpp, publishing runs)"],
+                         problems("framework-release", ["resolve", "check-mirror-access", *CPP_BUILD], "cpp",
+                                  tag_push=False))
+
     def test_tag_only_jobs_are_needed_only_on_a_tag_push(self):
-        run = ["resolve", "check-mirror-access", *CPP_BUILD]
+        run = ["resolve", "check-mirror-access", *CPP_BUILD, "publish-cpp"]
         self.assertEqual([], problems("framework-release", run, "cpp", tag_push=False))
         self.assertEqual([f"{job}: skipped, but this release needs it (cpp, tag pushes)" for job in CPP_TAG],
                          problems("framework-release", run, "cpp"))
