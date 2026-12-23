@@ -50,22 +50,30 @@ bash 블록은 Linux·WSL에서, PowerShell 블록은 Windows PowerShell 7에서
 **Linux · WSL — bash**
 
 ```bash title="linux"
-cd Bingo.Ts
-npm install
-npm run browser:install   # Chromium을 쓰는 샘플만(ShoppingMall.Ts 제외)
+npm --prefix Bingo.Ts install
+npm --prefix DeliveryDispatch.Ts install
+npm --prefix GameQuest.Ts install
+npm --prefix ShoppingMall.Ts install
+npm --prefix SupportChat.Ts install
+npm --prefix TicTacToe.Ts install
+npm --prefix ZoneWorld install
+npm --prefix Bingo.Ts run browser:install   # Chromium을 쓰는 샘플이 함께 쓴다(ShoppingMall.Ts 제외)
 ```
 
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-Set-Location Bingo.Ts
-npm install
-npm run browser:install   # Chromium을 쓰는 샘플만(ShoppingMall.Ts 제외)
+npm --prefix Bingo.Ts install
+npm --prefix DeliveryDispatch.Ts install
+npm --prefix GameQuest.Ts install
+npm --prefix ShoppingMall.Ts install
+npm --prefix SupportChat.Ts install
+npm --prefix TicTacToe.Ts install
+npm --prefix ZoneWorld install
+npm --prefix Bingo.Ts run browser:install   # Chromium을 쓰는 샘플이 함께 쓴다(ShoppingMall.Ts 제외)
 ```
 
-경로의 `Bingo.Ts` 자리에 다른 sample 이름을 차례로 넣어 반복한다(`DeliveryDispatch.Ts`,
-`GameQuest.Ts`, `ShoppingMall.Ts`, `SupportChat.Ts`, `TicTacToe.Ts`, `ZoneWorld`). 확인할
-sample만 설치해도 된다.
+확인할 sample만 설치해도 된다.
 
 저장소 안에서 Node framework workspace를 함께 쓰는 경우에는 workspace root에서 한 번에
 준비할 수 있다. workspace가 `.artifacts/node-install/npm/`의 로컬 tarball을 참조하므로
@@ -115,23 +123,33 @@ Linux·WSL에는 별도 빌드 단계가 없다 — 아래 「실행」의 `run_
 ## 실행
 
 샘플마다 `run_sample.sh`(Linux·WSL)와 `run_sample.ps1`(Windows)이 있고, 한 번의 호출은 샘플
-하나를 실행한다. 이 디렉터리에서 그대로 호출한다.
+하나를 실행한다. 이 디렉터리에서 그대로 호출한다. 아래 블록은 각 sample을 차례로 실행한다.
 
 **Linux · WSL — bash**
 
 ```bash title="linux"
 ./Bingo.Ts/run_sample.sh
+./DeliveryDispatch.Ts/run_sample.sh
+./GameQuest.Ts/run_sample.sh
+./ShoppingMall.Ts/run_sample.sh
+./SupportChat.Ts/run_sample.sh
+./TicTacToe.Ts/run_sample.sh
+./ZoneWorld/run_sample.sh
 ```
 
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
 ./Bingo.Ts/run_sample.ps1
+./DeliveryDispatch.Ts/run_sample.ps1
+./GameQuest.Ts/run_sample.ps1
+./ShoppingMall.Ts/run_sample.ps1
+./SupportChat.Ts/run_sample.ps1
+./TicTacToe.Ts/run_sample.ps1
+./ZoneWorld/run_sample.ps1
 ```
 
-모든 sample을 확인하려면 경로의 `Bingo.Ts` 자리에 `DeliveryDispatch.Ts`, `GameQuest.Ts`,
-`ShoppingMall.Ts`, `SupportChat.Ts`, `TicTacToe.Ts`, `ZoneWorld`를 차례로 넣어 각각 실행한다
-(`ZoneWorld`에만 `.Ts` 접미사가 없다). 실행 방법의 세부 기준은 저장소의
+실행 방법의 세부 기준은 저장소의
 [공통 sample 문서](../../../doc/framework/common/sample/README.ko.md) 「샘플 실행 스크립트와
 Redis 격리 기준」 절이 소유한다.
 
