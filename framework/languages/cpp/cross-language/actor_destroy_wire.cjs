@@ -40,7 +40,7 @@ function peerOf(role) {
   return role === 'owner' ? 'caller' : 'owner';
 }
 
-async function* readFrames(source) {
+async function* readFrames(source, mayBeCut) {
   let buffer = Buffer.alloc(0);
   for await (const chunk of source) {
     buffer = buffer.length === 0 ? chunk : Buffer.concat([buffer, chunk]);
@@ -62,7 +62,7 @@ async function* readFrames(source) {
       buffer = buffer.subarray(end);
     }
   }
-  // Bytes can be left over: scenario d kills the owner, which may cut its last frame.
+  if (buffer.length > 0 && !mayBeCut) throw new Error('truncated ZMP frame');
 }
 
 // A RouteMesh connection carries one service record per message. Core adds two messages
@@ -87,14 +87,16 @@ function decodeRecord(message) {
 class Observer {
   #record;
   #allowFile;
+  #framesMayBeCut;
   #admitForwarded = false;
   #destroys = new Set();
   // Core allocates sequences per socket, and a ROUTER pair replies on its other connection.
   #requests = new Map();
 
-  constructor(record, allowFile) {
+  constructor(record, allowFile, framesMayBeCut = false) {
     this.#record = record;
     this.#allowFile = allowFile;
+    this.#framesMayBeCut = framesMayBeCut;
   }
 
   observe(source, message) {
@@ -155,7 +157,7 @@ class Observer {
 
   async *relay(input, source, connection, signal) {
     let message = [];
-    for await (const frame of readFrames(input)) {
+    for await (const frame of readFrames(input, this.#framesMayBeCut)) {
       if (frame.flags & ZMP_CORE_FLAGS) {
         yield frame.bytes;
         continue;
@@ -214,12 +216,14 @@ async function main([root, runId, scenario, ownerPort, callerPort, control]) {
   };
   const observer = new Observer(
     record,
-    scenario === 'admissionCheck' ? path.join(control, `${runId}.caller.admission`) : undefined
+    scenario === 'admissionCheck' ? path.join(control, `${runId}.caller.admission`) : undefined,
+    // Scenario d kills the owner, possibly in the middle of a frame.
+    scenario === 'd'
   );
   let connections = 0;
 
   const forward = async (inbound, destination, port) => {
-    const upstream = net.connect(port, '127.0.0.2');
+    const upstream = net.connect({ port, host: '127.0.0.2', noDelay: true });
     // The relays report errors; without a listener one outside their lifetime ends the process.
     for (const socket of [inbound, upstream]) socket.on('error', () => {});
     try {
@@ -256,7 +260,7 @@ async function main([root, runId, scenario, ownerPort, callerPort, control]) {
 
   const ports = { owner: Number(ownerPort), caller: Number(callerPort) };
   for (const role of ROLES) {
-    const server = net.createServer((inbound) => forward(inbound, role, ports[role]));
+    const server = net.createServer({ noDelay: true }, (inbound) => forward(inbound, role, ports[role]));
     server.listen(ports[role], '127.0.0.1');
     await once(server, 'listening');
   }
