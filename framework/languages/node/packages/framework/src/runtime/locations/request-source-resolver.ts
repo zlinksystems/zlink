@@ -3,7 +3,10 @@ import { ZLinkFrameworkRuntimeState } from '../../contracts';
 import type { ZLinkBackendMeshNode } from '../backend/contracts';
 import type { RoutingId } from '../../contracts/Common';
 import type { ZLinkMeshNodeDescriptor } from '../../contracts/Locations/Rows';
-import type { ZLinkLocationOwnerToken } from './internal-location-contracts';
+import type {
+  ZLinkLocationOwnerToken,
+  ZLinkPlacementAllocation
+} from './internal-location-contracts';
 import { encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
 import { awaitWithAbort, throwIfAborted } from '../abort';
 import {
@@ -151,12 +154,16 @@ export class ZLinkRequestSourceResolver {
     }
   }
 
-  /** Spot address messaging §4.1 uses serving types before testing capacity and route readiness. */
+  /**
+   * Spot address messaging §4.1 uses serving types before testing capacity and route readiness.
+   * The room of an ended record counts as free on its own node: its release returns that room.
+   */
   async selectInstancePlacement(
     meshName: string,
     requestedType: string | undefined,
     node: ZLinkBackendMeshNode,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    ended?: ZLinkPlacementAllocation
   ): Promise<InstancePlacement> {
     let refreshAvailable = true;
     for (;;) {
@@ -181,7 +188,13 @@ export class ZLinkRequestSourceResolver {
       }
       const stableType = requestedType ?? types.values().next().value;
       if (stableType !== undefined && types.has(stableType)) {
-        const candidates = this.placementCandidates(serving, 'instance_spot', stableType);
+        const candidates = this.placementCandidates(
+          serving,
+          'instance_spot',
+          stableType,
+          undefined,
+          ended
+        );
         if (candidates.length !== 0) {
           const status = node.status();
           const descriptor = selectLocationPlacementDescriptor(
@@ -215,9 +228,15 @@ export class ZLinkRequestSourceResolver {
     descriptors: readonly ZLinkMeshNodeDescriptor[],
     kind: PlacementKind,
     stableType: string,
-    excludedHostRuns?: ReadonlyMap<string, bigint>
+    excludedHostRuns?: ReadonlyMap<string, bigint>,
+    ended?: ZLinkPlacementAllocation
   ): ZLinkMeshNodeDescriptor[] {
     return descriptors.filter((descriptor) => {
+      const returned =
+        ended?.descriptor.meshName === descriptor.meshName &&
+        routingIdsEqual(ended.descriptor.rid, descriptor.rid)
+          ? ended.capacity
+          : undefined;
       const capability = descriptor.objectCapabilities.find(
         (value) => value.objectKind === kind && value.stableType === stableType
       );
@@ -240,10 +259,14 @@ export class ZLinkRequestSourceResolver {
           descriptor.lifecycleGeneration &&
         capability !== undefined &&
         (kind !== 'actor' || (descriptor.entrySpotId !== undefined && capability.entryAccepted)) &&
-        (capacity.limit === 0 || capacity.active + capacity.reserved < capacity.limit) &&
+        (capacity.limit === 0 ||
+          capacity.active + capacity.reserved - (returned?.spots ?? 0) < capacity.limit) &&
         (typeCapacity === undefined ||
           typeCapacity.limit === 0 ||
-          typeCapacity.active + typeCapacity.reserved < typeCapacity.limit)
+          typeCapacity.active +
+            typeCapacity.reserved -
+            (returned?.spotType?.stableType === stableType ? returned.spotType.count : 0) <
+            typeCapacity.limit)
       );
     });
   }

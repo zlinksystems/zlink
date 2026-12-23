@@ -126,6 +126,40 @@ test('Session owner identity contract: commands 51 and 54 carry the descriptor i
   }
 });
 
+test('Session owner identity contract: only the lease held right before the current one is also accepted', () => {
+  const local = {
+    nodeRid: 'session-node',
+    nodeGeneration: 5n,
+    ownerId: 'session-host',
+    leaseGeneration: 9n,
+    previousLeaseGeneration: 6n
+  };
+  const previous = {
+    sessionOwnerNodeRid: 'session-node',
+    sessionOwnerNodeGeneration: 5n,
+    sessionOwnerId: 'session-host',
+    sessionOwnerLeaseGeneration: 6n
+  };
+  assert.equal(sessionOwnerFenceMatches(local, previous), true);
+  // Neither an older lease, nor one between the two that this host never held.
+  for (const sessionOwnerLeaseGeneration of [5n, 8n, 10n])
+    assert.equal(
+      sessionOwnerFenceMatches(local, { ...previous, sessionOwnerLeaseGeneration }),
+      false
+    );
+  for (const other of [
+    { sessionOwnerNodeRid: 'other-node' },
+    { sessionOwnerNodeGeneration: 4n },
+    { sessionOwnerId: 'other-host' }
+  ])
+    assert.equal(sessionOwnerFenceMatches(local, { ...previous, ...other }), false);
+  // The first token of a host, or a current lease that is no longer valid.
+  assert.equal(
+    sessionOwnerFenceMatches({ ...local, previousLeaseGeneration: undefined }, previous),
+    false
+  );
+});
+
 test('Session owner identity contract: a missing Session owner descriptor travels as Unavailable', () => {
   const fixture = JSON.parse(
     readFileSync('../../runtime/protocol/fixtures/session-owner-identity-v1.json', 'utf8')

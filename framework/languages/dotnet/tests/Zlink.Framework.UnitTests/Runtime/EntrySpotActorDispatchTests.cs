@@ -7749,6 +7749,73 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task FailingStopCallbackDoesNotLeaveHeldEntrySpotWork()
+    {
+        var limit = TimeSpan.FromSeconds(5);
+        var services = new ServiceCollection().BuildServiceProvider();
+        var (activation, _) = CreateActivationWithRuntime(
+            services,
+            new CapturingSpot(),
+            typeof(TimerProbeEntrySpot)
+        );
+        CancellationToken stopToken = default;
+        Assert.Equal(
+            ZLinkSerialPostAdmission.Accepted,
+            activation._serial.TryPostApplicationWithAdmission(
+                ct =>
+                {
+                    stopToken = ct;
+                    return ValueTask.CompletedTask;
+                },
+                transferred: false,
+                out var first
+            )
+        );
+        await first.Completion.WaitAsync(limit);
+        using var registration = stopToken.Register(static () =>
+            throw new InvalidOperationException("stop callback")
+        );
+
+        // An accepted timer tick reaches the queue like this. No drain is scheduled for it,
+        // because the queue has nothing it may run while the gate is paused.
+        var calls = 0;
+        Assert.Equal(
+            ZLinkSerialPostAdmission.Accepted,
+            activation._serial.TryPostApplicationWithAdmission(
+                _ =>
+                {
+                    Interlocked.Increment(ref calls);
+                    return ValueTask.CompletedTask;
+                },
+                transferred: false,
+                out var held,
+                executionState: new PausedExecutionRecord(),
+                operation: new ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease(
+                    null!,
+                    null!,
+                    null,
+                    countsRequest: false
+                )
+            )
+        );
+        Assert.False(held.Completion.IsCompleted);
+
+        Assert.ThrowsAny<Exception>(activation.CancelActiveOperations);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            held.Completion.WaitAsync(limit)
+        );
+        Assert.Equal(0, Volatile.Read(ref calls));
+
+        // Disposal reports the same callback failure and must not wait for the held work.
+        var failure = await Record.ExceptionAsync(() =>
+            activation.DisposeAsync().AsTask().WaitAsync(limit)
+        );
+        Assert.NotNull(failure);
+        Assert.IsNotType<TimeoutException>(failure);
+    }
+
+    [Fact]
     public async Task Application_signaled_defer_blocks_later_framework_operations_and_continues_without_relocation()
     {
         var services = new ServiceCollection().BuildServiceProvider();
@@ -15811,6 +15878,11 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         {
             Context.Handlers.AddPacket<BlockingProbeRouteHandler>();
         }
+    }
+
+    private sealed class PausedExecutionRecord : IZLinkObjectExecutionRecord
+    {
+        public ZLinkObjectExecutionStatus ExecutionStatus => ZLinkObjectExecutionStatus.Paused;
     }
 
     private sealed class EntryTimerSerialProbe

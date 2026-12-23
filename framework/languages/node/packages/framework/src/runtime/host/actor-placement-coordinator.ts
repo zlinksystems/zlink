@@ -15,7 +15,12 @@ import {
   wireReplyFailureException
 } from '../framework-errors-internal';
 import { RequestResult } from '../backend/runtime-values';
-import type { ActorRef, RoutingId, ZLinkActorCreateResult } from '../../contracts';
+import type {
+  ActorRef,
+  RoutingId,
+  ZLinkActorCreateResult,
+  ZLinkFrameworkException
+} from '../../contracts';
 import { ZLinkSpotKind } from '../../contracts';
 import type {
   ZLinkAuthoritySnapshot,
@@ -169,15 +174,14 @@ export class ZLinkActorPlacementCoordinator {
     const operationId = randomOperationId();
     try {
       for (;;) {
-        const current = await this.options.store.readAuthority(
-          encodeAuthorityKey('actor', actorId),
-          deadline.signal
-        );
+        const key = encodeAuthorityKey('actor', actorId);
+        const current = await this.options.store.readAuthority(key, deadline.signal);
+        if (current.kind === 'snapshot' && current.allocation.stableType !== stableType)
+          throw actorTypeMismatch(actorId);
         if (current.kind === 'snapshot' && current.allocation.state === 'active') {
           const identity = decodeActorAuthorityIdentity(current.payload, current.objectGeneration);
           if (
             identity.actor.actorId === actorId &&
-            current.allocation.stableType === stableType &&
             (identity.state === 'closing' || identity.state === 'ready') &&
             (await this.options.leaseTracker.isOwnerTokenLive(
               { ownerId: current.ownerId, leaseGeneration: current.ownerLeaseGeneration },
@@ -199,6 +203,17 @@ export class ZLinkActorPlacementCoordinator {
             await waitForAuthorityChange(deadline.signal);
             continue;
           }
+        }
+        if (current.kind === 'snapshot') {
+          // Location runtime §6.1: the release of an ended record needs no placement target.
+          const released = await this.options.store.releaseEndedReservation?.(
+            key,
+            current.storeVersion.value,
+            deadline.signal,
+            { key: { kind: 'actor', globalId: actorId }, intent: { stableType } }
+          );
+          if (released === false) await waitForAuthorityChange(deadline.signal);
+          if (released !== undefined) continue;
         }
         const target = await this.options.target(
           meshName,
@@ -240,12 +255,7 @@ export class ZLinkActorPlacementCoordinator {
           deadline.signal,
           BigInt(deadlineUnixMs)
         );
-        if (reserved.kind === 'typeMismatch') {
-          throw createInternalFrameworkException(
-            ZLinkFrameworkInternalErrorKind.ActorTypeMismatch,
-            `Actor '${actorId}' is registered with another stable type.`
-          );
-        }
+        if (reserved.kind === 'typeMismatch') throw actorTypeMismatch(actorId);
         if (reserved.kind === 'placementCapacityExhausted') {
           excludedHostRuns.set(encodeRoutingIdStorageHex(target.nodeRid), target.nodeGeneration);
           continue;
@@ -581,6 +591,13 @@ export class ZLinkActorPlacementCoordinator {
     }
     return actorResult('rejected', undefined, local.reply);
   }
+}
+
+function actorTypeMismatch(actorId: string): ZLinkFrameworkException {
+  return createInternalFrameworkException(
+    ZLinkFrameworkInternalErrorKind.ActorTypeMismatch,
+    `Actor '${actorId}' is registered with another stable type.`
+  );
 }
 
 function creationTarget(snapshot: ZLinkAuthoritySnapshot) {

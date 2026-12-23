@@ -176,8 +176,8 @@ smaller than the previous value.
 **Lease replacement and fence copies within the same lifecycle.** During retained execution
 under [Location runtime §5.1](../05-location-relocation/01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage)
 in a Store communication outage, keep both existing binding-fence copies and exact-match checks.
-Recovery with a still-valid token resumes with the same fence after Location runtime §5.1's
-validation and renewal. Even after normal expiry, a new claim, and successful per-object
+Recovery with a still-valid token keeps the same fence, and a closed gate reopens after Location
+runtime §5.1's validation and renewal. Even after normal expiry, a new claim, and successful per-object
 token-replacement CAS, do not recreate bindings. When reopening its existing gate, the Actor
 owner updates its binding route's Actor lease token to the new token.
 

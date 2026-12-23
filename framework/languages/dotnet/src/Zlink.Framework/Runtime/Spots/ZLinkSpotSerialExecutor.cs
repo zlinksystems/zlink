@@ -96,7 +96,7 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     private static bool AlwaysDisabled() => false;
 
     private bool IsApplicationStartAllowed(ZLinkSerialWorkItem item) =>
-        item.ExecutionStatus != ZLinkObjectExecutionStatus.Paused
+        !ZLinkObjectExecution.IsHeld(item.ExecutionStatus, _stopToken)
         && (item.Lane != ZLinkSerialWorkLane.Lifecycle || !IsTargetPreparing)
         && (
             item.Lane != ZLinkSerialWorkLane.Application
@@ -501,7 +501,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     internal async ValueTask<T> ExecuteActorLifecycleAsync<T>(
         string actorId,
         Func<CancellationToken, ValueTask<T>> operation,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Func<ZLinkObjectExecutionStatus>? executionAllowed = null
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -522,14 +523,21 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                     cancellationToken
                 ),
             out var item,
-            lane: lane
+            lane: lane,
+            initialize: posted =>
+            {
+                // The mailbox turn accepted this callback; a pause that began since holds it here.
+                posted.ExecutionAllowed = executionAllowed;
+                posted.AllowCancelBeforeStart();
+            }
         );
         if (admission != ZLinkAcceptedWorkAdmission.Accepted)
             throw new ZLinkFrameworkException(
                 admission.ErrorKind(),
                 "Actor lifecycle admission is sealed."
             );
-        await item.Completion.ConfigureAwait(false);
+        await lane.WaitCancellableAsync(item, joinStarted: true, cancellationToken)
+            .ConfigureAwait(false);
         return result;
     }
 
@@ -540,12 +548,13 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         Func<CancellationToken, ValueTask> callback,
         out ZLinkSerialWorkItem item,
         Action? onSkipped = null,
-        ZLinkSerialExecutionQueue? lane = null
+        ZLinkSerialExecutionQueue? lane = null,
+        Action<ZLinkSerialWorkItem>? initialize = null
     )
     {
         var transferred = ZLinkApplicationJobQueueInvocation.HasTransferableOwnerReservation();
         var result = RunBarrierState(() =>
-            PostLifecycleOnStateLane(callback, transferred, onSkipped, lane ?? _queue)
+            PostLifecycleOnStateLane(callback, transferred, onSkipped, lane ?? _queue, initialize)
         );
         item = result.Item2!;
         return result.Item1;
@@ -806,18 +815,52 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         }
     }
 
-    internal void SchedulePendingApplications() =>
-        RunBarrierState(() =>
+    internal void SchedulePendingApplications() => RunBarrierState(ScheduleAllLanesOnStateLane);
+
+    // Cancelled work needs no admission decision, and the stop that cancelled it must not wait
+    // for one: an opening relocation boundary completes only after its Store record.
+    internal void ScheduleCancelledWork() => PostWake(ScheduleAllLanesOnStateLane);
+
+    internal void SchedulePendingActor(ZLinkActorId actorId) =>
+        PostWake(() =>
         {
-            _queue.SchedulePendingWork();
-            foreach (var lane in _actorLanes.Values)
+            if (_actorLanes.TryGetValue(actorId, out var lane))
                 lane.SchedulePendingWork();
-            foreach (var lane in _timerLanes.Values)
-                lane.SchedulePendingWork();
-            if (_completedChildLanes is { } completed)
-                foreach (var lane in completed)
-                    lane.SchedulePendingWork();
+            else
+                ScheduleCompletedChildLanesOnStateLane();
         });
+
+    // An executor that already closed its state lane has drained every lane.
+    private void PostWake(Action wake) =>
+        _stateLane.TryPost(
+            static wake =>
+                ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(
+                    static wake =>
+                    {
+                        wake();
+                        return true;
+                    },
+                    wake
+                ),
+            wake
+        );
+
+    private void ScheduleAllLanesOnStateLane()
+    {
+        _queue.SchedulePendingWork();
+        foreach (var lane in _actorLanes.Values)
+            lane.SchedulePendingWork();
+        foreach (var lane in _timerLanes.Values)
+            lane.SchedulePendingWork();
+        ScheduleCompletedChildLanesOnStateLane();
+    }
+
+    private void ScheduleCompletedChildLanesOnStateLane()
+    {
+        if (_completedChildLanes is { } completed)
+            foreach (var lane in completed)
+                lane.SchedulePendingWork();
+    }
 
     private async ValueTask ExecuteLifecycleOperationAsync(
         Func<ZLinkSpotActivation, CancellationToken, ValueTask> operation,
@@ -1992,6 +2035,9 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             // Caller cancellation stops only the wait. The admitted callback and a
             // yielded continuation retain the application claim until their actual
             // terminal completion, so relocation cannot capture overlapping state.
+            // Work taken during a pause also ends if its callback has not started.
+            if (item.CanCancelBeforeStart)
+                return lane.WaitCancellableAsync(item, joinStarted: false, cancellationToken);
             return new ValueTask(item.Completion.WaitAsync(cancellationToken));
         }
         catch (Exception error)

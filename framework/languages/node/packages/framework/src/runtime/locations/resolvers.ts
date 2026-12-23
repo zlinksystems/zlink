@@ -1049,7 +1049,8 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
                 spotId,
                 spotKind: ZLinkSpotKind.Instance,
                 meshName: ready.ownerMeshName,
-                stableType: ready.stableType
+                stableType: ready.stableType,
+                allocation: current.allocation
               };
             }
             throw new ZLinkFrameworkException(
