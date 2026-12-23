@@ -1427,7 +1427,7 @@ that received the message create the Spot through cold activation.
 | A `Ready` record exists | Uses the stored Spot kind, type, and Mesh. The request option doesn't change the current owner. |
 | No record, `InMesh` specified | Picks a target node from that Mesh. |
 | No record, `InMesh` omitted | `NotConfigured` if there's no object-role Mesh; `InvalidOperation` if there are two or more. |
-| Type omitted | Auto-selected if there's exactly one available Instance Spot type. `NotFound` if there are 0; `InvalidOperation` if there are two or more. |
+| No record, type omitted | Auto-selected if there's exactly one available Instance Spot type. `NotFound` if there are 0; `InvalidOperation` if there are two or more. |
 
 Even if multiple nodes register the same type, it's treated as one type with multiple
 target candidates.

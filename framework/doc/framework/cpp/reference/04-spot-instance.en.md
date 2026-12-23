@@ -117,8 +117,8 @@ co_await route_client
 | Modifier | Default | Meaning |
 | --- | --- | --- |
 | `.metadata(key, value)` | None | Key-value to pass to the handler |
-| `.instance_spot()` | None (resolves User Spot only) | Performs cold activation if missing. The stable type can be omitted only if exactly one Instance Spot type is registered |
-| `.instance_spot(stable_type)` | — | The stable type must be specified when several types are registered |
+| `.instance_spot()` | None (resolves User Spot only) | Performs cold activation if missing. If an existing authority already exists, it uses the stored type regardless of the number of registered types |
+| `.instance_spot(stable_type)` | — | If missing and several types are registered, the stable type must be specified |
 | `.in_mesh(mesh_name)` | Optional if exactly one Mesh has Object Client/Server role | The Mesh to first create a missing Instance Spot in. Using it without an instance marker completes with `invalid_operation` |
 | `.submit()` | Required terminal | Waits only until source-local admission |
 
