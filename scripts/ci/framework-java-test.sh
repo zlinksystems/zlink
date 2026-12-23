@@ -4,6 +4,7 @@
 #   framework-java-test.sh --plan <platform> [group]  print the workflow steps the group needs
 #   framework-java-test.sh --tasks <platform> [group] print "<group> <task>" for the test tasks of the
 #                                                     group (default: of every group in the layout)
+# It also runs with the bash 3.2 of macOS: no mapfile, no associative arrays.
 set -eo pipefail
 
 core_test=:zlink-framework-core:test
@@ -33,7 +34,7 @@ test_tasks() {
 :zlink-http-client:test
 :zlink-http-client-kotlin:test
 EOF_TASKS
-  if [[ "${platform}" == linux-* ]]; then
+  if [[ "${platform}" != win-* ]]; then
     echo :zlink-stream-connector:test
   fi
 }
@@ -42,19 +43,23 @@ EOF_TASKS
 #   core:<i>   shard i of the core test task; the shard count is the platform's number of core
 #              entries (the class rule is in framework/languages/java/build.gradle.kts)
 #   :<task>    that Gradle task
-#   rest       every task no group of the platform names; its group also saves the Gradle cache
-#   checks, contracts, samples   workflow steps other than the test tasks
+#   rest       every task no group of the platform names
+#   checks, contracts, samples, save-cache   workflow steps other than the test tasks
 # The group "all" is not listed: it is everything of the platform on one machine.
 # Balanced with the times of run 51404105041 in seconds (Linux / Windows): core shards
 # 113, 135, 57 / 146, 174; core integrationTest 47 / 46; Spring integrationTest 123 / 4;
 # contracts 159 / none; samples 59 / 91; the Node packages of the stream connector test 69 / none.
+# Only a full run has linux-arm64 and macos-arm64. One machine each: run 51395828739 took 16 and 19 minutes,
+# with every repeated test once.
 layout() {
   cat <<'EOF_LAYOUT'
 linux-x64 a core:0 :zlink-framework-spring-boot-starter:integrationTest checks samples
-linux-x64 b core:1 :zlink-framework-core:integrationTest rest
+linux-x64 b core:1 :zlink-framework-core:integrationTest rest save-cache
 linux-x64 c core:2 :zlink-framework-spring-boot-starter:test :zlink-stream-connector:test contracts
-win-x64   a core:0 rest
+win-x64   a core:0 rest save-cache
 win-x64   b core:1 :zlink-framework-core:integrationTest :zlink-framework-spring-boot-starter:test samples checks
+linux-arm64 a core:0 rest
+macos-arm64 a core:0 rest
 EOF_LAYOUT
 }
 
@@ -86,7 +91,8 @@ select_group() {
     exit 2
   fi
   if [[ "${group}" == all ]]; then
-    mapfile -t tasks < <(test_tasks)
+    # shellcheck disable=SC2207 # Task names have no spaces or wildcards.
+    tasks=($(test_tasks))
     shard=""
   elif [[ "${rest}" == true ]]; then
     while read -r task; do
@@ -98,19 +104,15 @@ select_group() {
   if [[ -n "${shard}" ]]; then
     shard="${shard}/${shard_count}"
   fi
-  if [[ "${rest}" == true ]]; then
-    steps+="save-cache "
-  fi
   # Services only some test tasks use. Every group runs core tests, which use Redis and the UDP
-  # issuer, so the workflow prepares those on every Linux machine.
-  if [[ "${platform}" == linux-* ]]; then
-    for task in "${tasks[@]}"; do
-      case "${task}" in
-        :zlink-stream-connector:test) steps+="node " ;;
-        :zlink-framework-locations-postgresql:test | :zlink-framework-kotlin:contractTest) steps+="postgres " ;;
-      esac
-    done
-  fi
+  # issuer, so the workflow prepares those on every machine that can have them. The macOS and Windows
+  # machines have no Docker, so the tests that need Redis or PostgreSQL skip there.
+  for task in "${tasks[@]}"; do
+    case "${platform} ${task}" in
+      *" :zlink-stream-connector:test") steps+="node " ;;
+      linux-*" :zlink-framework-locations-postgresql:test" | linux-*" :zlink-framework-kotlin:contractTest") steps+="postgres " ;;
+    esac
+  done
 }
 
 mode=run
@@ -146,7 +148,7 @@ case "${mode}" in
     ;;
 esac
 
-worker_count=$(nproc)
+worker_count=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN) # macOS has no nproc.
 if [[ "${ZLINK_SINGLE_WORKER}" == "true" ]]; then
   worker_count=1
 fi

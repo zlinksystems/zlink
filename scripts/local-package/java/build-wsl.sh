@@ -25,12 +25,25 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$core_prefix" = /* ]] || { echo "--core-prefix must be absolute" >&2; exit 2; }
-core_prefix="$(readlink -f "$core_prefix")"
 core_version="$(sed -n 's/^LIBZLINK_VERSION=//p' "$repo_root/VERSION")"
+if [[ -f "$core_prefix/lib/libzlink.dylib" ]]; then
+  # bindings/java/build.gradle finds the Core only by its Linux file names, so a macOS Core gets them in a
+  # copy of the prefix. A Mac cannot load the Core from this JAR (#794); it needs ZLINK_LIBRARY_PATH.
+  staged_prefix="$(mktemp -d)"
+  trap 'rm -rf "$staged_prefix"' EXIT
+  cp -a "$core_prefix/." "$staged_prefix/"
+  for name in libzlink.so libzlink.so.0 "libzlink.so.$core_version"; do
+    ln -s libzlink.dylib "$staged_prefix/lib/$name"
+  done
+  core_prefix="$staged_prefix"
+fi
+core_prefix="$(readlink -f "$core_prefix")"
 binding_version="$(sed -n 's/^ZLINK_BINDING_VERSION=//p' "$repo_root/bindings/java/VERSION")"
 manifest="$core_prefix/share/zlink/core-package-provenance.json"
-manifest_sha="$(sha256sum "$manifest" | awk '{print $1}')"
-runtime_sha="$(sha256sum "$core_prefix/lib/libzlink.so.$core_version" | awk '{print $1}')"
+# macOS has no sha256sum.
+if command -v sha256sum >/dev/null; then sha256=(sha256sum); else sha256=(shasum -a 256); fi
+manifest_sha="$("${sha256[@]}" "$manifest" | awk '{print $1}')"
+runtime_sha="$("${sha256[@]}" "$core_prefix/lib/libzlink.so.$core_version" | awk '{print $1}')"
 summary="$artifact_root/maven/core-package-summary.json"
 mkdir -p "$artifact_root/maven"
 cat >"$summary" <<EOF

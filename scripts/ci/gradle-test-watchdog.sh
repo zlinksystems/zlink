@@ -36,7 +36,7 @@ watch() {
   since=$(date +%s)
   while sleep "$((quiet < 10 ? 1 : 10))"; do
     processes=$(test_processes)
-    state="${processes} $(stat -c '%n %Y %s' */build/test-events/*/*.log 2>/dev/null)"
+    state="${processes} $(wc -c */build/test-events/*/*.log 2>/dev/null)"
     if [[ -z "${processes}" || "${state}" != "${previous}" ]]; then
       previous=${state}
       since=$(date +%s)
@@ -49,7 +49,7 @@ watch() {
         echo "STUCK: test process ${pid}, no test event for ${quiet} seconds"
         echo "Unfinished tests, the last one started last (none: it hangs before or after its tests):"
         unfinished_tests */build/test-events/*/"${pid}.log" 2>/dev/null
-        timeout 60 jstack -l "${pid}"
+        perl -e 'alarm 60; exec @ARGV' jstack -l "${pid}"
       } 2>&1 | tee "${output_dir}/${pid}.txt"
       end_process "${pid}"
     done

@@ -3,7 +3,7 @@ param(
     # summarize: the results of one machine; -InputPath is framework/languages/java.
     # merge:     the results of every machine of -Platform; -InputPath holds the downloaded
     #            framework-java-results-<platform>-<group> artifacts.
-    # compare:   the merged Linux and Windows summaries under -InputPath.
+    # compare:   the merged summaries of -Platforms under -InputPath, each against the first platform.
     [Parameter(Mandatory = $true)]
     [ValidateSet("summarize", "merge", "compare")]
     [string]$Mode,
@@ -15,6 +15,8 @@ param(
     [string]$OutputPath,
 
     [string]$Platform = "",
+
+    [string[]]$Platforms = @(),
 
     # The group (scripts/ci/framework-java-test.sh) whose results summarize reads.
     [string]$Group = "all",
@@ -94,6 +96,7 @@ function Read-Suites([string]$Root, [string]$Group) {
                 Start = $start
                 End = $start.AddSeconds($seconds)
                 FailedTests = @($suite.SelectNodes("testcase[failure or error]") | ForEach-Object { Get-TestIdentity $_ })
+                SkippedTests = @($suite.SelectNodes("testcase[skipped]") | ForEach-Object { Get-TestIdentity $_ })
             }
         }
     }
@@ -159,6 +162,11 @@ function Write-Summary([object[]]$Suites) {
         }
     })
     $problems = @(if ($ExpectedTasks.Count -gt 0) { Find-Problems $Suites })
+    # macOS machines have no Docker, so the tests that need Redis or PostgreSQL skip there. Name them: Gradle
+    # counts them as passed.
+    $skippedTests = @(if ($Platform -like "macos-*" -and $ExpectedTasks.Count -gt 0) {
+        $Suites | ForEach-Object { $_.SkippedTests } | Sort-Object
+    })
     if ($testCount -lt $MinimumTests) {
         $problems += "$Platform executed $testCount tests; expected at least $MinimumTests"
     }
@@ -183,6 +191,7 @@ function Write-Summary([object[]]$Suites) {
     ) + @($groups | ForEach-Object {
         "group=$($_.group) tests=$($_.tests) skipped=$($_.skipped) first_start_to_last_end_seconds=$($_.seconds)"
     }) + @("failed_tests:") + @($failedTests | ForEach-Object { "- $_" }) `
+        + @(if ($skippedTests.Count -gt 0) { "skipped_tests:"; $skippedTests | ForEach-Object { "- $_" } }) `
         + @("problems:") + @($problems | ForEach-Object { "- $_" })
     Write-Utf8File -Path (Join-Path $OutputPath "results.txt") -Lines $report
     $report | ForEach-Object { Write-Host $_ }
@@ -196,7 +205,12 @@ function Write-Summary([object[]]$Suites) {
         ) + @($groups | ForEach-Object {
             "| $($_.group) | $($_.tests) | $($_.skipped) | $([Math]::Round($_.seconds / 60, 1)) min |"
         }) + @("| total | $testCount | $skippedCount | |", "", "Failures: $failureCount") `
-            + @($problems | ForEach-Object { "- $_" }) + @("")
+            + @($problems | ForEach-Object { "- $_" }) `
+            + @(if ($skippedTests.Count -gt 0) {
+                "", "<details><summary>Skipped on $Platform, so not tested there: $($skippedTests.Count)</summary>", ""
+                $skippedTests | ForEach-Object { "- ``$_``" }
+                "", "</details>"
+            }) + @("")
         [IO.File]::AppendAllLines($env:GITHUB_STEP_SUMMARY, [string[]]$table)
     }
     if ($problems.Count -gt 0) {
@@ -225,7 +239,10 @@ function Compare-Summaries {
         $summaries[[string]$summary.platform] = $summary
     }
 
-    foreach ($required in @("linux-x64", "win-x64")) {
+    if ($Platforms.Count -lt 2) {
+        throw "-Platforms must name at least two platforms in compare mode"
+    }
+    foreach ($required in $Platforms) {
         if (-not $summaries.ContainsKey($required)) {
             Write-Utf8File -Path $OutputPath -Lines @(
                 "comparison=unavailable",
@@ -236,26 +253,25 @@ function Compare-Summaries {
         }
     }
 
-    $linux = $summaries["linux-x64"]
-    $windows = $summaries["win-x64"]
-    $linuxFailed = @($linux.failedTests | ForEach-Object { [string]$_ })
-    $windowsFailed = @($windows.failedTests | ForEach-Object { [string]$_ })
-    $windowsOnly = @($windowsFailed | Where-Object { $linuxFailed -notcontains $_ } | Sort-Object -Unique)
-    $countsMatch = [int]$linux.failures -eq [int]$windows.failures
+    $labels = @{ "linux-x64" = "linux"; "win-x64" = "windows"; "linux-arm64" = "linux_arm64"; "macos-arm64" = "macos_arm64" }
+    $baseline = $summaries[$Platforms[0]]
+    $baselineFailed = @($baseline.failedTests | ForEach-Object { [string]$_ })
+    $failureCounts = @($Platforms | ForEach-Object { "$($labels[$_])_failures=$($summaries[$_].failures)" })
+    $countsMatch = @($Platforms | Where-Object { [int]$summaries[$_].failures -ne [int]$baseline.failures }).Count -eq 0
 
-    $report = @(
-        "comparison=$(if ($countsMatch) { 'match' } else { 'mismatch' })",
-        "linux_tests=$($linux.tests)",
-        "windows_tests=$($windows.tests)",
-        "linux_failures=$($linux.failures)",
-        "windows_failures=$($windows.failures)",
-        "windows_only_failures:"
-    ) + @($windowsOnly | ForEach-Object { "- $_" })
+    $report = @("comparison=$(if ($countsMatch) { 'match' } else { 'mismatch' })") `
+        + @($Platforms | ForEach-Object { "$($labels[$_])_tests=$($summaries[$_].tests)" }) `
+        + $failureCounts `
+        + @(foreach ($name in $Platforms | Select-Object -Skip 1) {
+            "$($labels[$name])_only_failures:"
+            $summaries[$name].failedTests | Where-Object { $baselineFailed -notcontains $_ } |
+                Sort-Object -Unique | ForEach-Object { "- $_" }
+        })
     Write-Utf8File -Path $OutputPath -Lines $report
 
     $report | ForEach-Object { Write-Host $_ }
     if (-not $countsMatch) {
-        throw "Linux and Windows failure counts differ: $($linux.failures) != $($windows.failures)"
+        throw "Failure counts differ between platforms: $($failureCounts -join ', ')"
     }
 }
 

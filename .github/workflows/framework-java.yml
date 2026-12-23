@@ -35,14 +35,14 @@ on:
   workflow_dispatch:
     inputs:
       full:
-        description: Repeat each repeated test its full count instead of once.
+        description: Repeat each repeated test its full count instead of once, and also run on Linux arm64 and macOS arm64.
         required: false
         type: boolean
         default: false
   workflow_call:
     inputs:
       full:
-        description: Repeat each repeated test its full count instead of once.
+        description: Repeat each repeated test its full count instead of once, and also run on Linux arm64 and macOS arm64.
         required: false
         type: boolean
         default: false
@@ -95,6 +95,8 @@ jobs:
           - target:
               name: win-x64
             group: c
+        # Only a full run (before a release) adds Linux arm64 and macOS arm64, one machine each.
+        include: ${{ fromJSON((inputs.skip_tests || inputs.single_worker || inputs.queue_checks_only || !inputs.full) && '[]' || '[{"target":{"name":"linux-arm64","runner":"ubuntu-24.04-arm","core_platform":"linux-arm64","local_package_root":".artifacts/wsl"},"group":"a"},{"target":{"name":"macos-arm64","runner":"macos-15","core_platform":"macos-arm64","local_package_root":".artifacts/wsl"},"group":"a"}]') }}
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
       ZLINK_TEST_FULL: ${{ inputs.full && '1' || '0' }}
@@ -178,7 +180,7 @@ jobs:
         run: python scripts/ci/check-java-test-private-access.py --base-ref origin/main
 
       - name: Setup Node.js for Core package verification
-        if: ${{ !inputs.skip_tests && (startsWith(matrix.target.name, 'linux-')) }}
+        if: ${{ !inputs.skip_tests && !startsWith(matrix.target.name, 'win-') }}
         uses: actions/setup-node@v5
         with:
           package-manager-cache: false
@@ -192,8 +194,9 @@ jobs:
         if: ${{ steps.plan.outputs.checks == 'true' && startsWith(matrix.target.name, 'linux-') }}
         run: python -m unittest scripts/ci/test_framework_java_groups.py
 
+      # Also on macOS. scripts/dev/pre-pr.py finds this step by its name.
       - name: Fetch Core and build the checkout Java binding package on Linux
-        if: ${{ !inputs.skip_tests && (startsWith(matrix.target.name, 'linux-')) }}
+        if: ${{ !inputs.skip_tests && !startsWith(matrix.target.name, 'win-') }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -270,18 +273,25 @@ jobs:
 
       # STREAM connect token tests issue tokens with the Core UDP issuer. Without
       # ZLINK_UDP_NATIVE_DIR they skip and the TLS/WSS stream node cannot start, so build the
-      # issuer (shared, OpenSSL) with the script the Node job uses. Other platforms keep skipping.
+      # issuer (shared; OpenSSL on Linux, libsodium on macOS) with the script the Node job uses. Windows
+      # keeps skipping.
       - name: Build the Core UDP issuer for the connect token tests
-        if: ${{ !inputs.skip_tests && matrix.target.name == 'linux-x64' }}
+        if: ${{ !inputs.skip_tests && !startsWith(matrix.target.name, 'win-') }}
         shell: bash
         run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          # --no-upgrade: the image has libssl-dev, and a newer one is most of the download.
-          sudo apt-get install --yes --no-upgrade libssl-dev redis-server
-          redis-server --version
+          if [ "${RUNNER_OS}" = Linux ]; then
+            bash scripts/ci/apt-drop-microsoft-source.sh
+            sudo apt-get update
+            # --no-upgrade: the image has libssl-dev, and a newer one is most of the download.
+            sudo apt-get install --yes --no-upgrade libssl-dev redis-server
+            redis-server --version
+          fi
           native="${RUNNER_TEMP}/zlink-udp-native"
           bash scripts/ci/framework-node-udp-native.sh "${RUNNER_TEMP}/zlink-udp-build" "${native}"
+          if [ "${RUNNER_OS}" = macOS ]; then
+            # Java looks for the platform's own library name; the Node script names the issuer .so everywhere.
+            ln -s libzlink_udp_issuer.so "${native}/libzlink_udp_issuer.dylib"
+          fi
           echo "ZLINK_UDP_NATIVE_DIR=${native}" >> "${GITHUB_ENV}"
 
       - name: Run Framework Java core, integration and Spring starter tests
@@ -393,6 +403,9 @@ jobs:
     runs-on: ${{ vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
     if: always() && !inputs.skip_tests && !inputs.single_worker && !inputs.queue_checks_only
     needs: framework-java
+    env:
+      # The platforms of the matrix above.
+      PLATFORMS: ${{ inputs.full && 'linux-x64 win-x64 linux-arm64 macos-arm64' || 'linux-x64 win-x64' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -405,29 +418,27 @@ jobs:
 
       # Every group must have results for each of its test tasks, no test class may have run in two
       # groups, and the suites that need Linux services must not be skipped.
-      - name: Merge and check the Linux results
+      - name: Merge and check the results of each platform
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
-          .\scripts\ci\framework-java-test-results.ps1 `
-            -Mode merge `
-            -InputPath ".artifacts/framework-java-results/downloaded" `
-            -OutputPath ".artifacts/framework-java-results/merged/linux-x64" `
-            -Platform linux-x64 `
-            -MinimumTests $env:FRAMEWORK_JAVA_MIN_TESTS `
-            -ExpectedTasks @(bash scripts/ci/framework-java-test.sh --tasks linux-x64)
-
-      - name: Merge and check the Windows results
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: |
-          .\scripts\ci\framework-java-test-results.ps1 `
-            -Mode merge `
-            -InputPath ".artifacts/framework-java-results/downloaded" `
-            -OutputPath ".artifacts/framework-java-results/merged/win-x64" `
-            -Platform win-x64 `
-            -MinimumTests $env:FRAMEWORK_JAVA_MIN_TESTS `
-            -ExpectedTasks @(bash scripts/ci/framework-java-test.sh --tasks win-x64)
+          $failures = @()
+          foreach ($platform in $env:PLATFORMS.Split(" ")) {
+            try {
+              .\scripts\ci\framework-java-test-results.ps1 `
+                -Mode merge `
+                -InputPath ".artifacts/framework-java-results/downloaded" `
+                -OutputPath ".artifacts/framework-java-results/merged/$platform" `
+                -Platform $platform `
+                -MinimumTests $env:FRAMEWORK_JAVA_MIN_TESTS `
+                -ExpectedTasks @(bash scripts/ci/framework-java-test.sh --tasks $platform)
+            } catch {
+              $failures += "${platform}: $($_.Exception.Message)"
+            }
+          }
+          if ($failures.Count -gt 0) {
+            throw ($failures -join [Environment]::NewLine)
+          }
 
       - name: Compare failure counts
         if: ${{ !cancelled() }}
@@ -436,7 +447,8 @@ jobs:
           .\scripts\ci\framework-java-test-results.ps1 `
             -Mode compare `
             -InputPath ".artifacts/framework-java-results/merged" `
-            -OutputPath ".artifacts/framework-java-results/comparison.txt"
+            -OutputPath ".artifacts/framework-java-results/comparison.txt" `
+            -Platforms $env:PLATFORMS.Split(" ")
 
       - name: Upload comparison result
         if: always()
@@ -448,9 +460,9 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-      # This job is the merge check, so it passes only when both platform test
-      # jobs passed; the comparison above is diagnosis, not the verdict.
-      - name: Require both platform test jobs to pass
+      # This job is the merge check, so it passes only when every platform test
+      # job passed; the comparison above is diagnosis, not the verdict.
+      - name: Require every platform test job to pass
         if: always()
         env:
           PLATFORM_RESULT: ${{ needs.framework-java.result }}
