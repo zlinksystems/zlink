@@ -84,7 +84,7 @@ class ToyProject(Project):
         self.root = TEMP / "toy"
         self.root.mkdir(exist_ok=True)
         for name, text in {
-            "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(toy CXX)\nadd_library(part STATIC part.cpp)\n"
+            "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(toy CXX)\nset(CMAKE_CXX_STANDARD 20)\nadd_library(part STATIC part.cpp)\n"
                               "add_executable(toy main.cpp)\ntarget_link_libraries(toy PRIVATE part)\n",
             "part.hpp": "#pragma once\nint part ();\n",
             "part.cpp": "#include \"part.hpp\"\n#include <regex>\nint part ()\n{\n    return (int) std::regex (\"a\").flags ();\n}\n",
