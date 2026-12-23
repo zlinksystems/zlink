@@ -15,6 +15,12 @@ internal enum ZLinkActorTurnClaim
 
     /// <summary>The Actor FIFO turn and the joined Spot's turn (relocation replay).</summary>
     ActorAndSpot,
+
+    /// <summary>
+    /// The FIFO ended the frame without a turn. No handler may run it: a new turn would come
+    /// behind frames that were accepted later.
+    /// </summary>
+    Lost,
 }
 
 internal sealed class ZLinkActorDispatchRouter(
@@ -221,39 +227,58 @@ internal sealed class ZLinkActorDispatchRouter(
     )
     {
         ensureActorContext(actor, state);
-        var shouldPrune = await SubmitByCurrentLocationAsync(
-                actor,
-                state,
-                frame.Header,
-                frame.Body,
-                relocationReplay: false,
-                replayAdmission: null,
-                cancellationToken,
-                frame.SourceSessionRid
-            )
-            .ConfigureAwait(false);
-        // Pruning waits for this turn to end.
-        if (shouldPrune)
-            runtime.RunDetached("prune-session-actor", _ => PruneAsync(state));
+        state.EnterFrameTurn(frame);
+        try
+        {
+            var shouldPrune = await SubmitByCurrentLocationAsync(
+                    actor,
+                    state,
+                    frame.Header,
+                    frame.Body,
+                    relocationReplay: false,
+                    replayAdmission: null,
+                    cancellationToken,
+                    frame.SourceSessionRid
+                )
+                .ConfigureAwait(false);
+            // Pruning waits for this turn to end.
+            if (shouldPrune)
+                runtime.RunDetached("prune-session-actor", _ => PruneAsync(state));
+        }
+        finally
+        {
+            state.LeaveFrameTurn();
+        }
     }
 
-    internal ValueTask<ZLinkActorReply> SubmitInTurnForReplyAsync(
+    internal async ValueTask<ZLinkActorReply> SubmitInTurnForReplyAsync(
         IZLinkActor actor,
         ZLinkActorRuntimeState state,
         ZLinkSpotActorFrame frame,
         CancellationToken cancellationToken
-    ) =>
-        SubmitByCurrentLocationForReplyAsync(
-            actor,
-            state,
-            frame.Header,
-            frame.Body,
-            relocationReplay: false,
-            replayAdmission: null,
-            cancellationToken,
-            frame.SourceSessionRid,
-            registerReply: null
-        );
+    )
+    {
+        state.EnterFrameTurn(frame);
+        try
+        {
+            return await SubmitByCurrentLocationForReplyAsync(
+                    actor,
+                    state,
+                    frame.Header,
+                    frame.Body,
+                    relocationReplay: false,
+                    replayAdmission: null,
+                    cancellationToken,
+                    frame.SourceSessionRid,
+                    registerReply: null
+                )
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            state.LeaveFrameTurn();
+        }
+    }
 
     private ValueTask PruneAsync(ZLinkActorRuntimeState state) =>
         actorSessions.TryRemove(state.RuntimeActorId, state)
@@ -390,6 +415,7 @@ internal sealed class ZLinkActorDispatchRouter(
 
         if (placement.Activation is null)
         {
+            state.StartFrame();
             var handled = await runtime
                 .TrySubmitEntrySpotActorAsync(
                     actor,
@@ -495,6 +521,7 @@ internal sealed class ZLinkActorDispatchRouter(
         }
         else
         {
+            state.StartFrame();
             var entryResult = await runtime
                 .TrySubmitEntrySpotActorForReplyAsync(
                     actor,

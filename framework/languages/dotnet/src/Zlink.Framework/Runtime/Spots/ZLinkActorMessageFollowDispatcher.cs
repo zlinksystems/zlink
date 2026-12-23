@@ -92,6 +92,9 @@ internal static class ZLinkActorMessageFollowDispatcher
         if (route == ZLinkActorFrameRoute.MessageFollow)
         {
             ValidateMessageFollowRoute(messageFollowRoute!.Value, routeContext);
+            // The relay owns a copy of the frame and outlives it. It must not queue under the
+            // frame's job permit: that scope ends with the frame and would cancel the relay.
+            using var detached = ZLinkApplicationJobQueueInvocation.Enter(scope: null);
             runtime.ActorMessageFollower.Enqueue(
                 messageFollowRoute.Value,
                 sourceNodeRid,

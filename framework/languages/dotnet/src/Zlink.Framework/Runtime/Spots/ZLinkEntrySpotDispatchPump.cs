@@ -106,7 +106,7 @@ internal sealed class ZLinkEntrySpotDispatchPump
         )
             return (ValueTask.CompletedTask, null);
 
-        var dispatchable = ZLinkActorHandoffIngress.CaptureMovingFrames(
+        var dispatchable = ZLinkActorHandoffIngress.ReadFrames(
             info.ApplicationJobOrigin!.Value,
             _runtime,
             actorParts,

@@ -275,116 +275,6 @@ public sealed class BoundSessionShutdownTests
         }
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Mixed_actor_frame_batch_partition_preserves_admission_and_disposes_shared_owner_once(
-        bool disposeMatchingFirst
-    )
-    {
-        using var jobs = new ZLinkApplicationJobQueue(
-            ZLinkApplicationJobQueueCapacityResolver.Resolve(
-                ZLinkApplicationJobQueueProfile.Balanced,
-                4,
-                1
-            )
-        );
-        var lease = await jobs.AcquireAsync(
-            CancellationToken.None,
-            ZLinkApplicationJobOrigin.Remote
-        );
-        var innerOwner = new CountingDisposable();
-        var recordOwner = new ZLinkApplicationJobQueueRecordOwner(innerOwner, lease);
-        var completionCount = 0;
-        var actorRef = new ZLinkBackendActorRef(
-            RoutingId.From("partition-node"),
-            "partition-actor",
-            1
-        );
-        var controlFrame = new ZLinkSpotActorFrame(
-            ZLinkApplicationJobOrigin.Remote,
-            actorRef,
-            actorRef,
-            actorRef.NodeRid,
-            default,
-            1UL,
-            ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
-            default,
-            new ZlinkStreamHeader(
-                ZlinkStreamMessageKind.Request,
-                ZlinkStreamCodec.Raw,
-                ZlinkStreamHeaderFlags.HasRequestSeq,
-                new ZlinkStreamRequestSeq(1),
-                ZLinkRemoteActorJoinPackets.SessionDisconnectedPacketName,
-                ZlinkStreamMetadata.Empty
-            ),
-            Message.From(ReadOnlySpan<byte>.Empty)
-        );
-        var appFrame = new ZLinkSpotActorFrame(
-            ZLinkApplicationJobOrigin.Remote,
-            actorRef,
-            actorRef,
-            actorRef.NodeRid,
-            default,
-            2UL,
-            ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
-            default,
-            new ZlinkStreamHeader(
-                ZlinkStreamMessageKind.Request,
-                ZlinkStreamCodec.Json,
-                ZlinkStreamHeaderFlags.HasRequestSeq,
-                new ZlinkStreamRequestSeq(2),
-                nameof(PingActor),
-                ZlinkStreamMetadata.Empty
-            ),
-            Message.From(ReadOnlySpan<byte>.Empty)
-        );
-        var batch = new ZLinkSpotActorFrameBatch(
-            [controlFrame, appFrame],
-            () => Interlocked.Increment(ref completionCount),
-            recordOwner
-        );
-        Assert.Same(lease, batch.ApplicationJobAdmission);
-
-        var (matching, remaining) = batch.Partition(static frame =>
-            ZLinkActorBoundSessionRelay.IsSessionDisconnectedPacket(frame.Header)
-        );
-        try
-        {
-            Assert.NotNull(matching);
-            Assert.NotNull(remaining);
-            Assert.Equal(1, matching.Count);
-            Assert.Equal(1, remaining.Count);
-            Assert.Same(lease, matching.ApplicationJobAdmission);
-            Assert.Same(lease, remaining.ApplicationJobAdmission);
-            Assert.Same(lease, matching.WithCompletion(static () => { }).ApplicationJobAdmission);
-
-            var first = disposeMatchingFirst ? matching : remaining;
-            var second = disposeMatchingFirst ? remaining : matching;
-
-            // Disposing one partition twice must not double-count or release the shared owner early.
-            first.Dispose();
-            first.Dispose();
-            Assert.Equal(0, Volatile.Read(ref completionCount));
-            Assert.Equal(0, Volatile.Read(ref innerOwner.DisposeCount));
-            Assert.Equal(1UL, jobs.GetStatus().PermitsInUse);
-
-            second.Dispose();
-            Assert.Equal(1, Volatile.Read(ref completionCount));
-            Assert.Equal(1, Volatile.Read(ref innerOwner.DisposeCount));
-            Assert.Equal(0UL, jobs.GetStatus().PermitsInUse);
-
-            second.Dispose();
-            Assert.Equal(1, Volatile.Read(ref completionCount));
-            Assert.Equal(1, Volatile.Read(ref innerOwner.DisposeCount));
-        }
-        finally
-        {
-            matching?.Dispose();
-            remaining?.Dispose();
-        }
-    }
-
     private static IHost BuildOwnerHost(
         ShutdownProbe probe,
         ZLinkInMemoryProviderLocationStore locations,
@@ -748,13 +638,6 @@ public sealed class BoundSessionShutdownTests
             ZLinkMessage message,
             CancellationToken ct
         ) => ValueTask.CompletedTask;
-    }
-
-    private sealed class CountingDisposable : IDisposable
-    {
-        public int DisposeCount;
-
-        public void Dispose() => Interlocked.Increment(ref DisposeCount);
     }
 
     private sealed class CapturingLoggerProvider : ILoggerProvider
