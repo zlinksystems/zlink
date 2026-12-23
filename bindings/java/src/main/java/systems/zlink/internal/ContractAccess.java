@@ -153,6 +153,11 @@ public final class ContractAccess {
     public interface RoutedReplyInvoker {
         void submit(byte[] routingIdBytes, long replyTokenValue,
                     List<Message> messages);
+
+        default void submit(byte[] routingIdBytes, long replyTokenValue,
+                            Message message) {
+            submit(routingIdBytes, replyTokenValue, List.of(message));
+        }
     }
 
     public interface ReceivedAccess {
