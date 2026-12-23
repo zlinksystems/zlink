@@ -1553,14 +1553,14 @@ public sealed class HeldWorkResumeTests
             }
 
             var apply = _locations.ApplyRecoveredAuthorityAsync!;
-            _locations.ApplyRecoveredAuthorityAsync = async (execution, snapshot) =>
+            _locations.ApplyRecoveredAuthorityAsync = async (execution, snapshot, expected) =>
             {
                 if (_confirmations.TryGetValue(execution, out var confirmation))
                 {
                     confirmation.Reached.TrySetResult();
                     await confirmation.Release.Task;
                 }
-                await apply(execution, snapshot);
+                await apply(execution, snapshot, expected);
             };
             // The host subscribed first, so its wake has run when this signal is set.
             _locations.ExecutionResumed += execution =>
@@ -1573,9 +1573,6 @@ public sealed class HeldWorkResumeTests
             _time.Advance(TimeSpan.FromSeconds(1));
             _store.Fail = true;
             Assert.False(await _locations.RenewOwnerLeaseOnceAsync());
-            await _locations
-                .GetHealthSnapshot()
-                .StoreOutage!.CaptureCompleted.Task.WaitAsync(Limit);
         }
 
         /// <summary>Starts recovery and returns once every held object reads Paused.</summary>
