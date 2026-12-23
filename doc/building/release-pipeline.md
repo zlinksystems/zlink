@@ -37,8 +37,8 @@ scope. `core-conan-release.yml` is a legacy workflow for a private Conan remote 
 | Bindings (7 languages) | `scripts/local-package/build-wsl.sh [cpp\|node\|java\|dotnet\|python\|go\|rust\|c]` (Windows: `build-windows.ps1`); per-language tests `bindings/<lang>/tests/run_tests.sh` | the "Build and test" step of each `bindings-release.yml` / `release-dotnet.yml` job | `.artifacts/wsl/{npm,nuget,maven,install}/` |
 | Framework C++ | presets in `framework/languages/cpp/CMakePresets.json`, Windows `build-windows.ps1`; samples `samples/<name>/run_sample.sh` | `framework-release.yml` produces the source archive and shared prebuilt archives for linux-x64, linux-arm64, macos-arm64, and windows-x64 | GitHub Release `framework-cpp/vA.B.C` |
 | Framework .NET | `dotnet build framework/languages/dotnet/Zlink.Framework.sln` (needs `ZLINK_LOCAL_PACKAGE_ROOT`); samples `samples/<name>/<name>.sln` | `framework-dotnet.yml` (verification), `release-dotnet.yml` target `framework` (pack and push) | nuget.org |
-| Framework JVM | `framework/languages/java/gradlew assemble` (`test` for tests); Central bundle via `scripts/upload-central-bundle.sh` | `framework-release.yml` `release-java` | Maven Central |
-| Framework Node | `npm ci && npm run build` in `framework/languages/node`; the http-client local tarball via `scripts/local-package/http-client/build-wsl.sh node`; gate `npm run verify:ci`, release gate `verify:release` | `framework-node.yml` (verification), `framework-release.yml` `release-node` (pack and publish) | npm |
+| Framework JVM | `framework/languages/java/gradlew assemble` (`test` for tests); Central bundle via `scripts/upload-central-bundle.sh` | `framework-release.yml` `build-java` (build), `publish-java` (sign and upload) | Maven Central |
+| Framework Node | `npm ci && npm run build` in `framework/languages/node`; the http-client local tarball via `scripts/local-package/http-client/build-wsl.sh node`; gate `npm run verify:ci`, release gate `verify:release` | `framework-node.yml` (verification), `framework-release.yml` `build-node` (pack), `publish-node` (publish) | npm |
 | Version sync | `scripts/local-package/sync-version.py --write` or `build-wsl.sh --sync-versions` / `--verify-versions` | every release job verifies tag, `VERSION`, and manifests agree | — |
 | Integrated gates | `scripts/gate/{rebuild-dev,framework-gate,bindings-gate,cross-language-e2e}.sh <tag>` ([README](../../scripts/gate/README.md)) | the CI workflows cover the same scope as a platform matrix | `zlink-work/gates/<tag>/` |
 | Performance | `scripts/perf/perf-ticket.sh submit …` (ticket queue, `perf-queue-runner.sh`) | never in CI | `.artifacts/perf-queue/`, `doc/perf/perf/` |
@@ -100,19 +100,26 @@ gh workflow run release-dotnet.yml -f target=framework -f version=0.11.1 -f publ
 
 Without `publish_registry=true`, `framework-release.yml` and `release-dotnet.yml` only build and publish nothing.
 A tag push always publishes. Even without publishing, the .NET, Node, and JVM Framework runs need their pinned
-binding on its registry (nuget.org, npm, Maven Central) to build; the JVM run also needs the Node binding on npm.
+binding on its registry (nuget.org, npm, Maven Central) to build.
 
 ## 4. How each channel works
 
 - **GitHub Release**: `softprops/action-gh-release` creates the per-tag release and uploads assets.
   Core release notes are extracted from the matching `core/CHANGELOG.md` section.
 - **npm**: published with OIDC, no token (`npm publish --provenance --access public`). Every package
-  needs a Trusted Publisher on npmjs.com (org `zlink-systems`, repo `zlink`, workflow filename):
+  needs a Trusted Publisher on npmjs.com (GitHub org `zlinksystems`, repo `zlink`, workflow filename):
   the binding uses `bindings-release.yml`, and the framework uses `framework-release.yml`.
+  For the framework, `publish-node` publishes the tarballs that `build-node` packed, unchanged.
+  Trusted Publishing works only for a package that npm already has. Before a release with a new package,
+  publish its first version by hand with the npm account and add its Trusted Publisher. A new Trusted
+  Publisher expires, and has to be added again, unless a first publish succeeds within 2 days
+  ([npm docs](https://docs.npmjs.com/trusted-publishers)). When `framework-release.yml` publishes Node, it
+  first checks that npm has every package name; if one is missing, that run publishes no language.
   `setup-node`'s `registry-url` is not used (it writes an empty `_authToken` and causes 404s).
-- **Maven Central**: Gradle builds a signed bundle (in-memory GPG, sources, javadoc) and
-  `*/scripts/upload-central-bundle.sh` uploads it to the Central Portal Publisher API with
-  `publishingType=AUTOMATIC`; it goes public without a click once validation passes. Poll
+- **Maven Central**: `*/scripts/upload-central-bundle.sh` uploads a bundle with sources, javadoc, and
+  signatures to the Central Portal Publisher API with `publishingType=AUTOMATIC`. For the binding, Gradle
+  signs (in-memory GPG). For the framework, `build-java` builds without signing, and in `publish-java` the
+  script signs with `gpg` and makes the bundle. It goes public without a click once validation passes. Poll
   `POST https://central.sonatype.com/api/v1/publisher/status?id=<deployment>`.
 - **nuget.org**: pushed with the short-lived token from `NuGet/login@v1`. Policy
   `zlink-dotnet-release` is bound to the workflow filename `release-dotnet.yml`, so no other workflow
