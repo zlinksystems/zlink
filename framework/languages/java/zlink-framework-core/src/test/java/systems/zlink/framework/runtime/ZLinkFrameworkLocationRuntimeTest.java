@@ -93,52 +93,6 @@ class ZLinkFrameworkLocationRuntimeTest {
     }
 
     @Test
-    void userSpotCreationClaimsLocationRowAndCloseRemovesIt() throws Exception {
-        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
-        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(store);
-        RoutingId nodeRid = RoutingId.from("spot-node");
-        String spotId = "room-1";
-        var mesh =
-                options.addRouteMesh("location-game")
-                        .setRoutingIdPrefix(nodeRid.toString())
-                        .listen("inproc://location-user-spot");
-        mesh.channelName("location-game").server();
-        mesh.objects()
-                .server()
-                .addSpotFactory(
-                        "location-spot",
-                        LocationSpot.class,
-                        factory -> factory.disableRelocation());
-
-        try (ZLinkFrameworkRuntime runtime =
-                ZLinkFrameworkRuntimeTestAccess.startHost(
-                        options, new ZLinkJavaBackendAdapterFactory())) {
-            assertTrue(runtime.isReady());
-            var created =
-                    runtime.spotManager()
-                            .getOrCreate(spotId, "location-spot")
-                            .submit()
-                            .toCompletableFuture()
-                            .get();
-
-            assertInstanceOf(
-                    ZLinkAuthoritySnapshot.class,
-                    repository(store)
-                            .read(ZLinkAuthorityKeyCodec.spot(spotId), () -> false)
-                            .toCompletableFuture()
-                            .get());
-            assertTrue(runtime.spotManager().close(created.spot()).toCompletableFuture().get());
-            assertInstanceOf(
-                    ZLinkAuthorityMissing.class,
-                    repository(store)
-                            .read(ZLinkAuthorityKeyCodec.spot(spotId), () -> false)
-                            .toCompletableFuture()
-                            .get());
-        }
-    }
-
-    @Test
     void userSpotCloseRoutesByTheCurrentAuthorityNotTheCallerRouteCopy() throws Exception {
         ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();

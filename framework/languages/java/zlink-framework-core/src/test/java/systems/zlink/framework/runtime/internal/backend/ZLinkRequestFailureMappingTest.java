@@ -150,5 +150,10 @@ final class ZLinkRequestFailureMappingTest {
                 ZLinkRequestFailureMapping.outgoing(ZLinkFrameworkErrorKind.INTERNAL_FAILURE),
                 ZLinkRequestFailureMapping.outgoing(
                         new IllegalArgumentException("provider failed")));
+        assertArrayEquals(
+                ZLinkRequestFailureMapping.outgoing(ZLinkFrameworkErrorKind.INTERNAL_FAILURE),
+                ZLinkRequestFailureMapping.outgoing(
+                        new java.util.concurrent.CompletionException(
+                                new IllegalStateException("preparation failed"))));
     }
 }

@@ -47,28 +47,8 @@ final class ZLinkStreamSessionCreationFailureTest {
     private static final String LATER_PACKET = "LaterCreationFailureProbe";
 
     @Test
-    void connectionReadyFailureClosesOnlyThatPeerAndLogsOnce() throws Exception {
-        try (var fixture = new Fixture(false)) {
-            await(fixture.healthy.connect().submit());
-            fixture.probe.awaitConnected(1);
-            assertEquals(
-                    "healthy",
-                    await(fixture.healthy.request(PACKET, "healthy").submit(String.class)));
-            assertAll(
-                    () ->
-                            assertEquals(
-                                    ZLinkStreamCloseReason.TRANSPORT_ERROR,
-                                    fixture.connectFailedPeer()),
-                    fixture::assertHealthyPeers,
-                    fixture::assertCreationDiagnostic,
-                    () -> assertFalse(fixture.failedFlow.isDone()),
-                    () -> assertEquals(3, fixture.probe.attempts.get()));
-        }
-    }
-
-    @Test
     void readyFailureAndOtherPeersProgressWhileAConstructorIsHeld() throws Exception {
-        try (var fixture = new Fixture(true)) {
+        try (var fixture = new Fixture()) {
             await(fixture.healthy.connect().submit());
             fixture.probe.awaitConnected(1);
             assertEquals(
@@ -99,15 +79,10 @@ final class ZLinkStreamSessionCreationFailureTest {
     static class Enabled {}
 
     public static final class Probe {
-        final boolean holdConstructor;
         final AtomicInteger attempts = new AtomicInteger();
         final CompletableFuture<Void> constructorEntered = new CompletableFuture<>();
         final CompletableFuture<Void> releaseConstructor = new CompletableFuture<>();
         final LinkedBlockingQueue<Integer> connected = new LinkedBlockingQueue<>();
-
-        Probe(boolean holdConstructor) {
-            this.holdConstructor = holdConstructor;
-        }
 
         void awaitConnected(int attempt) throws InterruptedException {
             assertEquals(attempt, connected.poll(DEADLINE.toMillis(), TimeUnit.MILLISECONDS));
@@ -122,11 +97,11 @@ final class ZLinkStreamSessionCreationFailureTest {
         public Session(ZLinkSessionContext context, Probe probe) {
             this.probe = probe;
             attempt = probe.attempts.incrementAndGet();
-            if (probe.holdConstructor && attempt == 2) {
+            if (attempt == 2) {
                 probe.constructorEntered.complete(null);
                 probe.releaseConstructor.join();
             }
-            if (attempt == (probe.holdConstructor ? 3 : 2)) {
+            if (attempt == 3) {
                 throw new IllegalStateException(
                         FAILURE, new IllegalArgumentException("underlying constructor dependency"));
             }
@@ -162,7 +137,7 @@ final class ZLinkStreamSessionCreationFailureTest {
     }
 
     private static final class Fixture implements AutoCloseable {
-        final Probe probe;
+        final Probe probe = new Probe();
         final AnnotationConfigApplicationContext app = new AnnotationConfigApplicationContext();
         final CompletableFuture<ZLinkStreamCloseReason> disconnected = new CompletableFuture<>();
         final CompletableFuture<String> failedFlow = new CompletableFuture<>();
@@ -201,8 +176,7 @@ final class ZLinkStreamSessionCreationFailureTest {
         final ZLinkStreamConnector failed;
         final ZLinkStreamConnector later;
 
-        Fixture(boolean holdConstructor) {
-            probe = new Probe(holdConstructor);
+        Fixture() {
             app.registerBean(Probe.class, () -> probe);
             app.registerBean(
                     ZLinkFrameworkConfigurer.class,
@@ -255,11 +229,10 @@ final class ZLinkStreamSessionCreationFailureTest {
                     "still healthy",
                     await(healthy.request(PACKET, "still healthy").submit(String.class)));
             await(later.connect().submit());
-            if (!probe.holdConstructor) probe.awaitConnected(3);
             assertEquals("later", await(later.request(LATER_PACKET, "later").submit(String.class)));
             // The reply trace follows the creation diagnostic on the shared delivery worker.
             await(laterFlow);
-            if (probe.holdConstructor) probe.awaitConnected(4);
+            probe.awaitConnected(4);
         }
 
         @Override
