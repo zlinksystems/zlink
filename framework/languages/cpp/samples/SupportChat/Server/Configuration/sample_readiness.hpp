@@ -29,7 +29,8 @@ class sample_readiness_service_t final : public framework::hosted_service_t
 
     framework::task_t<void> start (framework::service_provider_t &) override
     {
-        std::cout << "supportchat-ready kind=" << _kind << " node=" << _node_name << std::endl;
+        // One write per line: other threads report at the same time, and the runner reads whole lines.
+        std::cout << "supportchat-ready kind=" + _kind + " node=" + _node_name + "\n" << std::flush;
         co_return;
     }
 
@@ -114,8 +115,9 @@ class spot_route_readiness_service_t final : public framework::hosted_service_t
           });
         if (!support_peer_ready || state->reported.exchange (true, std::memory_order_acq_rel))
             return;
-        std::cout << "supportchat-ready kind=spot-route node=" << node_name << " mesh=" << mesh_name
-                  << std::endl;
+        std::cout << "supportchat-ready kind=spot-route node=" + node_name + " mesh=" + mesh_name
+                       + "\n"
+                  << std::flush;
     }
 
     std::string _mesh_name;
