@@ -9,6 +9,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <syncstream>
 #include <thread>
 #include <utility>
 
@@ -27,8 +28,8 @@ class shoppingmall_http_readiness_service_t final : public framework::hosted_ser
 
     framework::task_t<void> start (framework::service_provider_t &) override
     {
-        // One write per line: other threads report at the same time, and the runner reads whole lines.
-        std::cout << "shoppingmall-ready kind=http node=" + _node_name + "\n" << std::flush;
+        std::osyncstream (std::cout)
+          << "shoppingmall-ready kind=http node=" << _node_name << std::endl;
         co_return;
     }
 
@@ -124,9 +125,8 @@ class shoppingmall_object_route_readiness_service_t final : public framework::ho
           });
         if (!target_ready || state->reported.exchange (true, std::memory_order_acq_rel))
             return;
-        std::cout << "shoppingmall-ready kind=object-route node=" + node_name
-                       + " target=" + target_node_name + "\n"
-                  << std::flush;
+        std::osyncstream (std::cout) << "shoppingmall-ready kind=object-route node=" << node_name
+                                     << " target=" << target_node_name << std::endl;
     }
 
     std::string _mesh_name;
