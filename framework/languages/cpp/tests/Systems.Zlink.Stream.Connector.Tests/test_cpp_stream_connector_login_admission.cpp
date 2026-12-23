@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/cpp_source_root.hpp"
 #include "../support/stream_connector_cases.hpp"
 #include "../support/stream_connector_request_timing.hpp"
 #include "../support/stream_connector_scripted_transport.hpp"
@@ -340,7 +341,8 @@ int verify_login_admission ()
 {
     std::string name = "fixture";
     try {
-        std::ifstream input (ZLINK_LOGIN_ADMISSION_FIXTURE_PATH);
+        std::ifstream input (
+          zlink::framework::test::runtime_fixture ("conformance/login-admission-v1.json"));
         const auto fixture = json::parse (input);
         const auto &contract = fixture.at ("contract");
         const auto &scenarios = fixture.at ("connectorScenarios");

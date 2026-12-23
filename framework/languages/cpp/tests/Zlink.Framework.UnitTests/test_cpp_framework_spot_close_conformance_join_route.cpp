@@ -8,6 +8,7 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/timers/timer_runtime.hpp"
+#include "../support/cpp_source_root.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/host_readiness.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -43,7 +44,8 @@ namespace zf = zlink::framework;
 
 TEST (ZLinkFrameworkSpotCloseConformance, DeferredJoinFailureContract)
 {
-    std::ifstream input (ZLINK_SPOT_CLOSE_CONFORMANCE_PATH);
+    std::ifstream input (
+      zlink::framework::test::runtime_fixture ("conformance/spot-close-v1.json"));
     const auto fixture = nlohmann::json::parse (input);
     for (const auto &row : fixture.at ("joinFailureCases"))
         run_and_check (nlohmann::json{{"name", row.at ("name")},

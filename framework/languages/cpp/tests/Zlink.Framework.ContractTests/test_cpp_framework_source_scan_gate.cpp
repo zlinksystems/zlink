@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
+#include "../support/cpp_source_root.hpp"
 #include "../support/read_text_file.hpp"
 #include "../support/target_contract_gate.hpp"
 
@@ -10,10 +11,6 @@
 #include <regex>
 #include <string>
 #include <vector>
-
-#ifndef ZLINK_FRAMEWORK_CPP_SOURCE_DIR
-#error "ZLINK_FRAMEWORK_CPP_SOURCE_DIR must be defined"
-#endif
 
 namespace
 {
@@ -157,7 +154,7 @@ using zlink::framework::tests::gate_t;
 
 int main ()
 {
-    const std::filesystem::path root = ZLINK_FRAMEWORK_CPP_SOURCE_DIR;
+    const std::filesystem::path root = zlink::framework::test::cpp_source_root ();
     const auto include_root = root / "framework/include";
 
     for (const auto &required : {include_root, root / "framework/src"}) {
