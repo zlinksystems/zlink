@@ -451,8 +451,7 @@ instance are still valid, and cleans up scope and authority after
 completion. Standalone Actor relocation doesn't close the Entry Spot,
 so it doesn't call this callback.
 
-`entry_spot_context_t::destroy_actor(...)` is only called from an
-Entry Spot. An Actor on a user Spot must first complete
+Only `entry_spot_context_t` provides `destroy_actor(...)`. An Actor on a user Spot must first complete
 `leave_actor(...)` or an Entry Spot join. Since Destroy isn't a
 [membership](../../../00-foundation/02-glossary.en.md#membership) move, it doesn't
 call `on_leave_actor` again, and a duplicate destroy of the same Actor

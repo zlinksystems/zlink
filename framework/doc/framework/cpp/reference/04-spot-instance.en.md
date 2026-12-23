@@ -336,9 +336,9 @@ membership and does not destroy the Actor itself. `close` (`spot_context_t`/
 `destroy_actor` (`entry_spot_context_t` only) destroys the Actor entirely — unlike `leave_actor`,
 it removes the Actor itself rather than releasing membership.
 
-**When `destroy_actor` returns.** Called in an Entry Spot callback, handler, or timer, it returns once the Actor is
-confirmed as being destroyed. The remaining cleanup continues after that callback, handler, or timer ends, and its
-failure is not visible through this call. Do not create an Actor with the same ID again there: the Actor manager's
+**When `destroy_actor` returns.** It returns once the Actor is recorded as being destroyed, wherever it is called. It does
+not wait for the remaining cleanup, whose failure is not visible through this call. Called in a callback, handler, or
+timer, the cleanup continues after that ends. Do not create an Actor with the same ID again there: the Actor manager's
 `create` fails at once with `already_exists`, and `get_or_create` with `invalid_operation`
 ([Actor model §6.8](../../common/spec/server/03-spot-actor/04-actor-model.en.md#68-termination-and-destroy)).
 
