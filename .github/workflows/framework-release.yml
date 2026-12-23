@@ -1100,5 +1100,44 @@ jobs:
       ref: ${{ github.event_name == 'push' && github.ref_name || format('framework-cpp/v{0}', needs.resolve.outputs.cpp_version) }}
       language: cpp
 
+  # A skipped job does not fail a run, so a release that stopped half way can look finished.
+  # scripts/ci/release-result.py owns which jobs each release must have run.
+  release-result:
+    if: always()
+    name: Judge the release result
+    runs-on: ubuntu-24.04
+    needs:
+      - resolve
+      - check-mirror-access
+      - build-node-udp-issuer-windows
+      - release-node
+      - wait-tutorial-node
+      - tutorial-node
+      - mirror-node
+      - release-unity
+      - build-java-udp-issuer-windows
+      - release-java
+      - wait-tutorial-java
+      - tutorial-java
+      - mirror-java
+      - mirror-kotlin
+      - release-cpp
+      - prebuilt-cpp
+      - publish-prebuilt-cpp
+      - wait-tutorial-cpp
+      - tutorial-cpp
+      - mirror-cpp
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Judge every job of this release
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          TARGET: ${{ needs.resolve.outputs.target }}
+          PUBLISHING: ${{ needs.resolve.outputs.publish_registry }}
+        run: python3 scripts/ci/release-result.py framework-release
+
 # The .NET framework packages are intentionally not pushed here. nuget.org's
 # zlink-dotnet-release Trusted Publishing policy is bound to release-dotnet.yml.
