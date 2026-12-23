@@ -325,6 +325,9 @@ TEST (ZLinkFrameworkInstanceSpotActivation, NotReadyTargetFailureRetainsSelected
         route.owner.owner_id = "dead-owner";
         route.owner.lease_generation = 1;
         route.store_version = "1";
+        // A route of a record always names its kind and type.
+        route.object_kind = fw::placement_object_kind_t::instance_spot;
+        route.stable_type = std::make_shared<const std::string> ("Room");
         resolver->addresses.emplace (route.spot_id, route);
         fw::detail::channel_runtime_t::from (app.advanced ().zlink ().message_bus ())
           .bind_spot_address_resolver (resolver);
