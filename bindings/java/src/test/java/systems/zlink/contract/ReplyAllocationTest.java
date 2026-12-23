@@ -60,7 +60,7 @@ class ReplyAllocationTest {
         long builderPartsAllocations = 0;
         long routingIdAllocations = 0;
         long list12Allocations = 0;
-        boolean recordedStack = false;
+        long replyPathAllocations = 0;
         try (var events = new RecordingFile(recording)) {
             while (events.hasMoreEvents()) {
                 var event = events.readEvent();
@@ -68,7 +68,6 @@ class ReplyAllocationTest {
                         || event.getStackTrace() == null) {
                     continue;
                 }
-                recordedStack = true;
                 String allocatedClass = event.getClass("objectClass").getName();
                 var frames = event.getStackTrace().getFrames();
                 boolean inReplyBuilder = frames.stream().anyMatch(frame ->
@@ -76,6 +75,7 @@ class ReplyAllocationTest {
                 if (!inReplyBuilder) {
                     continue;
                 }
+                replyPathAllocations++;
                 if (BUILDER_PARTS_CLASS.equals(allocatedClass)) {
                     builderPartsAllocations++;
                 } else if (ROUTING_ID_CLASS.equals(allocatedClass)) {
@@ -85,7 +85,9 @@ class ReplyAllocationTest {
                 }
             }
         }
-        assertTrue(recordedStack, "no allocation stacks recorded");
+        // Staging the native part allocates, so the submit path itself was recorded.
+        assertTrue(replyPathAllocations >= DELIVERIES,
+            "reply path allocations recorded=" + replyPathAllocations);
         assertEquals(0, builderPartsAllocations,
             "BuilderParts allocations=" + builderPartsAllocations
                 + ", RoutingId allocations=" + routingIdAllocations
@@ -121,6 +123,8 @@ class ReplyAllocationTest {
                         var p2 = Message.from("part-2")) {
                     var op = target.reply().message(p1).message(p2);
                     op.submit();
+                    assertEquals(0, p1.size(), "submit consumes the first part");
+                    assertEquals(0, p2.size(), "submit consumes the second part");
                     assertThrows(IllegalStateException.class, op::submit);
                     assertThrows(IllegalStateException.class, () -> op.message(p1));
                 }
@@ -156,6 +160,9 @@ class ReplyAllocationTest {
                     assertTrue(router.recv(target, RecvFlags.NONE));
                     try (var reply = Message.from("ok")) {
                         target.reply().message(reply).submit();
+                        if (reply.size() != 0) {
+                            throw new IllegalStateException("submit kept the reply");
+                        }
                     }
                     List<Message> replies = pending.reply().toCompletableFuture().join();
                     try {
