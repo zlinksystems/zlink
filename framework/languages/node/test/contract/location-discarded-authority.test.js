@@ -10,6 +10,10 @@ const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 
+const {
+  deleteReleasedMessage
+} = require('../../packages/framework/dist/runtime/host/instance-activation-authority');
+
 function waitForNextHostOwnerRecovery(host) {
   const original = host.resumeOwnerLeaseOwnedWork.bind(host);
   let resolve;
@@ -366,7 +370,8 @@ async function cleanupFixture(
   kind = 'actor',
   capacity = 10,
   onDiscard,
-  retention = true
+  retention = true,
+  storedMessages
 ) {
   let now = 100,
     utc = 0;
@@ -411,7 +416,24 @@ async function cleanupFixture(
   });
   const rid = RoutingId.from('recovery-node');
   await runtime.start(rid);
-  const lifecycle = new internal.ZLinkLocationLifecycle(runtime, store, 'play', store, store);
+  const lifecycle = new internal.ZLinkLocationLifecycle(
+    runtime,
+    store,
+    'play',
+    store,
+    store,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    (key, released) =>
+      deleteReleasedMessage(
+        store,
+        { delete: async (reference) => void storedMessages?.delete(reference.value) },
+        key,
+        released
+      )
+  );
   const descriptor = (owner) => ({
     meshName: 'play',
     rid,
@@ -525,7 +547,18 @@ async function cleanupFixture(
         ownerLeaseGeneration: originalOwner.leaseGeneration,
         ownerMeshName: 'play',
         ownerNodeRid: String(rid),
-        ownerNodeGeneration: 1n
+        ownerNodeGeneration: 1n,
+        ...(storedMessages === undefined
+          ? {}
+          : {
+              activationRecovery: {
+                reference: 'first-message',
+                sha256: Buffer.alloc(32, 1),
+                encodedSize: 1,
+                inboxSequence: 1n,
+                replayCursor: 0n
+              }
+            })
       })
     });
     assert.equal(committed.kind, 'committed');
@@ -728,6 +761,36 @@ for (const provider of [false, true])
       assert.equal(after.objectGeneration, changed.objectGeneration);
     });
   }
+
+for (const provider of [false, true])
+  test(`discard cleanup deletes the first message only after the release (${provider})`, async (t) => {
+    const messages = new Set(['first-message', 'other-message']);
+    const s = await cleanupFixture(
+      t,
+      provider,
+      'instance_spot',
+      10,
+      undefined,
+      true,
+      messages
+    );
+    await s.store.releaseOwnerLease(s.originalOwner);
+    assert.equal(await s.renew(false, 500), true);
+    // The first cleanup starts the release wait.
+    await s.runtime.reclaimOwnerAuthorities();
+    s.setNow(799);
+    await s.runtime.reclaimOwnerAuthorities();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal((await s.store.readAuthority(s.key)).kind, 'snapshot');
+    assert.equal(messages.has('first-message'), true);
+    s.setNow(800);
+    await s.runtime.reclaimOwnerAuthorities();
+    assert.equal((await s.store.readAuthority(s.key)).kind, 'missing');
+    // Nobody waits for the deletion, so the test does.
+    for (let turn = 0; turn < 100 && messages.has('first-message'); turn++)
+      await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual([...messages], ['other-message']);
+  });
 
 test('discarded User Spot membership snapshot reads only Actor authorities', async (t) => {
   const s = await cleanupFixture(t, true, 'user_spot');

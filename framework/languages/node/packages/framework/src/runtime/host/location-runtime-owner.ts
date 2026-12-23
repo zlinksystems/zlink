@@ -34,6 +34,7 @@ export interface ZLinkLocationRuntimeOwnerOptions {
   readonly observeActorAuthorityVersion?: (actorId: string, storeVersion: string) => void;
   readonly observeSpotAuthorityVersion?: (spotId: RoutingId, storeVersion: string) => void;
   readonly publishSpotRoute?: (spotId: RoutingId, authority: ZLinkAuthoritySnapshot) => void;
+  readonly deleteReleasedMessage?: ConstructorParameters<typeof ZLinkLocationLifecycle>[9];
 }
 
 export interface ZLinkLocationRuntimeStopSnapshot {
@@ -142,7 +143,8 @@ export class ZLinkLocationRuntimeOwner {
       (spotId) => this.spotRouteInvalidator?.(spotId),
       this.options.observeActorAuthorityVersion,
       this.options.observeSpotAuthorityVersion,
-      this.options.publishSpotRoute
+      this.options.publishSpotRoute,
+      this.options.deleteReleasedMessage
     );
     return runtime;
   }

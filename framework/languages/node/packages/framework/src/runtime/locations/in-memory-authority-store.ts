@@ -65,7 +65,6 @@ import type {
   ZLinkPlacementAllocation
 } from './internal-location-contracts';
 import { encodeAuthorityKey } from './authority-key-codec';
-import { requireDisabledCreationPolicy } from './ended-authority-creation-policy';
 import { ZLinkOwnerLeaseReleaseDelay } from './owner-lease-release-delay';
 import { creationTerminalPreimage } from './opaque-record-key';
 import {
@@ -489,8 +488,6 @@ export class ZLinkInMemoryAuthorityStore {
     )
       return false;
     let members: string[] = [];
-    let factoryKey: ZLinkMeshNodeDescriptorKey | undefined;
-    let factoryDescriptor: ZLinkMeshNodeDescriptor | undefined;
     if (current.snapshot.allocation.state === 'active') {
       let unavailable =
         this.preparedAggregate(key.value) !== undefined ||
@@ -509,8 +506,7 @@ export class ZLinkInMemoryAuthorityStore {
           spot === undefined ||
           spot.kind !== creation?.key.kind ||
           spot.stableType !== creation.intent.stableType ||
-          spot.spotId !== creation.key.globalId ||
-          spot.activationRecovery !== undefined;
+          spot.spotId !== creation.key.globalId;
       }
       const releaseCandidate =
         !unavailable &&
@@ -528,18 +524,9 @@ export class ZLinkInMemoryAuthorityStore {
           ZLinkFrameworkErrorKind.Unavailable,
           'Object owner lease is unavailable.'
         );
-      if (creation !== undefined && !actorClosing) {
-        factoryKey = { meshName: creation.target.meshName, rid: creation.target.nodeRid };
-        factoryDescriptor = this.validation.readMeshNode?.(factoryKey);
-        requireDisabledCreationPolicy(
-          current.snapshot.allocation,
-          creation.target.nodeLifecycleGeneration,
-          factoryDescriptor
-        );
-      }
       const releaseAllowed = actorClosing || this.ownerLeaseReleaseDelay.allowsAuthority(owner);
       if (discarded === undefined && spot?.kind === 'user_spot') {
-        members = this.endedSpotMembers(key.value, current.snapshot, spot.spotId, factoryKey);
+        members = this.endedSpotMembers(key.value, current.snapshot, spot.spotId);
       }
       if (discarded !== undefined && !releaseAllowed) return false;
       if (!releaseAllowed)
@@ -560,12 +547,6 @@ export class ZLinkInMemoryAuthorityStore {
       )
         return false;
     }
-    // Descriptor writes replace the row object, which is the in-memory version fence.
-    if (
-      factoryKey !== undefined &&
-      this.validation.readMeshNode?.(factoryKey) !== factoryDescriptor
-    )
-      return false;
     this.adjustCapacity(
       current.snapshot.allocation.state === 'active' ? 'active' : 'pending',
       current.snapshot.allocation,
@@ -590,21 +571,14 @@ export class ZLinkInMemoryAuthorityStore {
    * with an invalid owner lease. The release must fit one provider batch; its key set mirrors
    * the provider repository batch (authorities, owner leases, descriptor and capacity records).
    */
-  private endedSpotMembers(
-    spotKey: string,
-    spot: StoredSnapshot,
-    spotId: string,
-    factoryKey?: ZLinkMeshNodeDescriptorKey
-  ): string[] {
-    const descriptorKey = (descriptor: ZLinkMeshNodeDescriptorKey) =>
-      `${descriptor.meshName}\0${String(descriptor.rid)}`;
+  private endedSpotMembers(spotKey: string, spot: StoredSnapshot, spotId: string): string[] {
+    const { meshName: spotMeshName, rid: spotRid } = spot.allocation.descriptor;
     const batchKeys = new Set<string>([
       `authority:${spotKey}`,
       `owner:${spot.ownerId}`,
-      `descriptor:${descriptorKey(spot.allocation.descriptor)}`,
-      capacityKey(spot.allocation.descriptor.meshName, String(spot.allocation.descriptor.rid)).value
+      `descriptor:${spotMeshName}\0${String(spotRid)}`,
+      capacityKey(spotMeshName, String(spotRid)).value
     ]);
-    if (factoryKey !== undefined) batchKeys.add(`descriptor:${descriptorKey(factoryKey)}`);
     const members: string[] = [];
     let memberReleasePending = false;
     let unavailableMember = false;
@@ -726,6 +700,7 @@ export class ZLinkInMemoryAuthorityStore {
     ) {
       return { kind: 'generationExhausted' };
     }
+    request.onReserving?.();
     const snapshot = { ...candidate, storeVersion: version(++this.storeVersion) };
     this.objectGeneration = candidate.objectGeneration;
     this.ownerGeneration = candidate.authorityOwnerGeneration;

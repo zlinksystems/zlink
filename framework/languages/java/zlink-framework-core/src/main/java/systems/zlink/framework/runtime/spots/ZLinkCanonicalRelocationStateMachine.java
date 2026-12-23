@@ -871,12 +871,16 @@ final class ZLinkCanonicalRelocationStateMachine
                         run.storeSignal)
                 .thenCompose(
                         written -> {
-                            if (written instanceof ZLinkAuthorityStored) {
+                            if (written instanceof ZLinkAuthorityStored stored) {
                                 // CAS proves same owner and relocation; no read or lease check.
-                                return CompletableFuture.completedFuture(
-                                        Optional.of(
-                                                new AuthoritySettlement(
-                                                        Settlement.SOURCE_PRESERVED, null)));
+                                return coordinator
+                                        .recordAuthorityWrite(key, () -> stored.snapshot(key))
+                                        .thenApply(
+                                                ignored ->
+                                                        Optional.of(
+                                                                new AuthoritySettlement(
+                                                                        Settlement.SOURCE_PRESERVED,
+                                                                        null)));
                             }
                             return written instanceof ZLinkAuthorityConflict conflict
                                     ? sourceSettlementOf(conflict.current(), attempt, run)

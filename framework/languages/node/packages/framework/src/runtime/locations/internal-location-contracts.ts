@@ -7,10 +7,6 @@ import type {
 
 export type ZLinkEndedOwnerReleaseIntent = Pick<ZLinkObjectReserveRequest, 'key'> & {
   readonly intent: Pick<ZLinkObjectReserveRequest['intent'], 'stableType'>;
-  readonly target: Pick<
-    ZLinkObjectReserveRequest['target'],
-    'meshName' | 'nodeRid' | 'nodeLifecycleGeneration'
-  >;
 };
 export type * from '../../contracts/Locations/Authority';
 export type {

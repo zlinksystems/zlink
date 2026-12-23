@@ -95,6 +95,41 @@ class ZLinkOwnerLeaseTrackerTest {
         assertTrue(tracker.isOwnerLive("owner-new").toCompletableFuture().get());
     }
 
+    @Test
+    void replacedLeaseIsReadAgainBeforePollingIntervalExpires() throws Exception {
+        AtomicLong generation = new AtomicLong(1);
+        AtomicInteger reads = new AtomicInteger();
+        ZLinkLocationRepository store =
+                (ZLinkLocationRepository)
+                        Proxy.newProxyInstance(
+                                ZLinkOwnerLeaseTrackerTest.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, arguments) -> {
+                                    if (!method.getName().equals("readOwnerLease"))
+                                        throw new UnsupportedOperationException(method.getName());
+                                    reads.incrementAndGet();
+                                    return CompletableFuture.completedFuture(
+                                            new ZLinkOwnerLeaseFound(
+                                                    new ZLinkLocationOwnerToken(
+                                                            "owner", generation.get()),
+                                                    NOW.plusSeconds(10),
+                                                    NOW));
+                                });
+        ManualTicker ticker = new ManualTicker();
+        ZLinkOwnerLeaseTracker tracker =
+                new ZLinkOwnerLeaseTracker(store, Duration.ofSeconds(30), ticker::nanos);
+        assertTrue(
+                tracker.remainingAdmissionLifetime("owner", 1).toCompletableFuture().get() != null);
+
+        generation.set(2);
+
+        assertTrue(
+                tracker.remainingAdmissionLifetime("owner", 2).toCompletableFuture().get() != null,
+                "an observation of the replaced lease denied the new one");
+        assertNull(tracker.remainingAdmissionLifetime("owner", 1).toCompletableFuture().get());
+        assertEquals(2, reads.get(), "an ended generation needs no further read");
+    }
+
     private static final class ManualTicker {
         private final AtomicLong nanos = new AtomicLong();
 

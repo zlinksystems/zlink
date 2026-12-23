@@ -1252,15 +1252,15 @@ public sealed class SingleDealerServerTests
             );
             // 1) In-flight request sent just before weight 0 reaches client, arriving during
             // drain (queue still open) -> Rejected.
-            var drainReplyTask = SendRawRequestAsync(dealer, registration.Codecs, "corr-drain");
-            var closedReplyTask = SendRawRequestAsync(dealer, registration.Codecs, "corr-closed");
+            // A request that was refused because the connection was not up yet is sent again later,
+            // so the second one could overtake it: only accepted messages keep their order.
+            var drainRequest = SendRawRequest(dealer, registration.Codecs, "corr-drain");
+            await drainRequest.Admitted.WaitAsync(TimeSpan.FromSeconds(5));
+            var closedRequest = SendRawRequest(dealer, registration.Codecs, "corr-closed");
             using var recDrain = Received.Create();
             using var recClosed = Received.Create();
-            var d = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-            while (!router.Recv(recDrain, RecvFlags.DontWait) && DateTime.UtcNow < d)
-                await Task.Delay(5);
-            while (!router.Recv(recClosed, RecvFlags.DontWait) && DateTime.UtcNow < d)
-                await Task.Delay(5);
+            Assert.True(await ReceiveAsync(recDrain), "The first request did not arrive.");
+            Assert.True(await ReceiveAsync(recClosed), "The second request did not arrive.");
 
             await identity.AttachRouterAsync(router);
             await identity.MarkDrainingAsync();
@@ -1273,7 +1273,7 @@ public sealed class SingleDealerServerTests
                 CancellationToken.None,
                 identity: identity
             );
-            var drainReply = await drainReplyTask.WaitAsync(TimeSpan.FromSeconds(5));
+            var drainReply = await drainRequest.Reply.WaitAsync(TimeSpan.FromSeconds(5));
             try
             {
                 var err = Assert.Throws<ZLinkFrameworkException>(() =>
@@ -1294,7 +1294,7 @@ public sealed class SingleDealerServerTests
 
             // 2) Rejected after the dispatch queue has closed -> ShuttingDown.
             dispatcher.RejectQueueClosed("work", router, recClosed, gate);
-            var closedReply = await closedReplyTask.WaitAsync(TimeSpan.FromSeconds(5));
+            var closedReply = await closedRequest.Reply.WaitAsync(TimeSpan.FromSeconds(5));
             try
             {
                 var err = Assert.Throws<ZLinkFrameworkException>(() =>
@@ -1319,7 +1319,19 @@ public sealed class SingleDealerServerTests
             await dealerPump;
         }
 
-        static Task<IReadOnlyList<Message>> SendRawRequestAsync(
+        async Task<bool> ReceiveAsync(Received received)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (!router.Recv(received, RecvFlags.DontWait))
+            {
+                if (DateTime.UtcNow >= deadline)
+                    return false;
+                await Task.Delay(5);
+            }
+            return true;
+        }
+
+        static RequestSubmission SendRawRequest(
             IDealerSocket dealer,
             ZLinkCodecRegistryBuilder codecs,
             string correlationId
@@ -1342,7 +1354,7 @@ public sealed class SingleDealerServerTests
                 typeof(PingRequest),
                 codecs
             );
-            return dealer.Request().Message(msg).Timeout(TimeSpan.FromSeconds(5)).Async().Reply;
+            return dealer.Request().Message(msg).Timeout(TimeSpan.FromSeconds(5)).Async();
         }
     }
 
