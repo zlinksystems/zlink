@@ -297,7 +297,8 @@ public sealed class ActorReplyCodecTests
         });
 
         Assert.Equal("broken", failure.GetBaseException().Message);
-        TelemetryReceipt.Wait(() => !reports.IsEmpty);
+        // Another thread delivers the reports; a second one could still be on its way.
+        MessageFlowDeliveryTests.WaitForDelivery();
         var report = Assert.Single(reports);
         Assert.Equal("encode_error", report.Reason);
         Assert.False(string.IsNullOrEmpty(report.CorrelationId));
@@ -432,52 +433,79 @@ public sealed class ActorReplyCodecTests
             var relocationStore = new SynchronizedRelocationStore();
             var probe = new PacketProbe();
             var actorHost = await StartHostAsync("actor", locationStore, relocationStore, probe);
-            var callerHost = remote
-                ? await StartHostAsync("caller", locationStore, relocationStore, probe)
-                : null;
-
-            var actorId = $"reply-codec-actor-{Guid.NewGuid():N}";
-            var creation = await actorHost
-                .Services.GetRequiredService<IZLinkActorManager>()
-                .Create(actorId, ActorType)
-                .InMesh(MeshName)
-                .Request(new CreateReplyCodecActor())
-                .Async();
-
-            // Either host may own the actor: the creator does not choose the node, placement picks one
-            // by weight (actor model 6.3). The remote caller is the host that did not get it.
-            var owner = Assert.IsType<ZLinkActorCreateResult.Created>(creation).Actor.NodeRid;
-            var caller =
-                callerHost is not null && owner == actorHost.LocalNodeRid ? callerHost : actorHost;
-            var resolvers = caller.Services.GetRequiredService<ZLinkStoreLocationResolvers>();
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
-            ZLinkResolvedActorLocation? row = null;
-            while (DateTime.UtcNow < deadline)
+            CodecTestHost? callerHost = null;
+            try
             {
-                var resolution = await resolvers.ResolveActorRowWithStatusAsync(
-                    new ZLinkActorLocationKey(actorId),
-                    CancellationToken.None
-                );
-                if (resolution.Row is not null)
+                if (remote)
+                    callerHost = await StartHostAsync(
+                        "caller",
+                        locationStore,
+                        relocationStore,
+                        probe
+                    );
+
+                var actorId = $"reply-codec-actor-{Guid.NewGuid():N}";
+                var creation = await actorHost
+                    .Services.GetRequiredService<IZLinkActorManager>()
+                    .Create(actorId, ActorType)
+                    .InMesh(MeshName)
+                    .Request(new CreateReplyCodecActor())
+                    .Async();
+
+                // Either host may own the actor: the creator does not choose the node, placement
+                // picks one by weight (actor model 6.3). The remote caller is the host that did
+                // not get it.
+                var owner = Assert.IsType<ZLinkActorCreateResult.Created>(creation).Actor.NodeRid;
+                var caller =
+                    callerHost is not null && owner == actorHost.LocalNodeRid
+                        ? callerHost
+                        : actorHost;
+                var resolvers = caller.Services.GetRequiredService<ZLinkStoreLocationResolvers>();
+                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+                ZLinkResolvedActorLocation? row = null;
+                while (DateTime.UtcNow < deadline)
                 {
-                    row = resolution.Row;
-                    break;
+                    var resolution = await resolvers.ResolveActorRowWithStatusAsync(
+                        new ZLinkActorLocationKey(actorId),
+                        CancellationToken.None
+                    );
+                    if (resolution.Row is not null)
+                    {
+                        row = resolution.Row;
+                        break;
+                    }
+                    await Task.Yield();
                 }
-                await Task.Yield();
+                Assert.NotNull(row);
+                if (remote)
+                    Assert.NotEqual(caller.LocalNodeRid, row!.ActorRef.NodeRid);
+                else
+                    Assert.Equal(caller.LocalNodeRid, row!.ActorRef.NodeRid);
+                return new ActorHosts(actorHost, callerHost, caller, actorId, probe);
             }
-            Assert.NotNull(row);
-            if (remote)
-                Assert.NotEqual(caller.LocalNodeRid, row!.ActorRef.NodeRid);
-            else
-                Assert.Equal(caller.LocalNodeRid, row!.ActorRef.NodeRid);
-            return new ActorHosts(actorHost, callerHost, caller, actorId, probe);
+            catch
+            {
+                await CloseAsync(actorHost, callerHost);
+                throw;
+            }
         }
 
-        public async ValueTask DisposeAsync()
+        public ValueTask DisposeAsync() => CloseAsync(actorHost, callerHost);
+
+        private static async ValueTask CloseAsync(
+            CodecTestHost actorHost,
+            CodecTestHost? callerHost
+        )
         {
-            if (callerHost is not null)
-                await callerHost.DisposeAsync();
-            await actorHost.DisposeAsync();
+            try
+            {
+                if (callerHost is not null)
+                    await callerHost.DisposeAsync();
+            }
+            finally
+            {
+                await actorHost.DisposeAsync();
+            }
         }
     }
 
