@@ -439,7 +439,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
     EXPECT_EQ (runtime::user_spot_authority_state_t::creating, address->authority_state);
     EXPECT_EQ ("mesh-instance", address->mesh_name);
     EXPECT_EQ ("node-instance", address->node_rid.to_string ());
-    EXPECT_EQ ("cart", address->stable_type);
+    EXPECT_EQ ("cart", *address->stable_type);
     EXPECT_EQ ("creating-1", address->store_version);
     ASSERT_TRUE (std::holds_alternative<fw::owner_lease_released_t> (
       store.release_owner_lease (owner).result ().value ()));

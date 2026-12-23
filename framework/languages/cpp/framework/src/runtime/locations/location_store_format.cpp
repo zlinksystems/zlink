@@ -1849,7 +1849,8 @@ task_t<std::optional<spot_address_t>> store_location_resolvers_t::resolve_spot_a
               spot_id, snapshot->object_generation};
             address.node_generation = target.node_lifecycle_generation;
             address.store_version = snapshot->store_version;
-            address.stable_type = snapshot->allocation.stable_type;
+            address.stable_type =
+              std::make_shared<const std::string> (snapshot->allocation.stable_type);
             address.object_kind = snapshot->allocation.object_kind;
             address.authority_state = user_spot_authority_state_t::creating;
             co_return std::optional<spot_address_t>{std::move (address)};
@@ -1864,6 +1865,8 @@ task_t<std::optional<spot_address_t>> store_location_resolvers_t::resolve_spot_a
           spot_id, snapshot.object_generation};
         address.node_generation = snapshot.allocation.target.node_lifecycle_generation;
         apply_authority (address, snapshot);
+        address.stable_type = std::make_shared<const std::string> (snapshot.allocation.stable_type);
+        address.object_kind = snapshot.allocation.object_kind;
         if (snapshot.authority_owner_generation == 0)
             co_return std::optional<spot_address_t>{std::move (address)};
         address.authority_state = *authority->spot_state;
@@ -2106,8 +2109,6 @@ void store_location_resolvers_t::apply_authority (spot_address_t &address,
     address.object_generation = authority.object_generation;
     address.authority_owner_generation = authority.authority_owner_generation;
     address.owner = authority.owner;
-    address.stable_type = authority.allocation.stable_type;
-    address.object_kind = authority.allocation.object_kind;
 }
 
 std::string store_location_resolvers_t::router_channel_for (const location_options_t &options,

@@ -5,6 +5,7 @@
 #include "runtime/diagnostics/runtime_metrics.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
+#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
@@ -13,9 +14,11 @@
 #include "runtime/stateful/public_host_runtime.hpp"
 #include <future>
 #include <zlink/framework.hpp>
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <latch>
+#include <memory>
 #include <string_view>
 #include <thread>
 
@@ -442,6 +445,46 @@ void capacity_transitions ()
     require (point (provider, "zlink.location.store.errors", {{"operation", "read"}}) == 1,
              "failed read was not counted exactly once");
 }
+class slow_erase_store_t final : public relocation_store_t
+{
+  public:
+    task_completion_source_t<void> erased;
+    task_t<blob_put_result_t>
+    put (blob_reference_t, std::span<const std::byte>, std::chrono::milliseconds) override
+    {
+        throw std::logic_error ("put is not used");
+    }
+    task_t<blob_read_result_t> read (blob_reference_t) override
+    {
+        throw std::logic_error ("read is not used");
+    }
+    task_t<blob_renew_result_t> renew (blob_reference_t, std::chrono::milliseconds) override
+    {
+        throw std::logic_error ("renew is not used");
+    }
+    task_t<void> erase (blob_reference_t) override { return erased.task (); }
+};
+// Nothing waits for the removal of a stored first message, so its failure can arrive after the
+// repository is gone. The memory is cleared to show a late access to the repository.
+void removal_failure_after_the_repository_is_gone ()
+{
+    metric_test::provider_t provider;
+    slow_erase_store_t store;
+    const auto monitoring = test::runtime_failure_monitoring ();
+    alignas (provider_relocation_repository_t)
+      std::byte memory[sizeof (provider_relocation_repository_t)];
+    auto *const repository = std::construct_at (
+      reinterpret_cast<provider_relocation_repository_t *> (memory), store, monitoring);
+    auto removal = repository->delete_relocation ("first-message");
+    std::destroy_at (repository);
+    std::ranges::fill (memory, std::byte{0});
+    store.erased.complete (
+      result_t<void>::failure (framework_error_kind_t::unavailable, "injected erase failure"));
+    require (!removal.result (), "the failed removal was accepted");
+    require (point (provider, "zlink.location.store.errors", {{"operation", "relocation_delete"}})
+               == 1,
+             "the late removal failure was not counted exactly once");
+}
 class unavailable_meter_provider_t final : public opentelemetry::metrics::MeterProvider
 {
   public:
@@ -576,6 +619,7 @@ int main (int argc, char **argv)
         host_lifecycle ();
         serving_relocated_stopped ();
         capacity_transitions ();
+        removal_failure_after_the_repository_is_gone ();
         provider_failure_preserves_shutdown ();
         contract_rejects_real_bad_label ();
         contract_rejects_wrong_metadata ();

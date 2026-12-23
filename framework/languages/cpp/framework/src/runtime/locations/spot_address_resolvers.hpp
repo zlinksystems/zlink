@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <chrono>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -35,8 +36,8 @@ struct spot_address_t
     location_owner_token_t owner;
     std::uint64_t node_generation = 0;
     // The type of the authority record. Without an authority fence, the address is the stored
-    // record of an ID that has no Ready owner.
-    std::string stable_type;
+    // record of an ID that has no Ready owner. Shared, because each message copies the address.
+    std::shared_ptr<const std::string> stable_type;
     user_spot_authority_state_t authority_state = user_spot_authority_state_t::ready;
     // The kind of the authority record. An address that no record gave has none.
     std::optional<placement_object_kind_t> object_kind;

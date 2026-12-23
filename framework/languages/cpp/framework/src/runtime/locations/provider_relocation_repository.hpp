@@ -231,6 +231,8 @@ class provider_relocation_repository_t final : public relocation_repository_t
 
     template <typename T, typename Start> task_t<T> observe_spi (const char *operation, Start start)
     {
+        // A removal that nothing waits for can be answered after this repository is gone.
+        const auto monitoring = _monitoring;
         try {
             if constexpr (std::is_void_v<T>) {
                 co_await _store.invoke<T> (std::move (start));
@@ -241,17 +243,19 @@ class provider_relocation_repository_t final : public relocation_repository_t
         }
         catch (const framework_exception_t &failure) {
             if (failure.kind () != framework_error_kind_t::deadline_exceeded)
-                record_store_error (operation);
+                record_store_error (monitoring, operation);
             throw;
         }
         catch (...) {
-            record_store_error (operation);
+            record_store_error (monitoring, operation);
             throw;
         }
     }
-    void record_store_error (const char *operation) const
+    static void record_store_error (
+      const std::shared_ptr<framework::detail::monitoring_runtime_state_t> &monitoring,
+      const char *operation)
     {
-        runtime_metrics_t metrics (_monitoring);
+        runtime_metrics_t metrics (monitoring);
         if (metrics.enabled ())
             metrics.counter ("zlink.location.store.errors", "{error}", 1,
                              {{"operation", operation}});

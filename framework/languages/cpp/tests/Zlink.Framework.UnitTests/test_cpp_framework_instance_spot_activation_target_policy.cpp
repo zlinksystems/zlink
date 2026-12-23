@@ -645,7 +645,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, AnotherTypeDoesNotReachALiveInstance
                    .value ();
     ASSERT_TRUE (stale);
     stale->object_kind = fw::placement_object_kind_t::user_spot;
-    stale->stable_type = "user-room";
+    stale->stable_type = std::make_shared<const std::string> ("user-room");
     auto cache = std::make_shared<resolver_t> ();
     cache->addresses.emplace ("room-1", *stale);
     fw::detail::channel_runtime_t::from (host.app.advanced ().zlink ().message_bus ())

@@ -33,7 +33,8 @@ bool names_another_object (const spot_activation_intent_t &intent,
 {
     return route
            && (route->object_kind != placement_object_kind_t::instance_spot
-               || (intent.stable_type && *intent.stable_type != route->stable_type));
+               || (intent.stable_type && route->stable_type
+                   && *intent.stable_type != *route->stable_type));
 }
 
 // Spot address messaging §4.2. A cached route can be older than the record, so the intent is
@@ -283,9 +284,9 @@ void configure_app_instance_spot (
               {detail::lock_runtime_owner (*source), std::move (target), {}});
         }
         // A route that carries a type here is the stored record of an ID that has no Ready owner.
-        const bool has_ended_record = cached_route && !cached_route->stable_type.empty ();
+        const bool has_ended_record = cached_route && cached_route->stable_type;
         if (has_ended_record) {
-            intent.stable_type = cached_route->stable_type;
+            intent.stable_type = *cached_route->stable_type;
             intent.mesh_name = cached_route->mesh_name;
         }
         std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> sources;
