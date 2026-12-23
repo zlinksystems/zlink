@@ -194,23 +194,19 @@ class ZLinkClientServerFencingTest {
 
             // In-transit request arriving during fencing receives REJECTED without invoking
             // handler.
+            long reportedBefore = channelRuntime.reportedDispatchErrorCount();
             ZLinkChannelEnvelope.Header fencedReply =
                     dispatchInTransitRequest(channelRuntime, "orders");
             ZLinkFrameworkException fencedError = ZLinkFrameworkErrorReply.failure(fencedReply);
             assertNotNull(fencedError);
             assertEquals(ZLinkFrameworkErrorKind.REJECTED, fencedError.kind());
             assertEquals(1, requestCount.get());
+            ZLinkClientServerProtocolTest.awaitReportedErrors(channelRuntime, reportedBefore + 1);
 
             // In-transit one-way send during fencing is dropped and reported once without invoking
             // handler.
-            long errorsBeforeSend = channelRuntime.reportedDispatchErrorCount();
             dispatchInTransitSend(channelRuntime, "orders");
-            long errorDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (channelRuntime.reportedDispatchErrorCount() < errorsBeforeSend + 1
-                    && System.nanoTime() < errorDeadline) {
-                Thread.sleep(10);
-            }
-            assertEquals(errorsBeforeSend + 1, channelRuntime.reportedDispatchErrorCount());
+            ZLinkClientServerProtocolTest.awaitReportedErrors(channelRuntime, reportedBefore + 2);
             assertEquals(0, sendCount.get());
 
             // Changing weight while fenced preserves new weight but keeps Core peerWeight at 0.
@@ -425,9 +421,13 @@ class ZLinkClientServerFencingTest {
         }
         // This read runs on the lane that applies the notification.
         channelRuntime.clientServerServerState("orders").isFenced();
+        long reportedBefore = channelRuntime.reportedDispatchErrorCount();
         ZLinkFrameworkException error =
                 ZLinkFrameworkErrorReply.failure(
                         dispatchInTransitRequest(channelRuntime, "orders"));
+        if (error != null) {
+            ZLinkClientServerProtocolTest.awaitReportedErrors(channelRuntime, reportedBefore + 1);
+        }
         int handledBefore = sendCount.get();
         long droppedBefore = channelRuntime.reportedDispatchErrorCount();
         dispatchInTransitSend(channelRuntime, "orders");

@@ -41,6 +41,6 @@ jobs:
           --prefix framework-java-gradle-Windows-X64-jdk25-
           --prefix pr-verify-java-gradle-Linux-X64-jdk25-
           --prefix pr-verify-java-gradle-Windows-X64-jdk25-
-          --prefix core-tests-sccache-Linux-X64-ubuntu24-gcc-v1-
-          --prefix core-static-sccache-Linux-X64-ubuntu24-gcc-v1-
-          --prefix core-bindings-sccache-Linux-X64-ubuntu24-gcc-v1-
+          --prefix core-tests-sccache-Linux-X64-ubuntu24-gcc-sccache022-v1-
+          --prefix core-static-sccache-Linux-X64-ubuntu24-gcc-sccache022-v1-
+          --prefix core-bindings-sccache-Linux-X64-ubuntu24-gcc-sccache022-v1-

@@ -7,8 +7,10 @@
 | 플랫폼 | Architecture | 상태 |
 |--------|:------------:|:----:|
 | Linux | x64, ARM64 | Stable |
-| macOS | x64, ARM64 | Stable |
-| Windows | x64, ARM64 | Stable |
+| macOS | ARM64 | Stable |
+| Windows | x64 | Stable |
+
+macOS x64(Intel)와 Windows ARM64는 지원하지 않는다.
 
 ## 2. 컴파일러 요구사항
 

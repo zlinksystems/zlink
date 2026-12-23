@@ -36,8 +36,15 @@ def plan(platform, group):
 
 
 def workflow_groups():
-    lists = re.search(r"^ +group: \$\{\{ fromJSON\(.*'(\[.*?\])' \|\| '(\[.*?\])'\)", WORKFLOW.read_text("utf-8"), re.M)
-    return json.loads(lists[1]), json.loads(lists[2])
+    """Returns the groups of a run on one machine and {platform: groups} of a split run."""
+    workflow = WORKFLOW.read_text("utf-8")
+    lists = re.search(r"^ +group: \$\{\{ fromJSON\(.*'(\[.*?\])' \|\| '(\[.*?\])'\)", workflow, re.M)
+    exclude = re.search(r"^( +)exclude:.*\n((?:\1 +.*\n)+)", workflow, re.M)[2]
+    excluded = re.findall(r"^ +- target:\n +name: (\S+)\n +group: (\S+)$", exclude, re.M)
+    if len(excluded) != exclude.count("- "):
+        raise ValueError(f"cannot read every excluded group:\n{exclude}")
+    return json.loads(lists[1]), {platform: [group for group in json.loads(lists[2]) if (platform, group) not in excluded]
+                                  for platform in PLATFORMS}
 
 
 class LayoutTest(unittest.TestCase):
@@ -47,20 +54,21 @@ class LayoutTest(unittest.TestCase):
     def test_groups_run_every_task_once_and_every_core_shard_once(self):
         for platform in PLATFORMS:
             with self.subTest(platform):
+                groups = self.groups[platform]
                 everything = tasks(platform, "all")
                 self.assertEqual(len(everything), len(set(everything)))
-                ran = Counter(task for group in self.groups for task in tasks(platform, group))
-                shards = sorted(plan(platform, group)["shard"] for group in self.groups)
-                self.assertEqual([f"{i}/{len(self.groups)}" for i in range(len(self.groups))], shards)
-                self.assertEqual(len(self.groups), ran.pop(CORE_TEST))
+                ran = Counter(task for group in groups for task in tasks(platform, group))
+                shards = sorted(plan(platform, group)["shard"] for group in groups)
+                self.assertEqual([f"{i}/{len(groups)}" for i in range(len(groups))], shards)
+                self.assertEqual(len(groups), ran.pop(CORE_TEST))
                 self.assertEqual(Counter(task for task in everything if task != CORE_TEST), ran)
-                self.assertEqual([line for group in self.groups for line in script("--tasks", platform, group)],
+                self.assertEqual([line for group in groups for line in script("--tasks", platform, group)],
                                  script("--tasks", platform))
 
     def test_each_other_step_runs_in_one_group(self):
         for platform in PLATFORMS:
             with self.subTest(platform):
-                plans = [plan(platform, group) for group in self.groups]
+                plans = [plan(platform, group) for group in self.groups[platform]]
                 steps = ["checks", "samples", "save-cache"] + (["contracts"] if platform == "linux-x64" else [])
                 for step in steps:
                     self.assertEqual(1, sum(entry[step] == "true" for entry in plans), step)
@@ -68,7 +76,7 @@ class LayoutTest(unittest.TestCase):
     def test_services_follow_the_tasks_that_need_them(self):
         needs = {"node": {":zlink-stream-connector:test"},
                  "postgres": {":zlink-framework-locations-postgresql:test", ":zlink-framework-kotlin:contractTest"}}
-        for group in self.groups + self.single:
+        for group in self.groups["linux-x64"] + self.single:
             group_tasks = set(tasks("linux-x64", group))
             entry = plan("linux-x64", group)
             for service, users in needs.items():

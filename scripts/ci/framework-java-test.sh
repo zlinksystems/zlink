@@ -45,17 +45,16 @@ EOF_TASKS
 #   rest       every task no group of the platform names; its group also saves the Gradle cache
 #   checks, contracts, samples   workflow steps other than the test tasks
 # The group "all" is not listed: it is everything of the platform on one machine.
-# Balanced with the times of run 51312353580 in seconds (Linux / Windows): core shards
-# 232, 178, 104 / 181, 170, 143; core integrationTest 54 / 55; Spring integrationTest 131 / 2;
-# contracts 152 / none; samples 53 / 204; the Node packages of the stream connector test 68 / none.
+# Balanced with the times of run 51404105041 in seconds (Linux / Windows): core shards
+# 113, 135, 57 / 146, 174; core integrationTest 47 / 46; Spring integrationTest 123 / 4;
+# contracts 159 / none; samples 59 / 91; the Node packages of the stream connector test 69 / none.
 layout() {
   cat <<'EOF_LAYOUT'
 linux-x64 a core:0 :zlink-framework-spring-boot-starter:integrationTest checks samples
 linux-x64 b core:1 :zlink-framework-core:integrationTest rest
 linux-x64 c core:2 :zlink-framework-spring-boot-starter:test :zlink-stream-connector:test contracts
 win-x64   a core:0 rest
-win-x64   b core:1 samples
-win-x64   c core:2 :zlink-framework-core:integrationTest checks
+win-x64   b core:1 :zlink-framework-core:integrationTest :zlink-framework-spring-boot-starter:test samples checks
 EOF_LAYOUT
 }
 
@@ -147,19 +146,10 @@ case "${mode}" in
     ;;
 esac
 
-worker_count=2
+worker_count=$(nproc)
 if [[ "${ZLINK_SINGLE_WORKER}" == "true" ]]; then
   worker_count=1
 fi
-dump_dir="${RUNNER_TEMP}/framework-java-thread-dumps/${platform}"
-mkdir -p "${dump_dir}"
-bash "${GITHUB_WORKSPACE}/scripts/ci/gradle-test-watchdog.sh" 3600 600 "${dump_dir}" &
-watchdog_pid=$!
-stop_watchdog() {
-  kill "${watchdog_pid}" 2>/dev/null || true
-  wait "${watchdog_pid}" 2>/dev/null || true
-}
-trap stop_watchdog EXIT
 gradle_args=(--no-daemon --max-workers="${worker_count}" -Pzlink.includeSamples=false)
 if [[ -n "${shard}" ]]; then
   gradle_args+=("-Pzlink.testShard=${shard}")
@@ -167,9 +157,12 @@ fi
 if [[ "${platform}" == linux-* ]]; then
   export ZLINK_REQUIRE_PG=1
 fi
-# --continue: a failing task must not hide the results of the others.
+# --continue: a failing task must not hide the results of the others. The longest test takes about a minute, so
+# ten minutes without a test event are a hang.
 status=0
-./gradlew "${gradle_args[@]}" --continue "${tasks[@]}" || status=$?
+bash "${GITHUB_WORKSPACE}/scripts/ci/gradle-test-watchdog.sh" 600 \
+  "${RUNNER_TEMP}/framework-java-thread-dumps/${platform}" \
+  ./gradlew "${gradle_args[@]}" --continue "${tasks[@]}" || status=$?
 # A task has results only when it compiled and got everything it downloads, so the Gradle home is
 # complete once every task has some, also when a test failed.
 ran_all=true

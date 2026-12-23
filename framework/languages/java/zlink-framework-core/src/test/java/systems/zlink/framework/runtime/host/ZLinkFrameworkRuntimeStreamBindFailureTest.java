@@ -22,6 +22,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkStreamBackendAdapte
 import systems.zlink.framework.streams.ZLinkSession;
 import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkStreamError;
+import systems.zlink.framework.testsupport.ZLinkTestPorts;
 
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
@@ -49,9 +50,9 @@ final class ZLinkFrameworkRuntimeStreamBindFailureTest {
         RecordingProvider provider = new RecordingProvider(new ZLinkJavaBackendAdapterFactory());
         try (ServerSocket occupied = occupyListenerPort()) {
             DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-            options.addRouteMesh("rollback").listen("tcp://127.0.0.1:0");
+            options.addRouteMesh("rollback").listen(unusedEndpoint());
             options.addStreamNode("first")
-                    .bind("tcp://127.0.0.1:0")
+                    .bind(unusedEndpoint())
                     .registerSession(FirstSession.class);
             options.addStreamNode("second")
                     .bind(endpoint(occupied))
@@ -80,7 +81,7 @@ final class ZLinkFrameworkRuntimeStreamBindFailureTest {
         RecordingProvider provider = new RecordingProvider(new ZLinkJavaBackendAdapterFactory());
         try (ServerSocket occupied = occupyListenerPort()) {
             DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-            options.addRouteMesh("first").listen("tcp://127.0.0.1:0");
+            options.addRouteMesh("first").listen(unusedEndpoint());
             options.addRouteMesh("second").listen(endpoint(occupied));
 
             assertThrows(
@@ -107,7 +108,7 @@ final class ZLinkFrameworkRuntimeStreamBindFailureTest {
         RecordingProvider provider = new RecordingProvider(new ZLinkJavaBackendAdapterFactory());
         provider.streamAdapterFailure = new AssertionError("stream adapter failed");
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addRouteMesh("rollback").listen("tcp://127.0.0.1:0");
+        options.addRouteMesh("rollback").listen(unusedEndpoint());
         options.addStreamNode("stream")
                 .bind("tcp://127.0.0.1:0")
                 .registerSession(FirstSession.class);
@@ -164,6 +165,11 @@ final class ZLinkFrameworkRuntimeStreamBindFailureTest {
                     new InetSocketAddress(InetAddress.getLoopbackAddress(), port),
                     LISTENER_BACKLOG);
         }
+    }
+
+    /** An endpoint whose port no other process takes between its release and the check of it. */
+    private static String unusedEndpoint() throws IOException {
+        return "tcp://127.0.0.1:" + ZLinkTestPorts.unused();
     }
 
     private static String endpoint(ServerSocket reservation) {

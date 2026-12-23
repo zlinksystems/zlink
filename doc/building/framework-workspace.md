@@ -65,7 +65,8 @@ cannot be combined with sample user mode.
 | C++ | The installed `zlink_cpp` CMake package (`find_package(zlink_cpp <version> EXACT)`) | `-DZLINK_FRAMEWORK_CPP_USE_BINDINGS_SOURCE=ON` |
 
 Unreleased binding packages are built with the [local package guide](../../scripts/local-package/README.ko.md)
-and pointed to with `ZLINK_LOCAL_PACKAGE_ROOT`.
+and pointed to with `ZLINK_LOCAL_PACKAGE_ROOT`. In user mode the Java and Kotlin samples also read `maven` under
+that directory before the public registry when the variable is set.
 
 ## 4. C++ presets and dependency setup
 

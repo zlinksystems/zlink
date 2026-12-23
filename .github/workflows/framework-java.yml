@@ -91,6 +91,10 @@ jobs:
         target: ${{ fromJSON((inputs.skip_tests || inputs.single_worker || inputs.queue_checks_only) && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64","local_package_root":".artifacts/wsl"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64","local_package_root":".artifacts/wsl"},{"name":"win-x64","runner":"windows-latest","core_platform":"windows-x64","local_package_root":".artifacts/windows"}]') }}
         # scripts/ci/framework-java-test.sh defines what each group runs; "all" is everything on one machine.
         group: ${{ fromJSON((inputs.skip_tests || inputs.single_worker || inputs.queue_checks_only) && '["all"]' || '["a","b","c"]') }}
+        exclude: # Windows has two groups
+          - target:
+              name: win-x64
+            group: c
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
       ZLINK_TEST_FULL: ${{ inputs.full && '1' || '0' }}
@@ -328,15 +332,15 @@ jobs:
 
       # 위 step은 `-Pzlink.includeSamples=false`로 샘플 composite build를 아예 등록하지
       # 않는다. 그래서 public API가 바뀌어도 샘플 호출부는 이 워크플로우에서 한 번도
-      # 컴파일되지 않는다(issue #515). 여기서 컴파일만 따로 한다 — 샘플 실행은
+      # 컴파일되지 않는다(issue #515). 여기서 컴파일하고 샘플 프로젝트 안의 시험을 돌린다 — 샘플 실행은
       # framework-gate.sh가 소유한다.
-      - name: Compile the Java and Kotlin samples
+      - name: Compile the Java and Kotlin samples and run their tests
         if: ${{ steps.plan.outputs.samples == 'true' }}
         working-directory: framework/languages/java
         shell: bash
         env:
           ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
-        run: bash ../../../scripts/ci/framework-java-samples.sh
+        run: bash ../../../scripts/ci/framework-java-samples.sh test
 
       # The group "all" is the whole platform, so it is checked for missing results and skipped tests here;
       # the other groups are checked together in framework-java-compare.
