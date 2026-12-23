@@ -173,6 +173,21 @@ application payload cross a language boundary and decode to the same value.
 - A byte sequence is RFC 4648 base64 with padding.
 - Date, decimal, UUID, and language-specific custom types are not converted
   implicitly; they use the string or DTO specified by the contract.
+- **A Protobuf message is not a value of this profile.** When the value encoded with this profile is a Protobuf message,
+  or a field, list, map, or deeper level inside it holds one, encoding fails and the value isn't sent. This keeps Protobuf
+  fields from disappearing without an error. It doesn't apply to a top-level Protobuf message that a Protobuf codec
+  encodes.
+  - A server send or request is recorded as [`encode_error`](../06-observability/03-message-flow-tracing.en.md) and the
+    caller receives the failure. A reply returned by a handler ends with an error reply to the requester, as in
+    [Handler Failure](04-interaction-model.en.md#10-handler-failure). A Stream Connector ends with `ValidationFailed`,
+    its failure of the checks before sending.
+  - The error message states that message's type, and that it must be sent as the message itself when it is inside
+    another value, or with a Protobuf codec when it is the value itself.
+  - Decoding fails as well when the type to decode is itself a Protobuf message type.
+  - In C++, code that encodes or decodes with this profile a DTO that declares a field of a Protobuf message type in
+    `dto_traits` fails to compile.
+  - Node.js decides by instances of a [generated message class](06-framework-api.en.md#12-codec); an ordinary object of
+    the same shape is encoded as an ordinary object.
 
 | Language declaration | Required | Omission allowed | Nullable |
 |---|---|---|---|
@@ -302,6 +317,10 @@ are verified. Each item maps to one test.
 - A payload encoded with `framework-json-v1` rejects a UTF-8 BOM, a duplicate
   property, and a missing required property, and decodes while ignoring an unknown
   property.
+- A value that holds a Protobuf message in a field, a list, a map, or a field two levels deep fails to encode and isn't
+  delivered to the peer. This is the same for send, request, reply, and push, and when a reply fails, the requester
+  receives an error reply. A top-level Protobuf message is delivered as it is with a Protobuf codec. C++ is checked by
+  the compile failure.
 - The same request never completes twice — the reply arrives exactly once, as
   either a success payload or a framework error.
 

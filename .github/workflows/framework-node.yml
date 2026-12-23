@@ -158,27 +158,21 @@ jobs:
           echo "VSCMD_VER=17.0" >> $env:GITHUB_ENV
           echo "VisualStudioVersion=17.0" >> $env:GITHUB_ENV
 
-      - name: Use a node-gyp that recognizes the runner's Visual Studio
-        if: startsWith(matrix.target.name, 'win-')
-        shell: bash
-        run: |
-          # Node 20 bundles node-gyp 10, which cannot find the Visual Studio
-          # installed on current Windows runners ("Could not find any Visual
-          # Studio installation to use"); Node 22's node-gyp 11 can. Point npm
-          # at a current node-gyp for every Node version.
-          # node-gyp 11 supports Node 20 and 22 (13 requires Node 22+). npm needs a
-          # Windows-style path here: `npm root -g` prints a POSIX path in Git Bash.
-          # The npm bundled with Node 20 ignores the node-gyp setting and forces its
-          # own node-gyp 10, so use npm 11 first (npm 12 requires Node 22+).
-          npm install -g npm@11
-          npm install -g node-gyp@11
-          echo "npm_config_node_gyp=$(cygpath -w "$(npm root -g)/node-gyp/bin/node-gyp.js")" >> "${GITHUB_ENV}"
-
       # The hosted Ubuntu images ship the native toolchain; installing the
       # build-essential meta package only added a dependency on the apt mirrors.
       - name: Check the Linux native toolchain
         if: startsWith(matrix.target.name, 'linux-')
         run: bash scripts/ci/check-native-toolchain.sh
+
+      # Runs beside the Core download; a failure stops the job at the wait step.
+      # framework-node-udp-native.sh asks vcpkg for the same package and finds it installed.
+      - name: Install OpenSSL for the Core UDP issuer (Windows)
+        id: openssl
+        if: matrix.target.name == 'win-x64'
+        background: true
+        uses: ./.github/actions/vcpkg-openssl
+        with:
+          triplet: x64-windows-static-md
 
       - name: Prepare the Core release runtime for this platform
         id: core
@@ -186,6 +180,33 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/framework-node-core-runtime.sh "${{ matrix.target.core_platform }}"
+
+      - name: Wait for OpenSSL
+        wait: openssl
+
+      # Runs beside the package builds below, which do not use its output.
+      # STREAM connect token tests issue tokens with the Core UDP issuer through two Node-API
+      # addons. Without ZLINK_UDP_NATIVE_DIR their suites skip, so build the issuer (shared;
+      # OpenSSL on Linux and Windows, libsodium on macOS) and the addons here and point the
+      # gate at them. linux-arm64 keeps skipping.
+      - name: Build the Core UDP issuer and the connect token addons
+        id: udp-native
+        background: true
+        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-arm64'
+        shell: bash
+        run: |
+          temp="${RUNNER_TEMP}"
+          if [ "${RUNNER_OS}" = Linux ]; then
+            bash scripts/ci/apt-drop-microsoft-source.sh
+            sudo apt-get update
+            sudo apt-get install --yes libssl-dev redis-server
+            redis-server --version
+          elif [ "${RUNNER_OS}" = Windows ]; then
+            temp="$(cygpath -m "${RUNNER_TEMP}")"
+          fi
+          native="${temp}/zlink-udp-native"
+          bash scripts/ci/framework-node-udp-native.sh "${temp}/zlink-udp-build" "${native}"
+          echo "ZLINK_UDP_NATIVE_DIR=${native}" >> "${GITHUB_ENV}"
 
       - name: Build the checkout Node binding package
         uses: ./.github/actions/node-binding-package
@@ -208,6 +229,10 @@ jobs:
         working-directory: framework/languages/node
         run: bash ../../../scripts/ci/framework-node-install.sh
 
+      # Chromium's Linux dependencies use apt as well, so finish here.
+      - name: Wait for the Core UDP issuer and the connect token addons
+        wait: udp-native
+
       - name: Cache Chromium for browser connector E2E
         if: matrix.node-version == 22 && (matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64')
         uses: ./.github/actions/main-cache
@@ -220,7 +245,10 @@ jobs:
         working-directory: framework/languages/node
         run: npm run browser:install:ci
 
+      # Runs beside the build at the start of the release gate.
       - name: Install Chromium on Windows
+        id: chromium-windows
+        background: true
         if: matrix.node-version == 22 && matrix.target.name == 'win-x64'
         working-directory: framework/languages/node
         run: npm run browser:install
@@ -272,34 +300,6 @@ jobs:
       - name: Start PostgreSQL for PostgreSQL-backed tests
         if: startsWith(matrix.target.name, 'linux-')
         uses: ./.github/actions/test-postgres
-
-      # framework-node-udp-native.sh asks vcpkg for the same package and finds it installed.
-      - name: Install OpenSSL for the Core UDP issuer (Windows)
-        if: matrix.target.name == 'win-x64'
-        uses: ./.github/actions/vcpkg-openssl
-        with:
-          triplet: x64-windows-static-md
-
-      # STREAM connect token tests issue tokens with the Core UDP issuer through two Node-API
-      # addons. Without ZLINK_UDP_NATIVE_DIR their suites skip, so build the issuer (shared;
-      # OpenSSL on Linux and Windows, libsodium on macOS) and the addons here and point the
-      # gate at them. linux-arm64 keeps skipping.
-      - name: Build the Core UDP issuer and the connect token addons
-        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-arm64'
-        shell: bash
-        run: |
-          temp="${RUNNER_TEMP}"
-          if [ "${RUNNER_OS}" = Linux ]; then
-            bash scripts/ci/apt-drop-microsoft-source.sh
-            sudo apt-get update
-            sudo apt-get install --yes libssl-dev redis-server
-            redis-server --version
-          elif [ "${RUNNER_OS}" = Windows ]; then
-            temp="$(cygpath -m "${RUNNER_TEMP}")"
-          fi
-          native="${temp}/zlink-udp-native"
-          bash scripts/ci/framework-node-udp-native.sh "${temp}/zlink-udp-build" "${native}"
-          echo "ZLINK_UDP_NATIVE_DIR=${native}" >> "${GITHUB_ENV}"
 
       # Samples stay out of CI on purpose (CONTRIBUTING.md, doc/building/release-pipeline.md):
       # `npm run test:samples` (scripts/gate/framework-gate.sh) and
@@ -396,6 +396,9 @@ jobs:
       # source changed without the regenerated bundle being committed.
       - name: Verify the build left the committed WebGL bundle unchanged
         run: bash scripts/ci/framework-node-webgl-diff.sh
+
+      - name: Wait for Chromium
+        wait: chromium-windows
 
       - name: Run actual Chromium Stream Connector E2E
         if: matrix.node-version == 22 && (matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64')

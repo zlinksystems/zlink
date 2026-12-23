@@ -12,6 +12,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
+import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -225,15 +226,26 @@ final class ZLinkObjectCreationDeadlineTest {
             mesh.target = coordinator;
             await(discovery.listPeers(ZLinkAutoConnectType.ROUTE_MESH, "mesh", null));
 
-            var actorId = "deadline-race-" + System.nanoTime();
-            var caller =
-                    coordinator.submit(
-                            actorId, "player", ZLinkMessage.of("create"), false, timeout);
-            await(store.reservationWriteStarted);
+            // The deadline runs on the real clock. On a slow machine it can pass before the write
+            // starts, which is not the case under test; try again with more time.
+            String actorId;
+            CompletionStage<ZLinkActorCreateResult> caller;
+            var callerTimeout = timeout;
+            do {
+                actorId = "deadline-race-" + System.nanoTime();
+                caller =
+                        coordinator.submit(
+                                actorId, "player", ZLinkMessage.of("create"), false, callerTimeout);
+                callerTimeout = callerTimeout.multipliedBy(2);
+                await(
+                        CompletableFuture.anyOf(
+                                store.reservationWriteStarted,
+                                caller.handle((result, failure) -> null).toCompletableFuture()));
+            } while (!store.reservationWriteStarted.isDone());
+            var submitted = caller.toCompletableFuture();
             var callerFailure =
                     assertThrows(
-                            ExecutionException.class,
-                            () -> caller.toCompletableFuture().get(3, TimeUnit.SECONDS));
+                            ExecutionException.class, () -> submitted.get(5, TimeUnit.SECONDS));
             assertEquals(
                     ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                     assertInstanceOf(ZLinkFrameworkException.class, callerFailure.getCause())
