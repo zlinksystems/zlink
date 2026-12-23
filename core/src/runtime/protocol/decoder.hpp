@@ -40,7 +40,6 @@ template <typename T, typename A> class decoder_base_t : public i_decoder
         _read_met_large_body (false),
         _undecoded (0)
     {
-        _allocator.set_allocation_size (base_read_size ());
         _buf = _allocator.allocate ();
     }
 
@@ -49,12 +48,9 @@ template <typename T, typename A> class decoder_base_t : public i_decoder
     //  Returns a buffer to be filled with binary data.
     void get_buffer (unsigned char **data_, std::size_t *size_) ZLINK_FINAL
     {
-        //  A size change replaces the block, so no input may be left in it.
-        const std::size_t read_size = next_read_size ();
-        if (read_size != _allocator.allocation_size ()) {
-            zlink_assert (_undecoded == 0);
-            _allocator.set_allocation_size (read_size);
-        }
+        //  A size change replaces the block, so it waits until no input is left.
+        if (_undecoded == 0)
+            _allocator.set_allocation_size (next_read_size ());
 
         //  If we are expected to read large message, we'll opt for zero-
         //  copy, i.e. we'll ask caller to fill the data directly to the
@@ -167,12 +163,10 @@ template <typename T, typename A> class decoder_base_t : public i_decoder
                          static_cast<std::size_t> (default_read_batch_size));
     }
 
-    //  A large body is copied out of even the largest block. Reading less into
-    //  the buffer leaves the rest of the body to a direct read.
-    bool is_large_body (std::size_t size_) const
-    {
-        return !A::body_pins_block (size_, _allocator.max_size ());
-    }
+    //  Reading less into the buffer leaves the rest of a large body to a direct
+    //  read. A body its block could keep is still copied when it crosses the end
+    //  of the block, so the limit is below half the block; a quarter is measured.
+    bool is_large_body (std::size_t size_) const { return size_ >= _allocator.max_size () / 4; }
 
     //  The size of the next buffer read follows what the last one contained.
     std::size_t next_read_size () const

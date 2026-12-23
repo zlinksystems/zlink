@@ -62,15 +62,6 @@ class shared_message_memory_allocator
 
     std::size_t size () const;
 
-    // Whether a message body may keep the read block it arrived in alive. A
-    // body that fills at least half the block would trap the whole batch
-    // buffer (and its content_t array) until that message closes, so it is
-    // copied into storage of its own instead.
-    static bool body_pins_block (std::size_t body_size_, std::size_t block_size_)
-    {
-        return body_size_ < block_size_ / 2;
-    }
-
     // Return pointer to the first message data byte.
     unsigned char *data ();
 
