@@ -52,6 +52,10 @@ Client가 이 STREAM 모델에 접속해 packet을 주고받는 client library�
   lifecycle·packet·오류 callback을 제거하거나 그 호출 경로를 바꾸지 않는다. 이
   callback들은 managed queue와 serial execution gate 뒤에서 실행된다.
 
+- **Framework는 연결 이벤트를 받을 준비를 마친 뒤에 주소를 연다.** 첫 bind보다 먼저 그 socket의 monitor를 열어,
+  주소가 열린 순간에 붙은 연결의 이벤트도 받는다. 순서가 반대이면 그 사이에 붙은 연결은 성립했는데도 session을
+  만들지 못한다.
+
 - **Framework는 managed queue permit을 확보하기 전에는 packet pull을 시작하지 않는다.**
   Permit 없이 Core packet을 계속 drain하면 Core receive pipe HWM이 backpressure 경계로
   동작하지 못하기 때문이다. 이 규칙은 [§4](#4-연결-수락부터-session-callback까지)의
@@ -332,6 +336,8 @@ STREAM packet과 cross-node Session record가 공유하는 host permit 규칙은
 
 **연결과 dispatch**
 
+- Stream node가 시작하는 동안 붙은 연결도 session이 만들어지고 첫 request의 답을 받는다. Monitor를 여는 것이 늦어져도
+  같다.
 - Client가 보낸 packet은 slot이 없거나 현재 binding인 slot이면 packet name, metadata, payload와
   (Actor slot이 있으면) 그 bound Actor를 담은 dispatch context로 session callback에 도달한다.
 - STREAM packet pull 경로에서도 session lifecycle·packet·오류 callback의 공개 표면과
