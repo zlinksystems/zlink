@@ -68,7 +68,7 @@ concurrency:
 
 jobs:
   framework-java:
-    name: ${{ matrix.target.name }} / Java 25
+    name: ${{ matrix.target.name }} ${{ matrix.group }} / Java 25
     # ZLINK_LINUX_RUNNER/ZLINK_WINDOWS_RUNNER (JSON label lists) move the x64 Linux/Windows
     # jobs to self-hosted runners; arm64 and macOS stay hosted. Queue, manual
     # and main cache runs do not execute fork PR code.
@@ -76,13 +76,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - name: linux-x64
-            runner: ubuntu-24.04
-            core_platform: linux-x64
-            local_package_root: .artifacts/wsl
         # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
-        include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[]' || '[{"target":{"name":"win-x64","runner":"windows-latest","core_platform":"windows-x64","local_package_root":".artifacts/windows"}}]') }}
+        target: ${{ fromJSON((inputs.skip_tests || inputs.single_worker || inputs.queue_checks_only) && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64","local_package_root":".artifacts/wsl"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64","local_package_root":".artifacts/wsl"},{"name":"win-x64","runner":"windows-latest","core_platform":"windows-x64","local_package_root":".artifacts/windows"}]') }}
+        # scripts/ci/framework-java-test.sh defines what each group runs; "all" is everything on one machine.
+        group: ${{ fromJSON((inputs.skip_tests || inputs.single_worker || inputs.queue_checks_only) && '["all"]' || '["a","b","c"]') }}
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
       GRADLE_OPTS: -Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal.repository.initial.backoff=1000
@@ -97,6 +94,12 @@ jobs:
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
+
+      - name: Select the steps this group needs
+        id: plan
+        if: ${{ !inputs.skip_tests }}
+        shell: bash
+        run: bash scripts/ci/framework-java-test.sh --plan "${{ matrix.target.name }}" "${{ matrix.group }}" | tee -a "${GITHUB_OUTPUT}"
 
       - name: Fetch zlink-wire
         if: ${{ !inputs.skip_tests }}
@@ -126,6 +129,8 @@ jobs:
             ${{ env.GRADLE_USER_HOME }}/wrapper
           key: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-${{ hashFiles('**/*.gradle*', '**/gradle/libs.versions.toml', '**/gradle/wrapper/gradle-wrapper.properties') }}-v1
           restore-keys: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-
+          # The groups of a platform share the key; the group with most modules saves it.
+          save: ${{ steps.plan.outputs.save-cache }}
 
       - name: Install CI Gradle repository policy
         if: ${{ !inputs.skip_tests }}
@@ -141,7 +146,7 @@ jobs:
           python-version: '3.x'
 
       - name: Check Java test private access
-        if: ${{ !inputs.skip_tests }}
+        if: ${{ steps.plan.outputs.checks == 'true' }}
         run: python scripts/ci/check-java-test-private-access.py --base-ref origin/main
 
       - name: Setup Node.js for Core package verification
@@ -152,8 +157,12 @@ jobs:
           node-version: 22
 
       - name: Verify framework relocation conformance inventory
-        if: ${{ !inputs.skip_tests && (startsWith(matrix.target.name, 'linux-')) }}
+        if: ${{ steps.plan.outputs.checks == 'true' && startsWith(matrix.target.name, 'linux-') }}
         run: bash scripts/ci/verify-framework-relocation-conformance.sh
+
+      - name: Check the split of the Java tests into groups
+        if: ${{ steps.plan.outputs.checks == 'true' && startsWith(matrix.target.name, 'linux-') }}
+        run: python -m unittest scripts/ci/test_framework_java_groups.py
 
       - name: Fetch Core and build the checkout Java binding package on Linux
         if: ${{ !inputs.skip_tests && (startsWith(matrix.target.name, 'linux-')) }}
@@ -163,11 +172,11 @@ jobs:
         run: bash scripts/ci/framework-java-build-binding.sh "${{ matrix.target.core_platform }}" "${{ matrix.target.local_package_root }}"
 
       - name: Verify the packaged Java public contract and API snapshot
-        if: ${{ !inputs.skip_tests && matrix.target.name == 'linux-x64' }}
+        if: ${{ steps.plan.outputs.contracts == 'true' }}
         run: bash framework/languages/java/scripts/verify_packaged_contract.sh java
 
       - name: Verify the packaged Kotlin public contract and API snapshot
-        if: ${{ !inputs.skip_tests && matrix.target.name == 'linux-x64' }}
+        if: ${{ steps.plan.outputs.contracts == 'true' }}
         run: bash framework/languages/java/scripts/verify_packaged_contract.sh kotlin
 
       - name: Fetch Core and build the checkout Java binding package on Windows
@@ -193,8 +202,9 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "ZLINK_LIBRARY_PATH=$runtime"
           Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $corePrefix "bin")
 
+      # Only the STREAM connector interop test uses the Node packages; its Gradle task builds them.
       - name: Prepare the Core release runtime for the Node binding
-        if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
+        if: ${{ steps.plan.outputs.node == 'true' }}
         id: node-core
         shell: bash
         env:
@@ -202,22 +212,22 @@ jobs:
         run: bash scripts/ci/framework-node-core-runtime.sh "${{ matrix.target.core_platform }}"
 
       - name: Build the checkout Node binding package
-        if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
+        if: ${{ steps.plan.outputs.node == 'true' }}
         uses: ./.github/actions/node-binding-package
         with:
           core-prefix: ${{ steps.node-core.outputs.prefix }}
 
       - name: Build the local-package pin of @zlink-systems/http-client
-        if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
+        if: ${{ steps.plan.outputs.node == 'true' }}
         run: bash scripts/ci/framework-node-http-client.sh .artifacts/wsl
 
       - name: Pin framework install to the checkout Node binding package
-        if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
+        if: ${{ steps.plan.outputs.node == 'true' }}
         working-directory: framework/languages/node
         run: bash ../../../scripts/ci/framework-node-pin-binding.sh "${{ steps.node-core.outputs.binding_version }}"
 
       - name: Install framework dependencies
-        if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
+        if: ${{ steps.plan.outputs.node == 'true' }}
         working-directory: framework/languages/node
         run: bash ../../../scripts/ci/framework-node-install.sh
 
@@ -227,7 +237,7 @@ jobs:
         uses: ./.github/actions/test-redis
 
       - name: Start PostgreSQL for PostgreSQL-backed tests
-        if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
+        if: ${{ steps.plan.outputs.postgres == 'true' }}
         uses: ./.github/actions/test-postgres
 
       # STREAM connect token tests issue tokens with the Core UDP issuer. Without
@@ -253,45 +263,13 @@ jobs:
           ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
           ZLINK_CI_TEST_PROGRESS: "true"
           ZLINK_POSTGRESQL_FAILOVER_TEST: ${{ startsWith(matrix.target.name, 'linux-') && '1' || '0' }}
-        run: bash ../../../scripts/ci/framework-java-test.sh "${{ matrix.target.name }}"
-
-      # Gradle reports a skipped test as a pass, so fail when a connect token suite skipped or the
-      # TLS/WSS suite did not run.
-      - name: Require the connect token tests to run without skips
-        if: ${{ !inputs.skip_tests && matrix.target.name == 'linux-x64' }}
-        working-directory: framework/languages/java/zlink-framework-core/build/test-results
-        shell: bash
-        run: |
-          test -n "${ZLINK_UDP_NATIVE_DIR}"
-          test -f integrationTest/TEST-systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenTlsWssIntegrationTest.xml
-          for suite in ZLinkStreamConnectTokenOptionsTest ZLinkStreamConnectTokenSettlementTest ZLinkStreamConnectTokenSpentKeyTest ZLinkStreamConnectTokenValidationTest; do
-            file="test/TEST-systems.zlink.framework.runtime.streams.${suite}.xml"
-            test -f "${file}"
-            grep -q 'skipped="0"' "${file}" || { echo "::error::${suite} skipped tests"; exit 1; }
-          done
-          grep -q 'skipped="0"' integrationTest/TEST-systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenTlsWssIntegrationTest.xml \
-            || { echo "::error::TLS/WSS connect token test skipped"; exit 1; }
-
-      - name: Require PostgreSQL failover and snapshot lifetime tests without skips
-        if: ${{ !inputs.skip_tests && matrix.target.name == 'linux-x64' }}
-        working-directory: framework/languages/java/zlink-framework-locations-postgresql/build/test-results/test
-        shell: bash
-        run: |
-          for suite in PostgresqlFailoverTest PostgresqlSnapshotLifetimeTest; do
-            file="TEST-systems.zlink.framework.locations.postgresql.${suite}.xml"
-            test -f "${file}"
-            grep -q 'skipped="0"' "${file}" || { echo "::error::${suite} skipped tests"; exit 1; }
-          done
-          grep -q 'tests="5"' TEST-systems.zlink.framework.locations.postgresql.PostgresqlFailoverTest.xml
-          for file in TEST-*.xml; do
-            grep -q 'skipped="0"' "${file}" || { echo "::error::${file} skipped tests"; exit 1; }
-          done
+        run: bash ../../../scripts/ci/framework-java-test.sh "${{ matrix.target.name }}" "${{ matrix.group }}"
 
       - name: Upload Java test thread dumps
         if: ${{ !inputs.skip_tests && always() }}
         uses: actions/upload-artifact@v6
         with:
-          name: framework-java-thread-dumps-${{ matrix.target.name }}
+          name: framework-java-thread-dumps-${{ matrix.target.name }}-${{ matrix.group }}
           path: ${{ runner.temp }}/framework-java-thread-dumps/${{ matrix.target.name }}/**
           retention-days: 14
           if-no-files-found: ignore
@@ -301,31 +279,41 @@ jobs:
       # 컴파일되지 않는다(issue #515). 여기서 컴파일만 따로 한다 — 샘플 실행은
       # framework-gate.sh가 소유한다.
       - name: Compile the Java and Kotlin samples
-        if: ${{ !inputs.skip_tests }}
+        if: ${{ steps.plan.outputs.samples == 'true' }}
         working-directory: framework/languages/java
         shell: bash
         env:
           ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
         run: bash ../../../scripts/ci/framework-java-samples.sh
 
+      # The group "all" is the whole platform, so it is checked for missing results and skipped tests here;
+      # the other groups are checked together in framework-java-compare.
       - name: Verify and summarize executed tests
         if: ${{ !inputs.skip_tests && (always()) }}
         shell: pwsh
         run: |
+          $complete = @{}
+          if ("${{ matrix.group }}" -eq "all") {
+            $complete = @{
+              ExpectedTasks = @(bash scripts/ci/framework-java-test.sh --tasks "${{ matrix.target.name }}" all)
+              MinimumTests = $env:FRAMEWORK_JAVA_MIN_TESTS
+            }
+          }
           .\scripts\ci\framework-java-test-results.ps1 `
             -Mode summarize `
-            -InputPath "framework/languages/java/zlink-framework-core/build/test-results", "framework/languages/java/zlink-framework-spring-boot-starter/build/test-results", "framework/languages/java/zlink-framework-locations-redis/build/test-results", "framework/languages/java/zlink-framework-locations-etcd/build/test-results", "framework/languages/java/zlink-framework-locations-postgresql/build/test-results", "framework/languages/java/zlink-framework-kotlin/build/test-results", "framework/languages/java/zlink-framework-testkit/build/test-results", "framework/languages/java/zlink-framework-provider-abstractions/build/test-results", "framework/languages/java/zlink-framework-codec-protobuf/build/test-results", "framework/languages/java/zlink-framework-codec-msgpack/build/test-results", "framework/languages/java/zlink-http-client/build/test-results", "framework/languages/java/zlink-http-client-kotlin/build/test-results", "framework/languages/java/zlink-stream-connector/build/test-results" `
-            -OutputPath ".artifacts/framework-java-results/${{ matrix.target.name }}" `
+            -InputPath "framework/languages/java" `
+            -OutputPath ".artifacts/framework-java-results/${{ matrix.target.name }}-${{ matrix.group }}" `
             -Platform "${{ matrix.target.name }}" `
-            -MinimumTests $env:FRAMEWORK_JAVA_MIN_TESTS
+            -Group "${{ matrix.group }}" `
+            @complete
 
       - name: Upload test results
         if: ${{ !inputs.skip_tests && (always()) }}
         uses: actions/upload-artifact@v6
         with:
-          name: framework-java-results-${{ matrix.target.name }}
+          name: framework-java-results-${{ matrix.target.name }}-${{ matrix.group }}
           path: |
-            .artifacts/framework-java-results/${{ matrix.target.name }}/**
+            .artifacts/framework-java-results/${{ matrix.target.name }}-${{ matrix.group }}/**
             framework/languages/java/*/build/test-results/**/*.xml
             framework/languages/java/*/build/test-events/**/*.log
             framework/languages/java/*/build/jvm-crashes/**/hs_err_pid*.log
@@ -359,12 +347,39 @@ jobs:
           pattern: framework-java-results-*
           path: .artifacts/framework-java-results/downloaded
 
+      # Every group must have results for each of its test tasks, no test class may have run in two
+      # groups, and the suites that need Linux services must not be skipped.
+      - name: Merge and check the Linux results
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          .\scripts\ci\framework-java-test-results.ps1 `
+            -Mode merge `
+            -InputPath ".artifacts/framework-java-results/downloaded" `
+            -OutputPath ".artifacts/framework-java-results/merged/linux-x64" `
+            -Platform linux-x64 `
+            -MinimumTests $env:FRAMEWORK_JAVA_MIN_TESTS `
+            -ExpectedTasks @(bash scripts/ci/framework-java-test.sh --tasks linux-x64)
+
+      - name: Merge and check the Windows results
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          .\scripts\ci\framework-java-test-results.ps1 `
+            -Mode merge `
+            -InputPath ".artifacts/framework-java-results/downloaded" `
+            -OutputPath ".artifacts/framework-java-results/merged/win-x64" `
+            -Platform win-x64 `
+            -MinimumTests $env:FRAMEWORK_JAVA_MIN_TESTS `
+            -ExpectedTasks @(bash scripts/ci/framework-java-test.sh --tasks win-x64)
+
       - name: Compare failure counts
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           .\scripts\ci\framework-java-test-results.ps1 `
             -Mode compare `
-            -InputPath ".artifacts/framework-java-results/downloaded" `
+            -InputPath ".artifacts/framework-java-results/merged" `
             -OutputPath ".artifacts/framework-java-results/comparison.txt"
 
       - name: Upload comparison result

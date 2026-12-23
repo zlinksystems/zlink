@@ -20,6 +20,7 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-registry');
 const n = require('../../packages/nestjs/dist');
 const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
+const { fixedRidHostClock } = require('../helpers/fixed-rid-host-clock');
 const { ServiceRelocationObjectRestoreOwner } = require('../../packages/framework/dist/internal');
 
 test(
@@ -97,6 +98,7 @@ test(
       packetName: 'Ask'
     })(AskHandler);
 
+    const hostClock = fixedRidHostClock(t);
     async function startNode(role, targetEndpoint) {
       const routingId =
         role === 'owner'
@@ -150,6 +152,7 @@ test(
         abortOnError: false
       });
       apps.push(app);
+      hostClock.passRidRelease(500);
       return app;
     }
 

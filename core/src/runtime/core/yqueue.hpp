@@ -70,6 +70,24 @@ template <typename T, int N> class yqueue_t
     //  If the queue is empty, behaviour is undefined.
     inline T &front () { return _begin_chunk->values[_begin_pos]; }
 
+    //  Calls fn_ on the elements from the front up to, not including, end_
+    //  until it returns false. Returns false when it reached end_ first.
+    bool visit (const T *end_, bool (*fn_) (const T &, void *),
+                void *userdata_) const
+    {
+        const chunk_t *chunk = _begin_chunk;
+        int pos = _begin_pos;
+        while (&chunk->values[pos] != end_) {
+            if (!(*fn_) (chunk->values[pos], userdata_))
+                return true;
+            if (++pos == N) {
+                chunk = chunk->next;
+                pos = 0;
+            }
+        }
+        return false;
+    }
+
     //  Returns reference to the back element of the queue.
     //  If the queue is empty, behaviour is undefined.
     inline T &back () { return _back_chunk->values[_back_pos]; }

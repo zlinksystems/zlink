@@ -16,6 +16,7 @@ set(unittests
     unittest_core_receive_wake_paths
     unittest_core_send_structure
     unittest_core_recv_ledger_structure
+    unittest_recv_record_parts
     unittest_core_close_race_safety
     unittest_pipe_wake_delivery
     unittest_auto_hwm_physical_attempt
@@ -98,6 +99,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # Count the existing epoch observation without instrumenting production Core.
   list(APPEND unittests unittest_request_writable_registration)
   list(APPEND unittests unittest_connect_io_thread_placement)
+  # Count msg_t moves on the receive path the same way.
+  list(APPEND unittests unittest_recv_part_moves)
 endif()
 
 # This binary contains several independent socket contracts whose aggregate
@@ -224,6 +227,12 @@ foreach(test ${unittests})
       " -Wl,--wrap=_ZNK5zlink6pipe_t33request_correlation_release_epochEv")
     set_property(TARGET ${test} APPEND_STRING PROPERTY LINK_FLAGS
       " -Wl,--wrap=_ZN5zlink17socket_completion24publish_writable_waitersEPNS0_13queue_state_tEPK18zlink_routing_id_t28zlink_send_complete_result_tibm")
+  endif()
+  if(test STREQUAL "unittest_recv_part_moves")
+    foreach(symbol _ZN5zlink5msg_t4moveERS0_ zlink_msg_adopt)
+      set_property(TARGET ${test} APPEND_STRING PROPERTY LINK_FLAGS
+        " -Wl,--wrap=${symbol}")
+    endforeach()
   endif()
   set_property(TARGET ${test} PROPERTY INTERPROCEDURAL_OPTIMIZATION OFF)
 
