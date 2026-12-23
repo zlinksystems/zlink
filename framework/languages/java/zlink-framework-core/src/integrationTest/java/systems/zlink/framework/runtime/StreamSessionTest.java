@@ -49,6 +49,7 @@ import systems.zlink.framework.streams.ZLinkStreamError;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 import systems.zlink.framework.testsupport.ZLinkStreamTestFrames;
 import systems.zlink.framework.testsupport.ZLinkTestRedis;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat;
 
 import java.io.InputStream;
 import java.net.Socket;
@@ -65,8 +66,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
 final class StreamSessionTest {
-    private static final int REPLACEMENT_ATTEMPTS = 1000;
-    private static final int OVERLAPPING_CLOSE_ATTEMPTS = 200;
+    // The first connection has nothing to replace.
+    private static final int REPLACEMENT_CONNECTIONS = 1 + ZLinkTestRepeat.count(999);
+    private static final int PARALLEL_RELAY_ROUNDS = ZLinkTestRepeat.count(1000);
+    private static final int OVERLAPPING_CLOSE_ATTEMPTS = ZLinkTestRepeat.count(200);
     private static final int PARALLEL_RELAYS = 64;
     static final int CLIENT_TIMEOUT_MILLIS = 3000;
     private static final String PARALLEL_SEND_PACKET = "StreamActorParallelSend";
@@ -661,7 +664,7 @@ final class StreamSessionTest {
             client.getOutputStream().flush();
             assertBoundControl(client, "player-1");
             assertReply(client, 1L, "\"bound\"");
-            for (int iteration = 0; iteration < REPLACEMENT_ATTEMPTS; iteration++) {
+            for (int iteration = 0; iteration < PARALLEL_RELAY_ROUNDS; iteration++) {
                 CompletableFuture<Void> completed = new CompletableFuture<>();
                 ActorRelaySession.parallelRelayCompleted = completed;
                 byte[] header =
@@ -694,7 +697,7 @@ final class StreamSessionTest {
                     .write(frame(requestHeader(2L, "StreamActorEcho"), bytes("\"hello\"")));
             client.getOutputStream().flush();
             assertReply(client, 2L, "\"player-1:hello\"");
-            for (int iteration = 0; iteration < REPLACEMENT_ATTEMPTS; iteration++) {
+            for (int iteration = 0; iteration < PARALLEL_RELAY_ROUNDS; iteration++) {
                 CompletableFuture<Void> completed = new CompletableFuture<>();
                 ActorRelaySession.parallelRelayCompleted = completed;
                 long requestSequence = iteration + 3L;
@@ -716,7 +719,7 @@ final class StreamSessionTest {
         try (ZLinkFrameworkRuntime runtime = startActorRelayRuntime()) {
             Socket previous = null;
             try {
-                for (int iteration = 0; iteration < REPLACEMENT_ATTEMPTS; iteration++) {
+                for (int iteration = 0; iteration < REPLACEMENT_CONNECTIONS; iteration++) {
                     try (Socket next = new Socket("127.0.0.1", streamPort(runtime))) {
                         next.setSoTimeout(CLIENT_TIMEOUT_MILLIS);
                         if (closeOrder == CloseOrder.BEFORE_BIND && previous != null) {

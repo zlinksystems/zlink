@@ -12,6 +12,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAcce
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.time.*;
 import java.util.concurrent.*;
@@ -298,7 +299,7 @@ public final class ZLinkLocationStoreOutageTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void ordinaryTurnsDoNotReadClockAndExpiredAdmissionStillBlocksNewTurns() {
         for (boolean provider : new boolean[] {false, true}) {
             for (boolean retention : new boolean[] {false, true}) {
@@ -362,7 +363,7 @@ public final class ZLinkLocationStoreOutageTest {
         }
     }
 
-    @RepeatedTest(100)
+    @RepeatTest(100)
     void executionGateContract() {
         for (boolean provider : new boolean[] {false, true}) {
             for (boolean retention : new boolean[] {false, true}) {

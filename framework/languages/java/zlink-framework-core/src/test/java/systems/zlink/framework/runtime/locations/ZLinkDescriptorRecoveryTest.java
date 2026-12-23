@@ -41,6 +41,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescripto
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -340,7 +341,7 @@ final class ZLinkDescriptorRecoveryTest {
     }
 
     private static Stream<Arguments> backends() {
-        return IntStream.rangeClosed(1, 100)
+        return IntStream.rangeClosed(1, ZLinkTestRepeat.count(100))
                 .boxed()
                 .flatMap(
                         repetition ->
