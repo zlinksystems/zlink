@@ -623,6 +623,20 @@ jobs:
           tag_name: ${{ github.ref_name }}
           files: dist/framework-node/com.zlink.stream-connector.webgl-*.tgz
 
+  # Runs next to the build job and makes its own build of the commit that publish-java publishes.
+  test-java:
+    if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
+    name: Test the Java framework
+    needs: resolve
+    permissions:
+      contents: read
+    uses: ./.github/workflows/framework-java.yml
+    with:
+      full: true
+      # Without a key of its own, the tests of every language in this run would share one
+      # concurrency group and cancel each other.
+      concurrency_key: release-java-${{ github.run_id }}
+
   build-java-udp-issuer-windows:
     if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
     name: Build the Core UDP issuer (Windows x64) for the Java framework JAR
@@ -741,10 +755,7 @@ jobs:
       - name: Fetch zlink-wire
         run: bash scripts/wire/fetch-wire.sh
 
-      # The Java/Kotlin test suites are load-sensitive (turn-ordering and timing
-      # assertions) and each run on the shared 4-vCPU runner failed a different
-      # test that passes on the local framework gate (D-BP51). The release job
-      # therefore builds what the local gate validated; tests run in the gate.
+      # test-java runs the tests, on a build of its own.
       - name: Build
         working-directory: framework/languages/java
         run: ./gradlew --no-daemon --max-workers=1 assemble -Pzlink.includeSamples=false
@@ -776,12 +787,25 @@ jobs:
           path: dist/framework-java/central-staging
           if-no-files-found: error
 
+  # Runs the examples on the files that build-java uploaded, which publish-java then publishes.
+  examples-java:
+    if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
+    name: Run the Java and Kotlin examples on the unpublished packages
+    needs: [resolve, build-java]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/examples-smoke.yml
+    with:
+      ref: ${{ github.sha }}
+      languages: '["java","kotlin"]'
+      packages_artifact: framework-java-${{ needs.resolve.outputs.java_version }}
+
   # No status function in the `if`, as in publish-cpp.
   publish-java:
     if: needs.resolve.outputs.publish_registry == 'true'
     name: Publish Java framework packages
     runs-on: ubuntu-24.04
-    needs: [resolve, check-mirror-access, build-java]
+    needs: [resolve, check-mirror-access, test-java, build-java, examples-java]
     permissions:
       contents: read
     steps:
@@ -1177,8 +1201,10 @@ jobs:
       - tutorial-node
       - mirror-node
       - release-unity
+      - test-java
       - build-java-udp-issuer-windows
       - build-java
+      - examples-java
       - publish-java
       - wait-tutorial-java
       - tutorial-java
