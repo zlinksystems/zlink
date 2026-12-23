@@ -632,7 +632,7 @@ export interface ZLinkBackendConnectionAttempt {
 export interface ZLinkBackendConnectableSocket extends ZLinkBackendSocket {
   connect(endpoint: string): void;
   disconnect(endpoint: string): void;
-  connectionAttemptsSnapshot?(): readonly ZLinkBackendConnectionAttempt[];
+  connectionAttemptsSnapshot(): readonly ZLinkBackendConnectionAttempt[];
 }
 
 export interface ZLinkBackendRequestSubmission {

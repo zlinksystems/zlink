@@ -170,16 +170,15 @@ export function wrapSocket<T extends { close(): void }>(
       readonly state: number;
       readonly intentId?: bigint;
     }[] {
-      const snapshotFn = (
+      return (
         nativeInstance as T & {
-          connectionAttemptsSnapshot?: () => readonly {
+          connectionAttemptsSnapshot(): readonly {
             readonly endpoint: string;
             readonly state: number;
             readonly intentId?: bigint;
           }[];
         }
-      ).connectionAttemptsSnapshot;
-      return typeof snapshotFn === 'function' ? snapshotFn.call(nativeInstance) : [];
+      ).connectionAttemptsSnapshot();
     },
     async dispose(): Promise<void> {
       requests.close();

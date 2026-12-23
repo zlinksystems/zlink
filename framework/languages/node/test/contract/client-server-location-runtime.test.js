@@ -1282,7 +1282,7 @@ test('ClientServer admission and disconnect publish after their facts change', a
     value: 0n,
     connectionId: 1n
   });
-  // Core drops the connection row before it raises the event, so no observer sees it as Ready.
+  // Core marks the connection row as failed before it raises the event, so no observer sees Ready.
   assert.equal(rawReady, 'disconnected');
   const disconnected = (await events.next()).value.status;
   assert.equal(disconnected.sequence, 3n);

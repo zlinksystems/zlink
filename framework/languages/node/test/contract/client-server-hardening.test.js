@@ -111,6 +111,9 @@ test('3.1 Server receive loop and Client monitor dispatch survive throwing monit
         setRoutingId() {},
         connect() {},
         disconnect() {},
+        connectionAttemptsSnapshot: () => [
+          { endpoint: 'tcp://10.0.0.1:9401', state: zlink.ConnectionAttemptState.Connected }
+        ],
         recv() { return undefined; },
         async dispose() {}
       })
@@ -350,6 +353,9 @@ test('3.4 Late monitor events for an endpoint removed from the connected set are
         setRoutingId() {},
         connect() {},
         disconnect() {},
+        connectionAttemptsSnapshot: () => [
+          { endpoint: 'tcp://10.0.0.1:9401', state: zlink.ConnectionAttemptState.Connecting }
+        ],
         recv() { return undefined; },
         async dispose() {}
       })
