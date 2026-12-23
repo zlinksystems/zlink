@@ -24,7 +24,7 @@ Number rules are owned by the [versioning policy](./versioning.md): Core `MAJOR.
 ### Core Release
 
 - Workflow: `.github/workflows/build.yml`
-- Triggers: `core/v*` tag, `workflow_dispatch`
+- Trigger: create the `core/v*` tag, then `workflow_dispatch` on that tag ref; pushing the tag alone starts nothing
 - Artifacts:
   - Platform-specific core native archives
   - Source tarball
@@ -35,13 +35,13 @@ Number rules are owned by the [versioning policy](./versioning.md): Core `MAJOR.
 
 - Workflow: `.github/workflows/bindings-release.yml`
 - Triggers:
-  - Language-specific tags (`node/v*`, `python/v*`, `java/v*`, `dotnet/v*`, `cpp/v*`)
+  - Language-specific tags (`node/v*`, `java/v*`, `cpp/v*`, `go/v*`, `python/v*`, `rust/v*`); `release-dotnet.yml` handles `dotnet/v*`
   - `workflow_dispatch` (specify target/version)
 - Actions:
   - Validate language-specific version files
   - Run language-specific tests/packaging
   - Create GitHub Release if needed
-  - Publish to npm/NuGet/Maven if needed
+  - Publish to npm/Maven if needed; `release-dotnet.yml` publishes to NuGet
 
 Required accounts/secrets: internal document (`zlink/ops/release-accounts.md` in the private repository zlinksystems/docs)
 

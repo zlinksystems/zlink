@@ -44,13 +44,13 @@
 
 - 워크플로우: `.github/workflows/bindings-release.yml`
 - 트리거:
-  - 언어별 태그(`node/v*`, `python/v*`, `java/v*`, `dotnet/v*`, `cpp/v*`)
+  - 언어별 태그(`node/v*`, `java/v*`, `cpp/v*`, `go/v*`, `python/v*`, `rust/v*`). `dotnet/v*`는 `release-dotnet.yml`이 맡는다
   - `workflow_dispatch` (target/version 지정)
 - 동작:
   - 언어별 버전 파일 검증
   - 언어별 테스트/패키징
   - 필요 시 GitHub Release 생성
-  - 필요 시 npm/NuGet/Maven publish
+  - 필요 시 npm/Maven publish. NuGet은 `release-dotnet.yml`이 게시한다
 
 필요 계정/시크릿: 내부 문서(비공개 저장소 zlinksystems/docs의 `zlink/ops/release-accounts.ko.md`)
 
