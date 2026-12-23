@@ -619,7 +619,11 @@ final class ZLinkActorDispatchSerials {
                                             : tracked == null ? incarnation : tracked.incarnation();
                             requireSameIncarnation(incarnation, current);
                             if (existing != null) {
-                                if (turn != null) existing.turns().add(turn);
+                                // A failed teardown stays registered; no turn waits for it.
+                                if (turn != null
+                                        && !existing.teardown().toCompletableFuture().isDone()) {
+                                    existing.turns().add(turn);
+                                }
                                 return new TeardownSetup(
                                         existing.accepted(),
                                         existing.teardown(),

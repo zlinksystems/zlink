@@ -190,6 +190,7 @@ final class ZLinkActorDestroyTurnContractTest {
                 assertFalse(started.isDone(), "the destroy has not ended");
                 deletion.complete(null);
                 assertTrue(await(started), "the joining turn has not ended");
+                assertEquals(1, host.store.closingWrites.get(), "both calls share one Closing CAS");
             } finally {
                 closing.complete(null);
                 deletion.complete(null);
@@ -223,6 +224,7 @@ final class ZLinkActorDestroyTurnContractTest {
             }
             assertSame(failure, rootCause(failureOf(returned)));
             assertSame(failure, rootCause(failureOf(started)));
+            assertEquals(1, host.store.closingWrites.get(), "both calls share one Closing CAS");
             assertEquals(
                     host.targetRef.objectGeneration(),
                     await(
@@ -841,6 +843,7 @@ final class ZLinkActorDestroyTurnContractTest {
     private static final class Store {
         final ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
         final CompletableFuture<Void> closingReached = new CompletableFuture<>();
+        final AtomicInteger closingWrites = new AtomicInteger();
         final CompletableFuture<Void> deleteReached = new CompletableFuture<>();
         final AtomicInteger targetCalls = new AtomicInteger();
         private final String targetKey = ZLinkAuthorityKeyCodec.actor(TARGET);
@@ -881,6 +884,7 @@ final class ZLinkActorDestroyTurnContractTest {
                             deleteReached.complete(null);
                             proceed = delete;
                         } else if (ZLinkActorDestroyContractTest.isClosingPut(mutation)) {
+                            closingWrites.incrementAndGet();
                             closingReached.complete(null);
                             proceed = closing;
                         } else {
