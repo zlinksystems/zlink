@@ -5,7 +5,7 @@
 이 문서는 zlink의 각 구성 요소가 **어디서(GitHub Actions 워크플로우), 무엇으로(트리거·인증),
 어디로(공개 채널)** 빌드되고 배포되는지를 한 장에 정리한다. 절차 세부는
 [패키징 가이드](./packaging.ko.md), 계정·secret은 내부 문서(비공개 저장소 zlinksystems/docs의 `zlink/ops/release-accounts.ko.md`)를 본다.
-모든 배포는 GitHub Actions에서 수행하며 로컬 PC에서 publish하지 않는다.
+모든 배포는 GitHub Actions에서 수행하며 로컬 PC에서 publish하지 않는다. 새 npm 패키지의 첫 판만 예외다([4절](#4-채널별-동작-방식)).
 
 ## 1. 구성 요소별 배포 경로
 
@@ -125,13 +125,15 @@ gh workflow run release-dotnet.yml -f target=framework -f version=0.11.1 -f publ
   있어야 한다. binding은 `bindings-release.yml`, framework는 `framework-release.yml`이다.
   framework는 `build-node`가 만든 tarball을 `publish-node`가 그대로 게시한다.
   Trusted Publishing은 이미 npm에 있는 패키지에만 된다. 그래서 새 패키지는 출시 전에 첫 판을 npm 계정으로
-  손으로 올리고 Trusted Publisher를 등록한다. 새로 등록한 것은 2일 안에 첫 게시에 성공하지 않으면 만료되어
-  다시 등록해야 한다([npm 문서](https://docs.npmjs.com/trusted-publishers)). `framework-release.yml`은 Node를
-  게시할 때 먼저 모든 패키지 이름이 npm에 있는지 보고, 없는 이름이 있으면 그 실행의 어느 언어도 게시하지 않는다.
+  손으로 올리고 Trusted Publisher를 등록한다. 새로 등록한 것은 2일 안에 그것으로 한 번
+  게시에 성공해야 하고, 아니면 만료되어 다시 등록해야 한다([npm 문서](https://docs.npmjs.com/trusted-publishers)). `framework-release.yml`은 Node를
+  게시할 때 먼저 모든 패키지 이름이 npm에 있는지 본다. 없는 이름이 있거나 npm에 물어보지 못하면 그 실행의 어느
+  언어도 게시하지 않는다.
   `setup-node`의 `registry-url`은 쓰지 않는다(빈 `_authToken`이 생겨 404가 난다).
 - **Maven Central**: sources·javadoc·서명을 포함한 bundle을 `*/scripts/upload-central-bundle.sh`가
   Central Portal Publisher API에 `publishingType=AUTOMATIC`으로 올린다. binding은 Gradle이 서명(in-memory GPG)하고,
-  framework는 `build-java`가 서명 없이 만든 것을 `publish-java`에서 이 script가 `gpg`로 서명하고 묶는다. 검증을 통과하면 사람 클릭 없이 공개된다. 상태는
+  framework는 `build-java`가 서명 없이 만든 것을 `publish-java`에서 이 script가 `gpg`로 서명하고 묶는다.
+  검증을 통과하면 사람 클릭 없이 공개된다. 상태는
   `POST https://central.sonatype.com/api/v1/publisher/status?id=<deployment>`로 조회한다.
 - **nuget.org**: `NuGet/login@v1`이 발급한 단기 토큰으로 push한다. 정책 `zlink-dotnet-release`는
   워크플로우 파일명 `release-dotnet.yml`에 묶여 있어 다른 워크플로우에서는 push할 수 없다.
@@ -144,8 +146,10 @@ gh workflow run release-dotnet.yml -f target=framework -f version=0.11.1 -f publ
 
 게시 직후 레지스트리는 metadata를 먼저 보이고 실제 파일은 몇 분 뒤에 제공한다(npm tarball 약 3분,
 nuget flatcontainer는 validation 뒤). framework 워크플로우와 framework CI는 pin된 binding 버전의
-tarball/nupkg가 200이 될 때까지 1분 간격으로 최대 45분 기다린다. 이미 게시된 버전은 건너뛰므로
-일부 패키지만 실패했을 때 같은 버전으로 `publish_registry=true`를 주어 다시 dispatch하면 남은 것만 올라간다.
+tarball/nupkg가 200이 될 때까지 1분 간격으로 최대 45분 기다린다. nuget.org와
+Framework의 npm 게시는 이미 있는 버전을 건너뛰므로, 일부 패키지만 실패했을 때 같은 버전으로
+`publish_registry=true`를 주어 다시 dispatch하면 남은 것만 올라간다. Maven Central은 모든 artifact를 묶음
+하나로 올리고, C++의 GitHub Release는 다시 올린 파일로 바뀐다.
 
 ## 6. 배포 후 확인
 
@@ -232,7 +236,7 @@ Windows job의 MSVC 환경은 `.github/actions/msvc-env`(composite, Node 런타�
 
 - 로컬: 버전 갱신(`sync-version.py`), CHANGELOG·릴리스 노트 작성, 태그 push, dispatch, 결과 확인,
   Conan/vcpkg 레시피 갱신과 로컬 빌드 검증(`conan create`, `vcpkg install`).
-- 하지 않음: `npm publish`, `dotnet nuget push`, Central 업로드, 서명. 모두 워크플로우에서만 한다.
+- 하지 않음: `npm publish`, `dotnet nuget push`, Central 업로드, 서명. 모두 워크플로우에서만 한다. 새 npm 패키지의 첫 판만 손으로 올린다.
   secret 값은 GitHub repository secret에만 있고 문서·로그에는 이름만 적는다.
 
 ## 10. 관련 기록

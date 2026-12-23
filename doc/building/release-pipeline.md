@@ -5,7 +5,7 @@
 This page summarizes **where** (GitHub Actions workflow), **how** (trigger and authentication), and
 **to where** (public channel) each zlink component is built and released. Procedures live in the
 [packaging guide](./packaging.md); accounts and secrets in internal document (`zlink/ops/release-accounts.md` in the private repository zlinksystems/docs).
-Every release runs in GitHub Actions; nothing is published from a local machine.
+Every release runs in GitHub Actions; nothing is published from a local machine, except the first version of a new npm package ([section 4](#4-how-each-channel-works)).
 
 ## 1. Release path per component
 
@@ -112,9 +112,10 @@ binding on its registry (nuget.org, npm, Maven Central) to build.
   For the framework, `publish-node` publishes the tarballs that `build-node` packed, unchanged.
   Trusted Publishing works only for a package that npm already has. Before a release with a new package,
   publish its first version by hand with the npm account and add its Trusted Publisher. A new Trusted
-  Publisher expires, and has to be added again, unless a first publish succeeds within 2 days
+  Publisher expires, and has to be added again, unless a publish that uses it succeeds within 2 days
   ([npm docs](https://docs.npmjs.com/trusted-publishers)). When `framework-release.yml` publishes Node, it
-  first checks that npm has every package name; if one is missing, that run publishes no language.
+  first checks that npm has every package name; if one is missing, or npm cannot be asked, that run publishes
+  no language.
   `setup-node`'s `registry-url` is not used (it writes an empty `_authToken` and causes 404s).
 - **Maven Central**: `*/scripts/upload-central-bundle.sh` uploads a bundle with sources, javadoc, and
   signatures to the Central Portal Publisher API with `publishingType=AUTOMATIC`. For the binding, Gradle
@@ -132,9 +133,10 @@ binding on its registry (nuget.org, npm, Maven Central) to build.
 
 Right after a publish, registries show metadata before serving the file (npm tarball about 3 minutes,
 nuget flat container after validation). The framework workflows and framework CI wait for the pinned
-binding tarball/nupkg to return 200, once a minute for up to 45 minutes. Already-published versions are
-skipped, so re-dispatching the same version with `publish_registry=true` after a partial failure
-publishes only what is missing.
+binding tarball/nupkg to return 200, once a minute for up to 45 minutes. nuget.org and the
+Framework's npm publishing skip versions that already exist, so re-dispatching the same version with
+`publish_registry=true` after a partial failure publishes only what is missing. Maven Central gets every
+artifact in one bundle, and the files of the C++ GitHub Release are replaced by the new ones.
 
 ## 6. Post-release checks
 
@@ -227,7 +229,7 @@ defect to fix.
 
 - Local: version bump (`sync-version.py`), CHANGELOG and release notes, tag push, dispatch, result
   checks, Conan/vcpkg recipe updates with local verification (`conan create`, `vcpkg install`).
-- Never local: `npm publish`, `dotnet nuget push`, Central uploads, signing. Secrets exist only as
+- Never local: `npm publish`, `dotnet nuget push`, Central uploads, signing; only the first version of a new npm package is published by hand. Secrets exist only as
   GitHub repository secrets; documents and logs record names, never values.
 
 ## 10. Related records
