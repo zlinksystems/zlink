@@ -106,25 +106,10 @@ internal sealed class ZLinkEntrySpotActorRouter(ZLinkFrameworkRuntime runtime)
             try
             {
                 var reply = callerOwnsDispatchTurn
-                    ? await activation
-                        .InvokeActorPacketForReplyAsync(
-                            descriptor,
-                            actor,
-                            header,
-                            body,
-                            cancellationToken: cancellationToken
-                        )
-                        .ConfigureAwait(false)
+                    ? await InvokeInTurnAsync(cancellationToken).ConfigureAwait(false)
                     : await runtimeState
                         .ExecuteDispatchAsync(
-                            ct =>
-                                activation.InvokeActorPacketForReplyAsync(
-                                    descriptor,
-                                    actor,
-                                    header,
-                                    body,
-                                    ct
-                                ),
+                            InvokeInTurnAsync,
                             countAsPendingRequest: true,
                             cancellationToken: cancellationToken,
                             allowRelocationReplay: relocationReplay
@@ -166,6 +151,20 @@ internal sealed class ZLinkEntrySpotActorRouter(ZLinkFrameworkRuntime runtime)
                     );
                 return new EntrySpotActorReplyDispatchResult(true, ZLinkActorReply.FromError(ex));
             }
+
+            ValueTask<ZLinkActorReply> InvokeInTurnAsync(CancellationToken ct) =>
+                runtimeState.GetExpiredReply(
+                    ZLinkBoundSessionDispatchScope.GetRequestDeadlineUnixMs(runtimeState.ActorId)
+                )
+                    is { } expired
+                    ? ValueTask.FromResult(expired)
+                    : activation.InvokeActorPacketForReplyAsync(
+                        descriptor!,
+                        actor,
+                        header,
+                        body,
+                        ct
+                    );
         }
 
         return new EntrySpotActorReplyDispatchResult(false, null);

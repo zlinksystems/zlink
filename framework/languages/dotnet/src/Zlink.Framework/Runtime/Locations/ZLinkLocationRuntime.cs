@@ -160,6 +160,9 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     private string _ownerId = Guid.NewGuid().ToString("n");
     private ZLinkLocationOwnerToken? _ownerToken;
     private ZLinkOwnerAdmissionDeadline? _ownerAdmissionDeadline;
+
+    // When this host last reopened a closed gate.
+    private long _executionReopenedUnixMs;
     private volatile ZLinkSuccessfulOwnerLease? _lastSuccessfulLease;
     private ITimer? _ownerDeadlineTimer;
     private bool _started;
@@ -230,8 +233,11 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
 
     internal event Action<IReadOnlySet<object>>? ExecutionsDiscarded;
 
-    /// <summary>Raised when recovery reopens a preserved execution's gate; held work resumes.</summary>
-    internal event Action<object>? ExecutionResumed;
+    /// <summary>
+    /// Raised after a gate stopped pausing these executions. Work the pause held reads the gate
+    /// again: it runs once, or ends when the execution was lost meanwhile.
+    /// </summary>
+    internal event Action<IReadOnlySet<object>>? ExecutionsResumed;
 
     /// <summary>
     /// Raised when owner admission transitions between open and fenced, independent
@@ -282,21 +288,14 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         if (execution is not null && IsIsolated(execution))
             return ZLinkObjectExecutionStatus.OwnershipLost;
         if (execution is ZLinkEntrySpotActivation)
-        {
-            var remaining = OwnerAdmissionRemaining();
-            return remaining is null ? ZLinkObjectExecutionStatus.OwnershipLost
-                : remaining > TimeSpan.Zero ? ZLinkObjectExecutionStatus.Allowed
-                : ZLinkObjectExecutionStatus.Paused;
-        }
+            return ObjectStatus(IsOwnerAdmissionOpenOnLane());
 
         var health = GetHealthSnapshot();
         var episode = health.StoreOutage;
         if (episode is null)
-            return Status(
-                execution is null
-                    ? IsOwnerAdmissionOpenOnLane()
-                    : Volatile.Read(ref _ownerAdmissionDeadline) is not null && health.AdmissionOpen
-            );
+            return execution is null
+                ? Status(IsOwnerAdmissionOpenOnLane())
+                : ObjectStatus(health.AdmissionOpen);
         var retained = !episode.Discarded && episode.Executions.Count > 0;
         var preserved = episode.Executions.Contains(execution!);
         var member =
@@ -314,15 +313,35 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             return ZLinkObjectExecutionStatus.Allowed;
         if (execution is null)
             return Status(retained || IsOwnerAdmissionOpenOnLane());
-        if (execution is ZLinkActorRuntimeState { Activation: not null } && !member)
-            return Status(IsOwnerAdmissionOpenOnLane() && (!preserved || retained));
-        if (member && !retained)
+        // T ended the preserved objects of this outage and their members.
+        if ((preserved || member) && !retained)
             return ZLinkObjectExecutionStatus.OwnershipLost;
-        return Status(preserved ? retained : IsOwnerAdmissionOpenOnLane());
+        var inUnpreservedSpot =
+            execution is ZLinkActorRuntimeState { Activation: not null } && !member;
+        return preserved && !inUnpreservedSpot
+            ? ZLinkObjectExecutionStatus.Allowed
+            : ObjectStatus(IsOwnerAdmissionOpenOnLane());
 
         static ZLinkObjectExecutionStatus Status(bool allowed) =>
             allowed ? ZLinkObjectExecutionStatus.Allowed : ZLinkObjectExecutionStatus.OwnershipLost;
+
+        // A passed admission deadline only pauses an object, because renewing the same token
+        // reopens it (§5). A discarded object carries its own terminal state, and without a
+        // deadline this host has no token to renew.
+        ZLinkObjectExecutionStatus ObjectStatus(bool admissionOpen) =>
+            Volatile.Read(ref _ownerAdmissionDeadline) is null
+                ? ZLinkObjectExecutionStatus.OwnershipLost
+            : admissionOpen ? ZLinkObjectExecutionStatus.Allowed
+            : ZLinkObjectExecutionStatus.Paused;
     }
+
+    /// <summary>
+    /// Whether a request's deadline passed before this host last reopened a closed gate. A pause
+    /// does not extend a deadline (§5), while a request that no pause held still runs after its
+    /// deadline (submit and completion §9).
+    /// </summary>
+    internal bool DeadlinePassedWhileClosed(ulong deadlineUnixMs) =>
+        deadlineUnixMs != 0 && deadlineUnixMs <= (ulong)Volatile.Read(ref _executionReopenedUnixMs);
 
     internal void EnsureRelocationAdmissionOpen()
     {
@@ -996,8 +1015,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                                 {
                                     if (_ownerToken != owner.Token)
                                         return;
-                                    _ownerAdmissionDeadline = null;
-                                    ScheduleOwnerDeadlinesOnLane();
+                                    EndOwnerAdmissionOnLane(GetHealthSnapshot().StoreOutage);
                                     if (episodeAtRenewal is null)
                                         DiscardExecutionsOnLane(
                                             CaptureExecutions?.Invoke() ?? new HashSet<object>(),
@@ -1130,7 +1148,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                     && previous is not null
                     && (previous.Token != owner || _ownerAdmissionDeadline is null);
                 if (!awaitingPublication)
-                    _ownerAdmissionDeadline = deadline;
+                    OpenOwnerAdmissionOnLane(deadline);
                 var publish =
                     awaitingPublication
                     || (
@@ -1190,7 +1208,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                         && lease.Token == owner
                     )
                     {
-                        _ownerAdmissionDeadline = lease.Deadline;
+                        OpenOwnerAdmissionOnLane(lease.Deadline);
                         FinishRecoveryOnLane();
                     }
                 })
@@ -1253,6 +1271,34 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         ScheduleOwnerDeadlinesOnLane(episode, OwnerAdmissionRemaining());
     }
 
+    // The caller publishes the open admission with ScheduleOwnerDeadlinesOnLane in the same turn.
+    private void OpenOwnerAdmissionOnLane(ZLinkOwnerAdmissionDeadline deadline)
+    {
+        if (!GetHealthSnapshot().AdmissionOpen)
+            RecordReopeningOnLane();
+        _ownerAdmissionDeadline = deadline;
+    }
+
+    // Precedes the reopening, so no held request starts before its deadline can be compared.
+    private void RecordReopeningOnLane() =>
+        Volatile.Write(ref _executionReopenedUnixMs, _time.GetUtcNow().ToUnixTimeMilliseconds());
+
+    // The owner token is no longer valid, so objects that only a passed deadline paused are lost.
+    private void EndOwnerAdmissionOnLane(ZLinkStoreOutageEpisode? episode)
+    {
+        var paused = OwnerAdmissionRemaining() <= TimeSpan.Zero;
+        _ownerAdmissionDeadline = null;
+        ScheduleOwnerDeadlinesOnLane(episode, admissionRemaining: null);
+        if (paused)
+            ResumeAllExecutionsOnLane();
+    }
+
+    private void ResumeAllExecutionsOnLane()
+    {
+        if (ExecutionsResumed is { } resumed && CaptureExecutions is { } capture)
+            resumed(capture());
+    }
+
     private void ScheduleOwnerDeadlinesOnLane() =>
         ScheduleOwnerDeadlinesOnLane(GetHealthSnapshot().StoreOutage, OwnerAdmissionRemaining());
 
@@ -1262,6 +1308,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     )
     {
         var admissionOpen = admissionRemaining > TimeSpan.Zero;
+        var reopened = admissionOpen && !GetHealthSnapshot().AdmissionOpen;
         if (!admissionOpen)
             episode?.RecordAdmissionExpired();
         TimeSpan? next = admissionOpen ? admissionRemaining : null;
@@ -1286,6 +1333,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         );
         if (expiredExecutions is not null)
             DiscardExecutionsOnLane(expiredExecutions, ZLinkExecutionDiscardReason.RetentionLimit);
+        if (reopened)
+            ResumeAllExecutionsOnLane();
 
         if (next is null)
         {

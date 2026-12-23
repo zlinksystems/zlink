@@ -58,7 +58,7 @@ internal abstract partial class ZLinkSpotActivation
         finally
         {
             // Work held by a pause ends with its execution, before Close joins it.
-            _serial.ScheduleCancelledWork();
+            _serial.WakeHeldWork();
         }
     }
 
@@ -1075,7 +1075,14 @@ internal abstract partial class ZLinkSpotActivation
             }
         }
 
-        internal void ReleaseForRelocation() =>
+        internal void ReleaseForRelocation()
+        {
+            // The sender already has its result.
+            if (Completion.Task.IsCompleted)
+            {
+                Received.Dispose();
+                return;
+            }
             Fail(
                 ZLinkDispatchErrorReporter.WithBoundary(
                     new ZLinkFrameworkException(
@@ -1086,6 +1093,7 @@ internal abstract partial class ZLinkSpotActivation
                     Pb.FrameworkErrorCode.RouteNotConnected
                 )
             );
+        }
     }
 
     internal bool HasPendingCreationIntent =>
@@ -1794,6 +1802,21 @@ internal abstract partial class ZLinkSpotActivation
             );
     }
 
+    // The queue ended this route without starting it. The sender gets the result now instead of
+    // waiting for its own deadline.
+    internal void RejectLostRoute(object accepted, ZLinkFrameworkException failure)
+    {
+        if (accepted is DurableActivationDispatch retained)
+            retained.Fail(failure);
+        else if (accepted is ZLinkBackendRouteReceived received)
+            _dispatcher.RejectApplicationRouteForFailure(
+                received,
+                ChannelName,
+                failure,
+                _runtime.Flow.CaptureEnabled
+            );
+    }
+
     private async ValueTask DispatchQueuedApplicationRouteAsync(
         ZLinkBackendRouteReceived received,
         CancellationToken cancellationToken,
@@ -1812,6 +1835,22 @@ internal abstract partial class ZLinkSpotActivation
             throw ZLinkRequestFailureMapper.CreateTimedOutRequestException(
                 "Instance Spot accepted message"
             );
+        }
+        if (received.CanReply && _runtime.DeadlinePassedWhileClosed(received.DeadlineUnixMs))
+        {
+            var expired = ZLinkRequestFailureMapper.CreateTimedOutRequestException(
+                "SPOT request deadline passed while its execution was closed."
+            );
+            // A retained Instance message answers its sender through its own terminal.
+            if (originalOperation is not null || received.InstanceIntent)
+                throw expired;
+            _dispatcher.RejectApplicationRouteForFailure(
+                received,
+                ChannelName,
+                expired,
+                _runtime.Flow.CaptureEnabled
+            );
+            return;
         }
         if (
             RejectNonIntentClosing(

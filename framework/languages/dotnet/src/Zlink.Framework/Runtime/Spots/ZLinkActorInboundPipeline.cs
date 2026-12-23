@@ -565,6 +565,28 @@ internal sealed class ZLinkActorInboundPipeline(
             await CompleteMovingBoundaryAsync(frame, acknowledgeHandledFrame, cancellationToken)
                 .ConfigureAwait(false);
         }
+        catch (ZLinkFrameworkException exception)
+            when (allowCapture
+                && exception.Kind == ZLinkFrameworkErrorKind.NotFound
+                && state.ExecutionStatus == ZLinkObjectExecutionStatus.OwnershipLost
+            )
+        {
+            // The Actor lost execution before this frame started. The sender gets that result now
+            // instead of waiting for its own deadline (location runtime §5.1).
+            requestOutcome = Diagnostics.ZLinkRuntimeMetrics.RequestFailureOutcome(
+                exception,
+                cancellationToken,
+                runtime.ShutdownToken
+            );
+            await RejectSealedActorFrameAsync(
+                    frame,
+                    exception,
+                    acknowledgeHandledFrame,
+                    completeCanonicalReplay,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
         catch (Exception error)
         {
             requestOutcome = Diagnostics.ZLinkRuntimeMetrics.RequestFailureOutcome(
@@ -912,7 +934,8 @@ internal sealed class ZLinkActorInboundPipeline(
             frame.SourceNodeRid,
             frame.SourceSessionRid,
             frame.RequestId,
-            frame.Flags
+            frame.Flags,
+            frame.RouteContext.DeadlineUnixMs
         );
 
         try

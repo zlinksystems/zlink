@@ -8,6 +8,7 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
     private const int MaxDeferredOperations = 4096;
     private static readonly AsyncLocal<ZLinkBoundSessionDispatchScope?> CurrentScope = new();
     private readonly string _actorId;
+    private readonly ulong _deadlineUnixMs;
     private readonly ZLinkStateLane _lane = new();
     private readonly Queue<Func<CancellationToken, ValueTask>> _deferredOperations = new();
 
@@ -18,9 +19,10 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
     private bool _drained;
     private int _disposed;
 
-    private ZLinkBoundSessionDispatchScope(string actorId)
+    private ZLinkBoundSessionDispatchScope(string actorId, ulong deadlineUnixMs)
     {
         _actorId = actorId;
+        _deadlineUnixMs = deadlineUnixMs;
         _previous = CurrentScope.Value;
         CurrentScope.Value = this;
     }
@@ -39,10 +41,17 @@ internal sealed class ZLinkBoundSessionDispatchScope : IAsyncDisposable
         }
     }
 
-    public static ZLinkBoundSessionDispatchScope Enter(string actorId)
+    public static ZLinkBoundSessionDispatchScope Enter(string actorId, ulong deadlineUnixMs = 0)
     {
-        return new ZLinkBoundSessionDispatchScope(actorId);
+        return new ZLinkBoundSessionDispatchScope(actorId, deadlineUnixMs);
     }
+
+    /// <summary>The deadline of the inbound request being dispatched to the Actor, or zero.</summary>
+    internal static ulong GetRequestDeadlineUnixMs(string actorId) =>
+        CurrentScope.Value is { } scope
+        && string.Equals(scope._actorId, actorId, StringComparison.Ordinal)
+            ? scope._deadlineUnixMs
+            : 0;
 
     public static bool TryDefer(
         string actorId,

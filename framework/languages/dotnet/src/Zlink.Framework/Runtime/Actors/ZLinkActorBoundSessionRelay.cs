@@ -158,11 +158,12 @@ internal static class ZLinkActorBoundSessionRelay
         RoutingId sourceNodeRid,
         RoutingId sourceSessionRid,
         ulong requestId,
-        uint flags
+        uint flags,
+        ulong deadlineUnixMs = 0
     )
     {
         var isNoBind = IsNoBindRequest(requestId, flags);
-        var scope = ZLinkBoundSessionDispatchScope.Enter(actorId);
+        var scope = ZLinkBoundSessionDispatchScope.Enter(actorId, deadlineUnixMs);
         // The bind command owns the exact Mesh, NodeGeneration and owner-lease
         // fences. A data frame may use that route but cannot recreate it from
         // transport coordinates, because those coordinates do not carry the

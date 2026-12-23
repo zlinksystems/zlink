@@ -354,6 +354,19 @@ internal sealed class ZLinkActorRuntimeState(
         }
     }
 
+    /// <summary>
+    /// The result of a request whose deadline passed while its gate was closed, or null when its
+    /// handler may start. Read after the request's turn started.
+    /// </summary>
+    internal ZLinkActorReply? GetExpiredReply(ulong deadlineUnixMs) =>
+        _locationRuntime?.DeadlinePassedWhileClosed(deadlineUnixMs) == true
+            ? ZLinkActorReply.FromError(
+                ZLinkRequestFailureMapper.CreateTimedOutRequestException(
+                    "Actor request deadline passed while its execution was closed."
+                )
+            )
+            : null;
+
     public bool ContextInvalidated =>
         Volatile.Read(ref _contextInvalidated) != 0 || Activation?.IsDisposed == true;
 

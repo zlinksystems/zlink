@@ -67,6 +67,9 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     internal Action? ConsumerSelected { get; set; }
     internal Action<ZLinkSerialGateOperation>? GateOperation { get; set; }
 
+    // Answers the sender of accepted work whose object lost execution before it started.
+    internal Action<object, ZLinkFrameworkException>? ExecutionLost { get; set; }
+
     internal bool HasExecutionSource => Volatile.Read(ref _drainSource) is not null;
 
     internal int ApplicationPendingCount
@@ -1653,7 +1656,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                 var result = await item.InvokeAsync(
                         mailbox._reportHandlerException,
                         mailbox.GetExecutionToken(item),
-                        turn
+                        turn,
+                        mailbox.ExecutionLost
                     )
                     .ConfigureAwait(false);
                 if (result == ZLinkSerialWorkItemResult.Paused)
@@ -1801,7 +1805,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                 var result = await item.InvokeAsync(
                         _reportHandlerException,
                         GetExecutionToken(item),
-                        turn
+                        turn,
+                        ExecutionLost
                     )
                     .ConfigureAwait(false);
                 if (result == ZLinkSerialWorkItemResult.Paused)

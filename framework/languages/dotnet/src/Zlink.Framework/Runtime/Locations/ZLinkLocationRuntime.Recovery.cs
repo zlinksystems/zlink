@@ -90,14 +90,7 @@ internal sealed partial class ZLinkLocationRuntime
                 || _ownerToken != owner
             )
                 return;
-            _ownerAdmissionDeadline = null;
-            ScheduleOwnerDeadlinesOnLane(
-                current with
-                {
-                    Discarded = true,
-                },
-                admissionRemaining: null
-            );
+            EndOwnerAdmissionOnLane(current with { Discarded = true });
             DiscardExecutionsOnLane(current.Executions, ZLinkExecutionDiscardReason.OwnerChanged);
         });
 
@@ -225,7 +218,7 @@ internal sealed partial class ZLinkLocationRuntime
                 // Work that Close still has to end may have been held by the recovery gate.
                 episode.CompleteExecution(execution);
                 if (execution is ZLinkSpotActivation { IsDisposed: false })
-                    ExecutionResumed?.Invoke(execution);
+                    ExecutionsResumed?.Invoke(new HashSet<object> { execution });
                 return;
             }
             // After T, FinishRecoveryOnLane discards everything that is still preserved.
@@ -233,8 +226,10 @@ internal sealed partial class ZLinkLocationRuntime
                 return;
             if (decision == RecoveryDecision.Keep)
             {
+                if (episode.IsClosedForRecovery)
+                    RecordReopeningOnLane();
                 episode.CompleteExecution(execution, recovered: true);
-                ExecutionResumed?.Invoke(execution);
+                ExecutionsResumed?.Invoke(new HashSet<object> { execution });
                 return;
             }
             DiscardExecutionsOnLane(

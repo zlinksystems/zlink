@@ -282,7 +282,8 @@ internal sealed class ZLinkSerialWorkItem
     public async ValueTask<ZLinkSerialWorkItemResult> InvokeAsync(
         Action<Exception> onUnhandledException,
         CancellationToken cancellationToken,
-        ZLinkSerialTurn turn
+        ZLinkSerialTurn turn,
+        Action<object, ZLinkFrameworkException>? onExecutionLost = null
     )
     {
         var executionStatus = Resume is null ? ExecutionStatus : ZLinkObjectExecutionStatus.Allowed;
@@ -292,24 +293,37 @@ internal sealed class ZLinkSerialWorkItem
             executionStatus = ZLinkObjectExecutionStatus.Stopped;
         if (executionStatus != ZLinkObjectExecutionStatus.Allowed)
         {
-            _relocationRelease?.Invoke();
-            Exception? failure = null;
+            ZLinkFrameworkException? failure = null;
             // Ownership loss ends with NotFound whether or not stop cleanup has cancelled the queue yet
             // (Location runtime spec §5.1).
             if (
-                executionStatus != ZLinkObjectExecutionStatus.OwnershipLost
-                && (
-                    executionStatus == ZLinkObjectExecutionStatus.Stopped
-                    || cancellationToken.IsCancellationRequested
+                executionStatus == ZLinkObjectExecutionStatus.OwnershipLost
+                || (
+                    executionStatus != ZLinkObjectExecutionStatus.Stopped
+                    && !cancellationToken.IsCancellationRequested
                 )
             )
-                _completion!.TrySetCanceled(cancellationToken);
-            else
             {
                 failure = new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.NotFound,
                     "The object no longer owns execution."
                 );
+                // Precedes the release, which gives up the record's reply route.
+                if (AcceptedState is { } accepted)
+                    try
+                    {
+                        onExecutionLost?.Invoke(accepted, failure);
+                    }
+                    catch (Exception replyFailure)
+                    {
+                        onUnhandledException(replyFailure);
+                    }
+            }
+            _relocationRelease?.Invoke();
+            if (failure is null)
+                _completion!.TrySetCanceled(cancellationToken);
+            else
+            {
                 _completion!.TrySetException(failure);
                 _ = _completion.Task.Exception;
             }

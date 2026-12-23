@@ -67,6 +67,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         _executionOwner = executionOwner ?? activation?.RuntimeExecutionOwner ?? new object();
         _taskRunner = new ZLinkRuntimeTaskRunner(_errorSink, _stopToken, _executionOwner);
         _queue = CreateQueue(_spotLanePolicy);
+        if (activation is not null)
+            _queue.ExecutionLost = activation.RejectLostRoute;
         _lastApplicationWorkCompletedAt = Stopwatch.GetTimestamp();
     }
 
@@ -814,9 +816,10 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
 
     internal void SchedulePendingApplications() => RunBarrierState(ScheduleAllLanesOnStateLane);
 
-    // Cancelled work needs no admission decision, and the stop that cancelled it must not wait
-    // for one: an opening relocation boundary completes only after its Store record.
-    internal void ScheduleCancelledWork() => PostWake(ScheduleAllLanesOnStateLane);
+    // Work that a pause held needs no admission decision when its gate reopens or it ends, and the
+    // caller must not wait for one: an opening relocation boundary completes only after its Store
+    // record.
+    internal void WakeHeldWork() => PostWake(ScheduleAllLanesOnStateLane);
 
     internal void SchedulePendingActor(ZLinkActorId actorId) =>
         PostWake(() =>

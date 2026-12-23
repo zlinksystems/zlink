@@ -180,7 +180,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                     actors,
                     spots
                 );
-            _locationRuntime.ExecutionResumed += ResumeLocationExecution;
+            _locationRuntime.ExecutionsResumed += WakeHeldWork;
         }
         _actors = components.Actors;
         _actorBoundSessionCoordinator = new ZLinkActorBoundSessionCoordinator(
@@ -818,20 +818,33 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         return executions;
     }
 
-    private void ResumeLocationExecution(object execution)
+    /// <summary>See <see cref="ZLinkLocationRuntime.DeadlinePassedWhileClosed"/>.</summary>
+    internal bool DeadlinePassedWhileClosed(ulong deadlineUnixMs) =>
+        _locationRuntime?.DeadlinePassedWhileClosed(deadlineUnixMs) == true;
+
+    // Runs in the location runtime's lane turn, so it only signals the queues that held work
+    // while the gate was paused. A member Actor's gate also depends on its parent Spot, so the
+    // Spot's members are woken with it, wherever their work waits.
+    private void WakeHeldWork(IReadOnlySet<object> executions)
     {
-        // Wake the queues that held work while the gate was paused. A member Actor's gate
-        // also depends on its parent Spot, so the Spot's members are woken with it, wherever
-        // their work waits.
-        if (execution is ZLinkActorRuntimeState actor)
-            actor.NotifyExecutionStatusChanged();
-        else if (execution is ZLinkSpotActivation spot)
-        {
-            spot._serial.SchedulePendingApplications();
-            foreach (var member in _actorSessionManager.SnapshotStates())
-                if (ReferenceEquals(member.Activation, spot))
-                    member.NotifyExecutionStatusChanged();
-        }
+        var wakesSpot = false;
+        foreach (var execution in executions)
+            if (execution is ZLinkActorRuntimeState actor)
+                actor.NotifyExecutionStatusChanged();
+            else if (execution is ZLinkSpotActivation spot)
+            {
+                spot._serial.WakeHeldWork();
+                wakesSpot = true;
+            }
+        if (!wakesSpot)
+            return;
+        foreach (var member in _actorSessionManager.SnapshotStates())
+            if (
+                member.Activation is { } parent
+                && executions.Contains(parent)
+                && !executions.Contains(member)
+            )
+                member.NotifyExecutionStatusChanged();
     }
 
     private void DiscardLocationExecutions(IReadOnlySet<object> executions)
@@ -843,6 +856,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 actor.FenceRuntimeGeneration();
             else if (execution is ZLinkSpotActivation spot)
                 spot.FenceLocationExecution();
+        // Work these objects already accepted ends now instead of with the resource cleanup.
+        WakeHeldWork(executions);
     }
 
     /// <summary>Opens an object whose relocation settled on this host (location runtime §5.1).</summary>

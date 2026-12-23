@@ -366,21 +366,18 @@ internal sealed partial class ZLinkFrameworkRuntime
         RoutingId? sourceSessionRid
     )
     {
-        return ExecuteOperationAsync(
-            () =>
-            {
-                var state = GetOrStartState();
-                return _spots.EntrySpotActors.TryAsync(
-                    state,
-                    actor,
-                    header,
-                    payload,
-                    cancellationToken,
-                    sourceSessionRid
-                );
-            },
-            boundExecution: true
-        );
+        return ExecuteEntryActorWorkAsync(() =>
+        {
+            var state = GetOrStartState();
+            return _spots.EntrySpotActors.TryAsync(
+                state,
+                actor,
+                header,
+                payload,
+                cancellationToken,
+                sourceSessionRid
+            );
+        });
     }
 
     internal ValueTask<EntrySpotActorReplyDispatchResult> TrySubmitEntrySpotActorForReplyAsync(
@@ -394,25 +391,31 @@ internal sealed partial class ZLinkFrameworkRuntime
         RoutingId? sourceSessionRid
     )
     {
-        return ExecuteOperationAsync(
-            () =>
-            {
-                var state = GetOrStartState();
-                return _spots.EntrySpotActors.TrySubmitForReplyAsync(
-                    state,
-                    actor,
-                    runtimeState,
-                    header,
-                    payload,
-                    callerOwnsDispatchTurn,
-                    relocationReplay,
-                    cancellationToken,
-                    sourceSessionRid
-                );
-            },
-            boundExecution: true
-        );
+        return ExecuteEntryActorWorkAsync(() =>
+        {
+            var state = GetOrStartState();
+            return _spots.EntrySpotActors.TrySubmitForReplyAsync(
+                state,
+                actor,
+                runtimeState,
+                header,
+                payload,
+                callerOwnsDispatchTurn,
+                relocationReplay,
+                cancellationToken,
+                sourceSessionRid
+            );
+        });
     }
+
+    // The host gate refuses only a new operation. Work of an operation this host already accepted
+    // waits in its Actor's queue while the gate is closed (location runtime §5).
+    private ValueTask<T> ExecuteEntryActorWorkAsync<T>(Func<ValueTask<T>> work) =>
+        CurrentOperation is { IsActive: true } accepted
+        && ReferenceEquals(accepted.Runtime, this)
+        && IsAmbientOperationCurrent(accepted)
+            ? work()
+            : ExecuteOperationAsync(work, boundExecution: true);
 
     internal async ValueTask<ZLinkActorCreateResponse> NotifyEntrySpotActorCreatedAsync(
         IZLinkActor actor,

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
@@ -609,9 +610,450 @@ public sealed partial class LocationRuntimeTests
 
         reads.Release();
         Assert.True(await renewal.WaitAsync(TimeSpan.FromSeconds(5)));
+        // Confirmed, but the deadline of the renewal that confirmed them has passed.
+        Assert.Empty(locations.GetHealthSnapshot().StoreOutage!.Executions);
+        await recovery.AssertClosedAsync();
         Assert.True(await locations.RenewOwnerLeaseOnceAsync());
         Assert.Null(locations.GetHealthSnapshot().StoreOutage);
         await recovery.AssertAcceptedAsync();
+    }
+
+    public enum ClosedTarget
+    {
+        Actor,
+        MemberActor,
+        Spot,
+        InstanceSpot,
+    }
+
+    public static IEnumerable<object[]> ClosedTargets() =>
+        Enum.GetValues<ClosedTarget>().Select(target => new object[] { target });
+
+    [Theory]
+    [MemberData(nameof(ClosedTargets))]
+    public async Task ClosedAdmission_HoldsAnAcceptedRequestUntilTheLeaseRenews(ClosedTarget target)
+    {
+        await using var recovery = await RecoveryRequests.StartAsync(target);
+        var locations = recovery.Host.Locations;
+        using var held = await HeldRequest.SubmitAsync(
+            recovery,
+            await recovery.TargetAsync(target)
+        );
+
+        await recovery.PassAdmissionDeadlineAsync(runTimer: true);
+        Assert.Null(locations.GetHealthSnapshot().StoreOutage);
+        Assert.Equal(ZLinkObjectExecutionStatus.Paused, StatusOf(held.Execution));
+        await held.ReleaseAsync();
+        Assert.False(held.Reply.IsCompleted);
+        Assert.Equal(0, held.Handled);
+
+        // No later work arrives, so only the reopening can start the held request.
+        Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+
+        await held.Reply.WaitAsync(HeldRequest.Limit);
+        await held.SettleAsync();
+        Assert.Equal(1, held.Handled);
+        Assert.Equal(ZLinkObjectExecutionStatus.Allowed, StatusOf(held.Execution));
+    }
+
+    [Theory]
+    [MemberData(nameof(ClosedTargets))]
+    public async Task ClosedAdmission_LostLeaseEndsAHeldRequestWithNotFound(ClosedTarget target)
+    {
+        await using var recovery = await RecoveryRequests.StartAsync(target);
+        using var held = await HeldRequest.SubmitAsync(
+            recovery,
+            await recovery.TargetAsync(target)
+        );
+        await recovery.PassAdmissionDeadlineAsync(runTimer: true);
+        await held.ReleaseAsync();
+        Assert.False(held.Reply.IsCompleted);
+
+        recovery.Store.Stale = true;
+        Assert.False(await recovery.Host.Locations.RenewOwnerLeaseOnceAsync());
+
+        Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, StatusOf(held.Execution));
+        await held.AssertFailedAsync(ZLinkFrameworkErrorKind.NotFound);
+        Assert.Equal(0, held.Handled);
+    }
+
+    // The lease is lost while an outage is recorded, so the host discards only the objects that
+    // the outage preserves. Work of a later object still has to end.
+    [Fact]
+    public async Task ClosedAdmission_LostLeaseDuringAnOutageEndsWorkOfALaterObject()
+    {
+        await using var recovery = await RecoveryRequests.StartAsync();
+        var locations = recovery.Host.Locations;
+        await recovery.FailRenewalAsync();
+        var later = await recovery.CreateSpotAsync("later");
+        Assert.DoesNotContain(later, locations.GetHealthSnapshot().StoreOutage!.Executions);
+        var discarded = ObserveDiscards(locations);
+        using var held = await HeldRequest.SubmitAsync(recovery, later);
+        await recovery.PassAdmissionDeadlineAsync(runTimer: true);
+        Assert.Equal(ZLinkObjectExecutionStatus.Allowed, recovery.Spot.ExecutionStatus);
+        Assert.Equal(ZLinkObjectExecutionStatus.Paused, later.ExecutionStatus);
+        await held.ReleaseAsync();
+        Assert.False(held.Reply.IsCompleted);
+
+        recovery.Store.Stale = true;
+        Assert.False(await locations.RenewOwnerLeaseOnceAsync());
+
+        Assert.DoesNotContain(later, discarded);
+        await held.AssertFailedAsync(ZLinkFrameworkErrorKind.NotFound);
+        Assert.Equal(0, held.Handled);
+    }
+
+    [Theory]
+    [InlineData(ClosedTarget.MemberActor)]
+    [InlineData(ClosedTarget.Spot)]
+    public async Task Recovery_DiscardedObjectEndsItsQueuedRequestWithNotFound(ClosedTarget target)
+    {
+        await using var recovery = await RecoveryRequests.StartAsync(target);
+        await recovery.FailRenewalAsync();
+        using var held = await HeldRequest.SubmitAsync(
+            recovery,
+            await recovery.TargetAsync(target)
+        );
+        await recovery.ReplaceSpotAuthorityAsync();
+
+        Assert.True(
+            await recovery
+                .Host.Locations.RenewOwnerLeaseOnceAsync()
+                .AsTask()
+                .WaitAsync(HeldRequest.Limit)
+        );
+        Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, StatusOf(held.Execution));
+        held.Release();
+
+        await held.AssertFailedAsync(ZLinkFrameworkErrorKind.NotFound);
+        Assert.Equal(0, held.Handled);
+    }
+
+    [Theory]
+    [InlineData(ClosedTarget.Actor)]
+    [InlineData(ClosedTarget.MemberActor)]
+    public async Task ClosedAdmission_RefusesNewRequestsAndReopensTheSameObjects(
+        ClosedTarget target
+    )
+    {
+        await using var recovery = await RecoveryRequests.StartAsync(target);
+        await recovery.PassAdmissionDeadlineAsync(runTimer: true);
+
+        await recovery.AssertClosedAsync();
+        // A Session relay enters the mailbox without an operation that the host accepted.
+        var called = false;
+        var refused = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            recovery
+                .Actor.ExecuteDispatchAsync(
+                    _ =>
+                    {
+                        called = true;
+                        return ValueTask.CompletedTask;
+                    },
+                    CancellationToken.None
+                )
+                .AsTask()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, refused.Kind);
+
+        Assert.True(await recovery.Host.Locations.RenewOwnerLeaseOnceAsync());
+        await recovery.AssertAcceptedAsync();
+        Assert.False(called);
+    }
+
+    // The host accepted the request, and the gate closed before the request reached its Actor.
+    [Fact]
+    public async Task ClosedAdmission_HoldsAnEntryActorRequestThatTheHostAccepted()
+    {
+        await using var recovery = await RecoveryRequests.StartAsync();
+        var runtime = recovery.Host.Runtime;
+        var actor = recovery.Actor;
+        var instance = Assert.IsType<OutageExecutionActor>(actor.Actor);
+        using var operation = AcceptOperation();
+        await recovery.PassAdmissionDeadlineAsync(runTimer: true);
+        var before = instance.Messages;
+        using var payload = Message.From("held"u8.ToArray());
+        Task<EntrySpotActorReplyDispatchResult> request;
+        using (ZLinkFrameworkRuntime.EnterAcceptedOperation(operation))
+            request = runtime
+                .TrySubmitEntrySpotActorForReplyAsync(
+                    instance,
+                    actor,
+                    new ZlinkStreamHeader(
+                        ZlinkStreamMessageKind.Request,
+                        ZlinkStreamCodec.Raw,
+                        ZlinkStreamHeaderFlags.None,
+                        new ZlinkStreamRequestSeq(1),
+                        nameof(String),
+                        ZlinkStreamMetadata.Empty
+                    ),
+                    payload,
+                    callerOwnsDispatchTurn: false,
+                    relocationReplay: false,
+                    CancellationToken.None,
+                    sourceSessionRid: null
+                )
+                .AsTask();
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => request.IsCompleted || actor._dispatchMailbox.PendingRequestCount == 1,
+                HeldRequest.Limit
+            )
+        );
+        Assert.False(request.IsCompleted);
+
+        Assert.True(await recovery.Host.Locations.RenewOwnerLeaseOnceAsync());
+
+        Assert.True((await request.WaitAsync(HeldRequest.Limit)).Handled);
+        Assert.Equal(before + 1, instance.Messages);
+
+        // The accepted operation is not this caller's current one.
+        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease AcceptOperation()
+        {
+            using var caller = ZLinkFrameworkRuntime.EnterAcceptedOperation(null);
+            return runtime.EnterOperation();
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(ClosedTargets))]
+    public async Task ClosedAdmission_RequestWhoseDeadlinePassedWhileHeldDoesNotRun(
+        ClosedTarget target
+    )
+    {
+        await using var recovery = await RecoveryRequests.StartAsync(target);
+        // The deadline lies between the admission deadline (25 s) and the lease expiry (30 s).
+        using var held = await HeldRequest.SubmitAsync(
+            recovery,
+            await recovery.TargetAsync(target),
+            timeout: TimeSpan.FromSeconds(27)
+        );
+        await recovery.PassAdmissionDeadlineAsync(runTimer: true);
+        await held.ReleaseAsync();
+        recovery.Time.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(3));
+        recovery.Time.AdjustUtc(TimeSpan.FromSeconds(28));
+
+        Assert.True(await recovery.Host.Locations.RenewOwnerLeaseOnceAsync());
+        // The caller's own timer is due as well; both ends report the same result.
+        recovery.Time.AdvanceMonotonic(TimeSpan.Zero);
+
+        await held.AssertFailedAsync(ZLinkFrameworkErrorKind.DeadlineExceeded);
+        await held.SettleAsync();
+        Assert.Equal(0, held.Handled);
+        Assert.Equal(ZLinkObjectExecutionStatus.Allowed, StatusOf(held.Execution));
+    }
+
+    [Theory]
+    [MemberData(nameof(ClosedTargets))]
+    public async Task ClosedAdmission_HeldRequestDoesNotBlockHostStop(ClosedTarget target)
+    {
+        await using var recovery = await RecoveryRequests.StartAsync(target);
+        using var held = await HeldRequest.SubmitAsync(
+            recovery,
+            await recovery.TargetAsync(target)
+        );
+        await recovery.PassAdmissionDeadlineAsync(runTimer: true);
+        await held.ReleaseAsync();
+        Assert.False(held.Reply.IsCompleted);
+
+        await recovery
+            .Host.Runtime.ForceStopAsync(CancellationToken.None)
+            .AsTask()
+            .WaitAsync(HeldRequest.Limit * 2);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => held.Reply.WaitAsync(HeldRequest.Limit));
+        Assert.True(held.Reply.IsCompleted);
+        Assert.Equal(0, held.Handled);
+    }
+
+    // Every message reads these, so neither an open nor a closed gate may allocate.
+    [Fact]
+    public async Task ClosedAdmission_GateReadsDoNotAllocate()
+    {
+        await using var recovery = await RecoveryRequests.StartAsync(member: true);
+        var locations = recovery.Host.Locations;
+        long Measure() =>
+            PerCallAllocation.MinWindow(
+                () =>
+                {
+                    _ = recovery.Spot.ExecutionStatus;
+                    _ = recovery.Actor.ExecutionStatus;
+                    _ = locations.DeadlinePassedWhileClosed(1);
+                },
+                callsPerWindow: 1_000
+            );
+
+        Assert.Equal(0, Measure());
+        await recovery.PassAdmissionDeadlineAsync(runTimer: true);
+        Assert.Equal(ZLinkObjectExecutionStatus.Paused, recovery.Actor.ExecutionStatus);
+        Assert.Equal(0, Measure());
+    }
+
+    /// <summary>
+    /// One client request that the object's queue accepted behind a turn that is still running.
+    /// </summary>
+    private sealed class HeldRequest : IDisposable
+    {
+        internal static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
+        private readonly TaskCompletionSource _release = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private readonly Func<int> _pending;
+        private readonly Func<int> _handled;
+        private readonly Func<Task> _flush;
+        private readonly int _handledBefore;
+        private Task _running = Task.CompletedTask;
+
+        private HeldRequest(
+            object execution,
+            Func<int> pending,
+            Func<int> handled,
+            Func<Task> flush
+        )
+        {
+            Execution = execution;
+            _pending = pending;
+            _handled = handled;
+            _flush = flush;
+            _handledBefore = handled();
+        }
+
+        internal object Execution { get; }
+        internal Task Reply { get; private set; } = Task.CompletedTask;
+        internal int Handled => _handled() - _handledBefore;
+
+        internal static async Task<HeldRequest> SubmitAsync(
+            RecoveryRequests recovery,
+            object execution,
+            TimeSpan? timeout = null
+        )
+        {
+            // The test clock passes the admission deadline while the request waits.
+            var limit = timeout ?? TimeSpan.FromHours(1);
+            var services = recovery.Host.Provider;
+            HeldRequest held;
+            if (execution is ZLinkActorRuntimeState actor)
+            {
+                var instance = Assert.IsType<OutageExecutionActor>(actor.Actor);
+                var mailbox = actor._dispatchMailbox;
+                held = new HeldRequest(
+                    actor,
+                    () => mailbox.PendingRequestCount,
+                    () => Volatile.Read(ref instance.Messages),
+                    () =>
+                        mailbox
+                            ._queue.RunLifecycleAsync(
+                                _ => ValueTask.CompletedTask,
+                                CancellationToken.None
+                            )
+                            .AsTask()
+                );
+                await held.StartAsync(
+                    turn => actor.ExecuteDispatchAsync(_ => turn(), CancellationToken.None),
+                    () =>
+                        services
+                            .GetRequiredService<IZLinkActorClient>()
+                            .RequestToActor(actor.ActorId, "held")
+                            .Timeout(limit)
+                            .Async<OutageExecutionReply>()
+                            .AsTask()
+                );
+                return held;
+            }
+
+            var spot = (ZLinkSpotActivation)execution;
+            var client = services.GetRequiredService<IZLinkSpotClient>();
+            held = new HeldRequest(
+                spot,
+                () => spot._serial.PendingApplicationCount,
+                () =>
+                    spot.Spot is RecoveryInstanceSpot counted
+                        ? Volatile.Read(ref counted.Requests)
+                        : Volatile.Read(ref ((DiscardedAuthoritySpot)spot.Spot).Messages),
+                () =>
+                    spot
+                        ._serial.ExecuteLifecycleAsync(
+                            (_, _) => ValueTask.CompletedTask,
+                            CancellationToken.None
+                        )
+                        .AsTask()
+            );
+            await held.StartAsync(
+                turn => spot._serial.ExecuteAsync((_, _) => turn(), CancellationToken.None),
+                () =>
+                    spot.Spot is RecoveryInstanceSpot
+                        ? client
+                            .RequestToSpot(spot.SpotId, "held")
+                            .Timeout(limit)
+                            .InstanceSpot("recovery-instance")
+                            .InMesh(spot.MeshName)
+                            .Async<string>()
+                            .AsTask()
+                        : client
+                            .RequestToSpot(spot.SpotId, "held")
+                            .Timeout(limit)
+                            .Async<OutageExecutionReply>()
+                            .AsTask()
+            );
+            return held;
+        }
+
+        private async Task StartAsync(Func<Func<ValueTask>, ValueTask> runTurn, Func<Task> request)
+        {
+            var entered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            _running = runTurn(() =>
+                {
+                    entered.TrySetResult();
+                    return new ValueTask(_release.Task);
+                })
+                .AsTask();
+            await entered.Task.WaitAsync(Limit);
+            var accepted = _pending() + 1;
+            Reply = request();
+            Assert.True(
+                SpinWait.SpinUntil(() => Reply.IsCompleted || _pending() == accepted, Limit)
+            );
+            Assert.False(Reply.IsCompleted);
+        }
+
+        internal void Release() => _release.TrySetResult();
+
+        /// <summary>Ends the running turn and returns after the queue chose what follows it.</summary>
+        internal async Task ReleaseAsync()
+        {
+            Release();
+            await _running.WaitAsync(Limit);
+            await _flush().WaitAsync(Limit);
+        }
+
+        /// <summary>Returns after the queue finished the request.</summary>
+        internal async Task SettleAsync()
+        {
+            Assert.True(SpinWait.SpinUntil(() => _pending() == 0, Limit));
+            await _flush().WaitAsync(Limit);
+        }
+
+        internal async Task AssertFailedAsync(ZLinkFrameworkErrorKind kind) =>
+            Assert.Equal(
+                kind,
+                (
+                    await Assert.ThrowsAsync<ZLinkFrameworkException>(() => Reply.WaitAsync(Limit))
+                ).Kind
+            );
+
+        public void Dispose()
+        {
+            Release();
+            _ = Reply.ContinueWith(
+                static task => _ = task.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted
+                    | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            );
+        }
     }
 
     [Theory]
@@ -1581,9 +2023,13 @@ public sealed partial class LocationRuntimeTests
                     await _applySpot.Task;
                 await apply(execution, snapshot, expected);
             };
-            locations.ExecutionResumed += execution =>
+            // Owner admission also wakes objects that recovery has not confirmed yet.
+            locations.ExecutionsResumed += executions =>
             {
-                if (ReferenceEquals(execution, actor))
+                if (
+                    executions.Contains(actor)
+                    && locations.GetHealthSnapshot().StoreOutage?.Executions.Contains(actor) != true
+                )
                     _actorConfirmed.TrySetResult();
             };
             var submit = locations.SubmitRecoveryDescriptorsAsync!;
@@ -1778,6 +2224,31 @@ public sealed partial class LocationRuntimeTests
                 await result.JoinAsync();
             await result.AssertAcceptedAsync();
             return result;
+        }
+
+        internal static Task<RecoveryRequests> StartAsync(ClosedTarget target) =>
+            StartAsync(
+                member: target == ClosedTarget.MemberActor,
+                instanceSpots: target == ClosedTarget.InstanceSpot
+            );
+
+        internal async Task<object> TargetAsync(ClosedTarget target)
+        {
+            if (target is ClosedTarget.Actor or ClosedTarget.MemberActor)
+                return Actor;
+            if (target == ClosedTarget.Spot)
+                return Spot;
+            await Host
+                .Provider.GetRequiredService<IZLinkSpotClient>()
+                .RequestToSpot("instance", "create")
+                .Timeout(TimeSpan.FromSeconds(5))
+                .InstanceSpot("recovery-instance")
+                .InMesh(Mesh)
+                .Async<string>();
+            return Assert.Single(
+                Host.Runtime.GetSpotNodeRuntime(Mesh).Catalog.Spots,
+                item => item.SpotId == "instance"
+            );
         }
 
         /// <summary>Destroys the Actor and closes the Spot through their managers.</summary>

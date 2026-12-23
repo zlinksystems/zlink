@@ -1551,20 +1551,26 @@ public sealed class HeldWorkResumeTests
             }
 
             var apply = _locations.ApplyRecoveredAuthorityAsync!;
-            _locations.ApplyRecoveredAuthorityAsync = async (execution, snapshot) =>
+            _locations.ApplyRecoveredAuthorityAsync = async (execution, snapshot, expected) =>
             {
                 if (_confirmations.TryGetValue(execution, out var confirmation))
                 {
                     confirmation.Reached.TrySetResult();
                     await confirmation.Release.Task;
                 }
-                await apply(execution, snapshot);
+                await apply(execution, snapshot, expected);
             };
-            // The host subscribed first, so its wake has run when this signal is set.
-            _locations.ExecutionResumed += execution =>
+            // The host subscribed first, so its wake has run when this signal is set. Owner
+            // admission also wakes objects that recovery has not confirmed yet.
+            _locations.ExecutionsResumed += executions =>
             {
-                if (_confirmations.TryGetValue(execution, out var confirmation))
-                    confirmation.Resumed.TrySetResult();
+                var outage = _locations.GetHealthSnapshot().StoreOutage;
+                foreach (var (execution, confirmation) in _confirmations)
+                    if (
+                        executions.Contains(execution)
+                        && outage?.Executions.Contains(execution) != true
+                    )
+                        confirmation.Resumed.TrySetResult();
             };
 
             _store.OriginalLease = _locations.OwnerToken.LeaseGeneration;

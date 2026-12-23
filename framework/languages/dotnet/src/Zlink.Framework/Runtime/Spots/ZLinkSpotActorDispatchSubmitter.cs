@@ -85,7 +85,8 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
                 header,
                 ownedPayload,
                 sourceSessionRid,
-                receivedAt
+                receivedAt,
+                ZLinkBoundSessionDispatchScope.GetRequestDeadlineUnixMs(runtimeState.ActorId)
             );
             await SubmitAsync(
                     runtimeState.ActorId,
@@ -179,6 +180,11 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
     )
     {
         using var currentPayload = state.Payload;
+        if (state.RuntimeState.GetExpiredReply(state.DeadlineUnixMs) is { } expired)
+        {
+            state.Reply = expired;
+            return;
+        }
         using var dispatch = state.RuntimeState.EnterForwardedDispatchExecution();
         state.Reply = await state
             .Dispatcher.DispatchForReplyAsync(
@@ -226,7 +232,8 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
         ZlinkStreamHeader header,
         Message payload,
         RoutingId? sourceSessionRid,
-        DateTimeOffset receivedAt
+        DateTimeOffset receivedAt,
+        ulong deadlineUnixMs
     ) : IZLinkObjectExecutionRecord
     {
         public ZLinkObjectExecutionStatus ExecutionStatus => RuntimeState.ExecutionStatus;
@@ -243,6 +250,8 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
         public RoutingId? SourceSessionRid { get; } = sourceSessionRid;
 
         public DateTimeOffset ReceivedAt { get; } = receivedAt;
+
+        public ulong DeadlineUnixMs { get; } = deadlineUnixMs;
 
         public ZLinkActorReply? Reply { get; set; }
     }
