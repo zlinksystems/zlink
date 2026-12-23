@@ -150,17 +150,18 @@ if ($Target.Count -gt 0) {
     ) + $Target
     Invoke-ZlinkCMake -FailureMessage "C++ Framework target build failed" -Arguments $BuildArguments
 } else {
+    # The default build includes every sample. Do not build them again by name: that starts MSBuild
+    # once per target, and each start compiles the whole framework again while the compiler cache
+    # hook keeps file tracking off. Only check that the default build leaves none out.
+    $SampleTargets = @(Get-ZlinkCppWindowsSampleTargets)
+    $DefaultBuild = Get-Content -Raw -LiteralPath (Join-Path $BuildDir "ALL_BUILD.vcxproj")
+    $MissingSamples = @($SampleTargets | Where-Object { -not $DefaultBuild.Contains("\$_.vcxproj") })
+    if ($MissingSamples.Count -gt 0) {
+        throw "The default build leaves out these samples: $($MissingSamples -join ', ')"
+    }
     Invoke-ZlinkCMake -FailureMessage "C++ Framework build failed" -Arguments @(
         "--build", $BuildDir, "--config", $Configuration, "--parallel", "$Parallel"
     )
-
-    # Server sample targets are intentionally EXCLUDE_FROM_ALL. Build every
-    # client and server target so a successful default build cannot omit them.
-    $SampleTargets = @(Get-ZlinkCppWindowsSampleTargets)
-    $SampleBuildArguments = @(
-        "--build", $BuildDir, "--config", $Configuration, "--parallel", "$Parallel", "--target"
-    ) + $SampleTargets
-    Invoke-ZlinkCMake -FailureMessage "C++ Framework sample build failed" -Arguments $SampleBuildArguments
 }
 
 if ($Install) {
