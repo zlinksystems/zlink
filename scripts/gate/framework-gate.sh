@@ -6,6 +6,7 @@ cd "$Z" || exit
 check_playwright || exit $?
 require_quiet || exit 2
 unset ZLINK_LIBRARY_PATH; : > "$LOGS/results.txt"
+export ZLINK_TEST_FULL=1  # a release gate runs every written repetition
 # Formatting first: it is the cheapest step and the guides excerpt these sources as they are
 # (doc/principal/dev/source-formatting.ko.md).
 run format-check . bash scripts/format/format.sh --check

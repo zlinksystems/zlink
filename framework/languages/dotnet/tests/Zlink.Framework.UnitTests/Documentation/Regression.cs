@@ -857,28 +857,6 @@ public sealed class RegressionTests
         return activeTests;
     }
 
-    private static IEnumerable<string> ExtractLedgerProofReferences(string ledger)
-    {
-        foreach (var line in ledger.Split('\n'))
-        {
-            if (!line.StartsWith("| DN-", StringComparison.Ordinal))
-                continue;
-            var cells = line.Split('|');
-            if (cells.Length < 6)
-                continue;
-            var proofCell = cells[^2];
-            foreach (Match match in Regex.Matches(proofCell, @"`(?<reference>[^`]+)`"))
-            {
-                var reference = match.Groups["reference"].Value;
-                if (
-                    reference.StartsWith("E2E:", StringComparison.Ordinal)
-                    || Regex.IsMatch(reference, @"^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*$")
-                )
-                    yield return reference;
-            }
-        }
-    }
-
     private static bool HasFactOrTheoryAttribute(string text, int methodIndex)
     {
         var prefix = text[..methodIndex];
