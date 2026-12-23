@@ -1,7 +1,5 @@
-import java.util.Base64
 import org.gradle.api.publish.PublishingExtension
 import org.gradle.api.publish.maven.MavenPublication
-import org.gradle.plugins.signing.SigningExtension
 
 plugins {
     idea
@@ -63,8 +61,6 @@ val testEventsJar by tasks.registering(Jar::class) {
     from(compileTestEvents.flatMap { it.destinationDirectory })
     from("gradle/test-events/src/main/resources")
 }
-val signingKey = providers.environmentVariable("SIGNING_KEY").orNull
-val signingPassphrase = providers.environmentVariable("SIGNING_PASSPHRASE").orNull
 val centralBundleDir = providers.environmentVariable("MAVEN_CENTRAL_BUNDLE_DIR").orNull
 
 subprojects {
@@ -246,7 +242,6 @@ subprojects {
     }
 
     plugins.withId("maven-publish") {
-        pluginManager.apply("signing")
         extensions.configure<PublishingExtension> {
             publications {
                 create<MavenPublication>("mavenJava") {
@@ -324,18 +319,6 @@ subprojects {
                             password = configuredPassword.orElse(githubToken).orNull
                         }
                     }
-                }
-            }
-        }
-        afterEvaluate {
-            extensions.configure<SigningExtension> {
-                isRequired = false
-                if (!signingKey.isNullOrBlank() && !signingPassphrase.isNullOrBlank()) {
-                    useInMemoryPgpKeys(
-                        String(Base64.getDecoder().decode(signingKey)),
-                        signingPassphrase,
-                    )
-                    sign(extensions.getByType<PublishingExtension>().publications)
                 }
             }
         }

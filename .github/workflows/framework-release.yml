@@ -136,10 +136,8 @@ jobs:
           fi
           echo "publish_registry=${publish_registry}" >> "${GITHUB_OUTPUT}"
 
-  # A mirror that cannot be written would otherwise show up only after the packages are public.
-  # A run that does not publish skips this check, and GitHub then skips every job behind it that
-  # relies on the implicit success(). The jobs behind it that such a run still needs state their own
-  # condition with !cancelled(), and a publishing run gets past it only on success.
+  # A mirror that cannot be written would otherwise show up only after the packages are public, so
+  # every publish job waits for this check. The build jobs do not wait for it.
   check-mirror-access:
     if: needs.resolve.outputs.publish_registry == 'true'
     name: Check write access to the examples repositories
@@ -645,13 +643,13 @@ jobs:
           path: ${{ runner.temp }}/java-win-x64-udp-issuer
           if-no-files-found: error
 
-  release-java:
-    if: >-
-      !cancelled() && needs.build-java-udp-issuer-windows.result == 'success' &&
-      (needs.check-mirror-access.result == 'success' || needs.resolve.outputs.publish_registry != 'true')
-    name: Build and stage Java framework packages
+  # Only builds, in every run; publish-java signs and uploads the repository this job staged.
+  build-java:
+    name: Build Java framework packages
     runs-on: ubuntu-24.04
-    needs: [resolve, check-mirror-access, build-java-udp-issuer-windows]
+    needs: [resolve, build-java-udp-issuer-windows]
+    permissions:
+      contents: read
     env:
       ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/wsl
     steps:
@@ -664,7 +662,7 @@ jobs:
 
       # The framework core JAR carries the Core UDP issuer (native/linux-x64, native/win-x64)
       # so connect token verification works without ZLINK_UDP_NATIVE_DIR. Every Gradle call
-      # below (assemble and both publish paths) reads these properties.
+      # below reads these properties.
       - name: Download the Windows x64 UDP issuer
         uses: actions/download-artifact@v7
         with:
@@ -692,59 +690,13 @@ jobs:
           mkdir -p "${HOME}/.gradle/init.d"
           cp scripts/ci/gradle/ci-mirror.gradle "${HOME}/.gradle/init.d/ci-mirror.gradle"
 
-      # zlink-stream-connector's JavaNodeStreamInteropTest drives the Node
-      # stream-connector (packages/stream-connector/dist) with `node`, so the
-      # Node workspace is built here the same way the Node job builds it.
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-
-      # A framework release usually follows a binding release by minutes; the
-      # registry's metadata appears before its tarball is served (up to ~30 min).
-      - name: Wait for the binding package on npm
-        shell: bash
-        run: |
-          version=$(node -p "require('./framework/languages/node/packages/framework/package.json').dependencies['@zlink-systems/zlink']")
-          url="https://registry.npmjs.org/@zlink-systems/zlink/-/zlink-${version}.tgz"
-          for attempt in $(seq 1 45); do
-            if curl -sfIL -o /dev/null "${url}"; then
-              echo "@zlink-systems/zlink@${version} is available"
-              exit 0
-            fi
-            echo "attempt ${attempt}: ${url} not served yet; waiting 60s"
-            sleep 60
-          done
-          echo "::error::@zlink-systems/zlink@${version} tarball is not available on npm after 45 minutes" >&2
-          exit 1
-
       # Gradle resolves the binding only from the local package repository.
       - name: Materialize the published Java binding
         run: bash scripts/ci/java-published-binding.sh "${ZLINK_LOCAL_PACKAGE_ROOT}/maven"
 
-      # The Node workspace build below generates code from zlink-wire, so fetch it first.
+      # zlink-framework-core generates code from zlink-wire.
       - name: Fetch zlink-wire
         run: bash scripts/wire/fetch-wire.sh
-
-      - name: Build the Node workspace for the Java/Node interop tests
-        shell: bash
-        run: |
-          # The workspace manifest pins http-client to a local tarball. Read the
-          # destination out of that pin instead of repeating it here — the two
-          # drifted apart once already (#187 moved the pin to .artifacts/node-install
-          # and this step kept packing into .artifacts/wsl, which broke the Node and
-          # Java releases at 0.12.0).
-          pin="$(node -p "require('./framework/languages/node/package.json').dependencies['@zlink-systems/http-client']")"
-          case "${pin}" in
-            file:*) ;;
-            *) echo "::error::http-client pin is not a local tarball: ${pin}" >&2; exit 1 ;;
-          esac
-          dest="$(cd framework/languages/node && mkdir -p "$(dirname "${pin#file:}")" \
-            && cd "$(dirname "${pin#file:}")" && pwd -P)"
-          npm pack framework/languages/node/packages/http-client --pack-destination "${dest}"
-          test -f "${dest}/$(basename "${pin#file:}")"
-          cd framework/languages/node
-          npm ci
-          npm run build
 
       # The Java/Kotlin test suites are load-sensitive (turn-ordering and timing
       # assertions) and each run on the shared 4-vCPU runner failed a different
@@ -767,25 +719,9 @@ jobs:
             unzip -l "${jar}" | grep -F 'native/win-x64/zlink_udp_issuer.dll'
           done
 
-      - name: Sign and upload a Maven Central bundle
-        if: needs.resolve.outputs.publish_registry == 'true'
-        env:
-          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
-          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
-          MAVEN_CENTRAL_BUNDLE_DIR: ${{ runner.temp }}/zlink-framework-java-central-staging
-          MAVEN_CENTRAL_BUNDLE_PATH: ${{ github.workspace }}/dist/framework-java/zlink-framework-java-${{ needs.resolve.outputs.java_version }}-central-bundle.zip
-        working-directory: framework/languages/java
-        run: |
-          ./gradlew --no-daemon publishAllPublicationsToCentralStagingRepository -Pzlink.includeSamples=false
-          bash scripts/upload-central-bundle.sh
-
-      # The dry run stages the same publications the registry path stages, unsigned and
-      # without the upload: centralStaging is the local MAVEN_CENTRAL_BUNDLE_DIR
+      # centralStaging is the local MAVEN_CENTRAL_BUNDLE_DIR
       # (framework/languages/java/build.gradle.kts centralBundleDir, repositories block).
-      - name: Build unsigned Maven artifacts for review
-        if: needs.resolve.outputs.publish_registry != 'true'
+      - name: Stage the unsigned Maven publications
         env:
           MAVEN_CENTRAL_BUNDLE_DIR: ${{ github.workspace }}/dist/framework-java/central-staging
         working-directory: framework/languages/java
@@ -794,17 +730,39 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: framework-java-${{ needs.resolve.outputs.java_version }}
-          path: |
-            framework/languages/java/*/build/libs/*.jar
-            dist/framework-java/central-staging/**
-            dist/framework-java/*.zip
+          path: dist/framework-java/central-staging
           if-no-files-found: error
 
+  # No status function in the `if`, as in publish-cpp.
+  publish-java:
+    if: needs.resolve.outputs.publish_registry == 'true'
+    name: Publish Java framework packages
+    runs-on: ubuntu-24.04
+    needs: [resolve, check-mirror-access, build-java]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: framework-java-${{ needs.resolve.outputs.java_version }}
+          path: dist/framework-java/central-staging
+
+      - name: Sign and upload a Maven Central bundle
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
+          MAVEN_CENTRAL_BUNDLE_DIR: ${{ github.workspace }}/dist/framework-java/central-staging
+        run: bash framework/languages/java/scripts/upload-central-bundle.sh
+
   wait-tutorial-java:
-    if: needs.resolve.outputs.publish_registry == 'true' && needs.release-java.result == 'success'
+    if: needs.resolve.outputs.publish_registry == 'true' && needs.publish-java.result == 'success'
     name: Wait for the published Java framework package
     runs-on: ubuntu-24.04
-    needs: [resolve, release-java]
+    needs: [resolve, publish-java]
     steps:
       - name: Wait for the Maven Central index (external propagation, not a publish retry)
         env:
@@ -1164,7 +1122,8 @@ jobs:
       - mirror-node
       - release-unity
       - build-java-udp-issuer-windows
-      - release-java
+      - build-java
+      - publish-java
       - wait-tutorial-java
       - tutorial-java
       - mirror-java
