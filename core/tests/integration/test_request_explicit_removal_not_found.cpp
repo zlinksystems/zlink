@@ -29,7 +29,11 @@ namespace
 {
 typedef std::chrono::steady_clock clock_type;
 const int progress_bound_ms = 200;
-const int request_timeout_ms = 1000;
+// Well above the progress bound, so a completion within that bound can only
+// come from the removal and never from the request deadline.
+const int request_timeout_ms = 500;
+// A late second completion comes at the request deadline: watch past it.
+const int duplicate_observation_ms = request_timeout_ms + 100;
 const int request_count = 3;
 
 enum removal_t { endpoint_removal, rid_removal, target_close };
@@ -182,8 +186,8 @@ void run_case (bool router_, bool tcp_, removal_t removal_)
     // timeout owner may publish a second terminal record for a removed request.
     zlink_poller_event_t event = {};
     zlink_config_result_t error = ZLINK_CONFIG_OK;
-    TEST_ASSERT_EQUAL_INT (
-      0, zlink_poller_wait (poller, &event, 1, request_timeout_ms, &error));
+    TEST_ASSERT_EQUAL_INT (0,
+                           zlink_poller_wait (poller, &event, 1, duplicate_observation_ms, &error));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, error);
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_poller_remove (poller, source));
     TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_poller_destroy (&poller));

@@ -91,7 +91,7 @@ void reconnect_default ()
       ZLINK_EVENT_DISCONNECTED,    ZLINK_EVENT_CONNECTION_READY, ZLINK_EVENT_CONNECT_RETRIED};
     expect_monitor_sequence (&probe, disconnect_events,
                              sizeof (disconnect_events) / sizeof (disconnect_events[0]), 3000);
-    TEST_ASSERT_TRUE (test_monitor_probe_wait_no_additional (&probe, 6, 2000));
+    TEST_ASSERT_TRUE (test_monitor_probe_wait_no_additional (&probe, 6, SETTLE_TIME));
 
     close_test_monitor_probe (&monitor, &probe);
     test_context_socket_close_zero_linger (sub);

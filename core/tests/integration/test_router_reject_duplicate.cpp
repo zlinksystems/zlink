@@ -27,6 +27,11 @@ namespace
 typedef std::chrono::steady_clock clock_type;
 const int wait_ms = 2000;
 const int rejected_request_limit_ms = 100;
+// Well above the rejection limit, so a completion within that limit can only
+// come from the rejection and never from the request deadline.
+const int request_timeout_ms = 500;
+// A late second completion comes at the request deadline: watch past it.
+const int duplicate_observation_ms = request_timeout_ms + 100;
 
 void *new_socket (zlink_socket_type_t type_)
 {
@@ -101,9 +106,9 @@ zlink_completion_id_t submit_request (void *dealer_)
     TEST_ASSERT_EQUAL_INT (0, zlink_msg_init_size (&part, 4));
     memcpy (zlink_msg_data (&part), "ping", 4);
     zlink_completion_id_t id = 0;
-    TEST_ASSERT_EQUAL_INT (
-      ZLINK_SUBMIT_OK,
-      zlink_request (dealer_, NULL, &part, 1, ZLINK_SEND_FLAGS_NONE, 1000, dealer_, &id));
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
+                           zlink_request (dealer_, NULL, &part, 1, ZLINK_SEND_FLAGS_NONE,
+                                          request_timeout_ms, dealer_, &id));
     TEST_ASSERT_EQUAL_INT (0, zlink_msg_close (&part));
     TEST_ASSERT_NOT_EQUAL (0, id);
     return id;
@@ -274,7 +279,7 @@ void run_disconnect_reconnect (bool tcp_)
         expect_completion (dealer, recovered_id, ZLINK_REQUEST_OK, wait_ms);
     }
 
-    expect_no_completion (dealer, 1000);
+    expect_no_completion (dealer, duplicate_observation_ms);
     if (poller)
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_poller_destroy (&poller));
     test_context_socket_close_zero_linger (dealer);
@@ -314,9 +319,11 @@ void run_transient_disconnect (bool tcp_)
     for (int i = 0; i != 2; ++i) {
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init_size (&request, 4));
         memcpy (zlink_msg_data (&request), "ping", 4);
-        const zlink_submit_result_t result = i == 0
-          ? zlink_send (dealer, &request, 1, ZLINK_SEND_FLAGS_DONTWAIT, dealer, &writable_ids[i])
-          : zlink_request (dealer, NULL, &request, 1, ZLINK_SEND_FLAGS_DONTWAIT, 1000, dealer, &writable_ids[i]);
+        const zlink_submit_result_t result =
+          i == 0
+            ? zlink_send (dealer, &request, 1, ZLINK_SEND_FLAGS_DONTWAIT, dealer, &writable_ids[i])
+            : zlink_request (dealer, NULL, &request, 1, ZLINK_SEND_FLAGS_DONTWAIT,
+                             request_timeout_ms, dealer, &writable_ids[i]);
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, result);
         TEST_ASSERT_NOT_EQUAL (0, writable_ids[i]);
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&request));
@@ -384,7 +391,7 @@ void run_transient_disconnect (bool tcp_)
     expect_completion (dealer, recovered, ZLINK_REQUEST_OK, wait_ms);
     // Advance past the original request deadline through the same public
     // poller: neither its timer nor reconnection can complete it twice.
-    expect_no_completion (dealer, 1000);
+    expect_no_completion (dealer, duplicate_observation_ms);
     printf ("transient_request transport=%s completion_ms=%d writable=2 duplicate=0\n",
             tcp_ ? "tcp" : "inproc", elapsed);
     TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_poller_destroy (&poller));
@@ -469,7 +476,7 @@ void test_rejected_pending_request_inproc ()
     const zlink_completion_id_t recovered_id = submit_request (duplicate);
     receive_and_reply (server);
     expect_completion (duplicate, recovered_id, ZLINK_REQUEST_OK, wait_ms);
-    expect_no_completion (duplicate, 1000);
+    expect_no_completion (duplicate, duplicate_observation_ms);
     printf ("rejected_pending transport=inproc completion_ms=%d "
             "old_terminated=1 next_admitted=1 request_ok=1 duplicate=0\n",
             elapsed);

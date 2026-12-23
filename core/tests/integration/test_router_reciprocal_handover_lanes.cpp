@@ -19,8 +19,12 @@ SETUP_TEARDOWN_TESTCONTEXT
 namespace
 {
 const int wait_ms = 5000;
-const uint32_t losing_request_timeout_ms = 2000;
 const int handover_completion_limit_ms = 200;
+// Well above the handover completion limit, so a completion within that limit
+// can only come from the handover and never from the request deadline.
+const int losing_request_timeout_ms = 500;
+// A late second completion comes at the request deadline: watch past it.
+const int duplicate_observation_ms = losing_request_timeout_ms + 100;
 
 typedef std::chrono::steady_clock clock_type;
 
@@ -522,7 +526,7 @@ scenario_result_t run_scenario (bool tcp_, int reconnect_ivl_ms_)
 
     // The original request deadline must not publish a second terminal,
     // including after the retired standby physically detaches.
-    assert_no_completion (router_z, losing_request_timeout_ms);
+    assert_no_completion (router_z, duplicate_observation_ms);
 
     scenario_result_t result;
     result.losing_completion_ms = losing_completion_elapsed_ms;
@@ -891,7 +895,7 @@ void run_same_direction_takeover (bool tcp_)
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
                            reply_request (new_peer, retry, "retry-reply"));
     assert_request_ok (requester, retry_id, "retry-reply");
-    assert_no_completion (requester, losing_request_timeout_ms);
+    assert_no_completion (requester, duplicate_observation_ms);
     printf ("RESULT same_direction transport=%s pending=%zu "
             "handover_completion_ms=%d unaffected=ok retry=ok duplicate=0\n",
             tcp_ ? "tcp" : "inproc", pending_count, elapsed_ms);

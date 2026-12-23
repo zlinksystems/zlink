@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "testutil.hpp"
+#include "testutil_monitoring.hpp"
 #include "testutil_unity.hpp"
 
 #include <cstring>
@@ -308,6 +309,26 @@ void test_repeated_cross_direction_reconnect_uses_current_endpoint ()
     bind_loopback_ipv4 (
       client, client_endpoint, sizeof client_endpoint);
 
+    const int event_timeout = 3000;
+    const zlink_socket_monitor_event_mask_t connection_events =
+      ZLINK_SOCKET_MONITOR_EVENT_CONNECTION_READY | ZLINK_SOCKET_MONITOR_EVENT_DISCONNECTED;
+    //  A ROUTER reports each connection ready once it has adopted that
+    //  connection as the selected route or as the standby. A disconnect also
+    //  reports the remaining ready count, without the edge flag.
+    const auto ready_connections = [] (test_monitor_probe_t *probe_) {
+        int ready = 0;
+        for (int i = 0; i < test_monitor_probe_count (probe_); ++i) {
+            const zlink_monitor_event_t event = test_monitor_probe_record_at (probe_, i);
+            if (event.event == ZLINK_EVENT_CONNECTION_READY
+                && (event.flags & ZLINK_MONITOR_EVENT_FLAG_CONNECTION_READY_EDGE) != 0)
+                ++ready;
+        }
+        return ready;
+    };
+    test_monitor_probe_t client_probe;
+    void *client_monitor = open_test_monitor_probe (client, connection_events, &client_probe);
+    int client_events_seen = 0;
+
     for (int lifecycle = 0; lifecycle < 16; ++lifecycle) {
         char server_endpoint[MAX_SOCKET_STRING];
         void *server = test_context_socket (ZLINK_SOCKET_ROUTER);
@@ -321,6 +342,8 @@ void test_repeated_cross_direction_reconnect_uses_current_endpoint ()
                             &handover, sizeof handover));
         bind_loopback_ipv4 (
           server, server_endpoint, sizeof server_endpoint);
+        test_monitor_probe_t server_probe;
+        void *server_monitor = open_test_monitor_probe (server, connection_events, &server_probe);
 
         //  Both nodes configure a connector. A sorts before Z, so A -> Z is
         //  the selected direction and Z -> A remains the reciprocal standby.
@@ -342,7 +365,12 @@ void test_repeated_cross_direction_reconnect_uses_current_endpoint ()
 
         //  Let the reciprocal connection become the idle standby before the
         //  request that exercises the repeated cross-direction lifecycle.
-        msleep (SETTLE_TIME);
+        //  Each peer adopts it on its own, so wait for both of them.
+        TEST_ASSERT_TRUE (zlink_test_wait_until (event_timeout, [&] {
+            return ready_connections (&server_probe) == 2
+                   && ready_connections (&client_probe) == 2 * (lifecycle + 1);
+        }));
+        close_test_monitor_probe (&server_monitor, &server_probe);
         send_request_to_exercise_completion_path (
           client, server, "A");
 
@@ -352,9 +380,17 @@ void test_repeated_cross_direction_reconnect_uses_current_endpoint ()
         TEST_ASSERT_SUCCESS_ERRNO (
           zlink_disconnect (client, server_endpoint));
         test_context_socket_close_zero_linger (server);
-        msleep (SETTLE_TIME);
+        //  The client meets the next endpoint, so it is the peer that must
+        //  have lost both connections, two transport lanes each.
+        for (int lane = 0; lane < 4; ++lane) {
+            int found = 0;
+            TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (
+              &client_probe, ZLINK_EVENT_DISCONNECTED, client_events_seen, event_timeout, &found));
+            client_events_seen = found + 1;
+        }
     }
 
+    close_test_monitor_probe (&client_monitor, &client_probe);
     test_context_socket_close_zero_linger (client);
 }
 

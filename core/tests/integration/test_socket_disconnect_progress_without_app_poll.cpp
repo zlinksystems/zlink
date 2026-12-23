@@ -70,7 +70,7 @@ bool cleanup_test_resources ()
 }
 
 const int sample_count = 20;
-const int reconnect_ivl_ms = 50;
+const int reconnect_ivl_ms = 10;
 const int disconnect_limit_ms = 200;
 const int reconnect_limit_ms = reconnect_ivl_ms + 200;
 const int event_timeout_ms = 3000;
