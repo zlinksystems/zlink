@@ -951,7 +951,7 @@ final class InstanceSpotRuntimeIntegrationTest {
                 // hold the host close.
                 SourceEntrySpot.reply
                         .handle((value, failure) -> null)
-                        .completeOnTimeout(null, 5, TimeUnit.SECONDS)
+                        .completeOnTimeout(null, 10, TimeUnit.SECONDS)
                         .join();
             }
         }

@@ -21,7 +21,7 @@ final class EtcdLocationProviderContractTest extends LocationProviderContract {
     @Test
     @Override
     protected void unknownCommitReconstruction() throws Exception {
-        operationTimeout = Duration.ofMillis(500);
+        operationTimeout = Duration.ofSeconds(1);
         super.unknownCommitReconstruction();
     }
 

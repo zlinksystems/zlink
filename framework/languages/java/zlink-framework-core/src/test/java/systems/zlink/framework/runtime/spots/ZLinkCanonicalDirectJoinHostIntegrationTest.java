@@ -490,10 +490,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         var relocationStore = new InMemoryRelocationStore();
         var missingAuthority = new MissingAuthorityReadGate();
         var missingDeadline =
-                scenario == Scenario.TARGET_AUTHORITY_MISSING
-                                && (notice == null || notice.controlsDeadline())
-                        ? new MissingDeadline()
-                        : null;
+                notice != null && notice.controlsDeadline() ? new MissingDeadline() : null;
         Duration sourceRetention =
                 switch (scenario) {
                     case NORMAL -> Duration.ofMillis(100);
