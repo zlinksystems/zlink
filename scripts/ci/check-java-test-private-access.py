@@ -19,7 +19,8 @@ COMMENT_OR_LITERAL = (
     r'//[^\n]*|/\*[\s\S]*?\*/|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"'
     r"|'(?:\\.|[^'\\])*'"
 )
-MASKED = re.compile(COMMENT_OR_LITERAL)
+# A quote without its pair is hidden too.
+MASKED = re.compile(COMMENT_OR_LITERAL + r"""|["']""")
 NOT_NEWLINE = re.compile(r"[^\n]")
 LEXEMES = re.compile(COMMENT_OR_LITERAL + r"|[A-Za-z_$][\w$]*|\d+|[^\s]")
 ACCESS = re.compile(r"\b(setAccessible|trySetAccessible)\s*\(")
