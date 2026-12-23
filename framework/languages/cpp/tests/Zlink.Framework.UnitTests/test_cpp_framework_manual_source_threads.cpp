@@ -9,6 +9,9 @@
 namespace fw = zlink::framework;
 using owner_t = fw::runtime::client_server::raw_client_server_server_t;
 using options_t = fw::runtime::client_server::raw_client_server_server_options_t;
+
+namespace
+{
 std::size_t threads ()
 {
     std::size_t count = 0;
@@ -29,7 +32,9 @@ auto make_owner (options_t options,
     else
         return std::make_unique<Owner> (std::move (options), std::move (context));
 }
-int main ()
+} // namespace
+
+int main (int, char **)
 try {
     fw::runtime::offload_executor_t infrastructure (1, "thread-probe-infrastructure");
     // Keep the test's receive worker in the baseline. A joined thread can
@@ -162,6 +167,7 @@ try {
     }
     owner.reset ();
     std::cout << "nested state lane/descriptor/tick/close completed; added threads=0\n";
+    return 0;
 }
 catch (const std::exception &error) {
     std::cerr << "manual source thread test threw: " << error.what () << '\n';

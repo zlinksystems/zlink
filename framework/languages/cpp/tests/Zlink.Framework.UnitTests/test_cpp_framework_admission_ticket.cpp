@@ -62,7 +62,7 @@ static void run (const json &vectors)
     }
 }
 
-int main ()
+int main (int, char **)
 {
     try {
         const auto fixture = nlohmann::json::parse (std::ifstream (
@@ -73,4 +73,5 @@ int main ()
         std::cerr << "FAIL " << error.what () << '\n';
         return 1;
     }
+    return 0;
 }

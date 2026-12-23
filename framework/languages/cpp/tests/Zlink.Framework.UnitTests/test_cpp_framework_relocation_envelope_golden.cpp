@@ -57,7 +57,7 @@ void require (bool condition, const char *message)
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     std::ifstream input (zlink::framework::test::wire_golden ("relocation-envelope-v2.json"));
     require (input.good (), "golden fixture must open");

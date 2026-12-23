@@ -70,7 +70,7 @@ int reply_submission_precedes_close ()
 
 } // namespace
 
-int main ()
+int main (int, char **)
 {
     completion_owner_t completion_owner;
     runtime::install_host_context_hooks ();

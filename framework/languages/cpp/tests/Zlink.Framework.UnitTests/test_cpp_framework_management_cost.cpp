@@ -102,7 +102,7 @@ void verify_published_deadline ()
 }
 }
 
-int main ()
+int main (int, char **)
 {
     zlink::framework::completion_owner_t owner;
     try {

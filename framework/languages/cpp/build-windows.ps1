@@ -145,8 +145,8 @@ $ConfigureArguments = @(
     "-DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=$InstallEnabled"
 ) + $ImportedConfigurationMaps
 if ($IncludeTests) {
-    # Without /DEBUG the linker folds equal functions and drops unused ones by default. For each of
-    # the 200 test programs, which nobody ships, that took half of the link.
+    # Without /DEBUG the linker folds equal functions and drops unused ones by default. Nobody ships
+    # the test programs, and that took half of every link.
     $ConfigureArguments += "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /OPT:NOREF /OPT:NOICF"
 }
 Invoke-ZlinkCMake -FailureMessage "C++ Framework configure failed" -Arguments $ConfigureArguments

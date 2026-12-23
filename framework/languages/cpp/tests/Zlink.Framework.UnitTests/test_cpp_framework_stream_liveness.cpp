@@ -9,7 +9,7 @@
 #include <thread>
 using namespace std::chrono_literals;
 using zlink::framework::runtime::session_liveness_t;
-int main ()
+int main (int, char **)
 {
     int disconnect_attempts = 0;
     zlink::framework::runtime::disconnect_rid_if_present ([&] {
@@ -247,4 +247,5 @@ int main ()
         return 1;
     std::cout << "PASS owner submission, monotonic handler-entry and force/stop wake\n";
     std::cout << "PASS periodic ping and unchanged idle precedence\n";
+    return 0;
 }
