@@ -24,6 +24,7 @@ import {
 } from '../../contracts/Configuration/RuntimeEndpointConnections';
 import type {
   ZLinkBackendContext,
+  ZLinkBackendConnectionAttempt,
   ZLinkBackendDealerSocket,
   ZLinkBackendPublisherSocket,
   ZLinkBackendReadablePoller,
@@ -1004,11 +1005,16 @@ export class ZLinkChannelSocketRegistry {
       if (clientChannel === undefined) return [];
       // The rows are read first: an event that Core queued before it connected again is then
       // applied before its row is judged, and cannot leave the old RID on the new connection.
+      // An applied event notifies observers, who read newer rows here and clear Core's change
+      // signal. The rows are therefore read again, so an older result never follows theirs.
+      let attempts: readonly ZLinkBackendConnectionAttempt[];
+      do {
+        attempts = clientChannel.dealer.connectionAttemptsSnapshot();
+      } while (drainMonitor(clientChannel.monitor) > 0);
       const attemptStates = new Map<string, number>();
-      for (const attempt of clientChannel.dealer.connectionAttemptsSnapshot()) {
+      for (const attempt of attempts) {
         attemptStates.set(normalizeEndpoint(attempt.endpoint), attempt.state);
       }
-      drainMonitor(clientChannel.monitor);
       const byRid = new Map<string, ClientServerTargetProjection>();
       const endpoints = new Set<string>([
         ...clientChannel.connectedEndpoints,
@@ -1834,8 +1840,8 @@ function isClientChannelClosing(clientChannel: ClientServerClientChannel): boole
   return clientChannel.closing;
 }
 
-function drainMonitor(monitor: ZLinkBackendSocketMonitor | undefined): void {
-  (monitor as { readonly drain?: () => number } | undefined)?.drain?.();
+function drainMonitor(monitor: ZLinkBackendSocketMonitor | undefined): number {
+  return (monitor as { readonly drain?: () => number } | undefined)?.drain?.() ?? 0;
 }
 
 const CLIENT_SERVER_TCP_KEEPALIVE = 1;

@@ -810,7 +810,8 @@ test('switching same-process Server local endpoint to manual disconnects old bef
 /**
  * ClientServer client over a fake DEALER. `attempts` holds Core's one row per connect registration,
  * which connect adds and disconnect removes. `events` holds monitor events not drained yet.
- * `hooks.beforeSnapshot` runs when the runtime reads the rows.
+ * `hooks.beforeSnapshot` runs when the runtime reads the rows and `hooks.beforeDrain` when it drains
+ * the events. `signalRowChange` is Core's POLLCONNECT, which a changed row raises.
  */
 function startFakeCoreClient(endpoint) {
   const registration = framework.createFrameworkRegistration({
@@ -818,7 +819,8 @@ function startFakeCoreClient(endpoint) {
   });
   const attempts = new Map();
   const events = [];
-  const hooks = { beforeSnapshot() {} };
+  const hooks = { beforeSnapshot() {}, beforeDrain() {} };
+  let eventLoopHandler;
   let emitMonitor;
   const sockets = new ZLinkChannelSocketRegistry(
     registration,
@@ -827,6 +829,9 @@ function startFakeCoreClient(endpoint) {
         nativeInstance: {},
         setChannelName() {},
         setRoutingId() {},
+        setEventLoopHandler(handler) {
+          eventLoopHandler = handler;
+        },
         connect: (address) => attempts.set(address, ConnectionAttemptState.Connecting),
         disconnect: (address) => attempts.delete(address),
         connectionAttemptsSnapshot: () => {
@@ -842,8 +847,10 @@ function startFakeCoreClient(endpoint) {
         nativeInstance: {},
         async dispose() {},
         drain() {
-          for (const event of events.splice(0)) emitMonitor(event);
-          return 0;
+          hooks.beforeDrain();
+          const drained = events.splice(0);
+          for (const event of drained) emitMonitor(event);
+          return drained.length;
         },
         onEvent(handler) {
           emitMonitor = handler;
@@ -859,7 +866,20 @@ function startFakeCoreClient(endpoint) {
     events,
     hooks,
     connections,
+    signalRowChange: () => eventLoopHandler(false, true),
     targets: () => sockets.clientServerActiveTargets('orders'),
+    projection: () =>
+      new framework.ZLinkClientServerRuntimeProjection(() => ({
+        clientServerTopology: (name) => ({
+          localRole: 'client',
+          descriptors: sockets.clientServerActiveTargets(name)
+        }),
+        observeClientServerTopology(name, changed) {
+          const source = sockets.clientServerMonitoringSource(name);
+          source.onChange(changed);
+          return () => void source.dispose();
+        }
+      })),
     dispose: () => sockets.dispose()
   };
 }
@@ -972,6 +992,72 @@ test('a Server restarted while its row is read is not Ready under the RID of the
       { serverRoutingId: 'srv-old', weight: 100, state: 'preparing' }
     ]);
   } finally {
+    await client.dispose();
+  }
+});
+
+test('an observer gets Ready when the row connects after the ConnectionReady event', async () => {
+  const { ConnectionReady } = ZLinkSocketNativeEventType;
+  const endpoint = 'tcp://10.0.0.1:9981';
+  const client = startFakeCoreClient(endpoint);
+  const projection = client.projection();
+  const statuses = projection.observe('orders')[Symbol.asyncIterator]();
+  try {
+    assert.equal((await statuses.next()).value.status.readyTargetCount, 0);
+
+    // Core may queue the event before it marks the row. The event alone is not Ready.
+    client.events.push(monitorEvent(ConnectionReady, endpoint, 'srv-late-row', 1n));
+    client.signalRowChange();
+    const early = (await statuses.next()).value.status;
+    assert.equal(early.targets[0].state, framework.ZLinkPeerState.Connecting);
+    assert.equal(early.readyTargetCount, 0);
+
+    // No event follows. Core signals the row change itself.
+    client.attempts.set(endpoint, ConnectionAttemptState.Connected);
+    client.signalRowChange();
+    const next = await Promise.race([
+      statuses.next(),
+      new Promise((resolve) => setImmediate(resolve))
+    ]);
+    assert.ok(next, 'the row change alone must reach the observer');
+    const ready = next.value.status;
+    assert.equal(ready.readyTargetCount, 1);
+
+    // A signal without a change publishes nothing.
+    client.signalRowChange();
+    assert.equal(projection.snapshot('orders').sequence, ready.sequence);
+  } finally {
+    await statuses.return();
+    projection.stopObservers();
+    await client.dispose();
+  }
+});
+
+test('a status read that drains ConnectionReady does not replace the Ready its observers got', async () => {
+  const { ConnectionReady } = ZLinkSocketNativeEventType;
+  const endpoint = 'tcp://10.0.0.1:9982';
+  const client = startFakeCoreClient(endpoint);
+  const projection = client.projection();
+  const statuses = projection.observe('orders')[Symbol.asyncIterator]();
+  try {
+    const initial = (await statuses.next()).value.status;
+    assert.equal(initial.readyTargetCount, 0);
+
+    // Core connects after the read took the rows and before it drains the events.
+    client.hooks.beforeDrain = () => {
+      client.hooks.beforeDrain = () => {};
+      client.attempts.set(endpoint, ConnectionAttemptState.Connected);
+      client.events.push(monitorEvent(ConnectionReady, endpoint, 'srv-mid-read', 1n));
+    };
+    const read = projection.snapshot('orders');
+    assert.equal(read.readyTargetCount, 1, 'the rows taken before the event must not win');
+    const observed = (await statuses.next()).value.status;
+    assert.equal(observed.readyTargetCount, 1);
+    assert.equal(observed.sequence, initial.sequence + 1n);
+    assert.equal(read.sequence, observed.sequence, 'no later status may follow Ready');
+  } finally {
+    await statuses.return();
+    projection.stopObservers();
     await client.dispose();
   }
 });
