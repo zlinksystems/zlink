@@ -557,9 +557,8 @@ target_link_libraries(zlink_framework PRIVATE yyjson::yyjson)
 target_compile_definitions(zlink_framework
   PRIVATE ZLINK_JSON_PROFILE_ENGINE_NS=framework_engine
   INTERFACE ZLINK_JSON_PROFILE_ENGINE_FRAMEWORK)
-target_link_libraries(zlink_framework
-  PRIVATE protobuf::libprotobuf
-  INTERFACE $<BUILD_INTERFACE:protobuf::libprotobuf>)
+# The installed package exports Protobuf too (common/spec/server/languages/cpp/interfaces/01-common-runtime).
+target_link_libraries(zlink_framework PUBLIC protobuf::libprotobuf)
 # Applications own the SDK, reader and exporter for the supplied Metrics API provider.
 target_link_libraries(zlink_framework PUBLIC opentelemetry-cpp::api)
 if(WIN32)
