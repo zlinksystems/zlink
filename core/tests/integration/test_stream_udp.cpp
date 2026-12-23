@@ -508,23 +508,29 @@ void test_auth_rejection_events_are_bounded ()
         TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_update_now (clients.back ().get ()));
     }
 
+    // One listener thread handles datagrams in arrival order and emits every
+    // rejection before it can admit a client that asked later.
+    auto accepted = connect (13, fixture.token (13, current_key));
     size_t auth_events = 0;
-    const auto drain_until = clock_type::now () + std::chrono::milliseconds (200);
-    fixture.while_until (nullptr, [&] {
+    fixture.while_until (accepted.get (), [&] {
         zlink_monitor_event_t event = {};
         while (zlink_socket_monitor_recv (fixture.monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT)
                == ZLINK_RECV_OK) {
+            if (event.event == ZLINK_EVENT_CONNECTION_READY && event.value > 0)
+                return true;
+            if (event.event == ZLINK_EVENT_ACCEPTED)
+                continue;
             TEST_ASSERT_EQUAL_UINT (ZLINK_EVENT_HANDSHAKE_FAILED_AUTH, event.event);
             TEST_ASSERT_EQUAL_UINT (0, event.routing_id.size);
             ++auth_events;
         }
-        return clock_type::now () >= drain_until;
+        return false;
     });
     TEST_ASSERT_EQUAL_UINT (8, auth_events);
 
     // A later window can emit a new rejection.
-    std::this_thread::sleep_until (drain_until + std::chrono::seconds (1));
-    auto client = connect (13, fixture.token (13, wrong_key));
+    std::this_thread::sleep_for (std::chrono::seconds (1));
+    auto client = connect (14, fixture.token (14, wrong_key));
     fixture.event (client.get (), ZLINK_EVENT_HANDSHAKE_FAILED_AUTH);
 }
 

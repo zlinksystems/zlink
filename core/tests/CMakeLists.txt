@@ -4,6 +4,11 @@ cmake_minimum_required(VERSION 3.10)
 # On Windows: solution file will be called tests.sln
 project(tests)
 
+# A Core source change relinks libzlink but not the tests that load it. A
+# symbol lost from the library then shows when a test runs; a build from
+# scratch, as in CI, still finds it at link time.
+set(CMAKE_LINK_DEPENDS_NO_SHARED ON)
+
 # Integration targets see the same Core headers and declarations as consumers.
 # Only the unittest directory inherits the private implementation include roots.
 get_directory_property(CORE_TEST_INTERNAL_INCLUDE_DIRS INCLUDE_DIRECTORIES)
@@ -1334,26 +1339,8 @@ set(SERIAL_TESTS
     test_endpoint_release # each unbind < 50 ms
     test_monitor_enhanced # one TCP receive within RCVTIMEO 200 ms
     test_monitor_perf_contract # each of 16 TCP receives within RCVTIMEO 200 ms
-    test_multi_stream_server_reassembly # one echo within SO_RCVTIMEO 200 ms
-    test_reconnect_options # DONTWAIT < 100 ms, SNDTIMEO 40 ms ends < 200 ms
-    test_request_explicit_removal_not_found # three completions <= 200 ms
-    test_router_reciprocal_handover_lanes # handover completion < 200 ms
     test_router_reject_disconnected_without_app_recv # disconnect <= 200 ms
-    test_router_reject_duplicate # rejected request completes <= 100 ms
-    test_socket_disconnect_progress_without_app_poll # disconnect p95 <= 200 ms
-    test_stream_socket # one TCP receive within RCVTIMEO 200 ms
-    test_stream_socket_recv_multiclient_ready_regression # the same receive
     test_xpub_nodrop) # each blocking publish within SNDTIMEO 200 ms
-if(TARGET test_stream_udp)
-  list(APPEND SERIAL_TESTS test_stream_udp) # exactly 8 events within 200 ms
-endif()
-# RUN_SERIAL, port reuse: the test closes its listener, sleeps 300 to 600 ms and
-# binds the same port again. The OS may give that port to any other test
-# meanwhile. Temporary: the tests should hold the port instead (#56).
-list(APPEND SERIAL_TESTS
-     test_connect_rid_alias_binding
-     test_phase3_completion_contract
-     test_router_handover)
 set_tests_properties(${SERIAL_TESTS} PROPERTIES RUN_SERIAL TRUE)
 
 # PROCESSORS: threads that stay busy for seconds. ctest leaves them that many
