@@ -4,3 +4,20 @@
 *.props
 *.targets
 *.slnx
+*.config
+
+# The same names as source_excludes in scripts/format/format.sh.
+generated/
+obj/
+bin/
+build*/
+dist/
+node_modules/
+.gradle/
+*.g.cs
+*.generated.*
+*_generated.*
+*.pb.*
+*_pb.*
+*.msgpack.*
+*_msgpack.*
