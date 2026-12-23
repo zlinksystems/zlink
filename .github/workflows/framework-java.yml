@@ -291,8 +291,6 @@ jobs:
           ZLINK_POSTGRESQL_FAILOVER_TEST: ${{ startsWith(matrix.target.name, 'linux-') && '1' || '0' }}
         run: bash ../../../scripts/ci/framework-java-test.sh "${{ matrix.target.name }}" "${{ matrix.group }}"
 
-      # The groups of a platform share the key; the group with most modules saves it, also when a
-      # test failed, but not when a task did not run: its downloads would be missing.
       # Another machine compiles the samples. Without this the cache lacks their compiled build scripts
       # and dependencies, and that machine takes a minute more on Windows in every run.
       - name: Add what the samples build needs to the Gradle cache
@@ -304,6 +302,8 @@ jobs:
           ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
         run: bash ../../../scripts/ci/framework-java-samples.sh
 
+      # The groups of a platform share the key; the group with most modules saves it, also when a
+      # test failed, but not when a task did not run: its downloads would be missing.
       - name: Save the Gradle cache
         if: ${{ !inputs.skip_tests && !cancelled() && steps.plan.outputs.save-cache == 'true' && steps.tests.outputs.ran-all == 'true' }}
         uses: ./.github/actions/main-cache/save
