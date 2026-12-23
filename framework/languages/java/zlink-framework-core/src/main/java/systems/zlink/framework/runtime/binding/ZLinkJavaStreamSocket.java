@@ -4,7 +4,6 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ConnectResult;
 import systems.zlink.contracts.errors.ZlinkConnectException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
-import systems.zlink.contracts.eventing.MonitorEventFlags;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.StreamPacket;
@@ -551,8 +550,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                 event = eventMonitor.recvDontWait();
                 if (event == null) continue;
                 eventType = MonitorEventType.valueOf(event.event());
-                if (eventType == MonitorEventType.CONNECTION_READY
-                        && (event.flags() & MonitorEventFlags.CONNECTION_READY_EDGE.mask()) == 0) {
+                if (eventType == MonitorEventType.CONNECTION_READY && !event.isReadyEdge()) {
                     continue;
                 }
             } catch (RuntimeException failure) {

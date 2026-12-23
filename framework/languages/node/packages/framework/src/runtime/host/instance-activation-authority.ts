@@ -39,6 +39,7 @@ import type {
 } from '../foundation/service-stateful-wire-codec';
 import { routingIdsEqual } from '../routing-id';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
+import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
 import { putNewRelocationBlob, relocationBlobReference } from '../locations/relocation-blob';
 
 import {
@@ -67,8 +68,10 @@ export interface ZLinkInstanceActivationAuthorityOptions {
   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
   readonly onReady?: (
     target: ServiceInstanceActivationTarget,
-    route: ServiceInstanceRouteFence
+    route: ServiceInstanceRouteFence,
+    authority: ZLinkAuthoritySnapshot
   ) => void;
+  readonly writeAuthority?: ZLinkLocationLifecycle['writeAuthority'];
 }
 
 export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceActivationAuthority {
@@ -392,7 +395,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     if (result.kind === 'committed' || result.kind === 'alreadyCommitted') {
       this.pending.delete(reservation.token);
       const route = routeFromSnapshot(result.ready);
-      this.options.onReady?.(target, route);
+      this.options.onReady?.(target, route, result.ready);
       return { kind: 'committed', route };
     }
     const current = await this.options.store.readAuthority(authorityKey(target.targetSpotId));
@@ -434,28 +437,24 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     if (recovery === undefined) return routeFromSnapshot(current, decoded.spotId);
     let completed = current;
     if (recovery.replayCursor < recovery.inboxSequence) {
-      const cursorStored = await this.options.store.compareExchangeAuthority(
-        key,
-        current.storeVersion,
-        {
-          kind: 'put',
-          generationTransition: 'preserve',
-          payload: encodeServiceInstanceAuthorityPayload({
-            state: 'ready',
-            stableType: decoded.stableType,
-            spotId: decoded.spotId,
-            ownerId: decoded.ownerId,
-            ownerLeaseGeneration: decoded.ownerLeaseGeneration,
-            ownerMeshName: decoded.ownerMeshName,
-            ownerNodeRid: decoded.ownerNodeRid,
-            ownerNodeGeneration: decoded.ownerNodeGeneration,
-            activationRecovery: {
-              ...recovery,
-              replayCursor: recovery.inboxSequence
-            }
-          })
-        }
-      );
+      const cursorStored = await this.writeOwnedAuthority(key, current.storeVersion, {
+        kind: 'put',
+        generationTransition: 'preserve',
+        payload: encodeServiceInstanceAuthorityPayload({
+          state: 'ready',
+          stableType: decoded.stableType,
+          spotId: decoded.spotId,
+          ownerId: decoded.ownerId,
+          ownerLeaseGeneration: decoded.ownerLeaseGeneration,
+          ownerMeshName: decoded.ownerMeshName,
+          ownerNodeRid: decoded.ownerNodeRid,
+          ownerNodeGeneration: decoded.ownerNodeGeneration,
+          activationRecovery: {
+            ...recovery,
+            replayCursor: recovery.inboxSequence
+          }
+        })
+      });
       if (cursorStored.kind !== 'stored') {
         throw new Error(
           `Instance activation terminal completion record failed: ${cursorStored.kind}.`
@@ -473,7 +472,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     ) {
       throw new Error('Instance activation terminal completion was not durably recorded.');
     }
-    const stored = await this.options.store.compareExchangeAuthority(key, completed.storeVersion, {
+    const stored = await this.writeOwnedAuthority(key, completed.storeVersion, {
       kind: 'put',
       generationTransition: 'preserve',
       payload: encodeServiceInstanceAuthorityPayload({
@@ -491,8 +490,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       throw new Error(`Instance activation inbox release failed: ${stored.kind}.`);
     }
     await this.deleteOrphan(relocationBlobReference(recovery.reference));
-    const { kind: _, ...snapshot } = stored;
-    return routeFromSnapshot({ kind: 'snapshot', ...snapshot });
+    return routeFromSnapshot({ ...stored, kind: 'snapshot' });
   }
 
   async abort(
@@ -518,6 +516,15 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     } else {
       throw new Error(`Instance activation abort failed: ${result.kind}.`);
     }
+  }
+
+  private writeOwnedAuthority(
+    ...write: Parameters<ZLinkAuthorityStore['compareExchangeAuthority']>
+  ): ReturnType<ZLinkAuthorityStore['compareExchangeAuthority']> {
+    return (
+      this.options.writeAuthority?.(...write) ??
+      this.options.store.compareExchangeAuthority(...write)
+    );
   }
 
   private requireOwner(): ZLinkLocationOwnerToken {

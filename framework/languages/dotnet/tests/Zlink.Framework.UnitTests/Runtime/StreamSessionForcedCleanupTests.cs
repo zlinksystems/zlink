@@ -2190,6 +2190,14 @@ public sealed partial class StreamSessionForcedCleanupTests
             .BuildServiceProvider();
         runtime = CreateRuntime(provider, registration);
         var socket = new TestStreamSocket { BlockSendAsync = state == "closing" };
+        var packetRoundCompleted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        socket.PollWaitStarted = () =>
+        {
+            if (socket.DequeuedPacketCount == 1)
+                packetRoundCompleted.TrySetResult();
+        };
         var routingId = RoutingId.From("state-control");
         var decoded = new ZlinkStreamHeader(
             ZlinkStreamMessageKind.Control,
@@ -2233,9 +2241,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                     ZLinkStreamProtocolDefaults.EncodeHeader(decoded).Span,
                     []
                 );
-                await WaitUntilAsync(() =>
-                    socket.DequeuedPacketCount == 1 && jobs.GetStatus().ReservedSupplyPermits == 0
-                );
+                await packetRoundCompleted.Task.WaitAsync(TimeSpan.FromSeconds(2));
                 Assert.Equal(0, node.SessionCount);
             }
             else
@@ -2291,7 +2297,6 @@ public sealed partial class StreamSessionForcedCleanupTests
                             )
                 );
             }
-            Assert.Equal(0UL, jobs.GetStatus().ReservedSupplyPermits);
             Assert.DoesNotContain("connected", lifetime.Events(routingId));
         }
         finally
@@ -2304,6 +2309,8 @@ public sealed partial class StreamSessionForcedCleanupTests
             await node.DisposeAsync();
             await runner.StopAsync();
         }
+        // The receive loop reserves a permit before each pull, so count leaks after it ends.
+        Assert.Equal(0UL, jobs.GetStatus().ReservedSupplyPermits);
     }
 
     [Theory]

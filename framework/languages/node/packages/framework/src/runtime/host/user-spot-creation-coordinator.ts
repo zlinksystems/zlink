@@ -42,6 +42,7 @@ import {
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import type { ZLinkUserSpotClosingAuthority } from '../locations/spot-location-claims';
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
+import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
 import type {
   ZLinkAuthoritySnapshot,
   ZLinkCreationOperationIdentity,
@@ -97,6 +98,7 @@ export interface ZLinkUserSpotCreationCoordinatorOptions {
   ) => void;
   /** Removes the committed Ready fence after the authority is deleted. */
   readonly forgetReadyRoute?: (meshName: string, route: ServiceDirectSpotRouteFence) => void;
+  readonly writeAuthority?: ZLinkLocationLifecycle['writeAuthority'];
   readonly joinPendingClose?: (
     record: ServiceUserSpotCloseRecord,
     signal?: AbortSignal
@@ -154,7 +156,7 @@ export class ZLinkUserSpotCreationCoordinator {
     discard?: (signal?: AbortSignal) => Promise<void>
   ): Promise<ZLinkUserSpotCreationResult> {
     const deadlineUnixMs = Date.now() + request.timeoutMs;
-    const remainingMs = Math.max(0, deadlineUnixMs - Date.now());
+    const remainingMs = Math.max(0, request.timeoutMs);
     request.signal?.throwIfAborted();
     const deadline = createObjectOperationDeadline(
       remainingMs,
@@ -787,13 +789,9 @@ export class ZLinkUserSpotCreationCoordinator {
       closingStoreVersion: closing.storeVersion.value,
       release: async () => {
         this.forgetReadyRoute(spotId as RoutingId, current);
-        const deleted = await this.options.store.compareExchangeAuthority(
-          key,
-          closing.storeVersion,
-          {
-            kind: 'delete'
-          }
-        );
+        const deleted = await this.writeOwnedAuthority(key, closing.storeVersion, {
+          kind: 'delete'
+        });
         if (deleted.kind !== 'deleted') {
           throw createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.SpotMoving,
@@ -814,6 +812,15 @@ export class ZLinkUserSpotCreationCoordinator {
     );
   }
 
+  private writeOwnedAuthority(
+    ...write: Parameters<ZLinkAuthorityStore['compareExchangeAuthority']>
+  ): ReturnType<ZLinkAuthorityStore['compareExchangeAuthority']> {
+    return (
+      this.options.writeAuthority?.(...write) ??
+      this.options.store.compareExchangeAuthority(...write)
+    );
+  }
+
   private async beginClosing(
     key: ReturnType<typeof encodeAuthorityKey>,
     current: ZLinkAuthoritySnapshot,
@@ -831,19 +838,13 @@ export class ZLinkUserSpotCreationCoordinator {
         true
       );
     }
-    const closing = await this.options.store.compareExchangeAuthority(
-      key,
-      current.storeVersion,
-      {
-        kind: 'put',
-        payload: userSpotAuthorityPayload(current, spotId, 'closing'),
-        generationTransition: 'preserve'
-      },
-      undefined
-    );
+    const closing = await this.writeOwnedAuthority(key, current.storeVersion, {
+      kind: 'put',
+      payload: userSpotAuthorityPayload(current, spotId, 'closing'),
+      generationTransition: 'preserve'
+    });
     if (closing.kind === 'stored') {
-      const { kind: _kind, ...snapshot } = closing;
-      return { kind: 'snapshot', ...snapshot };
+      return { ...closing, kind: 'snapshot' };
     }
     throw createInternalFrameworkException(
       ZLinkFrameworkInternalErrorKind.SpotMoving,

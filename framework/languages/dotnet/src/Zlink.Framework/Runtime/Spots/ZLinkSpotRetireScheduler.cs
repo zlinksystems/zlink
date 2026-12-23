@@ -883,11 +883,14 @@ internal sealed class ZLinkSpotRetireScheduler(
                         token
                     )
                     .ConfigureAwait(false);
-                return result is ZLinkAuthorityCompareExchangeResult.Stored stored
-                    ? stored.Snapshot
-                    : throw new ZLinkRelocationDataLostException(
+                if (result is not ZLinkAuthorityCompareExchangeResult.Stored stored)
+                    throw new ZLinkRelocationDataLostException(
                         "SPOT source authority changed during relocation progress."
                     );
+                await runtime
+                    .RecordAuthorityWriteAsync(spotKey, stored.Snapshot)
+                    .ConfigureAwait(false);
+                return stored.Snapshot;
             }
 
             async ValueTask CompleteCommittedAsync(CancellationToken completionToken)

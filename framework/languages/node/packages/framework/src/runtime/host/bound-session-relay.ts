@@ -24,7 +24,7 @@ export interface ZLinkBoundSessionRelayOptions {
   readonly diagnosticLease?: ZLinkRemoteBoundSessionRelayOptions['diagnosticLease'];
   readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
-  readonly requestTimeoutMs?: number;
+  readonly requestTimeoutMs: number;
   readonly sessionRelocationSealTimeoutMs: number;
   readonly routeTransport: ZLinkActorRoutedJoinTransport;
   readonly streamBindingRuntime: () => ZLinkBoundSessionResponsePort &
@@ -61,7 +61,6 @@ export class ZLinkBoundSessionRelay {
     this.boundSessions = new ZLinkRemoteBoundSessionRelay({
       diagnosticLease: options.diagnosticLease,
       currentOwner: options.currentOwner,
-      requestTimeoutMs: options.requestTimeoutMs,
       sessionRelocationSealTimeoutMs: options.sessionRelocationSealTimeoutMs,
       routeTransport: options.routeTransport,
       streamBindingRuntime: options.streamBindingRuntime,
