@@ -33,6 +33,21 @@ on:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # The npm packages of a Node release, in publishing order: a package follows what it depends on.
+  # Each name is also its folder in framework/languages/node/packages. release-check.sh reads both
+  # lists and fails for a folder that is in neither, so a new package cannot be forgotten.
+  NODE_PACKAGES: >-
+    stream-wire
+    stream-connector
+    framework
+    framework-codec-protobuf
+    framework-codec-msgpack
+    framework-locations-redis
+    framework-locations-etcd
+    http-client
+    nestjs
+  # Built and tested, but not published.
+  NODE_PACKAGES_UNPUBLISHED: framework-locations-postgresql
 
 jobs:
   resolve:
@@ -123,10 +138,37 @@ jobs:
           fi
           echo "publish_registry=${publish_registry}" >> "${GITHUB_OUTPUT}"
 
-  # A mirror that cannot be written would otherwise show up only after the packages are public.
-  # A run that does not publish skips this check, and GitHub then skips every job behind it that
-  # relies on the implicit success(). The jobs behind it that such a run still needs state their own
-  # condition with !cancelled(), and a publishing run gets past it only on success.
+      # npm's Trusted Publishing publishes only to a package that already exists. Without this check a
+      # release stops at the missing one, with the packages before it already public.
+      - name: Check that npm has every Node package
+        if: >-
+          steps.version.outputs.publish_registry == 'true' &&
+          (steps.version.outputs.target == 'node' || steps.version.outputs.target == 'all')
+        shell: bash
+        run: |
+          missing=()
+          unknown=()
+          for package_dir in ${NODE_PACKAGES}; do
+            name="@zlink-systems/${package_dir}"
+            # Without --fail a 404 is an answer, so curl retries only what can pass: a 5xx or no answer.
+            status="$(curl -sSIL --retry 3 --retry-all-errors --connect-timeout 20 --max-time 60 \
+              -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/${name}")" || true
+            case "${status}" in
+              200) ;;
+              404) missing+=("${name}") ;;
+              *) unknown+=("${name} (HTTP ${status})") ;;
+            esac
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::npm does not have: ${missing[*]}. Publish a first version of each by hand, add this workflow as its trusted publisher on npmjs.com, and run the release again." >&2
+          fi
+          if [ "${#unknown[@]}" -gt 0 ]; then
+            echo "::error::Could not ask npm about: ${unknown[*]}. Nothing is known about these packages; run the release again." >&2
+          fi
+          [ "$(( ${#missing[@]} + ${#unknown[@]} ))" -eq 0 ]
+
+  # A mirror that cannot be written would otherwise show up only after the packages are public, so
+  # every publish job waits for this check. The build jobs do not wait for it.
   check-mirror-access:
     if: needs.resolve.outputs.publish_registry == 'true'
     name: Check write access to the examples repositories
@@ -233,26 +275,22 @@ jobs:
           path: ${{ runner.temp }}/node-win-x64-udp-issuer/bin
           if-no-files-found: error
 
-  release-node:
-    if: >-
-      !cancelled() && needs.build-node-udp-issuer-windows.result == 'success' &&
-      (needs.check-mirror-access.result == 'success' || needs.resolve.outputs.publish_registry != 'true')
-    name: Build and publish Node framework packages
+  # Only builds, in every run; publish-node publishes the tarballs this job packed.
+  build-node:
+    name: Build Node framework packages
     runs-on: ubuntu-24.04
-    needs: [resolve, check-mirror-access, build-node-udp-issuer-windows]
+    needs: [resolve, build-node-udp-issuer-windows]
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v5
 
-      # No registry-url here: it would write an empty _authToken into .npmrc and
-      # npm would then use token auth (404) instead of OIDC trusted publishing.
       - uses: actions/setup-node@v5
         with:
           node-version: 22
 
-      - name: Install npm with Trusted Publishing support
+      # `npm pack` decides the published bytes, so pack with the npm that publishes them.
+      - name: Install the npm that publish-node uses
         run: npm install -g npm@latest
 
       # A framework release usually follows a binding release by minutes; the
@@ -332,24 +370,17 @@ jobs:
 
       - name: Build and pack
         working-directory: framework/languages/node
+        env:
+          VERSION: ${{ needs.resolve.outputs.node_version }}
         run: |
           bash ../../../scripts/wire/fetch-wire.sh
           npm ci
           npm run build
           mkdir -p ../../../dist/framework-node
-          for package_dir in \
-            stream-wire \
-            stream-connector \
-            framework \
-            framework-codec-protobuf \
-            framework-codec-msgpack \
-            framework-locations-redis \
-            framework-locations-postgresql \
-            framework-locations-etcd \
-            http-client \
-            nestjs; do
+          for package_dir in ${NODE_PACKAGES}; do
             npm pack "./packages/${package_dir}" \
               --pack-destination ../../../dist/framework-node
+            test -f "../../../dist/framework-node/zlink-systems-${package_dir}-${VERSION}.tgz"
           done
 
       - name: Verify the framework package carries the UDP issuer
@@ -371,40 +402,12 @@ jobs:
             fi
           done
 
-      - name: Publish with npm provenance
-        if: needs.resolve.outputs.publish_registry == 'true'
-        working-directory: framework/languages/node
-        run: |
-          for package_dir in \
-            stream-wire \
-            stream-connector \
-            framework \
-            framework-codec-protobuf \
-            framework-codec-msgpack \
-            framework-locations-redis \
-            framework-locations-postgresql \
-            framework-locations-etcd \
-            http-client \
-            nestjs; do
-            name=$(node -p "require('./packages/${package_dir}/package.json').name")
-            version=$(node -p "require('./packages/${package_dir}/package.json').version")
-            # The first release of each package is published manually (npm Trusted
-            # Publishing needs an existing package); re-running the tag must not fail
-            # on versions that are already on the registry.
-            if npm view "${name}@${version}" version >/dev/null 2>&1; then
-              echo "${name}@${version} is already published; skipping"
-              continue
-            fi
-            npm publish "./packages/${package_dir}" --provenance --access public
-          done
-
       # UPM cannot install from npm and never runs a Node build, so the Unity
       # adapter ships off the same tag: `git URL ...#framework-node/vX.Y.Z` is the
       # documented install and this tarball serves offline or vendored projects.
       # Both serve the committed bundle, so the release must refuse to publish a
       # tag whose committed bundle does not match the source it was built from.
-      # release-unity attaches the tarball; this job only produces it, because it
-      # holds the npm publishing credential and must not also hold repo write.
+      # release-unity attaches the tarball.
       - name: Pack the Unity WebGL UPM package
         working-directory: framework/languages/node
         run: |
@@ -418,11 +421,52 @@ jobs:
           path: dist/framework-node/*.tgz
           if-no-files-found: error
 
+  # No status function in the `if`, as in publish-cpp. npm's Trusted Publishing is bound to this
+  # workflow file, so this job cannot move to another one.
+  publish-node:
+    if: needs.resolve.outputs.publish_registry == 'true'
+    name: Publish Node framework packages
+    runs-on: ubuntu-24.04
+    needs: [resolve, check-mirror-access, build-node]
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: framework-node-${{ needs.resolve.outputs.node_version }}
+          path: dist/framework-node
+
+      # No registry-url here: it would write an empty _authToken into .npmrc and
+      # npm would then use token auth (404) instead of OIDC trusted publishing.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install npm with Trusted Publishing support
+        run: npm install -g npm@latest
+
+      - name: Publish with npm provenance
+        working-directory: dist/framework-node
+        env:
+          VERSION: ${{ needs.resolve.outputs.node_version }}
+        run: |
+          for package_dir in ${NODE_PACKAGES}; do
+            name="@zlink-systems/${package_dir}"
+            # The first release of each package is published manually (npm Trusted
+            # Publishing needs an existing package); re-running the tag must not fail
+            # on versions that are already on the registry.
+            if npm view "${name}@${VERSION}" version >/dev/null 2>&1; then
+              echo "${name}@${VERSION} is already published; skipping"
+              continue
+            fi
+            npm publish "./zlink-systems-${package_dir}-${VERSION}.tgz" --provenance --access public
+          done
+
   wait-tutorial-node:
-    if: needs.resolve.outputs.publish_registry == 'true' && needs.release-node.result == 'success'
+    if: needs.resolve.outputs.publish_registry == 'true' && needs.publish-node.result == 'success'
     name: Wait for the published Node and engine server packages
     runs-on: ubuntu-24.04
-    needs: [resolve, release-node]
+    needs: [resolve, publish-node]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -438,9 +482,9 @@ jobs:
         run: |
           set -euo pipefail
           deadline=$(( $(date +%s) + 45 * 60 ))
-          for package_dir in             stream-wire             stream-connector             framework             framework-codec-protobuf             framework-codec-msgpack             framework-locations-redis             framework-locations-postgresql             framework-locations-etcd             http-client             nestjs; do
-            name=$(node -p "require('./framework/languages/node/packages/${package_dir}/package.json').name")
-            url="https://registry.npmjs.org/${name}/-/${name#*/}-${VERSION}.tgz"
+          for package_dir in ${NODE_PACKAGES}; do
+            name="@zlink-systems/${package_dir}"
+            url="https://registry.npmjs.org/${name}/-/${package_dir}-${VERSION}.tgz"
             until curl -sfI -o /dev/null "${url}"; do
               if [ "$(date +%s)" -ge "${deadline}" ]; then
                 echo "::error::${url} is not served after 45 minutes" >&2
@@ -542,7 +586,7 @@ jobs:
       ref: ${{ github.event_name == 'push' && github.ref_name || format('framework-node/v{0}', needs.resolve.outputs.node_version) }}
       language: node
 
-  # Separate from release-node on purpose. That job carries the npm Trusted
+  # Separate from publish-node on purpose. That job carries the npm Trusted
   # Publishing credential (id-token: write); adding contents: write there would put
   # repository write access in the same context as the publishing credential for
   # the sake of one secondary asset. This job only downloads an artifact and
@@ -553,7 +597,7 @@ jobs:
     runs-on: ubuntu-24.04
     needs:
       - resolve
-      - release-node
+      - publish-node
     permissions:
       contents: write
     steps:
@@ -630,13 +674,13 @@ jobs:
           path: ${{ runner.temp }}/java-win-x64-udp-issuer
           if-no-files-found: error
 
-  release-java:
-    if: >-
-      !cancelled() && needs.build-java-udp-issuer-windows.result == 'success' &&
-      (needs.check-mirror-access.result == 'success' || needs.resolve.outputs.publish_registry != 'true')
-    name: Build and stage Java framework packages
+  # Only builds, in every run; publish-java signs and uploads the repository this job staged.
+  build-java:
+    name: Build Java framework packages
     runs-on: ubuntu-24.04
-    needs: [resolve, check-mirror-access, build-java-udp-issuer-windows]
+    needs: [resolve, build-java-udp-issuer-windows]
+    permissions:
+      contents: read
     env:
       ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/wsl
     steps:
@@ -649,7 +693,7 @@ jobs:
 
       # The framework core JAR carries the Core UDP issuer (native/linux-x64, native/win-x64)
       # so connect token verification works without ZLINK_UDP_NATIVE_DIR. Every Gradle call
-      # below (assemble and both publish paths) reads these properties.
+      # below reads these properties.
       - name: Download the Windows x64 UDP issuer
         uses: actions/download-artifact@v7
         with:
@@ -677,59 +721,13 @@ jobs:
           mkdir -p "${HOME}/.gradle/init.d"
           cp scripts/ci/gradle/ci-mirror.gradle "${HOME}/.gradle/init.d/ci-mirror.gradle"
 
-      # zlink-stream-connector's JavaNodeStreamInteropTest drives the Node
-      # stream-connector (packages/stream-connector/dist) with `node`, so the
-      # Node workspace is built here the same way the Node job builds it.
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-
-      # A framework release usually follows a binding release by minutes; the
-      # registry's metadata appears before its tarball is served (up to ~30 min).
-      - name: Wait for the binding package on npm
-        shell: bash
-        run: |
-          version=$(node -p "require('./framework/languages/node/packages/framework/package.json').dependencies['@zlink-systems/zlink']")
-          url="https://registry.npmjs.org/@zlink-systems/zlink/-/zlink-${version}.tgz"
-          for attempt in $(seq 1 45); do
-            if curl -sfIL -o /dev/null "${url}"; then
-              echo "@zlink-systems/zlink@${version} is available"
-              exit 0
-            fi
-            echo "attempt ${attempt}: ${url} not served yet; waiting 60s"
-            sleep 60
-          done
-          echo "::error::@zlink-systems/zlink@${version} tarball is not available on npm after 45 minutes" >&2
-          exit 1
-
       # Gradle resolves the binding only from the local package repository.
       - name: Materialize the published Java binding
         run: bash scripts/ci/java-published-binding.sh "${ZLINK_LOCAL_PACKAGE_ROOT}/maven"
 
-      # The Node workspace build below generates code from zlink-wire, so fetch it first.
+      # zlink-framework-core generates code from zlink-wire.
       - name: Fetch zlink-wire
         run: bash scripts/wire/fetch-wire.sh
-
-      - name: Build the Node workspace for the Java/Node interop tests
-        shell: bash
-        run: |
-          # The workspace manifest pins http-client to a local tarball. Read the
-          # destination out of that pin instead of repeating it here — the two
-          # drifted apart once already (#187 moved the pin to .artifacts/node-install
-          # and this step kept packing into .artifacts/wsl, which broke the Node and
-          # Java releases at 0.12.0).
-          pin="$(node -p "require('./framework/languages/node/package.json').dependencies['@zlink-systems/http-client']")"
-          case "${pin}" in
-            file:*) ;;
-            *) echo "::error::http-client pin is not a local tarball: ${pin}" >&2; exit 1 ;;
-          esac
-          dest="$(cd framework/languages/node && mkdir -p "$(dirname "${pin#file:}")" \
-            && cd "$(dirname "${pin#file:}")" && pwd -P)"
-          npm pack framework/languages/node/packages/http-client --pack-destination "${dest}"
-          test -f "${dest}/$(basename "${pin#file:}")"
-          cd framework/languages/node
-          npm ci
-          npm run build
 
       # The Java/Kotlin test suites are load-sensitive (turn-ordering and timing
       # assertions) and each run on the shared 4-vCPU runner failed a different
@@ -752,25 +750,9 @@ jobs:
             unzip -l "${jar}" | grep -F 'native/win-x64/zlink_udp_issuer.dll'
           done
 
-      - name: Sign and upload a Maven Central bundle
-        if: needs.resolve.outputs.publish_registry == 'true'
-        env:
-          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
-          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
-          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
-          MAVEN_CENTRAL_BUNDLE_DIR: ${{ runner.temp }}/zlink-framework-java-central-staging
-          MAVEN_CENTRAL_BUNDLE_PATH: ${{ github.workspace }}/dist/framework-java/zlink-framework-java-${{ needs.resolve.outputs.java_version }}-central-bundle.zip
-        working-directory: framework/languages/java
-        run: |
-          ./gradlew --no-daemon publishAllPublicationsToCentralStagingRepository -Pzlink.includeSamples=false
-          bash scripts/upload-central-bundle.sh
-
-      # The dry run stages the same publications the registry path stages, unsigned and
-      # without the upload: centralStaging is the local MAVEN_CENTRAL_BUNDLE_DIR
+      # centralStaging is the local MAVEN_CENTRAL_BUNDLE_DIR
       # (framework/languages/java/build.gradle.kts centralBundleDir, repositories block).
-      - name: Build unsigned Maven artifacts for review
-        if: needs.resolve.outputs.publish_registry != 'true'
+      - name: Stage the unsigned Maven publications
         env:
           MAVEN_CENTRAL_BUNDLE_DIR: ${{ github.workspace }}/dist/framework-java/central-staging
         working-directory: framework/languages/java
@@ -779,17 +761,39 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: framework-java-${{ needs.resolve.outputs.java_version }}
-          path: |
-            framework/languages/java/*/build/libs/*.jar
-            dist/framework-java/central-staging/**
-            dist/framework-java/*.zip
+          path: dist/framework-java/central-staging
           if-no-files-found: error
 
+  # No status function in the `if`, as in publish-cpp.
+  publish-java:
+    if: needs.resolve.outputs.publish_registry == 'true'
+    name: Publish Java framework packages
+    runs-on: ubuntu-24.04
+    needs: [resolve, check-mirror-access, build-java]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: framework-java-${{ needs.resolve.outputs.java_version }}
+          path: dist/framework-java/central-staging
+
+      - name: Sign and upload a Maven Central bundle
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
+          MAVEN_CENTRAL_BUNDLE_DIR: ${{ github.workspace }}/dist/framework-java/central-staging
+        run: bash framework/languages/java/scripts/upload-central-bundle.sh
+
   wait-tutorial-java:
-    if: needs.resolve.outputs.publish_registry == 'true' && needs.release-java.result == 'success'
+    if: needs.resolve.outputs.publish_registry == 'true' && needs.publish-java.result == 'success'
     name: Wait for the published Java framework package
     runs-on: ubuntu-24.04
-    needs: [resolve, release-java]
+    needs: [resolve, publish-java]
     steps:
       - name: Wait for the Maven Central index (external propagation, not a publish retry)
         env:
@@ -1142,13 +1146,15 @@ jobs:
       - resolve
       - check-mirror-access
       - build-node-udp-issuer-windows
-      - release-node
+      - build-node
+      - publish-node
       - wait-tutorial-node
       - tutorial-node
       - mirror-node
       - release-unity
       - build-java-udp-issuer-windows
-      - release-java
+      - build-java
+      - publish-java
       - wait-tutorial-java
       - tutorial-java
       - mirror-java

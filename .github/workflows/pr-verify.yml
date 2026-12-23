@@ -102,6 +102,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_release_result.py
 
+      - name: Maven Central signing script
+        if: ${{ !cancelled() }}
+        run: bash scripts/dev/tests/upload-central-bundle-test.sh
+
       - name: Actions cache prune script
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_actions_cache_prune.py
