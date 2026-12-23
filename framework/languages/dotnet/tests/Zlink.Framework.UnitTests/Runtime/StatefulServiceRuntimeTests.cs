@@ -3204,12 +3204,7 @@ public sealed partial class StatefulServiceRuntimeTests
                     authorityOwnerGeneration: 1,
                     CancellationToken.None
                 );
-                await catalog.PublishInstanceReservedAsync(
-                    prepared,
-                    objectGeneration: 1,
-                    authorityOwnerGeneration: 1,
-                    CancellationToken.None
-                );
+                await PublishIdleAsync(catalog, prepared);
             }
 
             var first = await catalog.SnapshotIdleEvictionCandidatesAsync();
@@ -3242,12 +3237,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 authorityOwnerGeneration: 1,
                 CancellationToken.None
             );
-            await singleCatalog.PublishInstanceReservedAsync(
-                singlePrepared,
-                objectGeneration: 1,
-                authorityOwnerGeneration: 1,
-                CancellationToken.None
-            );
+            await PublishIdleAsync(singleCatalog, singlePrepared);
 
             var singleFirst = await singleCatalog.SnapshotIdleEvictionCandidatesAsync();
             var singleSecond = await singleCatalog.SnapshotIdleEvictionCandidatesAsync();
@@ -3269,6 +3259,21 @@ public sealed partial class StatefulServiceRuntimeTests
             await locations.RemoveOwnedRowsBeforeRoutingIdReleaseAsync(CancellationToken.None);
             await locations.StopAsync(CancellationToken.None);
         }
+    }
+
+    // The catalog has no Location Store here, so no committed authority. The message that
+    // activated the Spot is already handled.
+    private static async Task PublishIdleAsync(
+        ZLinkSpotNodeCatalog catalog,
+        PreparedReservedSpot prepared
+    )
+    {
+        Assert.True(
+            await catalog.PublishReservedAsync(prepared, prepared.InstanceStableType!, null!)
+        );
+        await prepared.Activation._serial.RecordActivationTerminalAsync(static _ =>
+            ValueTask.CompletedTask
+        );
     }
 
     [Fact]
