@@ -305,14 +305,12 @@ void run_transport (const char *transport_)
     std::thread reader ([&] () { drain.run (server); });
     const auto deadline =
       std::chrono::steady_clock::now () + std::chrono::milliseconds (drain_deadline_ms);
-    while (!pump.failed && pump.completed < total_bytes
-           && drain.received.load () < total_bytes && !drain.mismatch && !drain.failed
+    //  Either end can finish first: the reader thread receives, and this thread
+    //  runs the client's write completions, the last one included.
+    while (!pump.failed && !drain.failed && !drain.mismatch
+           && (pump.completed < total_bytes || drain.received.load () < total_bytes)
            && std::chrono::steady_clock::now () < deadline)
         io.run_for (std::chrono::milliseconds (10));
-    //  Writes complete before the reader has seen the last byte.
-    while (!drain.mismatch && !drain.failed && drain.received.load () < total_bytes
-           && std::chrono::steady_clock::now () < deadline)
-        io.run_for (std::chrono::milliseconds (1));
     drain.stop.store (true);
     reader.join ();
     snprintf (verdict, sizeof (verdict),
