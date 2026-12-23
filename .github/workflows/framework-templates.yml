@@ -129,7 +129,7 @@ jobs:
           jq -r '.matrix.include[], .cpp_matrix.include[] | "\(.lang) \(.template)"' <<<"${plan}"
 
   # Mirrors the package builds of framework-release.yml (release-node, release-java) and
-  # release-dotnet.yml (release-framework-dotnet) at framework_version, without publishing.
+  # release-dotnet.yml (build-framework-dotnet) at framework_version, without publishing.
   packages:
     if: needs.plan.outputs.source == 'local' && needs.plan.outputs.packages != '[]'
     name: Local ${{ matrix.package }} packages
@@ -168,10 +168,17 @@ jobs:
 
       - name: Build the Java Maven file repository
         if: matrix.package == 'java'
-        working-directory: framework/languages/java
         shell: bash
+        env:
+          ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/wsl
         run: |
           set -euo pipefail
+          # Gradle resolves the binding only from the local package repository.
+          bash scripts/ci/java-published-binding.sh "${ZLINK_LOCAL_PACKAGE_ROOT}/maven"
+          # Maven Central refuses some hosted runners (429); ask its mirror first.
+          mkdir -p "${HOME}/.gradle/init.d"
+          cp scripts/ci/gradle/ci-mirror.gradle "${HOME}/.gradle/init.d/ci-mirror.gradle"
+          cd framework/languages/java
           mkdir -p "${PACKAGES_DIR}/maven"
           # Without MAVEN_REPOSITORY_URL the release repository is GitHub Packages
           # (GITHUB_REPOSITORY is set); a file URL keeps every module in one local repository.

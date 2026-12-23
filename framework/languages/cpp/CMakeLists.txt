@@ -2594,10 +2594,14 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_compile_features(test_cpp_framework_capturing_coroutine_gate PRIVATE cxx_std_20)
   # Keep the source scanner optimized even when the runtime is built for Debug.
   # MSVC Debug adds /RTC1, which rejects /O2, and its Debug CRT expects the
-  # default iterator debug level; the Windows gate builds tests in Release.
+  # default iterator debug level. build-windows.ps1 builds Release with /Od, so
+  # the option is needed there too; a target option comes after CMAKE_CXX_FLAGS.
   if(NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_cpp_framework_capturing_coroutine_gate PRIVATE
       -O2 -U_GLIBCXX_DEBUG -U_GLIBCXX_DEBUG_PEDANTIC -U_GLIBCXX_ASSERTIONS)
+  elseif(MSVC)
+    target_compile_options(test_cpp_framework_capturing_coroutine_gate PRIVATE
+      $<$<CONFIG:Release>:/O2>)
   endif()
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_capturing_coroutine_gate
@@ -2626,6 +2630,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   if(NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_cpp_framework_source_scan_gate PRIVATE
       -O2 -U_GLIBCXX_DEBUG -U_GLIBCXX_DEBUG_PEDANTIC -U_GLIBCXX_ASSERTIONS)
+  elseif(MSVC)
+    target_compile_options(test_cpp_framework_source_scan_gate PRIVATE
+      $<$<CONFIG:Release>:/O2>)
   endif()
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_source_scan_gate

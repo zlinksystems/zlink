@@ -36,9 +36,9 @@ echo "[cpp-tests] build"
 cmake --build "${BUILD_DIR}" --parallel "${ZLINK_BUILD_JOBS:-$(nproc)}"
 
 echo "[cpp-tests] run contract tests"
-if ctest --test-dir "${BUILD_DIR}" --output-on-failure -L contract && \
+if ctest --test-dir "${BUILD_DIR}" --output-on-failure --no-tests=error -L contract && \
     bash "${SCRIPT_DIR}/run_perf_tests.sh" "${BUILD_DIR}" && \
-    ctest --test-dir "${BUILD_DIR}" --output-on-failure -L sample-smoke; then
+    ctest --test-dir "${BUILD_DIR}" --output-on-failure --no-tests=error -L sample-smoke; then
   echo "[cpp-tests] PASS"
 else
   echo "[cpp-tests] FAIL"

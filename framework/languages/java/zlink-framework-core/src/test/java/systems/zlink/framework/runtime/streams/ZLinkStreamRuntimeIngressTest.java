@@ -1289,6 +1289,7 @@ final class ZLinkStreamRuntimeIngressTest {
             runLivenessTimers(idleRuntime);
             assertTrue(idleReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("idle_timeout"), idleReasons);
+            assertTrue(idle.sessionClosingSendsLatch.await(5, TimeUnit.SECONDS));
         }
     }
 

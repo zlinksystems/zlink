@@ -147,6 +147,15 @@ class ZLinkProviderDescriptorRepositoryTest {
                         .toCompletableFuture()
                         .get()
                         .status());
+        assertEquals(
+                successor.ownerId(),
+                descriptors
+                        .listMeshNodes("game", ZLinkPageRequest.firstPage())
+                        .toCompletableFuture()
+                        .get()
+                        .items()
+                        .getFirst()
+                        .ownerId());
     }
 
     @RepeatedTest(100)
