@@ -93,7 +93,7 @@ zlink_monitor_event_t wait_event (void *monitor_, uint64_t event_,
 void bind_server (void *server_, bool tcp_, char *endpoint_)
 {
     if (tcp_)
-        bind_loopback_ipv4 (server_, endpoint_, MAX_SOCKET_STRING);
+        test_bind_own_port (server_, "tcp://127.0.0.1:*", endpoint_, MAX_SOCKET_STRING);
     else {
         strcpy (endpoint_, "inproc://reject-duplicate");
         TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (server_, endpoint_));
@@ -343,7 +343,6 @@ void run_transient_disconnect (bool tcp_)
 
     const clock_type::time_point started = clock_type::now ();
     test_context_socket_close_zero_linger (server);
-    const fd_t held_port = hold_tcp_port (endpoint);
     expect_completion (dealer, pending, ZLINK_REQUEST_NOT_CONNECTED,
                        rejected_request_limit_ms);
     const int elapsed = static_cast<int> (
@@ -363,7 +362,6 @@ void run_transient_disconnect (bool tcp_)
 
     server = new_socket (ZLINK_SOCKET_ROUTER);
     void *server_monitor = open_monitor (server);
-    close (held_port);
     TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (server, endpoint));
     wait_event (server_monitor, ZLINK_EVENT_CONNECTION_READY);
     bool seen[2] = {};

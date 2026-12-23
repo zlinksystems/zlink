@@ -105,7 +105,7 @@ void reconnect_success ()
 {
     char endpoint[MAX_SOCKET_STRING];
     void *pub = test_context_socket (ZLINK_SOCKET_PUB);
-    test_bind (pub, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
+    test_bind_own_port (pub, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
 
     void *sub = test_context_socket (ZLINK_SOCKET_SUB);
     test_monitor_probe_t probe;
@@ -122,7 +122,6 @@ void reconnect_success ()
                              sizeof (initial_events) / sizeof (initial_events[0]), 3000);
 
     test_context_socket_close_zero_linger (pub);
-    const fd_t held_port = hold_tcp_port (endpoint);
 
     const uint64_t reconnect_wait_events[] = {
       ZLINK_EVENT_CONNECT_DELAYED, ZLINK_EVENT_CONNECTED,        ZLINK_EVENT_CONNECTION_READY,
@@ -133,7 +132,6 @@ void reconnect_success ()
     TEST_ASSERT_TRUE (test_monitor_probe_wait_no_additional (&probe, 6, SETTLE_TIME));
 
     pub = test_context_socket (ZLINK_SOCKET_PUB);
-    close (held_port);
     test_bind (pub, endpoint, endpoint, sizeof (endpoint));
 
     const uint64_t reconnect_success_events[] = {
@@ -183,7 +181,7 @@ void blocking_directed_send_absorbs_short_active_router_disconnect ()
     configure_send_timeout (client, 500);
 
     char endpoint[MAX_SOCKET_STRING];
-    test_bind (server, "tcp://127.0.0.1:0", endpoint, sizeof (endpoint));
+    test_bind_own_port (server, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (client, endpoint));
 
     zlink_routing_id_t rid;
@@ -199,13 +197,11 @@ void blocking_directed_send_absorbs_short_active_router_disconnect ()
     }
 
     test_context_socket_close_zero_linger (server);
-    const fd_t held_port = hold_tcp_port (endpoint);
     msleep (SETTLE_TIME * 2);
 
     int rebind_rc = -1;
-    std::thread rebind_thread ([server_rebind, &rebind_rc, &endpoint, held_port] () {
+    std::thread rebind_thread ([server_rebind, &rebind_rc, &endpoint] () {
         msleep (30);
-        close (held_port);
         rebind_rc = zlink_bind (server_rebind, endpoint);
     });
 

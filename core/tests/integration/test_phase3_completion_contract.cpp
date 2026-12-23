@@ -1731,7 +1731,7 @@ void test_router_none_wait_keeps_logical_rid_across_physical_reconnect ()
 
     char endpoint[MAX_SOCKET_STRING];
     memset (endpoint, 0, sizeof (endpoint));
-    bind_loopback_ipv4 (server, endpoint, sizeof (endpoint));
+    test_bind_own_port (server, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
                            zlink_connect (client, endpoint));
 
@@ -1747,13 +1747,11 @@ void test_router_none_wait_keeps_logical_rid_across_physical_reconnect ()
     receive_router_data_eventually (server, "prime-before-detach");
 
     test_context_socket_close_zero_linger (server);
-    const fd_t held_port = hold_tcp_port (endpoint);
     msleep (SETTLE_TIME * 2);
 
     std::atomic<int> rebind_result (ZLINK_BIND_INTERNAL_ERROR);
     std::thread rebinder ([&] () {
         msleep (50);
-        close (held_port);
         rebind_result.store (zlink_bind (replacement, endpoint),
                              std::memory_order_release);
     });

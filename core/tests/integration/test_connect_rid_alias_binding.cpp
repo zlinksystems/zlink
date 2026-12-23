@@ -82,7 +82,7 @@ void alias_survives_reconnect_directed_route ()
       zlink_set_option (client, ZLINK_OPT_SNDTIMEO, &sndtimeo, sizeof (sndtimeo)));
 
     char endpoint[MAX_SOCKET_STRING];
-    test_bind (server, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
+    test_bind_own_port (server, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
 
     TEST_ASSERT_SUCCESS_ERRNO (zlink_set_router_option (
       client, ZLINK_ROUTER_OPT_CONNECT_ROUTING_ID, "ALIAS1", 6));
@@ -97,9 +97,7 @@ void alias_survives_reconnect_directed_route ()
 
     //  Force the transport down and stand a fresh peer up on the same endpoint.
     test_context_socket_close_zero_linger (server);
-    const fd_t held_port = hold_tcp_port (endpoint);
     msleep (SETTLE_TIME * 2);
-    close (held_port);
     TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server_rebind, endpoint));
 
     //  After reconnect the same alias must still drive the directed route.

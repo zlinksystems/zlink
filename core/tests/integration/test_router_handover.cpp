@@ -410,8 +410,10 @@ void test_async_handshake_preserves_outgoing_direction ()
       zlink_set_option (client, ZLINK_OPT_RID_DUPLICATE_POLICY, &handover, sizeof handover));
     bind_loopback_ipv4 (client, client_endpoint, sizeof client_endpoint);
 
-    const fd_t held_port =
-      bind_socket_resolve_port ("127.0.0.1", "0", server_endpoint, AF_INET, IPPROTO_TCP, false);
+    void *endpoint_reservation = test_context_socket (ZLINK_SOCKET_ROUTER);
+    test_bind_own_port (endpoint_reservation, "tcp://127.0.0.1:*", server_endpoint,
+                        sizeof server_endpoint);
+    test_context_socket_close_zero_linger (endpoint_reservation);
 
     zlink_routing_id_t unavailable_rid;
     memset (&unavailable_rid, 0, sizeof unavailable_rid);
@@ -435,7 +437,6 @@ void test_async_handshake_preserves_outgoing_direction ()
     TEST_ASSERT_SUCCESS_ERRNO (
       zlink_set_option (server_one, ZLINK_OPT_RCVTIMEO, &probe_timeout,
                         sizeof probe_timeout));
-    close (held_port);
     TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server_one, server_endpoint));
 
     // No connect routing id is supplied. The client therefore learns S from

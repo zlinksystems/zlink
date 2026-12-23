@@ -53,7 +53,6 @@ void run_reconnect_ivl_case (void *server_, const char *endpoint_)
                              sizeof (initial_events) / sizeof (initial_events[0]), 3000);
 
     test_context_socket_close_zero_linger (server_);
-    const fd_t held_port = hold_tcp_port (endpoint_);
 
     int disconnected_index = -1;
     TEST_ASSERT_TRUE (test_monitor_probe_wait_event_after (&probe, ZLINK_EVENT_DISCONNECTED, 3,
@@ -74,7 +73,6 @@ void run_reconnect_ivl_case (void *server_, const char *endpoint_)
 
     void *replacement = test_context_socket (ZLINK_SOCKET_PAIR);
     configure_socket_family_for_endpoint (replacement, endpoint_);
-    close (held_port);
     TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (replacement, endpoint_));
 
     int reconnect_delayed_index = -1;
@@ -114,7 +112,7 @@ void test_reconnect_ivl_tcp_ipv4 ()
 {
     char endpoint[MAX_SOCKET_STRING];
     void *server = test_context_socket (ZLINK_SOCKET_PAIR);
-    bind_loopback_ipv4 (server, endpoint, sizeof (endpoint));
+    test_bind_own_port (server, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
     run_reconnect_ivl_case (server, endpoint);
 }
 
@@ -125,7 +123,8 @@ void test_reconnect_ivl_tcp_ipv6 ()
 
     char endpoint[MAX_SOCKET_STRING];
     void *server = test_context_socket (ZLINK_SOCKET_PAIR);
-    bind_loopback_ipv6 (server, endpoint, sizeof (endpoint));
+    configure_socket_family_for_endpoint (server, "tcp://[::1]:*");
+    test_bind_own_port (server, "tcp://[::1]:*", endpoint, sizeof (endpoint));
     run_reconnect_ivl_case (server, endpoint);
 }
 

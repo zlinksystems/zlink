@@ -201,7 +201,6 @@ void run_connected_lifecycle (const std::string &endpoint_,
         assert_same_identity_and_lane (initial_attempt, first_ready);
 
     test_context_socket_close_zero_linger (initial_server_);
-    const fd_t held_port = hold_tcp_port (rebind_endpoint.c_str ());
     const zlink_monitor_event_t first_disconnected =
       await_event (monitor, ZLINK_EVENT_DISCONNECTED, false, !network_transport_, expected_remote);
     assert_same_physical_attempt (first_ready, first_disconnected);
@@ -220,7 +219,6 @@ void run_connected_lifecycle (const std::string &endpoint_,
           await_event (monitor, ZLINK_EVENT_CLOSED, false, false, expected_remote);
         assert_same_physical_attempt (delayed, closed);
     }
-    close (held_port);
     bind_server (replacement, rebind_endpoint);
     const zlink_monitor_event_t reconnect_ready = await_event (
       monitor, ZLINK_EVENT_CONNECTION_READY, true, !network_transport_, expected_remote);
@@ -244,7 +242,6 @@ void run_connected_lifecycle (const std::string &endpoint_,
 
 void run_failed_connect_attempt (const std::string &endpoint_)
 {
-    const fd_t held_port = hold_tcp_port (endpoint_.c_str ());
     void *client = test_context_socket (ZLINK_SOCKET_DEALER);
     set_common_options (client);
     if (endpoint_.find ("tls://") == 0)
@@ -272,7 +269,6 @@ void run_failed_connect_attempt (const std::string &endpoint_)
     TEST_ASSERT_SUCCESS_ERRNO (zlink_disconnect (client, endpoint_.c_str ()));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_monitor_close (&monitor));
     test_context_socket_close_zero_linger (client);
-    close (held_port);
 }
 
 void run_explicit_disconnect (const std::string &endpoint_, void *server_,
@@ -367,7 +363,7 @@ void test_tcp_connection_identity_lifecycle ()
     char endpoint[MAX_SOCKET_STRING];
     void *server = test_context_socket (ZLINK_SOCKET_ROUTER);
     set_common_options (server);
-    bind_loopback_ipv4 (server, endpoint, sizeof (endpoint));
+    test_bind_own_port (server, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
     run_connected_lifecycle (endpoint, server, true);
 }
 
@@ -395,7 +391,7 @@ void test_tcp_failed_attempt_closed_identity ()
 {
     char endpoint[MAX_SOCKET_STRING];
     void *reservation = test_context_socket (ZLINK_SOCKET_ROUTER);
-    bind_loopback_ipv4 (reservation, endpoint, sizeof (endpoint));
+    test_bind_own_port (reservation, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
     test_context_socket_close_zero_linger (reservation);
     run_failed_connect_attempt (endpoint);
 }
@@ -485,11 +481,11 @@ void run_extra_transport (const char *transport_, int scenario_)
         tls_files = make_tls_test_files ();
     void *server = test_context_socket (ZLINK_SOCKET_ROUTER);
     set_common_options (server);
-    bind_server (server, std::string (transport_) + "://127.0.0.1:*");
+    if (tls)
+        configure_tls_socket (server, true);
     char endpoint[MAX_SOCKET_STRING];
-    size_t length = sizeof (endpoint);
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_get_option (
-      server, ZLINK_OPT_LAST_ENDPOINT, endpoint, &length));
+    test_bind_own_port (server, (std::string (transport_) + "://127.0.0.1:*").c_str (), endpoint,
+                        sizeof (endpoint));
     if (scenario_ == 0)
         run_connected_lifecycle (endpoint, server, true);
     else if (scenario_ == 1) {
@@ -553,11 +549,11 @@ void run_reconnect_remote_addr_test (const char *transport_)
         tls_files = make_tls_test_files ();
     void *server = test_context_socket (ZLINK_SOCKET_ROUTER);
     set_common_options (server);
-    bind_server (server, std::string (transport_) + "://127.0.0.1:*");
+    if (tls)
+        configure_tls_socket (server, true);
     char bound_endpoint[MAX_SOCKET_STRING];
-    size_t length = sizeof (bound_endpoint);
-    TEST_ASSERT_SUCCESS_ERRNO (
-      zlink_get_option (server, ZLINK_OPT_LAST_ENDPOINT, bound_endpoint, &length));
+    test_bind_own_port (server, (std::string (transport_) + "://127.0.0.1:*").c_str (),
+                        bound_endpoint, sizeof (bound_endpoint));
     const std::string bind_endpoint (bound_endpoint);
     const std::string connect_endpoint = replace_loopback_with_localhost (bind_endpoint);
     run_connected_lifecycle (connect_endpoint, server, true, &bind_endpoint, true);

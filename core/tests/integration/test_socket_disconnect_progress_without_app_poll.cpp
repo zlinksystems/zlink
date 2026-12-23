@@ -146,7 +146,7 @@ void bind_endpoint (void *server_, transport_t transport_, char *endpoint_,
                     size_t endpoint_size_, const char *case_name_)
 {
     if (transport_ == transport_tcp) {
-        bind_loopback_ipv4 (server_, endpoint_, endpoint_size_);
+        test_bind_own_port (server_, "tcp://127.0.0.1:*", endpoint_, endpoint_size_);
         return;
     }
 
@@ -360,7 +360,6 @@ void run_disconnect_progress_case (transport_t transport_, bool register_client_
             TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
                                    zlink_unbind (server, endpoint));
         }
-        const fd_t held_port = hold_tcp_port (endpoint);
 
         event_observation_t disconnected;
         TEST_ASSERT_TRUE (wait_monitor_event (
@@ -376,7 +375,6 @@ void run_disconnect_progress_case (transport_t transport_, bool register_client_
             server = new_socket (ZLINK_SOCKET_ROUTER);
         const monotonic_clock_t::time_point bind_started =
           monotonic_clock_t::now ();
-        close (held_port);
         TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (server, endpoint));
 
         TEST_ASSERT_TRUE (wait_monitor_event (
@@ -553,6 +551,10 @@ void run_immediate_reconnect_request_case (transport_t transport_,
         result = zlink_request (client, NULL, &retry, 1, ZLINK_SEND_FLAGS_DONTWAIT, 500,
                                 reinterpret_cast<void *> (0x4), &request_id);
         zlink_msg_close (&retry);
+        // Only the default policy closes the new connection. HANDOVER takes it over
+        // (README.ko.md:173), so nothing refuses the request a second time.
+        if (handover_)
+            TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, result);
         TEST_ASSERT_NOT_EQUAL (token, request_id);
     }
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, result);
@@ -650,7 +652,7 @@ void test_stream_disconnect_reconnect_without_application_poll ()
                                sizeof (mode)));
     void *monitor = open_client_monitor (server);
     char endpoint[MAX_SOCKET_STRING];
-    bind_loopback_ipv4 (server, endpoint, sizeof (endpoint));
+    test_bind_own_port (server, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
     fd_t client_fd = connect_socket (endpoint);
     tracked_client_fd = client_fd;
     event_observation_t event;
@@ -663,13 +665,11 @@ void test_stream_disconnect_reconnect_without_application_poll ()
 
     // No application poller or data receiver processes the server pipe.
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_unbind (server, endpoint));
-    const fd_t held_port = hold_tcp_port (endpoint);
     TEST_ASSERT_TRUE (wait_monitor_event (
       monitor, ZLINK_EVENT_DISCONNECTED, original_connection_id, false,
       event_timeout_ms, &event));
     close (client_fd);
     tracked_client_fd = retired_fd;
-    close (held_port);
     TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (server, endpoint));
     client_fd = connect_socket (endpoint);
     tracked_client_fd = client_fd;

@@ -294,14 +294,6 @@ fd_t bind_socket_resolve_port (const char *address_,
                                const int protocol_ = IPPROTO_TCP,
                                const bool listen_ = true);
 
-//  Keeps the port of a listener that was just closed from being given to
-//  another process until the test binds it again: the port stays bound without
-//  listening, so connecting to it is refused. Call close() on the result right
-//  before that bind. The result is retired_fd when there is no TCP port to
-//  hold, and on Windows, where a port whose listener was exclusive cannot be
-//  bound again until its accepted connections are gone.
-fd_t hold_tcp_port (const char *endpoint_);
-
 int fuzzer_corpus_encode (const char *filename, uint8_t ***data, size_t **len, size_t *num_cases);
 
 #endif
