@@ -2,10 +2,13 @@
 #include <zlink/framework/codecs/json_stream_connector.hpp>
 #include <cassert>
 #include <limits>
+namespace
+{
 enum class state
 {
     Ready
 };
+} // namespace
 struct payload
 {
     std::int64_t number = 7;
