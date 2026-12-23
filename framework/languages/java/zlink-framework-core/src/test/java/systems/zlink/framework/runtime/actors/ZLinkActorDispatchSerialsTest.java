@@ -1245,6 +1245,46 @@ final class ZLinkActorDispatchSerialsTest {
     }
 
     @Test
+    void destroyInTheActorTurnDoesNotWaitForARunningTeardownWithoutAClosingCas() throws Exception {
+        ZLinkActorDispatchSerials dispatches = new ZLinkActorDispatchSerials();
+        var proceed = new CompletableFuture<Void>();
+        CompletionStage<Void> active =
+                dispatches.enqueue(
+                        dispatches.prepareAsync("actor-1").toCompletableFuture().join(),
+                        () ->
+                                ZLinkSerialExecutionQueue.manageCurrent(proceed)
+                                        .thenCompose(
+                                                ignored ->
+                                                        dispatches.destroy(
+                                                                "actor-1",
+                                                                "actor-1",
+                                                                null,
+                                                                ZLinkActorDispatchSerials.Caller
+                                                                        .current(false),
+                                                                () -> {
+                                                                    throw new AssertionError(
+                                                                            "joined teardown");
+                                                                },
+                                                                seal -> {},
+                                                                () ->
+                                                                        CompletableFuture
+                                                                                .completedFuture(
+                                                                                        null),
+                                                                () ->
+                                                                        CompletableFuture
+                                                                                .completedFuture(
+                                                                                        null))));
+        var teardown =
+                dispatches.beginTeardown("actor-1", () -> CompletableFuture.completedFuture(null));
+        assertFalse(teardown.toCompletableFuture().isDone());
+
+        proceed.complete(null);
+
+        CompletableFuture.allOf(active.toCompletableFuture(), teardown.toCompletableFuture())
+                .get(3, TimeUnit.SECONDS);
+    }
+
+    @Test
     void consecutiveAcceptedPacketTurnsReleaseTheActorLane() {
         ZLinkActorDispatchSerials dispatches = new ZLinkActorDispatchSerials();
         List<String> order = new ArrayList<>();
