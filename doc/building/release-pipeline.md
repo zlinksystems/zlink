@@ -189,10 +189,10 @@ Verification runs separately from releases. **All but one run only on request (`
 No verification starts from a schedule or a main push. The exception is
 `framework-cpp-terminators.yml`: it runs on a PR to main that changes anything listed in its
 `paths`, such as the C++ public headers or the terminator inventory. Start one with `gh workflow run <file> --ref <branch>`. A person decides to merge after reviewing the results; there is no merge queue or automatic merge. Framework CI
-uses only the published binding packages and Core release archives, and includes only the
-`cross-language` e2e. The seven
+uses only the published binding packages and Core release archives (only the Java tests of PR Verify build
+and use the Core and bindings of the checkout), and includes only the `cross-language` e2e. The seven
 samples (Bingo, DeliveryDispatch, GameQuest, ShoppingMall, SupportChat, TicTacToe, ZoneWorld) are
-likewise outside the framework build, CI and releases; they are verified only by the local gate
+not run in CI or releases; for some languages, such as Java and Kotlin, CI compiles them. They are run only by the local gate
 (`scripts/gate/framework-gate.sh`), each language's `samples/<name>/run_sample.sh`, and Node
 `npm run test:samples`.
 
@@ -214,8 +214,9 @@ likewise outside the framework build, CI and releases; they are verified only by
 `pr-verify.yml` compares the branch with the base of its PR (main without a PR) and runs only the jobs that
 use a changed file. The tests of the CI and release scripts always run. `scripts/ci/pr_verify_select.py` defines the files each job uses, and the run summary lists the selected and
 skipped jobs with the reason. Every job runs when the workflow is started on main, when `full` is on, or when
-the changed files cannot be determined. Only a run on main saves the compiled Core outputs to the cache, so
-start it on main once after a merge that changes Core.
+the changed files cannot be determined, and also when `pr-verify.yml` itself
+changed. Only a run on main saves the compiled Core outputs to the cache, so start it on main once after a merge
+that changes Core.
 
 The four language workflows (`framework-cpp.yml`, `framework-dotnet.yml`, `framework-java.yml`,
 `framework-node.yml`) also build and test on Windows. The Java framework tests of `pr-verify.yml`

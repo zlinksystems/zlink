@@ -199,8 +199,8 @@ Conan pin은 커밋된 lockfile의 recipe revision과 플랫폼 파일의 packag
 
 배포와 별개로 도는 검증이다. **하나를 빼고 모두 요청할 때(`workflow_dispatch`)만 돈다.** schedule이나 main push로 시작하는 검증은 없다. 예외는 `framework-cpp-terminators.yml`이다. main으로 가는 PR에서 C++ 공개 헤더나 호출 종결자 목록 등 그 파일의 `paths`에 적힌 것이 하나라도 바뀌면 돈다.
 돌리려면 `gh workflow run <파일> --ref <브랜치>`로 띄운다. 병합은 사람이 결과를 판정한 뒤에 한다(merge queue나 자동 병합은 없다). framework CI는 공개된 binding 패키지와
-Core 릴리스 아카이브만 사용하며, e2e는 `cross-language`만 포함한다. 7개 샘플(Bingo·DeliveryDispatch·GameQuest·ShoppingMall·SupportChat·
-TicTacToe·ZoneWorld)도 framework 빌드·CI·배포에 포함하지 않는다. 샘플은 로컬 gate
+Core 릴리스 아카이브만 사용한다(PR Verify의 Java 시험만 checkout한 Core와 binding을 빌드해 쓴다). e2e는 `cross-language`만 포함한다. 7개 샘플(Bingo·DeliveryDispatch·GameQuest·ShoppingMall·SupportChat·
+TicTacToe·ZoneWorld)은 CI와 배포에서 실행하지 않는다. 언어에 따라 CI가 컴파일까지는 한다(예: Java·Kotlin). 샘플의 실행은 로컬 gate
 (`scripts/gate/framework-gate.sh`)와 각 언어의 `samples/<name>/run_sample.sh`, Node
 `npm run test:samples`로만 검증한다.
 
@@ -221,8 +221,8 @@ TicTacToe·ZoneWorld)도 framework 빌드·CI·배포에 포함하지 않는다.
 
 `pr-verify.yml`은 PR의 base(PR이 없으면 main)와 견줘 바뀐 파일을 쓰는 job만 돌린다. CI와 릴리스 script의 시험은
 늘 돈다. job마다 쓰는 파일은 `scripts/ci/pr_verify_select.py`가 정하고, 고른 것과 건너뛴 것을 까닭과 함께 실행의 요약에 적는다. main에서 띄우거나, `full`을 켜거나, 바뀐 파일을 알 수
-없으면 모든 job이 돈다. Core의 컴파일 결과는 main에서 돈 실행만 cache에 저장하므로, Core가 바뀐 병합 뒤에는 main에서
-한 번 띄운다.
+없으면 모든 job이 돈다. `pr-verify.yml` 자체가 바뀌어도 모두 돈다. Core의 컴파일 결과는
+main에서 돈 실행만 cache에 저장하므로, Core가 바뀐 병합 뒤에는 main에서 한 번 띄운다.
 
 네 언어의 워크플로(`framework-cpp.yml`, `framework-dotnet.yml`, `framework-java.yml`, `framework-node.yml`)는
 Windows에서도 빌드하고 테스트한다. `pr-verify.yml`의 Java framework 테스트는 ubuntu job에서만
