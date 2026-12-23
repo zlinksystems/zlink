@@ -90,10 +90,13 @@ class session_connect_tokens_t
     session_connect_tokens_t (std::shared_ptr<connect_token_verification_t> verification,
                               std::stop_token closed);
 
-    // An engaged optional authorizes bind. A null reservation means a previous
-    // authentication already consumed its token.
+    // An engaged optional authorizes bind and names the authentication it runs under.
     std::optional<reservation_t> authorize_bind () const;
-    void bound (const reservation_t &reservation);
+    // False when the authentication that started the bind has failed: the caller must undo it.
+    bool bound (const reservation_t &reservation);
+
+    // Lets the token of a failed authentication be used again, after its binds are undone.
+    void release ();
 
     // True until the verified token binds an Actor. Unreliable messages are dropped in both
     // directions until then. A later unbind does not undo it: the token belongs to the
@@ -112,10 +115,13 @@ class session_connect_tokens_t
         void operator() () const;
     };
 
-    void finish_locked (bool succeeded);
+    bool finish_locked (bool succeeded);
+    void release_locked ();
 
     std::shared_ptr<connect_token_verification_t> _verification;
     std::stop_token _closed;
+    // Set from a successful verification on. The unverified phase keeps it only until the binds
+    // of the failed authentication are undone.
     reservation_t _reservation;
     enum class phase_t
     {
@@ -139,7 +145,10 @@ class connect_token_authentication_t
 
     std::optional<connect_token_claims_t> try_verify (std::span<const std::uint8_t> token,
                                                       std::uint64_t client_id);
-    void finish (bool succeeded);
+    // True after a failed authentication: the caller undoes its binds and then calls release, so
+    // the token cannot bind on another connection while this one still holds the Actor.
+    bool finish (bool succeeded);
+    void release () { _session->release (); }
 
   private:
     std::shared_ptr<session_connect_tokens_t> _session;

@@ -22,6 +22,13 @@ public sealed partial class SessionActorCoordinatorTests
         var admission = StartConnectTokenAuthentication(context);
         Assert.False(context.ConnectTokens.TryVerify(new byte[2048], ConnectTokenClient, out _));
         Assert.False(context.TokenLifecycle.Enabled);
+        Assert.False(context.TokenLifecycle.AwaitingBind);
+        Assert.True(context.TokenLifecycle.TryAuthorizeBind(out var reservation));
+        Assert.Null(reservation);
+        Assert.True(context.TokenLifecycle.TryBound(reservation));
+        context.TokenLifecycle.Close();
+        Assert.True(context.TokenLifecycle.TryAuthorizeBind(out reservation));
+        Assert.True(context.TokenLifecycle.TryBound(reservation));
         context.ExitDispatch();
         admission.Release();
     }
@@ -63,7 +70,7 @@ public sealed partial class SessionActorCoordinatorTests
         Assert.Equal("match"u8.ToArray(), claims.ApplicationData.ToArray());
         Assert.False(context.ConnectTokens.TryVerify(token, ConnectTokenClient, out _));
         FinishConnectTokenBind(context);
-        context.TokenLifecycle.FinishAuthentication(handlerSucceeded: true);
+        FinishConnectTokenAuthentication(context, true);
         context.ExitDispatch();
         admission.Release();
 
@@ -106,7 +113,7 @@ public sealed partial class SessionActorCoordinatorTests
         var firstAdmission = StartConnectTokenAuthentication(first);
         Assert.True(first.ConnectTokens.TryVerify(token, ConnectTokenClient, out _));
         FinishConnectTokenBind(first);
-        first.TokenLifecycle.FinishAuthentication(handlerSucceeded: true);
+        FinishConnectTokenAuthentication(first, true);
         first.ExitDispatch();
         firstAdmission.Release();
 
@@ -155,7 +162,7 @@ public sealed partial class SessionActorCoordinatorTests
         var first = ConnectTokenContext(node);
         var firstAdmission = StartConnectTokenAuthentication(first);
         Assert.True(first.ConnectTokens.TryVerify(token, ConnectTokenClient, out _));
-        first.TokenLifecycle.FinishAuthentication(handlerSucceeded: false);
+        FinishConnectTokenAuthentication(first, false);
         first.ExitDispatch();
         firstAdmission.Release();
 
@@ -166,7 +173,7 @@ public sealed partial class SessionActorCoordinatorTests
         FinishConnectTokenBind(second);
         Assert.False(second.TokenLifecycle.AwaitingBind);
         second.TokenLifecycle.ErrorReplied();
-        second.TokenLifecycle.FinishAuthentication(handlerSucceeded: true);
+        FinishConnectTokenAuthentication(second, true);
         Assert.True(second.TokenLifecycle.AwaitingBind);
         second.ExitDispatch();
         secondAdmission.Release();
@@ -175,14 +182,27 @@ public sealed partial class SessionActorCoordinatorTests
         var thirdAdmission = StartConnectTokenAuthentication(third);
         Assert.True(third.ConnectTokens.TryVerify(token, ConnectTokenClient, out _));
         third.TokenLifecycle.Close();
-        third.TokenLifecycle.FinishAuthentication(handlerSucceeded: true);
+        FinishConnectTokenAuthentication(third, true);
         third.ExitDispatch();
         thirdAdmission.Release();
+
+        // A bind of the closed connection is undone before its token can be used again.
+        var closing = ConnectTokenContext(node);
+        var closingAdmission = StartConnectTokenAuthentication(closing);
+        Assert.True(closing.ConnectTokens.TryVerify(token, ConnectTokenClient, out _));
+        FinishConnectTokenBind(closing);
+        closing.TokenLifecycle.Close();
+        Assert.True(closing.TokenLifecycle.AwaitingBind);
+        Assert.Equal(1, node.Registry.Count);
+        Assert.True(closing.CleanupAsync(CancellationToken.None).IsCompletedSuccessfully);
+        Assert.Equal(0, node.Registry.Count);
+        closing.ExitDispatch();
+        closingAdmission.Release();
 
         var fourth = ConnectTokenContext(node);
         var fourthAdmission = StartConnectTokenAuthentication(fourth);
         Assert.True(fourth.ConnectTokens.TryVerify(token, ConnectTokenClient, out _));
-        fourth.TokenLifecycle.FinishAuthentication(handlerSucceeded: false);
+        FinishConnectTokenAuthentication(fourth, false);
         fourth.ExitDispatch();
         fourthAdmission.Release();
     }
@@ -199,20 +219,20 @@ public sealed partial class SessionActorCoordinatorTests
             context.ConnectTokens.TryVerify(IssueConnectToken(clock), ConnectTokenClient, out _)
         );
         Assert.True(context.TokenLifecycle.TryAuthorizeBind(out var late));
-        context.TokenLifecycle.FinishAuthentication(handlerSucceeded: false);
+        FinishConnectTokenAuthentication(context, false);
         context.ExitDispatch();
         firstAdmission.Release();
 
-        context.TokenLifecycle.Bound(late);
+        Assert.False(context.TokenLifecycle.TryBound(late));
         Assert.True(context.TokenLifecycle.AwaitingBind);
         Assert.False(context.TokenLifecycle.TryAuthorizeBind(out _));
 
         var next = IssueConnectToken(clock);
         var nextAdmission = StartConnectTokenAuthentication(context);
         Assert.True(context.ConnectTokens.TryVerify(next, ConnectTokenClient, out _));
-        context.TokenLifecycle.Bound(late);
+        Assert.False(context.TokenLifecycle.TryBound(late));
         Assert.True(context.TokenLifecycle.AwaitingBind);
-        context.TokenLifecycle.FinishAuthentication(handlerSucceeded: true);
+        FinishConnectTokenAuthentication(context, true);
         context.ExitDispatch();
         nextAdmission.Release();
 
@@ -220,7 +240,7 @@ public sealed partial class SessionActorCoordinatorTests
         var other = ConnectTokenContext(node);
         var otherAdmission = StartConnectTokenAuthentication(other);
         Assert.True(other.ConnectTokens.TryVerify(next, ConnectTokenClient, out _));
-        other.TokenLifecycle.FinishAuthentication(handlerSucceeded: false);
+        FinishConnectTokenAuthentication(other, false);
         other.ExitDispatch();
         otherAdmission.Release();
     }
@@ -234,7 +254,7 @@ public sealed partial class SessionActorCoordinatorTests
         var rejected = StartConnectTokenAuthentication(context);
         Assert.False(context.ConnectTokens.TryVerify(new byte[2048], ConnectTokenClient, out _));
         context.TokenLifecycle.ErrorReplied();
-        context.TokenLifecycle.FinishAuthentication(handlerSucceeded: false);
+        FinishConnectTokenAuthentication(context, false);
         context.ExitDispatch();
         rejected.Release();
 
@@ -242,11 +262,14 @@ public sealed partial class SessionActorCoordinatorTests
         Assert.True(
             context.ConnectTokens.TryVerify(IssueConnectToken(clock), ConnectTokenClient, out _)
         );
+        Assert.True(context.TokenLifecycle.TryAuthorizeBind(out var late));
         FinishConnectTokenBind(context);
-        context.TokenLifecycle.FinishAuthentication(handlerSucceeded: true);
+        FinishConnectTokenAuthentication(context, true);
         context.ExitDispatch();
         accepted.Release();
         Assert.False(context.TokenLifecycle.AwaitingBind);
+        // A second bind of the successful authentication may finish after it.
+        Assert.True(context.TokenLifecycle.TryBound(late));
     }
 
     [Fact]
@@ -305,7 +328,7 @@ public sealed partial class SessionActorCoordinatorTests
         Assert.False(first.ConnectTokens.TryVerify(bad, ConnectTokenClient, out _));
         Assert.True(first.ConnectTokens.TryVerify(token, ConnectTokenClient, out _));
         FinishConnectTokenBind(first);
-        first.TokenLifecycle.FinishAuthentication(handlerSucceeded: true);
+        FinishConnectTokenAuthentication(first, true);
         first.ExitDispatch();
         firstAdmission.Release();
 
@@ -318,7 +341,7 @@ public sealed partial class SessionActorCoordinatorTests
         var second = ConnectTokenContext(secondNode);
         var secondAdmission = StartConnectTokenAuthentication(second);
         Assert.True(second.ConnectTokens.TryVerify(token, ConnectTokenClient, out _));
-        second.TokenLifecycle.FinishAuthentication(handlerSucceeded: false);
+        FinishConnectTokenAuthentication(second, false);
         second.ExitDispatch();
         secondAdmission.Release();
 
@@ -353,7 +376,7 @@ public sealed partial class SessionActorCoordinatorTests
         Assert.Single(results.Where(static result => result));
         for (var index = 0; index < contexts.Length; index++)
         {
-            contexts[index].TokenLifecycle.FinishAuthentication(handlerSucceeded: false);
+            FinishConnectTokenAuthentication(contexts[index], false);
             contexts[index].ExitDispatch();
             admissions[index].Release();
         }
@@ -378,7 +401,7 @@ public sealed partial class SessionActorCoordinatorTests
         var context = ConnectTokenContext(rotated);
         var admission = StartConnectTokenAuthentication(context);
         Assert.True(context.ConnectTokens.TryVerify(token, ConnectTokenClient, out _));
-        context.TokenLifecycle.FinishAuthentication(handlerSucceeded: false);
+        FinishConnectTokenAuthentication(context, false);
         context.ExitDispatch();
         admission.Release();
     }
@@ -422,7 +445,14 @@ public sealed partial class SessionActorCoordinatorTests
     private static void FinishConnectTokenBind(ZLinkSessionContext context)
     {
         Assert.True(context.TokenLifecycle.TryAuthorizeBind(out var reservation));
-        context.TokenLifecycle.Bound(reservation);
+        Assert.True(context.TokenLifecycle.TryBound(reservation));
+    }
+
+    // Nothing is bound in the binding table here, so the end of an authentication never waits.
+    private static void FinishConnectTokenAuthentication(ZLinkSessionContext context, bool success)
+    {
+        var finishing = context.FinishAuthenticationAsync(success);
+        Assert.True(finishing.IsCompletedSuccessfully);
     }
 
     private static ZLinkAuthenticationAdmission.Lease StartConnectTokenAuthentication(

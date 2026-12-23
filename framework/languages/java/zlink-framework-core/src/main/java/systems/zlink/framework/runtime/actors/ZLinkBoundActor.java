@@ -520,6 +520,17 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                 });
     }
 
+    synchronized boolean disconnecting() {
+        return disconnect != null;
+    }
+
+    /** Completes when a started disconnect has ended, whatever its result. */
+    synchronized CompletableFuture<Void> disconnectSettled() {
+        return disconnect == null
+                ? CompletableFuture.completedFuture(null)
+                : disconnect.handle((ignored, failure) -> null);
+    }
+
     @Override
     public CompletionStage<Void> notifyDisconnected() {
         return notifyDisconnected(ZLinkSessionActorsRuntime.RELAY_SUBMIT_TIMEOUT);

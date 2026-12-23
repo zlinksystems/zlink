@@ -324,6 +324,163 @@ public sealed class BoundSessionCloseOrderTests
         }
     }
 
+    // The first connection binds the Actor and its handler then throws. With replaced, another
+    // connection binds the same Actor before that.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("native", "true")]
+    public async Task ConnectTokenFailedAuthenticationUndoesOnlyItsOwnBind(bool replaced)
+    {
+        var key = "test-only UDP issuer fixture key"u8.ToArray();
+        const ulong protocol = 0x11223344556677;
+        const string spot = "127.0.0.1:4000";
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            var objects = options
+                .AddRouteMesh("token-failure")
+                .Listen("tcp://127.0.0.1:0")
+                .Objects()
+                .Server();
+            objects.AddEntrySpot<DEntry>();
+            objects.AddActorFactory<DActor, DFactory>(
+                "actor",
+                factory => factory.DisableRelocation()
+            );
+            var stream = options.AddStreamNode("token-failure-clients");
+            stream.AuthenticationPacketName = nameof(DTokenAttempt);
+            stream.ConnectTokenVerification = new(true, key, null, protocol, spot);
+            stream
+                .Bind("tcp://127.0.0.1:0")
+                .EnableActorDispatch()
+                .AddSession<DFailedTokenSession>();
+        });
+        using var app = builder.Build();
+        await app.StartAsync();
+        try
+        {
+            var created = Assert.IsType<ZLinkActorCreateResult.Created>(
+                await app
+                    .Services.GetRequiredService<IZLinkActorManager>()
+                    .Create("failed-token-player", "actor")
+                    .InMesh("token-failure")
+                    .Async()
+            );
+            var actor = DFactory.CurrentActor;
+            DFailedTokenSession.Reset(created.Actor);
+            var endpoint = new Uri(
+                app.Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                    .GetListenerStatus(ZLinkListenerKind.Stream, "token-failure-clients")
+                    .Endpoint
+            );
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var first = new TcpClient();
+            await first.ConnectAsync(endpoint.Host, endpoint.Port, deadline.Token);
+            var token = Issue();
+            await SendRawRequestAsync(
+                first.GetStream(),
+                new DTokenAttempt(token, Fail: true),
+                1,
+                deadline.Token
+            );
+            await DFailedTokenSession.Bound.Task.WaitAsync(deadline.Token);
+
+            if (replaced)
+            {
+                using var second = new TcpClient();
+                await second.ConnectAsync(endpoint.Host, endpoint.Port, deadline.Token);
+                await SendRawRequestAsync(
+                    second.GetStream(),
+                    new DTokenAttempt(Issue(), Fail: false),
+                    1,
+                    deadline.Token
+                );
+                await ReadUntilAsync(second, ZlinkStreamMessageKind.Response);
+                DFailedTokenSession.Continue.TrySetResult();
+                // The replacement callback runs after the failed handler of the same session.
+                await DFailedTokenSession.Replaced.Task.WaitAsync(deadline.Token);
+                await AssertPushArrivesAsync(second);
+                return;
+            }
+
+            DFailedTokenSession.Continue.TrySetResult();
+            Assert.Equal(
+                [ZlinkStreamMessageKind.Error],
+                await ReadUntilAsync(first, ZlinkStreamMessageKind.Error)
+            );
+            Assert.Equal(1, Volatile.Read(ref actor.DisconnectCount));
+            // The Actor has no bound session, so both pushes fail or are dropped before the wire.
+            _ = await Record.ExceptionAsync(() => PushAsync(unreliable: false));
+            _ = await Record.ExceptionAsync(() => PushAsync(unreliable: true));
+            await SendRawRequestAsync(first.GetStream(), new Pong(), 2, deadline.Token);
+            Assert.Equal(
+                [ZlinkStreamMessageKind.Response],
+                await ReadUntilAsync(first, ZlinkStreamMessageKind.Response)
+            );
+
+            await SendRawRequestAsync(
+                first.GetStream(),
+                new DTokenAttempt(token, Fail: false),
+                3,
+                deadline.Token
+            );
+            Assert.Equal(
+                [ZlinkStreamMessageKind.Response],
+                await ReadUntilAsync(first, ZlinkStreamMessageKind.Response)
+            );
+            await AssertPushArrivesAsync(first);
+
+            byte[] Issue() =>
+                ZLinkUdpConnectTokenIssuer.Issue(
+                    new ZLinkUdpConnectTokenKeys(key),
+                    protocol,
+                    42,
+                    spot,
+                    "match"u8,
+                    60
+                );
+
+            Task PushAsync(bool unreliable)
+            {
+                var send = actor.Context.BoundSession.Send(new Pong());
+                return (unreliable ? send.Unreliable(4) : send).Async().AsTask();
+            }
+
+            async Task AssertPushArrivesAsync(TcpClient peer)
+            {
+                await PushAsync(unreliable: true);
+                await ReadUntilAsync(peer, ZlinkStreamMessageKind.Unreliable);
+                await PushAsync(unreliable: false);
+                await ReadUntilAsync(peer, ZlinkStreamMessageKind.Send);
+            }
+
+            // Returns the kinds received up to the wanted one, without Framework control frames.
+            async Task<List<ZlinkStreamMessageKind>> ReadUntilAsync(
+                TcpClient peer,
+                ZlinkStreamMessageKind wanted
+            )
+            {
+                var kinds = new List<ZlinkStreamMessageKind>();
+                do
+                {
+                    var frame = await ReadRawFrameAsync(peer.GetStream(), deadline.Token);
+                    Assert.NotNull(frame);
+                    if (frame.Value.Header.Kind != ZlinkStreamMessageKind.Control)
+                        kinds.Add(frame.Value.Header.Kind);
+                } while (kinds.Count == 0 || kinds[^1] != wanted);
+                return kinds;
+            }
+        }
+        finally
+        {
+            DFailedTokenSession.Continue.TrySetResult();
+            await app.StopAsync();
+        }
+    }
+
     public static IEnumerable<object[]> TokenNodePairs()
     {
         yield return ["tcp", "ws"];
@@ -786,6 +943,63 @@ public sealed class DTokenSession(IZLinkSessionContext context) : IZLinkSession
             );
         await Context.Actors.BindAsync(Actor, ct);
         Interlocked.Increment(ref BindCount);
+        await Context.Client.Reply(new Pong()).Async();
+    }
+}
+
+public sealed record DTokenAttempt(byte[] Token, bool Fail);
+
+public sealed class DFailedTokenSession(IZLinkSessionContext context) : IZLinkSession
+{
+    private static ActorRef _actor;
+    internal static TaskCompletionSource Bound { get; private set; } = new();
+    internal static TaskCompletionSource Continue { get; private set; } = new();
+    internal static TaskCompletionSource Replaced { get; private set; } = new();
+    public IZLinkSessionContext Context { get; } = context;
+
+    internal static void Reset(ActorRef actor)
+    {
+        _actor = actor;
+        Bound = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Continue = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Replaced = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    public ValueTask OnConnectedAsync(CancellationToken ct) => ValueTask.CompletedTask;
+
+    public ValueTask OnDisconnectedAsync(CancellationToken ct) => ValueTask.CompletedTask;
+
+    public ValueTask OnActorBindingReplacedAsync(string actorId, CancellationToken ct)
+    {
+        Replaced.TrySetResult();
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask OnErrorAsync(ZLinkStreamError error, CancellationToken ct) =>
+        ValueTask.CompletedTask;
+
+    public async ValueTask OnDispatchAsync(
+        ZLinkSessionDispatchContext dispatch,
+        ZLinkMessage message,
+        CancellationToken ct
+    )
+    {
+        if (dispatch.PacketName == nameof(DTokenAttempt))
+        {
+            var attempt = message.Decode<DTokenAttempt>();
+            if (!Context.ConnectTokens.TryVerify(attempt.Token, 42, out _))
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Rejected,
+                    "Authentication failed."
+                );
+            await Context.Actors.BindAsync(_actor, ct);
+            if (attempt.Fail)
+            {
+                Bound.TrySetResult();
+                await Continue.Task;
+                throw new InvalidOperationException("Authentication handler failed.");
+            }
+        }
         await Context.Client.Reply(new Pong()).Async();
     }
 }

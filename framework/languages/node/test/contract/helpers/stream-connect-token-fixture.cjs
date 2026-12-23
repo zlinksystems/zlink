@@ -75,19 +75,23 @@ function fixture(t, { enabled = true, startedAt = Date.now() } = {}) {
     const errors = [];
     const replies = [];
     const pushedChannels = [];
+    const actorPushes = [];
     const runtime = new framework.ZLinkStreamSessionRuntime(
       {
         socket: {
           bindActor,
           async unbindActor() {},
           disconnectPeer() {},
-          sendUnreliable(_routingId, channel) {
-            pushedChannels.push(channel);
+          sendUnreliable(_routingId, channel, _generation, headerLength, body) {
+            const header = framework.decodeStreamHeader(body.subarray(0, headerLength));
+            if (header.name === 'ActorPush') actorPushes.push('unreliable');
+            else pushedChannels.push(channel);
             return true;
           },
           async submit(_routingId, payload) {
             const frame = framework.decodeStreamFrame(payload.toBytes());
             const header = framework.decodeStreamHeader(frame.header);
+            if (header.name === 'ActorPush') actorPushes.push('reliable');
             if (header.requestSeq !== undefined)
               replies.push({ header, payload: Buffer.from(frame.payload) });
           }
@@ -111,6 +115,7 @@ function fixture(t, { enabled = true, startedAt = Date.now() } = {}) {
       context: runtime.context,
       replies,
       pushedChannels,
+      actorPushes,
       errors,
       dispatch({ name = 'Join', request = true, release, unreliable } = {}) {
         const done = deferred();
@@ -136,7 +141,7 @@ function fixture(t, { enabled = true, startedAt = Date.now() } = {}) {
       }
     };
   }
-  return { connect, results, drops };
+  return { bindingRuntime, connect, results, drops };
 }
 let nextSessionId = 0;
 

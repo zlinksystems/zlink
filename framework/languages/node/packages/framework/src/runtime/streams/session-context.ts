@@ -52,6 +52,7 @@ import {
 } from './session-calls';
 import { ZLinkSessionLocalActorBindings } from './session-local-actors';
 import { SessionConnectTokens, type ConnectTokenVerification } from './connect-token-verification';
+import type { ZLinkSessionBindAcceptance } from './session-actor-coordinator';
 import type { ZLinkManagedStream } from './managed-stream';
 import type { ZLinkStreamFrameMessageFactory } from './stream-frame-factory';
 
@@ -93,13 +94,16 @@ interface ZLinkSessionContextRuntime {
   bind(
     context: DefaultZLinkSessionContext,
     actor: ZLinkActor | ActorRef,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    accept?: ZLinkSessionBindAcceptance
   ): Promise<DefaultZLinkSessionActor>;
   bindOrGet(
     context: DefaultZLinkSessionContext,
     actorRef: ActorRef,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    accept?: ZLinkSessionBindAcceptance
   ): Promise<DefaultZLinkSessionActor>;
+  unbindSession(context: DefaultZLinkSessionContext): Promise<void>;
   relay(
     actor: DefaultZLinkSessionActor,
     payload: ZLinkMessage,
@@ -165,6 +169,7 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
   ) {
     this.tokenLifecycle = new SessionConnectTokens(
       connectTokenVerification,
+      () => this.runtime.unbindSession(this),
       () => stream.shutdownTransportClosed === true || stream.isShutdownForced?.() === true
     );
     this.connectTokens = {
@@ -210,6 +215,8 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
       failure = { error };
       throw error;
     } finally {
+      // The token of an authentication the connection did not outlive waited for its binds.
+      this.tokenLifecycle.release();
       if (isRelocationDebugEnabled())
         relocationDebugTerminal(
           'cleanupBindings.exit',
@@ -549,16 +556,16 @@ class DefaultZLinkSessionActors implements ZLinkSessionActors {
   }
 
   async bind(actor: ZLinkActor | ActorRef, signal?: AbortSignal): Promise<ZLinkSessionActor> {
-    return await this.context.tokenLifecycle.bind(() => {
+    return await this.context.tokenLifecycle.bind((accept) => {
       throwIfAborted(signal);
-      return this.runtime.bind(this.context, actor, signal);
+      return this.runtime.bind(this.context, actor, signal, accept);
     }, signal);
   }
 
   async bindOrGet(actor: ActorRef, signal?: AbortSignal): Promise<ZLinkSessionActor> {
-    return await this.context.tokenLifecycle.bind(() => {
+    return await this.context.tokenLifecycle.bind((accept) => {
       throwIfAborted(signal);
-      return this.runtime.bindOrGet(this.context, actor, signal);
+      return this.runtime.bindOrGet(this.context, actor, signal, accept);
     }, signal);
   }
 

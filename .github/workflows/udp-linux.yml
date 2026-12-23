@@ -410,7 +410,7 @@ jobs:
           result_dir = Path("zlink-framework-core/build/test-results")
           suites = {
               "test": ("binding.ZLinkJavaStreamSocketAsyncTerminalTest", 1),
-              "integrationTest": ("streams.ZLinkStreamConnectTokenTlsWssIntegrationTest", 5),
+              "integrationTest": ("streams.ZLinkStreamConnectTokenTlsWssIntegrationTest", 7),
           }
           for task, (suffix, expected) in suites.items():
               path = result_dir / task / f"TEST-systems.zlink.framework.runtime.{suffix}.xml"

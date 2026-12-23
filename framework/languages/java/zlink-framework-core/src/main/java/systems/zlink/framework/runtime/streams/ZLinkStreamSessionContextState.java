@@ -210,11 +210,15 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
         return CompletableFuture.completedFuture(null);
     }
 
-    void closeReplyRetries() {
+    /**
+     * Returns the reservation of an authentication the connection did not outlive, or null. The
+     * caller passes it to {@link #releaseToken} once the connection's Actor binds are undone.
+     */
+    ZLinkStreamConnectTokenVerification.Reservation closeReplyRetries() {
         if (!replyRetriesClosed.compareAndSet(false, true)) {
-            return;
+            return null;
         }
-        if (connectTokens != null) connectTokens.finish(null, false);
+        var reservation = connectTokens == null ? null : connectTokens.finish(null, false);
         authenticationRequests.forEach(
                 (request, lease) ->
                         finishAuthenticationRequest(
@@ -222,6 +226,11 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
         for (ReplyAttempt attempt : replyAttempts) {
             attempt.cancel();
         }
+        return reservation;
+    }
+
+    void releaseToken(ZLinkStreamConnectTokenVerification.Reservation reservation) {
+        if (reservation != null) connectTokens.release(reservation);
     }
 
     void trackAuthenticationRequest(
@@ -484,7 +493,28 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
 
     private void completeDispatch(
             ZLinkStreamHeader header, Throwable error, CompletableFuture<Void> result) {
-        if (connectTokens != null) connectTokens.finish(header, error == null);
+        var failed = connectTokens == null ? null : connectTokens.finish(header, error == null);
+        if (failed == null) {
+            settleDispatch(header, error, result);
+            return;
+        }
+        // The connection stays open and unauthenticated. Only this authentication could bind on
+        // it, so every bind goes, before the token is usable again and the client has its error.
+        List<ZLinkSessionActor> bound = actors == null ? List.of() : actors.bound();
+        CompletableFuture.allOf(
+                        bound.stream()
+                                .map(ZLinkSessionActor::notifyDisconnected)
+                                .map(CompletionStage::toCompletableFuture)
+                                .toArray(CompletableFuture<?>[]::new))
+                .whenComplete(
+                        (ignored, unbindError) -> {
+                            releaseToken(failed);
+                            settleDispatch(header, error, result);
+                        });
+    }
+
+    private void settleDispatch(
+            ZLinkStreamHeader header, Throwable error, CompletableFuture<Void> result) {
         finishAuthenticationRequest(
                 header,
                 error == null

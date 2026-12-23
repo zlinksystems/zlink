@@ -87,7 +87,10 @@ import {
   type ZLinkStreamFrameHeader,
   type ZLinkStreamReplyMessageKind
 } from './protocol';
-import { ZLinkSessionActorCoordinator } from './session-actor-coordinator';
+import {
+  ZLinkSessionActorCoordinator,
+  type ZLinkSessionBindAcceptance
+} from './session-actor-coordinator';
 import {
   DefaultZLinkBoundSession,
   DefaultZLinkSessionActor,
@@ -621,7 +624,8 @@ export class ZLinkStreamBindingRuntime {
       this.routes,
       this,
       runtimeOptions,
-      actorSessionLifecycle
+      actorSessionLifecycle,
+      (actor) => this.boundActorRelay.notifyDisconnectedInTurn(actor)
     );
     this.boundActorRelay = new ZLinkBoundActorRelaySender(
       this.routes,
@@ -683,17 +687,19 @@ export class ZLinkStreamBindingRuntime {
   async bind(
     context: DefaultZLinkSessionContext,
     actorOrRef: ZLinkActor | ActorRef,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    accept?: ZLinkSessionBindAcceptance
   ): Promise<DefaultZLinkSessionActor> {
-    return await this.sessionActors.bind(context, actorOrRef, signal);
+    return await this.sessionActors.bind(context, actorOrRef, signal, accept);
   }
 
   async bindOrGet(
     context: DefaultZLinkSessionContext,
     actorRef: ActorRef,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    accept?: ZLinkSessionBindAcceptance
   ): Promise<DefaultZLinkSessionActor> {
-    return await this.sessionActors.bindOrGet(context, actorRef, signal);
+    return await this.sessionActors.bindOrGet(context, actorRef, signal, accept);
   }
 
   async find(actorId: string): Promise<DefaultZLinkSessionActor | undefined> {
@@ -782,6 +788,10 @@ export class ZLinkStreamBindingRuntime {
 
   async unbindActor(actorId: string): Promise<void> {
     await this.routes.unbindActor(actorId);
+  }
+
+  async unbindSession(context: DefaultZLinkSessionContext): Promise<void> {
+    await this.boundActorRelay.unbindSession(context);
   }
 
   async cleanup(context: DefaultZLinkSessionContext): Promise<void> {

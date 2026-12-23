@@ -86,8 +86,12 @@ class quic_wire_peer_t
           "receive reliable QUIC Reply");
     }
 
+    // The client drops a datagram that its pacing or congestion window holds back at the moment of
+    // submission: the last handshake packet or the previous datagram is enough. The Reply to a
+    // reliable Request shows that the server session is up and that this pacing time has passed.
     void datagram (const stream_header_t &header, std::uint8_t channel, std::uint16_t generation)
     {
+        request (other_packet, ++_probe_seq, nullptr);
         const auto frame =
           _runtime.encode_frame (header, zlink::message_t::from ("{}"), true).value ();
         const auto contents = std::span (frame).subspan (stream_runtime_t::frame_prefix_size);
@@ -96,6 +100,19 @@ class quic_wire_peer_t
                                                     contents.data (), contents.size ())
                    == ZLINK_QUIC_SUBMIT_OK,
                  "submit QUIC DATAGRAM probe");
+        ++_datagrams;
+        require (host_lifecycle::wait_until (
+                   [&] {
+                       zlink_quic_client_stats stats{};
+                       stats.size = sizeof stats;
+                       require (zlink_quic_client_get_stats (_client.get (), &stats) == 0,
+                                "read native QUIC statistics");
+                       require (stats.unreliable_dropped == 0,
+                                "QUIC client dropped the DATAGRAM before the UDP socket");
+                       return stats.udp_sent == _datagrams;
+                   },
+                   3s),
+                 "QUIC client handed the DATAGRAM to the UDP socket");
     }
 
     void byte_stream_kind (const stream_header_t &header)
@@ -158,6 +175,8 @@ class quic_wire_peer_t
 
     const stream_runtime_t &_runtime;
     std::unique_ptr<zlink_quic_client, destroy_quic_t> _client;
+    std::uint64_t _probe_seq = 100;
+    std::uint64_t _datagrams = 0;
 };
 
 task_t<void> reject_oversize (task_t<void> submission)

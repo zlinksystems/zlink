@@ -18,6 +18,7 @@ import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOperation;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorUnbindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
@@ -178,6 +179,11 @@ final class ConnectTokenFixture {
                                             case "bindActor" ->
                                                     (ZLinkBackendActorBindOperation)
                                                             timeout -> bind;
+                                            case "unbindActor" ->
+                                                    (ZLinkBackendActorUnbindOperation)
+                                                            timeout ->
+                                                                    CompletableFuture
+                                                                            .completedFuture(null);
                                             case "admitActorBound" ->
                                                     java.lang.reflect.InvocationHandler
                                                             .invokeDefault(proxy, method, args);

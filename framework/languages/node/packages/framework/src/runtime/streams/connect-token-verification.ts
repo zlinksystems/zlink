@@ -142,6 +142,7 @@ export class SessionConnectTokens implements ZLinkConnectTokens {
 
   constructor(
     private readonly verification: ConnectTokenVerification | undefined,
+    private readonly unbindSession: () => Promise<void>,
     private readonly isClosed: () => boolean
   ) {}
 
@@ -194,12 +195,16 @@ export class SessionConnectTokens implements ZLinkConnectTokens {
       await authenticationScope.run(authentication, handler);
       succeeded = true;
     } finally {
-      this.finish(succeeded);
+      await this.finish(authentication, succeeded);
     }
   }
 
-  async bind<T>(bind: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    if (this.verification === undefined) return bind();
+  /** `accept` tells whether the finished bind stands; a bind it refuses must be undone. */
+  async bind<T>(
+    bind: (accept: () => boolean) => Promise<T>,
+    signal?: AbortSignal
+  ): Promise<T> {
+    if (this.verification === undefined) return bind(() => true);
     const authentication = this.authentication;
     if (
       this.isClosed() ||
@@ -212,29 +217,67 @@ export class SessionConnectTokens implements ZLinkConnectTokens {
         'Authentication failed.'
       );
     }
+    // An authenticated connection binds without a reservation of its own.
+    if (this.authenticated || authentication === undefined) return bind(() => true);
     try {
-      const actor = await bind();
-      if (authentication !== undefined && authentication.outcome !== 'failed') {
-        authentication.outcome = signal?.aborted === true ? 'failed' : 'bound';
-      }
-      return actor;
+      return await bind(() => {
+        if (this.authentication === authentication && authentication.outcome !== 'failed') {
+          authentication.outcome = signal?.aborted === true ? 'failed' : 'bound';
+        }
+        // An authentication that has ended keeps the outcome that decided it.
+        return this.authentication === authentication || authentication.outcome === 'bound';
+      });
     } catch (error) {
-      if (authentication !== undefined) authentication.outcome = 'failed';
+      if (this.authentication === authentication) authentication.outcome = 'failed';
       throw error;
     }
   }
 
-  finish(succeeded: boolean): void {
-    const authentication = this.authentication;
-    this.authentication = undefined;
-    const reservation = authentication?.reservation;
-    if (authentication === undefined || reservation === undefined) return;
-    authentication.reservation = undefined;
-
+  /**
+   * Ends the authentication. A successful one consumes its token. After a failed one the
+   * connection stays open and unauthenticated: only this authentication could bind on it, so
+   * every bind goes, before the token is usable again and the client has its error.
+   */
+  private async finish(authentication: Authentication, succeeded: boolean): Promise<void> {
+    if (authentication.reservation === undefined) {
+      if (this.authentication === authentication) this.authentication = undefined;
+      return;
+    }
     if (succeeded && authentication.outcome === 'bound' && !this.isClosed()) {
       this.authenticated = true;
-    } else {
-      this.verification!.release(reservation);
+      this.authentication = undefined;
+      return;
     }
+    authentication.outcome = 'failed';
+    this.authentication = undefined;
+    try {
+      await this.unbindSession();
+    } finally {
+      this.releaseReservation(authentication);
+    }
+  }
+
+  /**
+   * Ends an authentication the connection did not outlive. A reservation without a bind is
+   * released here; one with a bind is released after the connection's cleanup undoes it.
+   */
+  close(): void {
+    const authentication = this.authentication;
+    if (authentication === undefined) return;
+    const bound = authentication.outcome === 'bound';
+    authentication.outcome = 'failed';
+    if (!bound) this.releaseReservation(authentication);
+  }
+
+  /** Lets the token be used again once the closed connection's binds are undone. */
+  release(): void {
+    const authentication = this.authentication;
+    if (authentication !== undefined && this.isClosed()) this.releaseReservation(authentication);
+  }
+
+  private releaseReservation(authentication: Authentication): void {
+    const reservation = authentication.reservation;
+    authentication.reservation = undefined;
+    if (reservation !== undefined) this.verification!.release(reservation);
   }
 }

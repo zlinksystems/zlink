@@ -51,6 +51,9 @@ export interface ZLinkSessionActorCoordinatorOptions {
   readonly metrics?: ZLinkRuntimeMetrics;
 }
 
+/** Decides, when a bind has finished, whether it stands. A bind that does not is undone. */
+export type ZLinkSessionBindAcceptance = () => boolean;
+
 export class ZLinkSessionActorCoordinator {
   constructor(
     private readonly routes: ZLinkActorSessionBindingRegistry<
@@ -59,20 +62,48 @@ export class ZLinkSessionActorCoordinator {
     >,
     private readonly sessionActorRuntime: ConstructorParameters<typeof DefaultZLinkSessionActor>[0],
     private readonly options: ZLinkSessionActorCoordinatorOptions = {},
-    private readonly lifecycle = new ZLinkActorSessionLifecycleCoordinator()
+    private readonly lifecycle = new ZLinkActorSessionLifecycleCoordinator(),
+    private readonly undoBind?: (actor: DefaultZLinkSessionActor) => Promise<void>
   ) {}
+
+  /**
+   * Runs the bind and its acceptance in one lifecycle turn of the Actor. The next bind of the same
+   * Actor therefore never reuses a binding that is about to be undone.
+   */
+  private runBind(
+    actorId: string,
+    bind: () => Promise<DefaultZLinkSessionActor>,
+    accept: ZLinkSessionBindAcceptance | undefined
+  ): Promise<DefaultZLinkSessionActor> {
+    return this.lifecycle.run(actorId, async () => {
+      const actor = await bind();
+      if (accept === undefined || accept()) return actor;
+      try {
+        await this.undoBind?.(actor);
+      } catch (error) {
+        this.options.errorSink?.()?.reportRuntimeTaskException('late session bind undo', error);
+      }
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.InvalidOperation,
+        'Authentication failed.'
+      );
+    });
+  }
 
   async bind(
     context: DefaultZLinkSessionContext,
     actorOrRef: ZLinkActor | ActorRef,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    accept?: ZLinkSessionBindAcceptance
   ): Promise<DefaultZLinkSessionActor> {
     const bindTarget = isActorRefLike(actorOrRef)
       ? normalizeActorRef(actorOrRef, this.options.nativeActorMeshNameProvider?.())
       : undefined;
     const actorRef = bindTarget ?? this.resolveActorRef(actorOrRef as ZLinkActor);
-    return await this.lifecycle.run(actorRef.actorId, () =>
-      this.replaceBinding(context, actorRef, signal, bindTarget)
+    return await this.runBind(
+      actorRef.actorId,
+      () => this.replaceBinding(context, actorRef, signal, bindTarget),
+      accept
     );
   }
 
@@ -244,13 +275,14 @@ export class ZLinkSessionActorCoordinator {
   async bindOrGet(
     context: DefaultZLinkSessionContext,
     actorRef: ActorRef,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    accept?: ZLinkSessionBindAcceptance
   ): Promise<DefaultZLinkSessionActor> {
     const normalizedActorRef = normalizeActorRef(
       actorRef as ActorRef & { readonly generation?: bigint | number },
       this.options.nativeActorMeshNameProvider?.()
     );
-    return await this.lifecycle.run(normalizedActorRef.actorId, async () => {
+    const bind = async () => {
       throwIfAborted(signal);
       const existing = await this.routes.find(normalizedActorRef.actorId);
       const replace = () =>
@@ -281,7 +313,8 @@ export class ZLinkSessionActorCoordinator {
         }
       }
       return await replace();
-    });
+    };
+    return await this.runBind(normalizedActorRef.actorId, bind, accept);
   }
 
   async rebindActor(actorRef: ActorRef, signal?: AbortSignal): Promise<void> {

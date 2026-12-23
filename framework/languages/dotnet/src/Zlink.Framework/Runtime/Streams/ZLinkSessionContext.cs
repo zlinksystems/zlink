@@ -78,13 +78,13 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
 
     public ValueTask CloseAsync()
     {
-        _connectTokens.Close();
+        _connectTokens.MarkClosed();
         return _closeAsync();
     }
 
     internal ValueTask CloseByProxyAsync(CancellationToken cancellationToken = default)
     {
-        _connectTokens.Close();
+        _connectTokens.MarkClosed();
         return _closeByProxyAsync(cancellationToken);
     }
 
@@ -135,9 +135,36 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
 
     internal async ValueTask CleanupAsync(CancellationToken cancellationToken)
     {
-        await ActorCoordinator.CleanupAsync(this, cancellationToken).ConfigureAwait(false);
-        if (_stream.RoutingId is { } sessionRid)
-            Runtime.CleanupActorSessionsForSession(sessionRid);
+        try
+        {
+            await ActorCoordinator.CleanupAsync(this, cancellationToken).ConfigureAwait(false);
+            if (_stream.RoutingId is { } sessionRid)
+                Runtime.CleanupActorSessionsForSession(sessionRid);
+        }
+        finally
+        {
+            _connectTokens.Release();
+        }
+    }
+
+    /// <summary>
+    ///     Settles the token of an authentication dispatch. A failed one leaves the connection open
+    ///     and unauthenticated: only this authentication could bind on it, so every bind goes.
+    /// </summary>
+    internal async ValueTask FinishAuthenticationAsync(bool handlerSucceeded)
+    {
+        if (!_connectTokens.FinishAuthentication(handlerSucceeded))
+            return;
+        try
+        {
+            await ActorCoordinator
+                .CleanupAsync(this, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _connectTokens.Release();
+        }
     }
 
     private ZLinkAuthenticationAdmission.Lease? _authenticationAdmission;
@@ -403,16 +430,18 @@ internal sealed class ZLinkSessionActorsContext(
     )
     {
         if (!context.TokenLifecycle.TryAuthorizeBind(out var reservation))
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.InvalidOperation,
-                "Authentication failed."
-            );
+            throw AuthenticationFailed();
         var bound = await actors
             .BindActorAsync(context, actor, cancellationToken)
             .ConfigureAwait(false);
-        context.TokenLifecycle.Bound(reservation);
-        return bound;
+        if (context.TokenLifecycle.TryBound(reservation))
+            return bound;
+        await actors.UnbindActorAsync(context, bound).ConfigureAwait(false);
+        throw AuthenticationFailed();
     }
+
+    private static ZLinkFrameworkException AuthenticationFailed() =>
+        new(ZLinkFrameworkErrorKind.InvalidOperation, "Authentication failed.");
 
     public IZLinkSessionActor? Find(string actorId)
     {

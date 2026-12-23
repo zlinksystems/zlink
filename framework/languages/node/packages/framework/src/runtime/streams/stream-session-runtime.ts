@@ -286,7 +286,7 @@ export class ZLinkStreamSessionRuntime {
       () => {
         // Seal packet admission when teardown interrupts the first turn.
         if (this.stream.route === undefined) this.serial.discardPending(createAbortError());
-        this.context.tokenLifecycle.finish(false);
+        this.context.tokenLifecycle.close();
         this.completeAuthenticationRequests();
       },
       options.diagnosticLease
@@ -713,7 +713,7 @@ export class ZLinkStreamSessionRuntime {
     }
     this.disposed = true;
     this.stream.shutdownSignal ??= shutdownSignal;
-    this.context.tokenLifecycle.finish(false);
+    this.context.tokenLifecycle.close();
     this.completeAuthenticationRequests();
     this.stopLivenessChecks();
     if (this.stream.route === undefined) {

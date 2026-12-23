@@ -438,7 +438,10 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     private CompletionStage<ZLinkSessionActor> bindActorRef(ActorRef actor) {
         long started = nanoTime.getAsLong();
         Optional<ZLinkSessionActor> existing =
-                bound.stream().filter(boundActor -> sameRef(boundActor.ref(), actor)).findFirst();
+                bound.stream()
+                        .filter(boundActor -> sameRef(boundActor.ref(), actor))
+                        .filter(boundActor -> !((ZLinkBoundActor) boundActor).disconnecting())
+                        .findFirst();
         if (existing.isPresent()) {
             return CompletableFuture.completedFuture(existing.orElseThrow());
         }
@@ -732,6 +735,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                 && boundActor.ref().nodeRid().equals(ref.nodeRid())
                                                 && boundActor.ref().objectGeneration()
                                                         == ref.generation())
+                        .filter(boundActor -> !((ZLinkBoundActor) boundActor).disconnecting())
                         .findFirst();
         if (existing.isPresent()) {
             return CompletableFuture.completedFuture(existing.orElseThrow());
@@ -902,12 +906,14 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                         .filter(existing -> existing.actorId().equals(actorId))
                         .map(ZLinkBoundActor.class::cast)
                         .toList();
-        CompletionStage<ZLinkBoundActor> created;
-        try {
-            created = createBinding.get();
-        } catch (RuntimeException failure) {
-            throw failure;
-        }
+        // A disconnect in progress still ends the native bind of this session and Actor, so a new
+        // one starts after it.
+        CompletionStage<ZLinkBoundActor> created =
+                CompletableFuture.allOf(
+                                previous.stream()
+                                        .map(ZLinkBoundActor::disconnectSettled)
+                                        .toArray(CompletableFuture<?>[]::new))
+                        .thenCompose(ignored -> createBinding.get());
         return created.thenCompose(
                 actor -> {
                     CompletableFuture<?>[] removals =

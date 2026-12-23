@@ -2341,7 +2341,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             return state;
                         });
         if (published == null) {
-            state.context().closeReplyRetries();
+            state.context().releaseToken(state.context().closeReplyRetries());
         }
         return published;
     }
@@ -2636,7 +2636,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                     nanoTime.getAsLong());
         } catch (RuntimeException | Error failure) {
             try {
-                context.closeReplyRetries();
+                context.releaseToken(context.closeReplyRetries());
             } catch (RuntimeException | Error cleanupFailure) {
                 failure.addSuppressed(cleanupFailure);
             }
@@ -3067,10 +3067,13 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         CompletableFuture.completedFuture(state.serials().acceptedPackets())
                 .thenComposeAsync(
                         accepted -> {
-                            state.context().closeReplyRetries();
+                            var reservation = state.context().closeReplyRetries();
                             return state.context()
                                     .notifyBoundActorsDisconnected(
-                                            accepted, PHYSICAL_DISCONNECT_TIMEOUT, forcedStop);
+                                            accepted, PHYSICAL_DISCONNECT_TIMEOUT, forcedStop)
+                                    .whenComplete(
+                                            (ignored, error) ->
+                                                    state.context().releaseToken(reservation));
                         },
                         ZLinkExecutionSubmission.infrastructureExecutor())
                 .handle((ignored, error) -> (Void) null)

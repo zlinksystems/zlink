@@ -49,7 +49,11 @@ internal sealed class ZLinkSessionConnectTokens(
     ///     directions until then. A later unbind does not undo it: the token belongs to the
     ///     connection, and only a failed authentication takes it back.
     /// </summary>
-    internal bool AwaitingBind => verification is not null && !Volatile.Read(ref _state).Bound;
+    internal bool AwaitingBind =>
+        verification is not null
+        && Volatile.Read(ref _state).Phase
+            is AuthenticationPhase.Unverified
+                or AuthenticationPhase.Reserved;
 
     public bool TryVerify(
         ReadOnlySpan<byte> token,
@@ -93,7 +97,7 @@ internal sealed class ZLinkSessionConnectTokens(
             );
             if (result == ZLinkUdpTokenValidation.Accepted)
             {
-                var reserved = new AuthenticationState(reservation, bound: false);
+                var reserved = new AuthenticationState(reservation, AuthenticationPhase.Reserved);
                 if (
                     !TryReplace(AuthenticationState.Unverified, reserved)
                     || Volatile.Read(ref _closed) != 0
@@ -135,80 +139,133 @@ internal sealed class ZLinkSessionConnectTokens(
     }
 
     /// <summary>
-    ///     Authorizes a bind and returns the reservation it runs under, for <see cref="Bound" />.
-    ///     The reservation is null when an earlier authentication already consumed its token. A node
-    ///     that does not verify tokens authorizes every bind.
+    ///     Authorizes a bind and returns the reservation it runs under, for <see cref="TryBound" />.
+    ///     A node that does not verify tokens authorizes every bind and has no reservation.
     /// </summary>
     internal bool TryAuthorizeBind(out ZLinkUdpConnectTokenRegistry.Reservation? reservation)
     {
         var state = Volatile.Read(ref _state);
         reservation = state.Reservation;
         return verification is null
-            || (Volatile.Read(ref _closed) == 0 && state != AuthenticationState.Unverified);
+            || (
+                Volatile.Read(ref _closed) == 0 && state.Phase != AuthenticationPhase.Unverified
+            );
     }
 
-    /// <summary>Records a finished bind if the authentication that started it is still open.</summary>
-    internal void Bound(ZLinkUdpConnectTokenRegistry.Reservation? reservation)
+    /// <summary>
+    ///     Records a finished bind. False when the authentication that started it has failed: the
+    ///     caller must undo the bind.
+    /// </summary>
+    internal bool TryBound(ZLinkUdpConnectTokenRegistry.Reservation? reservation)
     {
-        var state = Volatile.Read(ref _state);
-        if (reservation is not null && state.Reservation == reservation && !state.Bound)
-            TryReplace(state, new AuthenticationState(reservation, bound: true));
+        while (verification is not null)
+        {
+            var state = Volatile.Read(ref _state);
+            if (state.Phase == AuthenticationPhase.Unverified || state.Reservation != reservation)
+                return false;
+            if (
+                state.Phase != AuthenticationPhase.Reserved
+                || TryReplace(state, new(reservation, AuthenticationPhase.Bound))
+            )
+                return true;
+        }
+        return true;
     }
 
     internal void ErrorReplied() => Volatile.Write(ref _errorReply, 1);
 
-    internal void FinishAuthentication(bool handlerSucceeded)
+    /// <summary>
+    ///     Ends the authentication. A successful one consumes its token. True after a failed one:
+    ///     the caller undoes its binds and then calls <see cref="Release" />, so the token cannot
+    ///     bind on another connection while this one still holds the Actor.
+    /// </summary>
+    internal bool FinishAuthentication(bool handlerSucceeded)
     {
         // An error reply belongs to this authentication even when it reserved no token.
         var rejected = Interlocked.Exchange(ref _errorReply, 0) != 0;
         while (true)
         {
             var state = Volatile.Read(ref _state);
-            if (state.Reservation is not { } reservation)
+            if (state.Phase == AuthenticationPhase.Authenticated || state.Reservation is null)
+                return false;
+            if (
+                handlerSucceeded
+                && !rejected
+                && state.Phase == AuthenticationPhase.Bound
+                && Volatile.Read(ref _closed) == 0
+            )
+            {
+                if (!TryReplace(state, new(state.Reservation, AuthenticationPhase.Authenticated)))
+                    continue;
+                verification!.Registry.Commit(state.Reservation);
+                return false;
+            }
+            if (
+                state.Phase == AuthenticationPhase.Unverified
+                || TryReplace(state, new(state.Reservation, AuthenticationPhase.Unverified))
+            )
+                return true;
+        }
+    }
+
+    /// <summary>Stops new verifications and binds. The session's end settles the token.</summary>
+    internal void MarkClosed() => Volatile.Write(ref _closed, 1);
+
+    /// <summary>
+    ///     Ends an authentication the connection did not outlive. A reservation without a bind is
+    ///     released here; one with a bind is released after the connection's binds are undone.
+    /// </summary>
+    internal void Close()
+    {
+        MarkClosed();
+        while (true)
+        {
+            var state = Volatile.Read(ref _state);
+            if (state.Phase is not (AuthenticationPhase.Reserved or AuthenticationPhase.Bound))
                 return;
-            var commit =
-                handlerSucceeded && state.Bound && !rejected && Volatile.Read(ref _closed) == 0;
-            if (!TryReplace(state, AuthenticationState.Settled(commit)))
+            if (!TryReplace(state, new(state.Reservation, AuthenticationPhase.Unverified)))
                 continue;
-            if (commit)
-                verification!.Registry.Commit(reservation);
-            else
-                verification!.Registry.Release(reservation);
+            if (state.Phase == AuthenticationPhase.Reserved)
+                Release();
             return;
         }
     }
 
-    internal void Close()
+    /// <summary>Lets the token of a failed authentication be used again.</summary>
+    internal void Release()
     {
-        Volatile.Write(ref _closed, 1);
-        while (true)
-        {
-            var state = Volatile.Read(ref _state);
-            if (state.Reservation is not { } reservation)
-                return;
-            if (!TryReplace(state, AuthenticationState.Settled(state.Bound)))
-                continue;
+        var state = Volatile.Read(ref _state);
+        if (
+            state is { Phase: AuthenticationPhase.Unverified, Reservation: { } reservation }
+            && TryReplace(state, AuthenticationState.Unverified)
+        )
             verification!.Registry.Release(reservation);
-            return;
-        }
     }
 
     private bool TryReplace(AuthenticationState current, AuthenticationState next) =>
         Interlocked.CompareExchange(ref _state, next, current) == current;
 
-    // The reservation is set from a successful verification until its authentication ends.
+    private enum AuthenticationPhase
+    {
+        Unverified,
+        Reserved,
+        Bound,
+        Authenticated,
+    }
+
+    // The reservation is set from a successful verification on. Unverified keeps it only until the
+    // binds of the failed authentication are undone.
     private sealed class AuthenticationState(
         ZLinkUdpConnectTokenRegistry.Reservation? reservation,
-        bool bound
+        AuthenticationPhase phase
     )
     {
-        internal static readonly AuthenticationState Unverified = new(null, bound: false);
-        private static readonly AuthenticationState Authenticated = new(null, bound: true);
+        internal static readonly AuthenticationState Unverified = new(
+            null,
+            AuthenticationPhase.Unverified
+        );
 
         internal ZLinkUdpConnectTokenRegistry.Reservation? Reservation { get; } = reservation;
-        internal bool Bound { get; } = bound;
-
-        internal static AuthenticationState Settled(bool bound) =>
-            bound ? Authenticated : Unverified;
+        internal AuthenticationPhase Phase { get; } = phase;
     }
 }

@@ -269,7 +269,8 @@ void check_ready_count_zero (const zlink_monitor_event_t &ready)
 
 void expect_ready_count_zero ()
 {
-    // The monitor reports the new ready-peer count after DISCONNECTED.
+    // A close by the peer ends the connection before its route: DISCONNECTED comes first and the
+    // new ready-peer count follows once.
     check_ready_count_zero (next_event ());
 }
 
@@ -326,25 +327,31 @@ void test_unbind_closes_connection_and_releases_port ()
     // socket/README.ko.md, zlink_unbind: the same address can be bound as soon as the call returns.
     TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (server, endpoint.c_str ()));
 
-    // The local close can report the new ready-peer count before DISCONNECTED. 06-monitoring.ko.md
-    // does not order the two.
-    auto disconnected = next_event ();
-    auto ready_count = next_event ();
-    if (disconnected.event != ZLINK_EVENT_DISCONNECTED)
-        std::swap (disconnected, ready_count);
-    TEST_ASSERT_EQUAL_UINT (ZLINK_EVENT_DISCONNECTED, disconnected.event);
-    TEST_ASSERT_EQUAL_UINT (rid.size, disconnected.routing_id.size);
-    TEST_ASSERT_EQUAL_MEMORY (rid.data, disconnected.routing_id.data, rid.size);
-    check_ready_count_zero (ready_count);
     wait_until ([] { return clients[0].stopped.load (); });
+
+    // Both the end of the route and the end of the connection report the ready-peer count, so a
+    // local close reports it once or twice, before or after DISCONNECTED. 06-monitoring.ko.md sets
+    // neither the number of these reports nor their order.
+    start_client (clients[1]);
+    unsigned disconnected = 0;
+    auto event = next_event ();
+    for (; event.event != ZLINK_EVENT_ACCEPTED; event = next_event ()) {
+        if (event.event != ZLINK_EVENT_DISCONNECTED) {
+            check_ready_count_zero (event);
+            continue;
+        }
+        ++disconnected;
+        TEST_ASSERT_EQUAL_UINT (rid.size, event.routing_id.size);
+        TEST_ASSERT_EQUAL_MEMORY (rid.data, event.routing_id.data, rid.size);
+    }
+    TEST_ASSERT_EQUAL_UINT (1, disconnected);
+    check_ready (event, expect_event (ZLINK_EVENT_CONNECTION_READY));
+    TEST_ASSERT_FALSE (clients[1].stopped);
+
     const unsigned char body[] = {0};
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_CONNECTED, zlink_stream_send_unreliable (
       server, &rid, 0, 0, sizeof body, body, sizeof body));
     TEST_ASSERT_EQUAL_INT (ENOTCONN, zlink_errno ());
-
-    start_client (clients[1]);
-    expect_ready ();
-    TEST_ASSERT_FALSE (clients[1].stopped);
 }
 
 void test_alpn_mismatch ()

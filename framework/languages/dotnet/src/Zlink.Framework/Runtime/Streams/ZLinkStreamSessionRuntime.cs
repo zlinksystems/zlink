@@ -890,6 +890,9 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
             catch (Exception ex)
             {
+                // The client may retry with the same token as soon as it has the error reply.
+                if (authentication is not null)
+                    await _context.FinishAuthenticationAsync(handlerSucceeded: false);
                 if (decoded.RequestSeq.HasValue && dispatch.TryClaimReply())
                 {
                     try
@@ -904,7 +907,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             finally
             {
                 if (authentication is not null)
-                    _context.TokenLifecycle.FinishAuthentication(handlerSucceeded);
+                    await _context.FinishAuthenticationAsync(handlerSucceeded);
                 _context.ExitDispatch();
                 if (_admissionQueue is { } admissionQueue)
                     await admissionQueue.ReleaseAsync(permit).ConfigureAwait(false);

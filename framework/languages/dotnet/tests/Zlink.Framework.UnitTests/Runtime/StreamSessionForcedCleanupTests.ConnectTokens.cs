@@ -398,7 +398,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 {
                     var tokens = ((ZLinkSessionContext)Context).TokenLifecycle;
                     Assert.True(tokens.TryAuthorizeBind(out var reservation));
-                    tokens.Bound(reservation);
+                    Assert.True(tokens.TryBound(reservation));
                 }
                 await Context.Client.Send(new UdpUpdate(2)).Unreliable(4).Async();
             }

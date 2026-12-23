@@ -70,6 +70,8 @@ class fixture_t
                            std::shared_ptr<void> admission_lease = {});
     // Sends one unreliable message from the session and tells whether it was written.
     bool unreliable_written (stream_t &stream);
+    // Pushes reliably and unreliably from the Actor and tells whether both reached the stream.
+    bool actor_pushes_written (stream_t &stream, const actor_ref_t &actor);
 
     detail::actor_gateway_runtime_t gateway;
 

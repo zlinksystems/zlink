@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <utility>
 
 namespace zlink::framework::detail
 {
@@ -190,7 +191,11 @@ session_connect_tokens_t::session_connect_tokens_t (
 void session_connect_tokens_t::release_on_close_t::operator() () const
 {
     const std::lock_guard lock (session->_verification->_record->mutex);
-    session->finish_locked (false);
+    // The connection's cleanup undoes a finished bind and releases its token.
+    if (session->_phase == phase_t::reserved && session->finish_locked (false))
+        session->release_locked ();
+    else if (session->_phase == phase_t::bound)
+        session->finish_locked (false);
 }
 
 std::optional<session_connect_tokens_t::reservation_t>
@@ -202,28 +207,43 @@ session_connect_tokens_t::authorize_bind () const
     return _reservation;
 }
 
-void session_connect_tokens_t::bound (const reservation_t &reservation)
+bool session_connect_tokens_t::bound (const reservation_t &reservation)
 {
     const std::lock_guard lock (_verification->_record->mutex);
-    if (reservation && _reservation == reservation)
+    if (_reservation != reservation || _phase == phase_t::unverified)
+        return false;
+    if (_phase == phase_t::reserved)
         _phase = phase_t::bound;
+    return true;
 }
 
-void session_connect_tokens_t::finish_locked (bool succeeded)
+bool session_connect_tokens_t::finish_locked (bool succeeded)
 {
-    if (!_reservation)
-        return;
+    if (!_reservation || _phase == phase_t::authenticated)
+        return false;
 
     const bool commit = succeeded && !_closed.stop_requested () && _phase == phase_t::bound;
-    if (!commit) {
-        auto &record = *_verification->_record;
-        const auto found = record.tokens.find (_reservation->digest);
-        if (found != record.tokens.end () && found->second == _reservation) {
-            record.by_expiry.erase (_reservation->expiry);
-            record.tokens.erase (found);
-        }
-    }
     _phase = commit ? phase_t::authenticated : phase_t::unverified;
+    return !commit;
+}
+
+void session_connect_tokens_t::release ()
+{
+    const std::lock_guard lock (_verification->_record->mutex);
+    release_locked ();
+}
+
+void session_connect_tokens_t::release_locked ()
+{
+    if (!_reservation || _phase != phase_t::unverified)
+        return;
+
+    auto &record = *_verification->_record;
+    const auto found = record.tokens.find (_reservation->digest);
+    if (found != record.tokens.end () && found->second == _reservation) {
+        record.by_expiry.erase (_reservation->expiry);
+        record.tokens.erase (found);
+    }
     _reservation.reset ();
 }
 
@@ -313,13 +333,12 @@ connect_token_authentication_t::try_verify (std::span<const std::uint8_t> token,
     return claims;
 }
 
-void connect_token_authentication_t::finish (bool succeeded)
+bool connect_token_authentication_t::finish (bool succeeded)
 {
     const std::lock_guard lock (_session->_verification->_record->mutex);
-    if (!_finished) {
-        _finished = true;
-        _session->finish_locked (succeeded);
-    }
+    if (std::exchange (_finished, true))
+        return false;
+    return _session->finish_locked (succeeded);
 }
 
 } // namespace zlink::framework::detail

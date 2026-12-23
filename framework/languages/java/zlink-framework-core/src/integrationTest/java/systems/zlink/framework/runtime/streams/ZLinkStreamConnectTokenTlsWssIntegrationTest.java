@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.streams;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -50,6 +51,7 @@ import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -270,6 +272,111 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
         }
     }
 
+    // The first connection binds the Actor and its handler then fails. With takenOver, another
+    // connection binds the same Actor before that.
+    @ParameterizedTest(name = "takenOver={0}")
+    @ValueSource(booleans = {false, true})
+    void failedAuthenticationUndoesOnlyItsOwnBind(boolean takenOver) throws Throwable {
+        String nativeDirectory = System.getenv("ZLINK_UDP_NATIVE_DIR");
+        assumeTrue(
+                nativeDirectory != null && !nativeDirectory.isBlank(),
+                "Set ZLINK_UDP_NATIVE_DIR to the directory with the Core UDP issuer");
+        Zlink.version();
+        byte[] current = key((byte) 1);
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addRouteMesh("game")
+                .listen("tcp://127.0.0.1:0")
+                .objects()
+                .server()
+                .addEntrySpot(Entry.class)
+                .addActorFactory(
+                        "player", Player.class, PlayerFactory.class, f -> f.disableRelocation());
+        options.addStreamNode("gateway")
+                .bind("tls://127.0.0.1:0")
+                .enableActorDispatch()
+                .setTlsServer(
+                        CERTS.resolve("server.crt").toString(),
+                        CERTS.resolve("server.key").toString())
+                .authenticationPacketName("Login")
+                .connectTokenVerification(options(current, null, SPOT))
+                .registerSession(FailingTokenSession.class);
+
+        try (var runtime =
+                ZLinkFrameworkRuntimeTestAccess.startHost(
+                        options, new ZLinkJavaBackendAdapterFactory())) {
+            URI endpoint =
+                    URI.create(
+                            runtime.listenerStatus(ZLinkListenerKind.STREAM, "gateway").endpoint());
+            bound =
+                    ((ZLinkActorCreateResult.Created)
+                                    get(
+                                            runtime.actorManager()
+                                                    .create("failing-" + takenOver, "player")
+                                                    .submit()))
+                            .actor();
+            var actor = Player.latest;
+            var attempt = new FailingTokenSession.Attempt();
+            FailingTokenSession.next = attempt;
+            byte[] token = issue(current, CLIENT, SPOT, Instant.now());
+            ZLinkStreamConnector first = connector(endpoint);
+            ZLinkStreamConnector second = connector(endpoint);
+            try {
+                get(first.connect().submit());
+                var failing =
+                        first.request(new Login(Base64.getEncoder().encodeToString(token), CLIENT))
+                                .timeout(Duration.ofSeconds(10))
+                                .submit(String.class);
+                get(attempt.bound);
+                if (takenOver) {
+                    get(second.connect().submit());
+                    byte[] other = issue(current, CLIENT, SPOT, Instant.now());
+                    assertEquals("accepted", login(second, other, CLIENT));
+                }
+                attempt.resume.complete(null);
+                assertThrows(ExecutionException.class, () -> get(failing));
+                // The replacement callback runs after the failed handler of the same session.
+                if (takenOver) get(attempt.replaced);
+
+                var owner = takenOver ? second : first;
+                if (!takenOver) {
+                    // The Actor has no bound session, so a push fails or is dropped.
+                    get(push(actor, false).handle((ignored, failure) -> null));
+                    get(push(actor, true).handle((ignored, failure) -> null));
+                    assertEquals(
+                            "ready",
+                            get(
+                                    first.request("Barrier", new State(0))
+                                            .timeout(Duration.ofSeconds(10))
+                                            .submit(String.class)));
+                    assertEquals(0, first.receivedCount("LatePush"));
+                    assertEquals("accepted", login(first, token, CLIENT));
+                }
+                for (boolean unreliable : new boolean[] {false, true}) {
+                    get(push(actor, unreliable));
+                    get(
+                            owner.waitFor(LatePush.class)
+                                    .timeout(Duration.ofSeconds(10))
+                                    .submit(LatePush.class));
+                }
+                if (takenOver) assertEquals(0, first.receivedCount("LatePush"));
+            } finally {
+                attempt.resume.complete(null);
+                first.close();
+                second.close();
+            }
+        }
+    }
+
+    private static CompletionStage<Void> push(ZLinkActorContext actor, boolean unreliable) {
+        try {
+            var call = actor.boundSession().send(new LatePush(1));
+            return (unreliable ? call.unreliable(4) : call).submit();
+        } catch (RuntimeException failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
+    }
+
     private static <T> T get(CompletionStage<T> stage) throws Exception {
         return stage.toCompletableFuture().get(10, TimeUnit.SECONDS);
     }
@@ -424,6 +531,55 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
         }
     }
 
+    public static final class FailingTokenSession extends TokenSession {
+        private static final class Attempt {
+            final CompletableFuture<Void> bound = new CompletableFuture<>();
+            final CompletableFuture<Void> resume = new CompletableFuture<>();
+            final CompletableFuture<Void> replaced = new CompletableFuture<>();
+        }
+
+        private static volatile Attempt next;
+        private Attempt attempt;
+
+        public FailingTokenSession(ZLinkSessionContext context) {
+            super(context);
+        }
+
+        @Override
+        public CompletionStage<Void> onDispatch(
+                ZLinkSessionDispatchContext dispatch, ZLinkMessage message) {
+            Attempt failing = next;
+            next = null;
+            if (failing == null) return super.onDispatch(dispatch, message);
+
+            attempt = failing;
+            var login = message.decode(Login.class);
+            assertTrue(
+                    context()
+                            .connectTokens()
+                            .tryVerify(Base64.getDecoder().decode(login.token()), login.clientId())
+                            .isPresent());
+            return context()
+                    .actors()
+                    .bind(bound)
+                    .thenCompose(
+                            actor -> {
+                                failing.bound.complete(null);
+                                return failing.resume;
+                            })
+                    .thenCompose(
+                            ignored ->
+                                    CompletableFuture.failedFuture(
+                                            new IllegalStateException("handler failed")));
+        }
+
+        @Override
+        public CompletionStage<Void> onActorBindingReplaced(String actorId) {
+            if (attempt != null) attempt.replaced.complete(null);
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
     public static final class WebSocketTokenSession extends TokenSession {
         public WebSocketTokenSession(ZLinkSessionContext context) {
             super(context);
@@ -431,10 +587,12 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
     }
 
     public static final class Player implements ZLinkActor {
+        private static volatile ZLinkActorContext latest;
         private final ZLinkActorContext context;
 
         Player(ZLinkActorContext context) {
             this.context = context;
+            latest = context;
         }
 
         @Override

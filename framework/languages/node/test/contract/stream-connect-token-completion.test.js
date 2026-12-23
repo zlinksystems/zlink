@@ -93,6 +93,8 @@ for (const ending of [
           await Promise.race([held.promise, done]);
           assert.deepEqual(first.errors, []);
           first.runtime.enqueueDisconnected();
+          // The connection's cleanup undoes the bind before it frees the token.
+          await first.context.cleanupBindings();
           assert.equal(first.context.connectTokens.tryVerify(token, clientId), undefined);
         } else {
           await done;
@@ -113,6 +115,7 @@ for (const ending of [
         assert.deepEqual(results, ['accepted', 'accepted']);
         await first.context.client.send({}).packetName('Push').unreliable(1).submit();
         assert.deepEqual(first.pushedChannels, []);
+        assert.equal(first.context.actors.find('first'), undefined);
       } finally {
         resume.resolve();
         await done;
@@ -120,6 +123,95 @@ for (const ending of [
     }
   );
 }
+
+async function pushFrom(bindingRuntime, actorId) {
+  for (const channel of [undefined, 9]) {
+    // An Actor without a bound session rejects the push.
+    await bindingRuntime
+      .submitLocalBoundSession(actorId, {}, 'ActorPush', new Map(), undefined, channel)
+      .catch(() => undefined);
+  }
+}
+
+for (const takenOver of [false, true]) {
+  test(
+    `a handler failure undoes its bind ${takenOver ? 'but not that of another connection' : 'and the same token binds again'}`,
+    { skip: nativeSkip },
+    async (t) => {
+      const { connect, bindingRuntime } = fixture(t);
+      const token = issue();
+      const bound = deferred();
+      const resume = deferred();
+      let fail = true;
+      const first = connect(async (context) => {
+        assert.ok(context.connectTokens.tryVerify(token, clientId));
+        await context.actors.bind(actor('shared'));
+        if (!fail) return;
+        bound.resolve();
+        await resume.promise;
+        throw new Error('handler failed');
+      });
+      const failing = first.dispatch();
+      await Promise.race([bound.promise, failing]);
+      const second = connect(async (context) => {
+        assert.ok(context.connectTokens.tryVerify(issue(), clientId));
+        await context.actors.bind(actor('shared'));
+      });
+      if (takenOver) await second.dispatch();
+      resume.resolve();
+      await failing;
+      assert.match(first.errors[0].message, /handler failed/);
+      assert.equal(first.context.actors.find('shared'), undefined);
+      await pushFrom(bindingRuntime, 'shared');
+      assert.equal(first.actorPushes.length, 0);
+      if (takenOver) {
+        assert.deepEqual(second.errors, []);
+        assert.deepEqual(second.actorPushes, ['reliable', 'unreliable']);
+        return;
+      }
+      fail = false;
+      await first.dispatch();
+      assert.equal(first.errors.length, 1);
+      await pushFrom(bindingRuntime, 'shared');
+      assert.deepEqual(first.actorPushes, ['reliable', 'unreliable']);
+    }
+  );
+}
+
+test(
+  'a bind that finishes after its authentication failed is undone before the next bind',
+  { skip: nativeSkip },
+  async (t) => {
+    const { connect } = fixture(t);
+    const token = issue();
+    const nativeBind = deferred();
+    let late;
+    let nativeBinds = 0;
+    const peer = connect(
+      async (context) => {
+        assert.ok(context.connectTokens.tryVerify(token, clientId));
+        const bind = context.actors.bind(actor('late'));
+        if (late === undefined) {
+          late = bind;
+          late.catch(() => undefined);
+          throw new Error('handler failed during its bind');
+        }
+        await bind;
+      },
+      { bindActor: () => (nativeBinds++ === 0 ? nativeBind.promise : Promise.resolve()) }
+    );
+    await peer.dispatch();
+    assert.match(peer.errors[0].message, /during its bind/);
+    // The retry waits behind the late bind of the same Actor.
+    const retry = peer.dispatch();
+    nativeBind.resolve();
+    await assert.rejects(late, /Authentication failed/);
+    await retry;
+    assert.equal(peer.errors.length, 1);
+    assert.ok(peer.context.actors.find('late'));
+    assert.equal(nativeBinds, 2);
+  }
+);
 
 // UDP carries the unreliable fields in the Core prefix; TLS and WSS carry them in a kind 6 header.
 for (const [localAddr, unreliable] of [

@@ -259,6 +259,7 @@ fixture_t::~fixture_t ()
 stream_t fixture_t::open ()
 {
     auto stream = _runtime.open_session (node_name, {}, _verification);
+    _runtime.attach_unreliable_receive (stream, {});
     auto manager = std::make_unique<session_actor_manager_t> (gateway.manager ());
     detail::session_actor_manager_access_t::attach (*manager, stream);
     _managers.push_back (std::move (manager));
@@ -305,6 +306,30 @@ bool fixture_t::unreliable_written (stream_t &stream)
       .result ()
       .value ();
     return written () != before;
+}
+
+bool fixture_t::actor_pushes_written (stream_t &stream, const actor_ref_t &actor)
+{
+    const auto written = [&] {
+        return std::ranges::count_if (_runtime.written_headers (stream), [] (const auto &header) {
+            return header.kind () == detail::stream_message_kind_t::send && header.actor_slot ();
+        });
+    };
+    const auto before = written ();
+    for (const bool unreliable : {false, true}) {
+        try {
+            auto call = gateway.actor_context (actor).bound_session ().send (std::string ("push"));
+            if (unreliable)
+                call.unreliable (0);
+            (void) call.async ().result ();
+        }
+        catch (const framework_exception_t &) {
+            // An Actor without a bound session rejects the push.
+        }
+    }
+    const auto pushes = written () - before;
+    require (pushes == 0 || pushes == 2, "reliable and unreliable Actor pushes agree");
+    return pushes == 2;
 }
 
 } // namespace zlink::framework::test::stream_connect_tokens
