@@ -137,13 +137,13 @@ format_dotnet() {
         cd "$dir"
         dotnet tool restore >/dev/null
         # csharpier needs about half a second for each argument, so it gets the roots, not the files.
-        # .csharpierignore repeats source_excludes; the counts differ when the two do.
+        # framework/languages/.csharpierignore repeats source_excludes; the counts differ when the two do.
         source_roots dotnet
         local output rc=0
         output=$(dotnet csharpier "$mode" --config-path "$dir/.csharpierrc" "${SOURCE_ROOTS[@]}" 2>&1) || rc=1
         printf '%s\n' "$output"
         if ! grep -qE "^(Checked|Formatted) ${#files[@]} files " <<<"$output"; then
-            echo "format: csharpier did not cover the ${#files[@]} .NET sources; compare the .csharpierignore files with source_excludes" >&2
+            echo "format: csharpier did not cover the ${#files[@]} .NET sources; compare framework/languages/.csharpierignore with source_excludes" >&2
             rc=1
         fi
         exit "$rc"
