@@ -1,3 +1,5 @@
+using System.Runtime;
+
 namespace Zlink.Framework.UnitTests;
 
 /// <summary>
@@ -8,10 +10,19 @@ namespace Zlink.Framework.UnitTests;
 ///     one window only. The test host disables tiered compilation: tier promotion can remove
 ///     allocations permanently, so taking minima cannot ensure both paths use the same code.
 ///     Current-thread counters require calls to complete synchronously on that thread.
+///     The gen0 budget follows the cache size of the machine, so a window that allocates more
+///     than the budget would start a GC itself every time; a no-GC region makes room for the
+///     window first. An earlier version also judged a window by whether its region survived and
+///     failed on the first window that lost it four times to other threads. Now only the GC
+///     counts judge a window, so losing the region costs that attempt and nothing else.
 /// </summary>
 internal static class PerCallAllocation
 {
     public const int Windows = 8;
+
+    // A window of code under test allocates up to 7 MB; the rest is for what other threads allocate
+    // meanwhile (26 MB when one of them allocated 2 GB/s).
+    private const long WindowRoomBytes = 64L * 1024 * 1024;
 
     internal static (int Gen0, int Gen1, int Gen2) CollectionCounts() =>
         (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2));
@@ -26,6 +37,34 @@ internal static class PerCallAllocation
             )
             : minimum;
 
+    // Without a region the window is still measured: the GC counts alone decide whether it counts.
+    private static bool TryReserveWindowRoom()
+    {
+        if (GCSettings.LatencyMode == GCLatencyMode.NoGCRegion)
+            return false;
+        try
+        {
+            return GC.TryStartNoGCRegion(WindowRoomBytes);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            // The heap limit of this process is smaller than the room.
+            return false;
+        }
+    }
+
+    private static void ReleaseWindowRoom()
+    {
+        try
+        {
+            GC.EndNoGCRegion();
+        }
+        catch (InvalidOperationException)
+        {
+            // A GC ended the region first. The GC counts decide whether it overlapped the window.
+        }
+    }
+
     // GC counts are process-wide, so a collection from another thread invalidates the sample.
     internal static async ValueTask<(bool IsValid, T Value)> MeasureWindowAsync<T>(
         Func<ValueTask<T>> measure,
@@ -37,12 +76,21 @@ internal static class PerCallAllocation
         for (var attempt = 0; attempt < attempts; attempt++)
         {
             beforeWindow?.Invoke();
-            var collectionCounts = CollectionCounts();
             try
             {
-                var result = await measure();
-                if (CollectionCountsUnchanged(collectionCounts))
-                    return (true, result);
+                var reserved = TryReserveWindowRoom();
+                try
+                {
+                    var collectionCounts = CollectionCounts();
+                    var result = await measure();
+                    if (CollectionCountsUnchanged(collectionCounts))
+                        return (true, result);
+                }
+                finally
+                {
+                    if (reserved)
+                        ReleaseWindowRoom();
+                }
             }
             finally
             {
