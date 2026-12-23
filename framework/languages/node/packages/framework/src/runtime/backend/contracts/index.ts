@@ -342,7 +342,11 @@ export interface ZLinkBackendMeshNode {
     expectedCurrentRoute?:
       import('../../foundation/service-stateful-wire-codec').ServiceInstanceRouteFence | null
   ): void;
-  waitForInstanceApplicationQuiescence?(spotId: string, signal?: AbortSignal): Promise<void>;
+  waitForInstanceApplicationQuiescence?(
+    spotId: string,
+    objectGeneration: bigint,
+    signal?: AbortSignal
+  ): Promise<void>;
   restoreUserSpotAuthority?(
     spotId: string,
     stableType: string,

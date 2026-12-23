@@ -1284,9 +1284,16 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     return this.requireStateful().instanceSpotApplicationTarget(spotId);
   }
 
-  waitForInstanceApplicationQuiescence(spotId: string, signal?: AbortSignal): Promise<void> {
+  waitForInstanceApplicationQuiescence(
+    spotId: string,
+    objectGeneration: bigint,
+    signal?: AbortSignal
+  ): Promise<void> {
     // Closing the stateful owner terminalizes its operations and clears these waiters.
-    return this.stateful?.waitForInstanceApplicationQuiescence(spotId, signal) ?? Promise.resolve();
+    return (
+      this.stateful?.waitForInstanceApplicationQuiescence(spotId, objectGeneration, signal) ??
+      Promise.resolve()
+    );
   }
 
   restoreUserSpotAuthority(

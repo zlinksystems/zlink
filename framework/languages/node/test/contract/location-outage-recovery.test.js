@@ -2809,6 +2809,39 @@ for (const [loss, loseToken] of [
 }
 
 test(
+  'a Close of the new incarnation does not wait for the old first Instance handler',
+  { timeout: 30_000 },
+  async (t) => {
+    const hosts = await retainedHosts(t, REPLACED_TOKEN_MARGIN_MS);
+    const node = await hosts.start('node');
+    const key = encodeAuthorityKey('instance_spot', 'cell');
+    const spots = node.host.spotManager;
+
+    const oldHandler = hosts.holdCell();
+    t.after(oldHandler.release);
+    const oldReply = hosts.countCell(node, 'cell').catch((error) => error);
+    const oldSpot = await oldHandler.started;
+    await hosts.replaceToken(node);
+    await assert.rejects(hosts.countCell(node, 'cell'), {
+      kind: internal.ZLinkFrameworkErrorKind.Unavailable
+    });
+    hosts.passReleaseWait();
+    const { object } = await hosts.countCell(node, 'cell', 10_000);
+    assert.notDeepEqual(object, oldSpot.identity);
+
+    // The old handler still runs.
+    assert.equal(await spots.close('retained', 'cell'), true);
+    assert.equal((await hosts.repository.readAuthority(key)).kind, 'missing');
+
+    oldHandler.release();
+    await oldReply;
+    await Promise.all(spots.discardDisposals.get('retained') ?? []);
+    assert.equal((await hosts.repository.readAuthority(key)).kind, 'missing');
+    assert.deepEqual(hosts.messages(), []);
+  }
+);
+
+test(
   'recovery replaces an expired token and keeps every object',
   { timeout: 15_000 },
   async (t) => {

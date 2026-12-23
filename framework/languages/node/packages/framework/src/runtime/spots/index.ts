@@ -291,6 +291,7 @@ export interface ZLinkSpotManagerOptions {
   readonly instanceSpotApplicationQuiescenceProvider?: (
     meshName: string,
     spotId: RoutingId,
+    objectGeneration: bigint,
     signal?: AbortSignal
   ) => Promise<void>;
   // Backs each user Spot with a core-native Spot object (registered for join
@@ -1619,7 +1620,14 @@ export class DefaultZLinkSpotManager {
   ): Promise<import('../execution').ZLinkExecutionBarrierSeal | true | undefined> {
     // Spot messaging §4 step 12 with §7 step 1: a Close of any reason begins its
     // Closing CAS only after the first terminal record of an activated message.
-    await this.options.instanceSpotApplicationQuiescenceProvider?.(meshName, spotId, signal);
+    const { domain } = operation.activation;
+    if (domain.kind === 'instance')
+      await this.options.instanceSpotApplicationQuiescenceProvider?.(
+        meshName,
+        spotId,
+        domain.objectGeneration,
+        signal
+      );
     if (!operation.activation.canClose(operation.reason)) return undefined;
     if (operation.activation.executionBarrier.isSealed) {
       throw createInternalFrameworkException(

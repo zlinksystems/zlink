@@ -577,6 +577,7 @@ export class ServiceStatefulRuntime {
   private readonly subscriptions = new Map<string, Set<string>>();
   private readonly instanceIntents = new Map<string, ServiceInstanceIntent>();
   private readonly admittedInstanceOperations = new Map<string, bigint>();
+  /** Unfinished first messages, and the Closes that wait for them, of one Instance generation. */
   private readonly pendingInstanceAuthorityTerminals = new Map<string, number>();
   private readonly instanceApplicationWaiters = new Map<string, Set<() => void>>();
   private readonly canonicalActorJoinHandoffs = new Map<bigint, string>();
@@ -1286,9 +1287,13 @@ export class ServiceStatefulRuntime {
     return released;
   }
 
-  /** Resolves once every first terminal record of an activated Instance message is durable. */
-  waitForInstanceApplicationQuiescence(spotId: string, signal?: AbortSignal): Promise<void> {
-    const key = String(spotId);
+  /** Resolves once every first terminal record of this Instance generation is durable. */
+  waitForInstanceApplicationQuiescence(
+    spotId: string,
+    objectGeneration: bigint,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const key = spotKey({ spotId, generation: objectGeneration });
     if ((this.pendingInstanceAuthorityTerminals.get(key) ?? 0) === 0) {
       return Promise.resolve();
     }
@@ -3344,7 +3349,7 @@ export class ServiceStatefulRuntime {
     const onHandlerTurnStarted = (): void => {
       if (started || completion !== undefined) return;
       started = true;
-      this.beginInstanceAuthorityOperation(target.targetSpotId);
+      this.beginInstanceAuthorityOperation(applicationTarget);
     };
     const onTerminalCompletion = (): Promise<void> =>
       (completion ??= (async () => {
@@ -3352,7 +3357,7 @@ export class ServiceStatefulRuntime {
         try {
           const released = await this.asyncInstanceAuthority?.complete(target, route);
           if (!authorityCompletionSignaled) {
-            this.completeInstanceAuthorityOperation(target.targetSpotId);
+            this.completeInstanceAuthorityOperation(applicationTarget);
             authorityCompletionSignaled = true;
           }
           if (released !== undefined) {
@@ -3367,7 +3372,7 @@ export class ServiceStatefulRuntime {
           }
         } finally {
           if (!authorityCompletionSignaled) {
-            this.completeInstanceAuthorityOperation(target.targetSpotId);
+            this.completeInstanceAuthorityOperation(applicationTarget);
           }
         }
       })());
@@ -3417,16 +3422,16 @@ export class ServiceStatefulRuntime {
     };
   }
 
-  private beginInstanceAuthorityOperation(spotId: string): void {
-    const key = String(spotId);
+  private beginInstanceAuthorityOperation(target: ServiceInstanceApplicationTarget): void {
+    const key = spotKey({ spotId: target.targetSpotId, generation: target.objectGeneration });
     this.pendingInstanceAuthorityTerminals.set(
       key,
       (this.pendingInstanceAuthorityTerminals.get(key) ?? 0) + 1
     );
   }
 
-  private completeInstanceAuthorityOperation(spotId: string): void {
-    const key = String(spotId);
+  private completeInstanceAuthorityOperation(target: ServiceInstanceApplicationTarget): void {
+    const key = spotKey({ spotId: target.targetSpotId, generation: target.objectGeneration });
     const pending = this.pendingInstanceAuthorityTerminals.get(key);
     if (pending === undefined || pending <= 1) {
       this.pendingInstanceAuthorityTerminals.delete(key);
