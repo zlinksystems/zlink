@@ -326,7 +326,46 @@ inline bool wait_for_monitor_readable (zlink::socket_monitor_t &monitor,
     return false;
 }
 
-class dispatch_error_capture_t
+// Records a callback delivers. The predicate names the records a test is about, once: the wait and
+// the returned records both use it, so other records can neither end the wait nor be counted.
+template <typename Record> class record_capture_t
+{
+  public:
+    // Waits until at least `expected` records match, then returns every match so that the caller
+    // can check the exact number.
+    template <typename Predicate>
+    std::vector<Record> wait_for_matching (std::size_t expected,
+                                           Predicate &&predicate,
+                                           std::chrono::milliseconds timeout = 2s) const
+    {
+        std::vector<Record> matching;
+        (void) wait_until (
+          [&] {
+              matching = snapshot ();
+              std::erase_if (matching, [&] (const Record &record) { return !predicate (record); });
+              return matching.size () >= expected;
+          },
+          timeout);
+        return matching;
+    }
+
+    std::vector<Record> snapshot () const
+    {
+        std::lock_guard lock (_state->mutex);
+        return _state->records;
+    }
+
+  protected:
+    struct state_t
+    {
+        std::mutex mutex;
+        std::vector<Record> records;
+    };
+
+    std::shared_ptr<state_t> _state = std::make_shared<state_t> ();
+};
+
+class dispatch_error_capture_t : public record_capture_t<fw::message_dispatch_error_event_t>
 {
   public:
     void attach (fw::dispatch_options_t &options) const
@@ -335,44 +374,12 @@ class dispatch_error_capture_t
         fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
           options, [state] (const fw::message_dispatch_error_event_t &ev) {
               std::lock_guard lock (state->mutex);
-              state->events.push_back (ev);
+              state->records.push_back (ev);
           });
     }
-
-    template <typename Predicate>
-    bool wait_until_events (Predicate &&predicate, std::chrono::milliseconds timeout = 2s) const
-    {
-        return wait_until (
-          [&] {
-              std::lock_guard lock (_state->mutex);
-              return predicate (_state->events);
-          },
-          timeout);
-    }
-
-    bool wait_for_count (std::size_t expected, std::chrono::milliseconds timeout = 2s) const
-    {
-        return wait_until_events (
-          [expected] (const auto &events) { return events.size () >= expected; }, timeout);
-    }
-
-    std::vector<fw::message_dispatch_error_event_t> snapshot () const
-    {
-        std::lock_guard lock (_state->mutex);
-        return _state->events;
-    }
-
-  private:
-    struct state_t
-    {
-        std::mutex mutex;
-        std::vector<fw::message_dispatch_error_event_t> events;
-    };
-
-    std::shared_ptr<state_t> _state = std::make_shared<state_t> ();
 };
 
-class log_record_capture_t
+class log_record_capture_t : public record_capture_t<fw::log_record_t>
 {
   public:
     void attach (fw::logging_builder_t &logging,
@@ -387,31 +394,6 @@ class log_record_capture_t
               }
           });
     }
-
-    bool wait_for_count (std::size_t expected, std::chrono::milliseconds timeout = 2s) const
-    {
-        return wait_until (
-          [&] {
-              std::lock_guard lock (_state->mutex);
-              return _state->records.size () >= expected;
-          },
-          timeout);
-    }
-
-    std::vector<fw::log_record_t> snapshot () const
-    {
-        std::lock_guard lock (_state->mutex);
-        return _state->records;
-    }
-
-  private:
-    struct state_t
-    {
-        std::mutex mutex;
-        std::vector<fw::log_record_t> records;
-    };
-
-    std::shared_ptr<state_t> _state = std::make_shared<state_t> ();
 };
 
 // Deterministically stalls the single-threaded "zlink-telemetry" worker inside a prior
