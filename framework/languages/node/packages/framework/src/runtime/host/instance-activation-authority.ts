@@ -233,7 +233,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       storedRead.kind !== 'found' ||
       Buffer.compare(storedRead.bytes, requestBytes) !== 0
     ) {
-      await this.deleteOrphan(stored.reference);
+      this.deleteOrphan(stored.reference);
       throw new Error('Relocation Store returned an invalid creation request receipt.');
     }
     // The callback changes it, which control flow analysis does not see.
@@ -293,7 +293,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       const made = current?.kind === 'snapshot' ? current : undefined;
       const named = made !== undefined && storedMessageReference(made) === stored.reference.value;
       if (!named || made.pendingCreation === undefined) {
-        if (!reserving || (made !== undefined && !named)) await this.deleteOrphan(stored.reference);
+        if (!reserving || (made !== undefined && !named)) this.deleteOrphan(stored.reference);
         throw error;
       }
       reserved = {
@@ -318,7 +318,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
         target.stableType,
         conflictReason
       );
-      await this.deleteOrphan(stored.reference);
+      this.deleteOrphan(stored.reference);
       if (reserved.kind === 'typeMismatch') {
         throw createInternalFrameworkException(
           ZLinkFrameworkInternalErrorKind.SpotTypeMismatch,
@@ -545,7 +545,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     if (stored.kind !== 'stored') {
       throw new Error(`Instance activation inbox release failed: ${stored.kind}.`);
     }
-    await this.deleteOrphan(relocationBlobReference(recovery.reference));
+    this.deleteOrphan(relocationBlobReference(recovery.reference));
     return routeFromSnapshot({ ...stored, kind: 'snapshot' });
   }
 
@@ -568,7 +568,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     });
     if (result.kind === 'aborted' || result.kind === 'alreadyAborted') {
       this.pending.delete(reservation.token);
-      await this.deleteOrphan(pending.requestReference);
+      this.deleteOrphan(pending.requestReference);
     } else {
       throw new Error(`Instance activation abort failed: ${result.kind}.`);
     }
@@ -589,13 +589,9 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     return owner;
   }
 
-  private async deleteOrphan(reference: ZLinkBlobReference): Promise<void> {
-    try {
-      await this.options.relocationStore?.delete(reference);
-    } catch {
-      // No authority publishes this root. Retention owns cleanup when
-      // best-effort deletion fails.
-    }
+  /** No authority names this message. Nobody waits for its deletion: what stays ends with retention. */
+  private deleteOrphan(reference: ZLinkBlobReference): void {
+    void (async () => this.options.relocationStore?.delete(reference))().catch(() => undefined);
   }
 
   private requirePending(reservation: ServiceInstanceActivationReservation): PendingReservation {

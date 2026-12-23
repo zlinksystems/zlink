@@ -572,6 +572,23 @@ for (const provider of [false, true]) {
       assert.equal(f.messages.has(oldMessage), true);
     });
 
+  for (const failure of ['fails', 'never ends'])
+    test(`${label}: a handled message whose deletion ${failure} does not hold its request`, async (t) => {
+      const f = await fixture(t, provider);
+      const host = await f.start('node-a', 'owner-1');
+      const { route } = await host.activate();
+      const message = await f.storedReference();
+      f.onDelete(() =>
+        failure === 'fails'
+          ? Promise.reject(new Error('Relocation Store failed'))
+          : new Promise(() => undefined)
+      );
+      const completed = await host.authority.complete(host.record().target, route);
+      assert.equal(completed.objectGeneration, route.objectGeneration);
+      assert.equal(await f.storedReference(), undefined);
+      assert.deepEqual([...f.messages.keys()], [message]);
+    });
+
   test(`${label}: a full node that comes back creates its ended Spot again`, async (t) => {
     const f = await fixture(t, provider, { spotLimit: 1 });
     await (await f.start('node-a', 'owner-1')).activate();
@@ -854,6 +871,58 @@ test('a lost reservation reply keeps the message that the reservation names', as
   f.failNextWrite(putsAuthority, 'reply lost');
   await host.activate();
   assert.equal(host.factories, 1);
+  assert.deepEqual([...f.messages.keys()], [await f.storedReference()]);
+});
+
+test('a lost reservation reply keeps the message of a record that became Ready', async (t) => {
+  const f = await fixture(t, true);
+  const host = await f.start('node-a', 'owner-1');
+  const { readAuthority } = f.store;
+  f.failNextWrite((request) => {
+    if (!putsAuthority(request)) return false;
+    // The recovery of this node finishes the reservation before the request reads it again.
+    f.store.readAuthority = async (...args) => {
+      f.store.readAuthority = readAuthority;
+      const creating = await f.read();
+      const { target } = host.record();
+      const { requestContentReference, requestSha256, requestEncodedSize, reservationId } =
+        creating.pendingCreation;
+      const committed = await f.store.commit({
+        key: { kind: 'instance_spot', globalId: SPOT },
+        reservationId,
+        expectedStoreVersion: creating.storeVersion.value,
+        target: {
+          meshName: 'mesh',
+          nodeRid: target.targetNodeRid,
+          nodeLifecycleGeneration: target.targetNodeGeneration,
+          owner: host.owner
+        },
+        readyPayload: internal.encodeServiceInstanceAuthorityPayload({
+          state: 'ready',
+          stableType: target.stableType,
+          spotId: SPOT,
+          ownerId: host.owner.ownerId,
+          ownerLeaseGeneration: host.owner.leaseGeneration,
+          ownerMeshName: 'mesh',
+          ownerNodeRid: target.targetNodeRid,
+          ownerNodeGeneration: target.targetNodeGeneration,
+          activationRecovery: {
+            reference: requestContentReference,
+            sha256: requestSha256,
+            encodedSize: Number(requestEncodedSize),
+            inboxSequence: 1n,
+            replayCursor: 0n
+          }
+        })
+      });
+      assert.equal(committed.kind, 'committed');
+      return f.store.readAuthority(...args);
+    };
+    return true;
+  }, 'reply lost');
+  await assert.rejects(host.activate(), unavailable);
+  assert.equal((await f.read()).allocation.state, 'active');
+  await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual([...f.messages.keys()], [await f.storedReference()]);
 });
 

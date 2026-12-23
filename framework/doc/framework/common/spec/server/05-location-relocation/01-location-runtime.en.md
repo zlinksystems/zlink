@@ -945,16 +945,29 @@ retention does not shorten §6.1's release wait.
 
 - Before the outage means before the host first observes a Store communication failure. Only
   objects confirmed steady `Ready` by successful Store CAS before that observation qualify.
+  Once the token held before the outage is renewed without having expired, a later communication
+  failure is a new outage, and this time is taken again from that failure. An object whose recovery
+  validation did not finish in the earlier outage is not treated as validated: validate it at the
+  next recovery, and reopen its gate, if the earlier outage closed it, only after that validation.
+  Renewing a token obtained by a new claim does not extend the original `T` of an object whose
+  token-replacement CAS has not finished.
   Before the admission deadline, use ordinary execution-right rules. After it, during Store
   communication failure, continue cached bound Actor/Spot messaging and Spot timers for objects
   that were steady `Ready` before the outage while below `T`. Mesh peer counts and connectivity
   are not execution-right conditions. This includes messaging between retained objects on the
   same node. Exclude new route lookups, object creation, factory/restore commits, new relocation,
   and capacity changes. Keep existing queues, timers, bindings, and delayed completions.
-- At `T`, immediately record (latch) discard regardless of mesh state or whether any turn starts.
+- Discard at `T` applies only until an outage that began with a Store communication failure ends.
+  The outage ends once the lease is held again (a renewal of the same token or a new claim) and every
+  retained object that was not discarded has been validated; if a new outage under the rule above
+  begins first, that one replaces it. Outside an outage, passing the admission deadline is only the
+  temporary closure of §5, and a successful renewal of the same token reopens it.
+  At `T`, immediately record (latch) discard regardless of mesh state or whether any turn starts.
   Do not defer the decision until the next turn. The existing execution gate reads that record
-  to block new execution of previous objects. Clean queues, timers, bindings, and delayed
-  completions, discard retained memory, and rejoin empty. Peer recovery or a successful new
+  to block new execution of previous objects. Queued work and timers that have not started end with
+  loss of execution rights (`NotFound`) without running their callbacks, and the progress of
+  cleanup does not change that result. Clean queues, timers, bindings, and delayed completions,
+  discard retained memory, and rejoin empty. Peer recovery or a successful new
   claim never reopens or restores discarded state. Detected Store rollback triggers the same
   cleanup regardless of `T`. This does not authorize deleting other owners' Store records or
   flushing the namespace. When a User Spot is discarded, the incoming Join attempts it accepted as
@@ -981,11 +994,16 @@ retention does not shorten §6.1's release wait.
   own their authority and execution rights, so they follow the existing membership contract in
   [Spot/Actor membership §1 and §3](../03-spot-actor/05-spot-actor-membership.en.md#1-identity-and-authority)
   and §6.1's release conditions.
-- On confirmed Store recovery, close each object's existing gate and validate continuity,
-  authority, `ObjectGeneration`, `AuthorityOwnerGeneration`, owner token, node lifecycle, and
-  that the object has not been discarded. If the existing token is still valid, renew that
-  same token to refresh the admission deadline and reopen the existing gate without a
-  token-replacement CAS. Only normal expiry requires a new claim issuing a new `LeaseGeneration`
+- On confirmed Store recovery, validate continuity and each retained object's authority,
+  `ObjectGeneration`, `AuthorityOwnerGeneration`, owner token, node lifecycle, and that the
+  object has not been discarded. If the admission deadline never passed during the outage,
+  validate without closing the gate and discard only objects whose loss of execution rights is
+  confirmed; if the deadline passes during validation, close the gate then. If the deadline
+  passed during the outage, close the gate and then validate. With retention disabled that deadline
+  is `T`, so discard instead of closing.
+  If the existing token is still valid, renew that same token to refresh the admission deadline.
+  Reopen a closed gate, without a token-replacement CAS, only after both that renewal and the object's
+  validation have finished. Only normal expiry requires a new claim issuing a new `LeaseGeneration`
   and per-object token-replacement CAS. After a successful new claim, recompute the admission
   deadline as for the first renewal under §5, then republish the descriptor with the new
   `LeaseGeneration` under §4's Revision increment and §5's publication rules (`Renew` intent) before submitting per-object
@@ -1427,7 +1445,7 @@ that received the message create the Spot through cold activation.
 | A `Ready` record exists | Uses the stored Spot kind, type, and Mesh. The request option doesn't change the current owner. |
 | No record, `InMesh` specified | Picks a target node from that Mesh. |
 | No record, `InMesh` omitted | `NotConfigured` if there's no object-role Mesh; `InvalidOperation` if there are two or more. |
-| Type omitted | Auto-selected if there's exactly one available Instance Spot type. `NotFound` if there are 0; `InvalidOperation` if there are two or more. |
+| No record, type omitted | Auto-selected if there's exactly one available Instance Spot type. `NotFound` if there are 0; `InvalidOperation` if there are two or more. |
 
 Even if multiple nodes register the same type, it's treated as one type with multiple
 target candidates.
@@ -2346,8 +2364,8 @@ store record golden fixture. Each item maps to one test.
 - Every Location host checks §5's time relationship at startup; a violation is a startup
   error.
 - After the admission deadline, block descriptor publication, new objects, and relocation changes.
-  Permit only retained messages/timers during Store communication failure below `T`. Latch discard
-  at `T` even without a turn; peer recovery never reopens execution. Limit retention to the
+  Permit only retained messages/timers during Store communication failure below `T`. When `T` arrives
+  before the outage ends, latch discard even without a turn; peer recovery never reopens execution. Limit retention to the
   admission deadline in domains with unsupported hosts.
 - A domain includes every host accessing global authority in the same namespace.
   `StoreOutageRetention` defaults to `false`; `T` is not an independent setting. Domain-wide
@@ -2359,9 +2377,19 @@ store record golden fixture. Each item maps to one test.
   cleaned up without reopening.
 - A Store change that a callback running at reclaim time submits with the old token after it finishes is
   rejected, and the reclaim proceeds without waiting for that callback to finish.
-- Recovery before expiry reopens the gate with the same token after validation and renewal;
+- In an outage during which the admission deadline has not passed, a gate that was open accepts new
+  operations while recovery is validated; if the deadline passes during validation, the gate closes then, or
+  with retention disabled the objects are discarded.
+- If, outside an outage, the admission deadline passes only because a renewal is late, objects are not discarded. After a successful renewal of the same token, held work runs once.
+- If the Store is lost again after a successful renewal of the same token but before object
+  validation finishes, objects whose gate is open keep executing until the `T` of the new outage,
+  validated or not. Objects not yet validated are validated at the next recovery, and a gate closed in
+  the earlier outage does not open before that.
+- Recovery before expiry reopens the gate, if it was closed, with the same token after validation
+  and renewal;
   replacement CAS is only for normal expiry. Its request start plus renew timeout must not
-  exceed the original `T`. A new claim recomputes the admission deadline. Gate reopening requires
+  exceed the original `T`. Losing the Store again after renewing the new token does not extend this
+  `T`. A new claim recomputes the admission deadline. Gate reopening requires
   both replacement CAS success and new descriptor publication in the Store confirmed before the
   original `T`. Check existing discard and cleanup rules for delayed, uncertain, and definitely
   rejected publication. Success confirmed at or after `T` requires `Delete` of the record

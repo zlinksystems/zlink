@@ -425,6 +425,7 @@ async function cleanupFixture(
     undefined,
     undefined,
     undefined,
+    undefined,
     (key, released) =>
       deleteReleasedMessage(
         store,
