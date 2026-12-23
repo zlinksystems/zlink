@@ -3594,7 +3594,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     if (current.kind === 'found') {
       const record = decodeCanonicalDescriptorRecord<T>(current.value.bytes);
       const stored = revive(record.descriptor);
-      generation = descriptorStoreGeneration(record, current.value.version.value);
+      if (record.generation !== undefined) generation = BigInt(record.generation);
       if (same(stored, descriptor)) {
         if (releaseDelayScope !== undefined)
           this.ownerLeaseReleaseDelay.clearIfUnchanged(releaseDelayScope, releaseDelayObservation);
@@ -3668,7 +3668,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       descriptor.leaseGeneration,
       rowKey,
       current,
-      encodeCanonicalDescriptorRecord(generation, descriptor),
+      encodeCanonicalDescriptorRecord(descriptor),
       generation,
       signal
     );
@@ -4979,14 +4979,7 @@ function encodeOwnerRecord(ownerId: string, leaseGeneration: bigint): Uint8Array
   });
 }
 
-function encodeCanonicalDescriptorRecord<T extends OwnedDescriptor>(
-  generation: bigint,
-  descriptor: T
-): Uint8Array {
-  // `generation` is an old Node-local row counter.  The opaque record's
-  // cmsgpack version is the interoperable row version, so it is deliberately
-  // not serialized (21-location-runtime §2.4).
-  void generation;
+function encodeCanonicalDescriptorRecord<T extends OwnedDescriptor>(descriptor: T): Uint8Array {
   return Buffer.from(
     JSON.stringify({
       recordVersion: LOCATION_RECORD_VERSION,
@@ -5005,13 +4998,6 @@ function decodeCanonicalDescriptorRecord<T extends OwnedDescriptor>(
   const record = JSON.parse(decodeText(bytes)) as CanonicalDescriptorRecord<unknown>;
   requireRecordVersion(record, 'descriptor');
   return record as CanonicalDescriptorRecord<T>;
-}
-
-function descriptorStoreGeneration(
-  record: CanonicalDescriptorRecord<unknown>,
-  storeVersion: string
-): bigint {
-  return record.generation === undefined ? BigInt(storeVersion) : BigInt(record.generation);
 }
 
 function canonicalDescriptor(descriptor: OwnedDescriptor): Record<string, unknown> {
