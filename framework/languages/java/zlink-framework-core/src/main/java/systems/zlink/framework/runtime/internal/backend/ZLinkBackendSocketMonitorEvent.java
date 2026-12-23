@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.internal.backend;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.eventing.MonitorEventFlags;
 import systems.zlink.contracts.eventing.MonitorEventType;
 
 import java.util.Optional;
@@ -77,6 +78,15 @@ public record ZLinkBackendSocketMonitorEvent(
             String localAddress,
             String remoteAddress) {
         this(event, routingId, localAddress, remoteAddress, 0, 0, 0L);
+    }
+
+    /**
+     * Whether a connection became ready. A CONNECTION_READY without the edge flag only reports the
+     * ready count, and Core also sends it when a connection ends.
+     */
+    public boolean isReadyEdge() {
+        return eventType == MonitorEventType.CONNECTION_READY
+                && (flags & MonitorEventFlags.CONNECTION_READY_EDGE.mask()) != 0;
     }
 
     private static MonitorEventType parseEventType(String event) {

@@ -16,6 +16,7 @@ public sealed partial class RelocationBehaviorConformanceTests
     [InlineData(true, false)]
     [InlineData(false, false)]
     [InlineData(true, true)]
+    [InlineData(false, true)]
     public async Task Spot_relocation_persists_source_capture_before_prepare(
         bool instanceSpot,
         bool rejectPrepare
@@ -31,6 +32,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         const string inventoryPrefix = "zlink:v11:";
         var timeout = TimeSpan.FromSeconds(10);
         var spotId = $"source-capture-{Guid.NewGuid():N}";
+        var actorId = $"member-{spotId}";
         var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId);
         var trace = new RelocationBehaviorTrace();
         trace.ReleaseTargetLifecycle.TrySetResult();
@@ -95,7 +97,6 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .InMesh(mesh)
                 .Timeout(timeout)
                 .Async();
-            var actorId = $"member-{spotId}";
             Assert.IsType<ZLinkActorCreateResult.Created>(
                 await source
                     .Services.GetRequiredService<IZLinkActorManager>()
@@ -218,7 +219,8 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.IsType<ZLinkStoreReadResult.Missing>(
                 await store.ReadAsync(ZLinkAggregateInventory.RootKey(inventoryPrefix, fence))
             );
-            await RequestInstanceAsync();
+            if (instanceSpot)
+                await RequestInstanceAsync();
         }
         else
         {
@@ -226,6 +228,10 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, outcome);
             Assert.Equal(target.LocalNodeRid, (await ReadSourceAsync()).Allocation.Descriptor.Rid);
         }
+        var owner = (rejectPrepare ? source : target).Runtime;
+        await WaitForRecordedSpotAuthorityAsync(owner, repository, spotId);
+        if (!instanceSpot)
+            await WaitForRecordedActorAuthorityAsync(owner, repository, actorId);
 
         async ValueTask<ZLinkAuthoritySnapshot> ReadSourceAsync() =>
             Assert
@@ -244,6 +250,223 @@ public sealed partial class RelocationBehaviorConformanceTests
                     .Async<string>()
             );
     }
+
+    [Fact]
+    public Task Relocated_actor_record_keeps_a_leave_that_overtakes_the_normalization_reply()
+    {
+        RelocationBehaviorHost? owner = null;
+        Task? leave = null;
+        return VerifyJoinedActorRecordAsync(
+            configure: (store, actorId, spotId) =>
+                store.AfterActorAuthorityWriteAsync = async (snapshot, _, _) =>
+                {
+                    if (
+                        owner is null
+                        || leave is not null
+                        || snapshot.Relocation is not null
+                        || snapshot.Allocation.Descriptor.Rid != owner.LocalNodeRid
+                        || ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(snapshot, out _)
+                    )
+                        return;
+                    // The Store applied the steady write and its reply is still pending. The Actor
+                    // leaves its Spot now: it writes the same row or waits for this writer.
+                    var spot = owner
+                        .Runtime.GetSpotNodeRuntime(RelocationBehaviorHost.MeshName)
+                        .Spots.Single(activation => activation.SpotId == spotId);
+                    Assert.True(owner.Runtime.TryGetActorState(actorId, out var state));
+                    leave = Task.Run(() =>
+                        ((IZLinkSpotContext)spot).LeaveActorAsync(state.Actor!).AsTask()
+                    );
+                    await Task.WhenAny(leave, Task.Delay(TimeSpan.FromMilliseconds(500)));
+                },
+            verify: async (target, _, _) =>
+            {
+                await WaitUntilAsync(() => leave is not null, RecordTimeout);
+                await leave!.WaitAsync(RecordTimeout);
+            },
+            targetStarted: target => owner = target
+        );
+    }
+
+    [Fact]
+    public Task Relocated_actor_record_matches_the_store_while_normalization_is_pending()
+    {
+        var completed = 0;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return VerifyJoinedActorRecordAsync(
+            configure: (store, _, _) =>
+                store.AfterActorAuthorityWriteAsync = (snapshot, _, _) =>
+                {
+                    if (snapshot.Relocation?.Phase == Pb.RelocationPhase.Completed)
+                        Volatile.Write(ref completed, 1);
+                    return ValueTask.CompletedTask;
+                },
+            // Every later write reads this row first, so the steady write cannot start.
+            beforeRowRead: () => Volatile.Read(ref completed) == 0 ? null : release.Task,
+            verify: async (target, inner, actorId) =>
+            {
+                try
+                {
+                    await WaitUntilAsync(() => Volatile.Read(ref completed) == 1, RecordTimeout);
+                    // Dispatch is open, so an outage observed now selects this Actor for
+                    // preservation.
+                    Assert.True(target.Runtime.TryGetActorState(actorId, out var actor));
+                    Assert.False(actor.IsDispatchBlocked || actor.Handoff.BlocksLocalDispatch);
+                    var current = Assert
+                        .IsType<ZLinkAuthorityReadResult.Found>(
+                            await new ZLinkProviderLocationRepository(inner).ReadAuthorityAsync(
+                                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+                            )
+                        )
+                        .Snapshot;
+                    Assert.Equal(Pb.RelocationPhase.Completed, current.Relocation?.Phase);
+                    var ownership = target.Runtime.LocationLifecycle!.ActorOwnership;
+                    await WaitUntilAsync(
+                        async () =>
+                            (await ownership.ReadPreservedAuthorityAsync(actor))?.StoreVersion
+                            == current.StoreVersion,
+                        RecordTimeout
+                    );
+                }
+                finally
+                {
+                    release.TrySetResult();
+                }
+            }
+        );
+    }
+
+    private static readonly TimeSpan RecordTimeout = TimeSpan.FromSeconds(60);
+
+    private static async Task VerifyJoinedActorRecordAsync(
+        Action<RecordingLocationStore, string, string> configure,
+        Func<RelocationBehaviorHost, IZLinkLocationStore, string, Task> verify,
+        Func<Task?>? beforeRowRead = null,
+        Action<RelocationBehaviorHost>? targetStarted = null
+    )
+    {
+        const string mesh = RelocationBehaviorHost.MeshName;
+        var spotId = $"joined-record-{Guid.NewGuid():N}";
+        var actorId = $"member-{spotId}";
+        var trace = new RelocationBehaviorTrace();
+        trace.ReleaseTargetLifecycle.TrySetResult();
+        trace.ReleaseSourceLeave.TrySetResult();
+        trace.ReleaseJoinHandler.TrySetResult();
+        var inner = new ZLinkInMemoryProviderLocationStore();
+        var rowKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+        );
+        var store = new RecordingLocationStore(inner, trace)
+        {
+            BeforeReadAsync = async (key, _) =>
+            {
+                if (key == rowKey && beforeRowRead?.Invoke() is { } held)
+                    await held;
+            },
+        };
+        var roots = new SynchronizedRelocationStore();
+        await using var source = await RelocationBehaviorHost.StartAsync(
+            "source",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: false
+        );
+        await WaitUntilAsync(() => source.Runtime.IsOwnerAdmissionOpen, RecordTimeout);
+        await source
+            .Services.GetRequiredService<IZLinkActorManager>()
+            .GetOrCreate(actorId, RelocationBehaviorHost.ActorType)
+            .InMesh(mesh)
+            .Request(new BehaviorCreate(7))
+            .Timeout(RecordTimeout)
+            .Async();
+        await using var target = await RelocationBehaviorHost.StartAsync(
+            "target",
+            trace,
+            store,
+            roots,
+            registerTargetSpot: true
+        );
+        targetStarted?.Invoke(target);
+        await WaitUntilAsync(
+            () =>
+                target.Runtime.IsOwnerAdmissionOpen
+                && source.Runtime.GetMeshNodeRuntime(mesh).Node.Status().ActivePeerCount == 1
+                && target.Runtime.GetMeshNodeRuntime(mesh).Node.Status().ActivePeerCount == 1,
+            RecordTimeout
+        );
+        await source
+            .Services.GetRequiredService<IZLinkSpotManager>()
+            .GetOrCreate(spotId, RelocationBehaviorHost.SpotType)
+            .InMesh(mesh)
+            .Request(ZLinkMessage.Empty)
+            .Timeout(RecordTimeout)
+            .Async();
+        configure(store, actorId, spotId);
+        trace.ActorId = actorId;
+        await source
+            .Services.GetRequiredService<IZLinkActorClient>()
+            .RequestToActor(actorId, new BeginBehaviorJoin(spotId))
+            .Timeout(RecordTimeout)
+            .Async<BehaviorAck>();
+
+        await verify(target, inner, actorId);
+        // The normalizing writer records its reply before it removes the target attempt.
+        await WaitUntilAsync(
+            () => GetTargetAttemptState(target.Runtime).Staged == 0,
+            RecordTimeout
+        );
+        await WaitForRecordedActorAuthorityAsync(
+            target.Runtime,
+            new ZLinkProviderLocationRepository(store),
+            actorId
+        );
+    }
+
+    // Recovery keeps an object only while its recorded version is still the Store version.
+    private static Task WaitForRecordedSpotAuthorityAsync(
+        ZLinkFrameworkRuntime runtime,
+        IZLinkLocationRepository repository,
+        string spotId
+    ) =>
+        WaitForRecordedAuthorityAsync(
+            repository,
+            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId),
+            async () =>
+                runtime
+                    .GetSpotNodeRuntime(RelocationBehaviorHost.MeshName)
+                    .Spots.SingleOrDefault(activation => activation.SpotId == spotId)
+                    is { } spot
+                    ? await runtime.LocationLifecycle!.SpotLocations.ReadPreservedAuthorityAsync(
+                        spot
+                    )
+                    : null
+        );
+
+    private static Task WaitForRecordedActorAuthorityAsync(
+        ZLinkFrameworkRuntime runtime,
+        IZLinkLocationRepository repository,
+        string actorId
+    )
+    {
+        Assert.True(runtime.TryGetActorState(actorId, out var actor));
+        return WaitForRecordedAuthorityAsync(
+            repository,
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId),
+            () => runtime.LocationLifecycle!.ActorOwnership.ReadPreservedAuthorityAsync(actor)
+        );
+    }
+
+    private static Task WaitForRecordedAuthorityAsync(
+        IZLinkLocationRepository repository,
+        ZLinkAuthorityKey key,
+        Func<ValueTask<ZLinkAuthoritySnapshot?>> readRecorded
+    ) =>
+        WaitUntilAsync(async () =>
+            await repository.ReadAuthorityAsync(key)
+                is ZLinkAuthorityReadResult.Found { Snapshot: { Relocation: null } current }
+            && (await readRecorded())?.StoreVersion == current.StoreVersion
+        );
 }
 
 internal sealed record CaptureInstanceSpotRequest;
