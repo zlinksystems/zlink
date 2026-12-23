@@ -136,7 +136,7 @@ jobs:
         id: gradle-key
         shell: bash
         env:
-          CACHE_KEY: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-${{ hashFiles('**/*.gradle*', '**/gradle/libs.versions.toml', '**/gradle/wrapper/gradle-wrapper.properties') }}-v1
+          CACHE_KEY: framework-java-gradle-${{ runner.os }}-${{ runner.arch }}-jdk25-${{ hashFiles('**/*.gradle*', '**/gradle/libs.versions.toml', '**/gradle/wrapper/gradle-wrapper.properties') }}-v2
         run: echo "key=${CACHE_KEY}" >> "${GITHUB_OUTPUT}"
 
       - name: Cache Gradle dependencies and wrapper
@@ -293,6 +293,17 @@ jobs:
 
       # The groups of a platform share the key; the group with most modules saves it, also when a
       # test failed, but not when a task did not run: its downloads would be missing.
+      # Another machine compiles the samples. Without this the cache lacks their compiled build scripts
+      # and dependencies, and that machine takes a minute more on Windows in every run.
+      - name: Add what the samples build needs to the Gradle cache
+        if: ${{ !inputs.skip_tests && !cancelled() && github.ref == 'refs/heads/main' && steps.plan.outputs.save-cache == 'true' && steps.plan.outputs.samples != 'true' && steps.tests.outputs.ran-all == 'true' && steps.gradle-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        working-directory: framework/languages/java
+        shell: bash
+        env:
+          ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
+        run: bash ../../../scripts/ci/framework-java-samples.sh
+
       - name: Save the Gradle cache
         if: ${{ !inputs.skip_tests && !cancelled() && steps.plan.outputs.save-cache == 'true' && steps.tests.outputs.ran-all == 'true' }}
         uses: ./.github/actions/main-cache/save
