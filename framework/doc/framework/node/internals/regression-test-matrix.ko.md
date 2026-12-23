@@ -66,6 +66,10 @@ CI workflow 가 만들어 내는 native artifact 조합은 위 네 플랫폼 ABI
 - Linux ARM64
 - macOS ARM64
 
+소스 글자만 읽는 시험 파일은 예외다. 어느 OS에서 돌려도 결과가 같으므로 평소에는 Linux에서만 돈다. 파일의
+목록은 `scripts/run_node_runtime_gate.js`에만 있다. 드문 순서를 찾으려고 같은 경우를 되풀이하는 시험도 평소에는
+한두 번만 돈다. `ZLINK_TEST_FULL=1`이면 모든 파일을 모든 OS에서, 되풀이는 적힌 횟수대로 돈다. 출시 때는 이 값으로 돌린다.
+
 ## 3.1 Node Binding Parity Regression 항목
 
 > framework 는 `@zlink-systems/zlink` public API 위에만 올라간다. dotnet
