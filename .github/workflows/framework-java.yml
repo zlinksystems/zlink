@@ -291,11 +291,12 @@ jobs:
           ZLINK_POSTGRESQL_FAILOVER_TEST: ${{ startsWith(matrix.target.name, 'linux-') && '1' || '0' }}
         run: bash ../../../scripts/ci/framework-java-test.sh "${{ matrix.target.name }}" "${{ matrix.group }}"
 
-      # Another machine compiles the samples. Without this the cache lacks their compiled build scripts
-      # and dependencies, and that machine takes almost two minutes more on Windows in every run.
+      # The samples are compiled on another machine, or after the save. Without this the cache lacks
+      # their compiled build scripts and dependencies, and the machine that compiles them takes almost
+      # two minutes more on Windows in every run.
       - name: Add what the samples build needs to the Gradle cache
         id: samples-cache
-        if: ${{ !inputs.skip_tests && !cancelled() && github.ref == 'refs/heads/main' && steps.plan.outputs.save-cache == 'true' && steps.plan.outputs.samples != 'true' && steps.tests.outputs.ran-all == 'true' && steps.gradle-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.skip_tests && !cancelled() && github.ref == 'refs/heads/main' && steps.plan.outputs.save-cache == 'true' && steps.tests.outputs.ran-all == 'true' && steps.gradle-cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
         working-directory: framework/languages/java
         shell: bash
