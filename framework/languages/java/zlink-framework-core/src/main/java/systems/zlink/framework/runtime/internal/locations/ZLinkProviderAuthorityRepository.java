@@ -1029,7 +1029,17 @@ final class ZLinkProviderAuthorityRepository {
                                                                                                 authorityKey,
                                                                                                 snapshot));
                                                                             }
-                                                                        }));
+                                                                        })
+                                                                .exceptionallyCompose(
+                                                                        failure ->
+                                                                                isDataLost(failure)
+                                                                                        ? skipIfIsolated(
+                                                                                                authorityKey,
+                                                                                                failure,
+                                                                                                adapt(
+                                                                                                        cancellation))
+                                                                                        : failed(
+                                                                                                failure)));
                             }
                             return visible.thenApply(
                                     ignored ->
@@ -1284,7 +1294,19 @@ final class ZLinkProviderAuthorityRepository {
                             // Classify this conflict using the authority observed here.
                             if (current instanceof ZLinkStoreReadFound) {
                                 return projectRead(key, exact, opaqueCancellation)
-                                        .thenApply(ZLinkObjectConflict::new);
+                                        .thenCompose(
+                                                visible ->
+                                                        visible instanceof ZLinkAuthorityMissing
+                                                                ? resolveReserveConflict(
+                                                                        request,
+                                                                        cancellation,
+                                                                        key,
+                                                                        reservationVersion,
+                                                                        conditions,
+                                                                        opaqueCancellation)
+                                                                : completed(
+                                                                        new ZLinkObjectConflict(
+                                                                                visible)));
                             }
                             return requireLiveOwner(
                                             request.targetOwner(),
@@ -5221,7 +5243,7 @@ final class ZLinkProviderAuthorityRepository {
     /**
      * A cleanup deletes the aggregate values once it has cleared the markers, so a lost value only
      * proves damage while the row is the one the marker was read from. A changed row is projected
-     * again.
+     * again, unless it was isolated meanwhile.
      */
     private CompletionStage<ZLinkAuthorityReadResult> projectIfChanged(
             ZLinkStoreKey key,
@@ -5230,11 +5252,15 @@ final class ZLinkProviderAuthorityRepository {
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
         return readAuthority(key, cancellation)
                 .thenCompose(
-                        exact ->
-                                exact.raw() instanceof ZLinkStoreReadFound found
-                                                && found.value().version().equals(version)
-                                        ? failed(lost)
-                                        : projectRead(key, exact, cancellation));
+                        exact -> {
+                            if (!(exact.raw() instanceof ZLinkStoreReadFound found)) {
+                                return completed(missingAuthority(exact.raw()));
+                            }
+                            if (found.value().version().equals(version)) return failed(lost);
+                            return isolation
+                                    .requireVisible(decodeAuthorityKey(key), cancellation)
+                                    .thenCompose(ignored -> projectRead(key, exact, cancellation));
+                        });
     }
 
     private static ZLinkAuthoritySnapshot snapshot(
@@ -5552,6 +5578,21 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkStoreScanItem item,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
         return readConfirmed(item.key(), cancellation).thenApply(ignored -> null);
+    }
+
+    /** A row isolated after the scan is skipped like a row the scan could not read. */
+    private CompletionStage<Void> skipIfIsolated(
+            String authorityKey,
+            Throwable failure,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+        return isolation
+                .requireVisible(authorityKey, cancellation)
+                .<CompletionStage<Void>>handle(
+                        (visible, isolated) ->
+                                isDataLost(isolated)
+                                        ? completed(null)
+                                        : failed(isolated == null ? failure : isolated))
+                .thenCompose(stage -> stage);
     }
 
     /** A row the exact read confirms as unreadable is isolated and returned without a value. */

@@ -5285,39 +5285,76 @@ final class ZLinkProviderAuthorityRepositoryTest {
     void reserveConflictsWithMissingWhenTheRowIsDeletedAfterAnOvertakingCleanup(boolean ownerRead) {
         var fixture = preparedFixture(1, new UUID(0, 694), 1);
         var fence = prepareReplyFixture(fixture).fence();
-        var request = fixture.request();
-        var participant = request.participants().getFirst();
         var store =
                 new OvertakenStore(
                         fixture.store(),
-                        ownerRead
-                                ? ZLinkOwnerLeaseRecordCodec.key(request.targetOwner().ownerId())
-                                : aggregateKey(request),
+                        ownerRead ? targetOwnerKey(fixture) : aggregateKey(fixture.request()),
                         () -> {
                             finishAbort(fixture, fence);
                             deleteRow(fixture.store(), firstRow(fixture));
                         });
 
-        var conflict =
-                assertInstanceOf(
-                        ZLinkObjectConflict.class,
-                        new ZLinkProviderAuthorityRepository(store)
-                                .reserve(
-                                        new ZLinkObjectReservationRequest(
-                                                ZLinkPlacementObjectKind.ACTOR,
-                                                participant.authorityKey(),
-                                                "actor",
-                                                new byte[0],
-                                                request.targetDescriptor(),
-                                                request.targetDescriptorLifecycleGeneration(),
-                                                request.targetOwner(),
-                                                participant.authorityPayload(),
-                                                ZLinkPlacementCapacityBundle.actor(1)),
-                                        () -> false)
-                                .toCompletableFuture()
-                                .join());
+        var conflict = assertInstanceOf(ZLinkObjectConflict.class, reserveFirst(store, fixture));
 
         assertInstanceOf(ZLinkAuthorityMissing.class, conflict.current());
+    }
+
+    // Another claim takes the missing row before the reservation writes it. The conflict then finds
+    // that row relocating, and it is cleaned up and deleted before it is resolved.
+    @Test
+    void reserveSucceedsWhenTheConflictingRowIsDeletedAfterAnOvertakingCleanup() {
+        var fixture = preparedFixture(1, new UUID(0, 696), 1);
+        var fence = prepareReplyFixture(fixture).fence();
+        var row = firstRow(fixture);
+        byte[] marked = storedValue(fixture.store(), row).bytes();
+        deleteRow(fixture.store(), row);
+        var store =
+                new OvertakenStore(
+                        new OvertakenStore(
+                                fixture.store(),
+                                targetOwnerKey(fixture),
+                                () -> putRow(fixture.store(), row, marked)),
+                        aggregateKey(fixture.request()),
+                        () -> {
+                            finishAbort(fixture, fence);
+                            deleteRow(fixture.store(), row);
+                        });
+
+        assertInstanceOf(ZLinkObjectReserved.class, reserveFirst(store, fixture));
+    }
+
+    // The row is readable again, but still isolated, when the read resolves it a second time.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void readHidesTheRowIsolatedAfterAnOvertakingCleanup(boolean listed) {
+        var fixture = preparedFixture(2, new UUID(0, 697), 1);
+        var fence = prepareReplyFixture(fixture).fence();
+        var row = firstRow(fixture);
+        var participants = fixture.request().participants();
+        var first = participants.getFirst().authorityKey();
+        var store =
+                new OvertakenStore(
+                        fixture.store(),
+                        aggregateKey(fixture.request()),
+                        () -> {
+                            finishAbort(fixture, fence);
+                            byte[] readable = storedValue(fixture.store(), row).bytes();
+                            putRow(fixture.store(), row, new byte[] {'{'});
+                            assertUnreadable(
+                                    "authority-0000",
+                                    fixture.repository().read(first, () -> false));
+                            putRow(fixture.store(), row, readable);
+                        });
+
+        if (listed) {
+            assertEquals(
+                    List.of(participants.getLast().authorityKey()),
+                    listActors(store).stream().map(ZLinkAuthorityEntry::key).toList());
+        } else {
+            assertUnreadable(
+                    "authority-0000",
+                    new ZLinkProviderAuthorityRepository(store).read(first, () -> false));
+        }
     }
 
     @ParameterizedTest
@@ -5337,33 +5374,26 @@ final class ZLinkProviderAuthorityRepositoryTest {
         }
         deleteRow(fixture.store(), payload ? firstPayloadKey(fence) : aggregate);
 
-        var failure =
-                assertThrows(
-                        java.util.concurrent.CompletionException.class,
-                        () -> readFirst(fixture.store(), fixture, false));
-
-        assertEquals(
-                payload
-                        ? ZLinkAggregateRelocationCoordinator.RelocationDataLostException.class
-                        : IllegalStateException.class,
-                failure.getCause().getClass());
+        for (boolean listed : List.of(false, true)) {
+            var failure =
+                    assertThrows(
+                            java.util.concurrent.CompletionException.class,
+                            () -> readFirst(fixture.store(), fixture, listed));
+            assertEquals(
+                    payload
+                            ? ZLinkAggregateRelocationCoordinator.RelocationDataLostException.class
+                            : IllegalStateException.class,
+                    failure.getCause().getClass());
+        }
     }
 
     private static Optional<ZLinkAuthoritySnapshot> readFirst(
             ZLinkLocationStore store, AggregateFixture fixture, boolean listed) {
-        var repository = new ZLinkProviderAuthorityRepository(store);
         if (listed) {
-            var page =
-                    assertInstanceOf(
-                            ZLinkAuthorityPage.class,
-                            repository
-                                    .list("zla1:a:", Optional.empty(), 10, () -> false)
-                                    .toCompletableFuture()
-                                    .join());
-            return page.items().stream().map(ZLinkAuthorityEntry::snapshot).findFirst();
+            return listActors(store).stream().map(ZLinkAuthorityEntry::snapshot).findFirst();
         }
         var read =
-                repository
+                new ZLinkProviderAuthorityRepository(store)
                         .read(
                                 fixture.request().participants().getFirst().authorityKey(),
                                 () -> false)
@@ -5372,6 +5402,62 @@ final class ZLinkProviderAuthorityRepositoryTest {
         return read instanceof ZLinkAuthoritySnapshot snapshot
                 ? Optional.of(snapshot)
                 : Optional.empty();
+    }
+
+    private static List<ZLinkAuthorityEntry> listActors(ZLinkLocationStore store) {
+        return assertInstanceOf(
+                        ZLinkAuthorityPage.class,
+                        new ZLinkProviderAuthorityRepository(store)
+                                .list("zla1:a:", Optional.empty(), 10, () -> false)
+                                .toCompletableFuture()
+                                .join())
+                .items();
+    }
+
+    /** Reserves the first participant's Actor on a node of its own that accepts the Actor type. */
+    private static ZLinkObjectReserveResult reserveFirst(
+            ZLinkLocationStore store, AggregateFixture fixture) {
+        var owner = fixture.request().targetOwner();
+        var participant = fixture.request().participants().getFirst();
+        var target =
+                capacityDescriptor(
+                        owner,
+                        "game",
+                        RoutingId.from("reserving-node"),
+                        1,
+                        List.of(
+                                new ZLinkObjectCapability(
+                                        ZLinkPlacementObjectKind.ACTOR,
+                                        "actor",
+                                        ZLinkObjectMaintenancePolicyKind.DISABLED,
+                                        false,
+                                        0)));
+        assertEquals(
+                ZLinkLocationWriteStatus.STORED,
+                new ZLinkProviderDescriptorRepository(fixture.store())
+                        .updateMeshNode(target, ZLinkLocationWriteIntent.NEW_CLAIM)
+                        .toCompletableFuture()
+                        .join()
+                        .status());
+        return new ZLinkProviderAuthorityRepository(store)
+                .reserve(
+                        new ZLinkObjectReservationRequest(
+                                ZLinkPlacementObjectKind.ACTOR,
+                                participant.authorityKey(),
+                                "actor",
+                                new byte[4],
+                                new ZLinkMeshNodeDescriptorKey(target.meshName(), target.rid()),
+                                target.lifecycleGeneration(),
+                                owner,
+                                participant.authorityPayload(),
+                                ZLinkPlacementCapacityBundle.actor(1)),
+                        () -> false)
+                .toCompletableFuture()
+                .join();
+    }
+
+    private static ZLinkStoreKey targetOwnerKey(AggregateFixture fixture) {
+        return ZLinkOwnerLeaseRecordCodec.key(fixture.request().targetOwner().ownerId());
     }
 
     private static void finishAbort(AggregateFixture fixture, ZLinkAggregateFence fence) {
