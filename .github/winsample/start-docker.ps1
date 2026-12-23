@@ -135,6 +135,36 @@ function Test-RedisPorts {
     }
 }
 
+# JVM 예제는 docker exec의 출력으로 Redis를 확인한다. 출력이 두 길에서 모두 오는지 보고, 오는 길을 쓴다.
+function Test-DockerExec {
+    $address = Get-WslAddress
+    $name = 'winsample-probe-exec'
+    $answers = [ordered]@{}
+    try {
+        & docker run -d --name $name $Images[0]
+        Start-Sleep -Seconds 2
+        foreach ($target in @('127.0.0.1', $address)) {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $good = 0
+            $last = ''
+            foreach ($try in 1..5) {
+                $output = "$(& docker -H "tcp://${target}:$DaemonPort" exec $name redis-cli ping 2>&1)".Trim()
+                $last = "종료 코드 $LASTEXITCODE '$output'"
+                if ($LASTEXITCODE -eq 0 -and $output -eq 'PONG') { $good++ }
+            }
+            $answers[$target] = $good
+            Write-Host "exec ${target}: 5번 가운데 $good, 마지막 $last"
+        }
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $false
+        & docker rm -fv $name
+    }
+    $script:Note = (@($answers.Keys | ForEach-Object { "${_}: $($answers[$_])/5" }) -join ', ')
+    $working = @($answers.Keys | Where-Object { $answers[$_] -eq 5 })
+    if (-not $working.Count) { throw 'docker exec의 출력이 어느 길로도 오지 않는다.' }
+    if ($env:DOCKER_HOST -notlike "*$($working[0])*") { $env:DOCKER_HOST = "tcp://$($working[0]):$DaemonPort" }
+}
+
 $failed = $true
 try {
     if (-not $ProbeOnly) {
@@ -161,6 +191,7 @@ try {
         Invoke-Stage 'Redis 이미지 받기' { foreach ($image in $Images) { & docker pull $image } }
     }
     Invoke-Stage 'Windows에서 Redis PING' { Test-RedisPorts }
+    Invoke-Stage 'docker exec의 출력' { Test-DockerExec }
     if ($env:GITHUB_ENV) { "DOCKER_HOST=$env:DOCKER_HOST" >> $env:GITHUB_ENV }
     $failed = $false
 } finally {
