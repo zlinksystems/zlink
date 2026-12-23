@@ -1864,7 +1864,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             .ConfigureAwait(false);
     }
 
-    private static async ValueTask<ZLinkAuthoritySnapshot> WriteTargetPhaseAsync(
+    private async ValueTask<ZLinkAuthoritySnapshot> WriteTargetPhaseAsync(
         IZLinkLocationRepository store,
         TargetStage stage,
         ZLinkAuthoritySnapshot snapshot,
@@ -1892,13 +1892,16 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 cancellationToken
             )
             .ConfigureAwait(false);
-        return result is ZLinkAuthorityCompareExchangeResult.Stored stored
-            ? stored.Snapshot
-            : throw new ZLinkFrameworkException(
+        if (result is not ZLinkAuthorityCompareExchangeResult.Stored stored)
+            throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"SPOT '{stage.Spot.Activation.SpotId}' dispatch phase update conflicted.",
                 ZLinkRetryAdvice.RetryAfterBackoff
             );
+        await runtime
+            .RecordAuthorityWriteAsync(stage.SpotParticipant.AuthorityKey, stored.Snapshot)
+            .ConfigureAwait(false);
+        return stored.Snapshot;
     }
 
     private async ValueTask<Dictionary<
@@ -2146,6 +2149,9 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         var authorityStore =
             registration.Locations.ResolveStore()
             ?? throw new ZLinkConfigurationException("Location Store is not registered.");
+        var locations =
+            runtime.LocationLifecycle
+            ?? throw new ZLinkConfigurationException("The target owner lease is not established.");
         var targetOwner = StageOwner(stage);
         var targetDescriptor = new ZLinkMeshNodeDescriptorKey(
             stage.TargetMeshName,
@@ -2189,7 +2195,17 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                         == participant.AuthorityOwnerGeneration
                 )
             )
+            {
+                // An earlier attempt normalized this row without receiving the reply.
+                await locations
+                    .ReadBackAuthorityAsync(
+                        authorityStore,
+                        participant.AuthorityKey,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
                 continue;
+            }
             if (!MatchesStageAuthority(stage, participant, authority, targetOwner, inventory))
                 throw new ZLinkRelocationDataLostException(
                     "Relocation authority differs from its staged publication."
@@ -2208,8 +2224,9 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     )
                     .ConfigureAwait(false);
 
-            var result = await authorityStore
+            var result = await locations
                 .CompareExchangeAuthorityAsync(
+                    authorityStore,
                     participant.AuthorityKey,
                     authority.StoreVersion,
                     new ZLinkAuthorityMutation.Put(
