@@ -19,7 +19,7 @@ import java.util.function.BooleanSupplier;
 
 final class ZLinkActorContextState {
     private static final Object JOIN_COMPLETION_SEALED = new Object();
-    private ZLinkActor actor;
+    private volatile ZLinkActor actor;
     private final String actorId;
     private final String meshName;
     private volatile ZLinkBackendActorRef actorRef;
@@ -50,7 +50,7 @@ final class ZLinkActorContextState {
     private RoutingId entrySpotNodeRid;
     private String entrySpotId;
     private String entryRouterChannelId;
-    private String spotId;
+    private volatile String spotId;
     private ZLinkSpot<?> spot;
     private boolean joined;
     private volatile boolean destroyAdmissionClosed;
