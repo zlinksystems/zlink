@@ -599,12 +599,12 @@ case "$platform" in
 esac
 
 # The Framework configs' consumer dependencies are exactly zlink, zlink_cpp,
-# Threads, nlohmann_json, Protobuf and the OpenTelemetry API (plus each other).
+# zlink_udp_issuer, Threads, nlohmann_json, Protobuf and the OpenTelemetry API (plus each
+# other). The framework library loads the issuer, which is our own.
 # Protobuf is public because the built-in codec takes the application's generated
 # messages (common/spec/server/languages/cpp/interfaces/01-common-runtime: the installed
 # package exports it). A new entry needs such a clause. No other third-party library the
-# shared libraries embed is linked by an exported target. zlink_udp_issuer is our own library,
-# which the framework library loads.
+# shared libraries embed is linked by an exported target.
 for config in "$prefix"/lib/cmake/zlink_framework*/*Config.cmake \
     "$prefix"/lib/cmake/zlink_http_client_cpp/*Config.cmake \
     "$prefix"/lib/cmake/zlink_stream_connector_cpp/*Config.cmake; do
@@ -672,7 +672,14 @@ fi
 # Build and run the quickstart against the unpacked archive, as a consumer does. The archive's own
 # paths reach 171 characters and MSVC opens at most 259, so it is unpacked near the top.
 archive_verify_dir="$(mktemp -d "$output_dir/.XXXXXX")"
-trap 'rm -rf "$work_dir" "$archive_verify_dir"' EXIT
+quickstart_pids=()
+end_quickstart() {
+  ((${#quickstart_pids[@]})) || return 0
+  kill "${quickstart_pids[@]}" 2>/dev/null || true
+  wait "${quickstart_pids[@]}" 2>/dev/null || true
+  quickstart_pids=()
+}
+trap 'end_quickstart; rm -rf "$work_dir" "$archive_verify_dir" || true' EXIT
 archive_prefix="$archive_verify_dir/$(basename "$prefix")"
 quickstart_build="$work_dir/quickstart-build"
 "$tar_command" -xzf "$archive" -C "$archive_verify_dir"
@@ -688,18 +695,21 @@ cmake -S "$source_dir/quickstart" -B "$quickstart_build" -G Ninja \
   -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$archive_prefix/lib"
 cmake --build "$quickstart_build" --parallel "$build_jobs"
 "$archive_prefix/lib/quickstart_server" >"$work_dir/quickstart-server.log" 2>&1 &
-quickstart_server_pid=$!
+quickstart_pids+=($!)
 "$archive_prefix/lib/quickstart_client" >"$work_dir/quickstart-client.log" 2>&1 &
-quickstart_client_pid=$!
-quickstart_answer=""
+quickstart_pids+=($!)
+quickstart_ok=0
 for _ in $(seq 1 60); do
-  quickstart_answer="$(curl -sf http://127.0.0.1:5083/hello/world || true)"
-  [[ "$quickstart_answer" == *'"hello, world"'* ]] && break
+  # Another program on the port could answer too, so both processes must still be running.
+  if [[ "$(curl -sf --max-time 2 http://127.0.0.1:5083/hello/world || true)" == *'"hello, world"'* ]] &&
+    kill -0 "${quickstart_pids[0]}" && kill -0 "${quickstart_pids[1]}"; then
+    quickstart_ok=1
+    break
+  fi
   sleep 1
 done
-kill "$quickstart_client_pid" "$quickstart_server_pid" 2>/dev/null || true
-wait "$quickstart_client_pid" "$quickstart_server_pid" 2>/dev/null || true
-if [[ "$quickstart_answer" != *'"hello, world"'* ]]; then
+end_quickstart
+if ((!quickstart_ok)); then
   cat "$work_dir/quickstart-server.log" "$work_dir/quickstart-client.log" >&2
   echo "quickstart failed against the unpacked $platform archive" >&2
   exit 1
