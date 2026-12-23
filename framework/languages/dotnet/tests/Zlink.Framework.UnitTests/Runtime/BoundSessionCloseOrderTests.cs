@@ -242,9 +242,19 @@ public sealed class BoundSessionCloseOrderTests
                 new[] { "Barrier", nameof(DTokenLogin), "Late", "Barrier" },
                 DUnreliableTokenSession.Received.ToArray()
             );
-            while (pushes.Count == 0)
+
+            // The connection stays authenticated without a bound Actor. The handler pushes 3.
+            await RequestAsync("Unbind", 4, new Pong());
+            DUnreliableTokenSession.Received.Clear();
+            await WriteUnreliableAsync("Unbound");
+            await RequestAsync("Barrier", 5, new Pong());
+            Assert.Equal(
+                new[] { "Unbound", "Barrier" },
+                DUnreliableTokenSession.Received.ToArray()
+            );
+            while (pushes.Count < 2)
                 await ReadAsync();
-            Assert.Equal([2], pushes);
+            Assert.Equal(new[] { 2, 3 }, pushes.Order());
             Assert.Equal(2, Volatile.Read(ref drops));
 
             async Task WriteAsync(ZlinkStreamHeader header, byte[] payload) =>
@@ -813,6 +823,13 @@ public sealed class DUnreliableTokenSession(IZLinkSessionContext context) : IZLi
                 );
             await Context.Actors.BindAsync(Actor, ct);
             await Context.Client.Send(new DUnreliablePush(2)).Unreliable(2).Async();
+        }
+        if (dispatch.PacketName == "Unbind")
+        {
+            await Context.Actors.Bound.Single().NotifyDisconnectedAsync(ct);
+            if (Context.Actors.Bound.Count != 0)
+                throw new InvalidOperationException("The Actor is still bound.");
+            await Context.Client.Send(new DUnreliablePush(3)).Unreliable(3).Async();
         }
         if (dispatch.CanReply)
             await Context.Client.Reply(new Pong()).Async();

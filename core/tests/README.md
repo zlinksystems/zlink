@@ -162,7 +162,7 @@ Recommended per-test budget:
   tree.
 - CURVE/libsodium and GSSAPI are not supported in zlink.
 
-## QUIC STREAM V8·V9 하니스
+## QUIC STREAM 수명·backpressure 하니스
 
 `stream_quic_bench`는 Linux와 Windows에서 QUIC Core STREAM 수명과 신뢰 PACKET의 backpressure를 확인한다.
 QUIC 서버는 Core의 `udp://` bind를 사용하고, 클라이언트는 통합 시험과 같은 공개 MsQuic API를
@@ -189,10 +189,10 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost \
 
 ```bash
 # 서버 기계
-scripts/perf/run-stream-quic.sh server build-quic/bin/stream_quic_bench logs/v8.server churn \
+scripts/perf/run-stream-quic.sh server build-quic/bin/stream_quic_bench logs/lifetime.server churn \
   --host "$SERVER_IP" --connections 10000 --seed 85 --cert cert.pem --key key.pem
 # 클라이언트 기계
-scripts/perf/run-stream-quic.sh client build-quic/bin/stream_quic_bench logs/v8.client churn \
+scripts/perf/run-stream-quic.sh client build-quic/bin/stream_quic_bench logs/lifetime.client churn \
   --host "$SERVER_IP" --connections 10000 --seed 85
 ```
 
@@ -207,7 +207,7 @@ scripts/perf/run-stream-quic.sh client build-quic/bin/stream_quic_bench logs/v8.
 | `pause-server` | 서버 앱의 읽기를 멈추고 클라이언트에서 송신한다. |
 | `pause-both` | 양쪽 앱의 읽기를 멈추고 모든 연결에 두 방향으로 송신한다. |
 
-V8의 ASan 및 TSan 실행에는 각각 별도 빌드 디렉터리에서 같은 타깃을 빌드하고
+수명 시나리오의 ASan 및 TSan 실행에는 각각 별도 빌드 디렉터리에서 같은 타깃을 빌드하고
 `-DENABLE_ASAN=ON -DQUIC_ENABLE_ASAN=ON` 또는
 `-DENABLE_TSAN=ON -DQUIC_ENABLE_TSAN=ON`을 추가한다. TSan 구성에는 Clang을 사용한다.
 모니터의 연결 ID로 ACCEPTED와 READY를 맞추고 READY의 RID를 DISCONNECTED와 대조한다.
@@ -215,13 +215,13 @@ V8의 ASan 및 TSan 실행에는 각각 별도 빌드 디렉터리에서 같은 
 `monitor_counts`와 활성 연결 카운터로 이벤트 증거가 부족한 경우를 확인한다. 종료 시 활성
 핸들 수, sanitizer 진단, 종료 소요 시간과 FD를 확인한다.
 
-| V8 클라이언트 항목 | 범위 |
+| 클라이언트 수명 항목 | 범위 |
 | --- | --- |
 | 송신 중 닫기 | MsQuic 시험 클라이언트 경로 — 제품 클라이언트 미시험 |
 | 다른 스레드에서 핸들 해제 | MsQuic 시험 클라이언트 경로 — 제품 클라이언트 미시험 |
 | 백그라운드 전환 흉내 | MsQuic 시험 클라이언트 경로 — 제품 클라이언트 미시험. 종료 이후 제출을 멈추고 해제를 다른 스레드로 넘기는 동작을 확인한다. |
 
-V9는 두 호스트에서 `--transport quic` 또는 `--transport tls`를 동일하게 지정한다.
+backpressure 비교는 두 호스트에서 `--transport quic` 또는 `--transport tls`를 동일하게 지정한다.
 TLS 클라이언트에도 `--cert cert.pem`을 준다. 두 전송에서 같은 `--frame`(기본 16384),
 `--sndhwm`, `--rcvhwm`(기본 각각 65536)을 사용한다. TLS 양쪽의 커널 버퍼 설정을
 고정하려면 두 역할 모두에 `--tls-socket-buffer BYTES`를 지정한다. `tls_buffers`는
@@ -242,7 +242,7 @@ RCVHWM을 기록한다. 공개 STREAM 모니터에서 RID별 수신 큐 점유�
 - `sample`은 단계·주기별 READY 경로 수와 공개 QUIC 카운터를 기록한다.
   Linux 프로세스 계측 열은 `FDs`, `RSS_KiB`, `VmHWM_KiB`이며,
   Windows에서는 `Handles`, `WorkingSet_KiB`, `PeakWorkingSet_KiB`다.
-  QUIC V9에서 `N × (64 KiB + 64 KiB + 21 KiB)`를 비교 기준으로 둔다.
+  QUIC backpressure 시나리오에서 `N × (64 KiB + 64 KiB + 21 KiB)`를 비교 기준으로 둔다.
   서버 설정 예산은 `N × (QUIC 수신 창 + QUIC 수신 창 / 2 + RCVHWM + SNDHWM + 21 KiB)`다.
   수신 창의 절반(128 KiB 창에서 64 KiB)은 MsQuic이 버퍼를 확장할 때 외부 참조가 남아 보류하는 이전 chunk의 예산이다.
   제품 서버의 MsQuic 설정 핸들은 공개되지 않으므로 `quic_receive_window`에 [제품의 128 KiB 상수](../src/runtime/transports/udp/quic_listener.cpp#L28)를 복사했다는 표시를 남긴다.

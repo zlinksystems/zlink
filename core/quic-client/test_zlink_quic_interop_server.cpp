@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-#include "quic_v2_vector.h"
+#include "quic_interop_vector.h"
 #include "stream_quic_listener_fixture.hpp"
 
 #include <cstdio>
@@ -30,10 +30,10 @@ void publish_ready_port (const std::string &path_, const char *port_)
 
 void exchange_with_client ()
 {
-    wait_for_server_event (monitor, ZLINK_EVENT_ACCEPTED, v2_wait_ms);
+    wait_for_server_event (monitor, ZLINK_EVENT_ACCEPTED, interop_wait_ms);
     const auto rid =
-      wait_for_server_event (monitor, ZLINK_EVENT_CONNECTION_READY, v2_wait_ms).routing_id;
-    for (unsigned exchange = 0; exchange <= v2_exchange_count; ++exchange) {
+      wait_for_server_event (monitor, ZLINK_EVENT_CONNECTION_READY, interop_wait_ms).routing_id;
+    for (unsigned exchange = 0; exchange <= interop_exchange_count; ++exchange) {
         const zlink_routing_id_t *source = nullptr;
         zlink_msg_t header, body;
         TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&header));
@@ -46,23 +46,24 @@ void exchange_with_client ()
         TEST_ASSERT_EQUAL_MEMORY (rid.data, source->data, rid.size);
 
         if (exchange == 0) {
-            uint8_t token[v2_token_bytes];
-            v2_fill (token, sizeof token, trial);
+            uint8_t token[interop_token_bytes];
+            interop_fill (token, sizeof token, trial);
             TEST_ASSERT_EQUAL_UINT (0, zlink_msg_size (&header));
             TEST_ASSERT_EQUAL_UINT (sizeof token, zlink_msg_size (&body));
             TEST_ASSERT_TRUE_MESSAGE (std::memcmp (token, zlink_msg_data (&body), sizeof token)
                                         == 0,
                                       "Connect token bytes differ");
         } else {
-            uint8_t frame[v2_packet_prefix + v2_max_payload];
-            const size_t frame_size = v2_packet (frame, trial, exchange);
-            const auto *payload = frame + v2_packet_prefix;
-            const size_t payload_size = frame_size - v2_packet_prefix;
-            const size_t body_size = payload_size - v2_header_size;
-            TEST_ASSERT_EQUAL_UINT (v2_header_size, zlink_msg_size (&header));
+            uint8_t frame[interop_packet_prefix + interop_max_payload];
+            const size_t frame_size = interop_packet (frame, trial, exchange);
+            const auto *payload = frame + interop_packet_prefix;
+            const size_t payload_size = frame_size - interop_packet_prefix;
+            const size_t body_size = payload_size - interop_header_size;
+            TEST_ASSERT_EQUAL_UINT (interop_header_size, zlink_msg_size (&header));
             TEST_ASSERT_EQUAL_UINT (body_size, zlink_msg_size (&body));
-            TEST_ASSERT_EQUAL_MEMORY (payload, zlink_msg_data (&header), v2_header_size);
-            TEST_ASSERT_EQUAL_MEMORY (payload + v2_header_size, zlink_msg_data (&body), body_size);
+            TEST_ASSERT_EQUAL_MEMORY (payload, zlink_msg_data (&header), interop_header_size);
+            TEST_ASSERT_EQUAL_MEMORY (payload + interop_header_size, zlink_msg_data (&body),
+                                      body_size);
             if (exchange == 1) {
                 zlink_msg_t reply;
                 TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init_size (&reply, frame_size));
@@ -77,33 +78,34 @@ void exchange_with_client ()
                 TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
                                        zlink_stream_get_udp_message_info (&header, &info));
                 TEST_ASSERT_EQUAL_UINT (1, info.unreliable);
-                TEST_ASSERT_EQUAL_UINT (v2_channel, info.channel);
-                TEST_ASSERT_EQUAL_UINT (v2_generation, info.binding_generation);
+                TEST_ASSERT_EQUAL_UINT (interop_channel, info.channel);
+                TEST_ASSERT_EQUAL_UINT (interop_generation, info.binding_generation);
                 TEST_ASSERT_EQUAL_UINT32 (exchange - 2, info.sequence);
-                TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, zlink_stream_send_unreliable (
-                                                          server, &rid, v2_channel, v2_generation,
-                                                          v2_header_size, payload, payload_size));
+                TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
+                                       zlink_stream_send_unreliable (
+                                         server, &rid, interop_channel, interop_generation,
+                                         interop_header_size, payload, payload_size));
             }
         }
         TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&header));
         TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&body));
     }
-    wait_for_server_event (monitor, ZLINK_EVENT_DISCONNECTED, v2_wait_ms);
+    wait_for_server_event (monitor, ZLINK_EVENT_DISCONNECTED, interop_wait_ms);
     const auto ready_count =
-      wait_for_server_event (monitor, ZLINK_EVENT_CONNECTION_READY, v2_wait_ms);
+      wait_for_server_event (monitor, ZLINK_EVENT_CONNECTION_READY, interop_wait_ms);
     TEST_ASSERT_EQUAL_UINT64 (0, ready_count.value);
     TEST_ASSERT_FALSE (ready_count.flags & ZLINK_MONITOR_EVENT_FLAG_CONNECTION_READY_EDGE);
     zlink_monitor_event_t event = {};
     TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA,
                            zlink_socket_monitor_recv (monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT));
-    msleep (v2_disconnect_settle_ms);
+    msleep (interop_disconnect_settle_ms);
     TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA,
                            zlink_socket_monitor_recv (monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT));
 }
 
-void test_cross_platform_v2 ()
+void test_cross_platform_interop ()
 {
-    open_stream_quic_test_listener (context, server, monitor, certificates, v2_wait_ms);
+    open_stream_quic_test_listener (context, server, monitor, certificates, interop_wait_ms);
     char endpoint[MAX_SOCKET_STRING];
     test_bind (server, "udp://0.0.0.0:*", endpoint, sizeof endpoint);
     const char *port = std::strrchr (endpoint, ':');
@@ -147,6 +149,6 @@ int main (int argc_, char **argv_)
     ready_path = argv_[4];
     setup_test_environment ();
     UNITY_BEGIN ();
-    RUN_TEST (test_cross_platform_v2);
+    RUN_TEST (test_cross_platform_interop);
     return UNITY_END ();
 }

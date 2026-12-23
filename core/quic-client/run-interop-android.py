@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Run the staged Android native tests and the V2 suite against Core from Windows."""
+"""Run the staged Android native tests and the interop trials against Core from Windows."""
 
 import argparse
 from contextlib import ExitStack
@@ -60,7 +60,7 @@ def forward_trial(client, listener, upstream, endpoint):
                 if peer is not None:
                     listener.sendto(packet, peer)
     if client.poll() is None:
-        raise RuntimeError("ADB did not return within the V2 deadline")
+        raise RuntimeError("ADB did not return within the interop deadline")
     if client.returncode and peer is None:
         raise RuntimeError(
             f"No UDP packets from Android reached the Windows relay at {endpoint}. "
@@ -89,10 +89,10 @@ def run_trial(trial, adb, wsl, args, directory, tag, certs, ready, ready_wsl):
         try:
             upstream.connect((args.wsl_address, ready_port(server, ready)))
             command = [
-                "./test_zlink_quic_v2_client", str(trial), args.fixture_address, str(port), "ca.crt",
+                "./test_zlink_quic_interop_client", str(trial), args.fixture_address, str(port), "ca.crt",
             ]
             client = subprocess.Popen([
-                *adb, "shell", device_test(directory, tag, f"V2_{trial}", command, 30),
+                *adb, "shell", device_test(directory, tag, f"INTEROP_{trial}", command, 30),
             ])
             try:
                 client_exit = forward_trial(client, listener, upstream, endpoint)
@@ -108,9 +108,9 @@ def run_trial(trial, adb, wsl, args, directory, tag, certs, ready, ready_wsl):
                 server.kill()
                 server.wait(timeout=5)
                 raise RuntimeError("The Core fixture did not exit within 50 seconds; killed its WSL launcher") from error
-    print(f"V2 {trial}/10 client_exit={client_exit} server_exit={server_exit}", flush=True)
+    print(f"Interop {trial}/10 client_exit={client_exit} server_exit={server_exit}", flush=True)
     if client_exit or server_exit:
-        raise RuntimeError(f"V2 trial {trial} failed through the Windows UDP relay at {endpoint}")
+        raise RuntimeError(f"Interop trial {trial} failed through the Windows UDP relay at {endpoint}")
 
 
 def main():
@@ -126,7 +126,7 @@ def main():
     parser.add_argument("--package", required=True, type=Path, help="build-android.sh package directory")
     parser.add_argument("--distro", required=True, help="WSL distribution running the Linux Core fixture")
     parser.add_argument("--wsl-address", required=True, help="Windows-reachable WSL IPv4 address")
-    parser.add_argument("--fixture", required=True, help="Absolute Linux path to test_zlink_quic_v2_server")
+    parser.add_argument("--fixture", required=True, help="Absolute Linux path to test_zlink_quic_interop_server")
     args = parser.parse_args()
     if not 0 <= args.relay_port <= 65535:
         parser.error("--relay-port must be between 0 and 65535")
@@ -150,7 +150,7 @@ def main():
     if expected_count <= 0 or len(manifest) != expected_count:
         raise RuntimeError(f"Invalid Android CTest count for {abi}: expected {expected_count}, listed {len(manifest)}")
     executables = {PurePosixPath(test["command"][0]).name for test in manifest}
-    executables.add("test_zlink_quic_v2_client")
+    executables.add("test_zlink_quic_interop_client")
     library = args.package / "lib" / abi / "libzlink_quic_client.so"
     tag = f"zlink_{uuid.uuid4().hex[:12]}"
     directory = f"/data/local/tmp/{tag}"
@@ -172,12 +172,12 @@ def main():
             print(f'{test["name"]} adb_exit={result.returncode}', flush=True)
             result.check_returncode()
         print(f"PASS Android native tests {expected_count}/{expected_count}", flush=True)
-        with tempfile.TemporaryDirectory(prefix="zlink-v2-") as temp:
+        with tempfile.TemporaryDirectory(prefix="zlink-interop-") as temp:
             ready = Path(temp) / "ready"
             ready_wsl = capture([*wsl, "wslpath", "-u", str(ready)])
             for trial in range(1, 11):
                 run_trial(trial, adb, wsl, args, directory, tag, certs, ready, ready_wsl)
-        print("PASS Android V2 10/10", flush=True)
+        print("PASS Android interop 10/10", flush=True)
     finally:
         try:
             subprocess.run([*adb, "logcat", "-d", "-s", f"{tag}:I", "*:S"], timeout=15, check=True)

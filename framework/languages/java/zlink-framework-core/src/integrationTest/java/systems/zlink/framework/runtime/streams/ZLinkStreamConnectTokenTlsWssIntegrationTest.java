@@ -246,6 +246,23 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
 
                 get(connector.send(new State(2)).unreliable(1).submit());
                 assertEquals(2, received.poll(10, TimeUnit.SECONDS));
+
+                // The connection stays authenticated without a bound Actor. The handler pushes
+                // another LatePush after it unbinds.
+                assertEquals(
+                        "unbound",
+                        get(
+                                connector
+                                        .request("Unbind", new State(0))
+                                        .timeout(Duration.ofSeconds(10))
+                                        .submit(String.class)));
+                get(
+                        connector
+                                .waitFor(LatePush.class)
+                                .timeout(Duration.ofSeconds(10))
+                                .submit(LatePush.class));
+                get(connector.send(new State(3)).unreliable(1).submit());
+                assertEquals(3, received.poll(10, TimeUnit.SECONDS));
                 assertEquals(2, metrics.count(DROPPED));
             } finally {
                 connector.close();
@@ -380,19 +397,30 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
                 received.add(message.decode(State.class).value());
                 return CompletableFuture.completedFuture(null);
             }
+            if ("Unbind".equals(dispatch.packetName())) {
+                return context()
+                        .actors()
+                        .bound()
+                        .getFirst()
+                        .notifyDisconnected()
+                        .thenCompose(
+                                ignored -> {
+                                    assertEquals(List.of(), context().actors().bound());
+                                    return pushLate();
+                                })
+                        .thenCompose(ignored -> context().client().reply("unbound").submit());
+            }
             return context()
                     .client()
                     .send(new EarlyPush(1))
                     .unreliable(1)
                     .submit()
                     .thenCompose(ignored -> super.onDispatch(dispatch, message))
-                    .thenCompose(
-                            ignored ->
-                                    context()
-                                            .client()
-                                            .send(new LatePush(2))
-                                            .unreliable(2)
-                                            .submit());
+                    .thenCompose(ignored -> pushLate());
+        }
+
+        private CompletionStage<Void> pushLate() {
+            return context().client().send(new LatePush(2)).unreliable(2).submit();
         }
     }
 

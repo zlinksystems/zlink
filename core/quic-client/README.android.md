@@ -28,7 +28,7 @@ check on the library. Applications supply a PEM CA file.
 Build the Linux Core fixture from the same checkout:
 
 ```sh
-bash core/quic-client/build-v2-server.sh "$PWD" /path/to/server /path/to/linux-openssl
+bash core/quic-client/build-interop-server.sh "$PWD" /path/to/server /path/to/linux-openssl
 ```
 
 ## Windows host and 16 KiB emulator
@@ -39,16 +39,16 @@ that image. Put the package on a Windows-accessible path, then run
 the harness from Windows with Python 3.9 or later:
 
 ```powershell
-python core/quic-client/run-v2-android.py --adb C:/path/to/platform-tools/adb.exe `
+python core/quic-client/run-interop-android.py --adb C:/path/to/platform-tools/adb.exe `
   --serial emulator-5554 --package D:/path/to/package --distro Ubuntu-24.04 `
-  --wsl-address 172.18.0.2 --fixture /path/to/s1/core/bin/test_zlink_quic_v2_server `
+  --wsl-address 172.18.0.2 --fixture /path/to/server/core/bin/test_zlink_quic_interop_server `
   --fixture-address 10.0.2.2 --page-size 16384
 ```
 
 Use the WSL guest IPv4 reachable from Windows (see `hostname -I` in WSL).
 The harness selects the package ABI from ADB, checks the kernel page size,
 and checks the CTest list against the build's test count before staging the
-tests. It runs the native tests and ten V2 trials and reports native exit
+tests. It runs the native tests and ten interop trials and reports native exit
 status and tagged logcat output. Both device types use the same Windows
 UDP relay to reach the Core listener in WSL. The emulator reaches the relay
 on the host loopback through `10.0.2.2`.
@@ -68,9 +68,9 @@ on the host loopback through `10.0.2.2`.
    that the firewall rule covers the chosen port.
 
 ```powershell
-python core/quic-client/run-v2-android.py --adb C:/path/to/platform-tools/adb.exe `
+python core/quic-client/run-interop-android.py --adb C:/path/to/platform-tools/adb.exe `
   --serial YOUR_DEVICE_SERIAL --package D:/path/to/package --distro Ubuntu-24.04 `
-  --wsl-address 172.18.0.2 --fixture /path/to/s1/core/bin/test_zlink_quic_v2_server `
+  --wsl-address 172.18.0.2 --fixture /path/to/server/core/bin/test_zlink_quic_interop_server `
   --device-mode --fixture-address 192.168.1.25 --relay-port 35426 --page-size 4096
 ```
 

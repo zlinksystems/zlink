@@ -402,7 +402,7 @@ internal sealed class ZLinkSessionActorsContext(
         CancellationToken cancellationToken
     )
     {
-        if (context.TokenLifecycle.Enabled && !context.TokenLifecycle.CanBind)
+        if (!context.TokenLifecycle.TryAuthorizeBind(out var reservation))
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.InvalidOperation,
                 "Authentication failed."
@@ -410,7 +410,7 @@ internal sealed class ZLinkSessionActorsContext(
         var bound = await actors
             .BindActorAsync(context, actor, cancellationToken)
             .ConfigureAwait(false);
-        context.TokenLifecycle.Bound();
+        context.TokenLifecycle.Bound(reservation);
         return bound;
     }
 

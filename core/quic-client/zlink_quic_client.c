@@ -1165,9 +1165,10 @@ static void finish_quic(connection *io, client_state *client, int result,
         }
         /* RFC 9000 section 10.2: endpoints "able to close the UDP socket, MAY end these
          * states earlier". The caller closes this attempt's socket on return, so only a
-         * live handle whose handshake completed waits for the period. */
+         * live handle whose handshake completed waits for the period. An unsent close packet
+         * always waits for the socket, within the same period. */
         quic_platform_mutex_lock(&client->mutex);
-        const bool wait = handshake_completed && !client->retired;
+        const bool wait = io->pending || (handshake_completed && !client->retired);
         quic_platform_mutex_unlock(&client->mutex);
         if (!wait || quic_platform_monotonic_ns() >= end)
             return;

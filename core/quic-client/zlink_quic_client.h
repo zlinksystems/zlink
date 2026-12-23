@@ -137,9 +137,9 @@ zlink_quic_submit_result zlink_quic_client_send_unreliable(
 int zlink_quic_client_close(zlink_quic_client *client);
 
 /* May run on another thread. Waits for in-flight calls, closes
- * an open connection without waiting for the closing period (or ends one in
- * progress), releases the handle and sets *client to NULL. Handle values are
- * never reused within the process. */
+ * an open connection once its close packet is sent, without waiting for the
+ * closing period (or ends one in progress), releases the handle and sets
+ * *client to NULL. Handle values are never reused within the process. */
 void zlink_quic_client_destroy(zlink_quic_client **client);
 
 /* Reads up to max_events queued events and returns the

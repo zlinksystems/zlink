@@ -23,7 +23,7 @@ cmake --install $BuildDir --config Release --prefix $DistDir
 
 # The QUIC client that connectors load for udp:// endpoints.
 foreach ($step in 'BuildClient', 'CTest') {
-    & "$repo/core/quic-client/run-v2-windows.ps1" -Step $step -ClientBuildDir $ClientBuildDir
+    & "$repo/core/quic-client/run-interop-windows.ps1" -Step $step -ClientBuildDir $ClientBuildDir
 }
 cmake --install $ClientBuildDir --prefix $DistDir
 

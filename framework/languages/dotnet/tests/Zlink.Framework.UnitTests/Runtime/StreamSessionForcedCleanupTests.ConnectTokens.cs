@@ -119,8 +119,6 @@ public sealed partial class StreamSessionForcedCleanupTests
         Assert.Equal(0, verification.Registry.Count);
     }
 
-    // Every packet goes through the session's serial queue, so the Barrier request arriving proves
-    // that an unreliable packet queued before it was dropped rather than late.
     [Theory]
     [InlineData("udp://127.0.0.1:4000", true)]
     [InlineData("udp://127.0.0.1:4000", false)]
@@ -128,6 +126,62 @@ public sealed partial class StreamSessionForcedCleanupTests
     [InlineData("tls://127.0.0.1:4000", false)]
     [Trait("native", "true")]
     public async Task ConnectTokenDropsUnreliableMessagesBeforeBind(string localAddr, bool verify)
+    {
+        var run = await RunUnreliableSessionAsync(
+            localAddr,
+            verify,
+            ("Early", true),
+            ("Hello", false),
+            ("Login", false),
+            ("Late", true),
+            ("Barrier", false)
+        );
+
+        string[] expected = verify
+            ? ["Hello", "Login", "Late", "Barrier"]
+            : ["Early", "Hello", "Login", "Late", "Barrier"];
+        Assert.Equal(expected, run.Received);
+        // The handler sends update 1 before it binds and update 2 after.
+        int[] sent = verify ? [2] : [1, 2];
+        Assert.Equal(sent, run.Sent);
+        Assert.Equal(verify ? 2 : 0, run.Drops);
+    }
+
+    [Fact]
+    [Trait("native", "true")]
+    public async Task ConnectTokenDropsUnreliableMessagesAgainAfterFailedAuthentication()
+    {
+        // FailedLogin binds and then throws. Push sends update 3.
+        var run = await RunUnreliableSessionAsync(
+            "tls://127.0.0.1:4000",
+            true,
+            ("FailedLogin", false),
+            ("Dropped", true),
+            ("Push", false),
+            ("Login", false),
+            ("Late", true),
+            ("Push", false),
+            ("Barrier", false)
+        );
+
+        Assert.Equal(
+            new[] { "FailedLogin", "Push", "Login", "Late", "Push", "Barrier" },
+            run.Received
+        );
+        Assert.Equal(new[] { 2, 2, 3 }, run.Sent);
+        // Update 1 of both logins, the Dropped packet and the first Push.
+        Assert.Equal(4, run.Drops);
+    }
+
+    private sealed record UnreliableRun(List<string> Received, int[] Sent, int Drops);
+
+    // Every packet goes through the session's serial queue, so the Barrier packet arriving proves
+    // that an unreliable packet queued before it was dropped rather than late.
+    private static async Task<UnreliableRun> RunUnreliableSessionAsync(
+        string localAddr,
+        bool verify,
+        params (string Name, bool Unreliable)[] packets
+    )
     {
         var key = "test-only UDP issuer fixture key"u8.ToArray();
         const ulong protocol = 0x11223344556677;
@@ -187,29 +241,23 @@ public sealed partial class StreamSessionForcedCleanupTests
             session.EnqueueConnected(localAddr, "remote")
         );
 
-        Enqueue("Early", unreliable: true);
-        Enqueue("Hello");
-        Enqueue("Login");
-        Enqueue("Late", unreliable: true);
-        Enqueue("Barrier");
+        foreach (var (name, unreliable) in packets)
+            Enqueue(name, unreliable);
 
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var received = new List<string>();
         do
             received.Add((await observed.Packets.Reader.ReadAsync(deadline.Token)).PacketName);
         while (received[^1] != "Barrier");
-        string[] expected = verify
-            ? ["Hello", "Login", "Late", "Barrier"]
-            : ["Early", "Hello", "Login", "Late", "Barrier"];
-        Assert.Equal(expected, received);
-        // The handler sends update 1 before it binds and update 2 after.
-        int[] sent = verify ? [2] : [1, 2];
-        Assert.Equal(sent, wire.Submissions.Select(static submission => submission.Update));
-        Assert.Equal(verify ? 2 : 0, Volatile.Read(ref drops));
+        return new(
+            received,
+            wire.Submissions.Select(static submission => submission.Update).ToArray(),
+            Volatile.Read(ref drops)
+        );
 
-        void Enqueue(string name, bool unreliable = false)
+        void Enqueue(string name, bool unreliable)
         {
-            var login = name == "Login";
+            var login = name.EndsWith("Login", StringComparison.Ordinal);
             var header = new ZlinkStreamHeader(
                 login ? ZlinkStreamMessageKind.Request : ZlinkStreamMessageKind.Send,
                 ZlinkStreamCodec.Json,
@@ -342,18 +390,26 @@ public sealed partial class StreamSessionForcedCleanupTests
             CancellationToken cancellationToken
         )
         {
-            if (dispatch.PacketName == "Login")
+            if (dispatch.PacketName.EndsWith("Login", StringComparison.Ordinal))
             {
                 var request = payload.Decode<ConnectTokenRequest>();
                 await Context.Client.Send(new UdpUpdate(1)).Unreliable(3).Async();
                 if (Context.ConnectTokens.TryVerify(request.Token, request.ClientId, out _))
-                    ((ZLinkSessionContext)Context).TokenLifecycle.Bound();
+                {
+                    var tokens = ((ZLinkSessionContext)Context).TokenLifecycle;
+                    Assert.True(tokens.TryAuthorizeBind(out var reservation));
+                    tokens.Bound(reservation);
+                }
                 await Context.Client.Send(new UdpUpdate(2)).Unreliable(4).Async();
             }
+            if (dispatch.PacketName == "Push")
+                await Context.Client.Send(new UdpUpdate(3)).Unreliable(5).Async();
             await observation.Packets.Writer.WriteAsync(
                 (dispatch.Actor?.ActorId, dispatch.PacketName),
                 cancellationToken
             );
+            if (dispatch.PacketName == "FailedLogin")
+                throw new InvalidOperationException("Authentication handler failed.");
         }
     }
 }

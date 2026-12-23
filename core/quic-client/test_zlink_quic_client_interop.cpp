@@ -29,6 +29,7 @@ extern "C" size_t zlink_quic_test_datagram_mode (zlink_quic_client *,
 namespace
 {
 std::atomic<uint16_t> block_next_udp_to{0};
+std::atomic<uint16_t> block_every_udp_to{0};
 std::atomic<unsigned> udp_eagain_count{0};
 }
 
@@ -37,14 +38,18 @@ std::atomic<unsigned> udp_eagain_count{0};
 extern "C" ssize_t send (int fd_, const void *buffer_, size_t size_, int flags_)
 {
     const int saved_errno = errno;
-    auto port = block_next_udp_to.load ();
-    if (port && size_ >= 900 && size_ < 1000
-        && !(static_cast<const uint8_t *> (buffer_)[0] & 0x80)) {
+    auto next_port = block_next_udp_to.load ();
+    const auto every_port = block_every_udp_to.load ();
+    const bool next_candidate = next_port && size_ >= 900 && size_ < 1000
+                                && !(static_cast<const uint8_t *> (buffer_)[0] & 0x80);
+    if (next_candidate || every_port) {
         sockaddr_in peer = {};
         socklen_t length = sizeof peer;
         if (getpeername (fd_, reinterpret_cast<sockaddr *> (&peer), &length) == 0
-            && peer.sin_family == AF_INET && ntohs (peer.sin_port) == port
-            && block_next_udp_to.compare_exchange_strong (port, 0)) {
+            && peer.sin_family == AF_INET
+            && ((every_port && ntohs (peer.sin_port) == every_port)
+                || (next_candidate && ntohs (peer.sin_port) == next_port
+                    && block_next_udp_to.compare_exchange_strong (next_port, 0)))) {
             ++udp_eagain_count;
             errno = EAGAIN;
             return -1;
@@ -557,7 +562,8 @@ uint16_t start_ack_gate (uint16_t server_port_)
     return ntohs (address.sin_port);
 }
 
-void test_destroy_ends_closing_period ()
+// Returns the port the client sends to.
+uint16_t connect_with_long_closing_period ()
 {
     const auto port = start_ack_gate (bind_core_listener ());
     // A 600 ms RTT keeps the PTO above 1 s (RTT + 4 * variance), so the closing
@@ -571,6 +577,12 @@ void test_destroy_ends_closing_period ()
     TEST_ASSERT_EQUAL_INT (ZLINK_QUIC_CONNECTED, connected.type);
     zlink_quic_event_release (&connected);
     wait_for_server_event (monitor, ZLINK_EVENT_CONNECTION_READY, connect_outcome_wait_ms, true);
+    return port;
+}
+
+void test_destroy_ends_closing_period ()
+{
+    connect_with_long_closing_period ();
     TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_close (client));
     TEST_ASSERT_EQUAL_INT_MESSAGE (0, zlink_quic_client_wait (client, 200),
                                    "A completed connection skipped its closing period");
@@ -581,6 +593,41 @@ void test_destroy_ends_closing_period ()
       clock_type::now () - started).count ();
     printf ("destroy during closing period elapsed_ms=%lld\n", static_cast<long long> (elapsed));
     // Half of the shortest period separates waiting for its end from not waiting.
+    TEST_ASSERT_LESS_THAN_INT64 (1500, elapsed);
+    next_server_event (ZLINK_EVENT_DISCONNECTED, true);
+}
+
+void test_destroy_sends_blocked_close_packet ()
+{
+    const auto port = connect_with_long_closing_period ();
+    // Every send now reports a full socket buffer, so the close packet cannot leave.
+    block_every_udp_to = port;
+    TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_close (client));
+    auto *const handle = client;
+    std::atomic<bool> destroyed{false};
+    std::thread destroyer ([&destroyed] {
+        zlink_quic_client_destroy (&client);
+        destroyed = true;
+    });
+    const auto deadline = clock_type::now () + std::chrono::milliseconds (wait_ms);
+    // A retired handle is unknown to the ABI, which shows that destroy has started.
+    while ((zlink_quic_client_wait (handle, 0) != -1 || errno != EFAULT)
+           && clock_type::now () < deadline)
+        std::this_thread::yield ();
+    // The module retries the packet while it waits. Many more attempts than one pass of its loop
+    // makes show that destroy keeps waiting.
+    const auto attempts = udp_eagain_count.load () + 100;
+    while (!destroyed && udp_eagain_count < attempts && clock_type::now () < deadline)
+        std::this_thread::yield ();
+    const bool returned_while_blocked = destroyed;
+
+    block_every_udp_to = 0;
+    const auto unblocked = clock_type::now ();
+    destroyer.join ();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
+      clock_type::now () - unblocked).count ();
+    TEST_ASSERT_FALSE_MESSAGE (returned_while_blocked, "destroy dropped the unsent close packet");
+    // Sending the packet ends the wait; the rest of the closing period is skipped.
     TEST_ASSERT_LESS_THAN_INT64 (1500, elapsed);
     next_server_event (ZLINK_EVENT_DISCONNECTED, true);
 }
@@ -613,7 +660,7 @@ void observe_real_congestion ()
     const auto pending_after = zlink_quic_test_datagram_mode (client, 0, 0, 0);
     const auto passed_bytes = ack_gate->forwarded_client_bytes.load () - before;
     ack_gate->block = false;
-    printf ("V5 queued=%llu included=%llu dropped=%llu udp_sent=%llu pending_peak_sample=%zu "
+    printf ("congestion queued=%llu included=%llu dropped=%llu udp_sent=%llu pending_peak_sample=%zu "
             "pending_after=%zu client_udp_bytes=%zu server_packets_withheld=%u\n",
             static_cast<unsigned long long> (blocked.unreliable_queued),
             static_cast<unsigned long long> (blocked.datagram_accepted),
@@ -782,7 +829,7 @@ size_t resident_bytes ()
 void report_rss (const char *phase_, size_t baseline_, size_t retained_wire_)
 {
     const auto rss = resident_bytes ();
-    printf ("V9 %s rss=%zu delta=%lld retained_wire=%zu\n", phase_, rss,
+    printf ("receive memory %s rss=%zu delta=%lld retained_wire=%zu\n", phase_, rss,
             static_cast<long long> (rss) - static_cast<long long> (baseline_), retained_wire_);
 }
 
@@ -818,7 +865,7 @@ void test_receive_window_rss ()
     }
     const auto drops = datagram_stats ().receive_drops.receive_queue_full;
     TEST_ASSERT_GREATER_THAN_UINT64 (0, drops);
-    printf ("V9 datagram submissions=%u receive_queue_full=%llu\n", submissions,
+    printf ("datagram submissions=%u receive_queue_full=%llu\n", submissions,
             static_cast<unsigned long long> (drops));
     report_rss ("both-full", baseline, reliable_wire + slots * (packet_prefix + body.size ()));
 
@@ -902,7 +949,7 @@ void test_empty_frame_rss ()
     TEST_ASSERT_EQUAL_INT (ZLINK_QUIC_MESSAGE, resumed.event.type);
     TEST_ASSERT_EQUAL_UINT64 (packet_prefix, resumed.event.len);
     zlink_quic_event_release (&resumed.event);
-    printf ("V9 empty frames at window=%zu\n", count);
+    printf ("empty frames at window=%zu\n", count);
     wait_server_writable (rid, id);
     report_rss ("empty-drained", baseline, 0);
 }
@@ -943,7 +990,7 @@ void test_send_poll_churn ()
     }
     const auto millis =
       std::chrono::duration_cast<std::chrono::milliseconds> (clock_type::now () - started).count ();
-    printf ("V9 churn frames=10000 poll_batch=%u elapsed_ms=%lld\n", churn_batch,
+    printf ("churn frames=10000 poll_batch=%u elapsed_ms=%lld\n", churn_batch,
             static_cast<long long> (millis));
     report_rss ("churn", baseline, 0);
 }
@@ -999,7 +1046,7 @@ void test_unpolled_status_rss ()
     }
     zlink_quic_event event = {};
     TEST_ASSERT_EQUAL_UINT64 (0, zlink_quic_client_poll (client, &event, 1));
-    printf ("V9 reconnect attempts=%u status events=%u without polling during attempts\n", attempts,
+    printf ("reconnect attempts=%u status events=%u without polling during attempts\n", attempts,
             2 * attempts);
 }
 
@@ -1235,6 +1282,7 @@ void tearDown ()
 {
 #ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
     block_next_udp_to = 0;
+    block_every_udp_to = 0;
     if (ack_gate)
         ack_gate->block = false;
 #endif
@@ -1276,6 +1324,7 @@ int main (int argc, char **argv)
     }
     if (argc == 2 && strcmp (argv[1], "--closing-period") == 0) {
         RUN_TEST (test_destroy_ends_closing_period);
+        RUN_TEST (test_destroy_sends_blocked_close_packet);
         return UNITY_END ();
     }
 #endif
@@ -1305,6 +1354,7 @@ int main (int argc, char **argv)
     RUN_TEST (test_datagram_blocked);
     RUN_TEST (test_datagram_udp_eagain);
     RUN_TEST (test_destroy_ends_closing_period);
+    RUN_TEST (test_destroy_sends_blocked_close_packet);
 #endif
     RUN_TEST (test_large_echo);
     RUN_TEST (test_server_read_resumes_client);

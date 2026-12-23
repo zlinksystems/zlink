@@ -5,8 +5,8 @@ param(
     [ValidateSet('OpenSSL', 'BuildClient', 'CTest', 'InstallWsl', 'BuildServer', 'Interop', 'NativeInterop')]
     [string] $Step,
     [string] $WindowsOpenSSL = $env:QUIC_OPENSSL_PREFIX,
-    [string] $ClientBuildDir = (Join-Path $env:RUNNER_TEMP 'quic-v2-client'),
-    [string] $WslBuildDir = '/tmp/zlink-quic-v2',
+    [string] $ClientBuildDir = (Join-Path $env:RUNNER_TEMP 'quic-interop-client'),
+    [string] $WslBuildDir = '/tmp/zlink-quic-interop',
     [string] $WslOpenSSL,
     [string] $NativeServer,
     [ValidateSet('Success', 'WrongToken', 'WrongCA', 'WrongSAN', 'ReadyTimeout')]
@@ -32,7 +32,7 @@ function Invoke-Cleanup([string] $Action, [ref] $Failure, [scriptblock] $Command
     }
 }
 
-function Start-V2Child([string] $Executable, [string[]] $Arguments, [string] $Name) {
+function Start-InteropChild([string] $Executable, [string[]] $Arguments, [string] $Name) {
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $Executable
     $info.UseShellExecute = $false
@@ -50,13 +50,13 @@ function Start-V2Child([string] $Executable, [string[]] $Arguments, [string] $Na
     }
 }
 
-function Assert-V2ChildExit($Child) {
+function Assert-InteropChildExit($Child) {
     if ($Child.Process.ExitCode -ne 0) {
         throw "$($Child.Name) exit code $($Child.Process.ExitCode)"
     }
 }
 
-function Close-V2Child($Child, [bool] $GuestServer) {
+function Close-InteropChild($Child, [bool] $GuestServer) {
     try {
         # Let the guest timeout reap the fixture before closing the WSL launcher.
         if ($GuestServer) { [void] $Child.Process.WaitForExit(80000) }
@@ -76,11 +76,11 @@ function Close-V2Child($Child, [bool] $GuestServer) {
     }
 }
 
-function Wait-V2Port($Server, [string] $Path, [int] $TimeoutMs, [string] $WithheldPath = '') {
+function Wait-InteropPort($Server, [string] $Path, [int] $TimeoutMs, [string] $WithheldPath = '') {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while (!(Test-Path -LiteralPath $Path)) {
         if ($Server.Process.HasExited) {
-            Assert-V2ChildExit $Server
+            Assert-InteropChildExit $Server
             throw "$($Server.Name) exited before publishing a UDP port"
         }
         if ($timer.ElapsedMilliseconds -ge $TimeoutMs) {
@@ -108,7 +108,7 @@ function Invoke-Trial([int] $Trial, [string] $Address, [string] $RunDir,
     if (!$Native) {
         $executable = 'wsl.exe'
         $serverArgs = $wsl + @('timeout', '--kill-after=5s', '70s',
-            "$WslBuildDir/core/bin/test_zlink_quic_v2_server", "$Trial",
+            "$WslBuildDir/core/bin/test_zlink_quic_interop_server", "$Trial",
             "$guestCerts/server.crt", "$guestCerts/server.key", "$guestRunDir/trial-$Trial.port")
     } elseif ($InteropCase -eq 'Success') {
         $serverArgs += '--reconnect'
@@ -120,12 +120,12 @@ function Invoke-Trial([int] $Trial, [string] $Address, [string] $RunDir,
     $failure = $null
     try {
         $serverTimer = [Diagnostics.Stopwatch]::StartNew()
-        $server = Start-V2Child $executable $serverArgs "Trial $Trial Core fixture"
+        $server = Start-InteropChild $executable $serverArgs "Trial $Trial Core fixture"
         if ($InteropCase -eq 'ReadyTimeout') {
-            $null = Wait-V2Port $server $publish 15000
-            $port = Wait-V2Port $server $ready 3000 $publish
+            $null = Wait-InteropPort $server $publish 15000
+            $port = Wait-InteropPort $server $ready 3000 $publish
         } else {
-            $port = Wait-V2Port $server $ready 15000
+            $port = Wait-InteropPort $server $ready 15000
         }
 
         $clientTrial = $Trial
@@ -134,36 +134,36 @@ function Invoke-Trial([int] $Trial, [string] $Address, [string] $RunDir,
         $clientArgs = @("$clientTrial", $Address, "$port", $ca)
         if ($InteropCase -eq 'WrongSAN') { $clientArgs += 'wrong.example' }
         for ($session = 0; $session -lt $sessions; ++$session) {
-            if ($session -gt 0 -and (Wait-V2Port $server "$ready.reconnect" 15000) -ne $port) {
+            if ($session -gt 0 -and (Wait-InteropPort $server "$ready.reconnect" 15000) -ne $port) {
                 throw "$($server.Name) changed its UDP port before reconnect"
             }
             $clientTimer = [Diagnostics.Stopwatch]::StartNew()
-            $client = Start-V2Child (Join-Path $ClientBuildDir 'test_zlink_quic_v2_client.exe') `
+            $client = Start-InteropChild (Join-Path $ClientBuildDir 'test_zlink_quic_interop_client.exe') `
                 $clientArgs "Trial $Trial native client"
             while (!$client.Process.WaitForExit(20)) {
-                if ($server.Process.HasExited) { Assert-V2ChildExit $server }
+                if ($server.Process.HasExited) { Assert-InteropChildExit $server }
                 if ($clientTimer.Elapsed.TotalSeconds -ge 60) { throw "$($client.Name) timed out" }
                 if ($serverTimer.Elapsed.TotalSeconds -ge 70) { throw "$($server.Name) timed out" }
             }
-            Assert-V2ChildExit $client
-            try { Close-V2Child $client $false } finally { $client = $null }
+            Assert-InteropChildExit $client
+            try { Close-InteropChild $client $false } finally { $client = $null }
         }
         if (!$server.Process.WaitForExit([Math]::Max(0, 70000 - $serverTimer.ElapsedMilliseconds))) {
             throw "$($server.Name) timed out"
         }
-        Assert-V2ChildExit $server
+        Assert-InteropChildExit $server
     } catch {
         $failure = $_
         Write-Host "Trial $Trial failed: $($_.Exception.Message)"
     } finally {
         if ($client) {
             Invoke-Cleanup "Trial $Trial client cleanup" ([ref] $failure) {
-                Close-V2Child $client $false
+                Close-InteropChild $client $false
             }
         }
         if ($server) {
             Invoke-Cleanup "Trial $Trial Core fixture cleanup" ([ref] $failure) {
-                Close-V2Child $server (!$Native)
+                Close-InteropChild $server (!$Native)
             }
         }
     }
@@ -236,7 +236,7 @@ try {
             $guestEnv = @("QUIC_OPENSSL_VERSION=$env:QUIC_OPENSSL_VERSION",
                           "QUIC_OPENSSL_SHA256=$env:QUIC_OPENSSL_SHA256",
                           "QUIC_OPENSSL_URL=$env:QUIC_OPENSSL_URL")
-            wsl.exe @wsl env @guestEnv bash "$source/core/quic-client/build-v2-server.sh" @buildArgs
+            wsl.exe @wsl env @guestEnv bash "$source/core/quic-client/build-interop-server.sh" @buildArgs
         }
         { $_ -in @('Interop', 'NativeInterop') } {
             $native = $_ -eq 'NativeInterop'
@@ -254,7 +254,7 @@ try {
             }
             $certs = "$repo/core/tests/certs/gen"
             $runDir = (New-Item -ItemType Directory -Path (
-                Join-Path $env:RUNNER_TEMP "quic-v2-$([guid]::NewGuid())")).FullName
+                Join-Path $env:RUNNER_TEMP "quic-interop-$([guid]::NewGuid())")).FullName
             $failure = $null
             $trials = if ($InteropCase -eq 'Success') { 10 } else { 1 }
             try {
@@ -268,14 +268,14 @@ try {
                 foreach ($trial in 1..$trials) {
                     $trialTimer = [Diagnostics.Stopwatch]::StartNew()
                     Invoke-Trial $trial $address $runDir $certs $native $guestRunDir $guestCerts
-                    if ($InteropCase -ne 'Success') { throw "Unexpected V2 success for $InteropCase" }
-                    Write-Host ('PASS V2 trial {0}/{1} ({2:F2} s)' -f $trial, $trials, $trialTimer.Elapsed.TotalSeconds)
+                    if ($InteropCase -ne 'Success') { throw "Unexpected interop success for $InteropCase" }
+                    Write-Host ('PASS interop trial {0}/{1} ({2:F2} s)' -f $trial, $trials, $trialTimer.Elapsed.TotalSeconds)
                 }
             } catch {
                 $failure = $_
-                Write-Host "Windows V2 failed: $($_.Exception.Message)"
+                Write-Host "Windows interop failed: $($_.Exception.Message)"
             } finally {
-                Invoke-Cleanup 'Windows V2 run directory cleanup' ([ref] $failure) {
+                Invoke-Cleanup 'Windows interop run directory cleanup' ([ref] $failure) {
                     Get-ChildItem -LiteralPath $runDir | Remove-Item
                     Remove-Item -LiteralPath $runDir
                 }

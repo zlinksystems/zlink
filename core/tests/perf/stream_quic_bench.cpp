@@ -85,7 +85,7 @@ constexpr uint64_t quic_fixed_bytes = 21 * 1024;
 // msquic/src/inc/quic_platform_posix.h:569).
 constexpr uint64_t udp_receive_io_block_bytes = 1744;
 // Regression watch value, not a guaranteed bound: twice the largest live
-// block count seen at the first drain of the 10K V9 pause-both/pause-server
+// block count seen at the first drain of the 10K-connection pause-both/pause-server
 // runs (200,164 blocks, checked-out plus cached), per connection, rounded up.
 // The guaranteed bound comes from MsQuic's own limits (connection receive
 // queue max(10, ConnFlowControlWindow >> 10) plus one 53-datagram batch, a
@@ -223,7 +223,7 @@ options parse (int argc, char **argv)
            "invalid connection count, cycle count, or frame/HWM");
     if (!o.timeout_ms)
         o.timeout_ms = phase_timeout_base_ms + o.connections * phase_timeout_ms_per_connection;
-    check (!o.tls || o.pressure (), "TLS is available for V9");
+    check (!o.tls || o.pressure (), "TLS is available for backpressure scenarios");
     check (o.tls || !o.tls_socket_buffer, "--tls-socket-buffer requires TLS");
     check ((!o.server && !o.tls) || !o.cert.empty (), "missing --cert");
     check (!o.server || !o.key.empty (), "missing --key");
@@ -942,7 +942,7 @@ void phase_fill (const options &o,
     const auto wanted = ctl.exchange_bytes (t.sent);
     if (!complete || peer != "fill-complete") {
         print_totals (cycle, role, t, 0);
-        std::fputs ("V9 fill did not block every sending route\n", stderr);
+        std::fputs ("Backpressure fill did not block every sending route\n", stderr);
         std::exit (1);
     }
     auto routes = exchange_route_bytes (o, ctl, sent);
@@ -993,8 +993,8 @@ void phase_fill (const options &o,
             std::printf ("drain_route,%d,%s,%s,%llu,%llu\n", cycle, role, route_ids[i].c_str (),
                          ull (routes[i].received), ull (routes[i].expected));
     }
-    check (drained, "V9 drain did not match admitted bytes");
-    check (t.send_errors == 0, "V9 send errors");
+    check (drained, "Backpressure drain did not match admitted bytes");
+    check (t.send_errors == 0, "Backpressure send errors");
 }
 
 void print_server_tls_buffers (const options &o);
@@ -1356,7 +1356,7 @@ void run_quic_client (const options &o, const control &ctl)
             samples.tick ("opening", cycle, end);
         }
         ctl.expect ("open");
-        // Stop keep-alive traffic before non-pressure scenarios. V9 pressure
+        // Stop keep-alive traffic before non-pressure scenarios. Pressure
         // scenarios keep IdleTimeoutMs/3 PINGs enabled so already-filled routes
         // do not hit MsQuic's 30 s idle timeout during the 90 s fill window;
         // PING carries no stream data and does not release flow control
