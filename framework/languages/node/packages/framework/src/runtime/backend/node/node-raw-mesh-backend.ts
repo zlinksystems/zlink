@@ -337,6 +337,12 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     this.stateful?.setSessionOwnerDescriptors(source);
   }
 
+  refreshSessionOwnerLeases(
+    ...args: Parameters<ServiceStatefulRuntime['refreshSessionOwnerLeases']>
+  ): void {
+    this.stateful?.refreshSessionOwnerLeases(...args);
+  }
+
   setProtocolErrorHandler(
     handler: (record: {
       readonly sourceNodeRid: string;
