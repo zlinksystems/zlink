@@ -149,7 +149,7 @@ internal sealed class ZLinkChannelSendCall<TMessage>(
         {
             var record = EncodeClientServerRecord();
             var csResult = await runtime
-                .SendClientServerChannelAsync(channelName, record, cancellationToken)
+                .SendClientServerChannelAsync(channelName, record)
                 .ConfigureAwait(false);
             ZLinkOneWaySubmitOutcome.EnsureAccepted(csResult, "Channel send");
             return;

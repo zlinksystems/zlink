@@ -1729,7 +1729,9 @@ public sealed class SingleDealerClientTests
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
         Action<IDealerSocket, string>? onConnect = null,
         Action? onCreateDealer = null,
-        bool wrapDealer = true
+        bool wrapDealer = true,
+        Action<Task>? onSendSubmitted = null,
+        Action? onClose = null
     ) : IZLinkBackendAdapterFactory
     {
         public IZLinkBackendRuntimeContext CreateRuntimeContext() =>
@@ -1738,7 +1740,9 @@ public sealed class SingleDealerClientTests
                 snapshotAttempts,
                 onConnect,
                 onCreateDealer,
-                wrapDealer
+                wrapDealer,
+                onSendSubmitted,
+                onClose
             );
 
         public IZLinkMonitoringBackendAdapter CreateMonitoringAdapter() =>
@@ -1750,7 +1754,9 @@ public sealed class SingleDealerClientTests
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
         Action<IDealerSocket, string>? onConnect = null,
         Action? onCreateDealer = null,
-        bool wrapDealer = true
+        bool wrapDealer = true,
+        Action<Task>? onSendSubmitted = null,
+        Action? onClose = null
     ) : IZLinkBackendRuntimeContext
     {
         public void ConfigureCoreHwm(
@@ -1771,7 +1777,13 @@ public sealed class SingleDealerClientTests
             onCreateDealer?.Invoke();
             var socket = inner.CreateDealerSocket();
             return wrapDealer
-                ? new InterceptingDealerSocket(socket, snapshotAttempts, onConnect)
+                ? new InterceptingDealerSocket(
+                    socket,
+                    snapshotAttempts,
+                    onConnect,
+                    onSendSubmitted,
+                    onClose
+                )
                 : socket;
         }
 
@@ -1795,7 +1807,9 @@ public sealed class SingleDealerClientTests
     private sealed class InterceptingDealerSocket(
         IDealerSocket inner,
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
-        Action<IDealerSocket, string>? onConnect = null
+        Action<IDealerSocket, string>? onConnect = null,
+        Action<Task>? onSendSubmitted = null,
+        Action? onClose = null
     ) : IDealerSocket, ITestUnderlyingSocket
     {
         IZlinkSocket ITestUnderlyingSocket.UnderlyingSocket => inner;
@@ -1822,7 +1836,10 @@ public sealed class SingleDealerClientTests
 
         public RoutingId GetRoutingId() => inner.GetRoutingId();
 
-        public SendOperation Send() => inner.Send();
+        public SendOperation Send() =>
+            onSendSubmitted is null
+                ? inner.Send()
+                : new ObservedSendOperation(inner.Send(), onSendSubmitted);
 
         public RequestOperation Request() => inner.Request();
 
@@ -1850,7 +1867,63 @@ public sealed class SingleDealerClientTests
 
         public void Dispose() => inner.Dispose();
 
-        public ValueTask DisposeAsync() => inner.DisposeAsync();
+        public ValueTask DisposeAsync()
+        {
+            onClose?.Invoke();
+            return inner.DisposeAsync();
+        }
+    }
+
+    private sealed class ObservedSendOperation(SendOperation inner, Action<Task> onSubmitted)
+        : SendOperation,
+            SendSubmitOperation
+    {
+        private SendSubmitOperation? _submit;
+
+        public SendSubmitOperation Message(Message message)
+        {
+            _submit = _submit is null ? inner.Message(message) : _submit.Message(message);
+            return this;
+        }
+
+        public void Submit() => _submit!.Submit();
+
+        public SendSubmission Async(CancellationToken cancellationToken = default)
+        {
+            var submission = _submit!.Async(cancellationToken);
+            onSubmitted(submission.Admitted);
+            return submission;
+        }
+    }
+
+    private sealed class BlockedSendProbe
+    {
+        public TaskCompletionSource<Task> Pending { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource HandlerEnded { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class BlockedSendHandler(IZLinkRouteClient route, BlockedSendProbe probe)
+        : IZLinkSendHandler<NoticeMsg>
+    {
+        public async ValueTask HandleAsync(
+            NoticeMsg message,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            var send = route.SendToChannel("blocked", message).Async().AsTask();
+            probe.Pending.TrySetResult(send);
+            try
+            {
+                await send;
+            }
+            finally
+            {
+                probe.HandlerEnded.TrySetResult();
+            }
+        }
     }
 
     public sealed record TimedReq(string Value);
@@ -2012,6 +2085,160 @@ public sealed class SingleDealerClientTests
             IZLinkMessageContext context,
             CancellationToken cancellationToken
         ) => ValueTask.CompletedTask;
+    }
+
+    // Spec 01-submit-and-completion section 7: the socket close ends a pending send. A send that
+    // ended earlier could still be delivered by the socket that is open.
+    [Fact]
+    public async Task PendingSend_EndsByTheSocketCloseOfAStoppingClient_AndIsNeverDelivered()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(SingleDealerClientTests),
+                nameof(PendingSend_EndsByTheSocketCloseOfAStoppingClient_AndIsNeverDelivered)
+            )
+        )
+            return;
+
+        await using var pollerLease = TestUnderlyingSocketPoller.CreateLease();
+        var probe = new NoticeProbe();
+        var serverServices = new ServiceCollection();
+        serverServices.AddSingleton(probe);
+        serverServices.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .SetWeight(0)
+                .AddSendHandler<NoticeHandler, NoticeMsg>();
+        });
+        await using var server = serverServices.BuildServiceProvider();
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        await serverRuntime.StartAsync(CancellationToken.None);
+        var endpoint = serverRuntime
+            .GetListenerStatus(ZLinkListenerKind.ClientServer, "work")
+            .Endpoint!;
+
+        Task? admission = null;
+        bool? endedBeforeClose = null;
+        var stoppingServices = new ServiceCollection();
+        stoppingServices.AddSingleton<IZLinkBackendAdapterFactory>(
+            new InterceptingDealerAdapterFactory(
+                new ZLinkDotNetBackendAdapterFactory(),
+                static dealer => dealer.ConnectionAttemptsSnapshot(),
+                onSendSubmitted: submitted => Volatile.Write(ref admission, submitted),
+                onClose: () => endedBeforeClose ??= Volatile.Read(ref admission)?.IsCompleted
+            )
+        );
+        stoppingServices.AddZLinkFramework(options =>
+            options.AddClientServerChannel("work").Client().Connect(endpoint)
+        );
+        await using var stopping = stoppingServices.BuildServiceProvider();
+        var stoppingRuntime = stopping.GetRequiredService<ZLinkFrameworkRuntime>();
+        await stoppingRuntime.StartAsync(CancellationToken.None);
+
+        var laterServices = new ServiceCollection();
+        laterServices.AddZLinkFramework(options =>
+            options.AddClientServerChannel("work").Client().Connect(endpoint)
+        );
+        await using var later = laterServices.BuildServiceProvider();
+        var laterRuntime = later.GetRequiredService<ZLinkFrameworkRuntime>();
+        try
+        {
+            var transport = stoppingRuntime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(
+                () =>
+                    transport.ReadyCount == 1
+                    && transport.SnapshotConnections().Single().Weight == 0,
+                TimeSpan.FromSeconds(5)
+            );
+            var pending = stopping
+                .GetRequiredService<IZLinkRouteClient>()
+                .SendToChannel("work", new NoticeMsg("pending"))
+                .Async()
+                .AsTask();
+            Assert.False(Volatile.Read(ref admission)!.IsCompleted);
+
+            await stoppingRuntime
+                .StopAsync(CancellationToken.None)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(10));
+
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                pending.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+            Assert.False(endedBeforeClose);
+
+            // The server accepts again only now. It runs every message it accepted before it stops.
+            await laterRuntime.StartAsync(CancellationToken.None);
+            server.GetRequiredService<IZLinkRouteMeshRuntimeOptions>().Channel("work").Weight = 100;
+            await later
+                .GetRequiredService<IZLinkRouteClient>()
+                .SendToChannel("work", new NoticeMsg("later"))
+                .Async()
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            await probe.Received.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await serverRuntime.StopAsync(CancellationToken.None);
+            Assert.Equal("later", Assert.Single(probe.Items));
+        }
+        finally
+        {
+            await stoppingRuntime.StopAsync(CancellationToken.None);
+            await laterRuntime.StopAsync(CancellationToken.None);
+            await serverRuntime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task HostShutdown_EndsWithinItsDeadline_WhileAHandlerAwaitsAPendingSend()
+    {
+        var probe = new BlockedSendProbe();
+        var services = new ServiceCollection();
+        services.AddSingleton(probe);
+        services.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .AddSendHandler<BlockedSendHandler, NoticeMsg>();
+            options.AddClientServerChannel("work").Client();
+            options.AddClientServerChannel("blocked").Client().Connect("tcp://127.0.0.1:0");
+        });
+        await using var provider = services.BuildServiceProvider();
+        await provider
+            .GetServices<IHostedService>()
+            .Single(static service => service is ZLinkFrameworkHostedService)
+            .StartAsync(CancellationToken.None);
+
+        await provider
+            .GetRequiredService<IZLinkRouteClient>()
+            .SendToChannel("work", new NoticeMsg("start"))
+            .Async()
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(5));
+        var pending = await probe.Pending.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(pending.IsCompleted);
+
+        // The drain waits for the handler until the deadline, then the forced stop closes the
+        // socket that the handler's send waits on.
+        var terminated = await provider
+            .GetRequiredService<IZLinkFrameworkRuntime>()
+            .ShutdownAsync(TimeSpan.FromSeconds(1))
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, terminated.Outcome);
+        await probe.HandlerEnded.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => pending);
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
     }
 
     [Fact]

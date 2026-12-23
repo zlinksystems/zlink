@@ -465,9 +465,7 @@ internal sealed class ZLinkCurrentSpotSendCall<TMessage>(
 
     public async ValueTask Async()
     {
-        var cancellationToken = CancellationToken.None;
         _submission.Claim();
-        cancellationToken.ThrowIfCancellationRequested();
         var clientServer = activation.OutboundEndpoint.IsClientServerClientChannel(channelName);
         var metadata = ZLinkCallMetadata.EncodeChannel(_metadata, clientServer);
         var header = ZLinkClientCallCodec.CreateEnvelope(
@@ -481,11 +479,7 @@ internal sealed class ZLinkCurrentSpotSendCall<TMessage>(
         {
             var record = activation.OutboundEndpoint.EncodeClientServerChannelCall(header, message);
             var clientServerResult = await activation
-                .OutboundEndpoint.SendClientServerChannelAsync(
-                    channelName,
-                    record,
-                    cancellationToken
-                )
+                .OutboundEndpoint.SendClientServerChannelAsync(channelName, record)
                 .ConfigureAwait(false);
             ZLinkOneWaySubmitOutcome.EnsureAccepted(clientServerResult, "Channel send");
             return;
@@ -495,7 +489,7 @@ internal sealed class ZLinkCurrentSpotSendCall<TMessage>(
             .OutboundEndpoint.SendToChannelAsync(
                 channelName,
                 parts,
-                cancellationToken,
+                CancellationToken.None,
                 metadata.Frame
             )
             .ConfigureAwait(false);

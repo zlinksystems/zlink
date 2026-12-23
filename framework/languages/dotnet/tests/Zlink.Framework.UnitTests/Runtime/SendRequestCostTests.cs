@@ -256,11 +256,11 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
         {
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => pending);
             Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+            var send = client.SendRecordAsync(new Message(0));
+            Assert.Equal(ZLinkOneWaySubmitStatus.Shutdown, (await send).Status);
         }
         else
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
-        var send = client.SendRecordAsync(new Message(0), caller.Token);
-        Assert.Equal(ZLinkOneWaySubmitStatus.Shutdown, (await send).Status);
     }
 
     [Fact]

@@ -14,8 +14,7 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal ValueTask<ZLinkOneWaySubmitResult> SendClientServerChannelAsync(
         string channelName,
-        Message record,
-        CancellationToken cancellationToken
+        Message record
     )
     {
         ZLinkClientServerClientRuntime clientRuntime;
@@ -29,7 +28,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             record.Dispose();
             throw;
         }
-        return clientRuntime.SendRecordAsync(record, cancellationToken);
+        return clientRuntime.SendRecordAsync(record);
     }
 
     internal ValueTask<IReadOnlyList<Message>> RequestClientServerChannelAsync(
@@ -89,9 +88,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 ZLinkMessageParts.DisposeAll(parts);
                 throw;
             }
-            return await clientRuntime
-                .SendRecordAsync(parts[0], cancellationToken)
-                .ConfigureAwait(false);
+            return await clientRuntime.SendRecordAsync(parts[0]).ConfigureAwait(false);
         }
 
         ZLinkSpotNodeRuntime nodeRuntime;

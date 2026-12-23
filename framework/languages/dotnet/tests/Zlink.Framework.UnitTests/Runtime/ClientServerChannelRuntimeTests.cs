@@ -1613,18 +1613,12 @@ public sealed partial class ClientServerChannelRuntimeTests(
             if (path == "send")
             {
                 var sendDenied = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                    await transport.SendRecordAsync(
-                        EncodeRecord(Parts(sendHead, bound + 1)),
-                        CancellationToken.None
-                    )
+                    await transport.SendRecordAsync(EncodeRecord(Parts(sendHead, bound + 1)))
                 );
                 Assert.Equal(ZLinkFrameworkErrorKind.Rejected, sendDenied.Kind);
                 Assert.False(probe.Received.Task.IsCompleted);
 
-                await transport.SendRecordAsync(
-                    EncodeRecord(Parts(sendHead, bound)),
-                    CancellationToken.None
-                );
+                await transport.SendRecordAsync(EncodeRecord(Parts(sendHead, bound)));
                 Assert.Equal(
                     new string('x', bound - sendHead.Length - 12 - ZLinkRecordCodec.PrefixSize),
                     await probe.Received.Task.WaitAsync(timeout)

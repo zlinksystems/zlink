@@ -105,8 +105,7 @@ internal sealed class ZLinkSpotOutboundEndpoint(
 
     public async ValueTask<ZLinkOneWaySubmitResult> SendClientServerChannelAsync(
         string channelName,
-        Message record,
-        CancellationToken cancellationToken
+        Message record
     )
     {
         var ownsRecord = true;
@@ -118,7 +117,7 @@ internal sealed class ZLinkSpotOutboundEndpoint(
             ).Enter();
             ownsRecord = false;
             return await runtime
-                .SendClientServerChannelAsync(channelName, record, cancellationToken)
+                .SendClientServerChannelAsync(channelName, record)
                 .ConfigureAwait(false);
         }
         finally

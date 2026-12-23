@@ -286,16 +286,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             NotifyStateChanged();
     }
 
-    internal ValueTask<ZLinkOneWaySubmitResult> SendRecordAsync(
-        Message record,
-        CancellationToken cancellationToken
-    )
+    // Spec 01-submit-and-completion §7: a send has no cancellation input. Closing the
+    // socket is what ends a send that is still waiting for admission.
+    internal ValueTask<ZLinkOneWaySubmitResult> SendRecordAsync(Message record)
     {
-        if (
-            cancellationToken.IsCancellationRequested
-            || _stopToken.IsCancellationRequested
-            || !TryEnterSubmit()
-        )
+        if (_stopToken.IsCancellationRequested || !TryEnterSubmit())
         {
             record.Dispose();
             return ValueTask.FromResult(
@@ -309,20 +304,13 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         {
             if (_flow?.Enabled(ZLinkMessageFlowOutcome.Sent) == true)
                 sentPacketName = TryReadRecordHeader(record)?.MessageName;
-            submission = _dealer.Send().Message(record).Async(cancellationToken);
+            submission = _dealer.Send().Message(record).Async();
         }
         catch (ZlinkSubmitException error)
         {
             return ValueTask.FromResult(MapSendSubmitFailure(error));
         }
         catch (ObjectDisposedException)
-        {
-            return ValueTask.FromResult(
-                new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown)
-            );
-        }
-        catch (OperationCanceledException)
-            when (cancellationToken.IsCancellationRequested || _stopToken.IsCancellationRequested)
         {
             return ValueTask.FromResult(
                 new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown)
@@ -342,13 +330,12 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             );
         }
 
-        return AwaitBackpressuredSendAsync(submission, sentPacketName, cancellationToken);
+        return AwaitBackpressuredSendAsync(submission, sentPacketName);
     }
 
     private async ValueTask<ZLinkOneWaySubmitResult> AwaitBackpressuredSendAsync(
         SendSubmission submission,
-        string? sentPacketName,
-        CancellationToken cancellationToken
+        string? sentPacketName
     )
     {
         try
@@ -362,11 +349,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             return MapSendSubmitFailure(error);
         }
         catch (ObjectDisposedException)
-        {
-            return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown);
-        }
-        catch (OperationCanceledException)
-            when (cancellationToken.IsCancellationRequested || _stopToken.IsCancellationRequested)
         {
             return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown);
         }
@@ -739,7 +721,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             })
             .ConfigureAwait(false);
         failures.Capture(() => attachment?.Dispose());
-        await failures.CaptureAsync(CloseSubmitGateAsync).ConfigureAwait(false);
         await failures
             .CaptureAsync(() =>
                 _lane.RunAsync(() =>
@@ -762,9 +743,13 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             _receiveStop.Dispose();
     }
 
+    // Core refuses to close a socket while a submit call is running on it, and the binding
+    // refuses to park a send on a socket that left the poller. Submit calls therefore end first.
     private async ValueTask CloseResourcesAsync()
     {
         var failures = new ZLinkFailureCollector();
+        await failures.CaptureAsync(CloseSubmitGateAsync).ConfigureAwait(false);
+        await failures.CaptureAsync(_receiveSource.DisposeAsync).ConfigureAwait(false);
         if (Interlocked.Exchange(ref _monitorDisposed, 1) == 0)
             await failures.CaptureAsync(_monitor.DisposeAsync).ConfigureAwait(false);
         await failures.CaptureAsync(_dealer.DisposeAsync).ConfigureAwait(false);
@@ -773,7 +758,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
     private async ValueTask RunReceiveLoopAsync(CancellationToken cancellationToken)
     {
-        await using var source = _receiveSource;
+        var source = _receiveSource;
 
         var events = new ZLinkProcessExecutionPool.ReceiveEvent[2];
         var monitorBatch = new List<MonitorEvent>();
