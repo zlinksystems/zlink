@@ -6,7 +6,9 @@ name: Framework C++ Verify
 on:
 # Verification moved to local unit tests before merge; CI runs on request
 # (user decision 2026-09-17). Uncomment the blocks below to restore the
-# automatic triggers.
+# automatic triggers. Before restoring pull_request, keep pull requests from forks off the
+# self-hosted runners: they share compiler outputs on disk with every branch, so code from
+# outside must neither run there nor write to that folder.
 #  push:
 #    branches:
 #      - main
