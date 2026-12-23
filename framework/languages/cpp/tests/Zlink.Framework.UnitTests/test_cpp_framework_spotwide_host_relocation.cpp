@@ -749,7 +749,7 @@ TEST (SpotWideHostRelocation, RestoreDeadlinePreservesSourceWhileAggregateCommit
     };
     // The observation window includes the source's first settlement poll after Restore expires.
     auto moving =
-      source.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 2s});
+      source.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 1s});
     ASSERT_TRUE (observe ([&] { return locations->commit_waiting.task ().await_ready (); }))
       << "Target did not submit the aggregate commit";
     const auto marker = *locations->commit_waiting.task ().result ().value ();
