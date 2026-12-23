@@ -775,6 +775,8 @@ for (const provider of [false, true])
     );
     await s.store.releaseOwnerLease(s.originalOwner);
     assert.equal(await s.renew(false, 500), true);
+    // The release wait starts when a cleanup first sees the ended token.
+    await s.runtime.reclaimOwnerAuthorities();
     s.setNow(799);
     await s.runtime.reclaimOwnerAuthorities();
     await new Promise((resolve) => setImmediate(resolve));

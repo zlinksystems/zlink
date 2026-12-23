@@ -97,13 +97,13 @@ export class ZLinkSpotActivationRegistry {
     return this.activations.get(spotActivationKey(meshName, spotId));
   }
 
-  finishClose(meshName: string, spotId: RoutingId): void {
-    const key = spotActivationKey(meshName, spotId);
-    const activation = this.activations.get(key);
-    if (activation !== undefined) {
-      this.activations.delete(key);
-      this.recordPopulation(activation, -1);
-    }
+  /** Removes this activation. A newer activation of the same ID stays as it is. */
+  finishClose(activation: ZLinkSpotActivation): void {
+    const key = spotActivationKey(activation.meshName, activation.spotId);
+    if (this.activations.get(key) !== activation) return;
+    this.activations.delete(key);
+    this.recordPopulation(activation, -1);
+    this.closing.delete(key);
     this.staged.delete(key);
     this.failedClose.delete(key);
     this.resolveEmptyWaiters();

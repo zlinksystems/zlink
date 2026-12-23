@@ -381,9 +381,9 @@ export class DefaultZLinkSpotManager {
   setCloseResultSettlingForTest(hook: (() => Promise<void>) | undefined): void {
     this.closeResultSettlingForTest = hook;
   }
-  private readonly pendingInstanceTerminals = new Map<string, number>();
+  /** First messages whose completion is not recorded, by Spot and then by object generation. */
+  private readonly pendingInstanceTerminals = new Map<string, Map<bigint, number>>();
   private readonly discardDisposals = new Map<string, Set<Promise<void>>>();
-  private readonly pendingInstanceTerminalGenerations = new Map<string, Map<string, number>>();
   private readonly deferredInstanceAuthorityReleases = new Map<string, Set<bigint>>();
   private idleSweepTimer?: ReturnType<typeof scheduleDeadline>;
   private idleSweepRunning = false;
@@ -482,7 +482,7 @@ export class DefaultZLinkSpotManager {
         this.activations.registerPreparing(activation);
       },
       discardActivation: (activation) => {
-        this.activations.finishClose(activation.meshName, activation.spotId);
+        this.activations.finishClose(activation);
       },
       registerActivation: async (activation) => {
         this.options.admission?.requireRequest('Spot Ready confirmation', activation.meshName);
@@ -509,8 +509,8 @@ export class DefaultZLinkSpotManager {
             return actorId === undefined ? activation.spot : actorOwner(actorId);
           }
         );
-        const steadyReady = () =>
-          !activation.executionBarrier.isSealed && !activation.serialExecutor.isPreparing;
+        // A seal means that creation, a relocation or a Close owns this activation.
+        const steadyReady = () => !activation.executionBarrier.isSealed;
         lifecycle?.trackExecution(
           activation.spot,
           steadyReady,
@@ -519,9 +519,11 @@ export class DefaultZLinkSpotManager {
             activation.executionBarrier.discard();
             activation.serialExecutor.discardPendingApplication(error);
             activation.discardLocalMembers((actor) => lifecycle.discardSteadyExecution(actor));
-            this.activations.finishClose(activation.meshName, activation.spotId);
+            this.forgetDiscarded(activation);
             activation.serial.closeAdmission();
-            const disposal = activation.serial.whenIdle().then(async () => {
+            // Nothing completes the first message of a discarded Instance Spot.
+            const disposal = activation.serialExecutor.finishPreparation().then(async () => {
+              await activation.serial.whenIdle();
               // An already submitted Join can commit while the discard closes admission.
               activation.discardLocalMembers((actor) => lifecycle.discardSteadyExecution(actor));
               await this.activationLifecycle.discard(activation);
@@ -930,6 +932,21 @@ export class DefaultZLinkSpotManager {
     return activation.beginIdleEviction();
   }
 
+  /**
+   * Spot messaging §4.2: an activation whose authority ended does not count for its ID any more.
+   * Its handler can still run; a new incarnation does not wait for it.
+   */
+  private forgetDiscarded(activation: ZLinkSpotActivation): void {
+    const key = `${activation.meshName}\0${String(activation.spotId)}`;
+    this.activations.finishClose(activation);
+    const close = this.closeOperations.get(key);
+    if (close?.activation === activation) this.releaseCloseOperation(key, close);
+    const terminals = this.pendingInstanceTerminals.get(key);
+    if (terminals === undefined || activation.objectGeneration === undefined) return;
+    terminals.delete(activation.objectGeneration);
+    if (terminals.size === 0) this.pendingInstanceTerminals.delete(key);
+  }
+
   async completeInstanceTerminal(
     meshName: string,
     spotId: RoutingId,
@@ -939,15 +956,13 @@ export class DefaultZLinkSpotManager {
     const activation = this.activations.activationForClose(meshName, spotId);
     if (activation?.objectGeneration === objectGeneration)
       await activation.serialExecutor.finishPreparation();
-    const pending = this.pendingInstanceTerminals.get(key);
-    if (pending === undefined) return false;
-    this.removePendingInstanceTerminalGeneration(key, objectGeneration);
-    if (pending > 1) {
-      this.pendingInstanceTerminals.set(key, pending - 1);
-      return false;
-    }
+    const terminals = this.pendingInstanceTerminals.get(key);
+    const pending = terminals?.get(objectGeneration);
+    if (terminals === undefined || pending === undefined) return false;
+    if (pending > 1) terminals.set(objectGeneration, pending - 1);
+    else terminals.delete(objectGeneration);
+    if (terminals.size > 0) return false;
     this.pendingInstanceTerminals.delete(key);
-    this.pendingInstanceTerminalGenerations.delete(key);
     const pendingClose = this.closeOperations.get(key)?.ready;
     if (pendingClose !== undefined) {
       this.deferInstanceAuthorityRelease(key, objectGeneration);
@@ -977,12 +992,9 @@ export class DefaultZLinkSpotManager {
 
   beginInstanceTerminal(meshName: string, spotId: RoutingId, objectGeneration: bigint): void {
     const key = `${meshName}\0${String(spotId)}`;
-    this.pendingInstanceTerminals.set(key, (this.pendingInstanceTerminals.get(key) ?? 0) + 1);
-    const generations =
-      this.pendingInstanceTerminalGenerations.get(key) ?? new Map<string, number>();
-    const generationKey = objectGeneration.toString();
-    generations.set(generationKey, (generations.get(generationKey) ?? 0) + 1);
-    this.pendingInstanceTerminalGenerations.set(key, generations);
+    const terminals = this.pendingInstanceTerminals.get(key) ?? new Map<bigint, number>();
+    terminals.set(objectGeneration, (terminals.get(objectGeneration) ?? 0) + 1);
+    this.pendingInstanceTerminals.set(key, terminals);
   }
 
   publishInstance(
@@ -1008,15 +1020,6 @@ export class DefaultZLinkSpotManager {
     if (generations === undefined) return;
     generations.delete(objectGeneration);
     if (generations.size === 0) this.deferredInstanceAuthorityReleases.delete(key);
-  }
-
-  private removePendingInstanceTerminalGeneration(key: string, objectGeneration: bigint): void {
-    const generations = this.pendingInstanceTerminalGenerations.get(key);
-    if (generations === undefined) return;
-    const generationKey = objectGeneration.toString();
-    const pending = generations.get(generationKey);
-    if (pending === undefined || pending <= 1) generations.delete(generationKey);
-    else generations.set(generationKey, pending - 1);
   }
 
   private releaseInstanceAuthority(
@@ -1511,7 +1514,7 @@ export class DefaultZLinkSpotManager {
       operation.reason,
       deadline
     );
-    this.activations.finishClose(meshName, spotId);
+    this.activations.finishClose(operation.activation);
     const intentRecords: unknown[] = [];
     operation.activation.serial.visitPendingApplication((record) => {
       const context = record.context as
@@ -1549,9 +1552,10 @@ export class DefaultZLinkSpotManager {
       'reincarnate' in operation.authority &&
       operation.authority.reincarnate !== undefined
     ) {
+      let initialized = undefined as ZLinkSpotActivation | undefined;
       try {
         await operation.authority.reincarnate(async (authority) => {
-          await this.activationLifecycle.materializeInstance(
+          initialized = await this.activationLifecycle.materializeInstance(
             meshName,
             authority.stableType,
             operation.activation.spotType as Type<ZLinkInstanceSpot>,
@@ -1564,11 +1568,10 @@ export class DefaultZLinkSpotManager {
         // The new incarnation shares this serial owner and admits membership work again.
         operation.activation.serial.setLifecycleAdmissionClosed(false);
       } catch (error) {
-        const initialized = this.activations.resolve(meshName, spotId);
-        if (initialized !== undefined && initialized !== operation.activation) {
+        if (initialized !== undefined) {
           await this.activationLifecycle.cleanupFailedIncarnation(initialized);
+          this.activations.finishClose(initialized);
         }
-        this.activations.finishClose(meshName, spotId);
         operation.activation.serial.rejectPendingReplays(error);
         operation.activation.serial.closeAdmission();
         throw error;
@@ -1699,9 +1702,7 @@ export class DefaultZLinkSpotManager {
 
     const discard = async () => {
       await this.activationLifecycle.cleanupFailedIncarnation(activation);
-      if (this.activations.activationForClose(meshName, spotId) === activation) {
-        this.activations.finishClose(meshName, spotId);
-      }
+      this.activations.finishClose(activation);
       await activation.serialExecutor.close();
     };
     if (signal?.aborted === true) {

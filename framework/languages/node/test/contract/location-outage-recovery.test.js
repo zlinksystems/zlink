@@ -2328,7 +2328,13 @@ async function retainedHosts(t, fencingMarginMs = 1) {
       return count(spot);
     }
   }
-  class CellCount extends RoomCount {}
+  let onCellCount;
+  class CellCount extends RoomCount {
+    async handle(spot) {
+      await onCellCount?.(spot);
+      return count(spot);
+    }
+  }
   class RoomLeave {
     async handle(spot) {
       await spot.context.leaveActor(spot.member);
@@ -2416,6 +2422,17 @@ async function retainedHosts(t, fencingMarginMs = 1) {
     onInitialize(callback) {
       onInitialize = callback;
     },
+    /** Holds the next Cell handler. `started` resolves to its Spot. */
+    holdCell() {
+      const started = deferred();
+      const held = deferred();
+      onCellCount = (spot) => {
+        onCellCount = undefined;
+        started.resolve(spot);
+        return held.promise;
+      };
+      return { started: started.promise, release: held.resolve };
+    },
     async stop({ app }) {
       apps.splice(apps.indexOf(app), 1);
       await app.close();
@@ -2455,13 +2472,15 @@ async function retainedHosts(t, fencingMarginMs = 1) {
     /** Returns the last joined Actor of the Room to the Entry Spot of the same host. */
     leaveRoom: ({ app }, id) =>
       app.get(nest.ZLINK_SPOT_OUTBOUND).requestToSpot(id, new Leave()).submit(),
-    countCell: ({ app }, id) =>
+    countCell: ({ app }, id, timeoutMs = 30_000) =>
       app
         .get(nest.ZLINK_SPOT_OUTBOUND)
         .requestToSpot(id, new Count())
         .instanceSpot('Cell')
         .inMesh(meshName)
+        .timeout(timeoutMs)
         .submit(),
+    messages: () => [...relocations.blobs.keys()],
     countActor: ({ app }, id) =>
       app.get(nest.ZLINK_ACTOR_CLIENT).requestToActor(id, new Count()).submit(),
     /** Resolves when the Join is submitted, with the promise of its completion. */
@@ -2520,6 +2539,22 @@ async function retainedHosts(t, fencingMarginMs = 1) {
       storeAdvanceMs += 73_000;
       await this.renew(node);
       assert.ok(runtime.currentOwnerToken.leaseGeneration > leaseGeneration);
+    },
+    /** Expires the token of the same host and claims a new one, with no object left to keep. */
+    async expireToken(node, { outage }) {
+      const runtime = node.host.locationOwner.currentRuntime;
+      const { leaseGeneration } = runtime.currentOwnerToken;
+      assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+      if (outage) await this.failRenewal(node);
+      // Real time only adds to this clock: T is at 84 seconds.
+      clock.advance(85_000);
+      storeAdvanceMs += 85_000;
+      await this.renew(node);
+      assert.ok(runtime.currentOwnerToken.leaseGeneration > leaseGeneration);
+    },
+    /** The release wait of location runtime §6.1. */
+    passReleaseWait() {
+      clock.advance(3 * fencingMarginMs);
     }
   };
 }
@@ -2612,6 +2647,71 @@ for (const [outcome, write] of [
       await before.assertRetained();
       await firstMembershipWrites(hosts, target);
     }
+  });
+}
+
+for (const [loss, loseToken] of [
+  ['is replaced before T', (hosts, node) => hosts.replaceToken(node)],
+  ['is replaced after T', (hosts, node) => hosts.expireToken(node, { outage: true })],
+  ['expires outside an outage', (hosts, node) => hosts.expireToken(node, { outage: false })],
+  [
+    'is replaced while a Close waits for the handler',
+    (hosts, node, oldSpot) => {
+      void oldSpot.context.close().catch(() => undefined);
+      assert.equal(node.host.spotManager.closeOperations.size, 1);
+      return hosts.replaceToken(node);
+    }
+  ]
+]) {
+  const name = `a first Instance handler that outlives its owner token does not hold its ID: the token ${loss}`;
+  test(name, { timeout: 30_000 }, async (t) => {
+    const hosts = await retainedHosts(t, REPLACED_TOKEN_MARGIN_MS);
+    const node = await hosts.start('node');
+    const key = encodeAuthorityKey('instance_spot', 'cell');
+    const spots = node.host.spotManager;
+
+    const oldHandler = hosts.holdCell();
+    t.after(oldHandler.release);
+    const oldReply = hosts.countCell(node, 'cell').catch((error) => error);
+    const oldSpot = await oldHandler.started;
+    const old = await hosts.repository.readAuthority(key);
+    const [oldMessage] = hosts.messages();
+    await loseToken(hosts, node, oldSpot);
+    await assert.rejects(hosts.countCell(node, 'cell'), {
+      kind: internal.ZLinkFrameworkErrorKind.Unavailable
+    });
+
+    // The old handler still runs. The new request gets a new incarnation without it.
+    hosts.passReleaseWait();
+    const newHandler = hosts.holdCell();
+    t.after(newHandler.release);
+    const newReply = hosts.countCell(node, 'cell', 10_000);
+    const newSpot = await Promise.race([newHandler.started, newReply]);
+    assert.notEqual(newSpot, oldSpot);
+    assert.equal(hosts.decision(node, oldSpot.identity), 'lost');
+    assert.equal(hosts.decision(node, newSpot.identity), 'allowed');
+    const current = await hosts.repository.readAuthority(key);
+    assert.ok(current.objectGeneration > old.objectGeneration);
+    const messages = hosts.messages();
+    assert.equal(messages.length, 1);
+    assert.notEqual(messages[0], oldMessage);
+
+    // The old handler ends late, and its cleanup runs to the end.
+    oldHandler.release();
+    await oldReply;
+    await Promise.all(spots.discardDisposals.get('retained') ?? []);
+    const after = await hosts.repository.readAuthority(key);
+    assert.equal(after.storeVersion.value, current.storeVersion.value);
+    assert.deepEqual(hosts.messages(), messages);
+
+    newHandler.release();
+    const object = newSpot.identity;
+    assert.deepEqual(await newReply, { object, value: 1 });
+    assert.deepEqual(await hosts.countCell(node, 'cell'), { object, value: 2 });
+    assert.deepEqual(hosts.messages(), []);
+    assert.equal(spots.pendingInstanceTerminals.size, 0);
+    assert.equal(await spots.close('retained', 'cell'), true);
+    assert.equal((await hosts.repository.readAuthority(key)).kind, 'missing');
   });
 }
 

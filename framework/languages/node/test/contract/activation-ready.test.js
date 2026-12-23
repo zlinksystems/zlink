@@ -915,7 +915,7 @@ for (const { mode, phase, native, instance, lateFailure = false } of cancellatio
           await activation.timers.dispose();
           await activation.serialExecutor.finishPreparation();
           await activation.serialExecutor.close();
-          manager.activations.finishClose('mesh', activation.spotId);
+          manager.activations.finishClose(activation);
         }
       });
       await Promise.race([

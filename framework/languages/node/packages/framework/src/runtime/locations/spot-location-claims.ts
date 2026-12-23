@@ -180,7 +180,7 @@ export class ZLinkSpotLocationClaims {
     }
     onCommitted();
     return {
-      release: () => this.release(meshName, spotId),
+      release: () => this.release(meshName, spotId, tracked.objectGeneration),
       reincarnate: async (initialize) => {
         const reincarnated = await writes.write(key, result.storeVersion, {
           kind: 'put',

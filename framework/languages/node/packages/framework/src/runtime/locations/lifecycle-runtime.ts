@@ -83,6 +83,11 @@ export interface ZLinkExecutionRecovery {
     import('./internal-location-contracts').ZLinkAuthoritySnapshot,
     'objectGeneration' | 'authorityOwnerGeneration'
   >;
+  /**
+   * The Ready Instance Spot still keeps its first message. Location runtime §5.1, §12: a new owner
+   * token does not continue this record.
+   */
+  readonly keepsFirstMessage?: boolean;
   cleanup(owner: ZLinkLocationOwnerToken, signal?: AbortSignal): Promise<boolean>;
   run(
     owner: ZLinkLocationOwnerToken,

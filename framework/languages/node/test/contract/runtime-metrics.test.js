@@ -362,8 +362,8 @@ test('RMETRIC User Spot population keeps mesh labels through removal and relocat
   registry.register(first);
   registry.register(second);
   registry.detachRelocated('first', 'same-id');
-  registry.finishClose('second', 'same-id');
-  registry.finishClose('second', 'same-id');
+  registry.finishClose(second);
+  registry.finishClose(second);
   assert.deepEqual(records.map(({ value, attributes }) => ({ value, attributes })), [
     { value: 1, attributes: { mesh_name: 'first', spot_kind: 'user' } },
     { value: 1, attributes: { mesh_name: 'second', spot_kind: 'user' } },

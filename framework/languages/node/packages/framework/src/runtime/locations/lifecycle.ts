@@ -4,7 +4,10 @@ import { decodeActorAuthorityIdentity } from '../actors/actor-authority-publicat
 import { ZLinkSpotKind } from '../../contracts/Spots';
 import { sameAuthorityContent, sameAuthorityIncarnation } from './lifecycle-runtime';
 import { rewriteActorAuthorityOwner } from '../actors/actor-authority-publication';
-import { rewriteServiceAuthorityOwner } from '../foundation/service-authority-payload-codec';
+import {
+  decodeServiceInstanceAuthorityPayload,
+  rewriteServiceAuthorityOwner
+} from '../foundation/service-authority-payload-codec';
 import { isIndeterminateLocationStoreFailure } from './location-store-failure';
 import {
   ZLinkActorLocationClaims,
@@ -401,6 +404,9 @@ export class ZLinkLocationLifecycle {
           ? { spotId: identity.spotId, objectGeneration: identity.spotGeneration }
           : undefined,
       incarnation: fence,
+      keepsFirstMessage:
+        snapshot.allocation.objectKind === 'instance_spot' &&
+        decodeServiceInstanceAuthorityPayload(snapshot.payload)?.activationRecovery !== undefined,
       cleanup: async (owner, signal) => {
         const cleaned =
           (await store.cleanupDiscardedAuthority?.(key, fence, owner, signal)) ?? false;

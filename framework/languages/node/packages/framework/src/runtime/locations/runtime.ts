@@ -1283,10 +1283,9 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       ([owner, entry]) => !retainedByOwner.has(owner) && entry.steadyReady()
     )) {
       const reference = new WeakRef(owner);
-      const record: ZLinkRetainedExecution = {
-        recover: execution.captureRecovery?.(reference),
-        phase: 'retained'
-      };
+      const recover = execution.captureRecovery?.(reference);
+      if (recover?.keepsFirstMessage === true) continue;
+      const record: ZLinkRetainedExecution = { recover, phase: 'retained' };
       retained.set(reference, record);
       retainedByOwner.set(owner, record);
     }
@@ -1376,17 +1375,19 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   /**
    * A new token requires a replacement of every authority under the old one. That includes an
    * object that was relocating when the outage began and settled on this host since. At T it is
-   * too late for all of them.
+   * too late for all of them. An Instance Spot that still keeps its first message is discarded.
    */
   private retainForReplacement(outage: NonNullable<ZLinkLocationRuntime['storeOutage']>): void {
     for (const [owner, execution] of [...this.executions]) {
       if (outage.discarded) this.discardSteadyExecution(owner);
       else if (!outage.retainedByOwner.has(owner) && execution.steadyReady()) {
         const reference = new WeakRef(owner);
-        const record: ZLinkRetainedExecution = {
-          recover: execution.captureRecovery?.(reference),
-          phase: 'recovering'
-        };
+        const recover = execution.captureRecovery?.(reference);
+        if (recover?.keepsFirstMessage === true) {
+          this.discardExecution(owner);
+          continue;
+        }
+        const record: ZLinkRetainedExecution = { recover, phase: 'recovering' };
         outage.retained.set(reference, record);
         outage.retainedByOwner.set(owner, record);
       }
