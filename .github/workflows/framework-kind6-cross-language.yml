@@ -47,9 +47,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { group: outage, only: 'outage-relocation-(cpp-node|java-cpp)-.*' }
-          - { group: owner-cpp, only: 'actor-destroy-(dotnet|java|node)-cpp' }
-          - { group: from-cpp, only: 'actor-destroy-cpp-.*' }
+          - { group: outage, only: 'outage-relocation-cpp-node-.*' }
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     env:
@@ -232,7 +230,7 @@ jobs:
           echo "${plan}"
           [[ "${plan}" == *"no work to do"* ]] || echo "::warning::C++ 빌드가 최신이 아니다. join-completion-owner가 다시 컴파일한다"
           # The two files this branch changes in the C++ host.
-          touch framework/languages/cpp/cross-language/outage_location_store.hpp framework/languages/cpp/cross-language/actor_destroy_host.cpp
+          touch framework/languages/cpp/cross-language/outage_location_store.hpp framework/languages/cpp/cross-language/actor_destroy_host.cpp framework/languages/cpp/cross-language/cross_language_host.cpp framework/languages/cpp/framework/src/runtime/locations/location_runtime.cpp
           # The tree was configured with sccache as the compiler launcher; run the compiler itself.
           printf '#!/bin/sh\nexec "$@"\n' | sudo tee /usr/local/bin/sccache >/dev/null && sudo chmod +x /usr/local/bin/sccache
           cmake --build "${CPP_BUILD_DIR}" --target zlink_cpp_cross_language_host --parallel 2

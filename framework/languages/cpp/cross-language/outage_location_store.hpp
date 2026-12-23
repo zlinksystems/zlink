@@ -7,6 +7,7 @@
 #include "runtime/locations/provider_location_repository.hpp"
 #include <cstdlib>
 #include <functional>
+#include <iostream>
 #include <map>
 #include <fstream>
 
@@ -171,7 +172,15 @@ class outage_location_store_t final : public fw::location_store_t
                 check_timing ();
             }
         }
+        const auto probe_line = descriptor || authority
+                                  ? probe_write (request, descriptor, authority)
+                                  : std::string ();
         auto result = co_await inner->write (std::move (request));
+        if (!probe_line.empty ())
+            std::cerr << probe_line + "|submitMs=" + std::to_string (submitted_at / 1000000.0)
+                           + "|doneMs=" + std::to_string (now_nanos () / 1000000.0)
+                           + "|result=" + probe_result (result) + "\n"
+                      << std::flush;
         if (recovering.load () && std::holds_alternative<fw::store_write_applied_t> (result)) {
             if (descriptor && !descriptor_released.load ()) {
                 descriptor_held.store (true);
@@ -222,6 +231,60 @@ class outage_location_store_t final : public fw::location_store_t
     std::string mesh, node;
 
   private:
+    // Measurement only: one stderr line for each authority or descriptor write.
+    static std::string probe_lease (const std::vector<std::byte> &bytes, const std::string &field)
+    {
+        std::string text;
+        text.reserve (bytes.size ());
+        for (const auto byte : bytes)
+            text.push_back (static_cast<char> (std::to_integer<unsigned char> (byte)));
+        const auto name = "\"" + field + "\":";
+        const auto at = text.find (name);
+        if (at == std::string::npos)
+            return "none";
+        const auto from = at + name.size ();
+        return text.substr (from, text.find_first_of (",}", from) - from);
+    }
+
+    std::string
+    probe_write (const fw::store_write_request_t &request, bool descriptor, bool authority) const
+    {
+        std::string line = "probe-write|authority=" + std::to_string (authority) + "|descriptor="
+                           + std::to_string (descriptor)
+                           + "|recovering=" + std::to_string (recovering.load ());
+        for (const auto &mutation : request.mutations) {
+            const auto *put = std::get_if<fw::store_put_t> (&mutation);
+            if (put && put->key.value == authority_store_key.value)
+                line += "|authorityLease=" + probe_lease (put->bytes, "ownerLeaseGeneration");
+            if (put && put->key.value == descriptor_store_key.value)
+                line += "|descriptorLease=" + probe_lease (put->bytes, "leaseGeneration");
+        }
+        for (const auto &condition : request.conditions) {
+            const auto *version = std::get_if<fw::store_version_condition_t> (&condition);
+            if (version && version->key.value == authority_store_key.value)
+                line += "|ifAuthorityVersion=" + version->expected.value;
+            if (version && version->key.value == descriptor_store_key.value)
+                line += "|ifDescriptorVersion=" + version->expected.value;
+        }
+        return line;
+    }
+
+    std::string probe_result (const fw::store_write_result_t &result) const
+    {
+        const auto *applied = std::get_if<fw::store_write_applied_t> (&result);
+        if (!applied)
+            return std::holds_alternative<fw::store_write_conflict_t> (result) ? "conflict"
+                                                                               : "corrupt";
+        std::string line = "applied";
+        for (const auto &put : applied->put_versions) {
+            if (put.key.value == authority_store_key.value)
+                line += "|newAuthorityVersion=" + put.version.value;
+            if (put.key.value == descriptor_store_key.value)
+                line += "|newDescriptorVersion=" + put.version.value;
+        }
+        return line;
+    }
+
     void fail_if_outage ()
     {
         if (unavailable.load ()) {

@@ -199,6 +199,7 @@ run() {
     if ((rc == 0)); then
       printf '%s\t통과\t%s\t\n' "${name}" "${seconds}" >>"${out}/results.tsv"
       echo "통과 ${name} ${seconds}초"
+      grep -rh '^probe-' "${tmp}" || true
       rm -rf "${tmp}"
       continue
     fi
@@ -209,6 +210,7 @@ run() {
     echo "::group::${name} 로그 끝 60줄"
     tail -n 60 "${log}"
     echo "::endgroup::"
+    grep -rh '^probe-' "${tmp}" || true
     mv "${tmp}" "${out}/logs/${name}.run"  # 역할마다의 로그
   done 9<"${out}/plan.tsv"
 }

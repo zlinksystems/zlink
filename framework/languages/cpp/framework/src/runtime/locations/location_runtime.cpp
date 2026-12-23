@@ -7,6 +7,8 @@
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/locations/relocation_completion_store.hpp"
 #include <service_wire_validator.generated.hpp>
+#include <algorithm>
+#include <ios>
 
 namespace zlink::framework::detail
 {
@@ -1159,6 +1161,21 @@ task_t<serial_execution_queue_t::execution_operation_t> location_runtime_t::reco
         return task_t<operation_t> (
           result_t<operation_t>::success ({status_t::ownership_lost, started}));
     const bool preserve = token.lease_generation != fence.owner.lease_generation;
+    // Measurement only: one stderr line for the call and one for its terminal.
+    auto probe_key = key.value;
+    std::replace (probe_key.begin (), probe_key.end (), '\0', '/');
+    const auto probe_ms = [now] {
+        return std::chrono::duration<double, std::milli> ((*now) ().time_since_epoch ()).count ();
+    };
+    detail::format_diagnostic_stderr ([&] (std::ostream &line) {
+        line << std::fixed << "probe-recover|object=" << probe_key << "|ms=" << probe_ms ()
+             << "|preserve=" << preserve << "|fenceLease=" << fence.owner.lease_generation
+             << "|tokenLease=" << token.lease_generation
+             << "|episodeLease=" << episode->token.lease_generation
+             << "|ifAuthorityVersion=" << fence.store_version
+             << "|publication=" << static_cast<bool> (publication)
+             << "|publicationReady=" << (publication && publication->await_ready ());
+    });
     // §5.1 D19: equality is admissible; only the original episode owns T.
     if (preserve && started + timeout > episode->cutoff)
         return terminal;
@@ -1246,7 +1263,18 @@ task_t<serial_execution_queue_t::execution_operation_t> location_runtime_t::reco
         detail::observe_task_terminal (*publication, [confirm] (const auto &) { confirm (); });
     // The logical terminal releases these observations even when opaque I/O
     // remains retained by the independent stop drain.
-    detail::observe_task_terminal (terminal, [read, publication] (const auto &) {});
+    detail::observe_task_terminal (
+      terminal, [read, publication, probe_key, probe_ms] (const result_t<operation_t> &result) {
+          detail::format_diagnostic_stderr ([&] (std::ostream &line) {
+              line << std::fixed << "probe-recover-end|object=" << probe_key
+                   << "|ms=" << probe_ms () << "|status=";
+              if (result)
+                  line << static_cast<int> (result.value ().first);
+              else
+                  line << "error|text=" << (result.error () ? result.error ()->what () : "native");
+              line << "|publicationReady=" << (publication && publication->await_ready ());
+          });
+      });
     return terminal;
 }
 

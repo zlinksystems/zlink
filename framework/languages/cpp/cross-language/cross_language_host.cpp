@@ -1411,7 +1411,31 @@ class outage_control_t
                                && g_outage_store->cas_held.load ();
                     });
                     const auto calls = g_outage_probe_calls.load ();
+                    const auto probe_status =
+                      _location.observation_status_task ().result ().value ();
+                    const bool probe_admission = _location.owner_lease_observation ().has_value ();
+                    const auto probe_started = outage_location_store_t::now_nanos ();
                     const auto reply = probe ("outage-partial");
+                    const auto probe_ended = outage_location_store_t::now_nanos ();
+                    std::cerr
+                      << "probe-partial|startMs=" + std::to_string (probe_started / 1000000.0)
+                           + "|elapsedMs="
+                           + std::to_string ((probe_ended - probe_started) / 1000000.0) + "|reply="
+                           + (reply ? std::string ("success|node=") + reply.value ().node_rid
+                                    : std::string ("error|kind=")
+                                        + error_kind_wire_name (reply.error_kind ()) + "|text="
+                                        + (reply.error () ? reply.error ()->what () : "native"))
+                           + "|handlers=" + std::to_string (g_outage_probe_calls.load () - calls)
+                           + "|admissionBefore=" + std::to_string (probe_admission)
+                           + "|outageBefore="
+                           + std::to_string (probe_status.store_outage_observed_at.has_value ())
+                           + "|admissionAfter="
+                           + std::to_string (_location.owner_lease_observation ().has_value ())
+                           + "|descriptorDelivered="
+                           + std::to_string (g_outage_store->descriptor_delivered.load ())
+                           + "|casDelivered="
+                           + std::to_string (g_outage_store->cas_delivered.load ()) + "\n"
+                      << std::flush;
                     check (!reply
                              && reply.error_kind () == fw::framework_error_kind_t::shutting_down,
                            "partial recovery operation must return ShuttingDown");
