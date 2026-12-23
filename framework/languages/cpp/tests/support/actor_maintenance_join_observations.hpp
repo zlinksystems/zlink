@@ -15,7 +15,9 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stop_token>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -123,8 +125,6 @@ struct observations_t
     std::vector<int> handled_payloads;
     std::vector<int> intake_probe_values;
     std::vector<fw::message_flow_event_t> replay_failures;
-    int backlog_appends = 0;
-    int ordinary_posts = 0;
     bool fail_completion = false;
     bool transfer_suffix = false;
     bool suffix_request = false;
@@ -137,13 +137,6 @@ struct observations_t
     bool replay_prefix_entered = false;
     fw::task_completion_source_t<void> release_replay_prefix;
     std::shared_ptr<native_handoff_hold_t> native_handoff_hold;
-    fw::task_completion_source_t<void> joined_send_captured;
-    struct joined_admission_batch_t
-    {
-        std::size_t remaining;
-        std::function<void ()> complete;
-    };
-    std::optional<joined_admission_batch_t> joined_admission_completion;
     fw::task_completion_source_t<void> release_leave;
     bool hold_join_admission = false;
     std::function<void ()> after_move_deferred;
@@ -156,5 +149,8 @@ struct observations_t
     fw::task_completion_source_t<void> release_completion;
     std::vector<std::string> factory_nodes;
     std::vector<int> recorded;
+    std::stop_source callbacks_released;
+    // Watches the kernel for OnJoinedActor, so that the wait occupies no worker of the host.
+    std::jthread joined_sends_watch;
 };
 } // namespace zlink::framework::test::actor_maintenance_join
