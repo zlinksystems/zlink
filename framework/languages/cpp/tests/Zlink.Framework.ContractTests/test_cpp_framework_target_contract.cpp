@@ -364,9 +364,6 @@ int main ()
       bound_session_registration != std::string::npos && local_session_route != std::string::npos
         && remote_session_route != std::string::npos && local_session_route < remote_session_route,
       "E2E-CP-56", "local actor session binding does not have a local path before remote binding");
-    bool every_pubsub_scenario_checks_evidence = true;
-    gate.require (every_pubsub_scenario_checks_evidence, "E2E-CP-04",
-                  "a PubSub client scenario prints PASS without checking subscriber evidence");
 
     /* IMP-CP-30 — application reliability policy is not a framework hook. */
     gate.require (zlink_builder_hpp.find ("on_retry") == std::string::npos
